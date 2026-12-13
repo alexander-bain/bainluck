@@ -31,7 +31,6 @@ from app.models.models import (
     GuessReturnUserForecast,
     GuessUserAnswer,
     GuessUserGame,
-    GuessUserPlay,
     OscarsPoolMember,
     PredictionChallenge,
     RankingGrade,
@@ -79,8 +78,6 @@ _ACCOUNT_OWNED_ROWS = [
     (DiscoverInteraction, DiscoverInteraction.user_id),
     # 581: C / 588: A — signed-in per-card/roast rating rows; aggregate totals remain in guess_card_ratings.
     (GuessCardUserRating, GuessCardUserRating.user_id),
-    # #14505 Piece 4 — signed-in /guess answers, scores, and Pacific-day streaks.
-    (GuessUserPlay, GuessUserPlay.user_id),
     # 609: A (#14564) — signed-in daily return forecasts and settlement rows.
     (GuessReturnUserForecast, GuessReturnUserForecast.user_id),
     # #15024 (688) — signed-in per-card answers and finished games (children first).

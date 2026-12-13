@@ -577,25 +577,6 @@ export interface GuessUserStatsResponse {
   }[];
 }
 
-export async function saveSignedInPlay(
-  payload: { day?: string; answers: number[]; step_times: number[] },
-  token: string,
-): Promise<{ day: string; points: number; stats: GuessUserStatsResponse }> {
-  const res = await fetch(`${API_URL}/api/guess/me/plays`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify(payload),
-  });
-  if (!res.ok) {
-    const info = await readErrorInfo(res, "Could not save your signed-in game right now.");
-    throw new GuessApiError(res.status, info.detail, info.reason);
-  }
-  return (await res.json()) as { day: string; points: number; stats: GuessUserStatsResponse };
-}
-
 export async function fetchMyGuessStats(token: string): Promise<GuessUserStatsResponse> {
   const res = await fetch(`${API_URL}/api/guess/me/stats`, {
     cache: "no-store",

@@ -300,7 +300,7 @@ def build_guess_group_board_payload_fixture(today_payload: dict[str, Any]) -> di
             self._rows = rows
 
         async def scalars(self, stmt: Any) -> _FakeScalarResult:
-            if "guess_user_plays" in str(stmt):
+            if "guess_user_games" in str(stmt):
                 return _FakeScalarResult([])
             return _FakeScalarResult(self._rows)
 

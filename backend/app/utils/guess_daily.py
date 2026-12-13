@@ -30,11 +30,15 @@ from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 from sqlalchemy import func, select, text
-from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
+from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.models import GuessDailyEdition, GuessGroupEntry, GuessUserPlay
+from app.models.models import (
+    GuessDailyEdition,
+    GuessGroupEntry,
+    GuessUserAnswer,
+    GuessUserGame,
+)
 from app.utils.graded_card import rendered_percent as site_rendered_percent
 from app.utils.market_staleness import is_title_implied_stale
 
@@ -2699,18 +2703,18 @@ async def get_or_freeze_daily_edition(
 
 
 async def _signed_in_entry_ids_for_day(db: AsyncSession, day_pt: date) -> set[int]:
-    """Return board entry IDs attributed to signed-in plays (zero PII)."""
+    """Return board entry IDs attributed to signed-in games (zero PII)."""
     try:
         ids = (
             await db.scalars(
-                select(GuessUserPlay.board_entry_id).where(
-                    GuessUserPlay.day_pt == day_pt,
-                    GuessUserPlay.board_entry_id.is_not(None),
+                select(GuessUserGame.board_entry_id).where(
+                    GuessUserGame.day_pt == day_pt,
+                    GuessUserGame.board_entry_id.is_not(None),
                 )
             )
         ).all()
     except (OperationalError, ProgrammingError) as exc:
-        if "guess_user_plays" in str(exc):
+        if "guess_user_games" in str(exc):
             return set()
         raise
     return {int(eid) for eid in ids if eid is not None}
@@ -2941,44 +2945,15 @@ async def sweep_expired_guess_data(
     }
 
 
-def compute_play_accuracy(
-    pack: Mapping[str, Any],
-    answers: Sequence[int],
-) -> tuple[int, dict[str, dict[str, Any]]]:
-    """Compute server-side hit count and per-topic breakdown for answered cards."""
-    cards = pack.get("cards") or []
-    correct_count = 0
-    by_topic: dict[str, dict[str, Any]] = {}
-    for card, guess in zip(cards[: len(answers)], answers):
-        earned = points_for(card, guess)
-        max_pts = max(1, full_points(card))
-        is_hit = (earned == max_pts) if is_tap(card) else (earned >= 15)
-        if is_hit:
-            correct_count += 1
-        topic = str(card.get("topic") or "Other")
-        bucket = by_topic.setdefault(
-            topic,
-            {"hits": 0, "cards": 0, "earned_points": 0, "max_points": 0, "accuracy": 0.0},
-        )
-        bucket["cards"] += 1
-        if is_hit:
-            bucket["hits"] += 1
-        bucket["earned_points"] += earned
-        bucket["max_points"] += max_pts
-    for bucket in by_topic.values():
-        max_pts = bucket["max_points"]
-        bucket["accuracy"] = round(bucket["earned_points"] / max_pts, 4) if max_pts > 0 else 0.0
-    return correct_count, by_topic
-
-
-def summarize_user_play_stats(
-    plays: Sequence[GuessUserPlay],
+def summarize_user_game_stats(
+    daily_games: Sequence[GuessUserGame],
+    answers: Sequence[GuessUserAnswer],
     *,
     today: Optional[date] = None,
 ) -> dict[str, Any]:
-    """Compute Pacific-day streak, best score, average score, and topic accuracy."""
+    """Compute Pacific-day Daily streaks, scores, and topic accuracy from existing sync tables."""
     effective_today = today or today_pt()
-    ordered = sorted(plays, key=lambda row: row.day_pt)
+    ordered = sorted(daily_games, key=lambda row: (row.day_pt, int(row.id or 0)))
     if not ordered:
         return {
             "days_played": 0,
@@ -3020,22 +2995,23 @@ def summarize_user_play_stats(
     avg_score = round(sum(scores) / len(scores), 1)
 
     topic_totals: dict[str, dict[str, Any]] = {}
-    for row in ordered:
-        tb = row.topic_breakdown if isinstance(row.topic_breakdown, Mapping) else {}
-        for topic, stats in tb.items():
-            if not isinstance(stats, Mapping):
-                continue
-            bucket = topic_totals.setdefault(
-                str(topic),
-                {"hits": 0, "cards": 0, "earned_points": 0, "max_points": 0, "accuracy": 0.0},
-            )
-            bucket["hits"] += int(stats.get("hits") or 0)
-            bucket["cards"] += int(stats.get("cards") or 0)
-            bucket["earned_points"] += int(stats.get("earned_points") or 0)
-            bucket["max_points"] += int(stats.get("max_points") or 0)
+    for ans in answers:
+        topic = str(ans.topic or "Other").strip() or "Other"
+        earned = int(ans.points or 0)
+        max_pts = max(FULL_POINTS, earned)
+        is_hit = bool(ans.is_correct) if ans.is_correct is not None else earned > 0
+        bucket = topic_totals.setdefault(
+            topic,
+            {"hits": 0, "cards": 0, "earned_points": 0, "max_points": 0, "accuracy": 0.0},
+        )
+        bucket["cards"] += 1
+        if is_hit:
+            bucket["hits"] += 1
+        bucket["earned_points"] += earned
+        bucket["max_points"] += max_pts
     for bucket in topic_totals.values():
-        mp = bucket["max_points"]
-        bucket["accuracy"] = round(bucket["earned_points"] / mp, 4) if mp > 0 else 0.0
+        cards = bucket["cards"]
+        bucket["accuracy"] = round(bucket["hits"] / cards, 4) if cards > 0 else 0.0
 
     recent_plays = [
         {
@@ -3047,7 +3023,7 @@ def summarize_user_play_stats(
     ]
 
     return {
-        "days_played": len(ordered),
+        "days_played": len(days_set),
         "current_streak": current_streak,
         "best_streak": best_streak,
         "best_score": best_score,
@@ -3055,121 +3031,6 @@ def summarize_user_play_stats(
         "accuracy_by_topic": topic_totals,
         "recent_plays": recent_plays,
     }
-
-
-def _apply_play_upgrade_fields(
-    existing: GuessUserPlay,
-    *,
-    answers: Sequence[int],
-    step_times: Sequence[int],
-    points: int,
-    correct_count: int,
-    topic_breakdown: Mapping[str, Any],
-    board_entry_id: Optional[int],
-    now_utc: datetime,
-) -> bool:
-    """Upgrade a saved daily play only when the new submission covers more cards or scores higher."""
-    existing_len = len(existing.answers or [])
-    new_len = len(answers)
-    upgraded = (new_len, int(points)) > (existing_len, int(existing.score))
-    if upgraded:
-        existing.answers = list(answers)
-        existing.step_times = list(step_times)
-        existing.score = int(points)
-        existing.correct_count = correct_count
-        existing.topic_breakdown = dict(topic_breakdown)
-        existing.completed_at = now_utc
-    if board_entry_id is not None and existing.board_entry_id is None:
-        existing.board_entry_id = int(board_entry_id)
-    return upgraded
-
-
-async def upsert_signed_in_user_play(
-    db: AsyncSession,
-    *,
-    user_id: int,
-    edition: GuessDailyEdition,
-    answers: Sequence[int],
-    step_times: Sequence[int],
-    board_entry_id: Optional[int] = None,
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Server-score and idempotently persist or upgrade one signed-in player's daily /guess play."""
-    scored = score_solo_answers(edition.pack_json, answers, step_times)
-    correct_count, topic_breakdown = compute_play_accuracy(edition.pack_json, scored["answers"])
-
-    now_utc = datetime.now(timezone.utc)
-    persisted: Optional[GuessUserPlay] = None
-    try:
-        async with db.begin_nested():
-            existing = await db.scalar(
-                select(GuessUserPlay).where(
-                    GuessUserPlay.user_id == int(user_id),
-                    GuessUserPlay.day_pt == edition.day_pt,
-                )
-            )
-            if existing is None:
-                play = GuessUserPlay(
-                    user_id=int(user_id),
-                    day_pt=edition.day_pt,
-                    answers=scored["answers"],
-                    step_times=scored["step_times"],
-                    score=int(scored["points"]),
-                    correct_count=correct_count,
-                    topic_breakdown=topic_breakdown,
-                    board_entry_id=int(board_entry_id) if board_entry_id is not None else None,
-                    completed_at=now_utc,
-                )
-                db.add(play)
-                persisted = play
-            else:
-                _apply_play_upgrade_fields(
-                    existing,
-                    answers=scored["answers"],
-                    step_times=scored["step_times"],
-                    points=int(scored["points"]),
-                    correct_count=correct_count,
-                    topic_breakdown=topic_breakdown,
-                    board_entry_id=board_entry_id,
-                    now_utc=now_utc,
-                )
-                persisted = existing
-            await db.flush()
-    except IntegrityError:
-        existing = await db.scalar(
-            select(GuessUserPlay).where(
-                GuessUserPlay.user_id == int(user_id),
-                GuessUserPlay.day_pt == edition.day_pt,
-            )
-        )
-        if existing is None:
-            raise
-        _apply_play_upgrade_fields(
-            existing,
-            answers=scored["answers"],
-            step_times=scored["step_times"],
-            points=int(scored["points"]),
-            correct_count=correct_count,
-            topic_breakdown=topic_breakdown,
-            board_entry_id=board_entry_id,
-            now_utc=now_utc,
-        )
-        persisted = existing
-        await db.flush()
-
-    all_plays = (
-        await db.scalars(
-            select(GuessUserPlay).where(GuessUserPlay.user_id == int(user_id))
-        )
-    ).all()
-    stats = summarize_user_play_stats(all_plays, today=today_pt())
-    return {
-        **scored,
-        "answers": list(persisted.answers),
-        "step_times": list(persisted.step_times),
-        "points": int(persisted.score),
-        "correct_count": int(persisted.correct_count),
-        "topic_breakdown": dict(persisted.topic_breakdown),
-    }, stats
 
 
 def _row_field(row: Any, name: str, default: Any = None) -> Any:
