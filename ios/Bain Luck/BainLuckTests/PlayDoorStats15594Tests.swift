@@ -384,7 +384,7 @@ final class PlayDoorStats15594Tests: XCTestCase {
             view: signedInPopulatedView,
             fileName: "15594-play-door-stats-390.png",
             dynamicType: .large,
-            height: 980,
+            height: 1220,
             expected: [
                 "Welcome back, Jordan",
                 "Your Daily stats",
@@ -413,7 +413,7 @@ final class PlayDoorStats15594Tests: XCTestCase {
             view: signedInPopulatedView,
             fileName: "15594-play-door-stats-ax5-390.png",
             dynamicType: .accessibility5,
-            height: 2950,
+            height: 4300,
             expected: [
                 "Welcome back, Jordan",
                 "Your Daily stats",
@@ -444,7 +444,7 @@ final class PlayDoorStats15594Tests: XCTestCase {
                 showdownDestination: { Text("Showdown") }
             ),
             fileName: nil,
-            height: 900,
+            height: 1220,
             expected: [
                 "Your Daily stats",
                 "205",
@@ -467,7 +467,7 @@ final class PlayDoorStats15594Tests: XCTestCase {
                 showdownDestination: { Text("Showdown") }
             ),
             fileName: nil,
-            height: 900,
+            height: 1220,
             expected: [
                 "Your Daily stats",
                 "Could not load your saved stats right now.",
@@ -475,6 +475,88 @@ final class PlayDoorStats15594Tests: XCTestCase {
             ],
             forbidden: []
         )
+    }
+
+    func testStatsArrivalDoesNotMoveRodeoOrShowdownRows() throws {
+        let returning = PlayDoorWelcomeBackSummary15310(
+            givenName: "Jordan",
+            gamesPlayed: 6,
+            streakDays: 4
+        )
+        let populatedStats = try DailyGameMyStats15594.decode(from: Data("""
+        {
+          "available": true,
+          "error": null,
+          "days_played": 6,
+          "current_streak": 4,
+          "best_streak": 5,
+          "best_score": 264,
+          "average_score": 218.5,
+          "accuracy_by_topic": {
+            "Weather": { "hits": 14, "cards": 16, "earned_points": 240, "max_points": 320, "accuracy": 0.875 }
+          },
+          "recent_plays": []
+        }
+        """.utf8))
+
+        func measureWayFrames(myStats: DailyGameMyStats15594?, myStatsLoadFailed: Bool) -> (rodeoMinY: CGFloat, showdownMinY: CGFloat)? {
+            let bounds = CGRect(x: 0, y: 0, width: 390, height: 1200)
+            let view = PlayDoorView14973(
+                isPlayedToday: false,
+                hasFinishedAnyGame: true,
+                isSignedIn: true,
+                returningSummary: returning,
+                myStats: myStats,
+                myStatsLoadFailed: myStatsLoadFailed,
+                dailyDestination: { Text("Daily") },
+                rodeoDestination: { Text("Rodeo") },
+                showdownDestination: { Text("Showdown") }
+            )
+            let wrapped = NavigationStack { view }
+                .frame(width: 390, height: 1200, alignment: .top)
+                .background(DS.surface)
+                .environment(\.colorScheme, .light)
+                .environment(\.horizontalSizeClass, .compact)
+
+            let host = hostForMeasurement(wrapped, at: .large)
+            host.safeAreaRegions = []
+            host.overrideUserInterfaceStyle = .light
+            host.traitOverrides.horizontalSizeClass = .compact
+
+            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+            window.frame = bounds
+            window.overrideUserInterfaceStyle = .light
+            window.rootViewController = host
+            window.isHidden = false
+            window.makeKeyAndVisible()
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+            }
+
+            host.view.frame = bounds
+            for _ in 0..<8 {
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+            }
+
+            guard let rodeoEl = DailyGameAXTreeCall227.element(in: host, matchingLabel: { $0.contains("Keep going: the Rodeo") }),
+                  let showdownEl = DailyGameAXTreeCall227.element(in: host, matchingLabel: { $0.contains("Play it with someone: Showdown") }) else {
+                return nil
+            }
+            return (rodeoEl.accessibilityFrame.minY, showdownEl.accessibilityFrame.minY)
+        }
+
+        let beforeFrames = try XCTUnwrap(measureWayFrames(myStats: nil, myStatsLoadFailed: false))
+        let afterPopulated = try XCTUnwrap(measureWayFrames(myStats: populatedStats, myStatsLoadFailed: false))
+        let afterFailed = try XCTUnwrap(measureWayFrames(myStats: nil, myStatsLoadFailed: true))
+
+        XCTAssertEqual(afterPopulated.rodeoMinY, beforeFrames.rodeoMinY, accuracy: 0.5)
+        XCTAssertEqual(afterPopulated.showdownMinY, beforeFrames.showdownMinY, accuracy: 0.5)
+        XCTAssertEqual(afterFailed.rodeoMinY, beforeFrames.rodeoMinY, accuracy: 0.5)
+        XCTAssertEqual(afterFailed.showdownMinY, beforeFrames.showdownMinY, accuracy: 0.5)
     }
     #endif
 

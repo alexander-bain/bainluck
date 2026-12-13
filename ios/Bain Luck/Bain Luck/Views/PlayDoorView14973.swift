@@ -199,8 +199,6 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
                     )
                 }
 
-                dailyStatsSection
-
                 if !isPlayedToday && !isSignedIn && hasFinishedAnyGame {
                     quietSignInButton
                 }
@@ -208,6 +206,8 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
                 if isPlayedToday || isSignedIn {
                     moreWaysSection
                 }
+
+                dailyStatsSection
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 16)
