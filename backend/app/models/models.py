@@ -4317,7 +4317,6 @@ class GuessShowdownSeat(Base):
             "seat_number >= 1 AND seat_number <= 6",
             name="ck_guess_showdown_seats_seat_number_range",
         ),
->>>>>>> origin/master
     )
 
 
