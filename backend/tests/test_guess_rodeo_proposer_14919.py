@@ -1735,6 +1735,7 @@ async def test_deactivation_reasons_breakdown_covers_all_six_buckets():
             "live_or_settling_soon": 1,
             "topic_full": 1,
             "market_not_open": 1,
+            "thumbs_down_outnumber_up": 0,
         }
     finally:
         set_ledger(None)
