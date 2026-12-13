@@ -30,7 +30,7 @@ export interface DuringPropsRow {
   period_key: "full_game";
   predicate: { kind: "count_at_least" | "count_at_most"; count: number; side: "over" | "under"; label: string };
   complement_question_key: string | null;
-  current: { state: "quoted" | "actual_only" | "unavailable"; probability: number | null; basis: "single_source" | "blend_mean" | null; observed_at: string | null };
+  current: { state: "quoted" | "actual_only" | "unavailable"; probability: number | null; basis: "single_source" | "blend_mean" | null; observed_at: string | null; reason?: "no_recent_probability" };
   contributors: DuringPropsContributor[];
   comparison: { state: "comparable" | "unavailable"; reason: string | null; baseline: { probability: number; observed_at: string; basis: "pregame_pin" } | null; delta_points: number | null };
   result: unknown;

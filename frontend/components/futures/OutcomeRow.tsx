@@ -10,7 +10,11 @@ import {
   isNumericLadder,
   flagUrl,
 } from "@/lib/images";
-import { boardOutcomeLabel, readableOpeningProbability } from "@/lib/futuresDetailDisplay";
+import {
+  boardOutcomeLabel,
+  currentOutcomeBound,
+  readableOpeningProbability,
+} from "@/lib/futuresDetailDisplay";
 import { SHAPE_QUANTITY, type MarketShape } from "@/lib/marketShape";
 import { isAuthoritativeResolution } from "@/lib/resolutionAuthority";
 import { isResultUnknown } from "@/lib/settledResultDisplay";
@@ -449,7 +453,8 @@ export default function OutcomeRow({
   // `false` as a grader's verdict.
   const verdict = outcomeRowVerdict(outcome, isResolved);
   const isOut = outcome.is_out === true;
-  const noCurrentPrice = !isResolved && verdict === null && outcome.probability == null;
+  const bound = currentOutcomeBound(outcome, isResolved);
+  const noCurrentPrice = !isResolved && verdict === null && outcome.probability == null && bound === null;
   // #698 — a settled row with NO result to state. Not the ungraded/live
   // fallback below: it says "Result unknown", labels a finite price as the LAST
   // RECORDED one, never prints a final 0%/100%, a win/loss tint or a move, and
@@ -781,7 +786,7 @@ export default function OutcomeRow({
                   leads ? "font-bold text-text-primary" : "font-semibold text-text-primary"
                 }`}
               >
-                {formatProbability(outcome.probability, { rendered })}
+                {bound ?? formatProbability(outcome.probability, { rendered })}
               </div>
               {/* #883/L2-48: American moneyline (+9900) removed — probability only.
                   The standing no-odds thesis: "60% vs 40%", never "-150/+130". */}

@@ -192,17 +192,27 @@ final class AppIcon12314Tests: XCTestCase {
     }
 
     func testInAppBrandMarkScreensUseBainLuckMarkViewInsteadOfEmoji() throws {
-        let replacedScreens = [
+        // Screens that draw the brand mark: they draw `BainLuckMarkView`, never the emoji.
+        let screensThatDrawTheMark = [
             "Bain Luck/Views/WelcomeView.swift",
-            "Bain Luck/Views/MyStuffView.swift",
             "Bain Luck/Views/MainTabView.swift",
             "Bain Luck/Views/FeedView.swift",
             "Bain Luck/Components/TelemetryConsentPrompt.swift",
         ]
-        for rel in replacedScreens {
+        // #14693 replaced My Stuff's signed-out card (which drew the mark) with the account
+        // card `MakeBainLuckYoursCard14536`, which draws no mark. Neither file may bring the
+        // emoji back, and neither is required to draw the mark.
+        let screensThatMustStayEmojiFree = screensThatDrawTheMark + [
+            "Bain Luck/Views/MyStuffView.swift",
+            "Bain Luck/Components/MakeBainLuckYoursCard14536.swift",
+        ]
+        for rel in screensThatMustStayEmojiFree {
             let text = try String(contentsOf: projectDir.appendingPathComponent(rel), encoding: .utf8)
             XCTAssertFalse(text.contains("🍀"), "Unexpected clover emoji remaining in \(rel)")
             XCTAssertFalse(text.lowercased().contains("\\u{1f340}"), "Unexpected clover Unicode escape remaining in \(rel)")
+        }
+        for rel in screensThatDrawTheMark {
+            let text = try String(contentsOf: projectDir.appendingPathComponent(rel), encoding: .utf8)
             XCTAssertTrue(text.contains("BainLuckMarkView("), "Expected BainLuckMarkView in \(rel)")
         }
         let share = try String(

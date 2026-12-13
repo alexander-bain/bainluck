@@ -1,4 +1,6 @@
 import { formatShareProbability } from "./share";
+import { ladderInclusionRanks, parseLadderDate } from "./futuresLadder";
+import { BELOW_ONE_PERCENT } from "./probabilityDisplay";
 // #7906 — the ONE shape measured to hold true peers. Every other shape was read
 // against production and rejected; the tally is in `gradedWinner`'s comment.
 import { SHAPE_PARTICIPATION } from "./marketShape";
@@ -20,6 +22,7 @@ export interface MovementLeader {
   // opening probability; never printed (D1) and never substituted.
   opening_american_odds?: number | null;
   probability_change_24h?: number | null;
+  rendered_percent?: number | null;
 }
 
 /**
@@ -90,6 +93,84 @@ export interface MovementLeader {
  * is 3%" is an odd sentence but a true one, and 0 is the only crisp line
  * between "unlikely" and "nothing here".
  */
+const SINGLE_NUMBER_RE = /\d[\d,]*(?:\.\d+)?/g;
+const THRESHOLD_STEM_RE =
+  /(?:#\+|>=|<=|[<>≥≤]|\b(?:above|below|over|under|or\s+(?:more|higher|less|lower|fewer)|at\s+(?:least|most)|before|by|within)\b)/i;
+const UPPER_CAP_LADDER_STEM_RE =
+  /(?:<=|<|\b(?:under|below|at\s+most|less|fewer|or\s+(?:less|lower|fewer))\b)/i;
+
+function numericLadderStem(name: string | null | undefined): string | null {
+  const trimmed = (name ?? "").trim().toLowerCase();
+  const matches = trimmed.match(SINGLE_NUMBER_RE);
+  if (!matches || matches.length !== 1) return null;
+  return trimmed.replace(SINGLE_NUMBER_RE, "#");
+}
+
+function numericLadderValue(name: string | null | undefined): number | null {
+  const matches = (name ?? "").match(SINGLE_NUMBER_RE);
+  if (!matches || matches.length !== 1) return null;
+  const parsed = Number(matches[0].replace(/,/g, ""));
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function isConsistentLadder<T extends { name?: string | null }>(
+  outcomes: readonly T[],
+): boolean {
+  if (outcomes.length < 2) return false;
+  if (outcomes.every((o) => parseLadderDate(o.name) !== null)) return true;
+  const firstStem = numericLadderStem(outcomes[0].name);
+  if (!firstStem || !THRESHOLD_STEM_RE.test(firstStem)) return false;
+  return outcomes.every((o) => numericLadderStem(o.name) === firstStem);
+}
+
+function pickTightestLadderWinner<
+  T extends { is_winner?: boolean | null; probability?: number | null; name?: string | null },
+>(outcomes: readonly T[], pool: readonly T[]): T {
+  if (pool.length <= 1 || !isConsistentLadder(outcomes)) return pool[0];
+  const projected = outcomes.map((row, id) => ({
+    id,
+    row,
+    name: row.name ?? "",
+    probability:
+      row.probability ??
+      (row.is_winner === true ? 1 : row.is_winner === false ? 0 : null),
+  }));
+
+  const rowRank = new Map<T, number>();
+  const isDateLadder = outcomes.every((o) => parseLadderDate(o.name) !== null);
+  const stem = !isDateLadder ? numericLadderStem(outcomes[0].name) : null;
+  const hasPriceSignal = projected.some((a, i) =>
+    projected.slice(i + 1).some((b) => a.probability != null && b.probability != null && a.probability !== b.probability),
+  );
+  if (stem !== null && (!hasPriceSignal || outcomes.every((o) => o.is_winner === true))) {
+    const tightestIsSmaller = UPPER_CAP_LADDER_STEM_RE.test(stem);
+    for (const row of outcomes) {
+      const value = numericLadderValue(row.name);
+      if (value === null) return pool[0];
+      rowRank.set(row, tightestIsSmaller ? value : -value);
+    }
+  } else {
+    const ranks = ladderInclusionRanks(projected);
+    if (!ranks) return pool[0];
+    for (const item of projected) {
+      const rank = ranks.get(item);
+      if (rank !== undefined) rowRank.set(item.row, rank);
+    }
+  }
+
+  let best = pool[0];
+  let bestRank = rowRank.get(best) ?? Infinity;
+  for (let i = 1; i < pool.length; i += 1) {
+    const candidate = pool[i];
+    const rank = rowRank.get(candidate);
+    if (rank !== undefined && rank < bestRank) {
+      best = candidate;
+      bestRank = rank;
+    }
+  }
+  return best;
+}
+
 export function pickHeroOutcome<
   T extends { is_winner?: boolean | null; probability?: number | null; name?: string | null },
 >(
@@ -103,7 +184,10 @@ export function pickHeroOutcome<
     return pickLiveLeader(outcomes) ?? leader;
   }
   const winners = outcomes.filter((o) => o.is_winner === true);
-  return winners.find((o) => !isLineOrPropLeg(o.name)) ?? winners[0] ?? leader;
+  if (winners.length === 0) return leader;
+  const nonLegs = winners.filter((o) => !isLineOrPropLeg(o.name));
+  const pool = nonLegs.length > 0 ? nonLegs : winners;
+  return pickTightestLadderWinner(outcomes, pool);
 }
 
 /**
@@ -130,8 +214,8 @@ export function pickHeroOutcome<
  * as before. That residue is known and is not this rule's to decide.
  *
  * A board whose first graded row already names a side is unchanged, which is
- * every single-winner board and every threshold ladder (`77° or above` matches
- * nothing here, so #6032's loosest-rung behaviour stands).
+ * every single-winner board; cumulative threshold ladders now pick their
+ * tightest (highest reached) graded rung (#15366).
  *
  * The shapes below were read off the multi-winner Polymarket game boards on
  * production (2026-09-23): `O/U 5.5`, `X vs. Y: O/U 1.5`, `1H O/U 108.5`,
@@ -341,6 +425,15 @@ export function pickChartSeedOutcomes<
  */
 export function hasCurrentPrice(outcome: { probability?: number | null }): boolean {
   return typeof outcome.probability === "number" && Number.isFinite(outcome.probability);
+}
+
+export function currentOutcomeBound(
+  outcome: { probability?: number | null; probability_bound?: string },
+  isResolved: boolean,
+): string | null {
+  return !isResolved && outcome.probability == null && outcome.probability_bound === BELOW_ONE_PERCENT
+    ? BELOW_ONE_PERCENT
+    : null;
 }
 
 /**
@@ -788,12 +881,24 @@ const BOARD_PREFIX_LEADING = /^[\s:;,\-–—|·/]+/;
  * as a bug in the hero, and it was still leaking via metadata). Live markets keep
  * "<leader> <prob>% - <market>". Pure so it's unit-tested.
  */
+export function isBinaryYesNoMarket(
+  outcomes: readonly { name?: string | null }[] | null | undefined,
+): boolean {
+  if (!outcomes || outcomes.length === 0 || outcomes.length > 2) return false;
+  const normalized = outcomes.map((o) => (o.name ?? "").trim().toLowerCase());
+  return (
+    normalized.includes("yes") &&
+    normalized.every((name) => name === "yes" || name === "no")
+  );
+}
+
 export function futuresTitleText(opts: {
   marketName: string;
   isResolved: boolean;
   winnerName?: string | null;
   leaderName?: string | null;
   probabilityLabel?: string | null;
+  isBinaryYesNo?: boolean;
 }): string {
   // #6079 — RESOLVED IS A TERMINAL BRANCH, not a preference for the winner form.
   // It used to fall through when nothing was graded, so narrowing the "won" test
@@ -804,6 +909,9 @@ export function futuresTitleText(opts: {
   // name stands alone; the RESOLVED pill in the picture carries the state.
   if (opts.isResolved) {
     return opts.winnerName ? `${opts.winnerName} won - ${opts.marketName}` : opts.marketName;
+  }
+  if (opts.isBinaryYesNo && opts.probabilityLabel) {
+    return `${opts.probabilityLabel} chance: ${opts.marketName}`;
   }
   if (opts.leaderName && opts.probabilityLabel) {
     return `${opts.leaderName} ${opts.probabilityLabel} - ${opts.marketName}`;
@@ -851,7 +959,7 @@ export function futuresTitleText(opts: {
  */
 export function futuresBoardPrice(leader: MovementLeader | null | undefined): string | null {
   if (!leader) return null;
-  return formatShareProbability(leader.probability);
+  return formatShareProbability(leader.probability, { rendered: leader.rendered_percent });
 }
 
 /* ───────────────────────────────────────────────────────────────────────────

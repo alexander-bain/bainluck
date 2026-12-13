@@ -353,7 +353,7 @@ final class APinManagement9875Tests: XCTestCase {
         let m = PinManager(defaults: defaults)
         bind(m, "A")
         m.togglePin(type: "event", id: 1)
-        XCTAssertEqual(m.feedback?.managementAlertTitle, "Refresh saved pins")
+        XCTAssertEqual(m.feedback?.managementAlertTitle, "Refresh pinned items")
         XCTAssertEqual(m.feedback?.managementType, "event")
         XCTAssertNotEqual(m.feedback?.managementAlertTitle, "Pin limit reached")
     }
@@ -368,8 +368,8 @@ final class APinManagement9875Tests: XCTestCase {
                 XCTAssertFalse(pin.removeLabel(for: metadata).contains("15320964"))
             }
         }
-        XCTAssertEqual(SavedPin(type: "event", value: 1).displayTitle(for: .unavailable), "A saved game that's no longer listed")
-        XCTAssertEqual(SavedPin(type: "future", value: 1).displayTitle(for: .unavailable), "A saved market that's no longer listed")
+        XCTAssertEqual(SavedPin(type: "event", value: 1).displayTitle(for: .unavailable), "A pinned game that's no longer listed")
+        XCTAssertEqual(SavedPin(type: "future", value: 1).displayTitle(for: .unavailable), "A pinned market that's no longer listed")
     }
     func testEntryAndModalActionDoNotDependOnSelectedTabOrFeedRows() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Bain Luck")

@@ -33,6 +33,18 @@ test("actual-only and absent quote disclose unavailable", () => {
   expect(html).toContain("1 without a current quote"); expect(html).toContain("current chance unavailable");
   expect(html).not.toContain("0% chance");
 });
+test("a withdrawn pregame reading says No recent probability in the grid and details", () => {
+  const empty: DuringPropsRow = {
+    ...row,
+    current: { state: "unavailable", probability: null, basis: null, observed_at: null, reason: "no_recent_probability" },
+    contributors: row.contributors.map(source => ({ ...source, probability: null, observed_at: null })),
+  };
+  const html = renderToStaticMarkup(
+    <DuringPlayerPropsMatrix data={{ ...data, rows: [empty] }} initialSelection={selectQuestion(empty)} />,
+  );
+  expect(html).toContain('aria-label="Aaron Judge, Hits, 2+, No recent probability"');
+  expect(html.match(/>No recent probability</g)).toHaveLength(2);
+});
 test("under-only exact question stays reachable but has no over grid price", () => {
   const under: DuringPropsRow = { ...row, predicate: { kind: "count_at_most", count: 1, side: "under", label: "1 or fewer" }, current: { ...row.current, probability: .7 } };
   const html = renderToStaticMarkup(<DuringPlayerPropsMatrix data={{ ...data, rows: [under] }} />);

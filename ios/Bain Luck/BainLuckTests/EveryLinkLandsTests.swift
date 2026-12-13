@@ -48,14 +48,20 @@ final class EveryLinkLandsTests: XCTestCase {
     func testBareFuturesLinkOpensTheFuturesList() throws {
         let nav = NavigationCoordinator()
         XCTAssertTrue(nav.handleURL(try XCTUnwrap(URL(string: "bainluck://futures"))))
-        XCTAssertEqual(nav.selectedTab, .leagues)
+        XCTAssertEqual(
+            nav.selectedTab,
+            PhoneTabLayout624A.normalizedTab(.leagues, dailyGameEnabled: nav.dailyGameEnabledForTabRouting)
+        )
     }
 
     @MainActor
     func testFuturesDetailLinkOpensInBrowse() throws {
         let nav = NavigationCoordinator()
         XCTAssertTrue(nav.handleURL(try XCTUnwrap(URL(string: "bainluck://futures/13795456"))))
-        XCTAssertEqual(nav.selectedTab, .leagues)
+        XCTAssertEqual(
+            nav.selectedTab,
+            PhoneTabLayout624A.normalizedTab(.leagues, dailyGameEnabled: nav.dailyGameEnabledForTabRouting)
+        )
         let pushed = expectation(description: "route published")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { pushed.fulfill() }
         wait(for: [pushed], timeout: 1.0)
@@ -84,8 +90,12 @@ final class EveryLinkLandsTests: XCTestCase {
         XCTAssertTrue(nav.handleURL(try XCTUnwrap(URL(string: "bainluck://tournaments/us-open"))))
 
         // Browse, not the feed: Browse is where the hub is reached by hand and
-        // the tab that was wired to receive a pushed route for it (#2998).
-        XCTAssertEqual(nav.selectedTab, .leagues)
+        // the tab that was wired to receive a pushed route for it (#2998) —
+        // or merged Search on iPhone when the Play tab is switched on (#624:A).
+        XCTAssertEqual(
+            nav.selectedTab,
+            PhoneTabLayout624A.normalizedTab(.leagues, dailyGameEnabled: nav.dailyGameEnabledForTabRouting)
+        )
 
         let pushed = expectation(description: "route published")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { pushed.fulfill() }
@@ -103,7 +113,10 @@ final class EveryLinkLandsTests: XCTestCase {
         XCTAssertTrue(
             nav.handleURL(try XCTUnwrap(URL(string: "https://bainluck.com/tournaments/us-open")))
         )
-        XCTAssertEqual(nav.selectedTab, .leagues)
+        XCTAssertEqual(
+            nav.selectedTab,
+            PhoneTabLayout624A.normalizedTab(.leagues, dailyGameEnabled: nav.dailyGameEnabledForTabRouting)
+        )
     }
 
     @MainActor
@@ -136,7 +149,10 @@ final class EveryLinkLandsTests: XCTestCase {
             nav.handleURL(try XCTUnwrap(URL(string: "bainluck://golf/biltmore-championship-asheville"))),
             "a link to a golf tournament is not a link the app accepts"
         )
-        XCTAssertEqual(nav.selectedTab, .leagues)
+        XCTAssertEqual(
+            nav.selectedTab,
+            PhoneTabLayout624A.normalizedTab(.leagues, dailyGameEnabled: nav.dailyGameEnabledForTabRouting)
+        )
 
         let pushed = expectation(description: "route published")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { pushed.fulfill() }
@@ -170,7 +186,10 @@ final class EveryLinkLandsTests: XCTestCase {
     func testBareGolfLinkOpensTheCategory() throws {
         let nav = NavigationCoordinator()
         XCTAssertTrue(nav.handleURL(try XCTUnwrap(URL(string: "bainluck://golf"))))
-        XCTAssertEqual(nav.selectedTab, .leagues)
+        XCTAssertEqual(
+            nav.selectedTab,
+            PhoneTabLayout624A.normalizedTab(.leagues, dailyGameEnabled: nav.dailyGameEnabledForTabRouting)
+        )
 
         let pushed = expectation(description: "route published")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { pushed.fulfill() }

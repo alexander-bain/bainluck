@@ -614,7 +614,7 @@ async def test_same_code_path_produces_card_and_container_for_nfl_awards_and_pol
     nfl_prod = build_container_machinery_producer(nfl_def, enabled=lambda: True)
     nfl_card, nfl_page = await evaluate_roundup_producer(nfl_prod, snap, now=FIXED_NOW)
     assert nfl_card is not None and nfl_page is not None
-    assert nfl_card["data"]["collection_ref"]["href"] == "/collections/machinery-nfl-week"
+    assert nfl_card["data"]["collection_ref"]["href"] == "/containers/nfl-week"
     assert nfl_card["data"]["roundup"]["machinery_card"]["form_id"] == "coin_flip_matchups"
     nfl_forms = [s["visual_block"]["form_id"] for s in nfl_page["sections"]]
     assert nfl_forms == [

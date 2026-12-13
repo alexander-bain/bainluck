@@ -162,6 +162,14 @@ class KalshiScanReport:
     events_processed: int = 0
     events_unreached: int = 0
     unreached_existing: int = 0
+    # #15432: subset of unreached existing events that still have a market
+    # closing in the future, or whose markets all closed within the last 7d
+    # (awaiting result), plus estimated full-pass duration in hours. Kept as
+    # None on legacy/unmeasured reports so the freshness watchdog can keep an
+    # unreadable scan apart from a fresh 0.
+    unreached_open_future: Optional[int] = None
+    unreached_open_future_oldest_age_h: Optional[float] = None
+    estimated_full_pass_hours: Optional[float] = None
     loop_deadline_hit: bool = False
 
     # --- the empty-event market backfill (#2214) --------------------------

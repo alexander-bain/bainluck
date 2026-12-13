@@ -314,7 +314,7 @@ def _classify_page_section(path: str) -> str:
         return "events"
     if p == "/search" or p.startswith("/search/"):
         return "search"
-    if p == "/collections" or p.startswith("/collections/"):
+    if p in ("/collections", "/containers") or p.startswith(("/collections/", "/containers/")):
         return "collections"
     if p == "/my-stuff" or p.startswith("/my-stuff/"):
         return "my_stuff"

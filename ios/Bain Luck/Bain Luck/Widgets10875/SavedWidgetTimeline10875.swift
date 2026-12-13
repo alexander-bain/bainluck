@@ -308,21 +308,21 @@ nonisolated struct SavedWidgetMessage10875: Equatable, Sendable {
     init(_ content: SavedWidgetContent10875) {
         switch content {
         case .notConfigured:
-            title = "Choose a saved game or market"
+            title = "Choose a pinned game or market"
             detail = "Touch and hold, then Edit Widget."
             lockScreenDetail = "Edit to choose"
         case .openApp:
             title = "Open Bain Luck"
-            detail = "Your saved games and markets will appear here."
-            lockScreenDetail = "View saved items"
+            detail = "Your pinned games and markets will appear here."
+            lockScreenDetail = "View pinned"
         case .otherAccount:
-            title = "Saved on another account"
-            detail = "Edit the widget to choose from your saved items."
+            title = "Pinned on another account"
+            detail = "Edit the widget to choose from your pinned items."
             lockScreenDetail = "Edit to choose"
         case .removed(let name):
-            title = name ?? "No longer saved"
-            detail = name == nil ? "Edit the widget to choose another." : "No longer saved. Edit the widget to choose another."
-            lockScreenDetail = name == nil ? "Edit to choose" : "No longer saved"
+            title = name ?? "No longer pinned"
+            detail = name == nil ? "Edit the widget to choose another." : "No longer pinned. Edit the widget to choose another."
+            lockScreenDetail = name == nil ? "Edit to choose" : "No longer pinned"
         case .gone:
             title = "No longer listed"
             detail = "Edit the widget to choose another."

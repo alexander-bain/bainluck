@@ -79,3 +79,11 @@ export function writeFirstDeck(deck: FirstDeck, owner: string | null): void {
     window.sessionStorage.setItem(FIRST_DECK_KEY, JSON.stringify({ v: 1, owner, savedAt: Date.now(), body, checksum: checksum(body) }));
   } catch { /* Storage is optional; a failed read/write remains a normal cold load. */ }
 }
+
+/** Drop the temporary first-deck preview (e.g. after saving Discover Hide/interests). */
+export function clearFirstDeck(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.removeItem(FIRST_DECK_KEY);
+  } catch { /* ignore */ }
+}

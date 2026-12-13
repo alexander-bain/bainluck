@@ -430,8 +430,8 @@ describe("the unfurl card refuses the same crown", () => {
 describe("a threshold ladder still names its rung", () => {
   // #6032's production specimen, `/futures/60544511`: a New York temperature
   // ladder where three rungs are graded true because the day cleared all three.
-  // "77° or above won" is TRUE — the rungs are one question at ascending
-  // thresholds and they are ORDERED, so the first true one is a canonical answer.
+  // The rungs are ordered thresholds, so #15366 picks the highest reached rung
+  // (`82° or above`, LADDER[2]) rather than the lowest in serve order.
   // Peers on a field have no order, which is the whole difference.
   const LADDER = [
     { id: 1, name: "77° or above", probability: 1.0, rank: 1, is_winner: true },
@@ -442,7 +442,7 @@ describe("a threshold ladder still names its rung", () => {
   ];
 
   test("🔴 three true rungs still produce a named champion (stored shape)", () => {
-    expect(gradedWinner(LADDER, LADDER[0], "resolved", "quantity")).toBe(LADDER[0]);
+    expect(gradedWinner(LADDER, LADDER[0], "resolved", "quantity")).toBe(LADDER[2]);
   });
 
   test("🔴 and with NO stored shape it is still named — the guard refuses to guess", () => {
@@ -453,12 +453,12 @@ describe("a threshold ladder still names its rung", () => {
     // "77° or above" matches nothing and this ladder classifies as a FIELD. A
     // negative test would strip the crown from exactly the boards the exemption
     // exists for, on every payload the #194 backfill has not reached.
-    expect(gradedWinner(LADDER, LADDER[0], "resolved")).toBe(LADDER[0]);
+    expect(gradedWinner(LADDER, LADDER[0], "resolved")).toBe(LADDER[2]);
   });
 
   test("an unrecognised or unshaped market_type is left alone for the same reason", () => {
-    expect(gradedWinner(LADDER, LADDER[0], "resolved", "unshaped")).toBe(LADDER[0]);
-    expect(gradedWinner(LADDER, LADDER[0], "resolved", "not-a-shape")).toBe(LADDER[0]);
+    expect(gradedWinner(LADDER, LADDER[0], "resolved", "unshaped")).toBe(LADDER[2]);
+    expect(gradedWinner(LADDER, LADDER[0], "resolved", "not-a-shape")).toBe(LADDER[2]);
   });
 
   test("the exemption is the SHAPE, not the plurality — a participation board is still declined", () => {

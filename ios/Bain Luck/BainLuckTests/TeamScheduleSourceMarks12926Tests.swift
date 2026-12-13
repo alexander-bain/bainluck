@@ -187,7 +187,7 @@ final class TeamScheduleSourceMarks12926Tests: XCTestCase {
         let preProb = try XCTUnwrap(resolved.number)
         XCTAssertEqual(preProb, 0.63, accuracy: 0.0001)
         XCTAssertEqual(SourceMarkSheet.headline(resolved.number), "63%")
-        XCTAssertEqual(SourceMarkSheet.method(resolved.mark), "Sportsbooks' price")
+        XCTAssertEqual(SourceMarkSheet.method(resolved.mark), "Sportsbooks' probability")
         XCTAssertEqual(
             SourceMarkSheet.singleUnscaledAttribution(resolved.mark, headline: "63%"),
             "From Sportsbooks"

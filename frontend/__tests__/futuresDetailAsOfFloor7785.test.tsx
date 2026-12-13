@@ -325,6 +325,28 @@ describe("the ranked table's as-of", () => {
     // is not an age this sentence is about. Toronto's 0% two days ago is.
     expect(tableAsOf(html)).toBe("as of Sep 19");
   });
+
+  it("lists venue-graded teams as Out without letting them date an open tournament (#14730)", () => {
+    const html = render(board({
+      id: 69096405,
+      name: "PGL Major Singapore 2026: Winner",
+      source: "polymarket",
+      category: "esports",
+      llm_sport_category: "esports",
+      bookmakers: ["polymarket"],
+      outcome_count: 5,
+      outcomes: [
+        outcome(1, "Team Vitality", 0.6, 1, TODAY),
+        outcome(2, "The MongolZ", 0.4, 2, TODAY),
+        { ...outcome(3, "FaZe", 0, 3, APRIL), resolution_source: "api_settlement" },
+        { ...outcome(4, "Wildcard", null, 4, APRIL), resolution_source: "api_settlement" },
+        outcome(5, "Unverified team", null, 5, APRIL),
+      ],
+    }), "69096405");
+    expect(tableAsOf(html)).toBeNull();
+    expect(html.match(/>Out</g)).toHaveLength(2);
+    expect(html).toContain("1 other: no recent probability");
+  });
 });
 
 describe("the ladder's as-of", () => {

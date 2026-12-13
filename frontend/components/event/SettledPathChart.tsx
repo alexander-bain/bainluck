@@ -19,6 +19,7 @@ import { historyRangeOption, servedPartialHistory } from "@/lib/historyRange";
 import type { FuturesOutcomeHistory } from "@/lib/types";
 import { isSettlementPoint, splitSettlementPoints } from "@/lib/chartSettlementPoints";
 import { FuturesChart } from "@/components/FuturesChart";
+import { FailedReadNotice } from "@/components/FailedReadNotice";
 import ChartRangeChips from "@/components/event/ChartRangeChips";
 import {
   availableRanges,
@@ -61,7 +62,7 @@ export default function SettledPathChart({
   // Widest window — a settled event's path spans the whole run. #232: pass the
   // champion name so /history resolves the winner's line to 1.0 even when the
   // charted source (odds_api winner fields) never graded is_winner and fizzled.
-  const { data, isLoading } = useSWR(
+  const { data, error, isLoading, mutate } = useSWR(
     ["event-settled-path", marketId, championName],
     // #683: `range=full` also reaches recovered archive intervals older than
     // the 8760h window; an older server ignores it and serves exactly 8760h.
@@ -131,6 +132,18 @@ export default function SettledPathChart({
   // #683: a full read that left older prices out still owes the reader that
   // sentence when too few remain to draw; the chart's sparse state carries it.
   const historyWithheld = servedPartialHistory(data);
+  if (!isLoading && error && !data && !historyWithheld) {
+    return (
+      <section id="path" className="bg-surface-card rounded-card shadow-card p-6">
+        <h2 className="text-title-3 font-semibold text-text-primary mb-4">Path to resolution</h2>
+        <FailedReadNotice
+          compact
+          message="Couldn't load."
+          onRetry={() => void mutate()}
+        />
+      </section>
+    );
+  }
   if (!isLoading && !hasHistory && !historyWithheld) return null;
 
   // For a settled event, cap markers at the event end (now-cap doesn't apply).

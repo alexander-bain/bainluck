@@ -95,4 +95,18 @@ final class MacNotificationDelivery10878Tests: XCTestCase {
         XCTAssertEqual(second.selectedTab, .myStuff)
         XCTAssertNil(second.pendingSearchQuery)
     }
+
+    @MainActor
+    func testDailyGameTapOpensDiscoverAndClearsRouteWhenSwitchOff() {
+        let delivery = MacNotificationDelivery10878()
+        let main = MacSceneCommands10878.makeNavigation(initialTab: .feed)
+        main.dailyGameEnabledForTabRouting = false
+        main.pendingRoute = .predictionStats
+
+        delivery.bind(main, permitsBrowsing: true)
+        delivery.receive(.dailyGame)
+
+        XCTAssertEqual(main.selectedTab, .discover)
+        XCTAssertNil(main.pendingRoute)
+    }
 }

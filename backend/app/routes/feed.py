@@ -23,7 +23,7 @@ from collections import Counter
 from collections.abc import Callable, Collection
 from contextlib import suppress
 from datetime import date, datetime, timedelta, timezone
-from functools import lru_cache
+from functools import lru_cache, wraps
 from math import isfinite
 from typing import Any, Optional, Union
 
@@ -43,6 +43,7 @@ from sqlalchemy import (
     values,
     String,
 )
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, defer, selectinload
 from sqlalchemy.orm.attributes import set_committed_value
@@ -54,6 +55,7 @@ from app.dependencies.auth import get_optional_user
 # inside a function body, so there is no import-time cycle to break, and a lazy
 # import here would buy nothing while hiding the dependency from the reader.
 from app.routes.futures import withheld_price_outcome_ids_for_markets
+from app.utils.futures_price_screen import dated_trade_points, project_dated_trade_market
 from app.utils.futures_verified_title import (
     SUPER_BOWL_2027_BOARD_ID,
     SUPER_BOWL_2027_PREVIEW_OUTCOME_LIMIT,
@@ -145,6 +147,7 @@ from app.utils.feed_event_candidates import (
     candidate_window_conditions,
     deduplicated_event_ids,
     event_candidate_ids,
+    sports_tab_event_ids,
 )
 from app.utils.sports_first_page_rails import SCHEDULED_TIPOFF_GRACE
 from app.utils.discover_card_archetypes import classify_discover_card_archetype
@@ -295,6 +298,7 @@ from app.utils.feed_cache import (
     feed_response_cache_key,
     feed_response_cache_ttl,
     feed_response_cache_ttls,
+    get_user_feed_prefs_revision,
     strip_live_and_started_items_for_last_good,
     inert_principal_share_enabled,
     live_stale_ceiling_seconds,
@@ -395,6 +399,7 @@ from app.utils.personalization import (
     compute_event_multiplier,
     compute_futures_multiplier,
     compute_sport_affinity_multiplier,
+    filter_hidden_sport_items,
     followed_sport_categories,
     followed_team_ids_from_ctx,
     is_new_discover_reader,
@@ -2506,6 +2511,7 @@ def apply_discover_display_chain(
     ctx: "PersonalizationContext",
     event_pct: float | None,
     include_events: bool = True,
+    include_futures: bool = True,
     my_teams_only: bool = False,
     sports_mode: bool = False,
     cold_start: bool | None = None,
@@ -2618,6 +2624,17 @@ def apply_discover_display_chain(
     # #4818 — before anything ranks, caps or bundles: a golf winner market that
     # a tournament card in this pool already blends is the same question twice.
     items = _drop_futures_blended_into_tournaments(items)
+
+    # #14346 (Decision 548: A): Hide removes hidden sports from Discover BEFORE
+    # ranking, while followed/local/alma-mater teams and pinned cards remain
+    # visible. Legacy "Nah" (0.0) stays rank-only (#1927).
+    hidden_sport_filtered_count = 0
+    if surface_profile.surface == "discover" and include_futures and ctx is not None:
+        items, hidden_sport_filtered_count = filter_hidden_sport_items(
+            items,
+            ctx=ctx,
+            sport_identity_fn=_keyed_item_sport_identity,
+        )
 
     # === RANK ===
     # Sort by surface-shared score descending, then by recency as tiebreaker.
@@ -3232,6 +3249,7 @@ def apply_discover_display_chain(
 
     return items, {
         "surface": surface_profile.surface,
+        "hidden_sport_filtered_count": hidden_sport_filtered_count,
         "reviewed_filtered_count": reviewed_filtered_count,
         "ladder_refused": ladder_refused_count,
         # None = the pass never ran (a non-Discover surface); a zero `seated`
@@ -4517,6 +4535,18 @@ async def _load_live_sports_size_scores(
             elapsed_ms,
             str(exc)[:200],
         )
+        nested_rolled_back = False
+        if nested is not None:
+            try:
+                await nested.rollback()
+                nested_rolled_back = True
+            except Exception:  # noqa: BLE001 — unwind savepoint GUC + clean any aborted state
+                pass
+            nested = None
+        if not nested_rolled_back or getattr(db, "is_active", True) is False:
+            await _rollback_feed_session_after_stage_error(
+                db, stage="sports_live_size_lookup", exc=exc
+            )
         return {}
     finally:
         if nested is not None:
@@ -4540,7 +4570,30 @@ async def _load_live_sports_size_scores(
     return scores
 
 
+def _is_feed_prewarm(request: Request) -> bool:
+    return bool(
+        getattr(request, "scope", None) and request.scope.get(FEED_PREWARM_SCOPE_KEY)
+    )
+
+
+def _public_feed_response(handler):
+    """Finish every response at the route boundary, including cached pages."""
+
+    @wraps(handler)
+    async def wrapped(response: Response, request: Request, *args, **kwargs):
+        payload = await handler(response, request, *args, **kwargs)
+        if _is_feed_prewarm(request):
+            return payload  # The warmer republishes this as an internal cache entry.
+        from app.utils.container_nfl_leaders_cache import filter_week_leader_cards
+
+        payload = filter_week_leader_cards(payload, time.time())
+        return _finish_trade_backed_feed(payload, refresh=not kwargs.get("debug"))
+
+    return wrapped
+
+
 @router.get("")
+@_public_feed_response
 async def get_feed(
     response: Response,
     request: Request,
@@ -4585,9 +4638,9 @@ async def get_feed(
         None,
         max_length=64,
         description=(
-            "T4-B2/#5102 browsing edition. Pass the `edition` token a previous "
-            "page returned and this page is served in THAT list's order, with "
-            "current prices — so a card does not move or vanish while you "
+            "Browsing edition token. Pass the `edition` token a previous "
+            "page returned and this page is served in that list's order, with "
+            "current probabilities — so a card does not move or vanish while you "
             "scroll. The reply's `edition_status` says what happened: `pinned`, "
             "`expired` (lease ran out), `superseded` (different build or a "
             "sign-in), or `invalidated` (a pinned card left the feed). Only "
@@ -4770,23 +4823,30 @@ async def get_feed(
     # cannot force cold rebuilds (that would be a free DoS lever on the most
     # expensive endpoint we have). Only the in-process beat, which constructs its
     # own Request, can set it.
-    _prewarm_rebuild = bool(
-        getattr(request, "scope", None) and request.scope.get(FEED_PREWARM_SCOPE_KEY)
-    )
+    _prewarm_rebuild = _is_feed_prewarm(request)
 
     async def _finish_feed_payload(payload: dict) -> dict:
-        if not payload.get("items"):
-            return payload
-        from app.routes.title_feed_projection import (
-            project_registered_futures_cards,
-            project_super_bowl_card,
-        )
+        if payload.get("items"):
+            from app.routes.title_feed_projection import (
+                project_registered_futures_cards,
+                project_super_bowl_card,
+            )
+            from app.utils.roundup_containers import (
+                filter_available_read_time_roundups,
+            )
 
-        items = await project_registered_futures_cards(payload["items"])
-        if (mode or "").lower() == "sports":
-            wait_seconds = min(5.0, _feed_budget_remaining_s()) if _prewarm_rebuild else 0.0
-            items = await project_super_bowl_card(items, db, wait_seconds=wait_seconds)
-        return {**payload, "items": items} if items is not payload["items"] else payload
+            items = await project_registered_futures_cards(payload["items"])
+            if (mode or "").lower() == "sports":
+                wait_seconds = min(5.0, _feed_budget_remaining_s()) if _prewarm_rebuild else 0.0
+                items = await project_super_bowl_card(items, db, wait_seconds=wait_seconds)
+            items = await filter_available_read_time_roundups(
+                items,
+                db,
+                now=_request_now,
+            )
+            if items is not payload["items"]:
+                payload = {**payload, "items": items}
+        return payload
 
     # --- LAT-P271 (#2143): the warm rail refreshes its inputs, it does not
     # inherit them -------------------------------------------------------------
@@ -5395,11 +5455,22 @@ async def get_feed(
             machinery=_machinery_cache_mode,
             fun_admission=_fun_admission_enabled,
         )
+        _shared_redis = None
+        try:
+            _shared_redis = await _rc.get_shared_async_redis()
+        except Exception:
+            _shared_redis = None
+        _user_prefs_rev = (
+            await get_user_feed_prefs_revision(feed_user.id, redis=_shared_redis)
+            if feed_user is not None and _shared_redis is not None
+            else None
+        )
         # LAT-P001: shared key builder — the pre-warm beat writes through the
         # SAME function, so a warmed key can never drift from the read key.
         _cache_key = feed_response_cache_key(
             user_id=feed_user.id if feed_user else None,
             session_id=feed_session_id,
+            prefs_rev=_user_prefs_rev,
             **_cache_shape,
         )
         if _prewarm_rebuild:
@@ -5410,7 +5481,8 @@ async def get_feed(
             # if that defaulting changes later.
             request.scope[FEED_PREWARM_KEY_SCOPE_KEY] = _cache_key
         try:
-            _shared_redis = await _rc.get_shared_async_redis()
+            if _shared_redis is None:
+                _shared_redis = await _rc.get_shared_async_redis()
             # LAT-P001: the pre-warm beat must actually BUILD. Going through the
             # normal read would short-circuit on the 300s :stale mirror and return
             # without rebuilding — the warmer would re-publish the same ageing
@@ -5790,8 +5862,11 @@ async def get_feed(
                 session_id=feed_session_id,
                 config=discover_config,
             )
-        except Exception:
+        except Exception as e:
             logger.exception("Personalization context failed — falling back to anonymous")
+            await _rollback_feed_session_after_stage_error(
+                db, stage="personalization", exc=e
+            )
             ctx = PersonalizationContext()
         _previous_at = _record_feed_timing(
             _timings, _started_at, _previous_at, "personalization"
@@ -6678,7 +6753,10 @@ async def get_feed(
                             my_team_sport_keys=my_team_sport_keys,
                             tag_filter=dynamic_tag_filter or None,
                             static_tag_filter=static_tag_filter or None,
-                            sports_mode=(mode or "").lower() == "sports",
+                            # #10001 / #15184: both `mode=sports` and the games-only backfill
+                            # (`include_futures=false`) are schedules/scoreboards, so Discover's
+                            # seen/dismiss suppression must not drop games from either.
+                            sports_mode=((mode or "").lower() == "sports") or not include_futures,
                             # #1480: reuse the reader-independent game readings.
                             share_inputs=True,
                             # #11931: reuse the reader-independent scored events pool.
@@ -6694,6 +6772,9 @@ async def get_feed(
                     if not _events_deadline.expired():
                         logger.error(
                             "Feed: event scoring failed, returning partial feed: %s", e
+                        )
+                        await _rollback_feed_session_after_stage_error(
+                            db, stage="events", exc=e
                         )
                 # Read off the deadline, not the exception: this also catches a
                 # cancellation something inside swallowed — the stage returned,
@@ -6854,6 +6935,9 @@ async def get_feed(
                     if not _golf_deadline.expired():
                         logger.error(
                             "Feed: golf scoring failed, returning partial feed: %s", e
+                        )
+                        await _rollback_feed_session_after_stage_error(
+                            db, stage="golf", exc=e
                         )
                 # Read off the deadline, not the exception (see #10534 above).
                 if _golf_deadline.expired():
@@ -7055,6 +7139,9 @@ async def get_feed(
                     logger.error(
                         "Feed: event-concept scoring failed, partial feed: %s", e
                     )
+                    await _rollback_feed_session_after_stage_error(
+                        db, stage="concepts", exc=e
+                    )
             if _concepts_deadline.expired():
                 _concept_stage_incomplete = "concepts_timeout"
         if _concept_stage_incomplete is not None:
@@ -7088,6 +7175,7 @@ async def get_feed(
         # Degradation is an explicit stage result, never inferred from item count.
         _build_quality = "complete"
         _degraded_reason: str | None = None
+        _primary_base_capture: dict = {}
 
         # Futures scoring draws from the SAME one absolute request budget the
         # singleflight waiter and cold-compute admission consumed above (Queue
@@ -7127,7 +7215,6 @@ async def get_feed(
                     # Queue 305 (#1475): capture the primary pass's loaded, ordered
                     # candidate base so the #1090 broaden re-score can reuse it
                     # instead of re-paying the ~494ms market_load SELECT.
-                    _primary_base_capture: dict = {}
                     # LAT-P105 (#1459): the relaxed config is a pure function of
                     # the strict one, so it is derived BEFORE the pass instead of
                     # after it. That is the whole trick — knowing the broaden
@@ -7164,7 +7251,6 @@ async def get_feed(
                         ),
                         timeout=_futures_budget_s(),
                     )
-
                     # #1090: broaden recall when the post-filter pool collapses. The
                     # Open golf week + summer break strands real, open markets behind
                     # the freshness/no-movement filters that keep the feed lively
@@ -7253,6 +7339,9 @@ async def get_feed(
                     "Feed: futures scoring failed, returning partial feed: %s",
                     e,
                     exc_info=True,
+                )
+                await _rollback_feed_session_after_stage_error(
+                    db, stage="futures", exc=e
                 )
                 _build_quality = "degraded"
                 _degraded_reason = "futures_error"
@@ -7361,6 +7450,7 @@ async def get_feed(
             ctx=ctx,
             event_pct=event_pct,
             include_events=include_events,
+            include_futures=include_futures,
             my_teams_only=my_teams_only,
             sports_mode=_is_sports_mode,
             reviewed_keys=reviewed_keys,
@@ -7378,8 +7468,11 @@ async def get_feed(
         ):
             try:
                 await annotate_game_signals(db, feed_items, now)
-            except Exception:  # noqa: BLE001 — a failed read keeps the pregame/upset reasons (gotcha #42)
+            except Exception as e:  # noqa: BLE001 — a failed read keeps the pregame/upset reasons (gotcha #42)
                 logger.warning("Discover game-reason signals failed; using card values only", exc_info=True)
+                await _rollback_feed_session_after_stage_error(
+                    db, stage="game_signals", exc=e
+                )
             _previous_at = _record_feed_timing(
                 _timings, _started_at, _previous_at, "game_signals"
             )
@@ -7634,6 +7727,72 @@ async def get_feed(
 
             feed_items = defer_odd_cards_from_first_seats(feed_items)
 
+        _is_daily_rotation_discover_deck = (
+            _feed_is_discover_deck(
+                mode=mode,
+                sport=sport,
+                category=category,
+                tags=tags,
+                my_teams_only=my_teams_only,
+                include_events=include_events,
+                include_futures=include_futures,
+            )
+            and not debug
+            and not exclude_reviewed
+        )
+        _daily_rot_today_key: str | None = None
+        if _is_daily_rotation_discover_deck and feed_items:
+            from app.utils.discover_daily_rotation import (
+                DAILY_SNAPSHOT_TTL_SECONDS,
+                apply_discover_daily_rotation,
+                apply_first_page_grouping_cap,
+                build_daily_first_page_snapshot,
+                daily_rotation_day_keys,
+            )
+
+            _daily_rot_today_key, _daily_rot_yesterday_key = daily_rotation_day_keys(now)
+            _yesterday_snapshot = None
+            if _shared_redis is not None:
+                try:
+                    _yday_res = await _rc.bounded_redis_call(
+                        lambda: _shared_redis.get(_daily_rot_yesterday_key)
+                    )
+                    if _yday_res.is_ok and _yday_res.value:
+                        _parsed_yday = _safe_cache_payload(_yday_res.value)
+                        if _parsed_yday is not None:
+                            _yesterday_snapshot = _parsed_yday
+                except Exception:
+                    logger.warning(
+                        "Discover daily rotation: yesterday snapshot read failed; continuing without rotation",
+                        exc_info=True,
+                    )
+            try:
+                feed_items, _daily_rot_meta = apply_discover_daily_rotation(
+                    feed_items,
+                    now=now,
+                    yesterday_snapshot=_yesterday_snapshot,
+                )
+                _previous_at = _record_feed_timing(
+                    _timings, _started_at, _previous_at, "daily_rotation"
+                )
+            except Exception as _rot_exc:
+                logger.warning(
+                    "Discover daily rotation failed (%s: %s); falling back to unrotated list",
+                    type(_rot_exc).__name__,
+                    _rot_exc,
+                    exc_info=True,
+                )
+                try:
+                    feed_items, _ = apply_first_page_grouping_cap(feed_items)
+                except Exception:
+                    logger.debug(
+                        "Discover daily rotation: fallback grouping cap failed",
+                        exc_info=True,
+                    )
+                _previous_at = _record_feed_timing(
+                    _timings, _started_at, _previous_at, "daily_rotation_error"
+                )
+
         # T4-B2 / #5102: the pin, on the BUILD path. Applied to ``feed_items``
         # before the slice below, which is the only placement that works —
         # reordering after the window has been taken would reorder twenty cards
@@ -7728,6 +7887,31 @@ async def get_feed(
         _previous_at = _record_feed_timing(
             _timings, _started_at, _previous_at, "opening_seating"
         )
+        if (
+            _is_daily_rotation_discover_deck
+            and _daily_rot_today_key
+            and _shared_redis is not None
+            and _served_items
+            and ctx == PersonalizationContext()
+            and not _edition_request
+        ):
+            try:
+                _today_snap_json = _json_module.dumps(
+                    build_daily_first_page_snapshot(_served_items, now=now)
+                )
+                await _rc.bounded_redis_call(
+                    lambda: _shared_redis.set(
+                        _daily_rot_today_key,
+                        _today_snap_json,
+                        nx=True,
+                        ex=DAILY_SNAPSHOT_TTL_SECONDS,
+                    )
+                )
+            except Exception:
+                logger.warning(
+                    "Discover daily rotation: today snapshot write failed",
+                    exc_info=True,
+                )
         total = len(_served_items)
         paginated = _served_items[offset : offset + limit]
 
@@ -7893,6 +8077,11 @@ async def get_feed(
             edition_status=_edition_status,
             continuation_start=_continuation_start,
         )
+        if trade_refresh := _primary_base_capture.get("trade_refresh_candidates"):
+            payload["_trade_refresh_candidates"] = trade_refresh
+            payload["_trade_repair_market_ids"] = _primary_base_capture.get(
+                "trade_repair_market_ids", []
+            )
         _edition = payload.get(FEED_EDITION_FIELD)
 
 
@@ -7900,6 +8089,23 @@ async def get_feed(
             payload["my_teams_only"] = True
             if my_team_names:
                 payload["matched_teams"] = my_team_names
+
+        _hidden_sports_filtered_count = int(
+            _chain_meta.get("hidden_sport_filtered_count") or 0
+        )
+        if (
+            _hidden_sports_filtered_count > 0
+            and not my_teams_only
+            and not sport
+            and not category
+            and not tags
+        ):
+            payload["hidden_sports_filtered_count"] = _hidden_sports_filtered_count
+            if total < limit:
+                payload["hidden_sports_notice"] = (
+                    "Some sports are hidden on Discover. Unhide any sport in "
+                    "Preferences \u2192 Your Interests to see more here."
+                )
 
         # Include personalization metadata if authenticated
         if ctx.is_authenticated:
@@ -8730,6 +8936,70 @@ async def _release_cancelled_review_session(
         return "abandoned"
 
 
+def _is_db_session_error(exc: BaseException | None) -> bool:
+    """True when `exc` (or its cause/context chain) is a DB/transport error (#14819)."""
+    from app.utils.db_cancellation import is_query_canceled
+
+    seen: set[int] = set()
+    stack: list[BaseException | None] = [exc]
+    while stack:
+        cur = stack.pop()
+        if cur is None or id(cur) in seen:
+            continue
+        seen.add(id(cur))
+        if isinstance(cur, SQLAlchemyError) or (
+            isinstance(cur, OSError) and not isinstance(cur, TimeoutError)
+        ):
+            return True
+        mod = getattr(type(cur), "__module__", "") or ""
+        if mod.startswith(("asyncpg", "psycopg", "sqlalchemy")):
+            return True
+        if is_query_canceled(cur):
+            return True
+        stack.append(getattr(cur, "__cause__", None))
+        stack.append(getattr(cur, "__context__", None))
+    return False
+
+
+async def _rollback_feed_session_after_stage_error(
+    db: Any, *, stage: str, exc: BaseException | None = None
+) -> None:
+    """Clear an aborted transaction after a non-fatal feed stage fails (#14819).
+
+    Optional/partial feed stages catch SQL and connection errors so the rest of
+    the page can still build, but a failed SQL statement leaves an asyncpg/SA
+    transaction invalidated (`Can't reconnect until invalid transaction is
+    rolled back`) for every subsequent stage on the same session. Skip rollback
+    only when an ordinary non-DB Python/provider exception left the session
+    healthy (`db.is_active` not False and `exc` not a DB/transport error,
+    preserving #10534/#10574). Bound the rollback so cleanup cannot stall the
+    request budget, and keep MagicMock test doubles safe by only awaiting
+    awaitable return values.
+    """
+    if (
+        exc is not None
+        and getattr(db, "is_active", True) is not False
+        and not _is_db_session_error(exc)
+    ):
+        return
+    rollback = getattr(db, "rollback", None)
+    if not callable(rollback):
+        return
+    try:
+        async with asyncio.timeout(_REVIEW_SQL_CLEANUP_BUDGET_S):
+            res = rollback()
+            if inspect.isawaitable(res):
+                await res
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 — cleanup must never mask the stage fallback
+        logger.warning(
+            "Feed: rollback after failed %s stage did not complete (#14819)",
+            stage,
+            exc_info=True,
+        )
+
+
 async def _apply_manual_review_decisions(
     db: AsyncSession,
     feed_items: list[dict],
@@ -8890,6 +9160,30 @@ async def _attach_missing_ground_truth_traces(
         item["db_trace"] = summarize_missing_ground_truth_db_trace(
             item, matches, now=now
         )
+
+
+def _finish_trade_backed_feed(payload: dict, *, refresh: bool) -> dict:
+    """Consider the served page's cards, including when it came from cache."""
+    if not any(key.startswith("_") for key in payload):
+        return payload
+    from app.routes.futures import request_served_trade_refreshes
+    from app.utils.feed_served_markets import market_ids_in_feed_payload
+
+    public_payload = {
+        key: value for key, value in payload.items() if not key.startswith("_")
+    }
+    candidates = payload.get("_trade_refresh_candidates")
+    if refresh and candidates:
+        eligible = set(market_ids_in_feed_payload(public_payload))
+        eligible.update(payload.get("_trade_repair_market_ids") or ())
+        served = {
+            market_id: candidates[str(market_id)]
+            for market_id in sorted(eligible)
+            if str(market_id) in candidates
+        }
+        if served:
+            request_served_trade_refreshes(served)
+    return public_payload
 
 
 def _publish_feed_item(item: dict) -> None:
@@ -13569,6 +13863,7 @@ def _build_personalization_trace(
 #: ``ix_events_status_commence``. Using ``(Event.sport_id + 0).in_(...)`` keeps
 #: Postgres on the time-window index while still filtering inside SQL (#11931).
 _EVENT_SPORT_ID_INDEX_CAP = 8
+SPORTS_TAB_FLOOD_LOG_THRESHOLD = 1000
 
 
 def _set_event_attr_untracked(event: Any, attr: str, value: Any) -> None:
@@ -13651,13 +13946,15 @@ async def _score_events(
     - Static tags (sport, league, tier, etc.) are pushed to SQL via GIN index
     - Dynamic tags (status, signal, timing, etc.) are filtered inline for freshness
 
-    ``sports_mode`` (#10001): the ``mode=sports`` request is the scoreboard, so
-    Discover's seen/dismiss suppression does not run on it. Those sets record
-    what a reader scrolled past or swiped on the DISCOVER deck; applied here
-    they deleted every MLB playoff game Alex had scrolled past there 80 minutes
-    earlier from his iPhone Sports tab, including one that was live and that he
-    had swiped. The sports-mode futures half (`_score_sports_mode_futures`)
-    already reads neither set.
+    ``sports_mode`` (#10001 / #15184): ``mode=sports`` and the games-only
+    backfill (``include_futures=false``) are schedules/scoreboards, so
+    Discover's seen/dismiss suppression does not run on them. Those sets
+    record what a reader scrolled past or swiped on the DISCOVER deck; applied
+    here they deleted every MLB playoff game Alex had scrolled past there 80
+    minutes earlier from his iPhone Sports tab (#10001) and dropped seen NBA
+    Cup semifinals from the Sports tab's games-only backfill (#15184). The
+    sports-mode futures half (`_score_sports_mode_futures`) already reads
+    neither set.
 
     ``share_inputs`` (#1480): the snapshot fallback and the prematch prior are
     read through `principal_independent_cache`, so readers of the same candidate
@@ -13692,7 +13989,8 @@ async def _score_events(
         and _pic.shared_build_ttl_s("events_scored") > 0
     ):
         _events_cache_key = (
-            "v1",
+            "v2",
+            bool(sports_mode),
             sport_filter or "all",
             tuple(sorted(static_tag_filter)) if static_tag_filter else (),
             tuple(sorted(tag_filter)) if tag_filter else (),
@@ -13710,7 +14008,7 @@ async def _score_events(
                     my_teams_only=False,
                     tag_filter=tag_filter,
                     static_tag_filter=static_tag_filter,
-                    sports_mode=True,
+                    sports_mode=sports_mode,
                     projection_budget_s=projection_budget_s,
                     defer_personalization=True,
                     timing_records=timing_records,
@@ -13909,41 +14207,25 @@ async def _score_events(
             )
             query = query.limit(200)  # Safety cap (user's teams only)
         else:
-            # #2065: one ORDER BY + one LIMIT 500 across all three status tiers let a
-            # single tier — and a single SPORT — starve every other one. On
-            # 2026-08-21 it did: 2,911 live `esports` rows resolving to TEN distinct
-            # matchups (mean 291 copies each, zero singletons) took 488 of the 500
-            # slots, so ZERO scheduled and ZERO finished events were admitted and the
-            # feed served one real game, twice.
-            #
-            # Admit ids through an exact-duplicate collapse followed by per-tier
-            # quotas instead. Same total budget (500), same within-tier ordering; the
-            # fix is how the budget is DIVIDED. Still one round trip — the pass is an
-            # inlined subquery, not a second execute.
-            query = query.where(
-                Event.id.in_(
-                    event_candidate_ids(
-                        candidate_conditions, MARQUEE_UPCOMING_SPORT_KEYS
+            # #15300 (Call 266): the Sports tab's games come from the window
+            # without per-tier quotas or a candidate budget cut (duplicates +
+            # proven twins still collapse); Discover keeps its fixed 500-row
+            # tiered candidate budget.
+            if sports_mode:
+                query = query.where(
+                    Event.id.in_(sports_tab_event_ids(candidate_conditions))
+                )
+            else:
+                query = query.where(
+                    Event.id.in_(
+                        event_candidate_ids(
+                            candidate_conditions, MARQUEE_UPCOMING_SPORT_KEYS
+                        )
                     )
                 )
-            )
-            # Retained so ordering downstream of this function is unchanged, and as a
-            # belt-and-braces bound if the quotas are ever edited to sum higher.
             query = query.order_by(
                 case(
-                    # Q438/CERT-1924: live AND started. This tiering is the feed's
-                    # own (finished ranks ABOVE upcoming here, unlike the rails), so
-                    # only the first branch is shared — but it is the branch that
-                    # decides whether a game nobody has kicked off yet enters the
-                    # candidate pool as though it were in progress.
                     (started_live(now), 0),
-                    # live/048 — `suspended` rides with the finished tier, not with
-                    # the `else_` that holds `scheduled`. Tier 2 is sorted by
-                    # commence_time DESC over rows whose times are in the FUTURE, so
-                    # a suspended row (commence_time in the past, by construction)
-                    # would have sorted to the very bottom of it and been the first
-                    # thing the candidate budget cut. Same tier as the Final it
-                    # replaced, so the budget treats it the same way.
                     (
                         Event.status.in_(["completed", "closed", EVENT_SUSPENDED]),
                         1,
@@ -13952,7 +14234,8 @@ async def _score_events(
                 ),
                 Event.commence_time.desc(),
             )
-            query = query.limit(EVENT_CANDIDATE_BUDGET)  # Safety cap (all events)
+            if not sports_mode:
+                query = query.limit(EVENT_CANDIDATE_BUDGET)  # Safety cap (Discover only)
 
         if price_refresh_events is not None:
             # Already-painted exact identities, freshly loaded/folded by price-cards.
@@ -13965,6 +14248,16 @@ async def _score_events(
         else:
             result = await db.execute(query)
             events = result.scalars().all()
+            if (
+                sports_mode
+                and not my_teams_only
+                and len(events) > SPORTS_TAB_FLOOD_LOG_THRESHOLD
+            ):
+                logger.warning(
+                    "sports_tab_window_flood: %d games in window after duplicate collapse (>%d)",
+                    len(events),
+                    SPORTS_TAB_FLOOD_LOG_THRESHOLD,
+                )
             _mark_event_stage("query")
 
         if not events:
@@ -15030,6 +15323,10 @@ async def _score_events(
                 ]
                 for eid, read in _unified_feed.by_id.items()
             }
+        # #14819: expunge ORM Event rows before projected-pair/pregame reads so an
+        # outer rollback in `_attach_card_projected_pairs` never expires `events`
+        # prior to `_attach_pregame_projections` (both read already-loaded fields only).
+        _expunge_feed_orm_rows(db, events)
         await _attach_card_projected_pairs(
             db,
             scored_items,
@@ -15037,6 +15334,29 @@ async def _score_events(
             remaining_s=projection_budget_s() if projection_budget_s else None,
             preloaded_snapshots_by_event=_preloaded_card_snaps,
         )
+        if isinstance(_unified_feed, UnifiedGameReadBatch):
+            from app.utils.aggregation import sportsbooks_sitting_out_live_blend
+            from app.utils.card_projected_pair import withhold_live_projected_score
+            from app.utils.proven_duplicates import FoldedBlendView
+
+            _ev_by_id = {e.id: e for e in events}
+            for _item in scored_items:
+                _data = _item.get("data") if _item.get("type") == "event" else None
+                if not isinstance(_data, dict) or not isinstance(_data.get("current_odds"), dict):
+                    continue
+                _eid = _data.get("id")
+                _ev = _ev_by_id.get(_eid)
+                _read = _unified_feed.by_id.get(_eid)
+                if (
+                    _ev is not None
+                    and _read is not None
+                    and _read.folded_sources is not None
+                    and sportsbooks_sitting_out_live_blend(
+                        FoldedBlendView(_ev, _read.folded_sources),
+                        _data.get("status"),
+                    )
+                ):
+                    withhold_live_projected_score(_data["current_odds"])
         # #11296 — a finished card's pregame projection, by the same served status,
         # so no card carries both pairs, under its own bound inside what is left
         # AFTER the pair read (see `_attach_pregame_projections`).
@@ -15046,7 +15366,6 @@ async def _score_events(
             events,
             remaining_s=projection_budget_s() if projection_budget_s else None,
         )
-        _expunge_feed_orm_rows(db, events)
         _mark_event_stage("projections")
 
     if _defer_pers:
@@ -15094,17 +15413,28 @@ async def _score_events(
                 personalized_score = max(personalized_score, 35)
 
             is_low_affinity = any("sport_suppress" in r for r in p_result.reasons)
-            if is_low_affinity and not my_teams_only and day_events is None:
-                min_score = 55
-            elif my_teams_only or day_events is not None:
+            # #15300: live games in small/tier-4 leagues with thin_data or flat_line
+            # richness penalties can carry negative base_score (-5..-20); Call 266
+            # forbids score/rank from dropping games on sports_mode (and my_teams /
+            # day_events never gate on admission_score either).
+            skip_min_score_gate = (
+                my_teams_only or day_events is not None or sports_mode
+            )
+            if skip_min_score_gate:
                 min_score = 0
+            elif is_low_affinity:
+                min_score = 55
             elif p_result.is_personalized and p_result.multiplier >= 1.0:
                 min_score = 10
             else:
                 min_score = 30
 
             admission_score = _discover_admission_score(base_score, p_result)
-            if price_refresh_events is None and admission_score < min_score:
+            if (
+                price_refresh_events is None
+                and not skip_min_score_gate
+                and admission_score < min_score
+            ):
                 continue
 
             _rank_score = max(
@@ -15230,8 +15560,11 @@ async def _attach_card_projected_pairs(
             pairs = await read_card_projected_pairs_bounded(
                 db, cards, timeout_ms=timeout_ms
             )
-    except Exception:  # noqa: BLE001 — see the docstring
+    except Exception as e:  # noqa: BLE001 — see the docstring
         logger.exception("Feed: projected-pair read failed; cards keep no pair")
+        await _rollback_feed_session_after_stage_error(
+            db, stage="projected_pairs", exc=e
+        )
         return
     for item in items:
         data = item.get("data") if item.get("type") == "event" else None
@@ -15618,9 +15951,18 @@ async def _score_sports_mode_futures(
         # #11493: and the open-field legs the venue has graded out — the twin read.
         graded_out_legs = await graded_out_leg_ids_by_market(db, markets)
         _mark_sf_stage("out_legs")
+        from app.utils.container_member_rendered_percent import (
+            apply_board_member_rendered_percents,
+            load_board_member_rendered_percents,
+        )
+
+        member_rps_by_market = await load_board_member_rendered_percents(db, markets)
+        _mark_sf_stage("member_rendered_percents")
 
         scored_items: list[dict] = []
     for market in markets:
+        price_screen = withheld_by_market.get(market.id)
+        market = project_dated_trade_market(market, price_screen)
         # --- Staleness/settlement filters (same as _score_futures) ---
         if market.resolution_date:
             res_dt = _utc(market.resolution_date)
@@ -15684,6 +16026,7 @@ async def _score_sports_mode_futures(
             withheld_by_market.get(market.id),
             stale_ids=_stale_ids,
         )
+        field_complete = not _field_incomplete and not dated_trade_points(price_screen)
         _had_legs = bool(sorted_outcomes)
         sorted_outcomes = _drop_withheld_price_legs(
             market, sorted_outcomes, withheld_by_market.get(market.id)
@@ -15949,7 +16292,7 @@ async def _score_sports_mode_futures(
             card_outcomes,
             market.name,
             mutually_exclusive=_market_exclusivity(market),
-            field_complete=not _field_incomplete,
+            field_complete=field_complete,
             market=market,
         )
         display_leader_prob = _scale_display_probability(leader_prob, _display_scale)
@@ -15969,7 +16312,7 @@ async def _score_sports_mode_futures(
                 }
                 for o in card_outcomes
             ],
-            field_complete=not _field_incomplete,
+            field_complete=field_complete,
             now=now,
         )
 
@@ -16116,12 +16459,15 @@ async def _score_sports_mode_futures(
             card_outcomes,
             market.name,
             mutually_exclusive=_market_exclusivity(market),
-            field_complete=not _field_incomplete,
+            field_complete=field_complete,
             market=market,
         )
         mark_futures_card_rows(market, top_outcomes_data)
         _full_field_rendered = bool(top_outcomes_data) and all(
             o.get("rendered_percent") is not None for o in top_outcomes_data
+        )
+        apply_board_member_rendered_percents(
+            top_outcomes_data, member_rps_by_market.get(market.id)
         )
         # #2088 criterion 3: the printed percents and the reason they may not total
         # 100. AFTER the scale, so the rule is applied to the displayed basis.
@@ -16356,7 +16702,7 @@ async def _score_sports_mode_futures(
         _annotate_distribution_allocations(
             discover_card, card_outcomes, market.name,
             mutually_exclusive=_market_exclusivity(market),
-            field_complete=not _field_incomplete,
+            field_complete=field_complete,
             market=market,
         )
 
@@ -17317,16 +17663,19 @@ async def _score_futures(
             # shared-cache MISS, so the cost is per BUILD, never per card — the
             # per-card query on `/api/feed` that decision (b) forbids.
             #
-            # Four queries at most whatever the pool size, not two per board:
-            # both database arms are `IN`-list reads keyed on a bookmaker, so
-            # `withheld_price_outcome_ids_for_markets` batches the Kalshi arm to
-            # one call and the midpoint arm to one per venue. See its docstring.
-            plain_rows = _futures_snapshot.to_plain(
-                loaded,
-                withheld_by_market=await withheld_price_outcome_ids_for_markets(
-                    db, loaded
-                ),
-            )
+            withheld = await withheld_price_outcome_ids_for_markets(db, loaded)
+            plain_rows = _futures_snapshot.to_plain(loaded, withheld_by_market=withheld)
+            trade_screens = {
+                mid: screen for mid, screen in withheld.items()
+                if getattr(screen, "refresh", None)
+            }
+            if trade_screens:
+                plain_rows["trade_refresh_candidates"] = {
+                    str(mid): screen.refresh for mid, screen in trade_screens.items()
+                }
+                plain_rows["trade_repair_market_ids"] = sorted(
+                    mid for mid, screen in trade_screens.items() if screen.needs_repair
+                )
             outcome_rows = [
                 outcome
                 for market in loaded
@@ -17379,6 +17728,12 @@ async def _score_futures(
         if capture_base is not None:
             capture_base["markets"] = markets
             capture_base["curator_ids"] = set(external_curator_recall_ids)
+            capture_base["trade_repair_market_ids"] = _snapshot_payload.get(
+                "trade_repair_market_ids", []
+            )
+            capture_base["trade_refresh_candidates"] = _snapshot_payload.get(
+                "trade_refresh_candidates"
+            )
             capture_base["fun_admission_ids"] = set(fun_admission_ids)
 
     if not markets:
@@ -17494,6 +17849,13 @@ async def _score_futures(
             _interestingness_cache = None
             _interestingness_blend_weight = 0.0
     mark_timing("interestingness_cache")
+    from app.utils.container_member_rendered_percent import (
+        apply_board_member_rendered_percents,
+        load_board_member_rendered_percents,
+    )
+
+    member_rps_by_market = await load_board_member_rendered_percents(db, markets)
+    mark_timing("member_rendered_percents")
 
     scored_items: list[dict] = []
     # LAT-P105: the strict subset, populated only on the fused path.
@@ -17710,6 +18072,9 @@ async def _score_futures(
             _field_incomplete = _field_has_withheld_legs(
                 market, sorted_outcomes, stale_ids=_stale_ids
             )
+            field_complete = not _field_incomplete and not market.__dict__.get(
+                "has_dated_trade_prices", False
+            )
             _had_legs = bool(sorted_outcomes)
             sorted_outcomes = _drop_withheld_price_legs(market, sorted_outcomes)
             # #7586: the page refuses every leg, so there is no card to serve.
@@ -17866,7 +18231,7 @@ async def _score_futures(
                 card_outcomes,
                 market.name,
                 mutually_exclusive=_market_exclusivity(market),
-                field_complete=not _field_incomplete,
+                field_complete=field_complete,
                 market=market,
             )
             display_leader_prob = _scale_display_probability(leader_prob, _display_scale)
@@ -17886,7 +18251,7 @@ async def _score_futures(
                     }
                     for o in card_outcomes
                 ],
-                field_complete=not _field_incomplete,
+                field_complete=field_complete,
                 now=now,
             )
 
@@ -18139,12 +18504,15 @@ async def _score_futures(
                 card_outcomes,
                 market.name,
                 mutually_exclusive=_market_exclusivity(market),
-                field_complete=not _field_incomplete,
+                field_complete=field_complete,
                 market=market,
             )
             mark_futures_card_rows(market, top_outcomes_data)
             _full_field_rendered = bool(top_outcomes_data) and all(
                 o.get("rendered_percent") is not None for o in top_outcomes_data
+            )
+            apply_board_member_rendered_percents(
+                top_outcomes_data, member_rps_by_market.get(market.id)
             )
             # #2088 criterion 3: the printed percents and the reason they may not
             # total 100. AFTER the scale, so the rule sees the displayed basis.
@@ -18719,7 +19087,7 @@ async def _score_futures(
             _annotate_distribution_allocations(
                 discover_card, card_outcomes, market.name,
                 mutually_exclusive=_market_exclusivity(market),
-                field_complete=not _field_incomplete,
+                field_complete=field_complete,
                 market=market,
             )
 
@@ -19544,6 +19912,9 @@ async def _score_golf_tournaments(
         raise
     except Exception as e:
         logger.warning("Feed: failed to load golf base: %s", e)
+        await _rollback_feed_session_after_stage_error(
+            db, stage="golf_base", exc=e
+        )
         # The base could not be consulted at all — a truthful, allowlisted signal.
         if provenance_sink is not None:
             provenance_sink["golf"] = "unavailable"
@@ -20286,6 +20657,9 @@ async def _resolve_concept_champion(db: AsyncSession, key: str) -> Optional[dict
         return {"winner": name, "result_summary": None}
     except Exception as e:  # never break the feed for a recap flourish
         logger.warning("Feed: failed to resolve concept champion for %s: %s", key, e)
+        await _rollback_feed_session_after_stage_error(
+            db, stage="concept_champion", exc=e
+        )
         return None
 
 

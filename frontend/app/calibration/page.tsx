@@ -3236,7 +3236,7 @@ export default function CalibrationPage() {
               different words, so it passed every arm. The guard added beside
               those bans the CLAIM SHAPE and is keyed on the payload, so it goes
               quiet only if the asymmetry is actually closed. */}
-          <li data-population-sources={populationProviderNames}><strong className="text-text-primary">What&rsquo;s included?</strong> {data.total_outcomes.toLocaleString()} resolved outcomes{data.date_range?.start && data.date_range?.end ? ` from ${monthYear(data.date_range.start)}–${monthYear(data.date_range.end)}` : ""}{populationProviderNames ? ` across ${populationProviderNames}` : ""}. That published total is lower than the raw resolved-outcome count because we exclude markets that can&rsquo;t form an honest prediction &mdash; see the exclusions below. A price without participants isn&rsquo;t a prediction, so never-traded outcomes are excluded &mdash; completely on Kalshi, and on Polymarket only near its 50% stand-in price, which leaves some of them still counted.{refreshClause ? ` ${refreshClause}` : ""}</li>
+          <li data-population-sources={populationProviderNames}><strong className="text-text-primary">What&rsquo;s included?</strong> {data.total_outcomes.toLocaleString()} resolved outcomes{data.date_range?.start && data.date_range?.end ? ` from ${monthYear(data.date_range.start)}–${monthYear(data.date_range.end)}` : ""}{populationProviderNames ? ` across ${populationProviderNames}` : ""}. That published total is lower than the raw resolved-outcome count because we exclude markets that can&rsquo;t form an honest prediction &mdash; see the exclusions below. A probability without participants isn&rsquo;t a prediction, so never-traded outcomes are excluded &mdash; completely on Kalshi, and on Polymarket only near its 50% stand-in probability, which leaves some of them still counted.{refreshClause ? ` ${refreshClause}` : ""}</li>
           {/* CAL-P1217 — the exclusions stop being a handful of named rules and
               become an accounting a reader can add up.
               *
@@ -3546,8 +3546,8 @@ export default function CalibrationPage() {
                   own vocabulary, written for a reviewer. */}
               <strong className="text-text-primary">Never-traded outcomes are handled differently by source.</strong>{" "}
               Kalshi leaves out <em>every</em> outcome that never traded. Polymarket leaves out only the
-              never-traded outcomes sitting near 50%, the stand-in price Polymarket shows before anyone
-              trades. So a Polymarket outcome that never traded but is priced away from 50% is still counted.{" "}
+              never-traded outcomes sitting near 50%, the stand-in probability Polymarket shows before anyone
+              trades. So a Polymarket outcome that never traded but sits away from 50% is still counted.{" "}
               <span className="text-text-muted">
                 {data.exclusion_symmetry.poly_never_traded_excluded_by_band.toLocaleString()} never-traded Polymarket
                 outcomes are left out this way; {data.exclusion_symmetry.poly_never_traded_in_curve.toLocaleString()} are

@@ -9,6 +9,7 @@ import type {
   FeedItem,
   FeedThemeCollectionRef,
 } from "@/lib/types";
+import { publicContainerSlug } from "@/lib/collections";
 import { BundleActionBar } from "./BundleActionBar";
 import { BundleHeader } from "./BundleHeader";
 import { bundleExpandLabel, bundleSeatCount } from "./constants";
@@ -142,10 +143,13 @@ export function ThemeBundleCard({
           model={deadlineModel}
           items={items}
           title={title}
-          sharedQuestion={sharedQuestion}
+          sharedQuestion={collection?.shortName || collection?.name || sharedQuestion}
           storyKey={storyKey}
           setId={setId ?? bundleId ?? storyKey}
           positionIndex={positionIndex}
+          sharePath={collection?.href ?? null}
+          shareContentType={collection ? "collection" : "futures"}
+          shareItemId={collection ? publicContainerSlug(collectionRef?.slug ?? setId ?? bundleId ?? "") : null}
           onDismiss={onDismiss}
         />
       );
@@ -247,10 +251,14 @@ export function ThemeBundleCard({
       <BundleActionBar
         items={items}
         title={title}
-        sharedQuestion={sharedQuestion}
+        sharedQuestion={collection?.shortName || collection?.name || sharedQuestion}
         storyKey={storyKey}
         setId={setId ?? bundleId ?? storyKey}
         positionIndex={positionIndex}
+        sharePath={collection?.href ?? null}
+        shareContentType={collection ? "collection" : "futures"}
+        shareItemId={collection ? publicContainerSlug(collectionRef?.slug ?? setId ?? bundleId ?? "") : null}
+        isSingleComparison={Boolean(collection?.shortName)}
         onDismiss={onDismiss}
       />
     </div>

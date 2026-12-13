@@ -16,7 +16,7 @@ test("fresh route metadata becomes accessible canonical controls with an explici
   const navigation = await fetchCollectionWeekNavigation(slug);
   expect(global.fetch).toHaveBeenCalledWith(`http://fixture.invalid/api/containers/${slug}/week-navigation`, { cache: "no-store", signal: undefined });
   const html = renderToStaticMarkup(<CollectionWeekLinks navigation={navigation} />);
-  expect(html).toContain('href="/collections/nfl-2026-week-6"');
+  expect(html).toContain('href="/containers/nfl-2026-week-6"');
   expect(html).toContain('aria-label="Next available week: NFL 2026 · Week 6"');
   expect(html).toContain("Previous available week"); expect(html).not.toContain("Week 5");
 });

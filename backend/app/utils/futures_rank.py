@@ -113,14 +113,17 @@ every loser onto one number.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Any, Callable, Optional
 
 from sqlalchemy import func, select, update
 
 from app.models.models import FuturesOutcome
 
 __all__ = [
+    "execute_rerank_with_tracking",
     "field_rank_expr",
     "rerank_market_field_stmt",
+    "rerank_market_fields_skip_locked_with_skipped_stmt",
     "rerank_market_fields_stmt",
 ]
 
@@ -147,7 +150,7 @@ def field_rank_expr():
     )
 
 
-def rerank_market_fields_stmt(market_ids: Sequence[int]):
+def rerank_market_fields_stmt(market_ids: Sequence[int], *, skip_locked: bool = False):
     """The same re-derivation, for several markets in ONE statement.
 
     ``PARTITION BY market_id`` is what makes this the same rule and not a second
@@ -163,6 +166,11 @@ def rerank_market_fields_stmt(market_ids: Sequence[int]):
     legs live on several market rows; both would otherwise pay one round trip per
     market on a hot path.
 
+    When ``skip_locked=True``, only legs whose stored rank disagrees with the
+    field are locked ``FOR NO KEY UPDATE OF ... SKIP LOCKED`` so a concurrent
+    writer holding another leg of the same market never stalls or times out
+    this flush (#14775).
+
     An empty list is a no-op (SQLAlchemy compiles ``IN ()`` to a false
     predicate), so a caller never has to guard the call — which matters, because
     the flush that wrote nothing is the common case on a quiet book.
@@ -176,6 +184,22 @@ def rerank_market_fields_stmt(market_ids: Sequence[int]):
         .subquery("field_rank")
     )
 
+    if skip_locked:
+        held = FuturesOutcome.__table__.alias("rank_lockable")
+        todo = (
+            select(held.c.id.label("id"), ranked.c.rnk)
+            .join(ranked, ranked.c.id == held.c.id)
+            .where(held.c.rank.is_distinct_from(ranked.c.rnk))
+            .with_for_update(of=held, skip_locked=True, key_share=True)
+            .cte("rank_todo")
+        )
+        return (
+            update(FuturesOutcome)
+            .where(FuturesOutcome.id == todo.c.id)
+            .values(rank=todo.c.rnk)
+            .execution_options(synchronize_session=False)
+        )
+
     return (
         update(FuturesOutcome)
         .where(FuturesOutcome.id == ranked.c.id)
@@ -183,6 +207,9 @@ def rerank_market_fields_stmt(market_ids: Sequence[int]):
         .values(rank=ranked.c.rnk)
         .execution_options(synchronize_session=False)
     )
+
+
+rerank_market_fields_stmt._supports_skip_locked = True
 
 
 def rerank_market_field_stmt(market_id: int):
@@ -210,25 +237,102 @@ def rerank_market_field_skip_locked_stmt(market_id: int):
     the next pass. The ordering is :func:`field_rank_expr`, the guard is
     ``IS DISTINCT FROM``, so this is the rule above and not a second opinion.
     """
+    return rerank_market_fields_stmt([market_id], skip_locked=True)
+
+
+def rerank_market_fields_skip_locked_with_skipped_stmt(market_ids: Sequence[int]):
+    """Skip-locked whole-field rerank returning per-stale-row skip flags (#12281/#14790).
+
+    Uses :func:`field_rank_expr` in one PostgreSQL CTE round-trip:
+    ``rank_stale`` finds every row whose stored ``rank`` disagrees with the field,
+    ``rank_locked`` locks only unlocked stale rows ``FOR NO KEY UPDATE OF ... SKIP LOCKED``,
+    ``rank_updated`` updates those unlocked rows, and the final ``LEFT OUTER JOIN``
+    reports each stale row with ``skipped = (rank_updated.id IS NULL)`` so callers
+    know which markets still have a held sibling leg to retry once the lock clears.
+    """
     ranked = (
         select(
             FuturesOutcome.id.label("id"),
+            FuturesOutcome.market_id.label("market_id"),
             field_rank_expr().label("rnk"),
         )
-        .where(FuturesOutcome.market_id == market_id)
-        .subquery("field_rank")
+        .where(FuturesOutcome.market_id.in_(market_ids))
+        .cte("field_rank")
     )
-    held = FuturesOutcome.__table__.alias("rank_lockable")
-    todo = (
-        select(held.c.id.label("id"), ranked.c.rnk)
-        .join(ranked, ranked.c.id == held.c.id)
-        .where(held.c.rank.is_distinct_from(ranked.c.rnk))
-        .with_for_update(of=held, skip_locked=True, key_share=True)
-        .cte("rank_todo")
+    stale = (
+        select(
+            FuturesOutcome.id.label("id"),
+            FuturesOutcome.market_id.label("market_id"),
+            ranked.c.rnk.label("rnk"),
+        )
+        .join(ranked, ranked.c.id == FuturesOutcome.id)
+        .where(FuturesOutcome.rank.is_distinct_from(ranked.c.rnk))
+        .cte("rank_stale")
+    )
+    lockable = FuturesOutcome.__table__.alias("rank_lockable")
+    locked = (
+        select(
+            lockable.c.id.label("id"),
+            stale.c.rnk.label("rnk"),
+        )
+        .join(stale, stale.c.id == lockable.c.id)
+        .with_for_update(of=lockable, skip_locked=True, key_share=True)
+        .cte("rank_locked")
+    )
+    updated = (
+        update(FuturesOutcome)
+        .where(FuturesOutcome.id == locked.c.id)
+        .values(rank=locked.c.rnk)
+        .returning(
+            FuturesOutcome.id.label("id"),
+            FuturesOutcome.market_id.label("market_id"),
+        )
+        .cte("rank_updated")
     )
     return (
-        update(FuturesOutcome)
-        .where(FuturesOutcome.id == todo.c.id)
-        .values(rank=todo.c.rnk)
-        .execution_options(synchronize_session=False)
+        select(
+            stale.c.id.label("id"),
+            stale.c.market_id.label("market_id"),
+            updated.c.id.is_(None).label("skipped"),
+        )
+        .outerjoin(updated, updated.c.id == stale.c.id)
     )
+
+
+async def execute_rerank_with_tracking(
+    session: Any,
+    market_ids: Sequence[int],
+    *,
+    skip_locked: bool = False,
+    blocking_execution: Optional[Callable[[Sequence[int]], tuple[Any, dict[str, Any]]]] = None,
+    skip_tracking_execution: Optional[
+        Callable[[Sequence[int]], tuple[Any, dict[str, Any]]]
+    ] = None,
+) -> tuple[int, set[int]]:
+    """Run whole-field rerank on ``market_ids`` and return ``(updated_count, skipped_market_ids)``."""
+    ids = [int(mid) for mid in market_ids]
+    if not ids:
+        return 0, set()
+    bind = getattr(session, "bind", None)
+    is_pg = getattr(getattr(bind, "dialect", None), "name", None) == "postgresql"
+    if skip_locked and is_pg:
+        if skip_tracking_execution is not None:
+            stmt, params = skip_tracking_execution(ids)
+            res = await session.execute(stmt, params)
+        else:
+            res = await session.execute(
+                rerank_market_fields_skip_locked_with_skipped_stmt(ids)
+            )
+        mappings_fn = getattr(res, "mappings", None)
+        if callable(mappings_fn):
+            rows = list(mappings_fn().all())
+            updated = sum(1 for row in rows if not row["skipped"])
+            skipped_markets = {int(row["market_id"]) for row in rows if row["skipped"]}
+            return updated, skipped_markets
+        return int(getattr(res, "rowcount", 0) or 0), set()
+    if blocking_execution is not None:
+        stmt, params = blocking_execution(ids)
+        res = await session.execute(stmt, params)
+    else:
+        res = await session.execute(rerank_market_fields_stmt(ids, skip_locked=skip_locked))
+    return int(getattr(res, "rowcount", 0) or 0), set()

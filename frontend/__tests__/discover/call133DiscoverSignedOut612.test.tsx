@@ -132,8 +132,10 @@ describe("Decision 612 / Call 133 — signed-out Discover Like invites + dismiss
     expect(localStorage.length).toBe(0);
     expect(host.querySelector('[data-testid="bundle-101"]')).not.toBeNull();
 
-    // Close invite via "Not now"
-    const notNowBtn = [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Not now");
+    // Close invite via unified #14536 "Not now · keep in this browser" button
+    const notNowBtn = [...host.querySelectorAll("button")].find(
+      (b) => b.textContent?.trim() === "Not now · keep in this browser",
+    );
     await act(async () => {
       notNowBtn?.click();
     });
@@ -146,12 +148,15 @@ describe("Decision 612 / Call 133 — signed-out Discover Like invites + dismiss
     });
     expect(host.querySelector('[data-testid="bundle-101"]')).toBeNull();
     expect(host.querySelector('[data-testid="discover-sign-in-invite"]')).not.toBeNull();
-    expect(localStorage.length).toBe(0);
+    expect(localStorage.getItem("discover_interaction_profile_v1")).toBeNull();
+    expect(localStorage.getItem("discover_has_swiped")).toBeNull();
     expect(recordDiscoverInteraction).not.toHaveBeenCalled();
     expect(sendDiscoverInteraction).not.toHaveBeenCalled();
 
-    // Close invite via "Not now"
-    const notNow2 = [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Not now");
+    // Close invite via unified #14536 "Not now · keep in this browser" button
+    const notNow2 = [...host.querySelectorAll("button")].find(
+      (b) => b.textContent?.trim() === "Not now · keep in this browser",
+    );
     await act(async () => {
       notNow2?.click();
     });
@@ -164,6 +169,7 @@ describe("Decision 612 / Call 133 — signed-out Discover Like invites + dismiss
     });
     expect(host.querySelector('[data-testid="bundle-102"]')).toBeNull();
     expect(host.querySelector('[data-testid="discover-sign-in-invite"]')).toBeNull();
-    expect(localStorage.length).toBe(0);
+    expect(localStorage.getItem("discover_interaction_profile_v1")).toBeNull();
+    expect(localStorage.getItem("discover_has_swiped")).toBeNull();
   });
 });

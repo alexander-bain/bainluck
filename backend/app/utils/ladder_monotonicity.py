@@ -858,6 +858,16 @@ _CUMULATIVE_POST_RE = re.compile(
     rf"\s?(?P<unit>bn|[kmbt])?\b%?(?P<affix>{_AFFIX})\s*"
     r"or\s+(?P<word>above|higher|more|greater|over|below|lower|less|under)\s*$", re.I)
 
+#: ``20.5+ passing TDs``, ``3,299.5+ passing yards`` — a bare ``X+`` threshold
+#: with a trailing inert unit (#15189). Separated from :data:`PLUS_BRACKET_RE`
+#: so bare ``X+`` callers keep their contract while threshold boards carrying
+#: unit suffixes sort and validate monotonically.
+_CUMULATIVE_PLUS_RE = re.compile(
+    rf"^\s*\$?\s*(?P<val>\d[\d,]*(?:\.\d+)?)\s?(?P<unit>bn|[kmbt])?\s*\+"
+    rf"(?P<affix>{_AFFIX})\s*$",
+    re.I,
+)
+
 _POST_DOWN = {"below", "lower", "less", "under"}
 
 
@@ -1277,6 +1287,13 @@ def _cumulative_leg_parts(
     if plus is not None:
         _, value, direction = plus
         return value, direction, ""
+    m = _CUMULATIVE_PLUS_RE.match(text)
+    if m and _affix_is_inert(m.group("affix")):
+        return (
+            _magnitude(m.group("val"), m.group("unit")),
+            DEC,
+            _affix_key(m.group("affix")),
+        )
     if dates:
         dated = _cumulative_date_leg_parts(text)
         if dated is not None:

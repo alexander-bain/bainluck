@@ -14,9 +14,11 @@ struct MyStuffView: View {
     @StateObject private var vm: MyStuffViewModel
     @StateObject private var pinContent: SavedPinContentViewModel
     @StateObject private var landingVM: MyStuffLandingViewModel295A
+    @ObservedObject private var dailyLabelingStore14562 = DailyLabelingStore14562.shared
     @State private var predictionStats: PredictionStats?
     @State private var path: NavigationPath
     @State private var showOnboarding = false
+    @AppStorage(FirstRunStorageKeys212A.earnedSignInDismissedKey) private var earnedSignInDismissed = false
     @State private var showPinManagement = false
     @State private var checklistStepToOpen364A: FirstRunChecklistRowID364A? = nil
     /// Width available to the iPad card grid (#3709), kept so `DiscoverMasonry`
@@ -101,19 +103,14 @@ struct MyStuffView: View {
     }
     #endif
 
-    /// Whether the gear that leads to Preferences — and so to Delete Account —
-    /// is offered. Being signed in is the whole test.
+    /// Whether the gear that leads to Preferences is offered.
     ///
-    /// This used to also require `onboardingCompleted`, and on iPhone the gear
-    /// is the ONLY route to Preferences (there is no Preferences tab; iPad has
-    /// a sidebar item instead). So a freshly created account that had not
-    /// finished onboarding could not reach account deletion at all — which is
-    /// what App Review found on 2026-05-25 under Guideline 5.1.1(v) (#678).
-    /// `onboardingCompleted` is taken as a parameter deliberately: it is the
-    /// thing that must NOT matter, and a caller passing either value gets the
-    /// same answer.
+    /// Signed-in players reach Preferences (and Delete Account, #678) regardless of
+    /// `onboardingCompleted`; signed-out guests also reach Preferences here (`#15394`) so they can
+    /// turn off device-local settings like Daily reminder, while account-only actions (Delete Account,
+    /// Morning Digest, teams) remain hidden in `PreferencesView` when nobody is signed in.
     static func showsSettingsEntry(isAuthenticated: Bool, onboardingCompleted: Bool) -> Bool {
-        isAuthenticated
+        true
     }
 
     static let signInMaxWidth: CGFloat = 560
@@ -321,6 +318,9 @@ struct MyStuffView: View {
                             isAuthenticated: authManager.isAuthenticated
                         ),
                         isWaitingForSessionOrFeed14107: isWaitingForInitialSessionOrFeed295A,
+                        isSigningIn212A: authManager.isSigningIn,
+                        signInErrorMessage212A: authManager.error,
+                        onClearSignInError212A: { authManager.error = nil },
                         onAppleSignIn212A: { authManager.signInWithApple() },
                         onGoogleSignIn212A: { authManager.signInWithGoogle() },
                         showsChecklistBanner364A: true,
@@ -334,7 +334,10 @@ struct MyStuffView: View {
                         onRemovePin14337: { pin in
                             pinManager.togglePin(type: pin.type, id: pin.value)
                             landingVM.removeCommittedPin14337(pin)
-                        }
+                        },
+                        showsDailyLabeling14562: authManager.isListedLabeler,
+                        dailyLabelingRemainingCount14562: dailyLabelingStore14562.remainingDailyCount,
+                        dailyLabelingStreak14562: dailyLabelingStore14562.dailyStreak
                     )
                     .onAppear {
                         let hasStrip = hasTopStripForInitialLock14460
@@ -511,13 +514,10 @@ struct MyStuffView: View {
             .navigationBarTitleDisplayMode(myStuffTitleDisplayMode)
             #endif
             .toolbar {
-                // Gated on being SIGNED IN and nothing else. It used to also
-                // require `onboardingCompleted`, which on iPhone hid the only
-                // route to Preferences — and so the only route to Delete
-                // Account — from exactly the account App Review creates: a
-                // brand-new sign-in that has not finished onboarding. That is
-                // the "no option to initiate account deletion was found" of
-                // the May 25 rejection (Guideline 5.1.1(v), #678).
+                // Offered regardless of auth or onboardingCompleted: signed-in accounts
+                // (even before onboarding completes) can reach Delete Account (#678), and
+                // guests can reach device-local settings such as Daily reminder off (#15394)
+                // while account-only rows stay hidden inside PreferencesView.
                 if Self.showsSettingsEntry(
                     isAuthenticated: authManager.isAuthenticated,
                     onboardingCompleted: authManager.user?.onboardingCompleted == true
@@ -569,6 +569,9 @@ struct MyStuffView: View {
             checklistStore.syncFollowCount(nonSetCount, markFollowCompleted: nonSetCount > 0)
             checklistStore.syncAuthState(isAuthenticated: authManager.isAuthenticated)
             checklistStore.syncAlertsState(isEnabled: GameAlertsPreference13083.shared.isEnabled)
+            if authManager.isListedLabeler && dailyLabelingStore14562.batches.isEmpty {
+                Task { await dailyLabelingStore14562.refreshIfListedLabeler(true) }
+            }
         }
         .onChange(of: followManager.nonFirstRunSetFollowCount14488) { _, newCount in
             checklistStore.syncFollowCount(newCount, markFollowCompleted: newCount > 0)
@@ -633,118 +636,43 @@ struct MyStuffView: View {
         )
     }
 
-    // MARK: - State 1: Sign In
+    // MARK: - State 1: Sign In (Place 2: Empty Signed-Out My Stuff)
 
     private var signInView: some View {
         ScrollView {
-            VStack(spacing: 32) {
+            VStack(spacing: 16) {
                 VStack(spacing: 8) {
                     managePinsHeaderRow13661
                     SiriProbabilityTip12315()
                 }
                 pinnedStack
-                    .padding(.top, 8)
-                VStack(spacing: 12) {
-                    BainLuckMarkView(size: 48)
-                    // #6501: the headline is the loudest half of the pitch, and
-                    // it led with the surface `ReleaseSurfaces` switched off.
-                    // The two perks below that survive the flag are teams and
-                    // the feed, so that is what the headline promises.
-                    Text(ReleaseSurfaces.predictionsExperienceEnabled
-                         ? "Your Predictions,\nYour Teams"
-                         : "Your Teams,\nYour Feed")
-                        .font(.largeTitle.weight(.black))
-                        .multilineTextAlignment(.center)
-                    Text("Sign in to unlock everything")
-                        .font(.subheadline)
-                        .foregroundStyle(DS.textSecondaryReadable)
-                }
-                .padding(.top, 40)
+                    .padding(.top, 4)
 
-                VStack(spacing: 12) {
-                    signInPerk(icon: "heart.fill", color: .red, title: "Follow your teams", desc: "See all your teams' probabilities, futures, and playoff paths in one place")
-                    signInPerk(icon: "safari.fill", color: .blue, title: "Personalized Discover", desc: "Your feed learns what you care about and surfaces more of it")
-                    // #6501: the sign-in wall is the third entry point to the
-                    // experience #6445 hid — it SELLS it. A reader who signed in
-                    // on the strength of these two rows found neither, because
-                    // the same build gates the summary they promise.
-                    if ReleaseSurfaces.predictionsExperienceEnabled {
-                        signInPerk(icon: "flame.fill", color: .orange, title: "Prediction streaks", desc: "Track your Higher/Lower accuracy and streaks across devices")
-                        signInPerk(icon: "chart.line.uptrend.xyaxis", color: .purple, title: "Prediction history", desc: "See your accuracy, category breakdowns, and badges")
+                VStack(spacing: 16) {
+                    MyStuffEmptyFollowCard14536()
+
+                    if !earnedSignInDismissed {
+                        MakeBainLuckYoursCard14536(
+                            leadWithTeamsAndMarkets: false,
+                            isSigningIn: authManager.isSigningIn,
+                            errorMessage: authManager.error,
+                            onClearError: { authManager.error = nil },
+                            onAppleSignIn: { authManager.signInWithApple() },
+                            onGoogleSignIn: { authManager.signInWithGoogle() },
+                            onDismissLocalOnly: {
+                                earnedSignInDismissed = true
+                                AnonymousFunnelCounts608A.shared.recordAccountChoice(accepted: false)
+                            }
+                        )
                     }
                 }
-                .padding(.horizontal, 24)
-
-                VStack(spacing: 12) {
-                    Button {
-                        authManager.signInWithApple()
-                    } label: {
-                        HStack {
-                            Image(systemName: "apple.logo")
-                            Text("Sign in with Apple")
-                                .fontWeight(.semibold)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 50)
-                        .foregroundStyle(.white)
-                        .background(.black)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                    }
-                    .disabled(authManager.isSigningIn)
-
-                    Button {
-                        authManager.signInWithGoogle()
-                    } label: {
-                        HStack {
-                            Image(systemName: "g.circle.fill")
-                            Text("Sign in with Google")
-                                .fontWeight(.semibold)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 50)
-                        .foregroundStyle(.white)
-                        .background(Color(red: 0.102, green: 0.392, blue: 0.839))
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                    }
-                    .disabled(authManager.isSigningIn)
-
-                    if let error = authManager.error {
-                        Text(error)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                            .multilineTextAlignment(.center)
-                            .onTapGesture { authManager.error = nil }
-                    }
-                }
-                .padding(.horizontal, 40)
-
-                Text("You can browse everything without signing in.")
-                    .font(.caption)
-                    .foregroundStyle(DS.textSecondaryReadable)
-                    .padding(.bottom, 40)
+                .padding(.horizontal, 16)
+                .padding(.top, 4)
+                .padding(.bottom, 32)
             }
             .frame(maxWidth: Self.signInMaxWidth)
             .frame(maxWidth: .infinity)
         }
-    }
-
-    private func signInPerk(icon: String, color: Color, title: String, desc: String) -> some View {
-        HStack(alignment: .top, spacing: 14) {
-            Image(systemName: icon)
-                .font(.title3)
-                .foregroundStyle(color)
-                .frame(width: 32)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                Text(desc)
-                    .font(.caption)
-                    .foregroundStyle(DS.textSecondaryReadable)
-            }
-            Spacer()
-        }
-        .padding(14)
-        .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
     }
 
     // MARK: - State 2: Onboarding Prompt
@@ -1236,6 +1164,15 @@ struct MyStuffView: View {
                 }
 
                 Section {
+                    if authManager.isListedLabeler {
+                        NavigationLink(value: Route.dailyLabeling14562()) {
+                            TodayLabelingRow14562(
+                                remainingCount: dailyLabelingStore14562.remainingDailyCount,
+                                dailyStreak: dailyLabelingStore14562.dailyStreak,
+                                surfaceStyle: .listRow
+                            )
+                        }
+                    }
                     if authManager.isAdmin {
                         NavigationLink(value: Route.discoverLabeling) {
                             Label("Discover Labeling", systemImage: "tag.circle.fill")
@@ -1414,12 +1351,24 @@ struct MyStuffView: View {
                 }
             }
             Divider()
+            let shareURLString = eventShareURL(event.id, surface: .myStuff)
             Button {
-                copyToClipboard(eventShareURL(event.id))
+                AnalyticsService.trackShareOpened(
+                    contentType: OutgoingShareContentType14758.event.rawValue,
+                    itemId: String(event.id),
+                    method: "clipboard",
+                    itemName: eventShareDisplayTitle14758(event),
+                    sourceSection: OutgoingShareSurface14758.myStuff.rawValue
+                )
+                copyToClipboard(shareURLString)
             } label: {
                 Label("Copy Link", systemImage: "link")
             }
-            ShareLink(item: URL(string: eventShareURL(event.id)) ?? bainLuckFallbackURL) {
+            ShareLink(
+                item: URL(string: shareURLString) ?? bainLuckFallbackURL,
+                subject: Text(eventShareSubject(for: event)),
+                message: Text(eventShareMessage(for: event))
+            ) {
                 Label("Share", systemImage: "square.and.arrow.up")
             }
             #if os(macOS)
@@ -1439,12 +1388,24 @@ struct MyStuffView: View {
                 }
             }
             Divider()
+            let shareURLString = futuresShareURL(futures.id, surface: .myStuff)
             Button {
-                copyToClipboard(futuresShareURL(futures.id))
+                AnalyticsService.trackShareOpened(
+                    contentType: OutgoingShareContentType14758.futures.rawValue,
+                    itemId: String(futures.id),
+                    method: "clipboard",
+                    itemName: futures.name,
+                    sourceSection: OutgoingShareSurface14758.myStuff.rawValue
+                )
+                copyToClipboard(shareURLString)
             } label: {
                 Label("Copy Link", systemImage: "link")
             }
-            ShareLink(item: URL(string: futuresShareURL(futures.id)) ?? bainLuckFallbackURL) {
+            ShareLink(
+                item: URL(string: shareURLString) ?? bainLuckFallbackURL,
+                subject: Text(futures.name),
+                message: Text(futuresShareMessage(for: futures))
+            ) {
                 Label("Share", systemImage: "square.and.arrow.up")
             }
         }
@@ -2369,7 +2330,13 @@ struct MyTeamFuturesCard: View {
                         Spacer()
                     }
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        if let m = outcome.movement, abs(m) >= 0.005 {
+                        let matchedDisplay = FuturesRungDisplay.value(
+                            isWinner: outcome.isWinner,
+                            resolutionSource: outcome.resolutionSource,
+                            marketResolved: futures.status == "resolved",
+                            probability: outcome.probability
+                        )
+                        if matchedDisplay?.verdict == nil, let m = outcome.movement, abs(m) >= 0.005 {
                             HStack(spacing: 1) {
                                 Image(systemName: m > 0 ? "arrow.up" : "arrow.down")
                                     .font(.system(size: movementArrowSize12312))
@@ -2379,19 +2346,20 @@ struct MyTeamFuturesCard: View {
                             .foregroundStyle(m > 0 ? .green : .red)
                             .fixedSize(horizontal: true, vertical: false)
                         }
-                        if let prob = outcome.probability {
+                        if let matchedDisplay {
                             let resolvedMark = outcome.sourceMark
                                 ?? futures.resolvedSourceMark(
                                     for: futures.topOutcomes?.first(where: { $0.name == outcome.name })
                                 )
                             HStack(alignment: .firstTextBaseline, spacing: 3) {
-                                Text(formatProbability(prob))
+                                Text(matchedDisplay.text)
                                     .font(.subheadline)
                                     .fontWeight(.bold)
                                     .monospacedDigit()
+                                    .foregroundStyle(matchedDisplay.verdict == .won ? DS.emerald : (matchedDisplay.verdict == .lost ? Color.secondary : .primary))
                                     .lineLimit(1)
                                     .fixedSize(horizontal: true, vertical: false)
-                                if let mark = SourceMarkButton(
+                                if matchedDisplay.verdict == nil, let prob = outcome.probability, let mark = SourceMarkButton(
                                     resolvedMark,
                                     number: prob,
                                     subject: outcome.name,
@@ -2416,6 +2384,13 @@ struct MyTeamFuturesCard: View {
             if let leader = futures.topOutcomes?.first,
                !matchedOutcomes.contains(where: { $0.name == leader.name }) {
                 let leaderMark = futures.resolvedSourceMark(for: leader)
+                let leaderDisplay = FuturesRungDisplay.value(
+                    isWinner: leader.isWinner,
+                    resolutionSource: leader.resolutionSource,
+                    marketResolved: futures.status == "resolved",
+                    probability: leader.probability,
+                    renderedPercent: leader.renderedPercent
+                )
                 if isAX {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Leader: \(leader.name)")
@@ -2423,16 +2398,16 @@ struct MyTeamFuturesCard: View {
                             .foregroundStyle(.secondary)
                             .lineLimit(nil)
                             .fixedSize(horizontal: false, vertical: true)
-                        if let prob = leader.probability {
+                        if let leaderDisplay {
                             HStack(alignment: .firstTextBaseline, spacing: 2) {
-                                Text(formatProbability(prob))
+                                Text(leaderDisplay.text)
                                     .font(.caption)
                                     .fontWeight(.semibold)
                                     .monospacedDigit()
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(leaderDisplay.verdict == .won ? DS.emerald : .secondary)
                                     .lineLimit(1)
                                     .fixedSize(horizontal: true, vertical: false)
-                                if let mark = SourceMarkButton(
+                                if leaderDisplay.verdict == nil, let prob = leader.probability, let mark = SourceMarkButton(
                                     leaderMark,
                                     number: prob,
                                     subject: leader.name,
@@ -2454,14 +2429,14 @@ struct MyTeamFuturesCard: View {
                             .font(.caption)
                             .lineLimit(1)
                         Spacer()
-                        if let prob = leader.probability {
+                        if let leaderDisplay {
                             HStack(alignment: .firstTextBaseline, spacing: 2) {
-                                Text(formatProbability(prob))
+                                Text(leaderDisplay.text)
                                     .font(.caption)
                                     .fontWeight(.semibold)
                                     .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                                if let mark = SourceMarkButton(
+                                    .foregroundStyle(leaderDisplay.verdict == .won ? DS.emerald : .secondary)
+                                if leaderDisplay.verdict == nil, let prob = leader.probability, let mark = SourceMarkButton(
                                     leaderMark,
                                     number: prob,
                                     subject: leader.name,

@@ -249,7 +249,7 @@ def test_every_retrying_runner_uploads_a_name_the_sentinel_reads():
     its own artifact name, and the sentinel lists every one of them under its own job name."""
     job = _ci()["jobs"]["database-integration"]
     retrying = sorted(g for g in job["strategy"]["matrix"]["group"] if g.startswith("shared-tail"))
-    assert retrying == ["shared-tail", "shared-tail-2"]
+    assert retrying == ["shared-tail", "shared-tail-2", "shared-tail-3"]
     uploads = {}
     for s in job["steps"]:
         if str(s.get("uses", "")).startswith("actions/upload-artifact") and "flaky-retries" in s["with"]["name"]:

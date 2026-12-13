@@ -96,10 +96,10 @@ describe("/guess per-card and per-roast ratings (#14482 Part 2)", () => {
   });
 
   it("wires light-mode card thumbs, 5-face roast storage, and privacy copy (588: A, 589: B)", () => {
-    const src = fs.readFileSync(
-      path.join(process.cwd(), "app/guess/ChanceGame.tsx"),
-      "utf-8",
-    );
+    const src =
+      fs.readFileSync(path.join(process.cwd(), "app/guess/ChanceGame.tsx"), "utf-8") +
+      "\n" +
+      fs.readFileSync(path.join(process.cwd(), "app/guess/CardRatingBar.tsx"), "utf-8");
     expect(src).toContain('data-testid="card-rating-bar"');
     expect(src).not.toContain('data-testid="roast-rating-bar"');
     expect(src).not.toContain("rate-roast-");
@@ -115,8 +115,7 @@ describe("/guess per-card and per-roast ratings (#14482 Part 2)", () => {
       path.join(process.cwd(), "app/privacy/page.tsx"),
       "utf-8",
     );
-    expect(privacy.replace(/\s+/g, " ")).toContain(
-      "When you play a Bain Luck game, we save your guesses, accuracy, streaks, and ratings.",
-    );
+    expect(privacy.replace(/\s+/g, " ")).toContain("What we keep");
+    expect(privacy.replace(/\s+/g, " ")).toContain("what you do with your account");
   });
 });

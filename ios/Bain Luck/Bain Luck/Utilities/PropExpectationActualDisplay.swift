@@ -33,7 +33,7 @@ nonisolated enum PropExpectationActualDisplay {
             if names.count > 1 && sourceNames.count == expectation.contributors.count {
                 basis = "Average of \(names.joined(separator: " and "))"
             } else if expectation.contributors.count > 1 {
-                basis = "Average of \(expectation.contributors.count) prices"
+                basis = "Average of \(expectation.contributors.count) probabilities"
             } else {
                 basis = nil
             }

@@ -1,0 +1,80 @@
+{
+  "slug": "machinery-who-is-expecting",
+  "stage": "preview",
+  "look": "faces",
+  "membership": "computed-produced",
+  "kind": "roundup",
+  "relations": [
+    "same_window",
+    "same_measure",
+    "sibling"
+  ],
+  "level": "member",
+  "kicker": "ENTERTAINMENT · MILESTONES",
+  "name": "Who Is Expecting",
+  "category": "entertainment",
+  "tag": "ENTERTAINMENT",
+  "section_title": "Pregnancy & Baby Odds",
+  "footer": "",
+  "rule": {
+    "producer": "container_machinery",
+    "refusal": "all-or-nothing",
+    "materialize": "read-time",
+    "extra_llm_categories": [
+      "culture",
+      "politics"
+    ],
+    "card_rows": 3,
+    "card_section_key": "expecting_markets",
+    "suppress_card_photo": true,
+    "sections": [
+      {
+        "key": "expecting_markets",
+        "title": "Pregnancy & Baby Odds",
+        "item_noun": "markets",
+        "note": "Celebrity pregnancy, baby, and birth announcement markets grouped together.",
+        "atom_query": {
+          "kind": "markets",
+          "any_tokens": [
+            "pregnant",
+            "pregnancy",
+            "expecting a baby",
+            "have a baby",
+            "baby bump",
+            "baby:",
+            "give birth"
+          ],
+          "exclude_tokens": [
+            "miscarriage",
+            "cancer",
+            "tumor",
+            "tumour",
+            "hospitalized",
+            "hospitalised",
+            "hospitalization",
+            "hospitalisation",
+            "terminal illness",
+            "death",
+            "die",
+            "dead",
+            "child care",
+            "tax credit",
+            "abortion",
+            "ivf",
+            "mortality",
+            "birth rate",
+            "declining birth"
+          ],
+          "min_lifetime_volume": 5000,
+          "shape": "any",
+          "order_by": "lead_prob_desc",
+          "min_items": 3,
+          "max_items": 20,
+          "max_outcomes": 1,
+          "initial_visible_limit": 3
+        }
+      }
+    ],
+    "card_subtitle": "Celebrity pregnancy and baby markets lined up on the odds board."
+  }
+}

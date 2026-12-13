@@ -56,7 +56,8 @@ struct GolfTournamentView: View {
         slug: String,
         displayName: String,
         tournamentFetchForTest: @escaping GolfTournamentViewModel.TournamentFetch,
-        atlasDataFetchForTest: @escaping GolfTournamentViewModel.AtlasDataFetch,
+        atlasDataFetchForTest: GolfTournamentViewModel.AtlasDataFetch? = nil,
+        leaderboardFetchForTest: GolfTournamentViewModel.LeaderboardFetch? = nil,
         atlasLoadBudget: Duration = .milliseconds(1500)
     ) {
         self.slug = slug
@@ -66,6 +67,7 @@ struct GolfTournamentView: View {
                 slug: slug,
                 tournamentFetchForTest: tournamentFetchForTest,
                 atlasDataFetchForTest: atlasDataFetchForTest,
+                leaderboardFetchForTest: leaderboardFetchForTest,
                 atlasLoadBudget: atlasLoadBudget
             )
         )
@@ -140,7 +142,9 @@ struct GolfTournamentView: View {
     private func atlasSection(_ presentation: GolfTournamentPresentation) -> some View {
         EventAtlasGolfTournamentSection11666(
             presentation: presentation,
-            atlasData: vm.atlasData
+            atlasData: vm.atlasData,
+            retryingLiveLeaderboard: vm.retryingLiveLeaderboard,
+            onRetryLiveLeaderboard: { Task { await vm.retryLiveLeaderboard() } }
         )
     }
 

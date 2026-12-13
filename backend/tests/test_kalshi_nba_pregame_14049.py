@@ -261,6 +261,11 @@ async def test_watchdog_checks_each_nba_game_as_it_reaches_tip(readings, monkeyp
     )
     monkeypatch.setattr(watchdog, "_read_vacuum_signals", AsyncMock())
     monkeypatch.setattr(watchdog, "_run_vacuum_block_watchdog", Mock(return_value={}))
+    monkeypatch.setattr(
+        watchdog,
+        "_run_sports_tab_completeness_watchdog",
+        AsyncMock(return_value={"status": "ok"}),
+    )
 
     at_tip = await watchdog._run_freshness_watchdog()
     assert at_tip["nba_kalshi_pregame"] == {

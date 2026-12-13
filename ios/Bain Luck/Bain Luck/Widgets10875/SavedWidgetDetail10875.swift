@@ -45,6 +45,7 @@ nonisolated struct SavedWidgetEventOdds10875: Decodable, Equatable, Sendable {
     var drawProbability: Double? = nil
     let homeRenderedPercent: Int?
     let awayRenderedPercent: Int?
+    var drawRenderedPercent: Int? = nil
     var projectedHomeScore: Double? = nil
     var projectedAwayScore: Double? = nil
     var liveProjection: SavedWidgetLiveProjection10875? = nil

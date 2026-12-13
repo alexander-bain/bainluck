@@ -328,7 +328,7 @@ def _price_cell(
             CELL_UNREGISTERED,
             # UX-P145: user-visible via the cell tooltip. Was "Cell registered
             # with no source blocks — census incomplete".
-            note="We have not found a market for this question yet",
+            note="We have not found a market for this round yet",
             censused_at=censused_at,
         )
 

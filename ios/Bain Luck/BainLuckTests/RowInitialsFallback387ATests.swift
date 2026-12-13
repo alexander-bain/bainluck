@@ -164,10 +164,12 @@ final class RowInitialsFallback387ATests: XCTestCase {
                 let sectionImg = await renderView(sectionView, width: m.width, height: 550, scheme: m.scheme, typeSize: m.size)
                 let discoverOCR = try ocrLines(discoverImg).joined(separator: " ")
                 let sectionOCR = try ocrLines(sectionImg).joined(separator: " ")
+                let discoverBadges = try readAXBadges(discoverImg)
+                let sectionBadges = try readAXBadges(sectionImg)
 
-                XCTAssertTrue(discoverOCR.contains("OC"), "\(m.tag) missing Olivia Colman initials 'OC': \(discoverOCR)")
-                XCTAssertTrue(sectionOCR.contains("HJ"), "\(m.tag) missing Hugh Jackman initials 'HJ': \(sectionOCR)")
-                XCTAssertTrue(sectionOCR.contains("LD"), "\(m.tag) missing Lana Del Rey initials 'LD': \(sectionOCR)")
+                XCTAssertTrue(discoverBadges.contains("OC"), "\(m.tag) missing Olivia Colman initials 'OC': \(discoverBadges)")
+                XCTAssertTrue(sectionBadges.contains("HJ"), "\(m.tag) missing Hugh Jackman initials 'HJ': \(sectionBadges)")
+                XCTAssertTrue(sectionBadges.contains("LD"), "\(m.tag) missing Lana Del Rey initials 'LD': \(sectionBadges)")
                 XCTAssertFalse(discoverOCR.contains("…"), "\(m.tag) discover truncated text with ellipsis: \(discoverOCR)")
                 XCTAssertFalse(sectionOCR.contains("…"), "\(m.tag) section truncated text with ellipsis: \(sectionOCR)")
 
@@ -207,11 +209,13 @@ final class RowInitialsFallback387ATests: XCTestCase {
                 .environment(\.machineryPreloadedImages12288, preloaded)
 
                 let img = await renderView(view, width: m.width, height: height, scheme: m.scheme, typeSize: m.size)
-                let ocr = try ocrLines(img).joined(separator: " ")
+                let lines = try ocrLines(img)
+                let ocr = lines.joined(separator: " ")
+                let badges = initialTokens(in: lines)
 
-                XCTAssertTrue(ocr.contains("OC"), "\(m.tag) missing Olivia Colman initials 'OC': \(ocr)")
-                XCTAssertTrue(ocr.contains("HJ"), "\(m.tag) missing Hugh Jackman initials 'HJ': \(ocr)")
-                XCTAssertTrue(ocr.contains("LD"), "\(m.tag) missing Lana Del Rey initials 'LD': \(ocr)")
+                XCTAssertTrue(badges.contains("OC"), "\(m.tag) missing Olivia Colman initials 'OC': \(ocr)")
+                XCTAssertTrue(badges.contains("HJ"), "\(m.tag) missing Hugh Jackman initials 'HJ': \(ocr)")
+                XCTAssertTrue(badges.contains("LD"), "\(m.tag) missing Lana Del Rey initials 'LD': \(ocr)")
                 XCTAssertFalse(ocr.contains("…"), "\(m.tag) truncated text with ellipsis: \(ocr)")
 
                 if let outDir, !outDir.isEmpty, let png = img.pngData() {
@@ -463,6 +467,31 @@ final class RowInitialsFallback387ATests: XCTestCase {
         return UIGraphicsImageRenderer(size: frame.size, format: fmt).image { _ in
             _ = container.view.drawHierarchy(in: container.view.bounds, afterScreenUpdates: true)
         }
+    }
+
+    private func initialTokens(in lines: [String]) -> Set<String> {
+        Set(lines.flatMap { line in
+            line.replacingOccurrences(of: "\u{041E}", with: "O")
+                .replacingOccurrences(of: "\u{0421}", with: "C")
+                .split(whereSeparator: { !$0.isLetter })
+                .map { $0.uppercased() }
+        })
+    }
+
+    private func readAXBadges(_ image: UIImage) throws -> Set<String> {
+        // Read the small circles separately from the much larger AX5 labels
+        // and probability numbers.
+        let bitmap = try XCTUnwrap(image.cgImage)
+        var tokens: Set<String> = []
+        for band in 0..<3 {
+            let top = bitmap.height * band / 3
+            let bottom = bitmap.height * (band + 1) / 3
+            let crop = try XCTUnwrap(bitmap.cropping(to: CGRect(
+                x: 26 * image.scale, y: CGFloat(top), width: 41 * image.scale, height: CGFloat(bottom - top)
+            )))
+            tokens.formUnion(initialTokens(in: try ocrLines(UIImage(cgImage: crop))))
+        }
+        return tokens
     }
 
     private func ocrLines(_ image: UIImage) throws -> [String] {

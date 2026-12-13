@@ -24,7 +24,7 @@ jest.mock("@/lib/guess/winChance", () => ({
 import ChanceGame from "@/app/guess/ChanceGame";
 import { emptyEntry, fullGuess, totalPoints } from "@/lib/guess/engine";
 import { GUESS_PACK } from "@/lib/guess/pack";
-import { saveGame } from "@/lib/guess/storage";
+import { saveBetCheckAnswer, saveGame } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -90,6 +90,7 @@ describe("#14560 step-end clarity, overall 15 progress, and Call 124 Next card b
   beforeEach(() => {
     jest.useFakeTimers({ now: new Date("2026-12-04T20:00:00Z") });
     localStorage.clear();
+    saveBetCheckAnswer("no");
     ratingCalls.length = 0;
     window.scrollTo = jest.fn();
     host = document.createElement("div");
@@ -149,7 +150,7 @@ describe("#14560 step-end clarity, overall 15 progress, and Call 124 Next card b
 
     // Easy cards (indices 0..4) -> Step 1 end screen
     for (let i = 0; i < 5; i++) {
-      expect(host.querySelector('[data-testid="progress"]')?.textContent).toBe(`Easy · ${i + 1} of 15`);
+      expect(host.querySelector('[data-testid="progress"]')?.textContent).toBe(`${i + 1} of 15`);
       await answerAndLock(host, i);
       const nextBtn = host.querySelector('[data-testid="next-button"]') as HTMLButtonElement | null;
       expect(nextBtn).not.toBeNull();
@@ -161,13 +162,13 @@ describe("#14560 step-end clarity, overall 15 progress, and Call 124 Next card b
 
     const step1 = host.querySelector('[data-testid="step-end"]') as HTMLElement | null;
     expect(step1?.getAttribute("data-step")).toBe("1");
+    expect(host.querySelector('[data-testid="step-headline"]')?.textContent).toContain("10 cards to go.");
     const roundBtn1 = host.querySelector('[data-testid="round-button"]') as HTMLButtonElement;
     expect(roundBtn1.textContent).toBe("On to Medium");
-    const good1 = host.querySelector('[data-testid="good-cards"]') as HTMLElement;
-    const stepTable1 = host.querySelector('[data-testid="step-table"]') as HTMLElement;
-    expect(stepTable1).toBeTruthy();
-    expect(Boolean(roundBtn1.compareDocumentPosition(stepTable1) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
-    expect(Boolean(roundBtn1.compareDocumentPosition(good1) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(step1?.querySelectorAll("button")).toHaveLength(1);
+    expect(host.querySelector('[data-testid="good-cards"]')).toBeNull();
+    expect(host.querySelector('[data-testid="step-table"]')).toBeNull();
+    expect(host.querySelector('[data-testid="step-share"]')).toBeNull();
 
     await act(async () => {
       roundBtn1.click();
@@ -175,7 +176,7 @@ describe("#14560 step-end clarity, overall 15 progress, and Call 124 Next card b
 
     // Medium cards (indices 5..9) -> Step 2 end screen
     for (let i = 5; i < 10; i++) {
-      expect(host.querySelector('[data-testid="progress"]')?.textContent).toBe(`Medium · ${i + 1} of 15`);
+      expect(host.querySelector('[data-testid="progress"]')?.textContent).toBe(`${i + 1} of 15`);
       await answerAndLock(host, i);
       const nextBtn = host.querySelector('[data-testid="next-button"]') as HTMLButtonElement | null;
       expect(nextBtn).not.toBeNull();
@@ -186,20 +187,20 @@ describe("#14560 step-end clarity, overall 15 progress, and Call 124 Next card b
 
     const step2 = host.querySelector('[data-testid="step-end"]') as HTMLElement | null;
     expect(step2?.getAttribute("data-step")).toBe("2");
+    expect(host.querySelector('[data-testid="step-headline"]')?.textContent).toContain("5 cards to go.");
     const roundBtn2 = host.querySelector('[data-testid="round-button"]') as HTMLButtonElement;
     expect(roundBtn2.textContent).toBe("On to Hard");
-    const good2 = host.querySelector('[data-testid="good-cards"]') as HTMLElement;
-    const stepTable2 = host.querySelector('[data-testid="step-table"]') as HTMLElement;
-    expect(stepTable2).toBeTruthy();
-    expect(Boolean(roundBtn2.compareDocumentPosition(stepTable2) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
-    expect(Boolean(roundBtn2.compareDocumentPosition(good2) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(step2?.querySelectorAll("button")).toHaveLength(1);
+    expect(host.querySelector('[data-testid="good-cards"]')).toBeNull();
+    expect(host.querySelector('[data-testid="step-table"]')).toBeNull();
+    expect(host.querySelector('[data-testid="step-share"]')).toBeNull();
 
     await act(async () => {
       roundBtn2.click();
     });
 
     // Hard card 11 (index 10): has a roast line (`data-testid="line"`).
-    expect(host.querySelector('[data-testid="progress"]')?.textContent).toBe("Hard · 11 of 15");
+    expect(host.querySelector('[data-testid="progress"]')?.textContent).toBe("11 of 15");
     await answerAndLock(host, 10);
     const roastLine = host.querySelector('[data-testid="line"]') as HTMLElement | null;
     expect(roastLine).not.toBeNull();
@@ -229,7 +230,7 @@ describe("#14560 step-end clarity, overall 15 progress, and Call 124 Next card b
     await act(async () => {
       (host.querySelector('[data-testid="next-button"]') as HTMLButtonElement).click();
     });
-    expect(host.querySelector('[data-testid="progress"]')?.textContent).toBe("Hard · 12 of 15");
+    expect(host.querySelector('[data-testid="progress"]')?.textContent).toBe("12 of 15");
 
     // On card 12, tapping a face still submits the roast vote AND advances to card 13.
     await answerAndLock(host, 11);
@@ -237,11 +238,11 @@ describe("#14560 step-end clarity, overall 15 progress, and Call 124 Next card b
     await act(async () => {
       rate3.click();
     });
-    expect(host.querySelector('[data-testid="progress"]')?.textContent).toBe("Hard · 13 of 15");
+    expect(host.querySelector('[data-testid="progress"]')?.textContent).toBe("13 of 15");
     expect(ratingCalls.some((c) => c.target === "roast" && c.vote === "good")).toBe(true);
   });
 
-  it("hides winner headline and trophy when someone on the day's board is ahead or tied while keeping the solo Coin line", async () => {
+  it("keeps solo Jordan beat Pure Luck heading when someone on the day's board is ahead while keeping the solo Coin line (Call 297)", async () => {
     const jordan = {
       ...emptyEntry(DAILY_PACK, "Jordan", "here"),
       guesses: DAILY_PACK.cards.map((c) => fullGuess(c)),
@@ -321,13 +322,12 @@ describe("#14560 step-end clarity, overall 15 progress, and Call 124 Next card b
     await flushUi(6);
 
     expect(host.querySelector('[data-testid="public-board"]')?.textContent).toContain("LeaderPat");
-    expect(host.querySelector('[data-testid="winner"]')).toBeNull();
-    expect(host.textContent).not.toContain("🏆");
+    expect(host.querySelector('[data-testid="winner"]')?.textContent).toBe("Jordan beat Pure Luck.");
     expect(host.textContent).not.toContain("🪙");
-    expect(host.textContent).toMatch(/coin flip|tied a coin flip/i);
+    expect(host.textContent).toMatch(/beat Pure Luck by|Pure Luck beat you|You tied Pure Luck/);
   });
 
-  it("hides winner headline and trophy when tied at top with another board player while keeping 1st of N place line", async () => {
+  it("keeps solo Jordan beat Pure Luck heading when tied at top with another board player while keeping 1st of N place line (Call 297)", async () => {
     const jordan = {
       ...emptyEntry(DAILY_PACK, "Jordan", "here"),
       entryId: 203,
@@ -409,8 +409,7 @@ describe("#14560 step-end clarity, overall 15 progress, and Call 124 Next card b
     await flushUi(6);
 
     expect(host.querySelector('[data-testid="public-board-place"]')?.textContent).toBe("You finished 1st of 2.");
-    expect(host.querySelector('[data-testid="winner"]')).toBeNull();
-    expect(host.textContent).not.toContain("🏆");
+    expect(host.querySelector('[data-testid="winner"]')?.textContent).toBe("Jordan beat Pure Luck.");
     expect(host.textContent).not.toContain("🪙");
   });
 

@@ -66,13 +66,17 @@ jest.mock("@/components/Analytics", () => ({
   useAnalyticsContext: () => ({ track: () => {} }),
 }));
 
-jest.mock("@/components/AuthProvider", () => ({
-  useAuthContext: () => ({
+jest.mock("@/components/AuthProvider", () => {
+  const auth = {
     user: { uid: "fixture-viewer" },
     isAuthenticated: true,
     isLoading: false,
-  }),
-}));
+  };
+  return {
+    useAuthContext: () => auth,
+    useOptionalAuthContext: () => auth,
+  };
+});
 
 jest.mock("@/hooks", () => ({
   useAnalytics: () => ({ trackEventCardClick: jest.fn() }),

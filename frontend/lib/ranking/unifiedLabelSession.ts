@@ -4,7 +4,12 @@
 
 import { normalizeGraderName } from "@/lib/ranking/gradeSession";
 
-export type QuestionKind = "claim_truth" | "compare_pair" | "keep_fix_drop";
+export type QuestionKind =
+  | "claim_truth"
+  | "compare_pair"
+  | "keep_fix_drop"
+  | "discover_single"
+  | "grouping_judge";
 
 export interface LabelChoiceSpec {
   value: string;
@@ -72,6 +77,7 @@ export interface UnifiedLabelItem {
   position: number;
   kind: QuestionKind;
   prompt: string;
+  choices?: LabelChoiceSpec[];
   card: ClaimTruthCardData | ComparePairCardData | KeepFixDropCardData;
 }
 
@@ -79,6 +85,7 @@ export interface UnifiedLabelExample {
   item_key: string;
   kind: QuestionKind;
   prompt: string;
+  choices?: LabelChoiceSpec[];
   card: ClaimTruthCardData | ComparePairCardData | KeepFixDropCardData;
   correct_answer: string;
   rule_tip: string;
@@ -176,6 +183,11 @@ export interface LabelerSummaryRow extends CheckPerformance {
   peer_overlap_items: number;
   peer_matched_items: number;
   peer_agreement_rate: number | null;
+  owner_overlap_items?: number;
+  owner_exact_matched_items?: number;
+  owner_agreement_rate?: number | null;
+  owner_binary_matched_items?: number;
+  owner_binary_agreement_rate?: number | null;
 }
 
 export interface UnifiedLabelSummaryResponse {
@@ -235,6 +247,7 @@ export interface OwnerLabelCardRow {
   is_check: boolean;
   check_kind?: "planted" | "known_clean" | null;
   expected_answer?: string | null;
+  owner_answer?: string | null;
   answers: OwnerLabelCardAnswer[];
 }
 
@@ -401,4 +414,64 @@ export function markExamplesCompleted(batchId: string): void {
   } catch {
     // localStorage unavailable: helper can still complete worked examples cleanly
   }
+}
+
+export function formatAnswerLabel(raw: string): string {
+  switch (raw.toLowerCase()) {
+    case "keep":
+      return "Keep";
+    case "fix":
+      return "Fix";
+    case "drop":
+      return "Drop";
+    case "shareable":
+      return "Shareable";
+    case "interesting":
+      return "Interesting";
+    case "neither":
+      return "Neither";
+    case "amazing":
+      return "Amazing";
+    case "fine":
+      return "Fine";
+    case "no":
+      return "No";
+    case "true":
+      return "True";
+    case "false":
+      return "False";
+    case "cant_tell":
+      return "Can't tell";
+    case "a":
+      return "Card A";
+    case "tie":
+      return "Tie";
+    case "b":
+      return "Card B";
+    default:
+      return raw;
+  }
+}
+
+export function answerBadgeClass(raw: string): string {
+  const norm = raw.toLowerCase();
+  if (norm === "drop" || norm === "false" || norm === "neither" || norm === "no") {
+    return "border-accent-danger/40 bg-accent-danger/10 text-accent-danger";
+  }
+  if (norm === "fix" || norm === "cant_tell" || norm === "interesting" || norm === "fine") {
+    return "border-accent-warning/40 bg-accent-warning/10 text-accent-warning";
+  }
+  if (norm === "keep" || norm === "true" || norm === "shareable" || norm === "amazing") {
+    return "border-accent-success/40 bg-accent-success/10 text-accent-success";
+  }
+  return "border-surface-border bg-surface-elevated text-text-primary";
+}
+
+export function formatOwnerMatchSummary(setRow: OwnerLabelHelperSetRow | undefined): string {
+  const overlap = setRow?.owner_overlap_items ?? 0;
+  if (!setRow || overlap <= 0 || setRow.owner_agreement_rate == null) {
+    return "—";
+  }
+  const exact = setRow.owner_exact_matched_items ?? 0;
+  return `${Math.round(setRow.owner_agreement_rate * 100)}% (${exact}/${overlap})`;
 }

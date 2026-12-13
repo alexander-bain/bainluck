@@ -42,17 +42,29 @@ final class EventShareButton44pt11177Tests: XCTestCase {
 
     func testEventDetailShareControlUses44x44PlainTargetAndPrimaryInk() throws {
         let page = try source("Views", "EventDetailView.swift")
-        guard let shareStart = page.range(of: "ShareLink(item: shareURL)"),
-              let pinStart = page.range(of: #"PinButton(type: "event", id: eventId)"#) else {
-            return XCTFail("Expected ShareLink and PinButton in EventDetailView toolbar")
+        guard let labelStart = page.range(of: "private var eventShareIconLabel: some View"),
+              let labelEnd = page.range(of: "private var shareURL: URL"),
+              labelStart.lowerBound < labelEnd.lowerBound else {
+            return XCTFail("Expected eventShareIconLabel before shareURL in EventDetailView")
+        }
+        let labelSlice = String(page[labelStart.lowerBound..<labelEnd.lowerBound])
+        XCTAssertTrue(labelSlice.contains(".frame(width: 44, height: 44)"), "Share label must be 44×44")
+        XCTAssertTrue(labelSlice.contains(".contentShape(Rectangle())"), "Share label must make its full 44×44 rect hit-testable")
+        XCTAssertTrue(labelSlice.contains(".foregroundStyle(.primary)"), "Plain toolbar icon must keep primary ink")
+        XCTAssertFalse(labelSlice.contains(".foregroundStyle(.tint)"), "Never paint Share accent blue beside More")
+        XCTAssertFalse(labelSlice.contains("height: 36"), "Never lower 44 pt tap target")
+
+        guard let shareStart = page.range(of: "if let shareMessage {"),
+              let pinStart = page.range(of: #"PinButton(type: "event", id: eventId)"#),
+              shareStart.lowerBound < pinStart.lowerBound else {
+            return XCTFail("Expected ShareLink branch and PinButton in EventDetailView toolbar")
         }
         let shareSlice = String(page[shareStart.lowerBound..<pinStart.lowerBound])
-        XCTAssertTrue(shareSlice.contains(".frame(width: 44, height: 44)"), "Share label must be 44×44")
-        XCTAssertTrue(shareSlice.contains(".contentShape(Rectangle())"), "Share label must make its full 44×44 rect hit-testable")
+        XCTAssertEqual(shareSlice.components(separatedBy: "ShareLink(").count - 1, 2, "Both ShareLink branches must stay present")
+        XCTAssertEqual(shareSlice.components(separatedBy: "eventShareIconLabel").count - 1, 2, "Both ShareLink branches must use eventShareIconLabel")
         XCTAssertTrue(shareSlice.contains(".buttonStyle(.plain)"), "Toolbar's default style caps controls at 36 pt; Share needs .plain")
-        XCTAssertTrue(shareSlice.contains(".foregroundStyle(.primary)"), "Plain toolbar icon must keep primary ink")
-        XCTAssertFalse(shareSlice.contains(".foregroundStyle(.tint)"), "Never paint Share accent blue beside More")
         XCTAssertTrue(shareSlice.contains(#".accessibilityLabel("Share")"#))
+        XCTAssertFalse(shareSlice.contains(".foregroundStyle(.tint)"), "Never paint Share accent blue beside More")
         XCTAssertFalse(shareSlice.contains("height: 36"), "Never lower 44 pt tap target")
     }
 

@@ -14,6 +14,7 @@ import type {
   SportLeague,
 } from "@/lib/types";
 import { EvolutionView } from "@/components/EvolutionView";
+import { FailedReadNotice } from "@/components/FailedReadNotice";
 import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
 import LoadingState from "@/components/LoadingState";
 
@@ -82,9 +83,13 @@ function EvolutionViewWithCallback({
   onEmpty: () => void;
 }) {
   const [hasData, setHasData] = useState<boolean | null>(null);
+  const [hasError, setHasError] = useState(false);
+  const [retryKey, setRetryKey] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
+    setHasData(null);
+    setHasError(false);
     fetchFuturesHistory(marketId, hours, undefined, 30)
       .then((data) => {
         if (cancelled) return;
@@ -97,13 +102,28 @@ function EvolutionViewWithCallback({
       })
       .catch(() => {
         if (!cancelled) {
+          setHasError(true);
           setHasData(false);
-          onEmpty();
         }
       });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [marketId, hours]);
+  }, [marketId, hours, retryKey]);
+
+  if (hasError) {
+    return (
+      <div className="bg-surface-card rounded-card shadow-card p-6">
+        <h2 className="text-title-3 font-semibold text-text-primary mb-3">
+          {marketName}
+        </h2>
+        <FailedReadNotice
+          compact
+          message="Couldn't load."
+          onRetry={() => setRetryKey((n) => n + 1)}
+        />
+      </div>
+    );
+  }
 
   if (hasData === null) {
     return <div className="h-64 bg-surface-elevated rounded-xl border border-surface-border animate-pulse" />;

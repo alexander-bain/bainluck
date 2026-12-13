@@ -57,6 +57,7 @@ actor APIClient {
     private let baseURL = "https://api.bainluck.com"
     private let session: URLSession
     private let decoder: JSONDecoder
+    private let rateLimitSleep: @Sendable (TimeInterval) async throws -> Void
 
     /// In-memory response cache with TTL
     private var responseCache: [String: CacheEntry] = [:]
@@ -322,16 +323,108 @@ actor APIClient {
         KeychainHelper.load(key: sessionTokenKeychainKey) != nil
     }
 
+    nonisolated static let defaultRateLimitRetryDelay: TimeInterval = 1.0
+    nonisolated static let maxQuietRateLimitRetryDelay: TimeInterval = 10.0
+
+    /// Computes how long a refused read (`HTTP 429`) should wait before one quiet retry,
+    /// or `nil` when the server asks for longer than `maxQuietRateLimitRetryDelay` (10s),
+    /// returning the refusal straight to the screen instead of holding a spinner.
+    nonisolated static func rateLimitRetryDelay(
+        response: HTTPURLResponse,
+        bodyData: Data,
+        now: Date = Date()
+    ) -> TimeInterval? {
+        if let header = response.value(forHTTPHeaderField: "Retry-After")?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !header.isEmpty {
+            if let seconds = Double(header), seconds.isFinite, seconds >= 0 {
+                return seconds <= maxQuietRateLimitRetryDelay ? max(0.1, seconds) : nil
+            }
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = TimeZone(secondsFromGMT: 0)
+            formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+            formatter.isLenient = false
+            if let date = formatter.date(from: header), formatter.string(from: date) == header {
+                let delta = date.timeIntervalSince(now)
+                if delta.isFinite, delta >= 0 {
+                    return delta <= maxQuietRateLimitRetryDelay ? max(0.1, delta) : nil
+                }
+            }
+        }
+
+        if let object = (try? JSONSerialization.jsonObject(with: bodyData)) as? [String: Any],
+           let raw = object["retry_after"] {
+            let numeric: Double? = {
+                if let num = raw as? NSNumber {
+                    if CFGetTypeID(num) == CFBooleanGetTypeID() { return nil }
+                    return num.doubleValue
+                }
+                if let text = raw as? String {
+                    return Double(text.trimmingCharacters(in: .whitespacesAndNewlines))
+                }
+                return nil
+            }()
+            if let seconds = numeric, seconds.isFinite, seconds > 0 {
+                return seconds <= maxQuietRateLimitRetryDelay ? max(0.1, seconds) : nil
+            }
+        }
+
+        return defaultRateLimitRetryDelay
+    }
+
+    private func performReadWithSingleRateLimitRetry(
+        _ request: URLRequest
+    ) async throws -> (Data, URLResponse) {
+        let initial = try await session.data(for: request)
+        guard let http = initial.1 as? HTTPURLResponse, http.statusCode == 429 else {
+            return initial
+        }
+
+        guard let delay = Self.rateLimitRetryDelay(response: http, bodyData: initial.0) else {
+            return initial
+        }
+        do {
+            try await rateLimitSleep(delay)
+            try Task.checkCancellation()
+        } catch {
+            if error is CancellationError || Task.isCancelled {
+                throw URLError(.cancelled)
+            }
+            throw error
+        }
+
+        return try await session.data(for: request)
+    }
+
     /// Session injection keeps transport/cache behavior testable without real network calls.
-    init(session suppliedSession: URLSession? = nil) {
+    init(
+        session suppliedSession: URLSession? = nil,
+        rateLimitSleep: (@Sendable (TimeInterval) async throws -> Void)? = nil
+    ) {
+        ProductionNetworkBlockerURLProtocol15087.installIfRunningUnderXCTest()
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 30
         config.timeoutIntervalForResource = 60
         session = suppliedSession ?? URLSession(configuration: config)
+        self.rateLimitSleep = rateLimitSleep ?? { seconds in
+            try await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))
+        }
 
         decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
     }
+
+    #if DEBUG
+    /// Decodes a server payload with the exact `.convertFromSnakeCase` decoder used by
+    /// `postEncodable`/`fetch`/`delete` so model tests match production (#15231).
+    internal func decodeWithSharedDecoderForTesting<T: Decodable & Sendable>(
+        _ type: T.Type,
+        from data: Data
+    ) throws -> T {
+        try decoder.decode(type, from: data)
+    }
+    #endif
 
     // MARK: - Generic Fetch
 
@@ -510,7 +603,7 @@ actor APIClient {
                                                       nonce: exchange.nonce))
         }
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await performReadWithSingleRateLimitRetry(request)
         } catch {
             if let exchange {
                 ClockExchange.emit(ClockExchange.receivedLine(seq: exchange.seq, eventId: exchange.eventId,
@@ -607,7 +700,7 @@ actor APIClient {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await performReadWithSingleRateLimitRetry(request)
         } catch {
             throw APIError.networkError(underlying: error)
         }
@@ -1326,13 +1419,37 @@ actor APIClient {
 
     // MARK: - Auth
 
-    /// Exchanges an Apple identity token for a Bain Luck backend session.
-    func signInWithApple(idToken: String, firstName: String?, lastName: String?) async throws -> AppleAuthResponse {
-        return try await post("/api/auth/apple", body: [
+    /// Builds the JSON payload sent to `POST /api/auth/apple`.
+    nonisolated static func appleSignInRequestBody(
+        idToken: String,
+        firstName: String?,
+        lastName: String?,
+        authorizationCode: String?
+    ) -> [String: String?] {
+        [
             "id_token": idToken,
+            "authorization_code": authorizationCode,
             "first_name": firstName,
             "last_name": lastName,
-        ])
+        ]
+    }
+
+    /// Exchanges an Apple identity token for a Bain Luck backend session.
+    func signInWithApple(
+        idToken: String,
+        firstName: String?,
+        lastName: String?,
+        authorizationCode: String? = nil
+    ) async throws -> AppleAuthResponse {
+        return try await post(
+            "/api/auth/apple",
+            body: Self.appleSignInRequestBody(
+                idToken: idToken,
+                firstName: firstName,
+                lastName: lastName,
+                authorizationCode: authorizationCode
+            )
+        )
     }
 
     // MARK: - Weather
@@ -1394,9 +1511,43 @@ actor APIClient {
         return try await fetch("/api/auth/status")
     }
 
+    struct AccountDeletionRequest15370: Encodable, Sendable {
+        let authorizationCode: String?
+        let manualIfMissing: Bool
+
+        private enum CodingKeys: String, CodingKey {
+            case authorizationCode
+            case manualIfMissing
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(authorizationCode, forKey: .authorizationCode)
+            try container.encode(manualIfMissing, forKey: .manualIfMissing)
+        }
+    }
+
     /// Deletes the currently authenticated user's account and all associated data.
-    func deleteAccount() async throws -> [String: String] {
-        return try await delete("/api/auth/me")
+    ///
+    /// Calls `POST /api/auth/me/deletion` with optional Sign in with Apple
+    /// `authorization_code` and `manual_if_missing`. Falls back to the legacy
+    /// `DELETE /api/auth/me` route only on `404`/`405` so deletion works against
+    /// servers that have not deployed `POST /api/auth/me/deletion` yet.
+    func deleteAccount(
+        authorizationCode: String? = nil,
+        manualIfMissing: Bool = false
+    ) async throws -> [String: String] {
+        do {
+            return try await postEncodable(
+                "/api/auth/me/deletion",
+                body: AccountDeletionRequest15370(
+                    authorizationCode: authorizationCode,
+                    manualIfMissing: manualIfMissing
+                )
+            )
+        } catch APIError.httpError(statusCode: let code, _) where code == 404 || code == 405 {
+            return try await delete("/api/auth/me")
+        }
     }
 
     // MARK: - Onboarding
@@ -1788,6 +1939,56 @@ actor APIClient {
         )
     }
 
+    // MARK: - Listed Labeler Access & Daily Labeling (#14562)
+
+    /// Resolves whether the signed-in account is listed as `labeler`, `admin`, or `owner`.
+    /// Unlisted reader accounts receive HTTP 403 from the server.
+    func fetchMyAccessLevel14562() async throws -> AccessLevelMeResponse14562 {
+        return try await fetch(
+            "/api/admin/access-levels/me",
+            cacheTTL: nil
+        )
+    }
+
+    /// Lists today's daily Discover labeling batch and allowed 506: A batches (#14562).
+    func fetchUnifiedLabelBatches14562(grader: String? = nil) async throws -> UnifiedBatchListResponse14562 {
+        var query: [String: String] = [:]
+        if let grader, !grader.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            query["grader"] = grader
+        }
+        return try await fetch(
+            "/api/admin/ranking/label/batches",
+            query: query,
+            cacheTTL: nil
+        )
+    }
+
+    /// Fetches instructions, worked examples, and unanswered cards for one #14562 / 506: A batch.
+    func fetchUnifiedLabelBatch14562(
+        batchId: String,
+        grader: String? = nil,
+        includeCompleted: Bool = false
+    ) async throws -> UnifiedBatchDetailResponse14562 {
+        let escaped = batchId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? batchId
+        var query: [String: String] = [:]
+        if let grader, !grader.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            query["grader"] = grader
+        }
+        if includeCompleted {
+            query["include_completed"] = "true"
+        }
+        return try await fetch(
+            "/api/admin/ranking/label/batch/\(escaped)",
+            query: query,
+            cacheTTL: nil
+        )
+    }
+
+    /// Saves one Keep / Fix / Drop (or comparison / claim check) answer to `/api/admin/ranking/label/answers`.
+    func submitUnifiedLabelAnswer14562(_ body: UnifiedLabelAnswerRequest14562) async throws -> UnifiedLabelAnswerResponse14562 {
+        return try await postEncodable("/api/admin/ranking/label/answers", body: body)
+    }
+
     // MARK: - Bug Reports
 
     /// Uploads a rage-shake bug report with screenshot and app state.
@@ -1879,7 +2080,7 @@ actor APIClient {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await performReadWithSingleRateLimitRetry(request)
         } catch {
             throw APIError.networkError(underlying: error)
         }
@@ -1890,6 +2091,451 @@ actor APIClient {
             return try JSONDecoder().decode(DailyGameEdition12619.self, from: data)
         } catch {
             throw APIError.decodingError(underlying: error)
+        }
+    }
+
+    /// Fetches live-priced Stage 2 Rodeo cards (`GET /api/guess/rodeo/cards`, #14919).
+    func fetchRodeoCards14919(limit: Int = 120) async throws -> RodeoCardsResponse14919 {
+        var components = URLComponents(string: baseURL + "/api/guess/rodeo/cards")
+        components?.queryItems = [URLQueryItem(name: "limit", value: "\(limit)")]
+        guard let url = components?.url else { throw APIError.invalidURL }
+        var request = URLRequest(url: url)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await performReadWithSingleRateLimitRetry(request)
+        } catch {
+            throw APIError.networkError(underlying: error)
+        }
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw APIError.httpError(statusCode: http.statusCode, body: String(data: data, encoding: .utf8))
+        }
+        do {
+            return try JSONDecoder().decode(RodeoCardsResponse14919.self, from: data)
+        } catch {
+            throw APIError.decodingError(underlying: error)
+        }
+    }
+
+    /// Fetches stored finished entries for a daily game group board (`GET /api/guess/groups/{group_code}`).
+    func fetchDailyGameGroupBoard12619(
+        groupCode: String,
+        day: String? = nil
+    ) async throws -> DailyGameGroupBoardResponse12619 {
+        let encodedCode = groupCode.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? groupCode
+        var components = URLComponents(string: baseURL + "/api/guess/groups/\(encodedCode)")
+        if let day, !day.isEmpty {
+            components?.queryItems = [URLQueryItem(name: "day", value: day)]
+        }
+        guard let url = components?.url else { throw APIError.invalidURL }
+        var request = URLRequest(url: url)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await performReadWithSingleRateLimitRetry(request)
+        } catch {
+            throw APIError.networkError(underlying: error)
+        }
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw APIError.httpError(statusCode: http.statusCode, body: String(data: data, encoding: .utf8))
+        }
+        do {
+            return try JSONDecoder().decode(DailyGameGroupBoardResponse12619.self, from: data)
+        } catch {
+            throw APIError.decodingError(underlying: error)
+        }
+    }
+
+    /// Submits a finished daily game entry to a group board (`POST /api/guess/groups/{group_code}/entries`).
+    func submitDailyGameGroupEntry12619(
+        groupCode: String,
+        submission: DailyGameGroupEntrySubmission12619
+    ) async throws -> DailyGameGroupBoardResponse12619 {
+        let encodedCode = groupCode.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? groupCode
+        guard let url = URL(string: baseURL + "/api/guess/groups/\(encodedCode)/entries") else {
+            throw APIError.invalidURL
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(submission)
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await performReadWithSingleRateLimitRetry(request)
+        } catch {
+            throw APIError.networkError(underlying: error)
+        }
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw APIError.httpError(statusCode: http.statusCode, body: String(data: data, encoding: .utf8))
+        }
+        do {
+            return try JSONDecoder().decode(DailyGameGroupBoardResponse12619.self, from: data)
+        } catch {
+            throw APIError.decodingError(underlying: error)
+        }
+    }
+
+    nonisolated struct ReturnForecastSelectionResult15268: Equatable, Sendable {
+        let recorded: Bool
+        let predictedPct: Int?
+        let isNotApplicable: Bool
+
+        init(recorded: Bool, predictedPct: Int?, isNotApplicable: Bool = false) {
+            self.recorded = recorded
+            self.predictedPct = predictedPct
+            self.isNotApplicable = isNotApplicable
+        }
+    }
+
+    private nonisolated struct ReturnForecastActivityBody14893: Encodable, Sendable {
+        let dayPt: String
+        let stage: String
+        let selfForecast: String?
+    }
+
+    private nonisolated struct ReturnForecastActivityResponse14893: Decodable, Sendable {
+        let recorded: Bool?
+        let predictedPct: Int?
+        let day: String?
+        let stage: String?
+    }
+
+    private nonisolated static func buildReturnForecastSelectionResult15268(
+        from response: ReturnForecastActivityResponse14893
+    ) -> ReturnForecastSelectionResult15268 {
+        let recorded = response.recorded == true
+        let validPct = response.predictedPct.flatMap { (0...100).contains($0) ? $0 : nil }
+        let hasDay = !(response.day?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let hasStage = !(response.stage?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        // `guess.py:1766-1768` returns `{recorded:false, day, stage}` as a terminal no-op for
+        // returning signed-in players without a first-session row; DB failures at `guess.py:1863`
+        // omit `day`/`stage` (`{recorded:false}`).
+        let isNotApplicable = (response.recorded == false) && hasDay && hasStage
+        return ReturnForecastSelectionResult15268(
+            recorded: recorded,
+            predictedPct: validPct,
+            isNotApplicable: isNotApplicable
+        )
+    }
+
+    nonisolated static func decodeReturnForecastActivityResponse15268(
+        from data: Data
+    ) throws -> ReturnForecastSelectionResult15268 {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let response = try decoder.decode(ReturnForecastActivityResponse14893.self, from: data)
+        return buildReturnForecastSelectionResult15268(from: response)
+    }
+
+    private nonisolated struct FirstReturnResponse15395: Decodable, Sendable {
+        struct Grade: Decodable, Sendable { let line: String }
+        let mode: String
+        let stage: String
+        let day: String
+        let yesterday: Grade?
+    }
+
+    /// Reads the signed-in account's first-return forecast grade line for `day` (`GET /api/guess/return-forecast`).
+    func firstReturnLine(day: String) async throws -> String? {
+        let forecast: FirstReturnResponse15395 = try await fetch("/api/guess/return-forecast")
+        guard forecast.mode == "account", forecast.stage == "first_return", forecast.day == day,
+              let line = forecast.yesterday?.line, !line.isEmpty else { return nil }
+        return line
+    }
+
+    /// Marks the signed-in account's one-time first-return grade as shown once rendered in the foreground.
+    func markFirstReturnGradeShown(day: String) async throws {
+        let body = ReturnForecastActivityBody14893(dayPt: day, stage: "grade_shown", selfForecast: nil)
+        let _: ReturnForecastActivityResponse14893 = try await postEncodable(
+            "/api/guess/return-forecast/activity",
+            body: body
+        )
+    }
+
+    /// Sends signed-in `"Back tomorrow?"` `self_forecast` selection matching
+    /// `frontend/lib/guess/returnForecast.ts` (`POST /api/guess/return-forecast/activity`).
+    /// Treats `{recorded:true}` as saved, `{recorded:false, day, stage}` (returning player
+    /// no-op from `guess.py:1766-1768`) as terminal without error, and missing/`{recorded:false}`
+    /// failures (`guess.py:1863`) as retryable (`#15268` Child E2).
+    func recordGuessReturnForecastSelection(
+        dayPT: String,
+        selfForecast: String
+    ) async throws -> ReturnForecastSelectionResult15268 {
+        let body = ReturnForecastActivityBody14893(
+            dayPt: dayPT,
+            stage: "signal_update",
+            selfForecast: selfForecast
+        )
+        let response: ReturnForecastActivityResponse14893 = try await postEncodable(
+            "/api/guess/return-forecast/activity",
+            body: body
+        )
+        return Self.buildReturnForecastSelectionResult15268(from: response)
+    }
+
+    /// Checks whether the signed-in account is still in its first-session forecast stage for `day`.
+    func canOfferFirstSessionForecast(day: String) async throws -> Bool {
+        struct ForecastStage: Decodable, Sendable {
+            let day: String
+            let stage: String
+        }
+        let response: ForecastStage = try await fetch("/api/guess/return-forecast")
+        return response.day == day && response.stage == "first_session"
+    }
+
+    /// Reads the signed-in player's saved Daily game and streak for `dayPT` (`#15290`).
+    func fetchAccountDaily15290(dayPT: String) async throws -> DailyGameAccountRead15290 {
+        try await fetch(
+            "/api/guess/me/games",
+            query: ["day": dayPT, "game_kind": "daily", "include_answers": "true"]
+        )
+    }
+
+    /// Saves a finished Daily game for the signed-in player (`POST /api/guess/me/games`, `#15290`).
+    func saveGuessDailyGame15290(
+        _ payload: DailyGameSyncSavePayload15290
+    ) async throws -> DailyGameSyncSaveResponse15290 {
+        try await postEncodable("/api/guess/me/games", body: payload)
+    }
+
+    /// Carries in finished on-device Daily games on sign-in (`POST /api/guess/me/games/carry-in`, `#15290`).
+    func carryInGuessDailyGames15290(
+        _ games: [DailyGameSyncSavePayload15290]
+    ) async throws -> DailyGameSyncCarryInResponse15290 {
+        try await postEncodable("/api/guess/me/games/carry-in", body: DailyGameCarryInRequest15290(games: games))
+    }
+
+    /// Fetches one Pacific day's paged public standings (`GET /api/guess/board`).
+    func fetchDailyGamePublicBoard12619(
+        day: String? = nil,
+        page: Int = 1,
+        pageSize: Int = 20,
+        entryId: Int? = nil
+    ) async throws -> DailyGamePublicBoardResponse12619 {
+        var components = URLComponents(string: baseURL + "/api/guess/board")
+        var items: [URLQueryItem] = [
+            URLQueryItem(name: "page", value: String(max(1, page))),
+            URLQueryItem(name: "page_size", value: String(max(1, min(100, pageSize)))),
+        ]
+        if let day, !day.isEmpty {
+            items.insert(URLQueryItem(name: "day", value: day), at: 0)
+        }
+        if let entryId, entryId > 0 {
+            items.append(URLQueryItem(name: "entry_id", value: String(entryId)))
+        }
+        components?.queryItems = items
+        guard let url = components?.url else { throw APIError.invalidURL }
+        var request = URLRequest(url: url)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await performReadWithSingleRateLimitRetry(request)
+        } catch {
+            throw APIError.networkError(underlying: error)
+        }
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw APIError.httpError(statusCode: http.statusCode, body: String(data: data, encoding: .utf8))
+        }
+        do {
+            return try JSONDecoder().decode(DailyGamePublicBoardResponse12619.self, from: data)
+        } catch {
+            throw APIError.decodingError(underlying: error)
+        }
+    }
+
+    /// Fetches the three live examples for the Play first screen (`GET /api/guess/examples`, `695: A`).
+    /// Returns an empty array unless the server provides three valid `{percent, clause}` entries.
+    func fetchGuessFirstScreenExamples() async throws -> [GuessFirstScreenExample14966] {
+        guard let url = URL(string: baseURL + "/api/guess/examples") else { throw APIError.invalidURL }
+        var request = URLRequest(url: url)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await performReadWithSingleRateLimitRetry(request)
+        } catch {
+            throw APIError.networkError(underlying: error)
+        }
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw APIError.httpError(statusCode: http.statusCode, body: String(data: data, encoding: .utf8))
+        }
+        return GuessFirstScreenExample14966.decodeExamples(from: data)
+    }
+
+    /// Records a single thumbs vote (`up` / `down`) for a revealed Daily card (`POST /api/guess/rate`, `#15018`).
+    /// Works anonymously for guests (`x-session-id`) and attaches the session token when signed in.
+    func submitDailyGameCardRating(
+        _ body: DailyGameCardRatingRequest15018
+    ) async throws -> DailyGameCardRatingResponse15018 {
+        return try await postEncodable("/api/guess/rate", body: body)
+    }
+}
+
+extension APIClient: ShowdownLinkRoundServiceProtocol15350 {
+    private nonisolated struct ErrorDetailBody15350: Decodable {
+        let detail: String?
+    }
+
+    nonisolated static func decodeErrorDetail15350(from data: Data) -> String? {
+        guard !data.isEmpty,
+              let parsed = try? JSONDecoder().decode(ErrorDetailBody15350.self, from: data),
+              let raw = parsed.detail?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else {
+            return nil
+        }
+        return raw
+    }
+
+    nonisolated static func mapHTTPError15350(response: HTTPURLResponse, data: Data) -> ShowdownLinkError15350 {
+        let detail = decodeErrorDetail15350(from: data)
+        switch response.statusCode {
+        case 403:
+            return .forbidden(detail)
+        case 404:
+            return .notFound(detail)
+        case 409:
+            return .conflict(detail)
+        case 410:
+            return .expired(detail)
+        case 422:
+            return .validation(detail)
+        case 429:
+            let retryAfter = response.value(forHTTPHeaderField: "Retry-After").flatMap(Int.init)
+            return .rateLimited(detail, retryAfterSeconds: retryAfter)
+        default:
+            return .unavailable(detail)
+        }
+    }
+
+    func createShowdownLinkRound15350(createKey: String) async throws -> ShowdownLinkRoundCreateResponse15350 {
+        guard let url = URL(string: baseURL + "/api/guess/showdown/rounds") else {
+            throw ShowdownLinkError15350.unavailable(nil)
+        }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(createKey, forHTTPHeaderField: "X-Showdown-Create-Key")
+        request.httpBody = try JSONEncoder().encode(ShowdownLinkRoundCreateRequest15350(createKey: createKey))
+
+        let (data, response): (Data, URLResponse)
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch {
+            throw ShowdownLinkError15350.network
+        }
+
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw Self.mapHTTPError15350(response: http, data: data)
+        }
+        do {
+            return try JSONDecoder().decode(ShowdownLinkRoundCreateResponse15350.self, from: data)
+        } catch {
+            throw ShowdownLinkError15350.decoding
+        }
+    }
+
+    func fetchShowdownLinkRound15350(
+        roundCode: String,
+        seatToken: String? = nil
+    ) async throws -> ShowdownLinkRoundState15350 {
+        let encodedCode = roundCode.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? roundCode
+        guard let url = URL(string: baseURL + "/api/guess/showdown/rounds/\(encodedCode)") else {
+            throw ShowdownLinkError15350.notFound(nil)
+        }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        request.httpMethod = "GET"
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let seatToken, !seatToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            request.setValue(seatToken, forHTTPHeaderField: "X-Showdown-Seat-Token")
+        }
+
+        let (data, response): (Data, URLResponse)
+        do {
+            (data, response) = try await performReadWithSingleRateLimitRetry(request)
+        } catch {
+            throw ShowdownLinkError15350.network
+        }
+
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw Self.mapHTTPError15350(response: http, data: data)
+        }
+        do {
+            return try JSONDecoder().decode(ShowdownLinkRoundState15350.self, from: data)
+        } catch {
+            throw ShowdownLinkError15350.decoding
+        }
+    }
+
+    func submitShowdownLinkEntry15350(
+        roundCode: String,
+        submission: ShowdownLinkEntrySubmission15350
+    ) async throws -> ShowdownLinkRoundState15350 {
+        let encodedCode = roundCode.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? roundCode
+        guard let url = URL(string: baseURL + "/api/guess/showdown/rounds/\(encodedCode)/entries") else {
+            throw ShowdownLinkError15350.notFound(nil)
+        }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(submission.seatToken, forHTTPHeaderField: "X-Showdown-Seat-Token")
+        request.httpBody = try JSONEncoder().encode(submission)
+
+        let (data, response): (Data, URLResponse)
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch {
+            throw ShowdownLinkError15350.network
+        }
+
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw Self.mapHTTPError15350(response: http, data: data)
+        }
+        do {
+            return try JSONDecoder().decode(ShowdownLinkRoundState15350.self, from: data)
+        } catch {
+            throw ShowdownLinkError15350.decoding
+        }
+    }
+
+    func createShowdownLinkRematch15350(
+        roundCode: String,
+        seatToken: String
+    ) async throws -> ShowdownLinkRematchResponse15350 {
+        let encodedCode = roundCode.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? roundCode
+        guard let url = URL(string: baseURL + "/api/guess/showdown/rounds/\(encodedCode)/rematch") else {
+            throw ShowdownLinkError15350.notFound(nil)
+        }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue(seatToken, forHTTPHeaderField: "X-Showdown-Seat-Token")
+
+        let (data, response): (Data, URLResponse)
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch {
+            throw ShowdownLinkError15350.network
+        }
+
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw Self.mapHTTPError15350(response: http, data: data)
+        }
+        do {
+            return try JSONDecoder().decode(ShowdownLinkRematchResponse15350.self, from: data)
+        } catch {
+            throw ShowdownLinkError15350.decoding
         }
     }
 }

@@ -679,6 +679,17 @@ struct DiscoverView: View {
             category: itemCategory(item),
             source: source
         )
+        if action == .share {
+            let method = source == "copy_link" ? "clipboard" : "native"
+            let section = source == "copy_link" ? "discover" : source
+            AnalyticsService.trackShareOpened(
+                contentType: itemType(item),
+                itemId: rawItemId(item),
+                method: method,
+                itemName: itemName(item),
+                sourceSection: section
+            )
+        }
         Task { @MainActor in
             guard canLearn,
                   DiscoverGuestFeedbackGate.allowsFeedback(startedWith: startedWith, current: feedbackAuthState) else { return }
@@ -3050,25 +3061,48 @@ struct DiscoverView: View {
         // Not animated, matching `.safeAreaInset(edge: .top)` above.
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if vm.refreshFailedShowingCache, !vm.items.isEmpty {
-                HStack(spacing: 12) {
-                    Image(systemName: "wifi.exclamationmark")
-                        .font(.title3)
-                        .foregroundStyle(.orange)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Showing recent markets")
-                            .font(.caption.weight(.semibold))
-                        Text("Couldn't refresh — pull down or retry")
-                            .font(.caption2)
-                            .foregroundStyle(DS.textSecondaryReadable)
-                    }
-                    Spacer(minLength: 8)
-                    Button("Retry") {
-                        Task { await vm.load(mayReorder: false) }
-                    }
+                let icon = Image(systemName: "wifi.exclamationmark")
+                    .font(.title3)
+                    .foregroundStyle(.orange)
+                let title = Text("Showing recent markets")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.blue)
-                    .frame(minHeight: 44)
-                    .accessibilityIdentifier("discover-stale-retry-button")
+                    .fixedSize(horizontal: false, vertical: true)
+                let subtitle = Text("Couldn't refresh. Pull down or retry")
+                    .font(.caption2)
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .fixedSize(horizontal: false, vertical: true)
+                let retryButton = Button("Retry") {
+                    Task { await vm.load(mayReorder: false) }
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.blue)
+                .buttonStyle(.borderless)
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("discover-stale-retry-button")
+
+                Group {
+                    if dynamicTypeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                icon
+                                title
+                            }
+                            subtitle
+                            retryButton
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        HStack(spacing: 12) {
+                            icon
+                            VStack(alignment: .leading, spacing: 2) {
+                                title
+                                subtitle
+                            }
+                            Spacer(minLength: 8)
+                            retryButton
+                        }
+                    }
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
@@ -3134,7 +3168,7 @@ struct DiscoverView: View {
             vm.setPriceDeliveryActive(shouldDeliverLivePrices)
         }
         .task {
-            if vm.items.isEmpty {
+            if vm.items.isEmpty && !showOnboarding {
                 // 🔴 ARM THE FELT-NUMBER RAIL HERE, on tab activation with an
                 // empty screen — NOT when the first card renders (CERT-782). Two
                 // things depend on it: this load's cold/warm label is claimed now
@@ -3168,6 +3202,18 @@ struct DiscoverView: View {
                 if let r = try? await APIClient.shared.fetchResolutions() {
                     resolutions = r.resolutions
                 }
+            }
+        }
+        .onChange(of: showOnboarding) { _, presented in
+            guard !presented, vm.items.isEmpty else { return }
+            ScreenTimingSession.armScreen(surface: ScreenTimingSurface.discover)
+            let model = vm
+            Task {
+                #if DEBUG
+                await Self.loadForInitialAppearanceObservingRestoredDeck(model)
+                #else
+                await Self.loadForInitialAppearance(model)
+                #endif
             }
         }
         .onDisappear {
@@ -3282,7 +3328,12 @@ struct DiscoverView: View {
                 completed: $challengeComplete,
                 onClose: { showChallenge = false },
                 onGuessCompleted: { incrementDaily() },
-                onComplete: { recordChallengeAction("challenge_complete") }
+                onComplete: {
+                    recordChallengeAction("challenge_complete")
+                    AccountPitchMomentController14536.shared.recordFirstFinishedGame(
+                        isAuthenticated: authManager.isAuthenticated
+                    )
+                }
             )
         }
         .navigationDestination(for: Route.self) { RouteDestination(route: $0) }
@@ -3694,17 +3745,18 @@ struct DiscoverView: View {
         }()
         let shareURL: URL = {
             if let e = item.event {
-                return URL(string: eventShareURL(e.id, style: .nativeCard)) ?? bainLuckFallbackURL
+                return URL(string: eventShareURL(e.id, surface: .card)) ?? bainLuckFallbackURL
             }
             if let f = item.futures {
-                return URL(string: futuresShareURL(f.id, style: .nativeCard)) ?? bainLuckFallbackURL
+                return URL(string: futuresShareURL(f.id, surface: .card)) ?? bainLuckFallbackURL
             }
             if let slug = CardContextMenu.collectionSlug(for: item) {
-                return URL(string: collectionShareURL(slug)) ?? bainLuckFallbackURL
+                return URL(string: collectionShareURL(slug, surface: .card)) ?? bainLuckFallbackURL
             }
             return bainLuckFallbackURL
         }()
         let name = itemName(item)
+        let message = feedItemShareMessage(item)
         return DiscoverCardLikeAction420D(
             itemKey: key,
             isLiked: likedStore.isLiked(key),
@@ -3712,7 +3764,7 @@ struct DiscoverView: View {
             pinId: pinInfo?.id,
             shareURL: shareURL,
             shareTitle: name,
-            shareMessage: name,
+            shareMessage: message,
             onToggle: { toggleLike(key: key, item: item, source: "card") },
             onShare: { recordInteraction(for: item, action: .share, source: ShareSurface.discoverCard.rawValue) }
         )
@@ -3743,13 +3795,13 @@ struct DiscoverView: View {
         )
         let shareURL: URL = {
             if let slug {
-                return URL(string: collectionShareURL(slug)) ?? bainLuckFallbackURL
+                return URL(string: collectionShareURL(slug, surface: .card)) ?? bainLuckFallbackURL
             }
             if let f = primary?.futures {
-                return URL(string: futuresShareURL(f.id, style: .nativeCard)) ?? bainLuckFallbackURL
+                return URL(string: futuresShareURL(f.id, surface: .card)) ?? bainLuckFallbackURL
             }
             if let e = primary?.event {
-                return URL(string: eventShareURL(e.id, style: .nativeCard)) ?? bainLuckFallbackURL
+                return URL(string: eventShareURL(e.id, surface: .card)) ?? bainLuckFallbackURL
             }
             return bainLuckFallbackURL
         }()
@@ -3759,6 +3811,17 @@ struct DiscoverView: View {
             if let e = primary?.event { return ("event", e.id) }
             return nil
         }()
+        let effectiveRef = collectionRef
+            ?? primary?.bundle?.roundupCollectionRef
+            ?? primary?.bundle?.themeCollectionRef
+        let shareSentence = bundleShareMessage(
+            title: title,
+            items: items,
+            kind: kind,
+            collectionRef: effectiveRef,
+            isPairedComparison: primary?.bundle?.pairedMetricSet != nil
+                || primary?.bundle?.roundupContract?.pairedMetricSet != nil
+        )
         return DiscoverCardLikeAction420D(
             itemKey: key,
             isLiked: likedStore.isLiked(key),
@@ -3766,7 +3829,7 @@ struct DiscoverView: View {
             pinId: pinInfo?.id,
             shareURL: shareURL,
             shareTitle: title,
-            shareMessage: title,
+            shareMessage: shareSentence,
             onToggle: { toggleLike(key: key, item: primary, source: "card") },
             onShare: {
                 if let primary {
@@ -3818,7 +3881,7 @@ struct DiscoverView: View {
         guard entry.container?.state == .published else { return nil }
         let slug = card.slug.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !slug.isEmpty else { return nil }
-        return URL(string: collectionShareURL(slug))
+        return URL(string: collectionShareURL(slug, surface: .card))
     }
 
     static func visibleMachineryPreviewEntries(
@@ -4001,6 +4064,7 @@ struct DiscoverView: View {
         }
         if feedbackAuthState == .signedOut {
             inviteSignInForFeedback()
+            AccountPitchMomentController14536.shared.recordGuestSwipe(isAuthenticated: false)
         } else if showSwipeHint {
             ReduceMotionSupport.withMotion(reduceMotion: accessibilityReduceMotion) { showSwipeHint = false }
             UserDefaults.standard.set(true, forKey: "discover_swipe_hinted")
@@ -4139,8 +4203,20 @@ struct DiscoverView: View {
             groupItems: items,
             feedItems: vm.items
         ) {
+            let effectiveRef = collectionRef
+                ?? items.first?.bundle?.roundupCollectionRef
+                ?? items.first?.bundle?.themeCollectionRef
+            let shareSentence = bundleShareMessage(
+                title: title,
+                items: items,
+                kind: kind,
+                collectionRef: effectiveRef,
+                isPairedComparison: items.first?.bundle?.pairedMetricSet != nil
+                    || items.first?.bundle?.roundupContract?.pairedMetricSet != nil
+            )
             CollectionContextMenuItems(
                 slug: setSlug,
+                shareSentence: shareSentence,
                 onCopyLink: {
                     if let primary = items.first {
                         recordInteraction(for: primary, action: .share, source: "copy_link")
@@ -4238,7 +4314,7 @@ struct DiscoverView: View {
         }()
         CardContextMenu(
             item: item,
-            shareURLStyle: .nativeCard,
+            shareSurface: .menu,
             showsShareSectionDivider: false,
             onCopyLink: { _ in
                 recordInteraction(for: item, action: .share, source: "copy_link")
@@ -5152,6 +5228,13 @@ private enum NativeGuessCardContent {
         }
     }
 
+    var guessCardShareItemName: String {
+        switch self {
+        case .futures(let data): return data.name
+        case .event(let event): return "\(event.awayTeam) vs \(event.homeTeam)"
+        }
+    }
+
     var questionPrompt: String {
         switch self {
         case .futures:
@@ -5223,11 +5306,23 @@ private enum NativeGuessCardContent {
 
     func shareText(correct: Bool) -> String {
         let result = correct ? "Got it right" : "Missed it"
+        let shareContentType: OutgoingShareContentType14758 = {
+            switch self {
+            case .futures: return .futures
+            case .event: return .event
+            }
+        }()
+        let shareURL = buildOutgoingShareURL14758(
+            path: "/discover",
+            surface: .card,
+            contentType: shareContentType,
+            itemId: String(id)
+        ).absoluteString
         switch self {
         case .futures(let data):
-            return "\(result)! \(data.name) — \(actualPct)%. Can you beat my streak? bainluck.com/discover"
+            return "\(result)! \(data.name) — \(actualPct)%. Can you beat my streak? \(shareURL)"
         case .event(let event):
-            return "\(result)! \(event.homeTeam) was \(actualPct)% to win. Can you beat my streak? bainluck.com/discover"
+            return "\(result)! \(event.homeTeam) was \(actualPct)% to win. Can you beat my streak? \(shareURL)"
         }
     }
 
@@ -5591,7 +5686,16 @@ struct NativeGuessCard: View {
                     Label(content.detailLabel, systemImage: "chart.xyaxis.line")
                         .font(.caption.weight(.bold))
                 }
-                Button { showShare = true } label: {
+                Button {
+                    AnalyticsService.trackShareOpened(
+                        contentType: content.contentType,
+                        itemId: String(content.id),
+                        method: "native",
+                        itemName: content.guessCardShareItemName,
+                        sourceSection: "discover_guess"
+                    )
+                    showShare = true
+                } label: {
                     Label("Share", systemImage: "square.and.arrow.up")
                         .font(.caption.weight(.bold))
                 }

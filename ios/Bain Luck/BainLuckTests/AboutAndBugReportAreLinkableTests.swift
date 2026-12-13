@@ -121,11 +121,15 @@ final class AboutAndBugReportAreLinkableTests: XCTestCase {
     @MainActor
     func testBugReportLinkLeavesTheReaderWhereTheyWere() throws {
         let nav = NavigationCoordinator()
+        let expectedTab = PhoneTabLayout624A.normalizedTab(
+            .leagues,
+            dailyGameEnabled: nav.dailyGameEnabledForTabRouting
+        )
         nav.selectedTab = .leagues
 
         XCTAssertTrue(nav.handleURL(try XCTUnwrap(URL(string: "bainluck://bug-report"))))
 
-        XCTAssertEqual(nav.selectedTab, .leagues, "the report sheet must not move the reader")
+        XCTAssertEqual(nav.selectedTab, expectedTab, "the report sheet must not move the reader")
 
         afterTheRoutePublishes()
         XCTAssertNil(nav.consumeRoute(), "a modal sheet pushes nothing onto the navigation stack")

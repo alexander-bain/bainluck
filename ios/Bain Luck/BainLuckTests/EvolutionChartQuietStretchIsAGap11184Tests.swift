@@ -167,11 +167,12 @@ final class EvolutionChartQuietStretchIsAGap11184Tests: XCTestCase {
         XCTAssertEqual(EvolutionSeriesGaps.runs(instants), [0, 0, 0])
     }
 
-    // MARK: - The chart draws the rule
+    // MARK: - The chart draws the #11989 continuous line
 
-    /// The pure rule is only half: the chart must key its solid line on the run,
-    /// draw the bridge dotted and faint, and mark a point standing alone. Read off
-    /// the view's own source, comments stripped.
+    /// #11989 (Nov 4 ruling) supersedes #11184's visual gap split: the pure
+    /// `EvolutionSeriesGaps` cadence math above stays intact, while
+    /// `EvolutionChartView.splitAtGaps` defaults to `EvolutionSeriesGaps.neverAHole`
+    /// so every leg draws as one continuous solid run with zero dotted bridges.
     func testTheChartKeysItsSolidLineOnTheRunAndDrawsBridgesDotted() throws {
         let url = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -184,18 +185,26 @@ final class EvolutionChartQuietStretchIsAGap11184Tests: XCTestCase {
             .joined(separator: "\n")
 
         XCTAssertTrue(source.contains("return Self.splitAtGaps(points)"),
-                      "chartEntries must number its points into runs")
+                      "chartPoints must flow through splitAtGaps")
+        XCTAssertTrue(source.contains("gapFloor: TimeInterval = EvolutionSeriesGaps.neverAHole"),
+                      "#11989 parity: chart defaults to neverAHole (one continuous run)")
         XCTAssertTrue(source.contains("series: .value(\"Series\", \"\\(point.name)#\\(point.run)\")"),
-                      "the solid line must be one series per run, or it crosses the gap")
-        XCTAssertTrue(source.contains("series: .value(\"Series\", bridge.id)"),
-                      "each bridge must be its own series")
-        XCTAssertTrue(source.contains("dash: Self.gapBridgeDash"))
-        XCTAssertTrue(source.contains("isCombined: false) * 0.3)"),
-                      "a bridge is a third of its line's opacity, never as loud as data")
-        XCTAssertTrue(
-            source.contains("if showsObservationMarks || point.standsAlone {\n                        return differentiateWithoutColor ? 26 : 14\n                    }")
-                && source.contains(".symbolSize(markerArea)"),
-            "a point alone in its run must still be visible")
-        XCTAssertEqual(EvolutionChartView.gapBridgeDash, [1, 5])
+                      "line marks key their series on name + run")
+        XCTAssertTrue(source.contains("showsObservationMarks || point.standsAlone"),
+                      "a point alone in its run stays marked")
+
+        let payload = try Self.payload()
+        let entries = EvolutionChartView.chartPoints(
+            timeline: payload.timeline,
+            names: ["No", "Yes"],
+            selected: ["No", "Yes"],
+            cutoff: nil,
+            showCombined: false,
+            supportsCombined: false
+        )
+        XCTAssertFalse(entries.isEmpty)
+        XCTAssertEqual(Set(entries.map(\.run)), [0], "all points stay in one continuous run")
+        XCTAssertTrue(entries.allSatisfy { !$0.standsAlone }, "continuous run has no standalone dots")
+        XCTAssertTrue(EvolutionChartView.gapBridges(entries).isEmpty, "continuous line emits zero bridges")
     }
 }

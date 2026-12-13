@@ -44,12 +44,12 @@ final class PredictionsExperienceIsGatedEverywhere6501Tests: XCTestCase {
 
     // MARK: - Reading the two views
 
-    private func source(_ view: String) throws -> String {
+    private func source(_ view: String, folder: String = "Views") throws -> String {
         let url = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()   // BainLuckTests
             .deletingLastPathComponent()   // Bain Luck (project dir)
             .appendingPathComponent("Bain Luck")
-            .appendingPathComponent("Views")
+            .appendingPathComponent(folder)
             .appendingPathComponent(view)
         return try Self.stripped(String(contentsOf: url, encoding: .utf8))
     }
@@ -201,44 +201,41 @@ final class PredictionsExperienceIsGatedEverywhere6501Tests: XCTestCase {
         }
     }
 
-    /// The wall's two prediction perks. They carry no `Route`, so the rule
-    /// above cannot see them: what they promote is the feature, not a link.
+    /// #14536 moved the signed-out My Stuff pitch to `MakeBainLuckYoursCard14536.swift`
+    /// with Call 139's predictions bullet `"Your game record, kept."` gated behind
+    /// `ReleaseSurfaces.predictionsExperienceEnabled`. Neither `MyStuffView.swift` nor
+    /// `MakeBainLuckYoursCard14536.swift` may advertise hidden prediction perks ungated.
     func testTheSignedOutWallDoesNotSellTheHiddenExperience() throws {
-        let code = try source("MyStuffView.swift")
-        for perk in ["\"Predictionstreaks\"", "\"Predictionhistory\""] {
+        let myStuff = try source("MyStuffView.swift")
+        let card = try source("MakeBainLuckYoursCard14536.swift", folder: "Components")
+        for perk in ["\"Predictionstreaks\"", "\"Predictionhistory\"", "\"Yourgamerecord,kept.\""] {
             XCTAssertEqual(
-                ungated(perk, in: code), 0,
-                """
-                the signed-out wall advertises \(perk) unconditionally. While \
-                this was true, two of the four reasons the app gave a reader to \
-                sign in were features that same build hid.
-                """
+                ungated(perk, in: myStuff), 0,
+                "MyStuffView advertises \(perk) outside ReleaseSurfaces.predictionsExperienceEnabled."
+            )
+            XCTAssertEqual(
+                ungated(perk, in: card), 0,
+                "MakeBainLuckYoursCard14536 advertises \(perk) outside ReleaseSurfaces.predictionsExperienceEnabled."
             )
         }
     }
 
-    /// The perks must still be REACHABLE — the flag hides the surface, it does
-    /// not delete it (`ReleaseSurfaces`: "a flag and not a deletion"). A sweep
-    /// that removed the two rows outright would pass the test above and would
-    /// make restoring the experience a re-implementation, which is the one
-    /// thing #6445 forbids.
+    /// The predictions bullet on the pitch card must still be REACHABLE — flipping
+    /// `predictionsExperienceEnabled` back on restores `"Your game record, kept."`.
     func testThePerksSurviveBehindTheFlagRatherThanBeingDeleted() throws {
-        let code = try source("MyStuffView.swift")
-        for perk in ["\"Predictionstreaks\"", "\"Predictionhistory\""] {
-            XCTAssertTrue(
-                code.contains(perk),
-                """
-                \(perk) is gone from the wall entirely. Flipping \
-                predictionsExperienceEnabled back on must restore the pitch \
-                with the feature; it cannot if the row was deleted.
-                """
-            )
-        }
+        let card = try source("MakeBainLuckYoursCard14536.swift", folder: "Components")
+        XCTAssertTrue(
+            card.contains("\"Yourgamerecord,kept.\""),
+            """
+            "Your game record, kept." is gone from MakeBainLuckYoursCard14536. \
+            Flipping predictionsExperienceEnabled back on must restore the pitch \
+            with the feature; it cannot if the bullet was deleted.
+            """
+        )
     }
 
-    /// Same argument for the toolbar button: gated, not deleted. Both of
-    /// Discover's links to the stats page must still be in the file, or
-    /// flipping the flag restores a Discover with no way to reach it.
+    /// Both Discover entry points stay behind the flag, and the #14536 card leads
+    /// cleanly without promoting the hidden prediction surface when the flag is off.
     func testBothDiscoverEntryPointsSurviveBehindTheFlag() throws {
         let code = try source("DiscoverView.swift")
         XCTAssertEqual(
@@ -256,21 +253,18 @@ final class PredictionsExperienceIsGatedEverywhere6501Tests: XCTestCase {
         )
     }
 
-    /// The headline is the largest type on the wall and it led with the hidden
-    /// half. Asserted as the exact ternary because both arms must exist: one
-    /// string swapped for another would leave the restore incomplete again.
+    /// In production builds (`predictionsExperienceEnabled == false`), the signed-out
+    /// pitch bullets exclude `"Your game record, kept."` while keeping the #14536 headline.
     func testTheHeadlineTracksTheFlagInBothDirections() throws {
-        let code = try source("MyStuffView.swift")
+        let card = try source("MakeBainLuckYoursCard14536.swift", folder: "Components")
         XCTAssertTrue(
-            code.contains(
-                "Text(ReleaseSurfaces.predictionsExperienceEnabled"
-                + "?\"YourPredictions,\\nYourTeams\""
-                + ":\"YourTeams,\\nYourFeed\")"),
-            """
-            the wall's headline does not read the flag. Before #6501 it was a \
-            constant "Your Predictions,\\nYour Teams" — largeTitle black, above \
-            two perks that no longer exist in this build.
-            """
+            card.contains("ifReleaseSurfaces.predictionsExperienceEnabled{"),
+            "MakeBainLuckYoursCard14536 must gate the predictions bullet behind ReleaseSurfaces.predictionsExperienceEnabled"
+        )
+        XCTAssertFalse(
+            AccountPitchCopy14536.bullets(leadWithTeamsAndMarkets: false)
+                .contains { $0.text == "Your game record, kept." } && !ReleaseSurfaces.predictionsExperienceEnabled,
+            "Production pitch must omit 'Your game record, kept.' while predictionsExperienceEnabled is false"
         )
     }
 }

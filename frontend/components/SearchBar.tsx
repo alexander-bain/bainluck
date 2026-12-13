@@ -11,6 +11,7 @@ import { matchCuratedConcepts } from "@/lib/curatedConcepts";
 import { getRecentSearches, saveRecentSearch } from "@/lib/recentSearches";
 import { TypeaheadRequestGate } from "@/lib/typeaheadRace";
 import { typeaheadWithCollections } from "@/lib/discover/collectionFeed";
+import { FailedReadNotice } from "@/components/FailedReadNotice";
 // #1620: row presentation is shared with MobileSearchOverlay so the two
 // dropdowns cannot drift again. Logic there, classes here.
 import {
@@ -40,6 +41,7 @@ export default function SearchBar({
   const [suggestions, setSuggestions] = useState<TypeaheadSuggestion[]>([]);
   const [didYouMean, setDidYouMean] = useState<string | null>(null);
   const [isOpen, setIsOpen] = useState(false);
+  const [suggestError, setSuggestError] = useState(false);
   const [showRecent, setShowRecent] = useState(false);
   const [selectedIndex, setSelectedIndex] = useState(-1);
   const [loading, setLoading] = useState(false);
@@ -101,6 +103,7 @@ export default function SearchBar({
       gate.cancel();
       setSuggestions([]);
       setDidYouMean(null);
+      setSuggestError(false);
       setLoading(false);
       setIsOpen(false);
       return;
@@ -110,6 +113,7 @@ export default function SearchBar({
     const controller = gate.begin();
 
     setLoading(true);
+    setSuggestError(false);
     setShowRecent(false);
     // L2-96: curated concept hubs (e.g. "midterms" → the 2026 elections page)
     // whose phrase no market NAME contains, so the backend won't derive them.
@@ -150,9 +154,11 @@ export default function SearchBar({
       if (err instanceof DOMException && err.name === "AbortError") return;
       // A superseded/cleared request must not publish its fallback either.
       if (!gate.owns(controller)) return;
-      // Backend down/slow: still surface curated hubs so discovery survives.
+      // Backend down/slow: still surface curated hubs AND report failed read so
+      // a failed typeahead never silently closes the dropdown on a typed query.
+      setSuggestError(true);
       setSuggestions(curated);
-      setIsOpen(curated.length > 0);
+      setIsOpen(true);
     } finally {
       // Only the latest request clears the loading flag; a superseded (aborted)
       // request must not turn the spinner off out from under the fresh one.
@@ -313,7 +319,7 @@ export default function SearchBar({
   };
 
   const handleFocus = () => {
-    if (suggestions.length > 0) {
+    if (suggestions.length > 0 || suggestError) {
       setIsOpen(true);
     } else if (!query && (recentSearches.length > 0 || trendingSearches.length > 0)) {
       setShowRecent(true);
@@ -419,13 +425,21 @@ export default function SearchBar({
       )}
 
       {/* Typeahead dropdown */}
-      {isOpen && suggestions.length > 0 && (
+      {isOpen && (suggestions.length > 0 || suggestError) && (
         <div
           ref={dropdownRef}
           className="absolute z-50 w-full min-w-[360px] sm:min-w-[480px] right-0 mt-1 bg-surface-card rounded-xl shadow-lg border border-surface-border overflow-hidden"
           role="listbox"
           aria-label="Search results"
         >
+          {suggestError && (
+            <FailedReadNotice
+              compact
+              message="Couldn't load suggestions."
+              onRetry={() => void fetchSuggestions(query)}
+              className="px-4 py-3 text-center border-b border-surface-border"
+            />
+          )}
           {didYouMean && (
             <button
               onClick={() => {

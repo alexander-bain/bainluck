@@ -221,7 +221,7 @@ struct EventQuestionMatrixSection10238: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                         HStack(spacing: 10) {
                             bar(option.value)
-                            Text(valueText(option.value))
+                            Text(Self.valueText(option.value))
                                 .font(.subheadline.monospacedDigit().weight(.semibold))
                                 .foregroundStyle(.primary)
                                 .fixedSize(horizontal: true, vertical: true)
@@ -239,7 +239,7 @@ struct EventQuestionMatrixSection10238: View {
                             .frame(width: labelColumn, alignment: .leading)
                         HStack(spacing: 10) {
                             bar(option.value)
-                            Text(valueText(option.value))
+                            Text(Self.valueText(option.value))
                                 .font(.subheadline.monospacedDigit().weight(.semibold))
                                 .foregroundStyle(.primary)
                                 .fixedSize(horizontal: true, vertical: true)
@@ -258,7 +258,7 @@ struct EventQuestionMatrixSection10238: View {
         .overlay(alignment: .bottom) {
             Rectangle().fill(Color.barTrack.opacity(0.4)).frame(height: 0.5)
         }
-        .accessibilityLabel("\(question), \(option.label), \(valueText(option.value))")
+        .accessibilityLabel("\(question), \(option.label), \(Self.valueText(option.value))")
         .accessibilityHint("Shows this exact line and its sources")
         .accessibilityFocused($focus, equals: .option(option.selection))
     }
@@ -334,12 +334,12 @@ struct EventQuestionMatrixSection10238: View {
                             }
                             Text(resolved.option.label).font(.subheadline)
                             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                Text(valueText(resolved.option.value))
+                                Text(Self.valueText(resolved.option.value))
                                     .font(.largeTitle.monospacedDigit())
                                     .fontWeight(.bold)
                                 if case .quoted(let probability) = resolved.option.value,
-                                   exactPercent(probability) != valueText(resolved.option.value) {
-                                    Text(exactPercent(probability))
+                                   Self.exactPercent(probability) != Self.valueText(resolved.option.value) {
+                                    Text(Self.exactPercent(probability))
                                         .font(.subheadline.monospacedDigit())
                                         .foregroundStyle(.secondary)
                                 }
@@ -379,11 +379,11 @@ struct EventQuestionMatrixSection10238: View {
     private func comparisonSection(_ comparison: EventQuestionMatrixAdapter.Comparison) -> some View {
         Section(comparison.caption) {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Before: \(exactPercent(comparison.baseline))")
+                Text("Before: \(Self.exactPercent(comparison.baseline))")
                 SourceAgeText(observedAt: comparison.baselineObservedAt)
                 // The served delta belongs only beside its own Latest value;
                 // it never annotates the published hero or a raw source quote.
-                Text("Latest: \(exactPercent(comparison.latest)) · \(comparison.points.formatted(.number.sign(strategy: .always()).precision(.fractionLength(0...1)))) \(abs(comparison.points) == 1 ? "point" : "points")")
+                Text("Latest: \(Self.exactPercent(comparison.latest)) · \(comparison.points.formatted(.number.sign(strategy: .always()).precision(.fractionLength(0...1)))) \(abs(comparison.points) == 1 ? "point" : "points")")
                 SourceAgeText(observedAt: comparison.latestObservedAt)
             }
             .font(.subheadline.monospacedDigit())
@@ -415,7 +415,7 @@ struct EventQuestionMatrixSection10238: View {
                     if !typeSize.isAccessibilitySize { Spacer() }
                     VStack(alignment: typeSize.isAccessibilitySize ? .leading : .trailing, spacing: 2) {
                         if let probability = source.probability {
-                            Text(exactPercent(probability)).font(.subheadline.monospacedDigit())
+                            Text(Self.exactPercent(probability)).font(.subheadline.monospacedDigit())
                         } else {
                             Text("Unavailable").foregroundStyle(.secondary)
                         }
@@ -427,12 +427,9 @@ struct EventQuestionMatrixSection10238: View {
         }
     }
 
-    private func valueText(_ value: EventQuestionMatrixAdapter.Value) -> String {
+    static func valueText(_ value: EventQuestionMatrixAdapter.Value) -> String {
         switch value {
         case .quoted(let probability):
-            // Exact endpoint quotes remain quotes, not synthesized results.
-            if probability == 0 { return "0%" }
-            if probability == 1 { return "100%" }
             return formatProbability(probability)
         case .won: return "Won"
         case .lost: return "Lost"
@@ -440,9 +437,11 @@ struct EventQuestionMatrixSection10238: View {
         }
     }
 
-    private func exactPercent(_ probability: Double) -> String {
-        if probability > 0 && probability < 0.00001 { return "<0.001%" }
-        if probability < 1 && probability > 0.99999 { return ">99.999%" }
+    static func exactPercent(_ probability: Double) -> String {
+        if probability <= 0 { return "<1%" }
+        if probability >= 1 { return ">99%" }
+        if probability < 0.00001 { return "<0.001%" }
+        if probability > 0.99999 { return ">99.999%" }
         return probability.formatted(.percent.precision(.fractionLength(0...3)))
     }
 
@@ -592,7 +591,7 @@ struct EventQuestionMatrixSection10238: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Text(valueText(option.value))
+                Text(Self.valueText(option.value))
                     .font(.subheadline.monospacedDigit().weight(.semibold))
                     .foregroundStyle(.primary)
                     .motionContentTransition(.numericText(), reduceMotion: reduceMotion)
@@ -608,7 +607,7 @@ struct EventQuestionMatrixSection10238: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(rung.row.label), \(option.label), \(valueText(option.value))")
+        .accessibilityLabel("\(rung.row.label), \(option.label), \(Self.valueText(option.value))")
         .accessibilityHint("Shows this exact line and its sources")
         .accessibilityFocused($focus, equals: .option(option.selection))
     }

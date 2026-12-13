@@ -84,7 +84,7 @@ describe("#11345 tablet header keeps brand, navigation, and Sign in on one line"
     const navClasses = navMatch![1].trim().split(/\s+/);
     expect(navClasses).toContain("shrink-0");
 
-    for (const label of ["Discover", "Sports", "My Stuff"]) {
+    for (const label of ["Discover", "Sports", "Play", "My Stuff"]) {
       const linkClasses = classesOfTagContaining(html, "a", label);
       expect(linkClasses).toContain("whitespace-nowrap");
       expect(linkClasses).toContain("shrink-0");

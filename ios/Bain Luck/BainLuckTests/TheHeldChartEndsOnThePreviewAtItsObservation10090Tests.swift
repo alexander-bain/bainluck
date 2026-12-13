@@ -343,8 +343,8 @@ final class TheHeldChartEndsOnThePreviewAtItsObservation10090Tests: XCTestCase {
         let tail = try XCTUnwrap(page.range(of: "vm.publicationJourney, key: publicationTaskKey),",
                                             range: head.upperBound..<page.endIndex))
         let chart = String(page[head.lowerBound..<tail.upperBound])
-        XCTAssertTrue(chart.contains("liveFrames: vm.chartFrames(event)"))
-        XCTAssertTrue(chart.contains("liveEdge: LiveEdgeReading.current(in: vm.headline(event))"))
+        XCTAssertTrue(chart.contains("liveFrames: endedNoResult ? [] : vm.chartFrames(event)"))
+        XCTAssertTrue(chart.contains("liveEdge: endedNoResult ? nil : LiveEdgeReading.current(in: vm.headline(event))"))
         XCTAssertTrue(chart.contains("pairedAwayLabel9483: LivePriceActivity.displayedLabels(in: vm.headline(event)).away"))
         // #10090 decision J — the age clock: the displayed observation, or a
         // confirmation of it (`displayedProbabilityAgeClock`, preview-aware).

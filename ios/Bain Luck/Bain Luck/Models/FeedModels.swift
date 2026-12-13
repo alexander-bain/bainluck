@@ -489,19 +489,23 @@ nonisolated struct FeedThemeCollectionRef: Decodable, Equatable, Sendable {
     let name: String
     let revision: Int
     let collectionCount: Int
+    var shortName: String? = nil
 
     enum CodingKeys: String, CodingKey {
-        case slug, name, revision, collectionCount
+        case slug, name, revision, collectionCount, shortName
         case collectionCountSnake = "collection_count"
+        case shortNameSnake = "short_name"
     }
 
-    init?(slug: String, name: String, revision: Int, collectionCount: Int) {
+    init?(slug: String, name: String, revision: Int, collectionCount: Int, shortName: String? = nil) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.admits(slug: slug, name: trimmed, revision: revision, collectionCount: collectionCount) else { return nil }
         self.slug = slug
         self.name = trimmed
         self.revision = revision
         self.collectionCount = collectionCount
+        let cleanShort = shortName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.shortName = (cleanShort?.isEmpty == false) ? cleanShort : nil
     }
 
     init(from decoder: Decoder) throws {
@@ -512,11 +516,14 @@ nonisolated struct FeedThemeCollectionRef: Decodable, Equatable, Sendable {
         } else {
             count = try c.decode(Int.self, forKey: .collectionCountSnake)
         }
+        let decodedShort = (try? c.decodeIfPresent(String.self, forKey: .shortName))
+            ?? (try? c.decodeIfPresent(String.self, forKey: .shortNameSnake))
         guard let ref = FeedThemeCollectionRef(
             slug: try c.decode(String.self, forKey: .slug),
             name: try c.decode(String.self, forKey: .name),
             revision: try c.decode(Int.self, forKey: .revision),
-            collectionCount: count
+            collectionCount: count,
+            shortName: decodedShort
         ) else {
             throw DecodingError.dataCorrupted(.init(codingPath: c.codingPath, debugDescription: "collection_ref fails admission"))
         }
@@ -1175,6 +1182,10 @@ nonisolated struct FeedFuturesData: Decodable, Identifiable, Sendable {
     var sourceMark: SourceMark? = nil
     /// #12884: cumulative deadline member contract carrying independent `Yes` (`sourceMark`) and `No` (`noSourceMark`) attribution.
     var deadlineMember: FeedDeadlineMemberContract? = nil
+    /// #14758: optional short label emitted on question-named sibling_family cards.
+    var shortLabel: String? = nil
+    /// #15187: parent board market id when hydrated from `FuturesMarketDetail.parentLadder`.
+    var parentLadderId: Int? = nil
 
     /// Resolves the served `SourceMark` for a specific outcome (or the card's primary outcome when `outcome` is nil),
     /// checking outcome-level `sourceMark`, cumulative deadline `Yes`/`No` marks (`#12884`), and market-level `sourceMark`.
@@ -1298,6 +1309,7 @@ nonisolated struct FeedDiscoverDistributionOutcome: Decodable, Sendable {
     var date: String? = nil
     var sortKey: Double? = nil
     var sourceMark: SourceMark? = nil
+    var art: MachinerySubjectArt? = nil
 }
 
 // MARK: - Feed Tournament Data
@@ -1374,8 +1386,28 @@ nonisolated struct MatchedOutcome: Decodable, Identifiable, Sendable {
     let rank: Int?
     let movement: Double?
     var sourceMark: SourceMark? = nil
+    var isWinner: Bool? = nil
+    var resolutionSource: String? = nil
 
     var id: String { name }
+
+    init(
+        name: String,
+        probability: Double?,
+        rank: Int?,
+        movement: Double?,
+        sourceMark: SourceMark? = nil,
+        isWinner: Bool? = nil,
+        resolutionSource: String? = nil
+    ) {
+        self.name = name
+        self.probability = probability
+        self.rank = rank
+        self.movement = movement
+        self.sourceMark = sourceMark
+        self.isWinner = isWinner
+        self.resolutionSource = resolutionSource
+    }
 }
 
 /// Top outcome summary shown on a futures feed card.
@@ -1390,6 +1422,8 @@ nonisolated struct FeedFuturesOutcome: Decodable, Identifiable, Sendable {
     /// #11920 / #12581 (137-A): server-owned per-outcome source attribution mark.
     var sourceMark: SourceMark? = nil
     var sortKey: Double? = nil
+    var isWinner: Bool? = nil
+    var resolutionSource: String? = nil
 
     init(
         id: Int,
@@ -1399,11 +1433,14 @@ nonisolated struct FeedFuturesOutcome: Decodable, Identifiable, Sendable {
         movement: Double?,
         priceObservedAt: String? = nil,
         sourceMark: SourceMark? = nil,
-        sortKey: Double? = nil
+        sortKey: Double? = nil,
+        isWinner: Bool? = nil,
+        resolutionSource: String? = nil
     ) {
         self.id = id; self.name = name; self.probability = probability
         self.rank = rank; self.movement = movement; self.priceObservedAt = priceObservedAt
         self.sourceMark = sourceMark; self.sortKey = sortKey
+        self.isWinner = isWinner; self.resolutionSource = resolutionSource
     }
 
 }

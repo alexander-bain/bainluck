@@ -219,22 +219,25 @@ describe("UX-1052 item 4 — the share text gets the same treatment", () => {
   // the prop at the `ActionBar` boundary. Every call below therefore passes
   // `"date"` explicitly: these are claims about the date card specifically, not
   // about whatever kind the component happens to infer.
-  it("reads forwards, names the leader, and says the ladder has more rungs", () => {
+  it("reads forwards and names the leader in Decision 656: A shape", () => {
     expect(
       buildLadderShareText("When will Apple release the iPhone 18?", "Before 2027", 0.15, 4, "date"),
     ).toBe(
-      "When will Apple release the iPhone 18? — Before 2027 leads at 15% across 4 windows on Bain Luck.",
+      "When will Apple release the iPhone 18? Before 2027, 15% chance.",
     );
   });
 
   it("no longer reads backwards as 'X is at Y% in <question>'", () => {
     const text = buildLadderShareText("When will Apple release the iPhone 18?", "Before 2027", 0.15, 4, "date");
     expect(text).not.toContain("is at 15% in When will Apple");
+    expect(text).not.toContain("—");
     expect(text.indexOf("When will Apple")).toBe(0);
   });
 
-  it("says 'window' when there is only one", () => {
-    expect(buildLadderShareText("Q", "Before 2027", 0.5, 1, "date")).toContain("across 1 window on");
+  it("falls back cleanly when probability is zero/missing", () => {
+    expect(buildLadderShareText("When does it launch?", "Before 2027", 0, 1, "date")).toBe(
+      "When does it launch?",
+    );
   });
 
   it("is the text the card actually passes to its share action", () => {

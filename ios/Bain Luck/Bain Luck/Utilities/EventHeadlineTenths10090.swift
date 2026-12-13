@@ -32,7 +32,7 @@ nonisolated enum EventHeadlineTenths10090 {
     static func text(tenths t: Int, probability p: Double) -> String {
         if p <= 0 { return "0%" }
         if p >= 1 { return "100%" }
-        if t < 5 { return "<1%" }
+        if t < 5 { return belowOnePercent }
         if t > 995 { return ">99%" }
         return "\(t / 10).\(t % 10)%"
     }

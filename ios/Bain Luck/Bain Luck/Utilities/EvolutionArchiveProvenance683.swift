@@ -44,7 +44,7 @@ nonisolated enum EvolutionArchiveProvenance {
     /// guessed: mixed grains drop "hourly", an unreadable basis drops "trades".
     static func note(marks: [TimelineArchiveMark], drawnValues: Int) -> String? {
         guard !marks.isEmpty else { return nil }
-        let lead = marks.count >= drawnValues ? "These prices are" : "Some prices here are"
+        let lead = marks.count >= drawnValues ? "These probabilities are" : "Some probabilities here are"
         let grain = grainWord(marks.map(\.periodMinutes)).map { "\($0) " } ?? ""
         let record: String
         switch basis(marks.map(\.priceBasis)) {

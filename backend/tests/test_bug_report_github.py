@@ -56,28 +56,41 @@ class TestComputeRootCause:
 
 
 class TestFormatIssueTitle:
-    def test_normal_description(self):
-        title = format_issue_title("The odds page is broken")
+    def test_non_admin_default_redacts_description_and_shows_metadata(self):
+        title = format_issue_title(
+            "The odds page is broken",
+            category="ui",
+            app_state={"current_page": "/futures/42"},
+            report_id=12,
+        )
+        assert "The odds page is broken" not in title
+        assert "rage shake (ui)" in title
+        assert "on /futures (" in title
+        assert "/futures/42" not in title
+        assert "report #12" in title
+
+    def test_admin_normal_description(self):
+        title = format_issue_title("The odds page is broken", is_admin=True)
         assert title == "[Bug Report] The odds page is broken"
 
-    def test_long_description_truncated(self):
+    def test_admin_long_description_truncated(self):
         long_desc = "a" * 100
-        title = format_issue_title(long_desc)
+        title = format_issue_title(long_desc, is_admin=True)
         assert len(title) <= 95
         assert title.endswith("...")
         assert title.startswith("[Bug Report]")
 
-    def test_no_description(self):
-        assert "screenshot only" in format_issue_title(None).lower()
+    def test_admin_no_description(self):
+        assert "screenshot only" in format_issue_title(None, is_admin=True).lower()
 
-    def test_empty_description(self):
-        assert "screenshot only" in format_issue_title("").lower()
+    def test_admin_empty_description(self):
+        assert "screenshot only" in format_issue_title("", is_admin=True).lower()
 
-    def test_whitespace_only(self):
-        assert "screenshot only" in format_issue_title("   ").lower()
+    def test_admin_whitespace_only(self):
+        assert "screenshot only" in format_issue_title("   ", is_admin=True).lower()
 
-    def test_newlines_stripped(self):
-        title = format_issue_title("line one\nline two")
+    def test_admin_newlines_stripped(self):
+        title = format_issue_title("line one\nline two", is_admin=True)
         assert "\n" not in title
         assert "line one line two" in title
 
@@ -130,9 +143,13 @@ class TestFormatIssueBody:
         body = format_issue_body(42, "test", "data_quality", None, False)
         assert "data_quality" in body
 
-    def test_body_contains_description(self):
-        body = format_issue_body(42, "odds are wrong", "ui", None, False)
-        assert "odds are wrong" in body
+    def test_body_withholds_non_admin_description_and_keeps_admin_description(self):
+        non_admin_body = format_issue_body(42, "odds are wrong", "ui", None, False)
+        assert "odds are wrong" not in non_admin_body
+        assert "Typed report words withheld (Ruling 760: A)" in non_admin_body
+
+        admin_body = format_issue_body(42, "odds are wrong", "ui", None, False, is_admin=True)
+        assert "odds are wrong" in admin_body
 
     def test_body_contains_device_context(self):
         body = format_issue_body(
@@ -146,11 +163,13 @@ class TestFormatIssueBody:
 
     def test_body_contains_user(self):
         body = format_issue_body(42, "bug", "ui", {"user_name": "alex"}, False)
-        assert "alex" in body
+        assert "| User | signed in |" in body
+        assert "alex" not in body
 
     def test_body_anonymous_user(self):
         body = format_issue_body(42, "bug", "ui", {"platform": "web"}, False)
-        assert "anonymous" in body
+        assert "| User | not signed in |" in body
+        assert "anonymous" not in body
 
     def test_body_has_screenshot_link(self):
         body = format_issue_body(42, "bug", "ui", None, True)
@@ -167,7 +186,7 @@ class TestFormatIssueBody:
         assert "rage shake" in body.lower()
 
     def test_body_empty_description(self):
-        body = format_issue_body(42, None, "ui", None, False)
+        body = format_issue_body(42, None, "ui", None, False, is_admin=True)
         assert "(no description)" in body
 
     def test_body_empty_app_state(self):
@@ -263,6 +282,8 @@ class TestFingerprintDedupAndDigest:
         assert "#1" in body and "#2" in body
         assert "2026-06-24" in body
         assert "2 external" in body or "2 " in body
+        assert "wish it had dark mode" not in body
+        assert "add team filters" not in body
 
     def test_dedup_wiring_present(self):
         """The submit task must compute a fingerprint and comment-on-existing
@@ -364,3 +385,125 @@ class TestAddToProjectBoard:
             gh._set_project_status("PVTI_abc")
 
         assert any("Field option invalid" in r.getMessage() for r in caplog.records)
+
+
+class TestPrivateOnlyBoardNameReports15010:
+    def test_is_private_only_bug_report_predicate(self):
+        from app.utils.bug_report_privacy import is_private_only_bug_report
+
+        assert is_private_only_bug_report({"kind": "guess_board_name_report"}) is True
+        assert is_private_only_bug_report({"kind": " guess_board_name_report "}) is True
+        assert is_private_only_bug_report({"kind": "other"}) is False
+        assert is_private_only_bug_report({}) is False
+        assert is_private_only_bug_report(None) is False
+
+    def test_create_github_issue_task_skips_board_name_report_even_for_owner(
+        self, monkeypatch
+    ):
+        from contextlib import asynccontextmanager
+        from types import SimpleNamespace
+
+        import app.tasks as tasks_mod
+        from app.tasks import base as tasks_base
+        from app.tasks import bug_report_github as gh
+
+        report = SimpleNamespace(
+            id=901,
+            backlog_ref=None,
+            description="Reported board name",
+            screenshot_base64=None,
+            user_email="alex@bainluck.com",
+            category="other",
+            app_state={
+                "kind": "guess_board_name_report",
+                "day": "2025-01-15",
+                "board": "group",
+                "group_code": "SECRET12",
+                "entry_id": 42,
+            },
+        )
+
+        class _FakeDB:
+            async def get(self, _model, report_id):
+                return report if report_id == 901 else None
+
+        @asynccontextmanager
+        async def _fake_session():
+            yield _FakeDB()
+
+        created = []
+        commented = []
+        monkeypatch.setattr(gh, "GITHUB_TOKEN", "test-token")
+        monkeypatch.setattr(gh, "is_owner_email", lambda _email: True)
+        monkeypatch.setattr(
+            gh,
+            "create_github_issue",
+            lambda *a, **k: created.append((a, k)) or (99999, "I_node"),
+        )
+        monkeypatch.setattr(
+            gh, "comment_on_issue", lambda *a, **k: commented.append((a, k))
+        )
+        monkeypatch.setattr(tasks_base, "get_task_session", _fake_session)
+
+        result = tasks_mod.create_github_issue_for_bug_report_task.run(901)
+
+        assert result == {
+            "skipped_private_only": True,
+            "report_id": 901,
+            "kind": "guess_board_name_report",
+        }
+        assert created == []
+        assert commented == []
+
+    def test_digest_task_skips_private_board_name_report(self, monkeypatch):
+        from contextlib import asynccontextmanager
+        from types import SimpleNamespace
+
+        import app.tasks as tasks_mod
+        from app.tasks import base as tasks_base
+        from app.tasks import bug_report_github as gh
+
+        private_row = SimpleNamespace(
+            id=902,
+            description="Reported board name",
+            user_email=None,
+            category="feature_request",
+            app_state={
+                "kind": "guess_board_name_report",
+                "day": "2025-01-15",
+                "board": "group",
+                "group_code": "SECRET12",
+                "entry_id": 43,
+            },
+        )
+
+        class _FakeScalars:
+            def all(self):
+                return [private_row]
+
+        class _FakeResult:
+            def scalars(self):
+                return _FakeScalars()
+
+        class _FakeDB:
+            async def execute(self, _stmt):
+                return _FakeResult()
+
+        @asynccontextmanager
+        async def _fake_session():
+            yield _FakeDB()
+
+        created = []
+        monkeypatch.setattr(gh, "GITHUB_TOKEN", "test-token")
+        monkeypatch.setattr(gh, "is_owner_email", lambda _email: False)
+        monkeypatch.setattr(
+            gh,
+            "create_github_issue",
+            lambda *a, **k: created.append((a, k)) or (99999, "I_node"),
+        )
+        monkeypatch.setattr(tasks_base, "get_task_session", _fake_session)
+
+        result = tasks_mod.digest_external_feature_requests_task.run()
+
+        assert result == {"digested": 0}
+        assert created == []

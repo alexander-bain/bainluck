@@ -42,6 +42,10 @@ nonisolated struct PriceAgeMarkView: View {
     /// disagreed.
     let sentence: String?
 
+    /// True when marking an already-settled row that prints no current percentage
+    /// (#14701 / List 50): VoiceOver speaks the age without claiming a recent probability.
+    let isSettled: Bool
+
     /// Called with the reveal sentence on tap or long-press. Omit on a surface
     /// with nowhere to put a caption — the chip and the VoiceOver label still
     /// work, which is what keeps the sentence reachable everywhere.
@@ -60,6 +64,7 @@ nonisolated struct PriceAgeMarkView: View {
         observedAt: String?,
         cadence: SourceAge.Cadence = .live,
         now: Date = Date(),
+        isSettled: Bool = false,
         onReveal: ((String) -> Void)? = nil
     ) {
         guard SourceAge.isStale(observedAt, now: now, after: cadence.staleAfter),
@@ -68,6 +73,7 @@ nonisolated struct PriceAgeMarkView: View {
 
         self.age = age
         self.sentence = SourceAge.reveal(observedAt)
+        self.isSettled = isSettled
         self.onReveal = onReveal
     }
 
@@ -94,8 +100,15 @@ nonisolated struct PriceAgeMarkView: View {
         .accessibilityElement(children: .ignore)
         // "3d ago" alone tells a screen reader nothing about WHAT is three days
         // old. The spoken version carries the subject and the precise stamp.
-        .accessibilityLabel(sentence.map { "Price \(age). \($0)" } ?? "Price \(age)")
+        .accessibilityLabel(Self.voiceOverLabel(age: age, sentence: sentence, isSettled: isSettled))
         .accessibilityAddTraits(onReveal == nil ? [] : .isButton)
+    }
+
+    static func voiceOverLabel(age: String, sentence: String?, isSettled: Bool = false) -> String {
+        if isSettled {
+            return sentence.map { "\(age). \($0)" } ?? age
+        }
+        return sentence.map { "No recent probability, \(age). \($0)" } ?? "No recent probability, \(age)"
     }
 }
 

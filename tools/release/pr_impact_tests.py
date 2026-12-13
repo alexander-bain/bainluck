@@ -9,9 +9,11 @@ Given a base..head commit range (`git diff --name-only --no-renames`):
    `docs/**`, `alex-inbox/**`, and root `*.md` consult the path-literal graph and
    return `none` only when no backend test references them; `.claude/` and
    `.Codex/` fail closed to `pr_mode=full_pr`.
-2. Any migration (`alembic` / `migrations`) or `backend/app/models/*` edit sets
-   `run_db_groups=true` and `pr_mode=full_pr` (runs every `database-integration`
-   group and all backend shards before merge).
+2. Any migration (`alembic` / `migrations`), `backend/app/models/*`,
+   `.github/ci-postgres-groups.json`, `.github/scripts/provision-pg-trgm.py`,
+   or `.github/scripts/run-pg-junit-gate.sh` edit sets `run_db_groups=true` and
+   `pr_mode=full_pr` (runs every `database-integration` group and all backend
+   shards before merge).
 3. Any change under `.github/`, `requirements*.txt`, `Procfile`, `runtime.txt`,
    `app.json`, any `conftest.py`, `*/__init__.py` under `backend/`,
    `backend/app/config/`, or global hubs (`main.py`, `database.py`, `celery_app.py`)
@@ -35,6 +37,7 @@ import argparse
 import ast
 from collections import deque
 import json
+import math
 import os
 import re
 import subprocess
@@ -52,10 +55,14 @@ FORCED_FULL_SCRIPTS = frozenset(
     {
         "backend/scripts/ci_shard.py",
         "backend/scripts/ci_shard_parallel.py",
+        "tools/release/pr_impact_tests.py",
     }
 )
 MAX_APP_FANOUT = 35
 MAX_SUBSET_TESTS = 250
+MAX_PR_SHARDS = 8
+TARGET_TESTS_PER_SHARD = 560
+DEFAULT_SHARD_WEIGHT = 2.0
 
 PG_ONLY_EXACT = frozenset(
     {
@@ -348,28 +355,117 @@ def _forces_full_pr(repo_rel: str) -> bool:
     return False
 
 
+def _needs_dependency_index(root: Path, repo_rel: str, scope: str) -> bool:
+    """Return True when `repo_rel` can inspect the import/path graph for dependents."""
+    if _forces_full_pr(repo_rel):
+        return False
+    if repo_rel.startswith("ios/"):
+        return False
+    if scope == "frontend" and repo_rel.startswith("frontend/"):
+        return False
+    if _is_test_module(repo_rel):
+        return False
+    if _is_doc_or_notes_path(repo_rel) or repo_rel.startswith("frontend/"):
+        return True
+    return (
+        repo_rel.endswith(".py")
+        and repo_rel.startswith(("backend/app/", "backend/scripts/", "backend/tests/"))
+        and (root / repo_rel).is_file()
+    )
+
+
+def _load_shard_weights(root: Path) -> tuple[dict[str, float], float, float]:
+    """Return `(per_file_weights, default_weight, target_shard_weight)` from CI shard hints."""
+    durations_path = root / "backend" / "scripts" / "ci_shard_durations.json"
+    default_weight = DEFAULT_SHARD_WEIGHT
+    weights: dict[str, float] = {}
+    if durations_path.is_file():
+        try:
+            payload = json.loads(durations_path.read_text(encoding="utf-8"))
+            raw_files = payload.get("files") if isinstance(payload, dict) else None
+            if isinstance(raw_files, dict):
+                weights = {
+                    str(k): float(v)
+                    for k, v in raw_files.items()
+                    if isinstance(k, str) and isinstance(v, (int, float)) and float(v) > 0
+                }
+            if isinstance(payload, dict) and isinstance(payload.get("default_weight"), (int, float)):
+                default_weight = max(0.1, float(payload["default_weight"]))
+        except (OSError, json.JSONDecodeError, ValueError):
+            weights = {}
+    total_weight = sum(weights.values())
+    if total_weight <= 0:
+        total_weight = MAX_PR_SHARDS * TARGET_TESTS_PER_SHARD * default_weight
+    target_shard_weight = max(default_weight, total_weight / MAX_PR_SHARDS)
+    return weights, default_weight, target_shard_weight
+
+
+def plan_pr_shards(
+    tests: list[str],
+    root: Path,
+    *,
+    max_shards: int = MAX_PR_SHARDS,
+) -> tuple[int, list[list[str]]]:
+    """Pack impacted non-PG tests into `1..max_shards-1` disjoint LPT bins, or return `(max_shards, [])`."""
+    unique = sorted(set(tests))
+    if not unique:
+        return 0, []
+    weights, default_weight, target_shard_weight = _load_shard_weights(root)
+    impacted_weight = sum(weights.get(t, default_weight) for t in unique)
+    by_weight = math.ceil(impacted_weight / target_shard_weight)
+    by_count = math.ceil(len(unique) / TARGET_TESTS_PER_SHARD)
+    k = max(1, by_weight, by_count)
+    if k >= max_shards:
+        return max_shards, []
+    k = min(k, len(unique))
+    ordered = sorted(unique, key=lambda f: (-weights.get(f, default_weight), f))
+    bins: list[list[str]] = [[] for _ in range(k)]
+    loads = [0.0] * k
+    for path in ordered:
+        idx = loads.index(min(loads))
+        bins[idx].append(path)
+        loads[idx] += weights.get(path, default_weight)
+    non_empty = [sorted(b) for b in bins if b]
+    return len(non_empty), non_empty
+
+
 def analyze_pr_impact(
     root: Path,
     changed: list[str],
     *,
     scope: str = "full",
+    _index: tuple[dict[str, set[str]], dict[str, set[str]], dict[str, str], bool] | None = None,
 ) -> dict[str, object]:
-    """Classify PR test impact: returns `{pr_mode, pr_tests, run_db_groups}`."""
+    """Classify PR test impact: returns `{pr_mode, pr_tests, pr_shards, pr_shard_bins, run_db_groups}`."""
     clean_changed = [p.strip() for p in changed if p.strip()]
     if not clean_changed:
-        return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": True}
+        return {"pr_mode": "full_pr", "pr_tests": [], "pr_shards": MAX_PR_SHARDS, "pr_shard_bins": [], "run_db_groups": True}
     if scope == "native":
-        return {"pr_mode": "none", "pr_tests": [], "run_db_groups": False}
+        return {"pr_mode": "none", "pr_tests": [], "pr_shards": 0, "pr_shard_bins": [], "run_db_groups": False}
     if scope == "frontend" and all(p.startswith("frontend/") for p in clean_changed):
-        return {"pr_mode": "none", "pr_tests": [], "run_db_groups": False}
+        return {"pr_mode": "none", "pr_tests": [], "pr_shards": 0, "pr_shard_bins": [], "run_db_groups": False}
 
-    run_db_groups = any(_is_migration_or_models(p) for p in clean_changed)
-    if run_db_groups or any(_forces_full_pr(p) for p in clean_changed):
-        return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": run_db_groups}
+    if any(_is_migration_or_models(p) for p in clean_changed):
+        return {"pr_mode": "full_pr", "pr_tests": [], "pr_shards": MAX_PR_SHARDS, "pr_shard_bins": [], "run_db_groups": True}
 
-    mod_deps, path_deps, mod_to_repo_path, parse_error = _build_dependency_index(root)
+    run_db_groups = any(
+        p in (
+            ".github/ci-postgres-groups.json",
+            ".github/scripts/provision-pg-trgm.py",
+            ".github/scripts/run-pg-junit-gate.sh",
+        )
+        or (_is_test_module(p) and is_pg_only_test(p.removeprefix("backend/")))
+        for p in clean_changed
+    )
+    force_full_pr = any(_forces_full_pr(p) for p in clean_changed)
+    if force_full_pr and not any(_needs_dependency_index(root, p, scope) for p in clean_changed):
+        return {"pr_mode": "full_pr", "pr_tests": [], "pr_shards": MAX_PR_SHARDS, "pr_shard_bins": [], "run_db_groups": run_db_groups}
+
+    mod_deps, path_deps, mod_to_repo_path, parse_error = (
+        _index if _index is not None else _build_dependency_index(root)
+    )
     if parse_error:
-        return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": run_db_groups}
+        return {"pr_mode": "full_pr", "pr_tests": [], "pr_shards": MAX_PR_SHARDS, "pr_shard_bins": [], "run_db_groups": True}
 
     rev_test_deps, rev_caller_deps = _build_reverse_indices(mod_deps, mod_to_repo_path)
     test_path_deps: list[tuple[str, set[str]]] = [
@@ -412,19 +508,29 @@ def analyze_pr_impact(
                 if any(any(tok == ref or ref.endswith("/" + tok) or tok in ref for tok in tokens) for ref in p_refs)
             }
             if not matched_ct:
-                return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": run_db_groups}
-            selected.update(matched_ct)
+                force_full_pr = True
+                continue
+            if any(is_pg_only_test(t) for t in matched_ct):
+                run_db_groups = True
+            selected.update(t for t in matched_ct if not is_pg_only_test(t))
             continue
 
         if _is_test_module(repo_rel):
+            backend_rel = repo_rel.removeprefix("backend/")
             if not (root / repo_rel).is_file():
                 # Deleted test file: run full PR gate rather than guessing impact.
-                return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": run_db_groups}
-            backend_rel = repo_rel.removeprefix("backend/")
+                if is_pg_only_test(backend_rel):
+                    run_db_groups = True
+                force_full_pr = True
+                continue
             if is_pg_only_test(backend_rel):
                 run_db_groups = True
             else:
                 selected.add(backend_rel)
+            continue
+
+        if _forces_full_pr(repo_rel):
+            force_full_pr = True
             continue
 
         if not (
@@ -433,14 +539,13 @@ def analyze_pr_impact(
             and (root / repo_rel).is_file()
         ):
             # Any non-Python or unmapped backend/tool/script file falls back to full suite.
-            return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": run_db_groups}
+            force_full_pr = True
+            continue
 
         target = module_name(repo_rel)
         direct_callers: set[str] = set()
         for key in _module_lookup_keys(target):
             direct_callers.update(rev_caller_deps.get(key, ()))
-        if len(direct_callers) > MAX_APP_FANOUT:
-            return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": run_db_groups}
         affected_for_file = _propagate_test_closure(
             {target, *direct_callers}, mod_deps, rev_test_deps
         )
@@ -458,20 +563,24 @@ def analyze_pr_impact(
             ):
                 file_tests.add(rel_path)
 
-        if not file_tests:
-            # Changed module has zero placed tests -> fail closed to full suite.
-            return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": run_db_groups}
         if any(is_pg_only_test(t) for t in file_tests):
             run_db_groups = True
+
+        if len(direct_callers) > MAX_APP_FANOUT or not file_tests:
+            # High-fanout hub or module with zero placed tests -> fail closed to full suite,
+            # after recording any reachable Postgres-only dependents and continuing to check siblings.
+            force_full_pr = True
+            continue
         non_pg_for_file = {t for t in file_tests if not is_pg_only_test(t)}
         if not non_pg_for_file:
-            # If the changed file ITSELF is a PG-only test, database-integration runs it directly
-            # without forcing a full non-PG shard run. Any non-test backend module whose placed
-            # tests are exclusively PG-only still fails closed to full suite.
-            if _is_test_module(repo_rel) and is_pg_only_test(repo_rel.removeprefix("backend/")):
-                continue
-            return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": True}
+            # Non-test backend module whose placed tests are exclusively PG-only fails closed to full suite.
+            force_full_pr = True
+            run_db_groups = True
+            continue
         selected.update(non_pg_for_file)
+
+    if force_full_pr:
+        return {"pr_mode": "full_pr", "pr_tests": [], "pr_shards": MAX_PR_SHARDS, "pr_shard_bins": [], "run_db_groups": run_db_groups}
 
     if (
         not selected
@@ -483,7 +592,7 @@ def analyze_pr_impact(
             for p in clean_changed
         )
     ):
-        return {"pr_mode": "none", "pr_tests": [], "run_db_groups": False}
+        return {"pr_mode": "none", "pr_tests": [], "pr_shards": 0, "pr_shard_bins": [], "run_db_groups": False}
 
     filtered = {
         rel
@@ -493,15 +602,270 @@ def analyze_pr_impact(
     }
     if (root / "backend" / "tests" / "test_startup.py").is_file():
         filtered.add("tests/test_startup.py")
+    if (
+        any(p.startswith(("backend/scripts/", "scripts/")) for p in clean_changed)
+        and (root / "backend" / "tests" / "test_agent_origin_outbound_tag.py").is_file()
+    ):
+        filtered.add("tests/test_agent_origin_outbound_tag.py")
 
     if len(filtered) > MAX_SUBSET_TESTS:
-        return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": run_db_groups}
+        k, bins = plan_pr_shards(sorted(filtered), root)
+        if k >= MAX_PR_SHARDS or not bins:
+            return {"pr_mode": "full_pr", "pr_tests": [], "pr_shards": MAX_PR_SHARDS, "pr_shard_bins": [], "run_db_groups": run_db_groups}
+        return {
+            "pr_mode": "sliced",
+            "pr_tests": [],
+            "pr_shards": k,
+            "pr_shard_bins": bins,
+            "run_db_groups": run_db_groups,
+        }
 
     return {
         "pr_mode": "subset",
         "pr_tests": sorted(filtered),
+        "pr_shards": 0,
+        "pr_shard_bins": [],
         "run_db_groups": run_db_groups,
     }
+
+
+def _strip_js_comments(src: str) -> str:
+    """Remove // and /* */ comments while preserving string/template literals."""
+    out: list[str] = []
+    i = 0
+    n = len(src)
+    while i < n:
+        ch = src[i]
+        if ch in ("'", '"', "`"):
+            quote = ch
+            out.append(ch)
+            i += 1
+            while i < n:
+                c = src[i]
+                out.append(c)
+                if c == "\\":
+                    i += 1
+                    if i < n:
+                        out.append(src[i])
+                elif c == quote:
+                    break
+                i += 1
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and src[i + 1] == "/":
+            i += 2
+            while i < n and src[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and src[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (src[i] == "*" and src[i + 1] == "/"):
+                i += 1
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+_QUOTED_PATH_RE = re.compile(r"""(['"`])([^'"`\n]+)\1""")
+_CALL_START_RE = re.compile(r"""\b(?:join|resolve)\s*\(""")
+_VAR_BASE_RE = re.compile(r"""\b(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:path\.)?(?:join|resolve)\s*\(""")
+BACKEND_TO_FRONTEND_MANIFEST = ".github/ci-backend-to-frontend-tests.txt"
+
+
+def _iter_balanced_call_args(src: str, start_re: re.Pattern[str]) -> list[tuple[re.Match[str], str]]:
+    results: list[tuple[re.Match[str], str]] = []
+    for m in start_re.finditer(src):
+        idx = m.end()
+        depth = 1
+        n = len(src)
+        while idx < n and depth > 0:
+            ch = src[idx]
+            if ch in ("'", '"', "`"):
+                q = ch
+                idx += 1
+                while idx < n:
+                    c = src[idx]
+                    if c == "\\":
+                        idx += 2
+                        continue
+                    if c == q:
+                        break
+                    idx += 1
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    results.append((m, src[m.end():idx]))
+                    break
+            idx += 1
+    return results
+
+
+def _normalize_cross_tier_ref(raw: str, *, allow_bain_luck: bool) -> str | None:
+    cleaned = re.sub(r"\$\{[^}]+\}/?", "", raw.strip()).lstrip("./")
+    while cleaned.startswith("../"):
+        cleaned = cleaned[3:]
+    for prefix in ("backend/", "ios/"):
+        if prefix in cleaned:
+            idx = cleaned.index(prefix)
+            candidate = cleaned[idx:]
+            if "/" in candidate and any(ch not in " \t" for ch in candidate.split("/", 1)[1]):
+                return candidate
+    if allow_bain_luck and cleaned.startswith("Bain Luck/"):
+        return "ios/" + cleaned
+    return None
+
+
+def _extract_segments_ref(parts: list[str]) -> str | None:
+    for idx, part in enumerate(parts):
+        if part in ("backend", "ios") and idx + 1 < len(parts):
+            subparts = [p.strip("/") for p in parts[idx:] if p.strip("/")]
+            if len(subparts) >= 2:
+                return "/".join(subparts)
+    return None
+
+
+def _extract_frontend_cross_tier_refs(src: str) -> set[str]:
+    stripped = _strip_js_comments(src)
+    allow_bain_luck = bool(re.search(r"""['"`][^'"`\n]*\bios\b""", stripped))
+    refs: set[str] = set()
+    for _, raw in _QUOTED_PATH_RE.findall(stripped):
+        norm = _normalize_cross_tier_ref(raw, allow_bain_luck=allow_bain_luck)
+        if norm:
+            refs.add(norm)
+
+    base_vars: dict[str, str] = {}
+    for m, call_args in _iter_balanced_call_args(stripped, _VAR_BASE_RE):
+        parts = [val for _, val in _QUOTED_PATH_RE.findall(call_args)]
+        seg_ref = _extract_segments_ref(parts)
+        if seg_ref:
+            base_vars[m.group(1)] = seg_ref
+        elif "backend" in parts:
+            idx = parts.index("backend")
+            tail = [p.strip("/") for p in parts[idx:] if p.strip("/")]
+            if tail:
+                base_vars[m.group(1)] = "/".join(tail)
+
+    for _, call_args in _iter_balanced_call_args(stripped, _CALL_START_RE):
+        parts = [val for _, val in _QUOTED_PATH_RE.findall(call_args)]
+        seg_ref = _extract_segments_ref(parts)
+        if seg_ref:
+            refs.add(seg_ref)
+        first_ident = re.match(r"^\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*,", call_args)
+        if first_ident and first_ident.group(1) in base_vars and parts:
+            base = base_vars[first_ident.group(1)].rstrip("/")
+            subparts = [p.strip("/") for p in parts if p.strip("/")]
+            if subparts:
+                refs.add(f"{base}/{'/'.join(subparts)}")
+    return refs
+
+
+def load_backend_to_frontend_manifest(root: Path) -> list[tuple[str, str]]:
+    """Parse `.github/ci-backend-to-frontend-tests.txt` (`<backend-path> -> <__tests__/...>`)."""
+    manifest = root / BACKEND_TO_FRONTEND_MANIFEST
+    if not manifest.is_file():
+        return []
+    entries: list[tuple[str, str]] = []
+    for raw in manifest.read_text(encoding="utf-8").splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line or "->" not in line:
+            continue
+        be_path, fe_test = (part.strip() for part in line.split("->", 1))
+        if be_path and fe_test:
+            entries.append((be_path, fe_test))
+    return entries
+
+
+def select_manifest_backend_web_tests(root: Path, changed: list[str]) -> tuple[list[str], list[str]]:
+    """Return `(non_build_tests, build_tests)` matched via `.github/ci-backend-to-frontend-tests.txt`."""
+    targets = [p.strip() for p in changed if p.strip().startswith("backend/")]
+    if not targets:
+        return [], []
+    entries = load_backend_to_frontend_manifest(root)
+    if not entries:
+        return [], []
+
+    matched_non_build: set[str] = set()
+    matched_build: set[str] = set()
+    for be_path, fe_test in entries:
+        is_dir = be_path.endswith("/")
+        clean = be_path.rstrip("/")
+        hit = any(
+            (p.startswith(clean + "/") if is_dir else p == clean)
+            for p in targets
+        )
+        if not hit:
+            continue
+        if _frontend_test_needs_build(root, fe_test):
+            matched_build.add(fe_test)
+        else:
+            matched_non_build.add(fe_test)
+    return sorted(matched_non_build), sorted(matched_build)
+
+
+def iter_frontend_cross_tier_refs(root: Path) -> list[tuple[str, set[str]]]:
+    """Return `(relative_test_path, extracted_cross_tier_refs)` pairs for `frontend/__tests__/`."""
+    tests_root = root / "frontend" / "__tests__"
+    if not tests_root.is_dir():
+        return []
+    fe_root = root / "frontend"
+    pairs: list[tuple[str, set[str]]] = []
+    for path in sorted(tests_root.rglob("*")):
+        if not path.is_file() or path.suffix not in {".ts", ".tsx", ".js", ".jsx"}:
+            continue
+        name = path.name
+        if ".test." not in name and ".spec." not in name:
+            continue
+        src = path.read_text(encoding="utf-8", errors="ignore")
+        refs = _extract_frontend_cross_tier_refs(src)
+        if refs:
+            pairs.append((path.relative_to(fe_root).as_posix(), refs))
+    return pairs
+
+
+def _frontend_test_needs_build(root: Path, test_rel: str) -> bool:
+    """True when a frontend Jest reader test requires `npm run build` (.next output)."""
+    path = root / "frontend" / test_rel
+    if not path.is_file():
+        return False
+    src = path.read_text(encoding="utf-8", errors="ignore")
+    return ".next/static/" in src or "compiledCss" in src
+
+
+def select_frontend_path_readers(root: Path, changed: list[str]) -> list[str]:
+    """Return frontend Jest test files under `frontend/__tests__/` reading changed `backend/` or `ios/` paths."""
+    targets = [p.strip() for p in changed if p.strip().startswith(("backend/", "ios/"))]
+    if not targets:
+        return []
+
+    dir_cache: dict[str, bool] = {}
+
+    def _is_dir(rel: str) -> bool:
+        clean = rel.rstrip("/")
+        if clean not in dir_cache:
+            dir_cache[clean] = (root / clean).is_dir()
+        return dir_cache[clean]
+
+    matched: list[str] = []
+    for test_rel, refs in iter_frontend_cross_tier_refs(root):
+        hit = False
+        for changed_path in targets:
+            for ref in refs:
+                ref_clean = ref.rstrip("/")
+                if changed_path == ref_clean:
+                    hit = True
+                    break
+                if (ref.endswith("/") or _is_dir(ref_clean)) and changed_path.startswith(ref_clean + "/"):
+                    hit = True
+                    break
+            if hit:
+                break
+        if hit:
+            matched.append(test_rel)
+    return matched
 
 
 def select_pr_impact_tests(
@@ -534,6 +898,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--head", required=True)
     parser.add_argument("--scope", default="full")
     parser.add_argument("--root", default=".")
+    parser.add_argument("--plan-out", help="Optional path to write PR shard plan JSON")
     parser.add_argument("--json", action="store_true", dest="json_only")
     args = parser.parse_args(argv)
 
@@ -541,19 +906,76 @@ def main(argv: list[str] | None = None) -> int:
     changed = git_changed_files(root, args.base, args.head)
     analysis = analyze_pr_impact(root, changed, scope=args.scope)
 
+    if args.plan_out:
+        plan_path = Path(args.plan_out)
+        plan_path.parent.mkdir(parents=True, exist_ok=True)
+        plan_path.write_text(
+            json.dumps(
+                {
+                    "mode": analysis["pr_mode"],
+                    "shards": analysis["pr_shards"],
+                    "bins": analysis["pr_shard_bins"],
+                }
+            ),
+            encoding="utf-8",
+        )
+
     has_frontend = any(p.startswith("frontend/") for p in changed)
     has_ios = any(p.startswith("ios/") for p in changed)
+    if args.scope == "frontend" or has_frontend:
+        manifest_non_build: list[str] = []
+        manifest_build: list[str] = []
+        raw_frontend_readers: list[str] = []
+    else:
+        manifest_non_build, manifest_build = select_manifest_backend_web_tests(root, changed)
+        raw_frontend_readers = select_frontend_path_readers(root, changed)
+    # #14167 / #10708 already run `__tests__/ios/` when `has_ios` or `scope == 'native'`.
+    deduped_readers = [
+        p
+        for p in raw_frontend_readers
+        if not ((has_ios or args.scope == "native") and p.startswith("__tests__/ios/"))
+    ]
+    # #15349: run non-build backend-to-frontend manifest suites in their own small parallel job;
+    # keep `.next/static/` bundle readers routed to `frontend-build`.
+    backend_web_tests = sorted(set(manifest_non_build))
+    backend_web_set = set(backend_web_tests)
+    frontend_build_reader_tests = sorted(
+        set(manifest_build)
+        | {p for p in deduped_readers if _frontend_test_needs_build(root, p)}
+    )
+    frontend_reader_tests = [
+        p
+        for p in deduped_readers
+        if not _frontend_test_needs_build(root, p) and p not in backend_web_set
+    ]
+    needs_frontend_build = bool(frontend_build_reader_tests)
 
     if args.json_only:
-        print(json.dumps({**analysis, "has_frontend": has_frontend, "has_ios": has_ios}))
+        print(
+            json.dumps(
+                {
+                    **analysis,
+                    "has_frontend": has_frontend,
+                    "has_ios": has_ios,
+                    "backend_web_tests": backend_web_tests,
+                    "frontend_reader_tests": frontend_reader_tests,
+                    "frontend_build_reader_tests": frontend_build_reader_tests,
+                    "needs_frontend_build": needs_frontend_build,
+                }
+            )
+        )
         return 0
 
     payload = (
         f"pr_mode={analysis['pr_mode']}\n"
         f"pr_tests={json.dumps(analysis['pr_tests'])}\n"
+        f"pr_shards={analysis['pr_shards']}\n"
         f"run_db_groups={str(bool(analysis['run_db_groups'])).lower()}\n"
         f"has_frontend={str(has_frontend).lower()}\n"
         f"has_ios={str(has_ios).lower()}\n"
+        f"backend_web_tests={json.dumps(backend_web_tests)}\n"
+        f"frontend_reader_tests={json.dumps(frontend_reader_tests)}\n"
+        f"needs_frontend_build={str(needs_frontend_build).lower()}\n"
     )
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:

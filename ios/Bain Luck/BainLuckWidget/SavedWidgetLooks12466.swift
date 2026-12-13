@@ -612,7 +612,7 @@ struct SavedLockCircleMessage12466: View {
         case .notConfigured: return "Edit to choose"
         case .openApp: return "Open Bain Luck"
         case .otherAccount: return "Other account"
-        case .removed: return "No longer saved"
+        case .removed: return "No longer pinned"
         case .gone: return "No longer listed"
         case .unreachable: return "Offline"
         case .detail: return ""

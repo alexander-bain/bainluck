@@ -66,13 +66,27 @@ final class MacMainWindow10878Tests: XCTestCase {
     // MARK: - Sidebar
 
     func testTheSidebarHasThePhonesFivePlacesInOrder() {
+        let expectedTabs: [AppTab] = ReleaseSurfaces.dailyGameEnabled
+            ? [.myStuff, .discover, .play, .feed, .leagues, .search]
+            : [.myStuff, .discover, .feed, .leagues, .search]
+        let expectedTitles = ReleaseSurfaces.dailyGameEnabled
+            ? ["My Stuff", "Discover", "Play", "Sports", "Browse", "Search"]
+            : ["My Stuff", "Discover", "Sports", "Browse", "Search"]
         XCTAssertEqual(
             MacMainWindow10878.destinations.map(\.tab),
-            [.myStuff, .discover, .feed, .leagues, .search]
+            expectedTabs
         )
         XCTAssertEqual(
             MacMainWindow10878.destinations.map(\.title),
-            ["My Stuff", "Discover", "Sports", "Browse", "Search"]
+            expectedTitles
+        )
+        XCTAssertEqual(
+            MacMainWindow10878.destinations(dailyGameEnabled: true).map(\.tab),
+            [.myStuff, .discover, .play, .feed, .leagues, .search]
+        )
+        XCTAssertEqual(
+            MacMainWindow10878.destinations(dailyGameEnabled: true).map(\.title),
+            ["My Stuff", "Discover", "Play", "Sports", "Browse", "Search"]
         )
         XCTAssertEqual(MacMainWindow10878.quickLinks.map(\.tab), [.preferences, .calibration])
         XCTAssertEqual(MacMainWindow10878.quickLinks.map(\.title), ["Preferences", CalibrationView.readerTitle])
@@ -90,7 +104,7 @@ final class MacMainWindow10878Tests: XCTestCase {
     /// decides where the Mac shows it.
     func testEveryTabIsPlacedOrDeclaredDetailOnly() {
         let all = Set((0..<64).compactMap(AppTab.init(rawValue:)))
-        XCTAssertEqual(all.count, 12, "AppTab gained or lost a case; place it in the Mac sidebar or detailOnlyTabs")
+        XCTAssertEqual(all.count, 13, "AppTab gained or lost a case; place it in the Mac sidebar or detailOnlyTabs")
 
         let sidebar = (MacMainWindow10878.destinations + MacMainWindow10878.quickLinks).map(\.tab)
         XCTAssertEqual(Set(sidebar).count, sidebar.count, "a tab appears twice in the sidebar")

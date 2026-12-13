@@ -71,14 +71,19 @@ nonisolated func futuresDetailRenderedPercents(_ outcomes: [FuturesOutcome]) -> 
 /// every board that serves no lead, this is the highest-priced outcome exactly
 /// as before.
 nonisolated func futuresDetailHeroOutcome(_ market: FuturesMarketDetail) -> FuturesOutcome? {
-    if let leadId = market.leadOutcomeId, market.status != "resolved",
+    let isResolved = market.status == "resolved"
+    if let leadId = market.leadOutcomeId, !isResolved,
        let lead = market.outcomes.first(where: { $0.id == leadId }),
+       !FuturesAtlasPresentation11666.isSettledOutOnOpenMarket(lead, isResolved: false),
        lead.probability != nil {
         return lead
     }
-    let eligible = market.status == "resolved"
+    let eligible = isResolved
         ? market.outcomes
-        : market.outcomes.filter { $0.probability != nil }
+        : market.outcomes.filter {
+            $0.probability != nil
+                && !FuturesAtlasPresentation11666.isSettledOutOnOpenMarket($0, isResolved: false)
+        }
     return eligible.max(by: { ($0.probability ?? 0) < ($1.probability ?? 0) })
 }
 
@@ -89,23 +94,53 @@ nonisolated func futuresDetailHeroOutcome(_ market: FuturesMarketDetail) -> Futu
 /// verified share names the question and carries no number — "X at N%" would
 /// land on a page printing something else. Source-mode sharing is unchanged.
 func futuresDetailShareMessage(_ market: FuturesMarketDetail?) -> String {
-    guard let market else { return "Check this out on Bain Luck" }
+    guard let market else { return "Check this out on Bain Luck." }
     if VerifiedTitlePresentation.shareOmitsQuote(market) {
-        return "\(market.name) on Bain Luck"
+        return formatMarketShareFallback656A(market.name)
     }
-    // The hero's own choice, so a share never quotes a leg the page does not lead with (#8892).
+    let names = market.outcomes.map(\.name)
+    let isBinary = isBinaryYesNoOutcomes656A(names)
     let leader = futuresDetailHeroOutcome(market)
-    // #698: a settled leg whose result is unknown is not quoted as a live chance.
-    if let leader, let prob = leader.probability, !SettledResultDisplay698.isUnknown(leader, in: market) {
-        // The sentence quotes the same integer the hero and the leader row
-        // print. Rounding it here again is how a share read "60%" off a page
-        // that said 59% — and the share is the copy that leaves the app.
-        let percent = futuresDetailRenderedPercents(market.outcomes)[leader.id]
-            ?? renderedPercent(prob)
-            ?? Int((prob * 100).rounded())
-        return "\(leader.name) at \(percent)% — \(market.name) on Bain Luck"
+    if market.status == "resolved" {
+        if let leader, SettledResultDisplay698.isUnknown(leader, in: market) {
+            return formatMarketShareFallback656A(market.name)
+        }
+        let winner = market.outcomes.first { outcome in
+            OutcomeVerdict.verdict(
+                isWinner: outcome.isWinner,
+                resolutionSource: outcome.resolutionSource,
+                marketResolved: true
+            ) == .won && !SettledResultDisplay698.isUnknown(outcome, in: market)
+        }
+        return buildMarketShareSentence656A(
+            name: market.name,
+            resolved: true,
+            winner: winner?.name,
+            isBinaryYesNo: isBinary
+        )
     }
-    return "\(market.name) on Bain Luck"
+
+    let targetOutcome: FuturesOutcome? = {
+        if isBinary {
+            return market.outcomes.first {
+                $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "yes"
+            } ?? leader
+        }
+        return leader
+    }()
+    if let targetOutcome,
+       let prob = targetOutcome.probability,
+       !SettledResultDisplay698.isUnknown(targetOutcome, in: market) {
+        let rendered = futuresDetailRenderedPercents(market.outcomes)[targetOutcome.id]
+        let pctText = formatOpenShareProbability656A(prob, renderedPercent: rendered)
+        return buildMarketShareSentence656A(
+            name: market.name,
+            leaderName: targetOutcome.name,
+            percentText: pctText,
+            isBinaryYesNo: isBinary
+        )
+    }
+    return formatMarketShareFallback656A(market.name)
 }
 
 // MARK: - View
@@ -317,7 +352,7 @@ struct FuturesDetailView: View {
             ToolbarItem(placement: .confirmationAction) {
                 HStack(spacing: 4) {
                     ShareLink(
-                        item: URL(string: futuresShareURL(marketId, style: .nativeCard)) ?? bainLuckFallbackURL,
+                        item: URL(string: futuresShareURL(marketId, surface: .page)) ?? bainLuckFallbackURL,
                         subject: Text(viewModel.market?.name ?? "Bain Luck"),
                         message: Text(shareMessage)
                     ) {
@@ -424,6 +459,16 @@ struct FuturesDetailView: View {
                     .font(.system(size: 28, weight: .bold))
                     .foregroundStyle(.white)
                     .shadow(color: .black.opacity(0.25), radius: 8, x: 0, y: 3)
+            } else if let leader,
+                      let heroVerdict = FuturesRungDisplay.verdict(
+                          isWinner: leader.isWinner,
+                          resolutionSource: leader.resolutionSource,
+                          marketResolved: isResolved
+                      ) {
+                Text(heroVerdict.label)
+                    .font(.system(size: 40, weight: .black))
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.25), radius: 8, x: 0, y: 3)
             } else if let leader, let prob = leader.probability {
                 let resolvedNumber = percentNumber(prob * 100, renderedPercent: heroPercent)
                 let heroNumber = MarketChanceLabel14518.heroPercentNumber(
@@ -492,7 +537,7 @@ struct FuturesDetailView: View {
 
             // Share button
             ShareLink(
-                item: URL(string: futuresShareURL(marketId, style: .nativeCard)) ?? bainLuckFallbackURL,
+                item: URL(string: futuresShareURL(marketId, surface: .page)) ?? bainLuckFallbackURL,
                 subject: Text(market.name),
                 message: Text(shareMessage)
             ) {
@@ -783,11 +828,14 @@ struct FuturesDetailView: View {
         // Decided over the SERVED field, not `sorted` — re-sorting the table must
         // move rows without repricing them (#8097).
         let percents = futuresDetailRenderedPercents(market.outcomes)
-        let folded = market.status == "resolved" ? [] : sorted.filter { outcome in
+        let isResolved = market.status == "resolved"
+        let folded = isResolved ? [] : sorted.filter { outcome in
+            let isOut = FuturesAtlasPresentation11666.isSettledOutOnOpenMarket(outcome, isResolved: false)
             let value = FuturesDetailRowValue.of(
                 outcome, marketStatus: market.status, marketSource: market.source
             )
-            return outcome.isOut != true && value == .none
+            return !isOut && value == .none
+                && outcome.openProbabilityBound(marketStatus: market.status) == nil
         }
         let foldedIds = Set(folded.map(\.id))
         let listed = sorted.filter { !foldedIds.contains($0.id) }
@@ -994,7 +1042,7 @@ struct FuturesDetailView: View {
         marketStatus: String?,
         marketSource: String?
     ) -> some View {
-        let isOut = outcome.isOut == true
+        let isOut = FuturesAtlasPresentation11666.isSettledOutOnOpenMarket(outcome, isResolved: marketStatus == "resolved")
         let isLeader = !isOut && outcome.id == leaderId
         let probPct = (outcome.probability ?? 0) * 100
         // #10964: a graded row names its result instead of its last quote.
@@ -1104,6 +1152,11 @@ struct FuturesDetailView: View {
                         Text("Out")
                             .font(.system(size: 15, weight: .medium))
                             .foregroundStyle(DS.textSecondary)
+                    } else if let bound = outcome.openProbabilityBound(marketStatus: marketStatus) {
+                        Text(bound)
+                            .font(.system(size: 18, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(DS.textPrimary)
+                            .accessibilityLabel(spokenProbabilityText(bound))
                     }
                 }
             }

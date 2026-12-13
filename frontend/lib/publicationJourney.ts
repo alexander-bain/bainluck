@@ -144,11 +144,12 @@ const checkpointClockFormat = new Intl.DateTimeFormat("en-US", {
 });
 
 /**
- * A checkpoint's clock: `h:mm a` in Pacific time, minutes only, no verb. It is
- * the vertex's own time, never the cursor's.
+ * A checkpoint's clock: `h:mm a PT` in Pacific time, minutes only, no verb. It
+ * is the vertex's own time, never the cursor's, and matches iPhone's "PT"
+ * checkpoint label (#14700).
  */
 export function checkpointClockLabel(vertex: Pick<CheckpointVertex, "tMs">): string {
-  return checkpointClockFormat.format(new Date(vertex.tMs));
+  return `${checkpointClockFormat.format(new Date(vertex.tMs))} PT`;
 }
 
 /** What a snapped scrub shows: the checkpoint, where the cursor is drawn, and its clock. */

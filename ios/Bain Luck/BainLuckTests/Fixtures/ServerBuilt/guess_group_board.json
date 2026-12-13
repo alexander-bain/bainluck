@@ -1,0 +1,83 @@
+{
+  "day": "2025-04-15",
+  "edition_code": "q079",
+  "entries": [
+    {
+      "answers": [
+        0,
+        0,
+        1,
+        1,
+        0,
+        1,
+        3,
+        0,
+        0,
+        2,
+        55,
+        42,
+        65,
+        70,
+        50
+      ],
+      "entry_id": 101,
+      "nickname": "Quinn",
+      "points": 89,
+      "step_labels": [
+        "5 of 5",
+        "0 of 5",
+        "39"
+      ],
+      "step_points": [
+        50,
+        0,
+        39
+      ],
+      "step_times": [
+        18,
+        24,
+        31
+      ],
+      "total_time_seconds": 73
+    },
+    {
+      "answers": [
+        0,
+        1,
+        1,
+        0,
+        0,
+        0,
+        2,
+        1,
+        0,
+        1,
+        50,
+        35,
+        60,
+        62,
+        40
+      ],
+      "entry_id": 102,
+      "nickname": "Morgan",
+      "points": 79,
+      "step_labels": [
+        "3 of 5",
+        "1 of 5",
+        "34"
+      ],
+      "step_points": [
+        30,
+        15,
+        34
+      ],
+      "step_times": [
+        22,
+        29,
+        34
+      ],
+      "total_time_seconds": 85
+    }
+  ],
+  "group_code": "fixture-board"
+}

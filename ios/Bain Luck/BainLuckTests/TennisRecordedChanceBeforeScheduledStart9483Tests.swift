@@ -711,8 +711,11 @@ final class TennisRecordedChanceBeforeScheduledStart9483Tests: XCTestCase {
         XCTAssertTrue(chart.contains("ifTennisChartReading9483.applies(sportKey:sportKey){ToolbarItem(placement:.principal){tennisHeader}}"),
                       "the full-size header lost the match context, or it reached other sports")
         XCTAssertTrue(chart.contains("TennisMatchContext9483.result(finished:EventState.isFinished(status),homeScore:homeScore,awayScore:awayScore,sportKey:sportKey)"))
-        XCTAssertTrue(try codeOnly(pagePath).filter { !$0.isWhitespace }
-                        .contains("sportKey:event.sport,homeScore:event.homeScore,awayScore:event.awayScore,"),
+        let page = try codeOnly(pagePath).filter { !$0.isWhitespace }
+        XCTAssertTrue(page.contains(
+            "sportKey:event.sport,venueClosedNoWinner:event.venueClosedNoWinner==true,"
+                + "authorityPeriod:event.espn?.period,homeScore:event.homeScore,awayScore:event.awayScore,"
+        ),
                       "the page must hand the chart its own scoreboard")
         let context = try codeOnly(contextPath)
         for forbidden in ["rojected", "rojection", "robability", "games", "completedAt"] {

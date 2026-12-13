@@ -466,7 +466,7 @@ def fallback_units(units: list[Unit], priced: set[str]) -> list[Unit]:
             if rest:
                 legs[market_id] = rest
         if legs:
-            out.append(Unit(unit.key, legs))
+            out.append(Unit(unit.key, legs, unit.kickoff_player_props & legs.keys()))
     return out
 
 

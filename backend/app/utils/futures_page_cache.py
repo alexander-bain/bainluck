@@ -1,7 +1,8 @@
-"""In-process response cache and singleflight for futures market-page reads (#13350).
+"""In-process response cache and singleflight for futures reads (#13350, #15318).
 
-Covers the five market-page endpoints in ``app.routes.futures``:
+Covers the market-page and browse endpoints in ``app.routes.futures``:
 
+  * ``GET /api/futures/browse`` (15 s fresh, up to 5 minutes total)
   * ``GET /api/futures/{market_id}`` (<= 15 s)
   * ``GET /api/futures/{market_id}/history`` (<= 60 s)
   * ``GET /api/futures/{market_id}/progression`` (<= 60 s)
@@ -24,6 +25,7 @@ import os
 import time
 import zlib
 from collections import OrderedDict
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Awaitable, Callable, Optional
 
@@ -43,6 +45,9 @@ DETAIL_TTL = 15.0
 SUBROUTE_TTL = 60.0
 RESOLVED_TIMELINE_TTL = 900.0
 STALE_GRACE_SECONDS = 900.0
+_BROWSE_REFRESH_LIMIT = 2
+_BROWSE_REFRESH_TIMEOUT = 15.0
+_BROWSE_REFRESH_RETRY_INTERVAL = 5.0
 
 #: Per-worker ceiling on cached body bytes. Oldest entries evict first.
 MAX_BYTES = 16 * 1024 * 1024
@@ -57,8 +62,17 @@ _COMPRESS_MAGIC = b"BLZ1"
 # key -> (stored_monotonic, ttl_seconds, stored_bytes)
 _entries: "OrderedDict[tuple, tuple[float, float, bytes]]" = OrderedDict()
 _total_bytes = 0
-# key -> (expired_at_monotonic, stored_bytes)
-_stale_entries: "OrderedDict[tuple, tuple[float, bytes]]" = OrderedDict()
+
+
+@dataclass(slots=True)
+class _LastGoodPage:
+    serve_until: float
+    body: bytes
+    refresh_after: float = 0.0
+
+
+_stale_entries: "OrderedDict[tuple, _LastGoodPage]" = OrderedDict()
+_refreshing: set[tuple] = set()
 _stale_total_bytes = 0
 _fresh_builds: dict[tuple, tuple[float, "asyncio.Future[bytes]"]] = {}
 _market_locks: dict[tuple[int, tuple], asyncio.Lock] = {}
@@ -232,15 +246,15 @@ def _drop_stale(key: tuple) -> None:
     global _stale_total_bytes
     entry = _stale_entries.pop(key, None)
     if entry is not None:
-        _stale_total_bytes -= len(entry[1])
+        _stale_total_bytes -= len(entry.body)
 
 
-def _write_stale(key: tuple, expires_at: float, stored: bytes) -> None:
+def _write_stale(key: tuple, serve_until: float, stored: bytes) -> None:
     global _stale_total_bytes
     if len(stored) > MAX_ENTRY_BYTES:
         return
     _drop_stale(key)
-    _stale_entries[key] = (expires_at, stored)
+    _stale_entries[key] = _LastGoodPage(serve_until, stored)
     _stale_total_bytes += len(stored)
     while _stale_total_bytes > MAX_STALE_BYTES and _stale_entries:
         _drop_stale(next(iter(_stale_entries)))
@@ -261,17 +275,20 @@ def read(key: tuple, now: Optional[float] = None) -> Optional[bytes]:
 
 
 def read_stale(key: tuple, now: Optional[float] = None) -> Optional[bytes]:
-    """Return a recently expired copy within ``STALE_GRACE_SECONDS``, else ``None``."""
+    """Return the retained copy while its serving window is open.
+
+    Legacy callers keep their original stale grace. Browse also caps this
+    window at the page's earliest closing time or dated trade expiry.
+    """
     entry = _stale_entries.get(key)
     if entry is None:
         return None
-    expires_at, body = entry
     current = now if now is not None else time.monotonic()
-    if current - expires_at >= STALE_GRACE_SECONDS:
+    if current >= entry.serve_until:
         _drop_stale(key)
         return None
     _stale_entries.move_to_end(key)
-    return _decode_stored(body)
+    return _decode_stored(entry.body)
 
 
 def write(
@@ -281,6 +298,7 @@ def write(
     now: Optional[float] = None,
     *,
     allow_stale: bool = False,
+    stale_grace: Optional[float] = None,
 ) -> None:
     """Store serialized JSON bytes for ``key`` under the process LRU cap."""
     global _total_bytes
@@ -296,7 +314,9 @@ def write(
     while _total_bytes > MAX_BYTES and _entries:
         _drop(next(iter(_entries)))
     if allow_stale:
-        _write_stale(key, current + float(ttl), stored)
+        grace = STALE_GRACE_SECONDS if stale_grace is None else stale_grace
+        if grace > 0:
+            _write_stale(key, current + ttl + grace, stored)
 
 
 def _drop(key: tuple) -> None:
@@ -318,6 +338,7 @@ def _reset_for_tests() -> None:
     _stale_total_bytes = 0
     _fresh_builds.clear()
     _market_locks.clear()
+    _refreshing.clear()
 
 
 def _json_default(obj):
@@ -414,6 +435,30 @@ def _get_market_lock(market_lock_key: tuple) -> asyncio.Lock:
     return lock
 
 
+def _start_stale_refresh(key: tuple, refresh: Callable[[], Awaitable[Response]]) -> None:
+    """Keep at most one refresh per page and bound total background DB work."""
+    entry = _stale_entries.get(key)
+    now = time.monotonic()
+    if (
+        entry is None
+        or entry.refresh_after > now
+        or key in _refreshing
+        or len(_refreshing) >= _BROWSE_REFRESH_LIMIT
+    ):
+        return
+    entry.refresh_after = now + _BROWSE_REFRESH_RETRY_INTERVAL
+    _refreshing.add(key)
+
+    async def rebuild() -> None:
+        try:
+            async with asyncio.timeout(_BROWSE_REFRESH_TIMEOUT):
+                await refresh()
+        finally:
+            _refreshing.discard(key)
+
+    _rc.schedule_background(rebuild())
+
+
 async def serve_cached_or_build(
     *,
     key: tuple,
@@ -423,6 +468,8 @@ async def serve_cached_or_build(
     market_lock_key: Optional[tuple] = None,
     wait_timeout_seconds: Optional[float] = 8.0,
     allow_stale: bool = False,
+    refresh_build: Optional[Callable[[], Awaitable[dict]]] = None,
+    max_age_for: Optional[Callable[[dict], float]] = None,
 ) -> Response:
     """Serve a cached futures-page body or build once under per-key singleflight."""
     if fresh:
@@ -434,6 +481,24 @@ async def serve_cached_or_build(
         hit = read(key)
         if hit is not None:
             return _json_response(hit, "hit")
+
+        if refresh_build is not None and (stale := read_stale(key)) is not None:
+            _start_stale_refresh(
+                key,
+                lambda: serve_cached_or_build(
+                    key=key,
+                    fresh=False,
+                    build=refresh_build,
+                    ttl_for=ttl_for,
+                    market_lock_key=market_lock_key,
+                    wait_timeout_seconds=wait_timeout_seconds,
+                    allow_stale=allow_stale,
+                    max_age_for=max_age_for,
+                ),
+            )
+            response = _json_response(stale, "stale_hit")
+            response.headers["Cache-Control"] = "private, no-store"
+            return response
 
         leader, fut = _rc.begin_build(flight_key)
         if not leader:
@@ -480,6 +545,17 @@ async def serve_cached_or_build(
             try:
                 payload = await build()
                 body = _encode_body(payload)
+                ttl = ttl_for(payload)
+                stale_grace = None
+                if max_age_for is not None:
+                    total_age = max_age_for(payload)
+                    ttl = min(ttl, total_age)
+                    stale_grace = total_age - ttl
+                    # A successful rebuild replaces the old page even if this
+                    # version cannot safely be cached.
+                    _drop_stale(key)
+                if ttl > 0:
+                    write(key, body, ttl, allow_stale=allow_stale, stale_grace=stale_grace)
             except Exception as exc:
                 if allow_stale and _is_timeout_failure(exc):
                     stale = read_stale(key)
@@ -496,9 +572,6 @@ async def serve_cached_or_build(
                     fut.exception()
                 raise
 
-            ttl = ttl_for(payload)
-            if ttl > 0:
-                write(key, body, ttl, allow_stale=allow_stale)
             _rc.finish_build(flight_key, fut, result=body)
             return _json_response(body, "miss")
         finally:

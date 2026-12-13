@@ -191,7 +191,7 @@ final class DecidedBoardNamesTheChampion5917Tests: XCTestCase {
     func testABoardWithNoRowsAtAllStillSaysTheHonestSentence() {
         let p = presentation(boardJSON(decided: nil, rows: []))
         XCTAssertTrue(p.boards.isEmpty)
-        XCTAssertEqual(p.boardsEmptyNote, "Nobody is priced to win the title yet.")
+        XCTAssertEqual(p.boardsEmptyNote, "Nobody has a probability to win the title yet.")
     }
 
     // MARK: - Fixtures

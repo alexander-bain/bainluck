@@ -1026,11 +1026,14 @@ async def _withhold_refused_prices(
                 .options(selectinload(FuturesMarket.outcomes))
             )
         ).scalars().all()
+        from app.utils.futures_price_screen import dated_trade_points
+
         withheld = await withheld_price_outcome_ids_for_markets(db, markets)
         for market in markets:
             stopped = await _board_staleness_withheld(db, market)
             if stopped:
-                withheld[market.id] = withheld.get(market.id, set()) | stopped
+                prices = withheld.setdefault(market.id, set())
+                prices.update(stopped - dated_trade_points(prices).keys())
     except Exception as exc:  # noqa: BLE001 — classified below, then contained
         try:
             await db.rollback()
@@ -1049,13 +1052,20 @@ async def _withhold_refused_prices(
         _withhold_unscreened(by_market, ids)
         return f"{_REASON_TIMEOUT}{_BRANCH_PRICE_SCREEN}"
 
+    from app.utils.futures_price_screen import served_outcome_probability
+
     for mid, refused in withheld.items():
         entry = by_market.get(mid)
-        if entry is None or not refused:
+        if entry is None or (not refused and not dated_trade_points(refused)):
             continue
         entry["outcomes"] = [
             o for o in entry["outcomes"] if o.get("outcome_id") not in refused
         ]
+        for outcome in entry["outcomes"]:
+            probability = served_outcome_probability(
+                outcome["outcome_id"], outcome["probability"], refused
+            )
+            outcome["probability"] = float(probability) if probability is not None else None
         if not entry["outcomes"]:
             del by_market[mid]
     return None

@@ -85,7 +85,13 @@ export function MachineryProposalFeedbackBar({
       }
       const next = { label, why: trimmedWhy || null };
       setLocalVerdict(next);
-      onSaved?.({ grouping_id: groupingId, ...next });
+      onSaved?.({
+        grouping_id: groupingId,
+        ...next,
+        title: title ?? null,
+        member_ids: memberIds,
+        member_names: memberNames,
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not save verdict");
     } finally {

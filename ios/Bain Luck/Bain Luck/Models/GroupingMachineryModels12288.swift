@@ -147,7 +147,7 @@ nonisolated struct MachineryOutcomeDisplay441A: Equatable, Sendable {
             if prob < 0.01 {
                 return MachineryOutcomeDisplay441A(
                     state: .subOnePercent,
-                    label: "<1%",
+                    label: belowOnePercent,
                     barWidthPercent: 2,
                     muted: true
                 )

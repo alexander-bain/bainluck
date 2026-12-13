@@ -51,3 +51,7 @@
   display: block;
   margin-top: 1px;
 }
+
+@media (max-width: 640px) and (max-width: 18em) {
+  .days { grid-template-columns: minmax(0, 1fr); }
+}

@@ -129,7 +129,7 @@ final class GameActivity250ATests: XCTestCase {
                       "showsScore must return false for a final match with nil scores")
         XCTAssertTrue(src.contains("else if reading.snapshot.isTerminal && !reading.showsScore"),
                       "compact Dynamic Island must handle scoreless finals without printing dashes")
-        XCTAssertTrue(src.contains("if reading.showsScore || reading.pair != nil || (reading.phase == .after && reading.hasPregame)"),
+        XCTAssertTrue(src.contains("if reading.showsScore || reading.pair != nil || showsInlineProjection || (reading.phase == .after && reading.hasPregame)"),
                       "Lock Screen must still render the Pregame header on a scoreless final")
 
         let demo = try XCTUnwrap(GameActivityDemo10864.snapshot("tennis250afinal"))

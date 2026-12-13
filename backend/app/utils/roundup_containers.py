@@ -29,10 +29,18 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 from uuid import UUID
 
+from app.utils.container_nfl_leaders_cache import (
+    WEEK_LEADERS_DISCOVER_KEY,
+    decode_week_leader_card,
+    is_week_leader_card,
+    week_prop_leaders_licensed,
+)
 from app.utils.container_presentation import (
     MEMBER_MARKET,
     container_destination,
+    container_public_href,
     market_destination,
+    normalize_container_web_href,
 )
 
 __all__ = [
@@ -232,6 +240,7 @@ class RoundupMembers:
     machinery_card: Optional[dict[str, Any]] = None
     unpriced_outcomes: tuple[dict[str, Any], ...] = ()
     covered_market_ids: tuple[int, ...] = ()
+    short_name: Optional[str] = None
 
     def __init__(
         self,
@@ -255,6 +264,7 @@ class RoundupMembers:
         machinery_card: Optional[Mapping[str, Any]] = None,
         unpriced_outcomes: Sequence[Mapping[str, Any]] = (),
         covered_market_ids: Sequence[int] = (),
+        short_name: Optional[str] = None,
     ) -> None:
         object.__setattr__(self, "members", tuple(members))
         object.__setattr__(self, "rows", tuple(rows))
@@ -327,6 +337,12 @@ class RoundupMembers:
             "covered_market_ids",
             tuple(int(cid) for cid in (covered_market_ids or ())),
         )
+        clean_short_name = str(short_name).strip() if short_name is not None else ""
+        object.__setattr__(
+            self,
+            "short_name",
+            clean_short_name or None,
+        )
 
 
 @dataclass(frozen=True)
@@ -397,6 +413,7 @@ class RoundupProducer:
     valid_until: Optional[float] = None
     stage: str = "public"
     look: str = "bars"
+    short_name: Optional[str] = None
 
     def __init__(
         self,
@@ -426,6 +443,7 @@ class RoundupProducer:
         enabled: Optional[Callable[[], bool]] = None,
         stage: Optional[str] = None,
         look: Optional[str] = None,
+        short_name: Optional[str] = None,
     ) -> None:
         if produce is None:
             raise TypeError("RoundupProducer requires a 'produce' callable")
@@ -608,6 +626,32 @@ class RoundupProducer:
             )
         object.__setattr__(self, "stage", stage_clean)
         object.__setattr__(self, "look", look_clean)
+        raw_short_name = (
+            short_name
+            if short_name is not None
+            else (
+                rule.get("short_name")
+                if isinstance(rule, Mapping) and isinstance(rule.get("short_name"), str)
+                else None
+            )
+        )
+        clean_short_name = str(raw_short_name).strip() if raw_short_name else ""
+        object.__setattr__(self, "short_name", clean_short_name or None)
+
+
+def resolve_roundup_short_name(
+    producer: RoundupProducer,
+    members: RoundupMembers | Sequence[Mapping[str, Any]] | None = None,
+) -> Optional[str]:
+    """Return the single explicit short name shared by a set's container and collection_ref."""
+    candidate = (
+        members.short_name
+        if isinstance(members, RoundupMembers) and members.short_name
+        else producer.short_name
+    )
+    if isinstance(candidate, str) and candidate.strip():
+        return candidate.strip()
+    return None
 
 
 def roundup_container_id(slug: str) -> int:
@@ -631,13 +675,21 @@ def _normalize_member_entry(entry: Mapping[str, Any]) -> dict[str, Any]:
     """Ensure a member entry carries the container section's member envelope."""
     if "card" in entry and "destination" in entry and "id" in entry:
         mid = int(entry["id"])
-        return {
+        out: dict[str, Any] = {
             "type": entry.get("type") or MEMBER_MARKET,
             "id": mid,
             "destination": entry["destination"],
             "card": entry["card"],
             "event_id": entry.get("event_id"),
         }
+        raw_short_label = entry.get("short_label")
+        if not (isinstance(raw_short_label, str) and raw_short_label.strip()) and isinstance(
+            entry.get("card"), Mapping
+        ):
+            raw_short_label = entry["card"].get("short_label")
+        if isinstance(raw_short_label, str) and raw_short_label.strip():
+            out["short_label"] = raw_short_label.strip()
+        return out
     mid = int(entry["id"])
     return {
         "type": MEMBER_MARKET,
@@ -759,6 +811,7 @@ def compose_roundup_container(
         c_entry.setdefault("edition", None)
         c_entry.setdefault("destination", container_destination(c_slug))
         children_payload.append(c_entry)
+    effective_short_name = resolve_roundup_short_name(producer, members)
     container_obj: dict[str, Any] = {
         "id": roundup_container_id(producer.slug),
         "slug": producer.slug,
@@ -774,6 +827,8 @@ def compose_roundup_container(
             else None
         ),
     }
+    if effective_short_name is not None:
+        container_obj["short_name"] = effective_short_name
     if effective_dest_href:
         container_obj["destination_href"] = effective_dest_href
     if effective_parent_slug:
@@ -947,10 +1002,9 @@ def compose_roundup_feed_item(
     footer = members.footer or producer.footer
     effective_title = members.title or producer.name
     effective_kicker = members.kicker or producer.kicker
-    effective_href = (
-        members.destination_href
-        or producer.destination_href
-        or f"/collections/{producer.slug}"
+    effective_href = normalize_container_web_href(
+        members.destination_href or producer.destination_href,
+        producer.slug,
     )
     base_score = (
         float(members.feed_item.get("score", producer.score) or 0.0)
@@ -982,13 +1036,16 @@ def compose_roundup_feed_item(
         for idx, m in enumerate(normalized)
         if isinstance(m.get("card"), Mapping)
     ]
-    collection_ref = {
+    effective_short_name = resolve_roundup_short_name(producer, members)
+    collection_ref: dict[str, Any] = {
         "slug": producer.slug,
         "href": effective_href,
         "name": producer.name or effective_title,
         "revision": roundup_revision(rev_ids),
         "collection_count": len(member_ids),
     }
+    if effective_short_name is not None:
+        collection_ref["short_name"] = effective_short_name
     if members.feed_item is not None:
         out = copy.deepcopy(members.feed_item)
         if isinstance(out.get("data"), dict):
@@ -1087,6 +1144,11 @@ _roundup_read_failures: deque[tuple[float, str, str, str]] = deque(maxlen=5000)
 _roundup_nothing_to_show_local: dict[tuple[str, Any], tuple[float, Optional[str]]] = {}
 #: Local companion marker for fixed-member settled round-ups retired from Discover (#13718).
 _roundup_settled_retired_local: dict[tuple[str, Any], float] = {}
+#: Local companion marker for computed round-ups whose anchor itself settled (#14880).
+_roundup_settled_anchor_retired_local: dict[tuple[str, Any], float] = {}
+#: Deduplicated `(slug, reason_text)` refusal warnings emitted by `_produce_and_store` (#14880).
+_LOGGED_ROUNDUP_REFUSALS: set[tuple[str, str]] = set()
+_MAX_LOGGED_ROUNDUP_REFUSALS = 2000
 #: Local per-key cooldown timestamp recorded on producer timeout (#11259).
 #: Kept separate from ``_roundup_local_cache`` so an expired valid local copy
 #: remains intact while still throttling repeat Postgres attempts on this dyno
@@ -1222,9 +1284,34 @@ def reset_roundup_cache_for_tests() -> None:
     _roundup_local_cache.clear()
     _roundup_nothing_to_show_local.clear()
     _roundup_settled_retired_local.clear()
+    _roundup_settled_anchor_retired_local.clear()
+    _LOGGED_ROUNDUP_REFUSALS.clear()
     _roundup_timeout_cooldown_local.clear()
     _roundup_read_failures.clear()
     _reset_roundup_swr_state_for_tests()
+
+
+_ANCHOR_SETTLED_REASONS = frozenset({
+    "anchor_deadline_passed",
+    "status_resolved",
+    "status_settled",
+    "status_completed",
+    "status_final",
+    "status_finished",
+    "status_graded",
+})
+
+
+def _is_settled_anchor_refusal(reasons: Sequence[Any]) -> bool:
+    """Return True when a roundup refused because its anchor market settled/expired (#14880)."""
+    for item in reasons:
+        if isinstance(item, str) and item.strip().lower() == "anchor_deadline_passed":
+            return True
+        if isinstance(item, (tuple, list)) and len(item) >= 2 and item[0] == "anchor":
+            reason_code = str(item[-1] or "").strip().lower()
+            if reason_code in _ANCHOR_SETTLED_REASONS:
+                return True
+    return False
 
 
 _TRANSIENT_REFUSAL_TOKENS = (
@@ -2682,6 +2769,16 @@ async def evaluate_roundup_producer(
         "live" if isinstance(db, AsyncSession) else id(db),
     )
 
+    if not force_refresh and not is_fixture_seq and isinstance(db, AsyncSession):
+        settled_anchor_ts = _roundup_settled_anchor_retired_local.get(cache_key)
+        if settled_anchor_ts is not None:
+            if (ts - float(settled_anchor_ts)) < ROUNDUP_SETTLED_RETIRED_TTL_S:
+                if outcome_meta is not None:
+                    outcome_meta["clean_empty"] = True
+                    outcome_meta["reason"] = "anchor_settled_retired"
+                return None, None
+            _roundup_settled_anchor_retired_local.pop(cache_key, None)
+
     swr_limit = (
         float(stale_while_revalidate_seconds)
         if stale_while_revalidate_seconds is not None and stale_while_revalidate_seconds > 0
@@ -2939,17 +3036,31 @@ async def evaluate_roundup_producer(
         if outcome is None or isinstance(outcome, RoundupRefusal):
             reasons = list(outcome.reasons) if isinstance(outcome, RoundupRefusal) else []
             cacheable = _is_cacheable_refusal(reasons)
+            settled_anchor = _is_settled_anchor_refusal(reasons)
             reason_text = ",".join(str(r) for r in reasons if r) or (
                 "clean_empty_refusal" if cacheable else "transient_refusal"
             )
             if local_meta is not None:
                 local_meta["clean_empty"] = bool(cacheable)
                 local_meta["reason"] = reason_text
-            logger.warning(
-                "flow_sentinel matching_defect: roundup %s refused reasons=%s",
-                producer.slug,
-                reasons,
-            )
+            if settled_anchor and not is_fixture_seq and isinstance(db, AsyncSession):
+                _roundup_settled_anchor_retired_local[cache_key] = ts
+            refusal_log_key = (producer.slug, reason_text)
+            if refusal_log_key not in _LOGGED_ROUNDUP_REFUSALS:
+                if len(_LOGGED_ROUNDUP_REFUSALS) >= _MAX_LOGGED_ROUNDUP_REFUSALS:
+                    _LOGGED_ROUNDUP_REFUSALS.clear()
+                _LOGGED_ROUNDUP_REFUSALS.add(refusal_log_key)
+                logger.warning(
+                    "flow_sentinel matching_defect: roundup %s refused reasons=%s",
+                    producer.slug,
+                    reasons,
+                )
+            else:
+                logger.debug(
+                    "flow_sentinel matching_defect: roundup %s refused reasons=%s",
+                    producer.slug,
+                    reasons,
+                )
             if use_cache and cacheable:
                 await _store_roundup_cache_entry(
                     cache_key,
@@ -3012,10 +3123,10 @@ async def evaluate_roundup_producer(
             feed_item = None
 
         if producer_kind:
+            from app.utils.grouping_licence_registry import record_runtime_kind_suspension
             from app.utils.grouping_licences import (
                 detect_served_card_violation,
                 load_grouping_licences,
-                record_runtime_kind_suspension,
             )
 
             active_licences = (
@@ -3133,6 +3244,9 @@ async def evaluate_roundup_producer(
             await _store_roundup_cache_entry(
                 cache_key, producer.slug, ts, feed_item, container_payload, db
             )
+
+        for logged_key in [k for k in _LOGGED_ROUNDUP_REFUSALS if k[0] == producer.slug]:
+            _LOGGED_ROUNDUP_REFUSALS.discard(logged_key)
 
         return feed_item, container_payload, local_meta
 
@@ -3368,7 +3482,7 @@ def summarize_more_set_card(
     out: dict[str, Any] = {
         "slug": slug,
         "name": name,
-        "href": f"/collections/{slug}",
+        "href": container_public_href(slug),
         "destination": container_destination(slug),
         "category": category,
         "dek": dek,
@@ -3661,6 +3775,141 @@ async def serve_roundup(
     return out
 
 
+def is_read_time_roundup_producer(producer: RoundupProducer) -> bool:
+    """Return True when a non-machinery producer must match ``serve_roundup`` on Discover."""
+    if _is_machinery_producer_slug(producer.slug):
+        return False
+    rule = producer.rule if isinstance(producer.rule, Mapping) else {}
+    return (
+        str(rule.get("materialize") or "").strip().lower() == "read-time"
+        or str(producer.membership or "").strip().lower() == "time-boxed-tonight"
+    )
+
+
+def _roundup_producer_index() -> dict[str, RoundupProducer]:
+    index: dict[str, RoundupProducer] = {}
+    for producer in ROUNDUP_PRODUCERS.values():
+        keys = [
+            producer.slug,
+            f"roundup:{producer.slug}",
+            f"roundup:{producer.slug.removeprefix('roundup-')}",
+        ]
+        if producer.story_key:
+            keys.insert(0, producer.story_key)
+        for raw_key in keys:
+            norm = str(raw_key or "").strip().lower()
+            if norm and norm not in index:
+                index[norm] = producer
+    return index
+
+
+def _match_roundup_producer_for_card(
+    card: Mapping[str, Any],
+    index: Mapping[str, RoundupProducer],
+) -> Optional[RoundupProducer]:
+    data = card.get("data") if isinstance(card.get("data"), Mapping) else {}
+    coll_ref = (
+        data.get("collection_ref")
+        if isinstance(data.get("collection_ref"), Mapping)
+        else {}
+    )
+    for raw_key in (coll_ref.get("slug"), data.get("slug")):
+        norm = str(raw_key or "").strip().lower()
+        if norm and norm in index:
+            return index[norm]
+    for cand in sorted(_roundup_card_candidate_keys(card)):
+        norm = str(cand or "").strip().lower()
+        if norm and norm in index:
+            return index[norm]
+    return None
+
+
+async def filter_available_read_time_roundups(
+    items: Sequence[dict[str, Any]],
+    db: Any,
+    *,
+    now: Optional[float | datetime] = None,
+) -> Sequence[dict[str, Any]]:
+    """Enforce ``serve_roundup`` availability/content on Discover read-time cards."""
+    if not items or db is None:
+        return items
+    index = _roundup_producer_index()
+    if not index:
+        return items
+    verdicts: dict[str, Any] = {}
+    out_items: list[dict[str, Any]] = []
+    changed = False
+    for item in items:
+        if not isinstance(item, Mapping):
+            out_items.append(item)
+            continue
+        producer = _match_roundup_producer_for_card(item, index)
+        if producer is None or not is_read_time_roundup_producer(producer):
+            out_items.append(item)
+            continue
+        verdict = verdicts.get(producer.slug)
+        if verdict is None:
+            try:
+                fresh_item, fresh_payload = await asyncio.wait_for(
+                    evaluate_roundup_producer(
+                        producer,
+                        db,
+                        now=now,
+                        stale_while_revalidate_seconds=ROUNDUP_PAGE_SWR_MAX_AGE_S,
+                    ),
+                    timeout=ROUNDUP_PRODUCER_TIMEOUT_SECONDS,
+                )
+                verdict = (
+                    fresh_item
+                    if fresh_item is not None and fresh_payload is not None
+                    else False
+                )
+            except asyncio.TimeoutError:
+                if hasattr(db, "rollback") and callable(db.rollback):
+                    try:
+                        await db.rollback()
+                    except Exception:  # noqa: BLE001
+                        logger.debug(
+                            "roundup_containers: rollback after read-time verdict timeout failed for %s",
+                            producer.slug,
+                        )
+                logger.warning(
+                    "Discover read-time container check timed out for %s; hiding card",
+                    producer.slug,
+                )
+                verdict = False
+            except Exception:  # noqa: BLE001
+                if hasattr(db, "rollback") and callable(db.rollback):
+                    try:
+                        await db.rollback()
+                    except Exception:  # noqa: BLE001
+                        logger.debug(
+                            "roundup_containers: rollback after read-time verdict error failed for %s",
+                            producer.slug,
+                        )
+                logger.warning(
+                    "Discover read-time container check errored for %s; hiding card",
+                    producer.slug,
+                    exc_info=True,
+                )
+                verdict = False
+            verdicts[producer.slug] = verdict
+        if verdict is False:
+            changed = True
+            continue
+        assert isinstance(verdict, Mapping)
+        if verdict.get("data") is not None and item.get("data") != verdict.get("data"):
+            merged = dict(item)
+            merged["data"] = copy.deepcopy(verdict["data"])
+            if "headline" in verdict and verdict["headline"]:
+                merged["headline"] = verdict["headline"]
+            out_items.append(merged)
+            changed = True
+        else:
+            out_items.append(item)
+    return out_items if changed else items
+
+
 async def roundup_feed_items(
     db: Any,
     *,
@@ -3735,8 +3984,11 @@ def _project_public_set_summary(
     raw_cat = producer.category if producer is not None else data.get("category")
     category = str(raw_cat).strip().lower() if isinstance(raw_cat, str) and raw_cat.strip() else None
 
-    raw_href = collection_ref.get("href") or f"/collections/{slug}"
-    href = str(raw_href).strip() or f"/collections/{slug}"
+    raw_href = collection_ref.get("href")
+    href = normalize_container_web_href(
+        str(raw_href) if raw_href is not None else None,
+        slug,
+    )
 
     from app.utils.discover_image_policy import filter_refused_image_url
 
@@ -4564,7 +4816,9 @@ def _roundup_item_slug(item: Mapping[str, Any]) -> str:
 
 
 def _is_machinery_roundup_item(item: Mapping[str, Any]) -> bool:
-    """Return True only for container-machinery groupings (#12288), never standing round-ups."""
+    """True for grouping-form cards versioned with the machinery feed."""
+    if is_week_leader_card(item):
+        return True
     slug = _roundup_item_slug(item)
     if not slug:
         return False
@@ -5278,6 +5532,24 @@ def _is_machinery_producer_slug(slug: Any) -> bool:
     return isinstance(slug, str) and slug.strip().lower().startswith("machinery-")
 
 
+async def _read_cached_week_leader_card(*, deadline_ms: int) -> dict | None:
+    """Read the prepared week card within the remaining roundup budget."""
+    from app.utils.request_cache import bounded_redis_call, get_shared_async_redis
+
+    if not week_prop_leaders_licensed():
+        return None
+    try:
+        client = await get_shared_async_redis()
+        result = await bounded_redis_call(
+            lambda: client.get(WEEK_LEADERS_DISCOVER_KEY), deadline_ms=deadline_ms
+        )
+        if result.is_ok:
+            return decode_week_leader_card(result.value, time.time())
+    except Exception:
+        logger.debug("Week prop leaders Discover read failed", exc_info=True)
+    return None
+
+
 async def add_roundup_feed_items(
     db: Any,
     items: list[dict[str, Any]],
@@ -5345,7 +5617,7 @@ async def add_roundup_feed_items(
         ]
     if not include_preview:
         producers = [p for p in producers if not _is_preview_producer(p)]
-    if not producers:
+    if not producers and not machinery_only:
         return _maybe_defer_odd(items)
     # Keep public producers strictly ahead of preview producers so a slow or
     # cold preview set can never consume the public stage budget or trigger
@@ -5358,10 +5630,15 @@ async def add_roundup_feed_items(
         preview_producers = []
     now_ts, _ = _normalize_roundup_now(now)
     killed_slugs: frozenset[str] = frozenset()
+    killed_member_sets: dict[str, frozenset[int]] = {}
+    killed_state_ok = True
     if include_machinery or machinery_only:
-        from app.utils.machinery_proposal_feedback import load_killed_machinery_grouping_slugs
+        from app.utils.machinery_proposal_feedback import _query_killed_machinery_state
 
-        killed_slugs = await load_killed_machinery_grouping_slugs(db)
+        killed_slugs, killed_member_sets, state_ok, is_real_db = (
+            await _query_killed_machinery_state(db)
+        )
+        killed_state_ok = state_ok or not is_real_db
         if killed_slugs:
             public_producers = [
                 p
@@ -5470,16 +5747,24 @@ async def add_roundup_feed_items(
                     rem_producers, db
                 )
             for rem_idx, rem_producer in rem_entries:
+                is_rem_time_boxed = (
+                    str(rem_producer.membership or "").strip().lower()
+                    == "time-boxed-tonight"
+                )
                 quiet_meta: dict[str, Any] = {}
-                last_good = await _load_last_good_roundup_copy(
-                    rem_producer,
-                    db,
-                    now=now,
-                    local_only=False,
-                    fail_closed_on_shared_error=True,
-                    prefetched_shared=prefetched_shared.get(rem_producer.slug),
-                    shared_read_ok=shared_read_ok,
-                    quiet_out=quiet_meta,
+                last_good = (
+                    None
+                    if is_rem_time_boxed
+                    else await _load_last_good_roundup_copy(
+                        rem_producer,
+                        db,
+                        now=now,
+                        local_only=False,
+                        fail_closed_on_shared_error=True,
+                        prefetched_shared=prefetched_shared.get(rem_producer.slug),
+                        shared_read_ok=shared_read_ok,
+                        quiet_out=quiet_meta,
+                    )
                 )
                 if last_good is not None:
                     fi_lg, _cp_lg, _age_lg, _keep_lg = last_good
@@ -5555,8 +5840,12 @@ async def add_roundup_feed_items(
         # On a fresh process after a restart (`_roundup_local_cache` empty for
         # this slug), let standing round-ups reuse their warm shared Redis copy
         # immediately rather than burning DB budget and dropping cards.
+        is_time_boxed = (
+            str(producer.membership or "").strip().lower() == "time-boxed-tonight"
+        )
         standing_cold_restart = (
             not is_mach_prod
+            and not is_time_boxed
             and public_shared_ok
             and pref_val is not None
             and (producer.slug, "live") not in _roundup_local_cache
@@ -5569,6 +5858,9 @@ async def add_roundup_feed_items(
                 allow_stale=(
                     _is_machinery_producer_slug(producer.slug)
                     or standing_cold_restart
+                ),
+                stale_while_revalidate_seconds=(
+                    ROUNDUP_PAGE_SWR_MAX_AGE_S if is_time_boxed else None
                 ),
                 prefetched_shared=pref_val if public_shared_ok else _PREFETCH_UNSET,
                 shared_read_ok=public_shared_ok,
@@ -5587,13 +5879,17 @@ async def add_roundup_feed_items(
                         producer.slug,
                     )
             timeout_quiet: dict[str, Any] = {}
-            last_good = await _load_last_good_after_failure(
-                producer,
-                db,
-                now=now,
-                pref_val=pref_val,
-                public_shared_ok=public_shared_ok,
-                quiet_out=timeout_quiet,
+            last_good = (
+                None
+                if is_time_boxed
+                else await _load_last_good_after_failure(
+                    producer,
+                    db,
+                    now=now,
+                    pref_val=pref_val,
+                    public_shared_ok=public_shared_ok,
+                    quiet_out=timeout_quiet,
+                )
             )
             if last_good is not None:
                 fi_lg, _cp_lg, age_lg, keep_lg = last_good
@@ -5667,13 +5963,17 @@ async def add_roundup_feed_items(
                         producer.slug,
                     )
             error_quiet: dict[str, Any] = {}
-            last_good = await _load_last_good_after_failure(
-                producer,
-                db,
-                now=now,
-                pref_val=pref_val,
-                public_shared_ok=public_shared_ok,
-                quiet_out=error_quiet,
+            last_good = (
+                None
+                if is_time_boxed
+                else await _load_last_good_after_failure(
+                    producer,
+                    db,
+                    now=now,
+                    pref_val=pref_val,
+                    public_shared_ok=public_shared_ok,
+                    quiet_out=error_quiet,
+                )
             )
             if last_good is not None:
                 fi_lg, _cp_lg, age_lg, keep_lg = last_good
@@ -5853,34 +6153,26 @@ async def add_roundup_feed_items(
                 if prev_fi is not None and prev_cp is not None:
                     produced.append(prev_fi)
 
-    if produced and (include_machinery or machinery_only):
-        from app.utils.machinery_proposal_feedback import (
-            machinery_feed_item_has_percentage_title,
-        )
-
-        filtered_produced: list[dict[str, Any]] = []
-        held_pct_slugs: list[str] = []
-        for cand_fi in produced:
-            if _is_machinery_roundup_item(cand_fi):
-                cand_data = cand_fi.get("data") if isinstance(cand_fi.get("data"), Mapping) else {}
-                cand_slug = str(
-                    (cand_data.get("collection_ref") or {}).get("slug")
-                    or ((cand_data.get("roundup") or {}).get("machinery_card") or {}).get("slug")
-                    or str(cand_data.get("id") or "").removeprefix("roundup:")
-                ).strip()
-                if killed_slugs and cand_slug in killed_slugs:
-                    continue
-                if machinery_feed_item_has_percentage_title(cand_fi):
-                    held_pct_slugs.append(cand_slug)
-                    continue
-            filtered_produced.append(cand_fi)
-        if held_pct_slugs:
-            logger.info(
-                "machinery_grouping_held_percentage_title count=%d slugs=%s",
-                len(held_pct_slugs),
-                held_pct_slugs,
+    if machinery_only and killed_state_ok:
+        remaining_ms = int(1000 * (stage_budget - (time.perf_counter() - started)))
+        if remaining_ms > 0:
+            leader_card = await _read_cached_week_leader_card(
+                deadline_ms=min(100, remaining_ms)
             )
-        produced = filtered_produced
+            if leader_card is not None:
+                produced.append(leader_card)
+
+    if produced and (include_machinery or machinery_only):
+        from app.utils.machinery_auto_promote import filter_machinery_groupings_by_gate
+
+        produced, _gate_decisions = filter_machinery_groupings_by_gate(
+            produced,
+            existing_feed_items=items,
+            killed_slugs=killed_slugs,
+            killed_member_sets=killed_member_sets,
+            killed_state_ok=killed_state_ok,
+            now=now,
+        )
 
     if not produced:
         if apply_opening_mix:
@@ -5942,6 +6234,10 @@ async def add_roundup_feed_items(
         )
     else:
         result = _maybe_defer_odd(result)
+    if include_machinery or machinery_only:
+        from app.utils.machinery_auto_promote import enforce_first_page_grouping_cap
+
+        result = enforce_first_page_grouping_cap(result, page_window=page_window)
     return result
 
 
@@ -6010,6 +6306,12 @@ def render_machinery_prewarm_bundle(
         from app.utils.discover_odd_filter import defer_odd_cards_from_first_seats
 
         spliced_items = defer_odd_cards_from_first_seats(spliced_items)
+    from app.utils.machinery_auto_promote import enforce_first_page_grouping_cap
+
+    spliced_items = enforce_first_page_grouping_cap(
+        spliced_items,
+        page_window=DISCOVER_COMPOSITION_WINDOW,
+    )
     for item in spliced_items:
         _publish_feed_item(item)
 
@@ -6609,6 +6911,15 @@ def validate_roundup_definition(
     if children_list:
         out["children"] = children_list
         rule_copy["children"] = children_list
+    raw_short_name = (
+        data.get("short_name")
+        if "short_name" in data
+        else rule_raw.get("short_name")
+    )
+    if isinstance(raw_short_name, str) and raw_short_name.strip():
+        clean_short = raw_short_name.strip()
+        out["short_name"] = clean_short
+        rule_copy["short_name"] = clean_short
     out["rule"] = rule_copy
     if id_list_reason:
         out["id_list_reason"] = id_list_reason
@@ -6750,6 +7061,10 @@ _KIND_TO_MODULE_BUILDER: dict[str, tuple[str, str]] = {
         "app.utils.discover_fun_scout",
         "build_fun_scout_set_producer",
     ),
+    "biggest_movers": (
+        "app.utils.biggest_movers",
+        "build_biggest_movers_producer",
+    ),
 }
 
 
@@ -6857,6 +7172,18 @@ _BUILTIN_SLUG_TO_MODULE_ATTR: dict[str, tuple[str, str]] = {
         "app.utils.series_hub",
         "MLB_2026_ALWC_BOS_NYY_PRODUCER",
     ),
+    "biggest-movers-today": (
+        "app.utils.biggest_movers",
+        "BIGGEST_MOVERS_TODAY_PRODUCER",
+    ),
+    "biggest-movers-this-week": (
+        "app.utils.biggest_movers",
+        "BIGGEST_MOVERS_THIS_WEEK_PRODUCER",
+    ),
+    "biggest-movers-this-month": (
+        "app.utils.biggest_movers",
+        "BIGGEST_MOVERS_THIS_MONTH_PRODUCER",
+    ),
 }
 
 
@@ -6947,6 +7274,10 @@ def _register_builtin_producers() -> None:
         named_producer = getattr(mod, attr_name, None)
         if named_producer is not None:
             register_roundup_producer(named_producer)
+        elif not getattr(getattr(mod, "__spec__", None), "_initializing", False):
+            raise RuntimeError(
+                f"Built-in roundup producer {attr_name!r} missing from {mod_name!r} for slug {_slug!r}"
+            )
 
     register_roundup_definitions_from_dir(CONTAINERS_DATA_DIR, replace=False)
 

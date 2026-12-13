@@ -10,7 +10,9 @@
 
 import { useState, useRef, useEffect } from "react";
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { useAuthContext } from "@/components/AuthProvider";
+import { isGuessLandingPath } from "@/lib/analytics/consentBanner";
 import { preloadFirebaseAuth } from "@/lib/firebase";
 
 export default function UserMenu() {
@@ -28,6 +30,7 @@ export default function UserMenu() {
   const [imgError, setImgError] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const pathname = usePathname();
 
   useEffect(() => {
     function handleClickOutside(e: MouseEvent) {
@@ -41,6 +44,10 @@ export default function UserMenu() {
   }, []);
 
   if (!isAuthAvailable) return null;
+
+  // Call 203: on the game's pages, a signed-out visitor does not see a bare
+  // "Sign in" in the site header next to "No account".
+  if (!isAuthenticated && isGuessLandingPath(pathname)) return null;
 
   if (!isAuthenticated) {
     return (

@@ -286,10 +286,11 @@ describe("the invitation", () => {
     );
     expect(html).toContain('role="dialog"');
     expect(html).toContain('aria-labelledby="discover-sign-in-invite-title"');
-    expect(html).toContain("Sign in to personalize Discover");
+    expect(html).toContain("Make Bain Luck yours");
+    expect(html).toContain("A Discover feed that learns from every swipe.");
     expect(html).toContain("Continue with Google");
     expect(html).toContain("Continue with Apple");
-    expect(html).toContain("Not now");
+    expect(html).toContain("Not now · keep in this browser");
   });
 
   it("the sheet sits above the phone's bottom nav, so 'Not now' can be tapped", () => {

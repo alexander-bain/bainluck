@@ -6,6 +6,7 @@ import type { FuturesOutcome } from "@/lib/types";
 import { formatProbabilityPercent, probabilityParts } from "@/lib/probabilityDisplay";
 import {
   boardOutcomeLabel,
+  currentOutcomeBound,
   hasCurrentPrice,
   readableOpeningProbability,
 } from "@/lib/futuresDetailDisplay";
@@ -470,7 +471,7 @@ export default function FuturesShapeBody({
                   : ATLAS_STATE_COPY.lostWithCross
                 : !isResolved && hasCurrentPrice(row)
                   ? formatServerChance(row.probability, rowRendered?.current)
-                  : ATLAS_STATE_COPY.noRecentPrice;
+                  : currentOutcomeBound(row, isResolved) ?? ATLAS_STATE_COPY.noRecentPrice;
 
               return (
                 <button
@@ -555,7 +556,7 @@ export default function FuturesShapeBody({
                     ? ATLAS_STATE_COPY.wonWithCheck
                     : ATLAS_STATE_COPY.lostWithCross
                   : recorded == null
-                    ? ATLAS_STATE_COPY.noRecentPrice
+                    ? currentOutcomeBound(selected, isResolved) ?? ATLAS_STATE_COPY.noRecentPrice
                     : formatServerChance(recorded, selectedRendered?.current)}
               </div>
               <div className="mt-0.5 truncate text-[11px] text-text-muted">
@@ -851,7 +852,7 @@ export default function FuturesShapeBody({
                     </span>
                   ) : rowRecorded == null ? (
                     <span className="text-text-secondary">
-                      {ATLAS_STATE_COPY.noRecentPrice}
+                      {currentOutcomeBound(row, isResolved) ?? ATLAS_STATE_COPY.noRecentPrice}
                     </span>
                   ) : (
                     <span className="font-bold text-text-primary">
@@ -987,7 +988,7 @@ export default function FuturesShapeBody({
                             : rowVerdict === "lost"
                               ? ATLAS_STATE_COPY.lostWithCross
                               : rowRecorded == null
-                                ? ATLAS_STATE_COPY.noRecentPrice
+                                ? currentOutcomeBound(row, isResolved) ?? ATLAS_STATE_COPY.noRecentPrice
                                 : formatServerChance(rowRecorded, rowRendered?.current)}
                       </strong>
                     </button>

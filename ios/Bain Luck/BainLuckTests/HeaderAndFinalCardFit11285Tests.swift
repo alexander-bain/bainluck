@@ -673,9 +673,8 @@ final class HeaderAndFinalCardFit11285Tests: XCTestCase {
                              band: CGRect(x: 0, y: 0, width: bounds.width, height: min(height, bounds.height)))
     }
 
-    /// The whole window in two overlapping bands split at `min(900, height/2)`
-    /// (inside the chart plot area on tall 2400pt deck frames so team numbers
-    /// and bottom legends are never cut across a crop seam), each read at full scale.
+    /// Read overlapping bands at full scale. Use each observation only in the
+    /// band that owns its midpoint so Vision cannot report one label twice.
     private func tiledLines(_ host: UIViewController, name: String, xRange: ClosedRange<CGFloat>? = nil) throws -> [Line] {
         let (image, bounds) = try frame(host, name: name)
         let minX = max(0, xRange?.lowerBound ?? 0)
@@ -687,20 +686,13 @@ final class HeaderAndFinalCardFit11285Tests: XCTestCase {
         var y: CGFloat = 0
         while y < bounds.height {
             let bandH = min(strideStep + overlap, bounds.height - y)
+            let reachesBottom = y + bandH >= bounds.height
             let lines = try bandLines(image, bounds: bounds,
                                       band: CGRect(x: minX, y: y, width: cropWidth, height: bandH))
-            for line in lines {
-                let norm = line.text.trimmingCharacters(in: .whitespaces)
-                let duplicate = collected.contains { existing in
-                    existing.text.trimmingCharacters(in: .whitespaces) == norm
-                        && abs(existing.box.midY - line.box.midY) < 8
-                        && abs(existing.box.midX - line.box.midX) < 16
-                }
-                if !duplicate {
-                    collected.append(line)
-                }
-            }
-            if y + bandH >= bounds.height { break }
+            let firstOwnedY = y == 0 ? 0 : y + overlap / 2
+            let pastLastOwnedY = reachesBottom ? bounds.height : y + strideStep + overlap / 2
+            collected.append(contentsOf: lines.filter { (firstOwnedY..<pastLastOwnedY).contains($0.box.midY) })
+            if reachesBottom { break }
             y += strideStep
         }
         return collected

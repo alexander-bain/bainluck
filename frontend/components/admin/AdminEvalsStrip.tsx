@@ -12,6 +12,7 @@ import {
   type AdminEvalRowView,
   type AdminLatencyStatsInput,
   type EvalRowStatus,
+  type FunnelSummaryInput,
   type GuessEvalSummaryInput,
 } from "@/lib/evals/programRows";
 import { loadReviewerResults } from "@/lib/evals/reviewerResults";
@@ -197,6 +198,127 @@ export default function AdminEvalsStrip({
       <p className="text-[11px] text-text-muted">
         Daily saved-reading history (since yesterday / since last week across all rows) is held for owner approval on #14082.
       </p>
+
+      {guessData?.return_forecast_grades && (
+        <div
+          className="rounded-lg border border-surface-border bg-surface-elevated/40 p-3 space-y-2"
+          data-testid="admin-return-forecast-grades"
+        >
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h3 className="text-xs font-semibold text-text-primary">
+              Chance You&apos;re Back Tomorrow — Morning Grade vs. Plain Rate (#14564)
+            </h3>
+            <span className="text-[11px] text-text-secondary">
+              {guessData.return_forecast_grades.latest_run
+                ? `Latest run ${guessData.return_forecast_grades.latest_run.day} (${guessData.return_forecast_grades.latest_run.status}): $${guessData.return_forecast_grades.latest_run.estimated_cost_usd.toFixed(4)} / $${guessData.return_forecast_grades.daily_cap_usd.toFixed(2)} cap`
+                : `Cap $${guessData.return_forecast_grades.daily_cap_usd.toFixed(2)}/day`}
+            </span>
+          </div>
+          {typeof guessData.return_forecast_grades.signed_in_players_today === "number" && (
+            <p className="text-[11px] text-text-secondary" data-testid="return-forecast-signed-in-count">
+              Signed-in players queued to grade today: {guessData.return_forecast_grades.signed_in_players_today}
+              {guessData.return_forecast_grades.signed_in_players_today <
+              (guessData.return_forecast_grades.small_sample_threshold ?? 20)
+                ? " (small sample — handful of signed-in accounts so far)"
+                : ""}
+            </p>
+          )}
+          {guessData.return_forecast_grades.model_behind_plain_14d && (
+            <p className="text-xs font-semibold text-accent-danger" data-testid="return-forecast-14d-alert">
+              Model trails the plain return rate over the trailing 14 graded days.
+            </p>
+          )}
+          {guessData.return_forecast_grades.days.length === 0 ? (
+            <p className="text-xs text-text-secondary">No morning return-forecast grades recorded yet.</p>
+          ) : (
+            <table className="w-full text-xs border-collapse">
+              <thead>
+                <tr className="border-b border-surface-border text-text-muted">
+                  <th className="py-1 pr-2 text-left font-medium">Day</th>
+                  <th className="py-1 pr-2 text-right font-medium">Signed-In Graded</th>
+                  <th className="py-1 pr-2 text-right font-medium">Actual</th>
+                  <th className="py-1 pr-2 text-right font-medium">Plain Rate</th>
+                  <th className="py-1 pr-2 text-right font-medium">Model Brier</th>
+                  <th className="py-1 text-right font-medium">Plain Brier</th>
+                </tr>
+              </thead>
+              <tbody>
+                {guessData.return_forecast_grades.days.slice(0, 7).map((row) => (
+                  <tr key={row.day} className="border-b border-surface-border/60 text-text-primary">
+                    <td className="py-1 pr-2 tabular-nums">{row.day}</td>
+                    <td className="py-1 pr-2 text-right tabular-nums">
+                      {row.n_graded}
+                      {row.n_graded < (guessData.return_forecast_grades?.small_sample_threshold ?? 20) && (
+                        <span className="ml-1 text-[10px] text-text-secondary">(small sample)</span>
+                      )}
+                    </td>
+                    <td className="py-1 pr-2 text-right tabular-nums">
+                      {row.actual_return_rate != null ? `${Math.round(row.actual_return_rate * 100)}%` : "—"}
+                    </td>
+                    <td className="py-1 pr-2 text-right tabular-nums">
+                      {row.plain_rate_pct != null ? `${row.plain_rate_pct}%` : "—"}
+                    </td>
+                    <td className="py-1 pr-2 text-right tabular-nums">
+                      {row.model_brier != null ? row.model_brier.toFixed(3) : "—"}
+                    </td>
+                    <td className="py-1 text-right tabular-nums">
+                      {row.plain_brier != null ? row.plain_brier.toFixed(3) : "—"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          {guessData.return_forecast_grades.observed_bases && (
+            <div className="pt-2 border-t border-surface-border/60" data-testid="admin-return-forecast-bases">
+              <div className="text-[11px] font-semibold text-text-secondary mb-1">
+                28-day observed Door G bases (n ≥ 100 required on site)
+              </div>
+              <table className="w-full text-xs border-collapse">
+                <thead>
+                  <tr className="border-b border-surface-border text-text-muted">
+                    <th className="py-1 pr-2 text-left font-medium">Basis</th>
+                    <th className="py-1 pr-2 text-right font-medium">Day 1</th>
+                    <th className="py-1 pr-2 text-right font-medium">Returned</th>
+                    <th className="py-1 pr-2 text-right font-medium">Rate</th>
+                    <th className="py-1 text-right font-medium">±Margin</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {[
+                    "plain",
+                    "easy_finished",
+                    "all_finished",
+                    "self_yes",
+                    "self_maybe",
+                    "self_no",
+                    "ask_reminder",
+                    "ask_challenge",
+                    "ask_follow",
+                    "ask_account",
+                  ].map((basisKey) => {
+                    const row = guessData.return_forecast_grades?.observed_bases?.[basisKey];
+                    if (!row) return null;
+                    return (
+                      <tr key={basisKey} className="border-b border-surface-border/60 text-text-primary">
+                        <td className="py-1 pr-2 font-mono text-[11px]">{basisKey}</td>
+                        <td className="py-1 pr-2 text-right tabular-nums">{row.n}</td>
+                        <td className="py-1 pr-2 text-right tabular-nums">{row.returned}</td>
+                        <td className="py-1 pr-2 text-right tabular-nums">
+                          {row.pct !== null ? `${row.pct}%` : "<100"}
+                        </td>
+                        <td className="py-1 text-right tabular-nums">
+                          {row.margin_pct !== null ? `±${row.margin_pct}%` : "—"}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
     </section>
   );
 }
@@ -245,6 +367,295 @@ export function AdminLatencySampleSection({ secret }: { secret: string }) {
               </div>
             </div>
           ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+const FUNNEL_DOOR_LABEL: Record<string, string> = {
+  G: "Door G (/guess)",
+  S: "Door S (App Cold Open)",
+  E: "Door E (Shared Link)",
+};
+
+const FUNNEL_STEP_LABEL: Record<string, string> = {
+  arrived: "Arrived",
+  first_card_answered: "First card",
+  easy_finished: "Easy done",
+  all_fifteen_finished: "All 15 done",
+  market_tap_through: "Market tap",
+  first_follow: "First follow",
+  reminder_yes: "Reminder yes",
+  reminder_no: "Reminder no",
+  account_yes: "Account yes",
+  account_no: "Account no",
+  bet_check_yes: "Bet check yes",
+  bet_check_no: "Bet check no",
+  invite_sent: "Invite sent",
+  opened_next_day: "Next day",
+  opened_within_week: "Within week",
+};
+
+type CampaignShareDenominator = "arrived" | "d1_finishers" | "reminders";
+
+const CAMPAIGN_TABLE_COLUMNS: readonly {
+  step: string;
+  label: string;
+  denominator: CampaignShareDenominator;
+}[] = [
+  { step: "arrived", label: "Arrived", denominator: "arrived" },
+  { step: "first_card_answered", label: "First card", denominator: "arrived" },
+  { step: "easy_finished", label: "Finished 5", denominator: "arrived" },
+  { step: "all_fifteen_finished", label: "Finished 15", denominator: "arrived" },
+  { step: "invite_sent", label: "Invite sent", denominator: "arrived" },
+  { step: "opened_next_day", label: "Back next day", denominator: "arrived" },
+  {
+    step: "back_after_all_fifteen_finished",
+    label: "Back next day, of day-one finishers",
+    denominator: "d1_finishers",
+  },
+  { step: "opened_within_week", label: "Back in week", denominator: "arrived" },
+  { step: "reminder_yes", label: "Reminder yes", denominator: "reminders" },
+  { step: "account_yes", label: "Account yes", denominator: "arrived" },
+];
+
+const CAMPAIGN_SUM_STEPS: readonly string[] = [
+  ...CAMPAIGN_TABLE_COLUMNS.map((c) => c.step),
+  "d1_all_fifteen_finished",
+  "reminder_no",
+];
+
+function formatSharePercent(value: number, denominator: number): string {
+  if (denominator <= 0) return "—";
+  return `${Math.round((value / denominator) * 100)}%`;
+}
+
+function campaignColumnDenominator(
+  counts: Record<string, number>,
+  mode: CampaignShareDenominator
+): number {
+  if (mode === "d1_finishers") return counts.d1_all_fifteen_finished ?? 0;
+  if (mode === "reminders") return (counts.reminder_yes ?? 0) + (counts.reminder_no ?? 0);
+  return counts.arrived ?? 0;
+}
+
+function formatFunnelRatio(numerator: number, denominator: number): string {
+  if (denominator <= 0) return "—";
+  return (numerator / denominator).toFixed(2);
+}
+
+/** Anonymous daily new-person funnel counts grouped by door and campaign (#14566, #15210, 608: A). */
+export function AdminFunnelSummarySection({ secret }: { secret: string }) {
+  const [selectedDoor, setSelectedDoor] = useState<string>("all");
+  const { data, error, isLoading } = useSWR<FunnelSummaryInput>(
+    ["admin-funnel-summary", secret],
+    () => adminFetchJSON<FunnelSummaryInput>("/api/admin/funnel-summary?days=7", secret),
+    { refreshInterval: 300000, shouldRetryOnError: false }
+  );
+
+  const steps = data?.steps ?? [];
+  const doors = data?.doors ?? [];
+  const campaigns = data?.campaigns ?? [];
+
+  const activeCampaignRows = useMemo(() => {
+    const rows: { campaign: string; counts: Record<string, number> }[] = [];
+    for (const c of campaigns) {
+      const counts = selectedDoor === "all" ? c.totals : c.by_door?.[selectedDoor] ?? {};
+      const hasCount = Object.values(counts).some((v) => v > 0);
+      if (hasCount) {
+        rows.push({ campaign: c.campaign, counts });
+      }
+    }
+    return rows;
+  }, [campaigns, selectedDoor]);
+
+  const allCampaignCounts = useMemo(() => {
+    const totals: Record<string, number> = {};
+    for (const step of CAMPAIGN_SUM_STEPS) {
+      totals[step] = activeCampaignRows.reduce(
+        (sum, r) => sum + (r.counts[step] ?? 0),
+        0
+      );
+    }
+    return totals;
+  }, [activeCampaignRows]);
+
+  const inviteCampaignCounts =
+    activeCampaignRows.find((r) => r.campaign === "invite")?.counts ?? {};
+  const invitesPerFinisher = formatFunnelRatio(
+    allCampaignCounts.invite_sent ?? 0,
+    allCampaignCounts.all_fifteen_finished ?? 0
+  );
+  const arrivalsPerInvite = formatFunnelRatio(
+    inviteCampaignCounts.arrived ?? 0,
+    allCampaignCounts.invite_sent ?? 0
+  );
+  const newFinishersPerFinisher = formatFunnelRatio(
+    inviteCampaignCounts.all_fifteen_finished ?? 0,
+    allCampaignCounts.all_fifteen_finished ?? 0
+  );
+
+  return (
+    <section
+      id="new-person-funnel"
+      data-testid="admin-funnel-summary"
+      className="bg-surface-card rounded-xl border border-surface-border p-4 space-y-3"
+    >
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h3 className="text-sm font-semibold text-text-primary">
+          New-Person Funnel (7d, Anonymous Step Counts)
+        </h3>
+        <span className="text-micro text-text-muted">
+          608: A aggregate counters only · zero user, device, session, card, or IP storage
+        </span>
+      </div>
+      {isLoading && <p className="text-xs text-text-secondary">loading</p>}
+      {Boolean(error) && !isLoading && (
+        <p className="text-xs text-accent-danger">could not be read</p>
+      )}
+      {!isLoading && !error && data && !data.available && (
+        <p className="text-xs text-text-secondary">
+          Funnel counter table pending migration ({data.error ?? "table_missing"}).
+        </p>
+      )}
+      {!isLoading && !error && data?.available && campaigns.length > 0 && (
+        <div data-testid="admin-funnel-campaigns" className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-medium text-text-primary">
+              By campaign ({data.window_days}d)
+            </span>
+            <label className="flex items-center gap-1.5 text-xs text-text-primary">
+              <span>Door</span>
+              <select
+                aria-label="Campaign door filter"
+                value={selectedDoor}
+                onChange={(e) => setSelectedDoor(e.target.value)}
+                className="rounded border border-surface-border bg-surface-elevated px-2 py-1 text-xs text-text-primary"
+              >
+                <option value="all">All doors</option>
+                {doors.map((d) => (
+                  <option key={d.door} value={d.door}>
+                    {FUNNEL_DOOR_LABEL[d.door] ?? `Door ${d.door}`}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          {activeCampaignRows.length > 0 ? (
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs border-collapse text-text-primary">
+                <thead>
+                  <tr className="border-b border-surface-border text-text-primary">
+                    <th className="text-left py-2 pr-2 font-medium align-bottom whitespace-nowrap">
+                      Campaign
+                    </th>
+                    {CAMPAIGN_TABLE_COLUMNS.map((col) => (
+                      <th
+                        key={col.step}
+                        className="text-right py-2 px-1.5 font-medium align-bottom leading-tight max-w-[120px]"
+                      >
+                        {col.label}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {[
+                    ...activeCampaignRows,
+                    { campaign: "all", counts: allCampaignCounts },
+                  ].map((row) => {
+                    const isAll = row.campaign === "all";
+                    return (
+                      <tr
+                        key={row.campaign}
+                        data-campaign-row={row.campaign}
+                        className={
+                          isAll
+                            ? "border-t border-surface-border font-semibold bg-surface-elevated/40 text-text-primary"
+                            : "border-b border-surface-border/60 text-text-primary"
+                        }
+                      >
+                        <td className="py-1.5 pr-2 font-medium text-text-primary whitespace-nowrap">
+                          {row.campaign}
+                        </td>
+                        {CAMPAIGN_TABLE_COLUMNS.map((col) => {
+                          const count = row.counts[col.step] ?? 0;
+                          const denominator = campaignColumnDenominator(row.counts, col.denominator);
+                          return (
+                            <td
+                              key={`${row.campaign}-${col.step}`}
+                              className="py-1.5 px-1.5 text-right tabular-nums text-text-primary whitespace-nowrap"
+                            >
+                              {count.toLocaleString()} ({formatSharePercent(count, denominator)})
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p className="text-xs text-text-primary">No campaign counts for this door.</p>
+          )}
+          <div
+            data-testid="admin-funnel-campaign-ratios"
+            className="flex flex-wrap gap-x-6 gap-y-1 pt-1 text-xs text-text-primary"
+          >
+            <span>
+              Invites per finisher:{" "}
+              <strong className="font-semibold text-text-primary tabular-nums">
+                {invitesPerFinisher}
+              </strong>
+            </span>
+            <span>
+              Arrivals per invite:{" "}
+              <strong className="font-semibold text-text-primary tabular-nums">
+                {arrivalsPerInvite}
+              </strong>
+            </span>
+            <span>
+              New finishers per finisher:{" "}
+              <strong className="font-semibold text-text-primary tabular-nums">
+                {newFinishersPerFinisher}
+              </strong>
+            </span>
+          </div>
+        </div>
+      )}
+      {!isLoading && !error && data?.available && doors.length > 0 && (
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs border-collapse">
+            <thead>
+              <tr className="border-b border-surface-border text-text-muted">
+                <th className="text-left py-2 pr-3 font-medium whitespace-nowrap">Step</th>
+                {doors.map((d) => (
+                  <th key={d.door} className="text-right py-2 px-3 font-medium whitespace-nowrap">
+                    {FUNNEL_DOOR_LABEL[d.door] ?? `Door ${d.door}`}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {steps.map((step) => (
+                <tr key={step} className="border-b border-surface-border/60">
+                  <td className="py-1.5 pr-3 font-medium text-text-primary whitespace-nowrap">
+                    {FUNNEL_STEP_LABEL[step] ?? step}
+                  </td>
+                  {doors.map((d) => (
+                    <td
+                      key={`${d.door}-${step}`}
+                      className="py-1.5 px-3 text-right tabular-nums text-text-secondary"
+                    >
+                      {(d.totals[step] ?? 0).toLocaleString()}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       )}
     </section>

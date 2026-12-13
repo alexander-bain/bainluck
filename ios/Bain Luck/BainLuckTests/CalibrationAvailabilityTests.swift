@@ -238,7 +238,7 @@ final class CalibrationAvailabilityTests: XCTestCase {
         XCTAssertEqual(
             detail,
             "Of those, \(fmt(Prod.notApplicableN)) are sportsbook lines. Excluded: "
-                + "\(fmt(Prod.unchangedN)) untraded outcomes, whose price never moved off its opening line.")
+                + "\(fmt(Prod.unchangedN)) untraded outcomes, whose probability never moved off its opening line.")
         // ...and the headline's count is not restated beside it, which read as
         // double-counting in the rendered "headline detail" flow.
         XCTAssertFalse(detail.contains(fmt(Prod.cohortN)), detail)
@@ -262,7 +262,7 @@ final class CalibrationAvailabilityTests: XCTestCase {
         XCTAssertEqual(
             vm.heroPopulationText,
             "\(fmt(Prod.cohortN)) resolved predictions \u{2014} every outcome we measured "
-                + "except the \(fmt(Prod.unchangedN)) untraded ones, whose price never moved off "
+                + "except the \(fmt(Prod.unchangedN)) untraded ones, whose probability never moved off "
                 + "its opening line (\(fmt(Prod.fullN)) measured in all)")
 
         vm.includeThin = true
@@ -425,11 +425,11 @@ final class CalibrationAvailabilityTests: XCTestCase {
         let vm = try prodModel()
         XCTAssertEqual(
             vm.cohortToggleAccessibilityLabel,
-            "Include the \(fmt(Prod.unchangedN)) untraded outcomes, whose price never moved off its opening line")
+            "Include the \(fmt(Prod.unchangedN)) untraded outcomes, whose probability never moved off its opening line")
         vm.includeThin = true
         XCTAssertEqual(
             vm.cohortToggleAccessibilityLabel,
-            "Exclude the \(fmt(Prod.unchangedN)) untraded outcomes, whose price never moved off its opening line")
+            "Exclude the \(fmt(Prod.unchangedN)) untraded outcomes, whose probability never moved off its opening line")
     }
 
     // The arithmetic under these labels is asserted against the same production
@@ -456,7 +456,7 @@ final class CalibrationAvailabilityTests: XCTestCase {
         XCTAssertEqual(
             vm.cohortDetail,
             "Every traded outcome. Excluded: 100 untraded outcomes, whose "
-                + "price never moved off its opening line.")
+                + "probability never moved off its opening line.")
         XCTAssertEqual(vm.cohortHeadline, "Showing traded outcomes (200)")
         XCTAssertEqual(vm.cohortShortLabel, "Traded")
         XCTAssertNil(vm.activityPartitionNote)
@@ -486,7 +486,7 @@ final class CalibrationAvailabilityTests: XCTestCase {
         XCTAssertTrue(note.contains("\(fmt(Prod.movedN)) + \(fmt(Prod.unchangedN)) + \(fmt(Prod.notApplicableN)) = \(fmt(Prod.fullN))"), note)
         // #1865: sportsbook lines are TRADED everywhere else on the page, so the
         // note scopes "in neither" to the two cards, never to the cohorts.
-        XCTAssertTrue(note.hasPrefix("Both cards are the price-moved test"), note)
+        XCTAssertTrue(note.hasPrefix("Both cards are the probability-moved test"), note)
         XCTAssertTrue(note.contains("traded, but never put to that test"), note)
         // The arithmetic in the sentence must be the arithmetic in the model.
         XCTAssertEqual(vm.movedN + vm.unchangedN + vm.notApplicableN, vm.fullN)

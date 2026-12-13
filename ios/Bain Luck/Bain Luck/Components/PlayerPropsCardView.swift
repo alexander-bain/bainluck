@@ -645,7 +645,7 @@ struct PlayerPropsCardView: View {
         .accessibilityIdentifier("props-target")
         .accessibilityLabel(rung.priced
             ? "\(label) \(spokenStat(item)), \(percent)"
-            : "\(label) \(spokenStat(item)), not priced")
+            : "\(label) \(spokenStat(item)), no probability")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
@@ -825,14 +825,19 @@ struct PlayerPropsCardView: View {
         )
     }
 
+    /// #14704 — a graded player prop line leads with its outcome ("✓ Happened" /
+    /// "✗ Did not happen", matching `EventPropsMatrixSelection.detailResultText`)
+    /// rather than its stale pre-settlement percentage or filled bar.
+    static func fieldResultText(hit: Bool?) -> String? {
+        guard let hit else { return nil }
+        return hit ? "✓ Happened" : "✗ Did not happen"
+    }
+
     /// One player in a field, drawn in the rung's vocabulary — track, pregame
-    /// tick, ✓/– once graded, percentage — with the name where the threshold
-    /// goes. No team colour: the served legs name no side.
+    /// tick when ungraded, and settled outcome words ("✓ Happened" / "✗ Did not happen")
+    /// once graded without a stale percentage or filled probability bar.
     ///
-    /// #11285 — the name and its chance share the top line at the reader's
-    /// text size (the name wraps, never shrinks or truncates) and the track
-    /// takes the full width beneath them; at 10pt beside a 96pt track they
-    /// were unreadable on the phone.
+    /// #11285 — the name wraps, never shrinks or truncates.
     private func fieldRow(_ candidate: PlayerPropsField.Candidate) -> some View {
         let graded = isDone && candidate.hit != nil
         let led = candidate.hit == true
@@ -841,51 +846,52 @@ struct PlayerPropsCardView: View {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(candidate.name)
                     .font(.subheadline.weight(graded && led ? .bold : .regular))
-                    .foregroundStyle(graded && !led ? .secondary : .primary)
+                    .foregroundStyle(graded && !led ? DS.textSecondaryReadable : .primary)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                if graded {
-                    Image(systemName: led ? "checkmark" : "minus")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(led ? .green : .secondary)
+                if let resultText = Self.fieldResultText(hit: graded ? candidate.hit : nil) {
+                    Text(resultText)
+                        .font(.subheadline.weight(led ? .bold : .semibold))
+                        .foregroundStyle(led ? DS.greenReadable : DS.textSecondaryReadable)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text(Self.propPercentText(candidate.probability, settled: false))
+                        .font(.subheadline.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.primary)
+                        .fixedSize()
+                        .frame(minWidth: figureColumn, alignment: .trailing)
                 }
-
-                Text(Self.propPercentText(candidate.probability, settled: graded))
-                    .font(.subheadline.weight(.semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(.primary)
-                    .fixedSize()
-                    .frame(minWidth: figureColumn, alignment: .trailing)
             }
 
-            GeometryReader { geo in
-                Capsule()
-                    .fill(Color.secondary.opacity(0.08))
-                    .overlay(alignment: .leading) {
-                        Capsule()
-                            .fill(isDone
-                                ? (led ? Color.blue.opacity(0.5) : Color.secondary.opacity(0.15))
-                                : Color.blue.opacity(0.3))
-                            .frame(width: max(4, geo.size.width * candidate.probability))
-                    }
-                    .overlay(alignment: .leading) {
-                        if let fraction = PlayerPropsScript.tickFraction(
-                            pregameMark: candidate.pregameMark,
-                            isFinished: isDone
-                        ) {
+            if !graded {
+                GeometryReader { geo in
+                    Capsule()
+                        .fill(Color.secondary.opacity(0.08))
+                        .overlay(alignment: .leading) {
                             Capsule()
-                                .fill(Color.primary.opacity(0.45))
-                                .frame(width: Self.pregameTickWidth)
-                                .offset(x: PlayerPropsScript.tickOffset(
-                                    fraction: fraction,
-                                    trackWidth: geo.size.width,
-                                    tickWidth: Self.pregameTickWidth
-                                ))
+                                .fill(Color.blue.opacity(0.3))
+                                .frame(width: max(4, geo.size.width * candidate.probability))
                         }
-                    }
+                        .overlay(alignment: .leading) {
+                            if let fraction = PlayerPropsScript.tickFraction(
+                                pregameMark: candidate.pregameMark,
+                                isFinished: isDone
+                            ) {
+                                Capsule()
+                                    .fill(Color.primary.opacity(0.45))
+                                    .frame(width: Self.pregameTickWidth)
+                                    .offset(x: PlayerPropsScript.tickOffset(
+                                        fraction: fraction,
+                                        trackWidth: geo.size.width,
+                                        tickWidth: Self.pregameTickWidth
+                                    ))
+                            }
+                        }
+                }
+                .frame(height: 8)
             }
-            .frame(height: 8)
         }
         .padding(.vertical, 3)
     }

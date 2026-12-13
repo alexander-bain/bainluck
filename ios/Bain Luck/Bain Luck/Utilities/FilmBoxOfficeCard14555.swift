@@ -68,6 +68,7 @@ nonisolated struct ServedBoxOfficeCard14555: Decodable, Equatable, Sendable {
     let mostLikelyRangeLabel: String
     let mostLikelyDisplayLabel: String?
     let mostLikelyPercent: Int?
+    let art: MachinerySubjectArt?
     let ranges: [ServedBoxOfficeRange14555]
 
     private enum CodingKeys: String, CodingKey {
@@ -94,6 +95,7 @@ nonisolated struct ServedBoxOfficeCard14555: Decodable, Equatable, Sendable {
         case mostLikelyDisplayLabelSnake = "most_likely_display_label"
         case mostLikelyPercent
         case mostLikelyPercentSnake = "most_likely_percent"
+        case art
         case ranges
     }
 
@@ -110,6 +112,7 @@ nonisolated struct ServedBoxOfficeCard14555: Decodable, Equatable, Sendable {
         mostLikelyRangeLabel: String,
         mostLikelyDisplayLabel: String? = nil,
         mostLikelyPercent: Int? = nil,
+        art: MachinerySubjectArt? = nil,
         ranges: [ServedBoxOfficeRange14555]
     ) {
         self.marketId = marketId
@@ -124,6 +127,7 @@ nonisolated struct ServedBoxOfficeCard14555: Decodable, Equatable, Sendable {
         self.mostLikelyRangeLabel = mostLikelyRangeLabel
         self.mostLikelyDisplayLabel = mostLikelyDisplayLabel
         self.mostLikelyPercent = mostLikelyPercent
+        self.art = art
         self.ranges = ranges
     }
 
@@ -154,6 +158,7 @@ nonisolated struct ServedBoxOfficeCard14555: Decodable, Equatable, Sendable {
             ?? (try? c.decodeIfPresent(String.self, forKey: .mostLikelyDisplayLabelSnake))
         mostLikelyPercent = (try? c.decodeIfPresent(Int.self, forKey: .mostLikelyPercent))
             ?? (try? c.decodeIfPresent(Int.self, forKey: .mostLikelyPercentSnake))
+        art = try? c.decodeIfPresent(MachinerySubjectArt.self, forKey: .art)
         ranges = (try? c.decodeIfPresent([ServedBoxOfficeRange14555].self, forKey: .ranges)) ?? []
     }
 }
@@ -220,6 +225,7 @@ nonisolated struct FilmBoxOfficeCardData14555: Identifiable, Equatable, Sendable
     let isOpenMarket: Bool
     let kickerOverride: String?
     let weekendDetailOverride: String?
+    let posterArt: MachinerySubjectArt?
     let ranges: [FilmBoxOfficeRange14555]
 
     init(
@@ -237,6 +243,7 @@ nonisolated struct FilmBoxOfficeCardData14555: Identifiable, Equatable, Sendable
         isOpenMarket: Bool = true,
         kickerOverride: String? = nil,
         weekendDetailOverride: String? = nil,
+        posterArt: MachinerySubjectArt? = nil,
         ranges: [FilmBoxOfficeRange14555]
     ) {
         self.id = id
@@ -253,7 +260,19 @@ nonisolated struct FilmBoxOfficeCardData14555: Identifiable, Equatable, Sendable
         self.isOpenMarket = isOpenMarket
         self.kickerOverride = kickerOverride
         self.weekendDetailOverride = weekendDetailOverride
+        self.posterArt = posterArt
         self.ranges = ranges
+    }
+
+    /// Validated HTTPS poster URL (`image.tmdb.org` / allowed visual art hosts);
+    /// `nil` falls back cleanly to the monogram tile (#15079).
+    var verifiedPosterURL: URL? {
+        guard let url = posterArt?.verifiedURL,
+              let host = url.host?.lowercased(),
+              PairedMetricPresentation.allowedVisualArtHosts.contains(host) else {
+            return nil
+        }
+        return url
     }
 
     var truthKicker: String {
@@ -282,21 +301,28 @@ nonisolated enum FilmBoxOfficeCard14555 {
         weekendNumber <= 1 ? "Opening weekend" : "Weekend box office"
     }
 
-    /// 592: A headline pill reads "40% chance"; open-market `0` reads "<1% chance".
+    /// 592: A headline pill reads "40% chance", with the same bounds as the columns.
     static func chancePillText(percent: Int, isOpenMarket: Bool = true) -> String {
-        let clamped = max(0, min(100, percent))
-        return (clamped == 0 && isOpenMarket) ? "<1% chance" : "\(clamped)% chance"
+        "\(columnPercentText(percent, isOpenMarket: isOpenMarket)) chance"
     }
 
-    /// Open-market column percents print `"<1%"` instead of `"0%"` when a range sits at zero.
+    /// Open-market columns show a bound when the server rounds to an endpoint.
     static func columnPercentText(_ percent: Int, isOpenMarket: Bool = true) -> String {
         let clamped = max(0, min(100, percent))
-        return (clamped == 0 && isOpenMarket) ? "<1%" : "\(clamped)%"
+        switch (isOpenMarket, clamped) {
+        case (true, 0): return "<1%"
+        case (true, 100): return ">99%"
+        default: return "\(clamped)%"
+        }
     }
 
     static func spokenPercentText(_ percent: Int, isOpenMarket: Bool = true) -> String {
         let clamped = max(0, min(100, percent))
-        return (clamped == 0 && isOpenMarket) ? "under 1 percent" : "\(clamped) percent"
+        switch (isOpenMarket, clamped) {
+        case (true, 0): return "under 1 percent"
+        case (true, 100): return "more than 99 percent"
+        default: return "\(clamped) percent"
+        }
     }
 
     /// Fractional horizontal center `[0, 1]` of column `index` within a `count`-column row.
@@ -376,6 +402,7 @@ nonisolated enum FilmBoxOfficeCard14555 {
         let palette = palettes[abs(paletteIndex) % palettes.count]
         let pill = nonEmpty(served.shortPillTitle) ?? title
         let marketKey = served.marketId.map { "served-box-office-\($0)" } ?? "served-box-office-\(title.lowercased())"
+        let resolvedPosterArt: MachinerySubjectArt? = served.art
 
         return FilmBoxOfficeCardData14555(
             id: marketKey,
@@ -392,6 +419,7 @@ nonisolated enum FilmBoxOfficeCard14555 {
             isOpenMarket: true,
             kickerOverride: resolvedKicker,
             weekendDetailOverride: detailLine,
+            posterArt: resolvedPosterArt,
             ranges: convertedRanges
         )
     }

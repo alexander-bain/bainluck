@@ -13,6 +13,11 @@ import { GA_CONFIG, getPlatform, getStoredConsent, isAnalyticsConfigured } from 
 import { sanitizeEvent } from './sanitize';
 import { dropPendingFirstPartyMirror, mirrorToFirstPartySink } from './firstPartySink';
 import { readLabTraffic } from './labTraffic';
+import {
+  captureLandingCampaign,
+  clearLandingCampaign,
+  consumeLandingCampaign,
+} from './landingCampaign';
 import type {
   AnalyticsEventMap,
   AnalyticsEventName,
@@ -45,6 +50,7 @@ let currentUserId: string | undefined;
  * is the only writer.
  */
 let analyticsConsentGranted = false;
+let analyticsConsentDenied = false;
 let sessionStartTime = Date.now();
 let pagesViewed = 0;
 /**
@@ -103,6 +109,7 @@ export function initializeAnalytics(): void {
   if (storedConsent) {
     updateConsent(storedConsent);
   }
+  captureLandingCampaign(analyticsConsentDenied || storedConsent === 'none');
 
   // Initialize gtag with timestamp
   window.gtag('js', new Date());
@@ -184,12 +191,15 @@ export function updateConsent(level: 'all' | 'analytics' | 'none'): void {
   // Update the local emission gate so it holds even if gtag is not yet
   // ready — no event is emitted until analytics is explicitly granted.
   analyticsConsentGranted = granting;
+  analyticsConsentDenied = !granting && level === 'none';
 
   if (!granting) {
     // A denial must not leave a page view sitting in the buffer: if the user
     // later grants, they are owed the page they are on THEN, not the one they
     // declined on.
     withheldPageView = null;
+    // Drop any kept landing-page UTM tags on denial/revoke (#14566).
+    clearLandingCampaign();
     // …nor any event already handed to the idle queue under the old grant.
     cancelPendingSends();
     // …nor any packet sitting in the first-party mirror's coalescing queue,
@@ -430,6 +440,7 @@ export function trackEvent<E extends AnalyticsEventName>(
  * Track page view with rich parameters
  */
 export function trackPageView(params: AnalyticsEventMap['page_view']): void {
+  captureLandingCampaign(analyticsConsentDenied || getStoredConsent() === 'none');
   // Withhold rather than drop whenever we cannot emit YET — either consent is
   // not granted, or gtag has not finished loading. `trackEvent` would silently
   // discard both, which is why the landing page of a first-time visitor who
@@ -441,12 +452,14 @@ export function trackPageView(params: AnalyticsEventMap['page_view']): void {
     return;
   }
 
+  const landing = pagesViewed === 0 ? consumeLandingCampaign() : null;
+  const enriched = landing ? { ...params, ...landing } : params;
   pagesViewed++;
 
   // Exactly one page_view per call. GA4 auto page_view is disabled
   // (`send_page_view: false`), so this custom event is the single source of
   // truth — the previous extra `gtag('config', …)` re-send double-counted.
-  trackEvent('page_view', params, { immediate: true });
+  trackEvent('page_view', enriched, { immediate: true });
 }
 
 /**
@@ -463,8 +476,10 @@ export function flushWithheldPageView(): boolean {
 
   const params = withheldPageView;
   withheldPageView = null;
+  const landing = pagesViewed === 0 ? consumeLandingCampaign() : null;
+  const enriched = landing ? { ...params, ...landing } : params;
   pagesViewed++;
-  trackEvent('page_view', params, { immediate: true });
+  trackEvent('page_view', enriched, { immediate: true });
   return true;
 }
 

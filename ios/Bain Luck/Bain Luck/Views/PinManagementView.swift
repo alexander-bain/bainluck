@@ -72,15 +72,15 @@ struct PinManagementView: View {
         NavigationStack {
             Group {
                 if pinManager.loadState == .loading && pinManager.savedPins.isEmpty {
-                    ProgressView("Loading saved pins…")
+                    ProgressView("Loading pinned items…")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     List {
                         if pinManager.loadState == .failed {
                             Section {
-                                Text("Couldn't refresh your saved pins. Known pins are shown below; you can still remove them.")
+                                Text("Couldn't refresh your pinned items. Known pins are shown below; you can still remove them.")
                                     .foregroundStyle(.secondary)
-                                Button("Retry saved pins") { Task { await pinManager.loadPins() } }
+                                Button("Retry pinned items") { Task { await pinManager.loadPins() } }
                             }
                         }
                         if let feedback = pinManager.feedback {
@@ -93,8 +93,8 @@ struct PinManagementView: View {
                             Section(type == "event" ? "Games (\(pins.count))" : "Markets (\(pins.count))") {
                                 if pins.isEmpty {
                                     Text(pinManager.loadState == .loaded || pinManager.loadState == .local
-                                         ? "No saved \(type == "event" ? "games" : "markets")"
-                                         : "Saved \(type == "event" ? "games" : "markets") have not loaded yet")
+                                         ? "No pinned \(type == "event" ? "games" : "markets")"
+                                         : "Pinned \(type == "event" ? "games" : "markets") have not loaded yet")
                                         .foregroundStyle(.secondary)
                                 }
                                 ForEach(pins) { pin in pinRow(pin) }

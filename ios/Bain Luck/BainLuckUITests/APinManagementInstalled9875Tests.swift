@@ -133,7 +133,7 @@ final class APinManagementInstalled9875Tests: XCTestCase {
             try manage(app)
             XCTAssertEqual(try receipt(app)["seed"] as? String, "retained")
             XCTAssertEqual(try saved(app), before, "cold offline restore keeps last-confirmed IDs")
-            XCTAssertTrue(app.staticTexts["Couldn't refresh your saved pins. Known pins are shown below; you can still remove them."].exists)
+            XCTAssertTrue(app.staticTexts["Couldn't refresh your pinned items. Known pins are shown below; you can still remove them."].exists)
             XCTAssertNotNil(reachableRemove(app, key: key))
             try record(app, "cold-offline-\(key)")
             try remove(app, key)

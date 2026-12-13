@@ -435,3 +435,23 @@ def test_market_shape_classifier():
     assert _market_shape("Will the game go to extra innings?: A vs. B") == "prop"
     assert _market_shape("Democratic nominee 2028") == "other"
     assert _market_shape("") == "other"
+
+
+def test_normalize_question_matches_cross_source_matching_on_numeric_probes():
+    from app.utils.cross_source_matching import normalize_question as csm_normalize
+
+    for left, right in (
+        ("Will the match finish 2-0?", "Will the match finish 20?"),
+        ("Will CPI be 3.2%?", "Will CPI be 32%?"),
+    ):
+        assert normalize_question(left) == csm_normalize(left)
+        assert normalize_question(right) == csm_normalize(right)
+        assert normalize_question(left) != normalize_question(right)
+
+    for left, right in (
+        ("Will the match finish 2-0?", "Will the match finish 2\u20130?"),
+        ("Will CPI be 3.2%?", "Will CPI be 3.2"),
+    ):
+        assert normalize_question(left) == csm_normalize(left)
+        assert normalize_question(right) == csm_normalize(right)
+        assert normalize_question(left) == normalize_question(right)

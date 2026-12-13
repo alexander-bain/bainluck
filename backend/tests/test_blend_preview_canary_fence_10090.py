@@ -177,7 +177,7 @@ class TestTheFence:
             [got] = await _drain(pubsub)
             assert got["preview"]["epoch"] == 42 and got["preview"]["kind"] == "blend"
             assert "rev" not in got
-            assert r.preview_stats == {"published": 1, "revoked": 0, "fenced": 0, "publish_errors": 0}
+            assert r.preview_stats == {"published": 1, "revoked": 0, "fenced": 0, "publish_errors": 0, "authority_stopped": 0, "authority_marker_errors": 0}
             assert await live_push.latest_frames([2]) == []
             assert await redis.exists(live_push.latest_frame_key(2)) == 0, "never retained"
             await pubsub.aclose()
@@ -338,7 +338,7 @@ class TestTheFence:
         reg = blend_preview.registry()
         await r._publish_previews([_blend(reg)])
         assert reg.epoch is None
-        assert r.preview_stats == {"published": 0, "revoked": 0, "fenced": 0, "publish_errors": 1}
+        assert r.preview_stats == {"published": 0, "revoked": 0, "fenced": 0, "publish_errors": 1, "authority_stopped": 0, "authority_marker_errors": 0}
 
     def test_epochs_come_from_one_counter_for_every_source(self):
         assert blend_preview.FENCE_EPOCH_KEY == "live:blend_preview:epoch"

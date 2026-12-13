@@ -40,6 +40,7 @@ import TournamentProgressionTable from "@/components/TournamentProgressionTable"
 import LeagueMarketSection from "@/components/LeagueMarketSection";
 import LeagueBinaryBoard from "@/components/LeagueBinaryBoard";
 import LeagueGameRail from "@/components/LeagueGameRail";
+import { FailedReadNotice } from "@/components/FailedReadNotice";
 import type { PositionOption } from "@/components/EvolutionView";
 import MoversRibbon from "@/components/MoversRibbon";
 import { earnsCountChip, earnsMoversStrip } from "@/lib/entityPageChrome";
@@ -184,7 +185,9 @@ export default function LeagueShowcasePage() {
   const [golfData, setGolfData] = useState<GolfResponse | null>(null);
   const [leaderboard, setLeaderboard] = useState<GolfLeaderboardPlayer[]>([]);
   const [grid, setGrid] = useState<ChampionshipGridResponse | null>(null);
+  const [gridError, setGridError] = useState(false);
   const [leagueMarkets, setLeagueMarkets] = useState<LeagueFuturesResponse | null>(null);
+  const [marketsError, setMarketsError] = useState(false);
   const [loading, setLoading] = useState(true);
   const [failure, setFailure] = useState<SportResolutionFailure | null>(null);
 
@@ -281,18 +284,26 @@ export default function LeagueShowcasePage() {
           // right here. The grid slug is register data — it now rides the
           // hierarchy payload, so the page holds no map to drift.
           const gridSlug = resolveGridSlug(l.grid_slug, sportKey);
+          setGridError(false);
+          setMarketsError(false);
           const [gridResult, marketsResult] = await Promise.allSettled([
             fetchChampionshipGrid(gridSlug),
             fetchLeagueMarkets(sportKey),
           ]);
           if (cancelled) return;
-          if (gridResult.status === "fulfilled") setGrid(gridResult.value);
+          if (gridResult.status === "fulfilled") {
+            setGrid(gridResult.value);
+          } else {
+            setGridError(true);
+          }
           // Alex's amendment: the games rails ride this same payload, so the tier
           // the backend declared counts exactly the content the page renders.
           // Note the dropped `total_markets > 0` guard — a league with games and
           // no futures still has an envelope worth keeping (and a tier).
           if (marketsResult.status === "fulfilled") {
             setLeagueMarkets(marketsResult.value);
+          } else {
+            setMarketsError(true);
           }
         }
       } catch (err) {
@@ -458,6 +469,30 @@ export default function LeagueShowcasePage() {
     upcomingGameCount: upcomingGames.length,
   });
 
+  const retryGrid = async () => {
+    const sportKey = league?.sport_keys[0];
+    if (!sportKey || !league) return;
+    setGridError(false);
+    try {
+      const result = await fetchChampionshipGrid(resolveGridSlug(league.grid_slug, sportKey));
+      setGrid(result);
+    } catch {
+      setGridError(true);
+    }
+  };
+
+  const retryMarkets = async () => {
+    const sportKey = league?.sport_keys[0];
+    if (!sportKey) return;
+    setMarketsError(false);
+    try {
+      const result = await fetchLeagueMarkets(sportKey);
+      setLeagueMarkets(result);
+    } catch {
+      setMarketsError(true);
+    }
+  };
+
   return (
     <ErrorBoundary fallback={<div className="p-8 text-center"><h2>Something went wrong</h2><button onClick={() => window.location.reload()} className="mt-2 text-sm text-accent-brand hover:underline">Reload page</button></div>}>
     <div className="min-h-screen">
@@ -598,6 +633,12 @@ export default function LeagueShowcasePage() {
             />
           </section>
         )}
+        {sportSlug !== "golf" && gridError && !grid && (
+          <section>
+            <h2 className="text-xs font-medium text-text-secondary uppercase tracking-wide mb-4">Championship Odds</h2>
+            <FailedReadNotice compact message="Couldn't load." onRetry={() => void retryGrid()} />
+          </section>
+        )}
 
         {/* Evolution Chart */}
         {evolutionMarketId && (
@@ -625,6 +666,19 @@ export default function LeagueShowcasePage() {
               data={gridToProgression(grid)}
               pageType="sport_league"
             />
+          </section>
+        )}
+        {sportSlug === "golf" && gridError && !grid && (
+          <section>
+            <h2 className="text-xs font-medium text-text-secondary uppercase tracking-wide mb-4">Championship Odds</h2>
+            <FailedReadNotice compact message="Couldn't load." onRetry={() => void retryGrid()} />
+          </section>
+        )}
+
+        {marketsError && !leagueMarkets && (
+          <section>
+            <h2 className="text-xs font-medium text-text-secondary uppercase tracking-wide mb-4">League Markets</h2>
+            <FailedReadNotice compact message="Couldn't load." onRetry={() => void retryMarkets()} />
           </section>
         )}
 

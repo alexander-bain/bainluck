@@ -50,8 +50,10 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
+let search = "";
+
 jest.mock("next/navigation", () => ({
-  useSearchParams: () => new URLSearchParams(""),
+  useSearchParams: () => new URLSearchParams(search),
   useRouter: () => ({ replace: () => {}, push: () => {} }),
 }));
 
@@ -89,8 +91,9 @@ import {
 
 /* ────────────────────────────── the harness ────────────────────────────── */
 
-function render(market: unknown, id: string): string {
+function render(market: unknown, id: string, query = ""): string {
   ACTIVE_MARKET = market;
+  search = query;
   return renderToStaticMarkup(<FuturesDetailPage params={{ id }} />);
 }
 
@@ -190,6 +193,29 @@ function ufcPartial() {
     ],
   };
 }
+
+it.each(["", "atlas=1"])("lists one-cent bounds without folding them (%s)", (query) => {
+  const market = {
+    ...ufcPartial(),
+    id: 73978873,
+    name: "Where will it rain on Dec 4, 2026?",
+    source: "kalshi",
+    bookmakers: ["kalshi"],
+    mutually_exclusive: false,
+    outcome_count: 3,
+    outcomes: [
+      outcome(1, "Atlanta", 0.015, 1, CPI_STAMP),
+      { ...outcome(2, "Dallas", null, 2, CPI_STAMP), probability_bound: "<1%" },
+      outcome(3, "Tampa", null, 3, CPI_STAMP),
+    ],
+  };
+  const { beforeFold, insideFold } = splitAtFold(render(market, "73978873", query));
+  expect(beforeFold).toContain("Dallas");
+  expect(beforeFold).toContain("&lt;1%");
+  expect(beforeFold).not.toMatch(/>0%\s*</);
+  expect(insideFold).toContain("Tampa");
+  expect(insideFold).not.toContain("Dallas");
+});
 
 /* ───────────────────────────────── the rule ───────────────────────────────── */
 

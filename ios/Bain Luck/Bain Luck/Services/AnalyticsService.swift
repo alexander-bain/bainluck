@@ -260,6 +260,31 @@ enum AnalyticsService {
         ])
     }
 
+    /// Website-matching `"share"` event when a native share sheet opens or Copy Link runs (#14758).
+    /// Mirrors `ShareParams` in `frontend/lib/analytics/types.ts` (`content_type`, `item_id`,
+    /// `method`, `item_name?`, `source_section?`; raw `url` is dropped at the privacy boundary).
+    nonisolated static func trackShareOpened(
+        contentType: String,
+        itemId: String,
+        method: String = "native",
+        itemName: String? = nil,
+        sourceSection: String
+    ) {
+        var params: [String: Any] = [
+            "content_type": contentType,
+            "item_id": itemId,
+            "method": method,
+            "source_section": sourceSection,
+        ]
+        if let itemName {
+            let trimmed = itemName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                params["item_name"] = trimmed
+            }
+        }
+        log("share", params)
+    }
+
     nonisolated static func trackDiscoverCategoryFilter(category: String) {
         log("filter_category", [
             "action": "select",

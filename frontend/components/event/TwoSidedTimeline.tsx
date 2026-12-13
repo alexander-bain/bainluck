@@ -17,6 +17,7 @@ import { servedBoutPercents } from "@/lib/servedBoutPercents";
 import type { EventConceptCompetitor, FuturesOutcomeHistory } from "@/lib/types";
 import { isSettlementPoint } from "@/lib/chartSettlementPoints";
 import { FuturesChart } from "@/components/FuturesChart";
+import { FailedReadNotice } from "@/components/FailedReadNotice";
 import FighterAvatar from "./FighterAvatar";
 
 interface TwoSidedTimelineProps {
@@ -43,7 +44,7 @@ export function TwoSidedHistoryTimeline({
   height?: number;
 }) {
   const [hours, setHours] = useState(defaultHours);
-  const { data } = useSWR(
+  const { data, error, mutate } = useSWR(
     marketId ? ["event-twosided", marketId, hours] : null,
     // #683: the "All" rung also asks for every recovered archive interval.
     () => fetchFuturesHistory(
@@ -63,6 +64,19 @@ export function TwoSidedHistoryTimeline({
   // draw; the timeline (and its rung chips, the way back) still shows, and the
   // chart's sparse state says what was withheld.
   const historyWithheld = servedPartialHistory(data);
+
+  if (error && !data && !historyWithheld) {
+    return (
+      <div className="mt-5" data-testid="two-sided-history-timeline" data-hours={hours}>
+        <FailedReadNotice
+          compact
+          heading="Probability timeline"
+          message="Couldn't load."
+          onRetry={() => void mutate()}
+        />
+      </div>
+    );
+  }
 
   if (!hasHistory && !historyWithheld) return null;
 

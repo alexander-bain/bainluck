@@ -240,6 +240,7 @@ async def test_signed_in_plays_streaks_accuracy_and_board_flag():
                 },
             )
             assert r_group_signed.status_code == 201
+            signed_entry_id = int(r_group_signed.json()["entry_id"])
 
             # Guest group submission leaves is_signed_in=False
             current_user_holder["user"] = None
@@ -254,6 +255,7 @@ async def test_signed_in_plays_streaks_accuracy_and_board_flag():
             )
             assert r_group_guest.status_code == 201
             group_payload = r_group_guest.json()
+            guest_entry_id = int(group_payload["entry_id"])
             by_nick = {e["nickname"]: e for e in group_payload["entries"]}
             assert by_nick["Alex"]["is_signed_in"] is True
             assert by_nick["GuestSam"]["is_signed_in"] is False
@@ -265,9 +267,9 @@ async def test_signed_in_plays_streaks_accuracy_and_board_flag():
             r_pub = await client.get("/api/guess/board?day=2026-12-04")
             assert r_pub.status_code == 200
             pub_payload = r_pub.json()
-            pub_by_nick = {e["nickname"]: e for e in pub_payload["entries"]}
-            assert pub_by_nick["Alex"]["is_signed_in"] is True
-            assert pub_by_nick["GuestSam"]["is_signed_in"] is False
+            pub_by_id = {e["entry_id"]: e for e in pub_payload["entries"]}
+            assert pub_by_id[signed_entry_id]["is_signed_in"] is True
+            assert pub_by_id[guest_entry_id]["is_signed_in"] is False
             raw_pub = json.dumps(pub_payload)
             assert "user_id" not in raw_pub and "player1@example.com" not in raw_pub
 

@@ -1096,6 +1096,7 @@ def feed_response_cache_key(
     opening_seating: bool = False,
     machinery: bool | str = False,
     fun_admission: bool = False,
+    prefs_rev: Optional[str] = None,
 ) -> str:
     """Build the Redis response-cache key for one ``GET /api/feed`` shape.
 
@@ -1107,22 +1108,15 @@ def feed_response_cache_key(
     now go through this function, and ``test_feed_prewarm.py`` pins that the
     warmed shapes equal the keys the route derives from the real request params.
 
-    The principal segment mirrors the L2-242 shared-anon contract: an
-    authenticated user and a session both get their own key; only a request with
-    neither shares the ``anon`` key.
+    A signed-in user or a session gets a private SHA-256 key. The anonymous
+    shape keeps its legacy key so both apps can keep using the warmed copy
+    during a rolling release.
 
-    ``opening_seating`` (#5105, default ``False``): see
-    ``FEED_OPENING_SEATING_KEY_MARKER``. ``False`` hashes exactly what this
-    function always hashed.
+    ``opening_seating`` (#5105) adds ``FEED_OPENING_SEATING_KEY_MARKER`` to
+    the request shape when enabled.
     """
-    if user_id is not None:
-        user_part = f"u:{user_id}"
-    elif session_id:
-        user_part = f"s:{session_id}"
-    else:
-        user_part = "anon"
     parts = (
-        f"feed:{user_part}:{sport or 'all'}:{limit}:{offset}:"
+        f"feed:anon:{sport or 'all'}:{limit}:{offset}:"
         f"{include_events}:{include_futures}:{tags or ''}:{event_pct or ''}:"
         f"{my_teams_only}:{mode or 'discover'}"
     )
@@ -1178,7 +1172,17 @@ def feed_response_cache_key(
         # #13097 / Ruling 272: A. Prepended under the `if` so switch-OFF keys
         # stay byte-identical and toggling the switch never reads a stale build.
         parts = f"fun=1|{parts}"
-    return f"{FEED_RESPONSE_CACHE_PREFIX}:{hashlib.md5(parts.encode()).hexdigest()}"
+    if prefs_rev:
+        # #14346: per-user preference revision so tapping Hide/More/Less on
+        # Preferences immediately misses stale cached Discover responses.
+        parts = f"prev={len(prefs_rev)}:{prefs_rev}|{parts}"
+    if user_id is None and not session_id:
+        return f"{FEED_RESPONSE_CACHE_PREFIX}:{hashlib.md5(parts.encode()).hexdigest()}"
+
+    # Keep the private identifier out of the legacy anonymous key material.
+    principal = f"u:{user_id}" if user_id is not None else f"s:{session_id}"
+    private_parts = f"{len(principal)}:{principal}|{parts}"
+    return f"{FEED_RESPONSE_CACHE_PREFIX}:{hashlib.sha256(private_parts.encode()).hexdigest()}"
 
 
 def feed_response_cache_ttl(
@@ -1490,6 +1494,62 @@ async def invalidate_feed_response_cache(reason: str) -> dict[str, Any]:
     except Exception as exc:
         logger.warning("Failed to invalidate feed cache after %s: %s", reason, exc)
         return {"status": "error", "deleted": deleted, "reason": reason}
+
+
+USER_FEED_PREFS_REV_PREFIX = f"{FEED_RESPONSE_CACHE_PREFIX}:user_prefs_rev"
+USER_FEED_PREFS_REV_TTL_SECONDS = 3600
+
+
+async def bump_user_feed_prefs_revision(
+    user_id: Any, *, redis: Any = None
+) -> Optional[str]:
+    """Increment per-user feed preference revision using the shared client, failing open."""
+    if user_id is None:
+        return None
+    try:
+        from app.utils.request_cache import bounded_redis_call, get_shared_async_redis
+
+        client = redis if redis is not None else await get_shared_async_redis()
+        if client is None:
+            return None
+        key = f"{USER_FEED_PREFS_REV_PREFIX}:{user_id}"
+        res = await bounded_redis_call(lambda: client.incr(key))
+        if not res.is_ok or res.value is None:
+            return None
+        await bounded_redis_call(
+            lambda: client.expire(key, USER_FEED_PREFS_REV_TTL_SECONDS),
+            treat_none_as_miss=False,
+        )
+        return str(res.value)
+    except Exception as exc:
+        logger.debug(
+            "Unable to bump user feed prefs revision for user=%s: %s", user_id, exc
+        )
+        return None
+
+
+async def get_user_feed_prefs_revision(
+    user_id: Any, *, redis: Any = None
+) -> Optional[str]:
+    """Read per-user feed preference revision via the shared bounded client, failing open."""
+    if user_id is None:
+        return None
+    try:
+        from app.utils.request_cache import bounded_redis_call, get_shared_async_redis
+
+        client = redis if redis is not None else await get_shared_async_redis()
+        if client is None:
+            return None
+        key = f"{USER_FEED_PREFS_REV_PREFIX}:{user_id}"
+        res = await bounded_redis_call(lambda: client.get(key))
+        if not res.is_ok or res.value is None:
+            return None
+        return res.value.decode() if isinstance(res.value, bytes) else str(res.value)
+    except Exception as exc:
+        logger.debug(
+            "Unable to read user feed prefs revision for user=%s: %s", user_id, exc
+        )
+        return None
 
 
 def build_feed_prewarm_request(*, allow_machinery: bool = False) -> Any:

@@ -991,7 +991,7 @@ def _deadline_fallback_headlines(
 
     # Low-odds cards always read clearest as "Long Shots" (true for every 1..15% row)
     if variant == "one_in_n" or (all_pcts and len(all_pcts) == len(rows_meta or []) and max(all_pcts) <= 15):
-        cands.extend(["Long Shots", "Outside Bets", "Sub-15% Odds"])
+        cands.extend(["Long Shots", "Outside Chances", "Sub-15% Odds"])
 
     # Concrete shared deadline: a specific "By <Month Day>" heading requires every row to share that date.
     if max_dt is not None:

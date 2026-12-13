@@ -1,7 +1,7 @@
 """Add guess_user_plays table for signed-in /guess streaks and stats (#14505 Piece 4).
 
 Revision ID: guess_user_plays_14505
-Revises: guess_return_counts_14505
+Revises: apple_grant_removal_15370
 Create Date: 2026-12-03 23:10:00.000000
 """
 
@@ -13,7 +13,7 @@ from sqlalchemy.dialects import postgresql
 
 # revision identifiers, used by Alembic.
 revision: str = "guess_user_plays_14505"
-down_revision: Union[str, None] = "guess_return_counts_14505"
+down_revision: Union[str, None] = "apple_grant_removal_15370"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

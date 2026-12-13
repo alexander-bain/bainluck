@@ -248,7 +248,7 @@ final class CollectionCardSourceMark11920Tests: XCTestCase {
                 number: 0.56,
                 now: ISO8601DateFormatter().date(from: "2026-11-17T14:00:00Z") ?? Date()
             ),
-            fixedHeight: 340
+            fixedHeight: 520
         )
 
         // OCR on the card faces: "2 sources" appears in English; neither "both" nor "Kalshi"/"Polymarket" appears.

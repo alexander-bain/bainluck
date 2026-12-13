@@ -213,6 +213,7 @@ nonisolated struct ContainerHubHeader: Decodable, Sendable {
     let windowStart: String?
     let windowEnd: String?
     let parentContainerId: Int?
+    var shortName: String? = nil
 }
 
 nonisolated struct ContainerHubDestination: Decodable, Sendable {
@@ -338,6 +339,7 @@ nonisolated struct ContainerHubMember: Decodable, Identifiable, Sendable {
     let card: Card
     let questionIds: [Int]
     let eventId: Int?
+    var shortLabel: String? = nil
 
     var id: String { "\(type):\(memberId)" }
     var canOpen: Bool {
@@ -359,6 +361,7 @@ nonisolated struct ContainerHubMember: Decodable, Identifiable, Sendable {
         destination = try c.decodeIfPresent(ContainerHubDestination.self, forKey: .destination)
         questionIds = try c.decodeIfPresent([Int].self, forKey: .questionIds) ?? []
         eventId = try c.decodeIfPresent(Int.self, forKey: .eventId)
+        shortLabel = try c.decodeIfPresent(String.self, forKey: .shortLabel)
         switch type {
         case "event": card = .event(try c.decode(FeedEventData.self, forKey: .card))
         case "market":
@@ -368,7 +371,7 @@ nonisolated struct ContainerHubMember: Decodable, Identifiable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case type, id, containerId, source, confidence, destination, card, questionIds, eventId
+        case type, id, containerId, source, confidence, destination, card, questionIds, eventId, shortLabel
     }
 }
 

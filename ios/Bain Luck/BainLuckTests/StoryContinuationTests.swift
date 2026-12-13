@@ -63,7 +63,13 @@ final class StoryContinuationTests: XCTestCase {
             let activity = NSUserActivity(activityType: StoryContinuation.activityType)
             StoryContinuation.configure(activity, destination: destination)
             XCTAssertTrue(coordinator.handleStoryContinuation(activity))
-            XCTAssertEqual(coordinator.selectedTab, expectedTab)
+            XCTAssertEqual(
+                coordinator.selectedTab,
+                PhoneTabLayout624A.normalizedTab(
+                    expectedTab,
+                    dailyGameEnabled: coordinator.dailyGameEnabledForTabRouting
+                )
+            )
             await fulfillment(of: [published], timeout: 2)
             XCTAssertEqual(coordinator.consumeRoute(), route)
             XCTAssertNil(coordinator.pendingRoute)

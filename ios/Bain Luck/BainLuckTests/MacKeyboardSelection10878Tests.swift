@@ -253,7 +253,7 @@ final class MacKeyboardSelection10878Tests: XCTestCase {
                 }
             }
         }
-        XCTAssertEqual(opens.count, 10, "result row count changed — mark any new row")
+        XCTAssertEqual(opens.count, 9, "result row count changed — mark any new row")
         XCTAssertEqual(marks, opens)
     }
 

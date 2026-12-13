@@ -233,7 +233,7 @@ final class CalibrationViewModel: ObservableObject {
         guard data != nil else { return "\u{2014} resolved predictions" }
         if includeThin || unchangedN == 0 { return "\(formattedCohortOutcomes) resolved predictions" }
         return "\(formattedCohortOutcomes) resolved predictions \u{2014} every outcome we measured "
-            + "except the \(Self.fmt(unchangedN)) untraded ones, whose price never moved off its "
+            + "except the \(Self.fmt(unchangedN)) untraded ones, whose probability never moved off its "
             + "opening line (\(Self.fmt(fullN)) measured in all)"
     }
 
@@ -266,7 +266,7 @@ final class CalibrationViewModel: ObservableObject {
     /// phrase sized for a capsule; read on its own it never says what it acts on.
     var cohortToggleAccessibilityLabel: String {
         (includeThin ? "Exclude" : "Include")
-            + " the \(Self.fmt(unchangedN)) untraded outcomes, whose price never moved off its opening line"
+            + " the \(Self.fmt(unchangedN)) untraded outcomes, whose probability never moved off its opening line"
     }
 
     /// The sentence under the cohort name. Rendered straight after the headline,
@@ -283,7 +283,7 @@ final class CalibrationViewModel: ObservableObject {
                 : "\(Self.fmt(movedN)) traded \u{00B7} \(Self.fmt(unchangedN)) untraded."
         }
         let excluded = unchangedN > 0
-            ? " Excluded: \(Self.fmt(unchangedN)) untraded outcomes, whose price never moved off its opening line."
+            ? " Excluded: \(Self.fmt(unchangedN)) untraded outcomes, whose probability never moved off its opening line."
             : ""
         return na > 0
             ? "Of those, \(Self.fmt(na)) are sportsbook lines.\(excluded)"
@@ -577,7 +577,7 @@ final class CalibrationViewModel: ObservableObject {
     var activityPartitionNote: String? {
         let na = notApplicableN
         guard na > 0 else { return nil }
-        return "Both cards are the price-moved test, so the \(Self.fmt(na)) sportsbook lines \u{2014} "
+        return "Both cards are the probability-moved test, so the \(Self.fmt(na)) sportsbook lines \u{2014} "
             + "traded, but never put to that test \u{2014} are in neither: \(Self.fmt(movedN)) + "
             + "\(Self.fmt(unchangedN)) + \(Self.fmt(na)) = \(Self.fmt(fullN)) resolved outcomes."
     }

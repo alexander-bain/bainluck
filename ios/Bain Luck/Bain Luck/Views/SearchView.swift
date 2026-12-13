@@ -310,8 +310,8 @@ struct SearchView: View {
             keyboardSelection.reconcile(with: routes)
         }
         #endif
-        .onChange(of: navCoordinator.pendingRoute) { _, _ in
-            // Search tab doesn't handle route pushes — handled by feed/myStuff
+        .onChange(of: navCoordinator.pendingRoute, initial: true) { _, _ in
+            Self.consumePendingRouteIfSelected(navCoordinator: navCoordinator, path: &path)
         }
         // The orientation observer that used to live here drove
         // `landscapeColumns`, which nothing read (#3723). Its only real effect
@@ -319,6 +319,21 @@ struct SearchView: View {
         // trap, which measures the SCREEN and not the window. Column count now
         // comes from a `GeometryReader` on the grid itself, which IS the window
         // and updates on rotation without an observer.
+    }
+
+    /// Consumes a queued `pendingRoute` when Search owns the active tab (`624: A`).
+    /// Cold starts need `initial: true` on `.onChange(of: navCoordinator.pendingRoute)`
+    /// (matching `LeaguesView`) because `TabView` builds `SearchView` lazily after
+    /// `handleURL` has already switched `selectedTab` to `.search` and set `pendingRoute`.
+    @MainActor
+    static func consumePendingRouteIfSelected(
+        navCoordinator: NavigationCoordinator,
+        path: inout NavigationPath
+    ) {
+        if navCoordinator.selectedTab == .search,
+           let route = navCoordinator.consumeRoute() {
+            path.append(route)
+        }
     }
 
     /// Drains a deep-link query (`bainluck://search?q=…`) onto the field.
@@ -355,6 +370,22 @@ struct SearchView: View {
         DispatchQueue.main.async { isSearchFocused = true }
     }
 
+    /// #14827: collapsed family rows drawn inline (headline + first 3 members = 4 max),
+    /// shared identically between `searchResults` and Mac `keyboardRoutes`.
+    nonisolated static func displayedFamilyEntries14827(
+        for family: SearchFuturesFamily
+    ) -> [(market: SearchFuturesMarket, isHeadline: Bool)] {
+        let all: [(market: SearchFuturesMarket, isHeadline: Bool)] =
+            [(family.headline, true)] + family.members.map { ($0, false) }
+        return Array(all.prefix(4))
+    }
+
+    nonisolated static func displayedFamilyMarkets14827(
+        for family: SearchFuturesFamily
+    ) -> [SearchFuturesMarket] {
+        displayedFamilyEntries14827(for: family).map(\.market)
+    }
+
     #if os(macOS)
     /// #10878 / #4940 — every result row the arrow keys can stop on, in the
     /// order `searchResults` draws them, each destination once. It reads the
@@ -379,7 +410,7 @@ struct SearchView: View {
             (results.teams ?? []).compactMap { $0.slug }.map { Route.teamDetail(slug: $0) },
             results.results.map { Route.eventDetail(id: $0.id) },
             families.flatMap { family -> [Route] in
-                [Route.futuresDetail(id: family.headline.id)] + family.members.map { Route.futuresDetail(id: $0.id) }
+                Self.displayedFamilyMarkets14827(for: family).map { Route.futuresDetail(id: $0.id) }
             },
             concepts.compactMap { $0.marketId }.map { Route.futuresDetail(id: $0) },
             flatFutures.map { Route.futuresDetail(id: $0.id) },
@@ -671,7 +702,7 @@ struct SearchView: View {
                             .foregroundStyle(.secondary.opacity(0.5))
                         Text("Try searching for a team name, player, or market")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(DS.textSecondaryReadable)
                             .multilineTextAlignment(.center)
                     }
                     Spacer()
@@ -1342,62 +1373,46 @@ struct SearchView: View {
                 }
             }
 
-            // #3124: the server already grouped these. Ten sibling rows for
-            // "US Open" — the same two questions, twice each, once per source —
-            // were ten rows because the phone decoded `futures` and threw
-            // `futures_families` away. Families draw first, as one answer each,
-            // and their markets come OUT of the flat list below so nothing is
-            // drawn twice. Backend is the composition source of truth; the phone
-            // only decides what to show, exactly as `/search` does on the web.
+            // #3124 / #14657: backend groups repeating markets into `futures_families`
+            // and excludes them from `flatFutures`. Draw each family as a card with up to
+            // four standard market rows (leader + percent), header `label` + `{N} markets`,
+            // and a `See all {N}` footer row only when more members remain.
             let families = results.futuresFamilies ?? []
             let flatFutures = SearchGrouping.flatFutures(results.futures, families: families)
 
-            ForEach(Array(families.enumerated()), id: \.element.id) { famIdx, family in
+            ForEach(families) { family in
+                let allMembers: [(market: SearchFuturesMarket, isHeadline: Bool)] =
+                    [(family.headline, true)] + family.members.map { ($0, false) }
+                let cardMembers = Self.displayedFamilyEntries14827(for: family)
+                let carriedCount = allMembers.count
+                let hasMoreMembers = carriedCount > cardMembers.count
+
                 Section {
-                    searchNavRow(
-                        route: .futuresDetail(id: family.headline.id),
-                        analyticsType: "futures",
-                        position: famIdx
-                    ) {
-                        searchFamilyRow(family.headline, prominent: true)
-                    }
-                    .macKeyboardRow(.futuresDetail(id: family.headline.id), in: keyboardSelection)
-                    .macResultMenu(.futuresDetail(id: family.headline.id))
-                    ForEach(Array(family.members.enumerated()), id: \.element.id) { memIdx, member in
+                    ForEach(Array(cardMembers.enumerated()), id: \.element.market.id) { idx, item in
                         searchNavRow(
-                            route: .futuresDetail(id: member.id),
+                            route: .futuresDetail(id: item.market.id),
                             analyticsType: "futures",
-                            position: memIdx + 1
+                            position: idx
                         ) {
-                            searchFamilyRow(member, prominent: false)
+                            searchFamilyRow(item.market, prominent: item.isHeadline)
                         }
-                        .macKeyboardRow(.futuresDetail(id: member.id), in: keyboardSelection)
-                        .macResultMenu(.futuresDetail(id: member.id))
+                        .macKeyboardRow(.futuresDetail(id: item.market.id), in: keyboardSelection)
+                        .macResultMenu(.futuresDetail(id: item.market.id))
+                    }
+
+                    if hasMoreMembers {
+                        NavigationLink {
+                            searchFamilyDetailView14657(for: family)
+                        } label: {
+                            Text("See all \(carriedCount)")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(DS.blueReadable)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .accessibilityIdentifier("search-family-see-all-\(family.familyKey)")
                     }
                 } header: {
-                    HStack(spacing: 6) {
-                        Label(family.label, systemImage: "square.stack.3d.up.fill")
-                            .font(.subheadline)
-                            .fontWeight(.semibold)
-                            .textCase(nil)
-                        // Counts the rows this section DRAWS, like every other
-                        // header here — never `memberCount`, which counts members
-                        // the payload does not carry.
-                        Text("\(family.members.count + 1)")
-                            .font(.caption2)
-                            .fontWeight(.medium)
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(Color.secondary.opacity(0.12))
-                            .clipShape(Capsule())
-                    }
-                } footer: {
-                    if let more = SearchGrouping.moreBelowLabel(family) {
-                        Text(more)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
+                    searchFamilySectionHeader(label: family.label, totalCount: carriedCount)
                 }
             }
 
@@ -1531,11 +1546,36 @@ struct SearchView: View {
                 .noteReviewPromptTrouble12304()
 
             case .empty:
-                ContentUnavailableView(
-                    "No Results",
-                    systemImage: "magnifyingglass",
-                    description: Text("No results found for \"\(results.query)\".")
-                )
+                VStack(spacing: 16) {
+                    ContentUnavailableView {
+                        Label("No Results", systemImage: "magnifyingglass")
+                    } description: {
+                        Text("We couldn't find any teams, games, or markets matching \"\(results.query)\".")
+                    } actions: {
+                        if !viewModel.selectedSport.isEmpty {
+                            Button("Clear sport filter") {
+                                viewModel.selectedSport = ""
+                                Task { await viewModel.search() }
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
+                    }
+
+                    VStack(spacing: 10) {
+                        Text("Try searching for")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(DS.textSecondaryReadable)
+                        FlowLayout(spacing: 8) {
+                            ForEach(quickSearches) { item in
+                                quickSearchChip(icon: item.icon, label: item.label) {
+                                    viewModel.query = item.query
+                                    Task { await viewModel.search() }
+                                }
+                            }
+                        }
+                    }
+                    .padding(.bottom, 8)
+                }
                 .listRowBackground(Color.clear)
             }
         }
@@ -1669,6 +1709,7 @@ struct SearchView: View {
                           oddsHome: event.currentOdds?.homeProbability,
                           servedAway: event.currentOdds?.awayRenderedPercent,
                           servedHome: event.currentOdds?.homeRenderedPercent,
+                          servedDraw: event.currentOdds?.drawRenderedPercent,
                           heroAway: event.heroProbabilityAway,
                           heroHome: event.heroProbability,
                           sport: event.sport
@@ -1754,38 +1795,146 @@ struct SearchView: View {
     /// duplicate pair differs by nothing else. Here the source is dropped: which
     /// venue is quoting is not the reader's question (the blend is the product),
     /// and a family is a set of questions, so the answer belongs on each row.
-    private func searchFamilyRow(_ market: SearchFuturesMarket, prominent: Bool) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(market.name)
-                .font(.subheadline)
-                .fontWeight(prominent ? .semibold : .regular)
-                .foregroundStyle(prominent ? Color.primary : Color.secondary)
-                .lineLimit(2)
+    @ViewBuilder
+    private func searchFamilySectionHeader(label: String, totalCount: Int) -> some View {
+        let countText = "\(totalCount) market\(totalCount == 1 ? "" : "s")"
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(label)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(DS.textPrimary)
+                    .textCase(nil)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(countText)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .textCase(nil)
+            }
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(label)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(DS.textPrimary)
+                    .textCase(nil)
+                Spacer(minLength: 4)
+                Text(countText)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .textCase(nil)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+        }
+    }
 
-            Spacer(minLength: 4)
+    /// Standard Search market row inside a family card (#14657 / #10298):
+    /// question on the left (stacked above leader+percent at accessibility text sizes),
+    /// its leader and bold monospaced percent beside it.
+    private func searchFamilyRow(
+        _ market: SearchFuturesMarket,
+        prominent: Bool,
+        isAccessibilitySize: Bool? = nil
+    ) -> some View {
+        SearchFamilyMarketRowView15205(
+            market: market,
+            prominent: prominent,
+            isAccessibilitySize: isAccessibilitySize ?? dynamicTypeSize.isAccessibilitySize
+        )
+    }
 
+    /// #15205: two-outcome family rows show both outcomes & fitted percentages,
+    /// while multi-outcome/ladder/verdict/related-game rows keep their leader readout.
+    struct SearchFamilyMarketRowView15205: View {
+        let market: SearchFuturesMarket
+        var prominent: Bool = true
+        var isAccessibilitySize: Bool = false
+
+        var body: some View {
+            Group {
+                if let pair = TwoOutcomePairDisplay15205.pair(for: market) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(market.name)
+                            .font(.subheadline)
+                            .fontWeight(prominent ? .semibold : .regular)
+                            .foregroundStyle(Color.primary)
+                            .lineLimit(isAccessibilitySize ? nil : 2)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        TwoOutcomeRowsView15205(
+                            rows: pair.rows,
+                            nameFont: .subheadline,
+                            percentFont: .subheadline.weight(.semibold),
+                            spacing: 4
+                        )
+                    }
+                } else if isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(market.name)
+                            .font(.subheadline)
+                            .fontWeight(prominent ? .semibold : .regular)
+                            .foregroundStyle(Color.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        searchFamilyRowTrailing(market, isAccessibilitySize: true)
+                    }
+                } else {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(market.name)
+                            .font(.subheadline)
+                            .fontWeight(prominent ? .semibold : .regular)
+                            .foregroundStyle(Color.primary)
+                            .lineLimit(2)
+
+                        Spacer(minLength: 4)
+
+                        searchFamilyRowTrailing(market, isAccessibilitySize: false)
+                    }
+                }
+            }
+            .padding(.vertical, 2)
+        }
+
+        @ViewBuilder
+        private func searchFamilyRowTrailing(
+            _ market: SearchFuturesMarket,
+            isAccessibilitySize: Bool
+        ) -> some View {
             if let listing = market.relatedGameListing {
-                relatedGameListingText(listing, font: .caption)
+                Text(listing.label)
+                    .font(.caption)
+                    .foregroundStyle(.blue)
+                    .lineLimit(1)
                     .layoutPriority(1)
             } else if let leader = market.dateLadderAnswer ?? SearchGrouping.leaderOutcome(market),
-               let probability = leader.probability {
-                HStack(spacing: 4) {
+                      let probability = leader.probability {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
                     Text(leader.name)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .lineLimit(isAccessibilitySize ? nil : 1)
+                        .fixedSize(horizontal: false, vertical: isAccessibilitySize)
                     // #8640: a leader the venue has already called is a result,
                     // not a price — "Kevin Warsh Won", never "Kevin Warsh >99%".
                     if let verdict = leader.verdict(in: market) {
-                        searchVerdictText(verdict, font: .subheadline)
+                        Text(verdict.label)
+                            .font(.subheadline)
+                            .fontWeight(verdict == .won ? .semibold : .regular)
+                            .foregroundStyle(verdict == .won ? DS.emerald : Color.secondary)
+                            .fixedSize(horizontal: true, vertical: false)
                     } else {
                         Text(formatProbability(probability, renderedPercent: leader.renderedPercent))
                             .font(.subheadline)
                             .fontWeight(.semibold)
                             .monospacedDigit()
+                            .foregroundStyle(Color.primary)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                 }
                 .layoutPriority(1)
+            } else if market.noRecentProbability == true {
+                Text("No recent probability")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .layoutPriority(1)
             } else if let count = market.outcomeCount {
                 // No priced leader is a real state, not a blank: a market with 48
                 // runners and no quote should say so rather than print nothing.
@@ -1795,7 +1944,6 @@ struct SearchView: View {
                     .layoutPriority(1)
             }
         }
-        .padding(.vertical, 2)
     }
 
     /// A tournament/ceremony concept — named as the thing, not as the market.
@@ -1817,46 +1965,90 @@ struct SearchView: View {
     // MARK: - Futures Row
 
     private func searchFuturesRow(_ market: SearchFuturesMarket) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(market.name)
-                .font(.subheadline)
-                .fontWeight(.medium)
-                .lineLimit(2)
+        SearchFuturesRowView15205(market: market)
+    }
 
-            HStack(spacing: 6) {
-                if let category = market.llmSportCategory ?? market.category {
-                    // #5723: `.capitalized` printed the raw key — "ufc" returns
-                    // ten futures rows all labelled "Mma" (Alex, bug report 145,
-                    // the half #1938 closed without checking this tab), and a
-                    // table-tennis row read "Table_Tennis".
-                    Text(sportCategoryDisplayName(category))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-                if let source = market.source {
-                    searchSourceBadge(source)
-                }
-            }
+    /// #15205: draws both outcomes + fitted percentages on two-outcome Search rows.
+    struct SearchFuturesRowView15205: View {
+        let market: SearchFuturesMarket
+        @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-            if let listing = market.relatedGameListing {
-                relatedGameListingText(listing, font: .caption)
-            } else if let top = market.dateLadderAnswer ?? market.numericalLadderAnswer ?? market.topOutcomes?.first {
-                HStack(spacing: 4) {
-                    Text(top.name)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    if let verdict = top.verdict(in: market) {
-                        searchVerdictText(verdict, font: .caption)
-                    } else if let prob = top.probability {
-                        Text(formatProbability(prob, renderedPercent: top.renderedPercent))
-                            .font(.caption)
-                            .fontWeight(.medium)
-                            .monospacedDigit()
+        var body: some View {
+            VStack(alignment: .leading, spacing: 4) {
+                if dynamicTypeSize.isAccessibilitySize {
+                    Text(market.name)
+                        .font(.subheadline)
+                        .fontWeight(.medium)
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text(market.name)
+                        .font(.subheadline)
+                        .fontWeight(.medium)
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                }
+
+                HStack(spacing: 6) {
+                    if let category = market.llmSportCategory ?? market.category {
+                        // #5723: `.capitalized` printed the raw key — "ufc" returns
+                        // ten futures rows all labelled "Mma" (Alex, bug report 145,
+                        // the half #1938 closed without checking this tab), and a
+                        // table-tennis row read "Table_Tennis".
+                        Text(sportCategoryDisplayName(category))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let source = market.source,
+                       let sourceLabel = SourceLabels.cardFaceLabel(for: source) {
+                        let sourceColor: Color = source == "odds_api" ? Color(hex: "#d97706") : .secondary
+                        Text(sourceLabel)
+                            .font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(sourceColor)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(sourceColor.opacity(0.12))
+                            .clipShape(Capsule())
                     }
                 }
+
+                if let listing = market.relatedGameListing {
+                    Text(listing.label)
+                        .font(.caption)
+                        .foregroundStyle(.blue)
+                        .lineLimit(1)
+                } else if let pair = TwoOutcomePairDisplay15205.pair(for: market) {
+                    TwoOutcomeRowsView15205(
+                        rows: pair.rows,
+                        nameFont: .caption,
+                        percentFont: .caption.weight(.semibold),
+                        spacing: 3
+                    )
+                } else if let top = market.dateLadderAnswer ?? market.numericalLadderAnswer ?? market.topOutcomes?.first {
+                    HStack(spacing: 4) {
+                        Text(top.name)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        if let verdict = top.verdict(in: market) {
+                            Text(verdict.label)
+                                .font(.caption)
+                                .fontWeight(verdict == .won ? .semibold : .regular)
+                                .foregroundStyle(verdict == .won ? DS.emerald : Color.secondary)
+                        } else if let prob = top.probability {
+                            Text(formatProbability(prob, renderedPercent: top.renderedPercent))
+                                .font(.caption)
+                                .fontWeight(.medium)
+                                .monospacedDigit()
+                        }
+                    }
+                } else if market.noRecentProbability == true {
+                    Text("No recent probability")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
+            .padding(.vertical, 2)
         }
-        .padding(.vertical, 2)
     }
 
     /// #10298 — a game's own venue listing, beside that game's card: a link
@@ -1973,6 +2165,7 @@ private struct MacSearchResultMenu: ViewModifier {
                     switch action {
                     case .copyLink(let link):
                         Button {
+                            MacSearchResultAction10878.trackCopyLink(for: route)
                             copyToClipboard(link)
                         } label: {
                             Label(action.title, systemImage: action.systemImage)
@@ -1994,3 +2187,51 @@ private struct MacSearchResultMenu: ViewModifier {
     }
 }
 #endif
+
+extension SearchView {
+    /// Standard Search family detail view using the exact Search family row styling (#14657).
+    func searchFamilyDetailView14657(for family: SearchFuturesFamily) -> some View {
+        SearchFuturesFamilyDetailView14657(family: family) { market, isHeadline, isAX in
+            searchFamilyRow(market, prominent: isHeadline, isAccessibilitySize: isAX)
+        }
+    }
+}
+
+/// Detail list opened from a `SearchFuturesFamily` card's `See all` footer (#14657),
+/// listing the headline market followed by all returned member markets.
+struct SearchFuturesFamilyDetailView14657<RowContent: View>: View {
+    let family: SearchFuturesFamily
+    let rowContent: (SearchFuturesMarket, Bool, Bool) -> RowContent
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private var allMarkets: [(market: SearchFuturesMarket, isHeadline: Bool)] {
+        [(family.headline, true)] + family.members.map { ($0, false) }
+    }
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(allMarkets, id: \.market.id) { item in
+                    NavigationLink(value: Route.futuresDetail(id: item.market.id)) {
+                        rowContent(item.market, item.isHeadline, dynamicTypeSize.isAccessibilitySize)
+                    }
+                }
+            } header: {
+                Text("\(allMarkets.count) markets")
+            } footer: {
+                if let more = SearchGrouping.moreBelowLabel(family) {
+                    Text(more)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        #if os(iOS)
+        .listStyle(.insetGrouped)
+        #endif
+        .navigationTitle(family.label)
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+    }
+}

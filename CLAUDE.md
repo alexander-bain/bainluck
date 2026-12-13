@@ -34,7 +34,7 @@ Architecture work may only ride an already queued user-visible ship.
 - Refer to markets, futures markets, props and events by name; reserve "question" for an interrogative sentence.
 - **never run LLM calls inside `GET /api/feed`**; enrichment is async, bounded and cached.
   Deterministic explanations are first-class; page-one comprehension must not depend on LLM hooks.
-- Personalization is bounded and latency-safe: left-swipe is a soft downrank, never a hard dismissal.
+- Personalization is bounded and latency-safe: left-swipe is a soft downrank, never a hard dismissal. Explicit Preferences Hide filters Discover (followed teams/pins stay).
 - Calibration uses `COALESCE(calibration_probability, opening_probability)`.
 - Anonymous bug-report submission must keep working. No fresh matching measurement = no accuracy claim. **RED means REAL.**
 - Never commit credentials (gitleaks) or open `.env` files; never print, log or store tokens. A leak requires rotation.
@@ -63,7 +63,7 @@ Nothing reaches master except through a merged PR.
 Tier A merges on green. Tier B: claude[bot] at head; Fable ACCEPT if reader-visible/destructive/eval (119-A); author window merges.
 Tier C requires Alex's tap.
 `live-path` is the two-minute lane for live delivery fixes.
-NOW #11852 is the priority list; status lines: #14274.
+NOW #11852 is the priority list; status lines: #15141.
 Runner inboxes, YOUR-TURN.md and artifacts/ are retired.
 Gates prove something about the commit you tested, not the commit you push.
 
@@ -76,8 +76,6 @@ Gates prove something about the commit you tested, not the commit you push.
 - Frontend tests: `cd frontend && npx jest`; one suite: `npx jest --testPathPatterns=DiscoverCard` (plural).
 - The Heroku release phase imports `app.main` before Alembic; broken imports stop deployment.
 - CI runs backend and frontend gates and serializes Heroku deploys with deploy-job concurrency.
-
-Other test commands and admin URLs are in the Day 0 reference.
 
 ---
 

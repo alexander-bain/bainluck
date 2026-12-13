@@ -1,28 +1,25 @@
 "use client";
 
 import Link from "next/link";
+import usePacificDay from "@/hooks/usePacificGuessDay";
 import { usePathname } from "next/navigation";
 import { useAnalyticsContext } from "@/components/Analytics";
 import BainLuckMark from "@/components/BainLuckMark";
+import { BROWSE_PAGES as browsePages } from "@/lib/browsePages";
+import {
+  GUESS_STORAGE_CHANGED_EVENT,
+  hasPlayedTodayGame,
+  loadTodayPendingPlayHref,
+} from "@/lib/guess/storage";
 import { useState, useRef, useEffect } from "react";
-
-const browsePages: { label: string; href: string; emoji?: string; brandMark?: boolean }[] = [
-  { label: "MMA", href: "/hub/mma", emoji: "🥊" },
-  { label: "Boxing", href: "/hub/boxing", emoji: "🥊" },
-  { label: "Golf", href: "/hub/golf", emoji: "⛳" },
-  { label: "Tennis", href: "/hub/tennis", emoji: "🎾" },
-  { label: "Esports", href: "/hub/esports", emoji: "🎮" },
-  { label: "Politics", href: "/politics", emoji: "🏛" },
-  { label: "Entertainment", href: "/entertainment", emoji: "🎬" },
-  { label: "Economics", href: "/economics", emoji: "📈" },
-  { label: "Weather", href: "/weather", emoji: "🌤" },
-  { label: "About", href: "/about", brandMark: true },
-];
 
 export default function DesktopNav() {
   const pathname = usePathname();
+  const day = usePacificDay();
   const { track } = useAnalyticsContext();
   const [browseOpen, setBrowseOpen] = useState(false);
+  const [showPlayDot, setShowPlayDot] = useState(false);
+  const [playHref, setPlayHref] = useState("/guess/start");
   const browseRef = useRef<HTMLDivElement>(null);
   const browseButtonRef = useRef<HTMLButtonElement>(null);
 
@@ -32,6 +29,23 @@ export default function DesktopNav() {
   useEffect(() => {
     setBrowseOpen(false);
   }, [pathname]);
+
+  // Decision 625: A — dot on Play until today's daily game is finished on this device.
+  // #14893: keep an arriving group code in the Play link so navigating back never drops it.
+  useEffect(() => {
+    const syncPlayState = () => {
+      setShowPlayDot(!hasPlayedTodayGame());
+      setPlayHref(loadTodayPendingPlayHref());
+    };
+    syncPlayState();
+    if (typeof window === "undefined") return;
+    window.addEventListener(GUESS_STORAGE_CHANGED_EVENT, syncPlayState);
+    window.addEventListener("storage", syncPlayState);
+    return () => {
+      window.removeEventListener(GUESS_STORAGE_CHANGED_EVENT, syncPlayState);
+      window.removeEventListener("storage", syncPlayState);
+    };
+  }, [pathname, day]);
 
   useEffect(() => {
     if (!browseOpen) return;
@@ -55,6 +69,8 @@ export default function DesktopNav() {
     return () => document.removeEventListener("mousedown", handleClick);
   }, []);
 
+  const effectivePlayHref = pathname === "/guess" ? "/guess/start" : playHref;
+
   const tabs = [
     {
       label: "Discover",
@@ -67,6 +83,12 @@ export default function DesktopNav() {
       isActive: pathname === "/sports",
     },
     {
+      label: "Play",
+      href: effectivePlayHref,
+      isPlay: true,
+      isActive: pathname === "/guess" || Boolean(pathname?.startsWith("/guess/")),
+    },
+    {
       label: "My Stuff",
       href: "/my-stuff",
       isActive: pathname === "/my-stuff" || pathname === "/preferences" || pathname === "/onboarding",
@@ -75,7 +97,7 @@ export default function DesktopNav() {
 
   return (
     <nav className="hidden md:flex items-center gap-1 shrink-0" aria-label="Main navigation">
-      {tabs.slice(0, 2).map((tab) => (
+      {tabs.slice(0, 3).map((tab) => (
         <Link
           key={tab.href}
           href={tab.href}
@@ -88,13 +110,20 @@ export default function DesktopNav() {
               });
             }
           }}
-          className={`px-3 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap shrink-0 transition-colors ${
+          className={`relative inline-flex items-center px-2.5 lg:px-3 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap shrink-0 transition-colors ${
             tab.isActive
               ? "text-accent-brand bg-accent-brand/10"
               : "text-text-muted hover:text-text-secondary hover:bg-surface-elevated"
           }`}
         >
           {tab.label}
+          {tab.isPlay && showPlayDot && (
+            <span
+              data-testid="play-unplayed-dot"
+              aria-hidden="true"
+              className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-accent-danger pointer-events-none"
+            />
+          )}
         </Link>
       ))}
 
@@ -106,7 +135,7 @@ export default function DesktopNav() {
           onMouseEnter={() => setBrowseOpen(true)}
           aria-expanded={browseOpen}
           aria-controls={browseOpen ? "desktop-browse-panel" : undefined}
-          className={`px-3 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap shrink-0 transition-colors flex items-center gap-1 ${
+          className={`px-2.5 lg:px-3 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap shrink-0 transition-colors flex items-center gap-1 ${
             isBrowseActive
               ? "text-accent-brand bg-accent-brand/10"
               : "text-text-muted hover:text-text-secondary hover:bg-surface-elevated"
@@ -149,7 +178,7 @@ export default function DesktopNav() {
         )}
       </div>
 
-      {tabs.slice(2).map((tab) => (
+      {tabs.slice(3).map((tab) => (
         <Link
           key={tab.href}
           href={tab.href}
@@ -162,13 +191,20 @@ export default function DesktopNav() {
               });
             }
           }}
-          className={`px-3 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap shrink-0 transition-colors ${
+          className={`relative inline-flex items-center px-2.5 lg:px-3 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap shrink-0 transition-colors ${
             tab.isActive
               ? "text-accent-brand bg-accent-brand/10"
               : "text-text-muted hover:text-text-secondary hover:bg-surface-elevated"
           }`}
         >
           {tab.label}
+          {tab.isPlay && showPlayDot && (
+            <span
+              data-testid="play-unplayed-dot"
+              aria-hidden="true"
+              className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-accent-danger pointer-events-none"
+            />
+          )}
         </Link>
       ))}
     </nav>

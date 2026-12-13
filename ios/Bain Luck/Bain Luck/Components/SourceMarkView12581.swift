@@ -170,7 +170,7 @@ struct SourceMarkButton: View {
             .contentShape(Rectangle().inset(by: compactRow ? -10 : 0))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Where this number comes from")
+        .accessibilityLabel(SourceMarkButton.accessibilityLabelText(for: mark))
         .accessibilityIdentifier("source-mark-12581")
         .onReceive(NotificationCenter.default.publisher(for: .devSourcesOverlayDidChange11920)) { _ in
             devOverlayRevision &+= 1
@@ -188,6 +188,11 @@ struct SourceMarkButton: View {
             .environment(\.devSourcesOverlay11920, envDevOverlay)
             .presentationDetents([.medium, .large])
         }
+    }
+
+    /// Spoken label matching web's resolved-vs-live distinction (#14701 List 50).
+    static func accessibilityLabelText(for mark: SourceMark) -> String {
+        mark.state == .settled ? "Where this result comes from" : "Where this number comes from"
     }
 }
 
@@ -312,7 +317,7 @@ struct SourceMarkSheet: View {
             }
             let name = first.name.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !name.isEmpty else { return nil }
-            return name.lowercased().hasSuffix("s") ? "\(name)' price" : "\(name)'s price"
+            return name.lowercased().hasSuffix("s") ? "\(name)' probability" : "\(name)'s probability"
         case .settled:
             return nil
         case .none, .unknown:

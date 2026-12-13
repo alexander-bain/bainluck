@@ -179,7 +179,10 @@ export default async function Image({ params }: { params: { id: string } }) {
   // word, the settled branch and the cache window are all untouched.
   const probability = futuresBoardPrice(leader);
   const priceWithheld = probability === null;
-  const barWidth = Math.max(3, Math.min(97, Math.round((leader?.probability ?? 0) * 100)));
+  const barWidth = Math.max(
+    3,
+    Math.min(97, leader?.rendered_percent ?? Math.round((leader?.probability ?? 0) * 100)),
+  );
   const title = market.name || "Prediction market";
   const accent = getAccent(market.llm_sport_category);
 

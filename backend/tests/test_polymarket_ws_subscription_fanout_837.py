@@ -59,6 +59,16 @@ def _ids(n, length=76):
     return [str(i).zfill(length) for i in range(n)]
 
 
+async def _wait_until(
+    predicate, *, timeout: float = 5.0, interval: float = 0.01
+) -> None:
+    """Poll until `predicate()` holds or `timeout` elapses."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while not predicate() and loop.time() < deadline:
+        await asyncio.sleep(interval)
+
+
 class TestShardingLosesNothing:
     def test_every_asset_survives_the_split_in_order(self):
         assets = _ids(3274)  # the production population that broke
@@ -309,14 +319,14 @@ class TestTheFanOutActuallyFans:
         )
 
         assets = _ids(3274)
+        expected_shards = len(_shard_asset_ids(assets))
         ws = PolymarketWebSocket()
         task = asyncio.create_task(ws.run(asset_ids=assets))
-        await asyncio.sleep(0.2)
+        await _wait_until(lambda: len(sent) >= expected_shards)
         task.cancel()
         with pytest.raises((asyncio.CancelledError, Exception)):
             await task
 
-        expected_shards = len(_shard_asset_ids(assets))
         assert len(sent) == expected_shards, (
             f"{expected_shards} shards should have produced {expected_shards} "
             f"subscribe frames, got {len(sent)}"
@@ -348,15 +358,19 @@ class TestTheFanOutActuallyFans:
 
         monkeypatch.setattr("websockets.connect", connect, raising=False)
 
+        assets = _ids(1500)
+        expected_shards = len(_shard_asset_ids(assets))
         ws = PolymarketWebSocket()
-        task = asyncio.create_task(ws.run(asset_ids=_ids(1500)))
-        await asyncio.sleep(0.2)
+        task = asyncio.create_task(ws.run(asset_ids=assets))
+        await _wait_until(lambda: len(sockets) >= expected_shards)
         assert len(sockets) > 1, "the population should have fanned"
 
         task.cancel()
         with pytest.raises((asyncio.CancelledError, Exception)):
             await task
-        await asyncio.sleep(0.05)
+        await _wait_until(
+            lambda: all(s.closed for s in sockets) and ws.is_connected is False
+        )
 
         assert all(s.closed for s in sockets), "a connection outlived the cancel"
         assert ws.is_connected is False
@@ -398,7 +412,9 @@ class TestTheFanOutActuallyFans:
             # the CI job timeout instead of failing. Only exit 1 is a result
             # (gotcha #124), and a gate that can only time out reports nothing.
             await asyncio.wait_for(ws.run(asset_ids=_ids(1500)), timeout=5)
-        await asyncio.sleep(0.05)
+        await _wait_until(
+            lambda: all(s.closed for s in sockets) and ws.is_connected is False
+        )
 
         try:
             assert sockets, "sanity: at least one sibling connected before the failure"
@@ -429,7 +445,7 @@ class TestTheFanOutActuallyFans:
 
         ws = PolymarketWebSocket()
         task = asyncio.create_task(ws.run(asset_ids=_ids(10)))
-        await asyncio.sleep(0.1)
+        await _wait_until(lambda: len(sent) >= 1)
         task.cancel()
         with pytest.raises((asyncio.CancelledError, Exception)):
             await task
@@ -449,7 +465,7 @@ class TestTheFanOutActuallyFans:
 
         ws = PolymarketWebSocket()
         task = asyncio.create_task(ws.run())
-        await asyncio.sleep(0.1)
+        await _wait_until(lambda: len(sent) >= 1)
         task.cancel()
         with pytest.raises((asyncio.CancelledError, Exception)):
             await task
@@ -480,7 +496,7 @@ class TestCoverageIsCountedOnTheWire:
 
         ws = PolymarketWebSocket()
         task = asyncio.create_task(ws.run(asset_ids=["abc", "def", "ghi"]))
-        await asyncio.sleep(0.2)
+        await _wait_until(lambda: ws.stats["assets_served"] >= 2)
         task.cancel()
         with pytest.raises((asyncio.CancelledError, Exception)):
             await task
@@ -511,7 +527,7 @@ class TestCoverageIsCountedOnTheWire:
 
         ws = PolymarketWebSocket()
         task = asyncio.create_task(ws.run(asset_ids=["abc", "def", "ghi"]))
-        await asyncio.sleep(0.2)
+        await _wait_until(lambda: ws.stats["assets_served"] >= 2)
         task.cancel()
         with pytest.raises((asyncio.CancelledError, Exception)):
             await task
@@ -544,7 +560,7 @@ class TestCoverageIsCountedOnTheWire:
 
         ws = PolymarketWebSocket()
         task = asyncio.create_task(ws.run(asset_ids=["abc", "def", "ghi"]))
-        await asyncio.sleep(0.2)
+        await _wait_until(lambda: ws.stats["assets_served"] >= 2)
         task.cancel()
         with pytest.raises((asyncio.CancelledError, Exception)):
             await task
@@ -568,7 +584,9 @@ class TestCoverageIsCountedOnTheWire:
 
         ws = PolymarketWebSocket()
         task = asyncio.create_task(ws.run(asset_ids=["abc", "def"]))
-        await asyncio.sleep(0.2)
+        await _wait_until(
+            lambda: ws.stats["messages"] >= 2 and ws.stats["assets_served"] >= 1
+        )
         task.cancel()
         with pytest.raises((asyncio.CancelledError, Exception)):
             await task
@@ -597,17 +615,17 @@ class TestCoverageIsCountedOnTheWire:
         monkeypatch.setattr("websockets.connect", connect, raising=False)
 
         assets = _ids(1500)
+        total = len(_shard_asset_ids(assets))
+        assert total > 2, "sanity: this arm needs siblings to survive"
         ws = PolymarketWebSocket()
         task = asyncio.create_task(ws.run(asset_ids=assets))
-        await asyncio.sleep(0.2)
+        await _wait_until(lambda: ws.stats["shards_connected"] == total - 1)
         stats = ws.stats
         connected = ws.is_connected
         task.cancel()
         with pytest.raises((asyncio.CancelledError, Exception)):
             await task
 
-        total = len(_shard_asset_ids(assets))
-        assert total > 2, "sanity: this arm needs siblings to survive"
         assert stats["shards_connected"] == total - 1, (
             "exactly one shard should be down"
         )
@@ -710,10 +728,23 @@ class TestCoverageIsCountedOnTheWire:
 
         monkeypatch.setattr("websockets.connect", connect, raising=False)
 
+        assets = _ids(1500)
+        expected_shards = len(_shard_asset_ids(assets))
         ws = PolymarketWebSocket()
+        silent_calls = 0
+        orig_silent = ws._silent_shards
+
+        def tracked_silent(now):
+            nonlocal silent_calls
+            res = orig_silent(now)
+            if ws.stats["shards_connected"] == expected_shards:
+                silent_calls += 1
+            return res
+
+        monkeypatch.setattr(ws, "_silent_shards", tracked_silent)
         with caplog.at_level(logging.WARNING, logger="app.services.polymarket_ws"):
-            task = asyncio.create_task(ws.run(asset_ids=_ids(1500)))
-            await asyncio.sleep(0.3)
+            task = asyncio.create_task(ws.run(asset_ids=assets))
+            await _wait_until(lambda: silent_calls >= 2)
             task.cancel()
             with pytest.raises((asyncio.CancelledError, Exception)):
                 await task
@@ -732,15 +763,16 @@ class TestCoverageIsCountedOnTheWire:
         monkeypatch.setattr("websockets.connect", connect, raising=False)
 
         assets = _ids(1500)
+        expected_shards = len(_shard_asset_ids(assets))
         ws = PolymarketWebSocket()
         task = asyncio.create_task(ws.run(asset_ids=assets))
-        await asyncio.sleep(0.2)
+        await _wait_until(lambda: ws.stats["shards_connected"] == expected_shards)
         stats = ws.stats
         task.cancel()
         with pytest.raises((asyncio.CancelledError, Exception)):
             await task
 
-        assert stats["shards"] == len(_shard_asset_ids(assets))
+        assert stats["shards"] == expected_shards
         assert stats["assets_subscribed"] == len(assets)
         assert stats["shards_connected"] == stats["shards"]
 
@@ -839,9 +871,15 @@ class TestTheCoverageNumberReachesAReader:
         monkeypatch.setattr("websockets.connect", connect, raising=False)
 
         assets = _ids(1500)
+        expected_shards = len(_shard_asset_ids(assets))
         ws = PolymarketWebSocket()
         task = asyncio.create_task(ws.run(asset_ids=assets))
-        await asyncio.sleep(0.3)
+        await _wait_until(
+            lambda: (
+                ws.stats["assets_served"] >= 7
+                and ws.stats["shards_connected"] == expected_shards
+            )
+        )
         stats = ws.stats
         task.cancel()
         with pytest.raises((asyncio.CancelledError, Exception)):
@@ -1019,6 +1057,7 @@ class TestThePerShardShapeReachesTheMinuteLine:
         from app.tasks.polymarket_ws import _log_stats_line
 
         assets = _ids(1500)
+        expected_shards = len(_shard_asset_ids(assets))
         served_frames = [
             json.dumps({"event_type": "best_bid_ask", "asset_id": a})
             for a in assets[:7]
@@ -1031,7 +1070,12 @@ class TestThePerShardShapeReachesTheMinuteLine:
 
         ws = PolymarketWebSocket()
         task = asyncio.create_task(ws.run(asset_ids=assets))
-        await asyncio.sleep(0.3)
+        await _wait_until(
+            lambda: (
+                ws.stats["assets_served"] >= 7
+                and ws.stats["shards_connected"] == expected_shards
+            )
+        )
         stats = ws.stats
         task.cancel()
         with pytest.raises((asyncio.CancelledError, Exception)):
@@ -1213,6 +1257,7 @@ class TestTheUnservedIdsAreNamed:
         """Ties it to the wire rather than to seeded state: a hand-set
         `_shard_wire` would pass even if `run` stopped recording ids."""
         assets = _ids(1500)
+        expected_shards = len(_shard_asset_ids(assets))
         served_ids = assets[:7]
         frames = [
             json.dumps({"event_type": "best_bid_ask", "asset_id": a})
@@ -1226,7 +1271,12 @@ class TestTheUnservedIdsAreNamed:
 
         ws = PolymarketWebSocket()
         task = asyncio.create_task(ws.run(asset_ids=assets))
-        await asyncio.sleep(0.3)
+        await _wait_until(
+            lambda: (
+                ws.stats["assets_served"] >= len(served_ids)
+                and ws.stats["assets_on_wire"] >= len(served_ids) * expected_shards
+            )
+        )
         stats = ws.stats
         sample = ws.unserved_sample()
         task.cancel()
@@ -1419,6 +1469,7 @@ class TestCoverageCountsOnePopulation:
         from app.tasks.polymarket_ws import _log_stats_line
 
         assets = _ids(1500)
+        expected_shards = len(_shard_asset_ids(assets))
         served_ids = assets[:7]
         frames = [
             json.dumps({"event_type": "best_bid_ask", "asset_id": a})
@@ -1432,7 +1483,12 @@ class TestCoverageCountsOnePopulation:
 
         ws = PolymarketWebSocket()
         task = asyncio.create_task(ws.run(asset_ids=assets))
-        await asyncio.sleep(0.3)
+        await _wait_until(
+            lambda: (
+                ws.stats["assets_served"] >= len(served_ids)
+                and ws.stats["assets_on_wire"] >= len(served_ids) * expected_shards
+            )
+        )
         stats = ws.stats
         task.cancel()
         with pytest.raises((asyncio.CancelledError, Exception)):

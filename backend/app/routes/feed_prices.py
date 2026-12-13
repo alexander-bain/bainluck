@@ -161,6 +161,8 @@ async def _market_cards(db, ids, now):
         withheld_price_outcome_ids_for_markets,
     )
     from app.utils.registered_futures_pairs import get_registered_futures_pair
+    from app.routes.futures import request_served_trade_refreshes
+    from app.utils.futures_price_screen import dated_trade_points, served_outcome_probability
 
     rows = (await db.execute(
         select(FuturesMarket).options(*_futures_feed_load_options())
@@ -191,10 +193,14 @@ async def _market_cards(db, ids, now):
         market.id: {str(outcome.id): _outcome_clock(outcome) for outcome in market.outcomes}
         for market in eligible
     }
-    snapshots = from_plain(to_plain(
-        eligible,
-        withheld_by_market=await withheld_price_outcome_ids_for_markets(db, eligible),
-    ))
+    screened = await withheld_price_outcome_ids_for_markets(db, eligible)
+    snapshots = from_plain(to_plain(eligible, withheld_by_market=screened))
+    candidates = {
+        mid: prices.refresh for mid, prices in screened.items()
+        if getattr(prices, "refresh", None)
+    }
+    if candidates:
+        request_served_trade_refreshes(candidates)
     items = await _score_futures(
         db, now, None, PersonalizationContext(),
         preloaded_base={"markets": snapshots, "curator_ids": set()},
@@ -212,9 +218,13 @@ async def _market_cards(db, ids, now):
         data["outcome_observed_at"] = clocks  # Deprecated ordering alias.
         data["outcome_clock_kind"] = "row_revision"
         data["external_id"] = market.external_id
+        trades = dated_trade_points(screened.get(market.id))
         for outcome in data.get("top_outcomes") or []:
             outcome["price_revision_at"] = clocks.get(str(outcome["id"]))
-            outcome["price_observed_at"] = outcome["price_revision_at"]  # Legacy ordering only.
+            trade = trades.get(outcome["id"])
+            outcome["price_observed_at"] = (
+                trade.observed_at.isoformat() if trade else outcome["price_revision_at"]
+            )
         dispositions[f"futures-{market.id}"] = (
             "withheld" if data.get("field_price_coverage_incomplete") else "updated"
         )
@@ -235,6 +245,39 @@ async def _market_cards(db, ids, now):
         market_id = item["data"]["id"]
         if market_id not in returned_ids:
             dispositions[f"futures-{market_id}"] = "unresolved"
+    for market in eligible:
+        prices = screened.get(market.id)
+        if market.id in returned_ids or not dated_trade_points(prices):
+            continue
+        if market.status != "open" or any(
+            served_outcome_probability(o.id, o.current_probability, prices) is not None
+            for o in market.outcomes
+        ):
+            continue
+        # Clear a card already on screen when its last usable trade vanishes.
+        # The client needs an explicit empty field, not just a missing card.
+        clocks = clocks_by_id[market.id]
+        registered.append({
+            "type": "futures",
+            "score": 0,
+            "data": {
+                "id": market.id,
+                "name": market.name,
+                "status": market.status,
+                "source": market.source,
+                "group_id": market.group_id,
+                "group_type": market.group_type,
+                "external_id": market.external_id,
+                "canonical_market_key": market.canonical_market_key,
+                "top_outcomes": [],
+                "outcome_count": len(market.outcomes),
+                "field_price_coverage_incomplete": True,
+                "outcome_revision_at": clocks,
+                "outcome_observed_at": clocks,
+                "outcome_clock_kind": "row_revision",
+            },
+        })
+        dispositions[f"futures-{market.id}"] = "withheld"
     return terminal_items + registered, dispositions
 
 

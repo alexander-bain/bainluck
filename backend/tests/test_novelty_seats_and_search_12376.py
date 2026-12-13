@@ -344,7 +344,7 @@ async def test_searching_generated_card_title_or_keywords_finds_its_container(
         assert res["collections"][0]["slug"] == "generated-box-office-buzz"
         assert (
             res["collections"][0]["destination"]["web"]
-            == "/collections/generated-box-office-buzz"
+            == "/containers/generated-box-office-buzz"
         )
 
 

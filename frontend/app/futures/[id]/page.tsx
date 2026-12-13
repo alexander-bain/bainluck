@@ -24,6 +24,7 @@ import {
 import AwardCategoryPairedCard from "@/components/discover/forms/AwardCategoryPairedCard";
 import type { FuturesOutcome } from "@/lib/types";
 import { NoRecentProbabilityOutcomes } from "@/components/futures/NoRecentProbabilityOutcomes";
+import { ParentLadderNotice } from "@/components/futures/ParentLadderNotice";
 import {
   marketEventKey,
   eventPath,
@@ -58,6 +59,7 @@ import {
   ATLAS_STATE_COPY,
   formatAtlasAttribution,
   formatAtlasMarketHeading,
+  formatAtlasScheduledResolutionPT,
   formatAtlasTimestampPT,
   resolveAtlasOptIn,
 } from "@/components/atlas/atlasStateCopy";
@@ -79,9 +81,11 @@ import OutcomeRow, {
 import RelatedByTag from "@/components/RelatedByTag";
 import FuturesBackControl from "@/components/futures/FuturesBackControl";
 import GamesThisWeek from "@/components/futures/GamesThisWeek";
+import ReminderStoryAnswerCard from "@/components/ReminderStoryAnswerCard";
 import { toTitleCaseAcronymSafe } from "@/lib/titleCase";
 import { categoryKeyLabel } from "@/lib/sportCategories";
 import { renderedPricesAsOf } from "@/lib/futuresCardPriceAge";
+import { openFieldLegIsOut } from "@/lib/openFieldLegOut";
 import {
   asOfLabel,
   gradedWinner,
@@ -91,6 +95,7 @@ import {
   chartHistoryForSelection,
   chartSeedsWithLead,
   currentUnavailableNote,
+  currentOutcomeBound,
   hasCurrentPrice,
   CHECK_AN_OUTCOME_CHART_NOTE,
   NO_CURRENT_PRICES_CHART_NOTE,
@@ -110,6 +115,12 @@ import type { FuturesSortField, FuturesSortDirection } from "@/lib/futuresDetail
 import { historyFillPending } from "@/lib/futuresHistoryFill";
 import { useFuturesHistoryFillRetry } from "@/hooks/useFuturesHistoryFillRetry";
 import { PinButton } from "@/components/PinButton";
+import PageShareControl from "@/components/PageShareControl";
+import {
+  buildMarketShareSentence,
+  pickMarketShareOutcome,
+  resolveOpenMarketSharePercent,
+} from "@/lib/share";
 import { resolveShape, SHAPE_DUEL, SHAPE_QUANTITY } from "@/lib/marketShape";
 import { numericalScaleOrderIndices, orderByNumericalScale } from "@/lib/numericalScaleOrder";
 import {
@@ -562,26 +573,48 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
     () => tieGroupRanks(market?.outcomes ?? [], tieRanks),
     [market?.outcomes, tieRanks],
   );
-  const sortedOutcomes = useMemo(() => {
+  const normalizedOutcomes = useMemo(() => {
     if (!market?.outcomes) return [];
-    const resolved = market.status === "resolved";
+    if (market.status === "open" && market.mutually_exclusive === true) {
+      return market.outcomes.map((outcome) => {
+        if (
+          outcome.is_out !== true &&
+          !openFieldLegIsOut({ status: market.status, market_type: market.market_type }, outcome)
+        ) {
+          return outcome;
+        }
+        return {
+          ...outcome,
+          is_out: true,
+          probability: null,
+          opening_probability: null,
+          probability_change_24h: null,
+        };
+      });
+    }
+    return market.outcomes;
+  }, [market?.outcomes, market?.status, market?.market_type, market?.mutually_exclusive]);
+
+  const sortedOutcomes = useMemo(() => {
+    if (normalizedOutcomes.length === 0) return [];
+    const resolved = market?.status === "resolved";
     if (
       !userChoseSort &&
       !resolved &&
       sortField === "probability" &&
       sortDirection === "desc" &&
-      numericalScaleOrderIndices(market.outcomes, { marketType: market.market_type }) !== null
+      numericalScaleOrderIndices(normalizedOutcomes, { marketType: market?.market_type }) !== null
     ) {
-      return orderByNumericalScale(market.outcomes, { marketType: market.market_type });
+      return orderByNumericalScale(normalizedOutcomes, { marketType: market?.market_type });
     }
     return sortFuturesOutcomes(
-      market.outcomes,
+      normalizedOutcomes,
       sortField,
       sortDirection,
       resolved,
       tieRanks,
     );
-  }, [market?.outcomes, market?.status, market?.market_type, tieRanks, sortField, sortDirection, userChoseSort]);
+  }, [normalizedOutcomes, market?.status, market?.market_type, tieRanks, sortField, sortDirection, userChoseSort]);
 
   // #2831: a two-outcome market prints both sides of one question, so the pair is
   // decided ONCE — here, over `market.outcomes` — and looked up per row by id.
@@ -608,20 +641,19 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   // and that leg leads: the hero, its movement and the row badge follow it.
   // Null on every other board, which keeps the price rule below untouched.
   const leadOutcome = useMemo(
-    () => servedLeadOutcome(market?.outcomes ?? [], market?.lead_outcome_id, market?.status),
-    [market?.outcomes, market?.lead_outcome_id, market?.status],
+    () => servedLeadOutcome(normalizedOutcomes, market?.lead_outcome_id, market?.status),
+    [normalizedOutcomes, market?.lead_outcome_id, market?.status],
   );
 
   // The leader is the outcome with highest probability (independent of sort),
   // unless the server named a lead leg (#8892).
   const leader = useMemo(() => {
     if (leadOutcome) return leadOutcome;
-    const outcomes = market?.outcomes ?? [];
-    const eligible = market?.status === "resolved" ? outcomes : outcomes.filter(hasCurrentPrice);
+    const eligible = market?.status === "resolved" ? normalizedOutcomes : normalizedOutcomes.filter(hasCurrentPrice);
     return [...eligible].sort(
       (a, b) => (b.probability ?? 0) - (a.probability ?? 0)
     )[0] ?? null;
-  }, [market?.outcomes, market?.status, leadOutcome]);
+  }, [normalizedOutcomes, market?.status, leadOutcome]);
 
   useFuturesDetailStream({
     marketId, market, history: historyData, historyHours, historyRange,
@@ -704,6 +736,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
         // its name and "Result unknown" in the table, never a closed fold.
         (outcome) =>
           outcome.is_out === true ||
+          currentOutcomeBound(outcome, market?.status === "resolved") !== null ||
           outcomeRowVerdict(outcome, market?.status === "resolved") !== null ||
           isResultUnknown(outcome, market?.status === "resolved"),
       ),
@@ -729,7 +762,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
     atlasBodyKind === "field" || atlasBodyKind === "qualifier"
   );
 
-  const foldedOutcomes = unpricedOutcomes.map((outcome) => ({
+  const toFoldedOutcomeItem = (outcome: FuturesOutcome) => ({
     key: outcome.id,
     name: outcome.name,
     history: !atlasOwnsOutcomes && historyOutcomes.some((entry) => entry.outcome_id === outcome.id)
@@ -738,7 +771,19 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
           toggle: () => toggleOutcomeSelection(outcome.id),
         }
       : undefined,
-  }));
+  });
+  const foldedOutcomes = unpricedOutcomes.map(toFoldedOutcomeItem);
+  // #15378 Fault 3: when an open field has options still in play with no recent
+  // probability alongside settled-out options, lead with "No recent probability",
+  // list the options still in play by name, and fold the out options as "<N> are out".
+  const openFieldNoLivePrices =
+    market?.status !== "resolved" &&
+    unpricedOutcomes.length > 0 &&
+    pricedOutcomes.length > 0 &&
+    pricedOutcomes.every((outcome) => outcome.is_out === true);
+  const foldedOutOutcomes = openFieldNoLivePrices
+    ? pricedOutcomes.map(toFoldedOutcomeItem)
+    : [];
   const atlasSelectableOutcomes = market?.status === "resolved" ? sortedOutcomes : pricedOutcomes;
   const atlasSelectedOutcome = atlasSelectableOutcomes.find((outcome) => outcome.id === atlasSelectedOutcomeId) ?? null;
 
@@ -769,8 +814,11 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
     if (!atlasEnabled || (atlasBodyKind !== "field" && atlasBodyKind !== "qualifier")) {
       return [];
     }
-    return buildAtlasFieldCohort(pricedOutcomes, atlasSelectedOutcomeId, 3);
-  }, [atlasEnabled, atlasBodyKind, pricedOutcomes, atlasSelectedOutcomeId]);
+    const chartOutcomes = pricedOutcomes.filter(
+      (outcome) => currentOutcomeBound(outcome, market?.status === "resolved") === null,
+    );
+    return buildAtlasFieldCohort(chartOutcomes, atlasSelectedOutcomeId, 3);
+  }, [atlasEnabled, atlasBodyKind, pricedOutcomes, atlasSelectedOutcomeId, market?.status]);
 
   const atlasColorSlotsRef = useRef<Record<string, number>>({});
   const atlasOutcomeColors = useMemo(() => {
@@ -956,6 +1004,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
     return (
       <div className="space-y-6" aria-busy="true" aria-label="Loading market">
         {backLink}
+        {isValidId && <ReminderStoryAnswerCard pathname={`/futures/${marketId}`} />}
         <div className="animate-pulse space-y-6">
           {/* Hero: category + title + big number */}
           <div className="space-y-4">
@@ -1092,9 +1141,13 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   //
   // `renderedPricesAsOf` (not a second opinion written here) also carries #6803:
   // a rung showing no number has no age this sentence is about, and 0 IS a price
-  // and keeps its vote. `pricedOutcomes`/`displayedOutcomes` are already that
-  // partition, so the helper's guard is a belt over a brace, not the only one.
-  const asOfRows = hasOwnLadder ? pricedOutcomes : displayedOutcomes;
+  // and keeps its vote. Open fields can also list settled rows. Their verdicts
+  // do not date the live prices in that table (#14730).
+  const asOfRows = hasOwnLadder
+    ? pricedOutcomes
+    : displayedOutcomes.filter((outcome) =>
+      outcome.is_out !== true && outcomeRowVerdict(outcome, isResolved) === null,
+    );
   const marketAsOf = asOfLabel(renderedPricesAsOf({ outcomes: asOfRows }));
   // #883 L2-49: on a resolved market the hero features the actual WINNER (which
   // may differ from the highest-probability outcome), labeled as final — not a
@@ -1189,11 +1242,15 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   const atlasRenderedOpening = atlasSubjectOutcome
     ? renderedById.get(atlasSubjectOutcome.id)?.opening ?? null
     : null;
+  const atlasScheduledResolutionLabel = formatAtlasScheduledResolutionPT(
+    market.resolution_date,
+  );
   const atlasScheduledResolution =
-    !isResolved && !isWithdrawn && formatResolvesLabel(market.resolution_date)
-      ? formatAtlasTimestampPT(market.resolution_date)
-        ? `Scheduled resolution ${formatAtlasTimestampPT(market.resolution_date)}`
-        : undefined
+    !isResolved &&
+    !isWithdrawn &&
+    formatResolvesLabel(market.resolution_date) &&
+    atlasScheduledResolutionLabel
+      ? `Scheduled resolution ${atlasScheduledResolutionLabel}`
       : undefined;
   const atlasLastObservedAt =
     atlasSubjectOutcome?.observed_at || market.prices_updated_at || null;
@@ -1229,6 +1286,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   // teach the chips and the caption two different answers to the same question.
   // The disclosure also serves as the empty state when it holds the whole field.
   const noPricesNote = noPricedOutcomesNote(pricedOutcomes.length);
+  const suppressAllOutcomesFurniture = Boolean(noPricesNote) || openFieldNoLivePrices;
   const atlasListedOutcomes = atlasOwnsOutcomes && !isResolved ? pricedOutcomes : market.outcomes;
 
   // L2-65 Item 1b / B7 L2-91: link UP to the richer event-concept surface. Prefer
@@ -1263,6 +1321,8 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
       {/* Navigation */}
       {backLink}
 
+      <ReminderStoryAnswerCard pathname={`/futures/${marketId}`} />
+
       {isSharedLink && (
         <div className="rounded-card border border-accent-brand/20 bg-accent-brand/5 px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div>
@@ -1289,6 +1349,9 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
           {settlementBanner}
         </div>
       )}
+
+      {/* #14658: a single-date container_member links directly back to its ladder. */}
+      <ParentLadderNotice parentLadder={market.parent_ladder} />
 
       {/* Probability Hero — design spec FD-1 (resolved-aware, #883 L2-49) */}
       <FuturesHero
@@ -1358,7 +1421,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
         resolvedLost={settledSingleLostOutcome !== null}
         resultUnknown={resultCertainty === "all"}
         atlas={atlasEnabled}
-        showMissingProbability={pricedOutcomes.length > 0 || foldedOutcomes.length === 0}
+        showMissingProbability={!openFieldNoLivePrices && (pricedOutcomes.length > 0 || foldedOutcomes.length === 0)}
         openingProbability={atlasOpeningProbability}
         renderedOpening={atlasRenderedOpening}
         scheduledResolutionLabel={atlasScheduledResolution}
@@ -1470,7 +1533,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
           href={categoryPagePath(categorySlug)}
           className="inline-flex items-center gap-1 text-sm font-medium text-accent-brand hover:underline"
         >
-          Part of: {categoryLinkLabel}
+          All {categoryLinkLabel}
           <span aria-hidden="true">→</span>
         </Link>
       ) : sportPageKey && sportLinkLabel ? (
@@ -1478,7 +1541,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
           href={sportPagePath(sportPageKey)}
           className="inline-flex items-center gap-1 text-sm font-medium text-accent-brand hover:underline"
         >
-          Part of: {sportLinkLabel}
+          All {sportLinkLabel}
           <span aria-hidden="true">→</span>
         </Link>
       ) : null}
@@ -1516,7 +1579,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
           feed and the card surfaces use (`components/PinButton`), so a pin looks
           like a pin wherever a reader meets one. That comment is retired with the
           thing it described; there is no legacy hero here, only the pin. */}
-      <div className="flex items-center gap-3 mb-4">
+      <div className="flex flex-wrap items-start gap-3 mb-4">
         <PinButton
           pinned={marketIsPinned}
           onToggle={() => togglePin(marketId)}
@@ -1524,6 +1587,31 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
           noun="market"
           variant="labelled"
         />
+        {(() => {
+          const marketTitle = editionTitle(market.name, market.edition_year);
+          const sharePick = pickMarketShareOutcome(market.outcomes, heroOutcome);
+          const shareOutcome = sharePick.outcome;
+          const shareRenderedPct = shareOutcome ? renderedById.get(shareOutcome.id)?.current ?? null : null;
+          return (
+            <PageShareControl
+              path={`/futures/${market.id}`}
+              contentType="futures"
+              itemId={market.id}
+              title={marketTitle}
+              shareSentence={buildMarketShareSentence({
+                name: marketTitle,
+                leaderName: shareOutcome ? boardOutcomeLabel(shareOutcome.name, market.name) : null,
+                percent: !isResolved && shareOutcome
+                  ? resolveOpenMarketSharePercent(shareOutcome.probability, shareRenderedPct)
+                  : null,
+                resolved: isResolved,
+                winner: gradedChampion ? boardOutcomeLabel(gradedChampion.name, market.name) : null,
+                isBinaryYesNo: sharePick.isBinaryYesNo,
+              })}
+              sourceSection="futures_page"
+            />
+          );
+        })()}
       </div>
 
       {/* #883 blend-only: cross-source CombinedMarketCard removed — one blended
@@ -1774,6 +1862,15 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
           cards is the words their siblings do NOT share — see
           `thresholdLadderTitles`. Each card is still decided on its own first. */}
       {atlasEnabled && (
+        atlasOwnsOutcomes && openFieldNoLivePrices ? (
+          <NoRecentProbabilityOutcomes
+            outcomes={foldedOutcomes}
+            outOutcomes={foldedOutOutcomes}
+            hasListedOutcomes={false}
+            testId="futures-more-outcomes"
+            className="rounded-card border border-surface-border bg-surface-card p-6 shadow-card"
+          />
+        ) : (
         <>
         <FuturesShapeBody
           outcomes={atlasListedOutcomes}
@@ -1808,6 +1905,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
           />
         )}
         </>
+        )
       )}
 
       {thresholdEntries.map(([stem, outcomes], i) => {
@@ -1953,7 +2051,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
             {/* #6989: and absent when NO row prints a number. The date is read
                 from the leader, and on an all-withheld market the leader is a
                 withheld leg — so this was dating prices the reader cannot see. */}
-            {!isResolved && marketAsOf && !noPricesNote && (
+            {!isResolved && marketAsOf && !suppressAllOutcomesFurniture && (
               <span
                 data-testid="market-as-of"
                 className="text-xs font-normal text-text-muted"
@@ -1962,7 +2060,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
               </span>
             )}
           </h2>
-          {pricedOutcomes.length > 25 && (
+          {!openFieldNoLivePrices && pricedOutcomes.length > 25 && (
             <button
               onClick={() => setShowAllOutcomes(!showAllOutcomes)}
               className="text-sm text-text-secondary hover:text-text-primary transition-colors"
@@ -2012,7 +2110,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
         {/* Sort controls — #6989: three chips that reorder an empty list are a
             control panel with nothing behind it. Suppressed, not disabled: a
             greyed chip still invites the tap. */}
-        {!noPricesNote && (
+        {!suppressAllOutcomesFurniture && (
         <div data-testid="futures-sort-controls" className="flex gap-2 mb-4 flex-wrap">
           <SortButton
             label="Probability"
@@ -2043,6 +2141,8 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
         )}
 
         {/* Outcomes list */}
+        {!openFieldNoLivePrices && (
+        <>
         <div className="space-y-2">
           {displayedOutcomes.map((outcome, index) => (
             <OutcomeRow
@@ -2079,12 +2179,15 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
             Show {pricedOutcomes.length - 25} more outcomes
           </button>
         )}
+        </>
+        )}
 
         <NoRecentProbabilityOutcomes
           outcomes={foldedOutcomes}
-          hasListedOutcomes={pricedOutcomes.length > 0}
+          outOutcomes={foldedOutOutcomes}
+          hasListedOutcomes={!openFieldNoLivePrices && pricedOutcomes.length > 0}
           testId="futures-more-outcomes"
-          className="mt-4"
+          className={openFieldNoLivePrices ? undefined : "mt-4"}
           resolved={isResolved}
         />
       </div>

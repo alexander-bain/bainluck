@@ -27,6 +27,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Set
 from datetime import datetime, timedelta, timezone
 import re
+from zoneinfo import ZoneInfo
 
 from app.utils.size_score import (
     game_size_signals_from_feed_item,
@@ -61,6 +62,7 @@ QUIET_RECENT_FINALS_LEAD_CAP = 8
 _LIVE_STATUSES = frozenset({"live", "in_progress"})
 _UPCOMING_STATUSES = frozenset({"scheduled", "upcoming", "pregame"})
 _FINISHED_STATUSES = frozenset({"completed", "closed", "final"})
+_PT_TZ = ZoneInfo("America/Los_Angeles")
 
 #: Exact sport keys that stay on the main Sports "All" view (Ruling 267: A).
 SPORTS_ALL_MAJOR_LEAGUE_KEYS: frozenset[str] = frozenset(
@@ -375,11 +377,13 @@ def order_sports_all_feed(
     clock = now if now is not None else datetime.now(timezone.utc)
     if clock.tzinfo is None:
         clock = clock.replace(tzinfo=timezone.utc)
+    clock_pt_date = clock.astimezone(_PT_TZ).date()
 
     live_major: list[tuple[int, dict]] = []
     live_minor: list[tuple[int, dict]] = []
     imminent_major: list[tuple[int, dict]] = []
     imminent_minor: list[tuple[int, dict]] = []
+    same_day_upcoming_major: list[tuple[int, dict]] = []
     recent_finals_major: list[tuple[int, dict]] = []
     recent_finals_minor: list[tuple[int, dict]] = []
     later_upcoming_major: list[tuple[int, dict]] = []
@@ -417,6 +421,13 @@ def order_sports_all_feed(
             )
             if is_imminent:
                 (imminent_major if is_major else imminent_minor).append((idx, tagged))
+            elif (
+                is_major
+                and ct is not None
+                and ct > (clock + IMMINENT_UPCOMING_WINDOW)
+                and ct.astimezone(_PT_TZ).date() == clock_pt_date
+            ):
+                same_day_upcoming_major.append((idx, tagged))
             else:
                 (later_upcoming_major if is_major else later_upcoming_minor).append(
                     (idx, tagged)
@@ -438,6 +449,7 @@ def order_sports_all_feed(
     live_minor.sort(key=lambda entry: _live_sort_key(entry, game_size_scores=game_size_scores))
     imminent_major.sort(key=_interest_sort_key)
     imminent_minor.sort(key=_interest_sort_key)
+    same_day_upcoming_major.sort(key=_interest_sort_key)
     recent_finals_major.sort(key=_interest_sort_key)
     recent_finals_minor.sort(key=_interest_sort_key)
     later_upcoming_major.sort(key=_interest_sort_key)
@@ -447,6 +459,7 @@ def order_sports_all_feed(
     imminent_block = [item for _, item in imminent_major] + [
         item for _, item in imminent_minor
     ]
+    same_day_major_block = [item for _, item in same_day_upcoming_major]
     recent_finals_block = [item for _, item in recent_finals_major] + [
         item for _, item in recent_finals_minor
     ]
@@ -458,7 +471,9 @@ def order_sports_all_feed(
 
     quiet_day = not live_block and not imminent_block
     if quiet_day:
-        quiet_upcoming_major = sorted(later_upcoming_major, key=_start_time_sort_key)
+        quiet_upcoming_major = sorted(
+            same_day_upcoming_major + later_upcoming_major, key=_start_time_sort_key
+        )
         quiet_upcoming_minor = sorted(later_upcoming_minor, key=_start_time_sort_key)
         quiet_upcoming = [item for _, item in quiet_upcoming_major] + [
             item for _, item in quiet_upcoming_minor
@@ -480,7 +495,9 @@ def order_sports_all_feed(
             + older_finals_block
         )
 
-    games_before_shelf = live_block + imminent_block + recent_finals_block
+    games_before_shelf = (
+        live_block + imminent_block + same_day_major_block + recent_finals_block
+    )
     shelf_lead = shelf_block[:GAME_NIGHT_SHELF_COUNT]
     shelf_tail = shelf_block[GAME_NIGHT_SHELF_COUNT:]
     insert_at = GAME_NIGHT_SHELF_WINDOW - len(shelf_lead)

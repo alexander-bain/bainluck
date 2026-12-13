@@ -77,7 +77,7 @@ nonisolated struct GameCardAXLayout466A: Equatable, Sendable {
         ) : 0
 
         let rawMedToProjGap: CGFloat = (hasMedium && hasLiveProjected) ? 10 : 0
-        let rawLargeGap: CGFloat = (hasLarge && (hasMedium || hasLiveProjected)) ? 12 : 0
+        let rawLargeGap: CGFloat = (hasLarge && (hasMedium || hasLiveProjected)) ? max(12, round(targetNow * 0.45)) : 0
         let rawClusterW = rawMedW + rawMedToProjGap + rawProjW + rawLargeGap + rawLargeW
 
         let clusterScale: CGFloat

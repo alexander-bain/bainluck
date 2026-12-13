@@ -106,8 +106,8 @@ struct SavedItemWidget10875: Widget {
                                provider: SavedItemWidgetProvider10875()) { entry in
             SavedItemWidgetView10875(entry: entry)
         }
-        .configurationDisplayName("Saved game or market")
-        .description("Follow one of your saved games or markets.")
+        .configurationDisplayName("Pinned game or market")
+        .description("Keep one of your pinned games or markets at a glance.")
         .supportedFamilies(Self.families)
     }
 

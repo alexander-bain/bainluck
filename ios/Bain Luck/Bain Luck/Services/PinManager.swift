@@ -266,7 +266,7 @@ final class PinManager: ObservableObject {
         let key = Self.key(type: type, id: id)
         guard !savingKeys.contains(key) else {
             feedback = PinActionFeedback(
-                message: "Still saving…",
+                message: "Still pinning…",
                 systemImage: "arrow.triangle.2.circlepath",
                 isWarning: false,
                 isPending: true
@@ -286,7 +286,7 @@ final class PinManager: ObservableObject {
             }
         } else {
             if usesAccountStorage, binding.userID != nil, loadState != .loaded {
-                feedback = PinActionFeedback(message: "Refresh your saved pins before adding another.", systemImage: "bookmark", isWarning: true, managementType: type, managementAlertTitle: "Refresh saved pins")
+                feedback = PinActionFeedback(message: "Refresh your pinned items before adding another.", systemImage: "bookmark", isWarning: true, managementType: type, managementAlertTitle: "Refresh pinned items")
                 return nil
             }
             guard canPin(type: type) else {
@@ -331,7 +331,7 @@ final class PinManager: ObservableObject {
 
         savingKeys.insert(key)
         feedback = PinActionFeedback(
-            message: alreadyPinned ? "Removing…" : "Saving…",
+            message: alreadyPinned ? "Removing…" : "Pinning…",
             systemImage: "bookmark",
             isWarning: false,
             isPending: true
@@ -364,7 +364,7 @@ final class PinManager: ObservableObject {
                 UINotificationFeedbackGenerator().notificationOccurred(.error)
                 #endif
                 feedback = PinActionFeedback(
-                    message: alreadyPinned ? "Couldn't remove pin. Try again." : "Couldn't save pin. Try again.",
+                    message: alreadyPinned ? "Couldn't remove pin. Try again." : "Couldn't pin. Try again.",
                     systemImage: "exclamationmark.triangle.fill",
                     isWarning: true
                 )

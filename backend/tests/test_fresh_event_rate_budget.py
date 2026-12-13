@@ -68,17 +68,17 @@ def test_paired_replay_with_setup_and_shared_multi_event_ceiling(client):
     assert int(denied.headers['retry-after']) > 0
     assert '180' in denied.json()['detail']
     # The seven initial ordinary reads still count against the ordinary bucket.
-    for _ in range(53):
+    for _ in range(rl._ANON_MAX - 7):
         assert client.get('/api/feed').status_code == 200
     assert client.get('/api/feed').status_code == 429
 
 
 def test_verified_user_keeps_ordinary120_and_fresh180(client):
     headers = {'Authorization': 'Bearer verified'}
-    for _ in range(120):
+    for _ in range(rl._AUTH_MAX):
         assert client.get('/api/feed', headers=headers).status_code == 200
     assert client.get('/api/feed', headers=headers).status_code == 429
-    for _ in range(180):
+    for _ in range(rl._FRESH_EVENT_MAX):
         assert client.get('/api/events/1?fresh=true', headers=headers).status_code == 200
     assert client.get('/api/events/2/history?fresh=true', headers=headers).status_code == 429
 
@@ -100,14 +100,14 @@ def test_forged_tokens_and_alternate_ids_do_not_buy_buckets(client):
     ('GET', '/api/events/1/history?fresh=true&hours=bad'),
 ])
 def test_nonqualifying_reads_spend_ordinary_budget(client, method, path):
-    for _ in range(60):
+    for _ in range(rl._ANON_MAX):
         assert client.get('/api/feed').status_code == 200
     assert client.request(method, path).status_code == 429
 
 
 @pytest.mark.parametrize('value', ['1', 'true', 'True', 'TRUE', 't', 'on', 'yes', 'y'])
 def test_true_values_match_fastapi_route_consumption(client, value):
-    for _ in range(60):
+    for _ in range(rl._ANON_MAX):
         assert client.get('/api/feed').status_code == 200
     response = client.get(f'/api/events/1?fresh=false&fresh={value}')
     assert response.status_code == 200

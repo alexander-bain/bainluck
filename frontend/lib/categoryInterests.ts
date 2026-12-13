@@ -53,7 +53,7 @@ export function serializeInterests(interests: Interests): string {
 export function mergeInterests(server: Interests, anonymous: Interests): Interests {
   const merged: Interests = { ...server };
   for (const [category, value] of Object.entries(anonymous)) {
-    merged[category] = Math.max(merged[category] ?? 0, value);
+    merged[category] = category in merged ? Math.max(merged[category], value) : value;
   }
   return merged;
 }

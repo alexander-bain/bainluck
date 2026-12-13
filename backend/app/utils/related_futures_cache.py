@@ -171,6 +171,11 @@ STALE_SERVE_CEILING_SCHEDULED = 600
 #: `scheduled` payload is built (#13573).
 SOURCE_COMMENCE_TIME_FIELD = "source_commence_time"
 
+#: Hard ceiling on an inline cold `/related-futures` build before failing fast
+#: with 503 and scheduling a background refresh instead of hitting Heroku's 30s
+#: H12 cutoff (#14811). Kept below both the 30s router limit and web's 20s timeout.
+INLINE_BUILD_BUDGET_SECONDS = 15.0
+
 #: Explicit content/contract version stamped into `/related-futures` cache
 #: entries (#13573). Bump whenever `_build_related_futures` changes what a
 #: reader sees (shape, filtering, withholding, scoring); unrelated deploys leave

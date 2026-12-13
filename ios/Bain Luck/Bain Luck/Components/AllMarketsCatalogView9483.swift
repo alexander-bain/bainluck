@@ -166,7 +166,7 @@ struct AllMarketsCatalogView9483: View, Equatable {
                     if let period = group.period { detail("Period", period) }
                     let lines = Self.lines(group)
                     if !lines.isEmpty { detail(lines.count == 1 ? "Line" : "Lines", lines.joined(separator: ", ")) }
-                    if let seen = Self.seenStamp(group) { detail("Price seen", seen) }
+                    if let seen = Self.seenStamp(group) { detail("Probability updated", seen) }
                 }
                 .padding(.top, 2)
             }

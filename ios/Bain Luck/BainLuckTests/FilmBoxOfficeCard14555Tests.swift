@@ -37,6 +37,46 @@ final class FilmBoxOfficeCard14555Tests: XCTestCase {
         XCTAssertEqual(FilmBoxOfficeCard14555.leaderIndex(in: implicitRanges), 1)
     }
 
+    func testChancePillBoundsHundredOnlyWhileOpen() {
+        XCTAssertEqual(FilmBoxOfficeCard14555.chancePillText(percent: 99), "99% chance")
+        XCTAssertEqual(FilmBoxOfficeCard14555.chancePillText(percent: 100, isOpenMarket: true), ">99% chance")
+        XCTAssertEqual(FilmBoxOfficeCard14555.chancePillText(percent: 100, isOpenMarket: false), "100% chance")
+    }
+
+    func testColumnPercentBoundsHundredOnlyWhileOpen() {
+        XCTAssertEqual(FilmBoxOfficeCard14555.columnPercentText(99), "99%")
+        XCTAssertEqual(FilmBoxOfficeCard14555.columnPercentText(100, isOpenMarket: true), ">99%")
+        XCTAssertEqual(FilmBoxOfficeCard14555.columnPercentText(100, isOpenMarket: false), "100%")
+    }
+
+    func testSpokenPercentBoundsHundredOnlyWhileOpen() {
+        XCTAssertEqual(FilmBoxOfficeCard14555.spokenPercentText(99), "99 percent")
+        XCTAssertEqual(FilmBoxOfficeCard14555.spokenPercentText(100, isOpenMarket: true), "more than 99 percent")
+        XCTAssertEqual(FilmBoxOfficeCard14555.spokenPercentText(100, isOpenMarket: false), "100 percent")
+    }
+
+    func testServedHundredUsesOpenMarketBounds() throws {
+        let json = """
+        {
+          "film_title": "Sleepers",
+          "most_likely_range_label": "$4M–$5M",
+          "most_likely_percent": 100,
+          "ranges": [
+            { "label": "$4M–$5M", "probability": 0.996, "rendered_percent": 100, "is_leader": true },
+            { "label": "$5M+", "probability": 0.004, "rendered_percent": 0 }
+          ]
+        }
+        """
+        let served = try JSONDecoder().decode(ServedBoxOfficeCard14555.self, from: Data(json.utf8))
+        let card = try XCTUnwrap(FilmBoxOfficeCard14555.fromServed(served))
+        let range = try XCTUnwrap(card.ranges.first)
+        XCTAssertEqual(served.ranges.first?.renderedPercent, 100)
+        XCTAssertEqual(range.percent, 100)
+        XCTAssertEqual(card.badgeText, ">99% chance")
+        XCTAssertEqual(FilmBoxOfficeCard14555.columnPercentText(range.percent, isOpenMarket: card.isOpenMarket), ">99%")
+        XCTAssertEqual(FilmBoxOfficeCard14555.spokenPercentText(range.percent, isOpenMarket: card.isOpenMarket), "more than 99 percent")
+    }
+
     // MARK: - Hosted 390 pt Light Tests (Default + Largest Standard Text)
 
     func testBuiltDrawing1CardRendersLegiblyAt390PtLightDefaultAndLargestText() throws {

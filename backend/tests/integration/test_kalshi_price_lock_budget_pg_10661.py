@@ -32,6 +32,9 @@ it wait in production.
 
 #10693: the price rows now go through the run's price pipeline, installed on
 this engine and closed before it is disposed, exactly as the consumer owns it.
+#14775: periodic flushes now re-rank with SKIP LOCKED (`not final_drain`), so
+the periodic-budget cases below hold `a1` directly (a lone-unit phase waits
+for its row lock), while `final_drain=True` cases continue holding sibling `a2`.
 Game B's two legs are one consecutive no-book run, so on the supported
 SQLAlchemy/asyncpg pair they are ONE pipelined round trip; on any other pair,
 one execute per row. The two ``..._inside_a_pipelined_run`` cases hold a row
@@ -292,21 +295,14 @@ async def test_a_held_game_lets_the_later_games_commit(pg):
     batch = _batch(ids)
     ns, trace, stats = _rig(engine, ids, batch)
 
-    # A newer tick for A1 arrives inside A's transaction: after A1's UPDATE has
-    # returned and before the re-rank waits on the held sibling.
-    queue = ns["queue_market_change"]
-
-    def tick_arrives(session, **kwargs):
-        if legs["a1"] in kwargs["outcome_observed_at"]:
-            batch[legs["a1"]] = (0.8, None, None)
-        return queue(session, **kwargs)
-
-    ns["queue_market_change"] = tick_arrives
-
-    async with _holding(side, legs["a2"]) as held:
+    async with _holding(side, legs["a1"]) as held:
         # #10090 (a5b06f85fa): the retained game holds its own retry delay
         # rather than returning False to slow the whole cadence.
-        assert await asyncio.wait_for(ns["flush_prices"](), 5) is True
+        task = asyncio.create_task(ns["flush_prices"]())
+        await _wait_for_a_lock_wait(side)
+        # A newer tick for A1 arrives while A's transaction is waiting on A1.
+        batch[legs["a1"]] = (0.8, None, None)
+        assert await asyncio.wait_for(task, 5) is True
         assert set(ns["prices"].lock_retry_until) == {legs["a1"]}
         assert held.is_active  # all of this happened while A was still held
 
@@ -389,7 +385,7 @@ async def test_strawman_a_drain_under_the_periodic_budget_drops_the_held_game(pg
     assert body.count("flush_prices(final_drain=True)") == 1
     exec(body.replace("flush_prices(final_drain=True)", "flush_prices()"), ns)
 
-    async with _holding(side, legs["a2"]) as held:
+    async with _holding(side, legs["a1"]) as held:
         await asyncio.wait_for(ns["drain_prices"](), DRAIN_HOLD_S + 3)
         assert held.is_active
     assert stats["final_flush_dropped"] == 1
@@ -406,7 +402,7 @@ async def test_cancelling_a_waiting_flush_keeps_every_unpaid_price(pg):
     # enough that the cancel always lands inside the wait, not after it.
     ns["PRICE_PHASE_LOCK_TIMEOUT_MS"] = 10_000
 
-    async with _holding(side, legs["a2"]):
+    async with _holding(side, legs["a1"]):
         task = asyncio.create_task(ns["flush_prices"]())
         await _wait_for_a_lock_wait(side)
         task.cancel()

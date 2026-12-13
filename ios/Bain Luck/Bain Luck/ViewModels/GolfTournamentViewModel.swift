@@ -12,6 +12,7 @@ private let logger = Logger(subsystem: "com.bainluck", category: "golfTournament
 final class GolfTournamentViewModel: ObservableObject {
     typealias TournamentFetch = @Sendable (_ slug: String) async throws -> GolfTournamentDetailResponse
     typealias AtlasDataFetch = @Sendable (_ response: GolfTournamentDetailResponse, _ slug: String) async -> EventAtlasGolfTournament11666.TournamentAtlasData
+    typealias LeaderboardFetch = @Sendable (_ tour: String) async throws -> GolfLeaderboardResponse
 
     enum State: Equatable {
         case loading
@@ -21,17 +22,21 @@ final class GolfTournamentViewModel: ObservableObject {
 
     @Published private(set) var state: State = .loading
     @Published private(set) var atlasData: EventAtlasGolfTournament11666.TournamentAtlasData = .init()
+    @Published private(set) var retryingLiveLeaderboard = false
 
     let slug: String
     private var skipNetworkLoad = false
+    private var lastLoadedResponse: GolfTournamentDetailResponse?
     private let tournamentFetchOverride: TournamentFetch?
     private let atlasDataFetchOverride: AtlasDataFetch?
+    private let leaderboardFetchOverride: LeaderboardFetch?
     private let atlasLoadBudget: Duration
 
     init(slug: String) {
         self.slug = slug
         self.tournamentFetchOverride = nil
         self.atlasDataFetchOverride = nil
+        self.leaderboardFetchOverride = nil
         self.atlasLoadBudget = .milliseconds(1500)
     }
 
@@ -47,18 +52,21 @@ final class GolfTournamentViewModel: ObservableObject {
         self.skipNetworkLoad = true
         self.tournamentFetchOverride = nil
         self.atlasDataFetchOverride = nil
+        self.leaderboardFetchOverride = nil
         self.atlasLoadBudget = .milliseconds(1500)
     }
 
     init(
         slug: String,
         tournamentFetchForTest: @escaping TournamentFetch,
-        atlasDataFetchForTest: @escaping AtlasDataFetch,
+        atlasDataFetchForTest: AtlasDataFetch? = nil,
+        leaderboardFetchForTest: LeaderboardFetch? = nil,
         atlasLoadBudget: Duration = .milliseconds(1500)
     ) {
         self.slug = slug
         self.tournamentFetchOverride = tournamentFetchForTest
         self.atlasDataFetchOverride = atlasDataFetchForTest
+        self.leaderboardFetchOverride = leaderboardFetchForTest
         self.atlasLoadBudget = atlasLoadBudget
     }
     #endif
@@ -82,6 +90,7 @@ final class GolfTournamentViewModel: ObservableObject {
         let currentSlug = slug
         let tournamentFetcher = tournamentFetchOverride
         let atlasFetcher = atlasDataFetchOverride
+        let leaderboardFetcher = leaderboardFetchOverride
         let budget = atlasLoadBudget
 
         do {
@@ -101,7 +110,8 @@ final class GolfTournamentViewModel: ObservableObject {
                     for: response,
                     tournamentSlug: currentSlug,
                     budget: budget,
-                    fetcher: atlasFetcher
+                    fetcher: atlasFetcher,
+                    leaderboardFetcher: leaderboardFetcher
                 )
                 switch outcome {
                 case .loaded(let loadedAtlas):
@@ -117,6 +127,7 @@ final class GolfTournamentViewModel: ObservableObject {
                 nextAtlasData = wasAlreadyLoaded ? atlasData : EventAtlasGolfTournament11666.TournamentAtlasData()
             }
             guard !Task.isCancelled else { return }
+            lastLoadedResponse = response
             atlasData = nextAtlasData
             state = .loaded(presentation)
             logger.info("Golf tournament \(self.slug, privacy: .public) loaded")
@@ -162,11 +173,42 @@ final class GolfTournamentViewModel: ObservableObject {
         return out
     }
 
+    @MainActor
+    func retryLiveLeaderboard() async {
+        guard !retryingLiveLeaderboard, let response = lastLoadedResponse else { return }
+        retryingLiveLeaderboard = true
+        defer { retryingLiveLeaderboard = false }
+
+        let requestedTour = (response.tournament.tour?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap {
+            $0.isEmpty ? nil : $0
+        } ?? "pga"
+        let fetcher = leaderboardFetchOverride ?? { tour in
+            try await APIClient.shared.fetchGolfLeaderboard(tour: tour)
+        }
+
+        do {
+            let lbResp = try await fetcher(requestedTour)
+            guard !Task.isCancelled else { return }
+            atlasData.liveLeaderboard = EventAtlasGolfTournament11666.buildLiveLeaderboardCard(
+                for: response.tournament,
+                from: lbResp
+            )
+            atlasData.liveLeaderboardFailed = false
+        } catch {
+            guard !Task.isCancelled else { return }
+            if !DiscoverViewModel.isCancellation(error) {
+                atlasData.liveLeaderboardFailed = true
+            }
+            logger.error("Golf live leaderboard retry (\(requestedTour, privacy: .public)) failed: \(error)")
+        }
+    }
+
     private nonisolated static func loadAtlasDataWithBudget(
         for response: GolfTournamentDetailResponse,
         tournamentSlug: String,
         budget: Duration,
-        fetcher: AtlasDataFetch?
+        fetcher: AtlasDataFetch?,
+        leaderboardFetcher: LeaderboardFetch? = nil
     ) async -> AtlasLoadOutcome {
         await withTaskGroup(of: AtlasLoadOutcome.self) { group in
             group.addTask {
@@ -177,6 +219,7 @@ final class GolfTournamentViewModel: ObservableObject {
                     data = await Self.loadAtlasData(
                         for: response,
                         tournamentSlug: tournamentSlug,
+                        fetchLeaderboard: leaderboardFetcher,
                         includeDefaultLeaderboard: true,
                         includeDefaultTournamentTimeline: true
                     )
@@ -331,13 +374,13 @@ final class GolfTournamentViewModel: ObservableObject {
                 return (nil, true)
             }
         }()
-        async let leaderboardOutcome: GolfLeaderboardResponse? = {
-            guard !isSettledOrFinished, let fetcher = effectiveLeaderboardFetcher else { return nil }
+        async let leaderboardOutcome: (GolfLeaderboardResponse?, Bool) = {
+            guard !isSettledOrFinished, let fetcher = effectiveLeaderboardFetcher else { return (nil, false) }
             do {
-                return try await fetcher(requestedTour)
+                return (try await fetcher(requestedTour), false)
             } catch {
                 logger.error("Golf live leaderboard (\(requestedTour, privacy: .public)) fetch failed: \(error)")
-                return nil
+                return (nil, !DiscoverViewModel.isCancellation(error))
             }
         }()
 
@@ -347,7 +390,7 @@ final class GolfTournamentViewModel: ObservableObject {
         let (t10Mkt, t10Failed) = await top10Outcome
         let (t20Mkt, t20Failed) = await top20Outcome
         let (mcMkt, mcFailed) = await makeCutOutcome
-        let lbResp = await leaderboardOutcome
+        let (lbResp, lbFailed) = await leaderboardOutcome
 
         out.winnerMarket = winMkt
         out.winnerTimeline = tlResp
@@ -361,6 +404,9 @@ final class GolfTournamentViewModel: ObservableObject {
                 for: response.tournament,
                 from: lbResp
             )
+            out.liveLeaderboardFailed = false
+        } else {
+            out.liveLeaderboardFailed = lbFailed
         }
 
         if winFailed { out.failedMarketSlots.insert("win") }

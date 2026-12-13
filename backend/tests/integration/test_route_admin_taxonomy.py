@@ -279,7 +279,7 @@ class TestTaxonomyDebugRedis:
         mock_redis = MagicMock()
         mock_redis.get.return_value = None
 
-        with patch("redis.from_url", return_value=mock_redis):
+        with patch("app.tasks.redis_state.get_redis_client", return_value=mock_redis):
             resp = await client.get(
                 "/api/admin/taxonomy/debug-redis", headers={"Authorization": "Bearer test-secret"}
             )

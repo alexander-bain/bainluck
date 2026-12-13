@@ -17,6 +17,13 @@ export const metadata: Metadata = {
     // `openGraph` — see `lib/shareCard.ts`.
     images: defaultShareCard(),
   },
+  twitter: {
+    card: "summary_large_image",
+    title: "Entertainment Markets — Bain Luck",
+    description:
+      "Entertainment prediction markets — Spotify, box office, Rotten Tomatoes, reality TV, and pop culture probabilities.",
+    images: defaultShareCard().map((c) => c.url),
+  },
 };
 
 export default function EntertainmentLayout({

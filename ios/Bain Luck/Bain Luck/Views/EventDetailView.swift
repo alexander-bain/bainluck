@@ -136,7 +136,10 @@ struct EventDetailView: View {
     init(eventId: Int, viewModel: EventDetailViewModel? = nil, displayAsOf: Date? = nil) {
         self.eventId = eventId
         self.displayAsOf = displayAsOf
-        _ownedVM = StateObject(wrappedValue: viewModel ?? EventDetailViewModel(eventId: eventId))
+        if let viewModel, let displayAsOf {
+            viewModel.displayAsOf = displayAsOf
+        }
+        _ownedVM = StateObject(wrappedValue: viewModel ?? EventDetailViewModel(eventId: eventId, displayAsOf: displayAsOf))
     }
 
     /// The instant the page's freshness readers compare against: the injected
@@ -344,8 +347,25 @@ struct EventDetailView: View {
     }
     #endif
 
+    private var eventShareIconLabel: some View {
+        // #11177 — Pin's 44 pt tap target (`#10880` / `5d3931e735`):
+        // `.plain` escapes the toolbar's 36 pt cap so the control is
+        // 44×44, and `.primary` keeps Share's toolbar ink instead of
+        // accent blue.
+        Image(systemName: "square.and.arrow.up")
+            .font(.system(size: 14))
+            .foregroundStyle(.primary)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+    }
+
     private var shareURL: URL {
-        URL(string: eventShareURL(eventId)) ?? bainLuckFallbackURL
+        URL(string: eventShareURL(eventId, surface: .page)) ?? bainLuckFallbackURL
+    }
+
+    private var shareMessage: String? {
+        guard let event = vm.event else { return nil }
+        return eventPageShareMessage(for: event, headlineModel: Self.resolvedHeadlineModel(for: event))
     }
 
     /// #4974 — every page load the reader starts: appearance, pull to refresh
@@ -410,16 +430,20 @@ struct EventDetailView: View {
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         HStack(spacing: 4) {
-                            ShareLink(item: shareURL) {
-                                // #11177 — Pin's 44 pt tap target (`#10880` / `5d3931e735`):
-                                // `.plain` escapes the toolbar's 36 pt cap so the control is
-                                // 44×44, and `.primary` keeps Share's toolbar ink instead of
-                                // accent blue.
-                                Image(systemName: "square.and.arrow.up")
-                                    .font(.system(size: 14))
-                                    .foregroundStyle(.primary)
-                                    .frame(width: 44, height: 44)
-                                    .contentShape(Rectangle())
+                            Group {
+                                if let shareMessage {
+                                    ShareLink(
+                                        item: shareURL,
+                                        subject: Text(vm.event.map { "\($0.awayTeam) vs \($0.homeTeam)" } ?? "Bain Luck"),
+                                        message: Text(shareMessage)
+                                    ) {
+                                        eventShareIconLabel
+                                    }
+                                } else {
+                                    ShareLink(item: shareURL) {
+                                        eventShareIconLabel
+                                    }
+                                }
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("Share")
@@ -1568,10 +1592,12 @@ struct EventDetailView: View {
     /// `projected_*` keys are read only before the game, where they are the
     /// sportsbooks' pregame pair the search card prints (#9034).
     private func projectionText(_ event: EventDetail, hasScore: Bool) -> String? {
-        EventDetailView.projectionText(
+        let projectedFinal = vm.history?.pmSpreadData?.projectedFinal
+        return EventDetailView.projectionText(
             event,
-            ladderHome: vm.history?.pmSpreadData?.projectedFinal?.homeScore,
-            ladderAway: vm.history?.pmSpreadData?.projectedFinal?.awayScore,
+            ladderHome: projectedFinal?.homeScore,
+            ladderAway: projectedFinal?.awayScore,
+            ladderUsesSportsbooks: projectedFinal?.usesSportsbooks ?? false,
             hasScore: hasScore)
     }
 
@@ -1597,6 +1623,7 @@ struct EventDetailView: View {
         heroLiveForecast: Bool,
         ladderHome: Double? = nil,
         ladderAway: Double? = nil,
+        ladderUsesSportsbooks: Bool = false,
         hasScore: Bool,
         now: Date = Date()
     ) -> String? {
@@ -1612,6 +1639,7 @@ struct EventDetailView: View {
             event,
             ladderHome: ladderHome,
             ladderAway: ladderAway,
+            ladderUsesSportsbooks: ladderUsesSportsbooks,
             hasScore: hasScore,
             now: now
         )
@@ -1624,6 +1652,7 @@ struct EventDetailView: View {
     static func projectionText(
         _ event: EventDetail,
         ladderHome: Double?, ladderAway: Double?,
+        ladderUsesSportsbooks: Bool = false,
         hasScore: Bool,
         now: Date = Date()
     ) -> String? {
@@ -1636,6 +1665,11 @@ struct EventDetailView: View {
         case .withheld: return nil
         case .absent: projected = (nil, nil)
         }
+        let blockSportsbookLadder = live == .absent
+            && ladderUsesSportsbooks
+            && LiveProjectedFinal2920.liveDetailWithholdsBooksProjection(event)
+        let effectiveLadderHome = blockSportsbookLadder ? nil : ladderHome
+        let effectiveLadderAway = blockSportsbookLadder ? nil : ladderAway
         let score: (home: Int, away: Int)?
         if hasScore, let home = event.homeScore, let away = event.awayScore {
             score = (home, away)
@@ -1650,8 +1684,8 @@ struct EventDetailView: View {
             commenceTime: event.commenceTime?.asDate,
             projectedHome: projected.home,
             projectedAway: projected.away,
-            ladderHome: ladderHome,
-            ladderAway: ladderAway,
+            ladderHome: effectiveLadderHome,
+            ladderAway: effectiveLadderAway,
             ladderWhileLive: live == .absent,
             hasScore: hasScore,
             score: score,
@@ -1814,6 +1848,7 @@ struct EventDetailView: View {
             numberStreams: vm.streamDelivering && (vm.streamHasPushedPrice || vm.displaysPreview(event)),
             ladderHome: vm.history?.pmSpreadData?.projectedFinal?.homeScore,
             ladderAway: vm.history?.pmSpreadData?.projectedFinal?.awayScore,
+            ladderUsesSportsbooks: vm.history?.pmSpreadData?.projectedFinal?.usesSportsbooks ?? false,
             gameMarkets: vm.gameMarkets?.eventId == event.id ? vm.gameMarkets : nil,
             now: displayNow()
         )
@@ -1864,11 +1899,13 @@ struct EventDetailView: View {
     static func liveForecast11296(
         _ event: EventDetail,
         ladderHome: Double?, ladderAway: Double?,
+        ladderUsesSportsbooks: Bool = false,
         hasScore: Bool,
         now: Date = Date()
     ) -> LivePregameComparison11296.Headline? {
         guard case .admitted(let printed) = LiveProjectedFinal2920.page(event, now: now),
               projectionText(event, ladderHome: ladderHome, ladderAway: ladderAway,
+                             ladderUsesSportsbooks: ladderUsesSportsbooks,
                              hasScore: hasScore, now: now) != nil
         else { return nil }
         return LivePregameComparison11296.Headline(
@@ -1879,10 +1916,12 @@ struct EventDetailView: View {
     }
 
     private func liveForecast11296(_ event: EventDetail, hasScore: Bool) -> LivePregameComparison11296.Headline? {
-        EventDetailView.liveForecast11296(
+        let projectedFinal = vm.history?.pmSpreadData?.projectedFinal
+        return EventDetailView.liveForecast11296(
             event,
-            ladderHome: vm.history?.pmSpreadData?.projectedFinal?.homeScore,
-            ladderAway: vm.history?.pmSpreadData?.projectedFinal?.awayScore,
+            ladderHome: projectedFinal?.homeScore,
+            ladderAway: projectedFinal?.awayScore,
+            ladderUsesSportsbooks: projectedFinal?.usesSportsbooks ?? false,
             hasScore: hasScore)
     }
 
@@ -1963,10 +2002,12 @@ struct EventDetailView: View {
     func pageProjectedPointsPair(_ event: EventDetail) -> (away: Int, home: Int)? {
         let hasScore = EventDetailView.showsScore(
             status: event.status, away: event.awayScore, home: event.homeScore) && event.scoreSourceUnavailable != true
+        let projectedFinal = vm.history?.pmSpreadData?.projectedFinal
         return EventDetailView.projectionText(
             event,
-            ladderHome: vm.history?.pmSpreadData?.projectedFinal?.homeScore,
-            ladderAway: vm.history?.pmSpreadData?.projectedFinal?.awayScore,
+            ladderHome: projectedFinal?.homeScore,
+            ladderAway: projectedFinal?.awayScore,
+            ladderUsesSportsbooks: projectedFinal?.usesSportsbooks ?? false,
             hasScore: hasScore,
             now: displayNow()
         )

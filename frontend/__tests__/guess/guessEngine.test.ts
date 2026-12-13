@@ -321,6 +321,10 @@ describe("/guess — the Coin and the group", () => {
     expect(spokenNames(["Sam Lee", "Jo"]).get("Sam Lee")).toBe("Sam");
     expect(spokenNames(["Sam Lee", "Sam Roe"]).get("Sam Lee")).toBe("Sam Lee");
     expect(spokenNames(["Sam Lee", "sam"]).get("sam")).toBe("sam");
+    expect(spokenNames(["Player 3724", "Sam Lee"]).get("Player 3724")).toBe("Player 3724");
+    expect(spokenNames(["Player 3724", "Sam Lee"]).get("Sam Lee")).toBe("Sam");
+    expect(spokenNames(["Player 3724", "Player 9001"]).get("Player 3724")).toBe("Player 3724");
+    expect(spokenNames(["Player 3724", "Player 3724"]).get("Player 3724")).toBe("Player 3724");
   });
 });
 
@@ -415,13 +419,13 @@ describe("/guess — the link carries the group", () => {
 
   it("writes a short message in the sender's voice, with the link on its own line", () => {
     expect(shareMessage([{ name: "Ann", points: 143 }], 96, "https://bainluck.com/guess#g=c1.x")).toBe(
-      "I scored 143 on Guess the Chance. That beats a coin flip by 47. Your turn:\nhttps://bainluck.com/guess#g=c1.x",
+      "I scored 143 on Oddly Fun. That beats Pure Luck by 47. Your turn:\nhttps://bainluck.com/guess#g=c1.x",
     );
     expect(shareMessage([{ name: "Ann", points: 211 }], 140, "u", ["Easy 4 of 5", "Medium 3 of 5", "Hard 71"])).toBe(
-      "I scored 211 on Guess the Chance (Easy 4 of 5, Medium 3 of 5, Hard 71). That beats a coin flip by 71. Your turn:\nu",
+      "I scored 211 on Oddly Fun (Easy 4 of 5, Medium 3 of 5, Hard 71). That beats Pure Luck by 71. Your turn:\nu",
     );
-    expect(shareMessage([{ name: "Ann", points: 80 }], 92, "u")).toContain("A coin flip beat me by 12.");
-    expect(shareMessage([{ name: "Ann", points: 80 }], 80, "u")).toContain("I tied a coin flip.");
+    expect(shareMessage([{ name: "Ann", points: 80 }], 92, "u")).toContain("Pure Luck beat me by 12.");
+    expect(shareMessage([{ name: "Ann", points: 80 }], 80, "u")).toContain("I tied Pure Luck.");
     expect(
       shareMessage(
         [
@@ -431,13 +435,13 @@ describe("/guess — the link carries the group", () => {
         90,
         "u",
       ),
-    ).toBe("We played Guess the Chance. Bo won with 121. Your turn:\nu");
+    ).toBe("We played Oddly Fun. Bo won with 121. Your turn:\nu");
   });
 
   it("writes a message for one step, so a person can send just that", () => {
-    expect(stepShareMessage("Easy", true, 50, [{ name: "Ann", label: "4 of 5", points: 40 }], "u")).toBe("I got 4 of 5 on Easy in Guess the Chance. Your turn:\nu");
+    expect(stepShareMessage("Easy", true, 50, [{ name: "Ann", label: "4 of 5", points: 40 }], "u")).toBe("I got 4 of 5 on Easy in Oddly Fun. Your turn:\nu");
     expect(stepShareMessage("Hard", false, 100, [{ name: "Ann", label: "71", points: 71 }], "u")).toBe(
-      "I scored 71 of 100 on Hard in Guess the Chance. Your turn:\nu",
+      "I scored 71 of 100 on Hard in Oddly Fun. Your turn:\nu",
     );
     expect(
       stepShareMessage(
@@ -450,7 +454,7 @@ describe("/guess — the link carries the group", () => {
         ],
         "u",
       ),
-    ).toBe("We played Medium on Guess the Chance. Bo got 4 of 5. Your turn:\nu");
+    ).toBe("We played Medium on Oddly Fun. Bo got 4 of 5. Your turn:\nu");
     expect(
       stepShareMessage(
         "Hard",
@@ -462,8 +466,8 @@ describe("/guess — the link carries the group", () => {
         ],
         "u",
       ),
-    ).toBe("We played Hard on Guess the Chance. Bo scored 71 of 100. Your turn:\nu");
-    expect(stepShareMessage("Easy", true, 50, [], "u")).toBe("Guess the Chance, Easy. Your turn:\nu");
+    ).toBe("We played Hard on Oddly Fun. Bo scored 71 of 100. Your turn:\nu");
+    expect(stepShareMessage("Easy", true, 50, [], "u")).toBe("Oddly Fun, Easy. Your turn:\nu");
   });
 });
 

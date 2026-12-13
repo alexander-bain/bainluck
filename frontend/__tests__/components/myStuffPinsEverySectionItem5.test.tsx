@@ -89,13 +89,17 @@ jest.mock("@/components/Analytics", () => ({
   useAnalyticsContext: () => ({ track: jest.fn() }),
 }));
 
-jest.mock("@/components/AuthProvider", () => ({
-  useAuthContext: () => ({
+jest.mock("@/components/AuthProvider", () => {
+  const auth = {
     user: { uid: "item5-viewer" },
     isAuthenticated: true,
     isLoading: false,
-  }),
-}));
+  };
+  return {
+    useAuthContext: () => auth,
+    useOptionalAuthContext: () => auth,
+  };
+});
 
 jest.mock("@/hooks", () => ({
   useAnalytics: () => ({ trackEventCardClick: jest.fn(), trackFuturesCardClick: jest.fn() }),
@@ -117,8 +121,8 @@ jest.mock("@/lib/api", () => {
     ...actual,
     fetchFeed: jest.fn(),
     fetchMyTeamFutures: jest.fn(),
-    fetchEventsByIds: jest.fn().mockResolvedValue([]),
-    fetchFuturesByIds: jest.fn().mockResolvedValue([]),
+    fetchEventsByIdsSettled: jest.fn().mockResolvedValue({ items: [], failedIds: [] }),
+    fetchFuturesByIdsSettled: jest.fn().mockResolvedValue({ items: [], failedIds: [] }),
   };
 });
 
@@ -391,7 +395,7 @@ function mountMyStuff(extraPinnedFutures: FuturesMarketDetailResponse[] = []) {
   };
   if (missingFuturesIds.length > 0) {
     fallback[unstable_serialize(myStuffKey(PRINCIPAL, "pinned-futures", missingFuturesIds))] =
-      bindToPrincipal(PRINCIPAL, allExtraFutures);
+      bindToPrincipal(PRINCIPAL, { items: allExtraFutures, failedIds: [] });
   }
   const host = document.createElement("div");
   document.body.appendChild(host);

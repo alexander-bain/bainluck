@@ -184,9 +184,13 @@ class TestTheOneWinnerArmIsUnchanged:
         ) == pytest.approx(1.0)
 
     def test_8237s_withheld_gate_still_keeps_a_one_winner_field_raw(self):
+        # Call 299 (#15539): incomplete < 100% stays raw (1.0); > 100% caps to 100%.
+        assert _feed_display_scale(
+            _flat(10, 0.09), "one winner", mutually_exclusive=True, field_complete=False
+        ) == pytest.approx(1.0)
         assert _feed_display_scale(
             _flat(10, 0.138), "one winner", mutually_exclusive=True, field_complete=False
-        ) == pytest.approx(1.0)
+        ) == pytest.approx(1.38)
         assert _feed_display_scale(
             _flat(10, 0.138), "one winner", mutually_exclusive=True
         ) == pytest.approx(1.38)

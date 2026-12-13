@@ -7,6 +7,7 @@ on Bain Luck. Uses Gmail API via the same OAuth2 setup as bug notifications.
 import logging
 from datetime import datetime, timezone, timedelta
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select, func, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,6 +20,16 @@ from app.utils.futures_market_snapshot import (  # #10248
 from app.tasks.bug_notifications import _send_gmail, _generate_email_body
 
 logger = logging.getLogger(__name__)
+_PT_TZ = ZoneInfo("America/Los_Angeles")
+
+
+def _format_digest_pt(dt: datetime | None) -> str:
+    """Format a digest timestamp in Pacific Time ending with ``PT``."""
+    if dt is None:
+        return "soon"
+    aware = dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
+    dt_pt = aware.astimezone(_PT_TZ)
+    return f"{dt_pt.strftime('%b')} {dt_pt.day}, {dt_pt.strftime('%I:%M %p').lstrip('0')} PT"
 
 
 async def build_digest_content(db: AsyncSession) -> dict:
@@ -90,7 +101,7 @@ async def build_digest_content(db: AsyncSession) -> dict:
     resolving = [
         {
             "name": row.name,
-            "resolves": row.resolution_date.strftime("%b %d, %I:%M %p") if row.resolution_date else "soon",
+            "resolves": _format_digest_pt(row.resolution_date),
             "source": row.source,
         }
         for row in resolving_result.all()

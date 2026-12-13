@@ -258,16 +258,23 @@ nonisolated func duelPercents(
 /// about the very complement this arm refuses to print. `formatProbability`
 /// applies the identical rounding for a nil `renderedPercent`, so the string is
 /// unchanged; what changes is that no complement was consulted to produce it.
+nonisolated private func threeWayHomePct(_ h: Int?, _ a: Int?, _ d: Int?) -> Int? {
+    guard let h else { return nil }
+    return (d == nil && a.map { $0 + h == 100 } == true) ? nil : h
+}
+
 nonisolated func firstNamedSideNumber(
     away awayProbability: Double?,
     home homeProbability: Double?,
     servedAway: Int?,
     servedHome: Int?,
+    servedDraw: Int? = nil,
     sport sportKey: String?
 ) -> (probability: Double, percent: Int, isHome: Bool)? {
     if DrawPricedWinner.sportPricesADraw(sportKey) {
         guard let home = homeProbability else { return nil }
-        return (probability: home, percent: Int((home * 100).rounded()), isHome: true)
+        let p = threeWayHomePct(servedHome, servedAway, servedDraw) ?? Int((home * 100).rounded())
+        return (probability: home, percent: p, isHome: true)
     }
     guard let away = awayProbability ?? homeProbability.map({ 1 - $0 }) else { return nil }
     guard let percent = duelPercents(
@@ -315,6 +322,7 @@ nonisolated func firstNamedSideNumber(
     oddsHome: Double?,
     servedAway: Int?,
     servedHome: Int?,
+    servedDraw: Int? = nil,
     heroAway: Double?,
     heroHome: Double?,
     sport sportKey: String?
@@ -324,6 +332,7 @@ nonisolated func firstNamedSideNumber(
         home: oddsHome,
         servedAway: servedAway,
         servedHome: servedHome,
+        servedDraw: servedDraw,
         sport: sportKey
     ) {
         return fromOdds
@@ -333,6 +342,7 @@ nonisolated func firstNamedSideNumber(
         home: heroHome,
         servedAway: nil,
         servedHome: nil,
+        servedDraw: nil,
         sport: sportKey
     )
 }

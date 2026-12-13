@@ -556,7 +556,9 @@ final class FirstRunChecklist364ATests: XCTestCase {
         // Point 4 (2026-11-24 Fable): one word "follow" (never pins, saved, Add/Added, Save & back)
         XCTAssertTrue(signInSrc.contains("Keep what you follow on iPad, the web and a new phone"))
         XCTAssertFalse(signInSrc.lowercased().contains("your pins"))
-        XCTAssertTrue(viewSrc.contains("everything you follow lives in My Stuff."))
+        XCTAssertTrue(viewSrc.contains("Teams, cities, schools, or just type what you like. Everything you follow lives in My Stuff."))
+        XCTAssertFalse(viewSrc.contains("what you like \\u{2014}"))
+        XCTAssertFalse(viewSrc.contains("what you like —"))
         XCTAssertFalse(viewSrc.contains("all saved in My Stuff"))
         XCTAssertFalse(viewSrc.contains("Save & back"))
         XCTAssertFalse(viewSrc.contains("? \"Added\" : \"Add\""))
@@ -1175,7 +1177,8 @@ final class FirstRunChecklist364ATests: XCTestCase {
                 XCTAssertFalse(joined06.contains("or a plain note"))
                 XCTAssertFalse(joined06.contains("Confirm your follows"), "Point 1: sentence box stays off until Alex rules")
                 XCTAssertFalse(joined06.lowercased().contains("pick"), "First run must never print pick/picked: \(joined06)")
-                XCTAssertTrue(joined06.contains("everything you follow lives in My Stuff"))
+                XCTAssertTrue(joined06.contains("Everything you follow lives in My Stuff"))
+                XCTAssertFalse(joined06.contains("—"))
                 XCTAssertTrue(joined06.contains("Patriots"), "Point 3: Patriots must appear near the top on Boston lookup: \(joined06)")
                 XCTAssertTrue(joined06.contains("Revolution"), "Point 3: Revolution must appear near the top on Boston lookup: \(joined06)")
                 XCTAssertFalse(joined06.contains("Added"), "Point 4: never show Added pill")
@@ -1423,6 +1426,30 @@ final class FirstRunChecklist364ATests: XCTestCase {
         dynamicTypeSize: DynamicTypeSize = .large,
         sizeClass: UserInterfaceSizeClass = .compact
     ) async throws -> [String] {
+        try await renderOCRAndAccessibility(
+            view: view,
+            filename: filename,
+            exportDir: exportDir,
+            preloaded: preloaded,
+            width: width,
+            height: height,
+            colorScheme: colorScheme,
+            dynamicTypeSize: dynamicTypeSize,
+            sizeClass: sizeClass
+        ).ocrLines
+    }
+
+    private func renderOCRAndAccessibility<V: View>(
+        view: V,
+        filename: String,
+        exportDir: String,
+        preloaded: [String: PairedPlatformImage],
+        width: CGFloat,
+        height: CGFloat,
+        colorScheme: ColorScheme,
+        dynamicTypeSize: DynamicTypeSize = .large,
+        sizeClass: UserInterfaceSizeClass = .compact
+    ) async throws -> (ocrLines: [String], accessibilityTexts: [String]) {
         let uiStyle: UIUserInterfaceStyle = colorScheme == .dark ? .dark : .light
         let uiSizeClass: UIUserInterfaceSizeClass = sizeClass == .regular ? .regular : .compact
         let uiCategory: UIContentSizeCategory = switch dynamicTypeSize {
@@ -1486,12 +1513,13 @@ final class FirstRunChecklist364ATests: XCTestCase {
             try png.write(to: dirURL.appendingPathComponent(filename))
         }
 
-        guard let cg = image.cgImage else { return [] }
+        guard let cg = image.cgImage else { return ([], OCRTestAccessibility.texts(in: container.view)) }
         let req = VNRecognizeTextRequest()
         req.recognitionLevel = .accurate
         req.usesLanguageCorrection = false
         try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
-        return (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+        let ocr = (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+        return (ocr, OCRTestAccessibility.texts(in: container.view))
     }
 
     /// Opt-in live-network end-to-end verification on simulator (`RUN_LIVE_364A_E2E=1`)
@@ -2284,7 +2312,7 @@ final class FirstRunChecklist364ATests: XCTestCase {
         try FileManager.default.createDirectory(atPath: outDir, withIntermediateDirectories: true)
 
         for (scheme, tag) in [(ColorScheme.light, "light"), (ColorScheme.dark, "dark")] {
-            let ocr = try await renderAndOCR(
+            let captured = try await renderOCRAndAccessibility(
                 view: FirstRunExploreSetsStepView364A(
                     sets: sampleSets,
                     selectedSlugs: .constant(["us-elections"])
@@ -2295,13 +2323,25 @@ final class FirstRunChecklist364ATests: XCTestCase {
                 width: 390,
                 height: 760,
                 colorScheme: scheme
-            ).joined(separator: " ")
+            )
+            let ocr = captured.ocrLines.joined(separator: " ")
+            let a11y = captured.accessibilityTexts.joined(separator: " ")
+            let combinedWords = ocr + " " + a11y
 
-            let lower = ocr.lowercased()
-            XCTAssertFalse(lower.contains("pick"), "Explore sets rendered 'pick' at \(tag): \(ocr)")
-            XCTAssertTrue(ocr.contains("Following"), "Selected set missing 'Following' at \(tag): \(ocr)")
-            XCTAssertTrue(ocr.contains("Tap to follow"), "Unselected set missing 'Tap to follow' at \(tag): \(ocr)")
-            XCTAssertTrue(ocr.contains("Done (1 followed)"), "Button missing 'Done (1 followed)' at \(tag): \(ocr)")
+            XCTAssertFalse(ocr.contains("\u{2026}"), "Explore sets truncated at \(tag): \(ocr)")
+            XCTAssertFalse(combinedWords.lowercased().contains("pick"), "Explore sets rendered 'pick' at \(tag): ocr=\(ocr) a11y=\(a11y)")
+            XCTAssertTrue(
+                OCRTestText.contains(ocr, phrase: "Following") || a11y.contains("Following"),
+                "Selected set missing 'Following' at \(tag): ocr=\(ocr) a11y=\(a11y)"
+            )
+            XCTAssertTrue(
+                OCRTestText.contains(ocr, phrase: "Tap to follow") || a11y.contains("Tap to follow"),
+                "Unselected set missing 'Tap to follow' at \(tag): ocr=\(ocr) a11y=\(a11y)"
+            )
+            XCTAssertTrue(
+                OCRTestText.contains(ocr, phrase: "Done (1 followed)") || a11y.contains("Done (1 followed)"),
+                "Button missing 'Done (1 followed)' at \(tag): ocr=\(ocr) a11y=\(a11y)"
+            )
         }
     }
 

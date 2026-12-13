@@ -662,6 +662,7 @@ enum EventSportHeadlines12472 {
         numberStreams: Bool,
         ladderHome: Double? = nil,
         ladderAway: Double? = nil,
+        ladderUsesSportsbooks: Bool = false,
         gameMarkets: GameMarketsResponse? = nil,
         now: Date = Date()
     ) -> Model {
@@ -694,6 +695,7 @@ enum EventSportHeadlines12472 {
                 numberStreams: numberStreams,
                 ladderHome: ladderHome,
                 ladderAway: ladderAway,
+                ladderUsesSportsbooks: ladderUsesSportsbooks,
                 gameMarkets: gameMarkets,
                 now: now
             )
@@ -712,6 +714,7 @@ enum EventSportHeadlines12472 {
                 hasScore: hasScore,
                 ladderHome: ladderHome,
                 ladderAway: ladderAway,
+                ladderUsesSportsbooks: ladderUsesSportsbooks,
                 gameMarkets: gameMarkets,
                 now: now
             )
@@ -775,6 +778,7 @@ enum EventSportHeadlines12472 {
         numberStreams: Bool,
         ladderHome: Double?,
         ladderAway: Double?,
+        ladderUsesSportsbooks: Bool = false,
         gameMarkets: GameMarketsResponse?,
         now: Date
     ) -> Model {
@@ -1065,6 +1069,7 @@ enum EventSportHeadlines12472 {
         hasScore: Bool,
         ladderHome: Double?,
         ladderAway: Double?,
+        ladderUsesSportsbooks: Bool = false,
         gameMarkets: GameMarketsResponse?,
         now: Date
     ) -> Model {
@@ -1124,6 +1129,7 @@ enum EventSportHeadlines12472 {
             hasScore: effectiveHasScore,
             ladderHome: ladderHome,
             ladderAway: ladderAway,
+            ladderUsesSportsbooks: ladderUsesSportsbooks,
             now: now
         ) : nil
         var awayProjCell = liveProjNumbers?.away ?? ""
@@ -2270,7 +2276,7 @@ enum EventSportHeadlines12472 {
         if numberStreams {
             if shares.contains(where: { $0 < 0.0095 || $0 > 0.9905 }) {
                 let formatted = shares.map { p -> String in
-                    if p < 0.0095 { return "<1%" }
+                    if p < 0.0095 { return belowOnePercent }
                     if p > 0.9905 { return ">99%" }
                     return String(format: "%.1f%%", p * 100.0)
                 }
@@ -2510,6 +2516,7 @@ enum EventSportHeadlines12472 {
         hasScore: Bool,
         ladderHome: Double?,
         ladderAway: Double?,
+        ladderUsesSportsbooks: Bool = false,
         now: Date = Date()
     ) -> AdmittedHeadlineProjection? {
         guard hasScore,
@@ -2525,6 +2532,9 @@ enum EventSportHeadlines12472 {
         case .withheld, .notLive:
             return nil
         case .absent:
+            guard !(ladderUsesSportsbooks && LiveProjectedFinal2920.liveDetailWithholdsBooksProjection(event)) else {
+                return nil
+            }
             guard vocab.scoreboardCountsTheUnit, !vocab.unit.isEmpty,
                   let away = ladderAway, let home = ladderHome,
                   away.isFinite, home.isFinite, away > 0, home > 0,

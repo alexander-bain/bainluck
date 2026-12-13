@@ -53,8 +53,8 @@ final class TheEventPageReadsOneDisplayClock9483Tests: XCTestCase {
     func testNoFreshnessReaderReadsTheTickOrTheWallClockDirectly() throws {
         let text = try page()
         XCTAssertFalse(text.contains("now: tick.date"), "a minute tick reaches a reader only through displayNow")
-        XCTAssertEqual(text.components(separatedBy: "now: displayNow(tick.date)").count - 1, 3,
-                       "the chart's currentness, its settled decline and the headline phase")
+        XCTAssertEqual(text.components(separatedBy: "now: displayNow(tick.date)").count - 1, 4,
+                       "the chart's ended-without-result gate, currentness, settled decline and headline phase")
         XCTAssertFalse(text.contains("now: Date())"), "no reader takes the wall clock inline")
         XCTAssertTrue(text.contains("homeShort: names.home, awayShort: names.away, now: displayNow())"),
                       "the NBA ladders' eligibility reads the display clock")

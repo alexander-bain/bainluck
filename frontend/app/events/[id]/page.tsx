@@ -110,6 +110,7 @@ const PlayerPropsDashboard = dynamic(() => import("@/components/PlayerPropsDashb
 // one would paint a skeleton in the one slot the page is supposed to answer first.
 import PropDivergenceRail from "@/components/PropDivergenceRail";
 import OriginBackControl from "@/components/OriginBackControl";
+import ReminderStoryAnswerCard from "@/components/ReminderStoryAnswerCard";
 import { gameOrigin } from "@/lib/futuresReturnOrigin";
 const SpecialEventMarkets = dynamic(() => import("@/components/SpecialEventMarkets"), { ssr: false });
 const MarketBrowser = dynamic(() => import("@/components/event/MarketBrowser"), { ssr: false });
@@ -134,7 +135,7 @@ const PropsSection = dynamic(() => import("@/components/event/PropsSection"), { 
 import type { PropMark } from "@/components/event/PropsSection";
 import { indexPropRowsByScriptKey, verifyScriptGrade } from "@/lib/propGrade";
 import { isChildTitleMark } from "@/lib/propFamily";
-import { groupPlayerPropsWithCoverage, type BoxScorePlayer } from "@/lib/playerPropsGrouping";
+import { countDrawnPlayerProps, groupPlayerPropsWithCoverage, type BoxScorePlayer } from "@/lib/playerPropsGrouping";
 import { dropScriptRowsTheFoldDraws, isKnownPregameForScript } from "@/lib/pregamePropsScript10340";
 import { countOf } from "@/lib/plural";
 import LoadingSpinner from "@/components/LoadingSpinner";
@@ -219,6 +220,8 @@ import {
 } from "@/lib/eventState";
 import type { ActiveChartPoint } from "@/lib/types";
 import { PinIcon } from "@/components/PinButton";
+import PageShareControl from "@/components/PageShareControl";
+import { buildEventPageShareSentence } from "@/lib/share";
 import { teamShortNames } from "@/lib/teamShortName";
 import { heroPrintedPair } from "@/components/EventHeroProbabilityPair";
 import { useTenthsOptIn } from "@/lib/tenthsOptIn";
@@ -232,6 +235,7 @@ import {
 } from "@/lib/blendObservationClock";
 import { createFoldedRefetchScheduler, takeFreshRead } from "@/lib/foldedRefetchScheduler";
 import { chartRevisionRefreshKey } from "@/lib/chartRevisionRefresh";
+import { checkAndRecordFunnelReturn, recordFunnelStep } from "@/lib/funnelCount";
 import {
   SPORT_KEY_TO_LEAGUE_PATH,
   hasAnyWinProbData,
@@ -918,6 +922,8 @@ export default function EventPage({ params }: EventPageProps) {
   useEffect(() => {
     if (event && isSharedLink && !hasTrackedSharedOpen.current) {
       hasTrackedSharedOpen.current = true;
+      recordFunnelStep("E", "arrived");
+      checkAndRecordFunnelReturn("E");
       track("shared_link_open", {
         content_type: "event",
         item_id: event.id,
@@ -1953,11 +1959,17 @@ export default function EventPage({ params }: EventPageProps) {
   // `17 – 28` (Kalshi ladders). `eventPageProjectedPair` hands the page the
   // card's pair whenever the card would print one, and the ladders' otherwise;
   // every gate below still applies to whichever it returns.
+  const booksSittingOutLiveBlend =
+    isLive &&
+    ((event?.hero_probability_source === "blend" && event?.hero_sportsbook_count === 0) ||
+      (event?.current_odds?.projected_home_score === null &&
+        event?.current_odds?.projected_away_score === null));
   const projectedFinalPair = eventPageProjectedPair({
     odds: event?.current_odds,
     sportKey: event?.sport,
     commenceTime: event?.commence_time,
     isLive,
+    booksSittingOut: booksSittingOutLiveBlend,
     ladderPair: historyData?.pm_spread_data?.projected_final,
   });
   // Ruling 240: A (#12992):
@@ -2978,6 +2990,55 @@ export default function EventPage({ params }: EventPageProps) {
     />
   );
 
+  const headlineModel = resolveEventPageHeadline199({
+    event,
+    effectivelyLive,
+    isLive,
+    isFinished,
+    isSuspended,
+    venueVoided,
+    venueSettledSentence,
+    stoppageLabel,
+    sourceStoppageLabel: sourceStoppage,
+    silentWithinLive,
+    startClock,
+    pregameStateLabel: startBadgeLabel(
+      hasStarted,
+      gameCountdown,
+      serverHeldPastKickoff(
+        event?.status,
+        event?.commence_time,
+        undefined,
+        event?.started_without_result,
+        event?.authority_not_started,
+      ),
+      playedBeforeClock,
+      withinTipoffGrace,
+    ),
+    liveClockLabel,
+    bestHomeScore,
+    bestAwayScore,
+    heroScorePairPresent,
+    heroScoreIsStoppageFiller,
+    projectedPairRaw: projectedFinalPair,
+    projectedPairAdmitted:
+      heroProjectedHome !== null && heroProjectedAway !== null,
+    homeProb,
+    servedAwayProb,
+    homePct,
+    servedAwayPct,
+    probSourceLabel,
+    tenthsOptIn,
+    settledWinnerSide: settledOutcome?.winnerSide ?? null,
+    gameMarkets:
+      servedGameMarkets?.event_id === event.id
+        ? {
+            game_question_matrix: servedGameMarkets.game_question_matrix,
+            other: servedGameMarkets.other,
+          }
+        : null,
+  });
+
   return (
     <ErrorBoundary fallback={
       <ErrorMessage
@@ -3140,6 +3201,8 @@ export default function EventPage({ params }: EventPageProps) {
         )}
       </div>
 
+      <ReminderStoryAnswerCard pathname={`/events/${eventId}`} />
+
       <div
         data-testid="event-desktop-two-col-shell"
         className="flex flex-col gap-3 lg:grid lg:grid-cols-[minmax(0,1.36fr)_minmax(404px,1fr)] xl:grid-cols-[minmax(0,1.52fr)_minmax(448px,1fr)] lg:gap-6 lg:items-start"
@@ -3150,54 +3213,7 @@ export default function EventPage({ params }: EventPageProps) {
       <SectionErrorBoundary label="The score and probability" resetKey={event}>
       <EventPageHeadline199
         event={event}
-        model={resolveEventPageHeadline199({
-          event,
-          effectivelyLive,
-          isLive,
-          isFinished,
-          isSuspended,
-          venueVoided,
-          venueSettledSentence,
-          stoppageLabel,
-          sourceStoppageLabel: sourceStoppage,
-          silentWithinLive,
-          startClock,
-          pregameStateLabel: startBadgeLabel(
-            hasStarted,
-            gameCountdown,
-            serverHeldPastKickoff(
-              event?.status,
-              event?.commence_time,
-              undefined,
-              event?.started_without_result,
-              event?.authority_not_started,
-            ),
-            playedBeforeClock,
-            withinTipoffGrace,
-          ),
-          liveClockLabel,
-          bestHomeScore,
-          bestAwayScore,
-          heroScorePairPresent,
-          heroScoreIsStoppageFiller,
-          projectedPairRaw: projectedFinalPair,
-          projectedPairAdmitted:
-            heroProjectedHome !== null && heroProjectedAway !== null,
-          homeProb,
-          servedAwayProb,
-          homePct,
-          servedAwayPct,
-          probSourceLabel,
-          tenthsOptIn,
-          settledWinnerSide: settledOutcome?.winnerSide ?? null,
-          gameMarkets:
-            servedGameMarkets?.event_id === event.id
-              ? {
-                  game_question_matrix: servedGameMarkets.game_question_matrix,
-                  other: servedGameMarkets.other,
-                }
-              : null,
-        })}
+        model={headlineModel}
         isPinned={eventIsPinned}
         pinDisabled={isMaxReached && !eventIsPinned}
         onPinToggle={() => togglePin(eventId)}
@@ -3262,6 +3278,24 @@ export default function EventPage({ params }: EventPageProps) {
       )}
 
       </SectionErrorBoundary>
+
+      <PageShareControl
+        path={`/events/${event.id}`}
+        contentType="event"
+        itemId={event.id}
+        title={`${event.away_team} vs ${event.home_team}`}
+        shareSentence={buildEventPageShareSentence(headlineModel, {
+          awayLabel: heroShortNames.away,
+          homeLabel: heroShortNames.home,
+          isFinished,
+          winnerName: settledOutcome?.winnerName ?? null,
+          isDrawResult:
+            event.hero_settled_result === "draw" ||
+            headlineModel.rows.some((row) => row.role === "draw" && row.won === true),
+          suppressForecast: isSuspended || venueSettledSentence !== null,
+        })}
+        sourceSection="event_page"
+      />
 
       {/* Win Probability Chart */}
       {/* UX-P055: per-section boundaries. The children below are deliberately
@@ -3714,10 +3748,27 @@ export default function EventPage({ params }: EventPageProps) {
               <DuringPlayerPropsMatrix key={event.id} data={duringPlayerProps} />
             </SectionErrorBoundary>}
 
-            {gameMarkets.player_props.length > 0 && <SectionErrorBoundary label="Player props" resetKey={gameMarkets}>
+            {gameMarkets.player_props.length > 0 && (() => {
+              const foldBoxScore = event.box_score_data as { players?: BoxScorePlayer[] } | null | undefined;
+              const drawnPropsCount = countDrawnPlayerProps({
+                playerProps: gameMarkets.player_props,
+                other: gameMarkets.other,
+                homeTeam: event.home_team,
+                awayTeam: event.away_team,
+                homeColor: effectiveHomePrimary,
+                awayColor: effectiveAwayPrimary,
+                boxScorePlayers:
+                  foldBoxScore?.players != null && foldBoxScore.players.length > 0
+                    ? foldBoxScore.players
+                    : null,
+              });
+              const headingPropsCount =
+                drawnPropsCount > 0 ? drawnPropsCount : gameMarkets.player_props.length;
+              return (
+            <SectionErrorBoundary label="Player props" resetKey={gameMarkets}>
             <details open={!duringPlayerProps} className="group bg-surface-card rounded-card shadow-card overflow-hidden p-4">
               <summary className="cursor-pointer select-none px-4 sm:px-5 py-3 text-[13px] font-semibold text-text-primary marker:content-none">
-                All {countOf(gameMarkets.player_props.length, "prop", "props")}
+                All {countOf(headingPropsCount, "prop", "props")}
                 <span className="ml-1.5 text-[11px] font-normal text-text-muted group-open:hidden">
                   show
                 </span>
@@ -3739,7 +3790,9 @@ export default function EventPage({ params }: EventPageProps) {
                 boxScore={event.box_score_data}
               />
             </details>
-            </SectionErrorBoundary>}
+            </SectionErrorBoundary>
+              );
+            })()}
             </div>
           )}
 

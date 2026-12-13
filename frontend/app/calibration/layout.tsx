@@ -22,6 +22,13 @@ export const metadata: Metadata = {
     // `openGraph` — see `lib/shareCard.ts`.
     images: defaultShareCard(),
   },
+  twitter: {
+    card: "summary_large_image",
+    title: "Accuracy — Bain Luck",
+    description:
+      "How accurate are prediction markets? Calibration analysis across hundreds of thousands of resolved outcomes.",
+    images: defaultShareCard().map((c) => c.url),
+  },
 };
 
 export default function CalibrationLayout({

@@ -111,8 +111,8 @@ class TestTheSnapshotCoversWhatItClaimsTo:
         earlier file's override. Anchored on the four ceilings because those are
         the ones a reader can check against the module in one glance.
         """
-        assert _RATE_LIMIT_PRISTINE["ANON_RATE_LIMIT"] == "60/minute"
-        assert _RATE_LIMIT_PRISTINE["AUTH_RATE_LIMIT"] == "120/minute"
+        assert _RATE_LIMIT_PRISTINE["ANON_RATE_LIMIT"] == "180/minute"
+        assert _RATE_LIMIT_PRISTINE["AUTH_RATE_LIMIT"] == "240/minute"
         assert _RATE_LIMIT_PRISTINE["ADMIN_RATE_LIMIT"] == "300/minute"
         assert _RATE_LIMIT_PRISTINE["TRUSTED_RATE_LIMIT"] == "600/minute"
 
@@ -156,11 +156,11 @@ class TestEveryTestStartsFromThePristineModule:
     """
 
     def _check_then_wreck(self):
-        assert rate_limit_module.ANON_RATE_LIMIT == "60/minute", (
+        assert rate_limit_module.ANON_RATE_LIMIT == "180/minute", (
             "this test inherited a lowered anonymous ceiling from whatever ran "
             "before it — the conftest reset is not restoring between tests."
         )
-        assert rate_limit_module._ANON_MAX == 60
+        assert rate_limit_module._ANON_MAX == 180
         assert rate_limit_module._RL_CHECK_TIMEOUT == 0.6
         assert rate_limit_module._async_rl_unavailable is False, (
             "the async-redis latch arrived already set, so this test would have "

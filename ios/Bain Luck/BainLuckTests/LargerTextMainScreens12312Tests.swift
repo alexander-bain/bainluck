@@ -390,14 +390,7 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
             lines.append(contentsOf: try ocrLines(in: image))
         }
         let joined = lines.joined(separator: " | ")
-        let normalized = joined
-            .replacingOccurrences(of: "- | ", with: "")
-            .replacingOccurrences(of: "- ", with: "")
-            .replacingOccurrences(of: " | ", with: " ")
-            .replacingOccurrences(of: "\u{0422}PC", with: "TPC")
-            .replacingOccurrences(of: "Maclntyre", with: "MacIntyre")
-            .replacingOccurrences(of: "\\s*/\\s*", with: " / ", options: .regularExpression)
-            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+        let normalized = OCRTestText.normalize(joined)
         print("12312_OCR[\(name)] (w=\(measuredWidth.map { String(format: "%.1f", $0) } ?? "viewport")): \(joined)")
         if captureOnly { return }
 
@@ -420,7 +413,7 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
         }
         for token in requiredTokens {
             XCTAssertTrue(
-                normalized.localizedCaseInsensitiveContains(token),
+                OCRTestText.contains(normalized, phrase: token, caseInsensitive: true),
                 "\(name): missing '\(token)' in OCR: \(joined)",
                 file: file,
                 line: line

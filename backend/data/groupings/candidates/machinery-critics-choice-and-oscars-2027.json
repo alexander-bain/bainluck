@@ -9,18 +9,18 @@
     "sibling"
   ],
   "level": "member",
-  "kicker": "ENTERTAINMENT · AWARDS",
-  "name": "Critics Choice & 2027 Oscars",
+  "kicker": "ENTERTAINMENT · CRITICS CHOICE VS. OSCARS",
+  "name": "Critics Choice vs. Oscars",
   "category": "entertainment",
   "tag": "ENTERTAINMENT",
-  "section_title": "Director & Supporting Contenders",
+  "section_title": "Best Picture: Critics Choice vs. Oscars",
   "footer": "",
   "rule": {
     "producer": "container_machinery",
     "refusal": "all-or-nothing",
     "materialize": "read-time",
-    "card_rows": 2,
-    "card_section_key": "director_and_supporting",
+    "card_rows": 5,
+    "card_section_key": "best_picture_vs_oscars",
     "suppress_card_photo": true,
     "card_image_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/e/ed/Empty_concert_hall_in_Katowice_%28Unsplash%29.jpg/960px-Empty_concert_hall_in_Katowice_%28Unsplash%29.jpg",
     "card_image_alt": "Red velvet seats and wood-paneled acoustic balcony inside a concert hall",
@@ -29,6 +29,40 @@
     "card_image_license": "CC0 1.0 Public Domain",
     "card_image_source_page": "https://commons.wikimedia.org/wiki/File:Empty_concert_hall_in_Katowice_(Unsplash).jpg",
     "sections": [
+      {
+        "key": "best_picture_vs_oscars",
+        "title": "Best Picture: Critics Choice vs. Oscars",
+        "note": "Each film's Critics Choice Best Picture chance paired beside its Academy Award Best Picture chance.",
+        "atom_query": {
+          "kind": "paired_stage",
+          "set_id": "critics-choice-vs-oscars-best-picture",
+          "stage_1_tokens": [
+            "critics",
+            "choice",
+            "best",
+            "picture",
+            "2027"
+          ],
+          "stage_2_tokens": [
+            "oscar",
+            "best",
+            "picture",
+            "2027"
+          ],
+          "stage_2_exclude_tokens": [
+            "nominee",
+            "nominees"
+          ],
+          "stage_1_label": "Critics Choice",
+          "stage_2_label": "Oscars",
+          "stage_1_settled_yes_label": "Won",
+          "stage_1_settled_no_label": "Did not win",
+          "subtitle": "Each film's chance at the Critics Choice Awards, beside its chance at the Oscars.",
+          "settled_subtitle": "Who won at the Critics Choice Awards, beside each film's chance at the Oscars.",
+          "min_items": 2,
+          "max_items": 8
+        }
+      },
       {
         "key": "director_and_supporting",
         "title": "Director & Supporting Contenders",

@@ -33,13 +33,19 @@ final class HeadlineStyleTable199Tests: XCTestCase {
     }
 
     /// The Live Activity labels its columns with the page's words in each phase
-    /// (`EventSportHeadlines12472`): before `Chance`, during `Score` and `Now`,
-    /// after `Final`. No score column before kickoff.
+    /// (`EventSportHeadlines12472`), with the optional projection column added by
+    /// #14543. No score column before kickoff.
     func testTheLiveActivityUsesThePagesColumnWordsInEachPhase() throws {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("BainLuckWidget/GameLiveActivity.swift")
         let view = try String(contentsOf: url, encoding: .utf8).filter { !$0.isWhitespace }
-        XCTAssertTrue(view.contains("case.before:Text(\"Chance\")"), "before: one Chance column")
+        let columns = try XCTUnwrap(view.range(of: "structGameActivityColumnLabels:View"))
+        let before = try XCTUnwrap(view.range(of: "case.before:", range: columns.upperBound..<view.endIndex))
+        let during = try XCTUnwrap(view.range(of: "case.during:", range: before.upperBound..<view.endIndex))
+        let pregame = view[before.upperBound..<during.lowerBound]
+        XCTAssertEqual(pregame.components(separatedBy: "Text(\"Chance\")").count - 1, 1)
+        XCTAssertTrue(pregame.contains("ifshowsInlineProjection{Text(reading.projectionColumnHeader)"))
+        XCTAssertFalse(pregame.contains("Text(\"Score\")"))
         XCTAssertTrue(view.contains("case.during:ifreading.showsScore{Text(\"Score\")"), "during: Score gated by showsScore (250-A)")
         XCTAssertTrue(view.contains("Text(\"Now\").lineLimit(1).fixedSize(horizontal:true,vertical:false).frame(minWidth:metrics.nowWidth"), "during: Now")
         XCTAssertTrue(view.contains("case.after:ifreading.hasPregame{Text(\"Pregame\")"), "after: Pregame (direction 209)")

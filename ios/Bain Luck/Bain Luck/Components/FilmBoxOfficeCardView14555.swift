@@ -13,6 +13,7 @@ struct FilmBoxOfficeCardView14555: View {
     @State private var selectedIndex: Int
     @State private var inspectedRangeIndex: Int?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.machineryPreloadedImages12288) private var preloadedImages
 
     init(
         data: FilmBoxOfficeCardData14555,
@@ -190,7 +191,48 @@ struct FilmBoxOfficeCardView14555: View {
         }
     }
 
+    @ViewBuilder
     private func posterBadge(for film: FilmBoxOfficeCardData14555) -> some View {
+        if let url = film.verifiedPosterURL {
+            Group {
+                if let preloaded = preloadedImages[url.absoluteString] {
+                    styledPosterImage(platformImage(preloaded))
+                } else {
+                    AsyncImage(url: url) { phase in
+                        switch phase {
+                        case .success(let image):
+                            styledPosterImage(image)
+                        default:
+                            monogramBadge(for: film)
+                        }
+                    }
+                }
+            }
+            .accessibilityHidden(true)
+        } else {
+            monogramBadge(for: film)
+        }
+    }
+
+    private func styledPosterImage(_ image: Image) -> some View {
+        image
+            .resizable()
+            .scaledToFill()
+            .frame(width: posterSize.width, height: posterSize.height, alignment: .top)
+            .background(DS.trackBg)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(DS.border, lineWidth: 1))
+    }
+
+    private func platformImage(_ img: PairedPlatformImage) -> Image {
+        #if canImport(UIKit)
+        return Image(uiImage: img)
+        #elseif canImport(AppKit)
+        return Image(nsImage: img)
+        #endif
+    }
+
+    private func monogramBadge(for film: FilmBoxOfficeCardData14555) -> some View {
         let p = film.posterPalette
         let topCol = Color(red: p.topRed, green: p.topGreen, blue: p.topBlue)
         let botCol = Color(red: p.bottomRed, green: p.bottomGreen, blue: p.bottomBlue)

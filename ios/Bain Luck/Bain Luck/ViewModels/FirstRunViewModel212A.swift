@@ -40,6 +40,8 @@ final class FirstRunViewModel212A: ObservableObject {
     @Published private(set) var isSearching: Bool = false
     @Published private(set) var isSlowSearch: Bool = false
     @Published private(set) var searchCompletedOnce: Bool = false
+    @Published private(set) var searchFailed: Bool = false
+    @Published private(set) var searchPartiallyFailed: Bool = false
     @Published private(set) var categoryInterests: [String: Double] = [:]
     @Published private(set) var isFinishing: Bool = false
     @Published private(set) var sentenceState: FirstRunSentenceState359A = .idle
@@ -48,7 +50,7 @@ final class FirstRunViewModel212A: ObservableObject {
 
     private let initialArrivedHeadline: String?
     private let discoverFeedLoader: FeedLoader
-    private let sportsFeedLoader: FeedLoader
+    private let sportsFeedLoader: FeedLoader?
     private let searchSuggestionsLoader: SearchSuggestionsLoader?
     private let searchLocationTeams: TeamSearchLoader
     private let searchTeamsByName: TeamSearchLoader
@@ -101,11 +103,11 @@ final class FirstRunViewModel212A: ObservableObject {
         self.shouldValidateServedExamples = validateServedExamplesOnLoad
             ?? (feedLoader == nil || searchLocationTeams != nil || searchTeamsByName != nil || searchGlobal != nil)
         self.discoverFeedLoader = feedLoader ?? {
-            try await APIClient.shared.fetchFeed(limit: 40, cacheTTL: 0).items
+            try await APIClient.shared.fetchFeed(limit: 40, cacheTTL: 60).items
         }
-        self.sportsFeedLoader = sportsFeedLoader ?? {
-            try await APIClient.shared.fetchFeed(limit: 20, mode: "sports", cacheTTL: 0).items
-        }
+        self.sportsFeedLoader = sportsFeedLoader ?? (feedLoader == nil ? {
+            try await APIClient.shared.fetchFeed(limit: 20, mode: "sports", cacheTTL: 60).items
+        } : nil)
         if let customSuggestions = searchSuggestionsLoader {
             self.searchSuggestionsLoader = customSuggestions
         } else if feedLoader != nil {
@@ -159,7 +161,7 @@ final class FirstRunViewModel212A: ObservableObject {
 
     // MARK: - Live Feed & Served Examples Load
 
-    func loadLivePairsIfNeeded(forceReload: Bool = false) async {
+    func loadLivePairsIfNeeded(forceReload: Bool = false, prefetchedItems: [FeedItem]? = nil) async {
         if !forceReload {
             guard !didStartInteraction else { return }
             if !pairs.isEmpty && !servedExamples.isEmpty { return }
@@ -169,12 +171,20 @@ final class FirstRunViewModel212A: ObservableObject {
         isLoadingPairs = pairs.isEmpty
         pairsLoadFailed = false
 
-        async let discTask: [FeedItem] = (try? await discoverFeedLoader()) ?? []
-        async let sportsTask: [FeedItem] = (try? await sportsFeedLoader()) ?? []
-        async let sugTask: [SearchSuggestionEntry212A] = (try? await searchSuggestionsLoader?()) ?? []
-
-        let (discItems, sportsItems, searchSugs) = await (discTask, sportsTask, sugTask)
-        let combined = discItems + sportsItems
+        let combined: [FeedItem]
+        if let prefetchedItems, !prefetchedItems.isEmpty {
+            combined = prefetchedItems
+        } else {
+            let discItems = (try? await discoverFeedLoader()) ?? []
+            let resolvedSports: [FeedItem]
+            if let sportsLoader = sportsFeedLoader {
+                resolvedSports = (try? await sportsLoader()) ?? []
+            } else {
+                resolvedSports = []
+            }
+            combined = discItems + resolvedSports
+        }
+        let searchSugs: [SearchSuggestionEntry212A] = (try? await searchSuggestionsLoader?()) ?? []
         let builtPairs = FirstRunPair212A.buildPairs(
             from: combined,
             arrivedHeadline: initialArrivedHeadline
@@ -204,33 +214,75 @@ final class FirstRunViewModel212A: ObservableObject {
         }
     }
 
-    /// Dynamically checks each candidate against the real follow-search endpoints
-    /// and keeps only topics that resolve at least one followable item within timeout.
+    private func validateSingleExampleCandidate(_ candidate: FirstRunExamplePrompt212A) async -> Bool {
+        let trimmed = candidate.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2 else { return false }
+
+        func hitCity() async -> Bool {
+            guard let loc = try? await searchLocationTeams(trimmed) else { return false }
+            return !Self.prioritizedCityTeams(loc, query: trimmed).isEmpty
+        }
+        func hitTeam() async -> Bool {
+            guard let teams = try? await searchTeamsByName(trimmed) else { return false }
+            return !FirstRunSuggestion212A.fromTeamSearchResults(teams).isEmpty
+        }
+        func hitGlobal() async -> Bool {
+            guard let global = try? await searchGlobal(trimmed) else { return false }
+            return !FirstRunSuggestion212A.fromEventSearchResponse(global, query: trimmed).isEmpty
+        }
+
+        // Check in preferred order per kind (short-circuiting on first hit) while falling through all three
+        // endpoints when earlier ones miss, matching `fetchTypeaheadSuggestions(query:)`'s accept/reject set
+        // identically without firing 3 concurrent requests per candidate.
+        switch candidate.kind {
+        case .city:
+            if await hitCity() { return true }
+            if await hitTeam() { return true }
+            return await hitGlobal()
+        case .school:
+            if await hitTeam() { return true }
+            if await hitGlobal() { return true }
+            return await hitCity()
+        case .subject:
+            if await hitGlobal() { return true }
+            if await hitTeam() { return true }
+            return await hitCity()
+        }
+    }
+
+    /// Dynamically checks each candidate in small batches of 2 against its matching
+    /// search endpoint so first-run warm-up never bursts the anonymous rate limit.
     func validateServedExamples(
         _ candidates: [FirstRunExamplePrompt212A],
         timeoutNs: UInt64? = nil
     ) async -> [FirstRunExamplePrompt212A] {
         guard !candidates.isEmpty else { return [] }
         let effectiveTimeout = timeoutNs ?? exampleValidationTimeoutNs
-        let kept = await withTaskGroup(of: (Int, FirstRunExamplePrompt212A?).self) { group in
-            for (idx, candidate) in candidates.enumerated() {
-                group.addTask { [weak self] in
-                    guard let self else { return (idx, nil) }
-                    let found = (try? await self.raceWithTimeout(nanoseconds: effectiveTimeout) {
-                        await self.fetchTypeaheadSuggestions(query: candidate.query)
-                    }) ?? []
-                    return (idx, found.isEmpty ? nil : candidate)
+        var accepted: [FirstRunExamplePrompt212A] = []
+        let batchSize = 2
+        for start in stride(from: 0, to: candidates.count, by: batchSize) {
+            let slice = Array(candidates[start..<min(start + batchSize, candidates.count)])
+            let batchAccepted = await withTaskGroup(of: (Int, FirstRunExamplePrompt212A?).self) { group in
+                for (offset, candidate) in slice.enumerated() {
+                    group.addTask { [weak self] in
+                        guard let self else { return (offset, nil) }
+                        let valid = (try? await self.raceWithTimeout(nanoseconds: effectiveTimeout) {
+                            await self.validateSingleExampleCandidate(candidate)
+                        }) ?? false
+                        return (offset, valid ? candidate : nil)
+                    }
                 }
-            }
-            var accepted: [(Int, FirstRunExamplePrompt212A)] = []
-            for await (idx, candidate) in group {
-                if let candidate {
-                    accepted.append((idx, candidate))
+                var rows: [(Int, FirstRunExamplePrompt212A)] = []
+                for await (offset, candidate) in group {
+                    if let candidate {
+                        rows.append((offset, candidate))
+                    }
                 }
+                return rows.sorted { $0.0 < $1.0 }.map(\.1)
             }
-            return accepted.sorted { $0.0 < $1.0 }.map(\.1)
+            accepted.append(contentsOf: batchAccepted)
         }
-        return kept
+        return accepted
     }
 
     // MARK: - Step 2A..2C Card Toggle & Next
@@ -366,12 +418,16 @@ final class FirstRunViewModel212A: ObservableObject {
             isSearching = false
             isSlowSearch = false
             searchCompletedOnce = false
+            searchFailed = false
+            searchPartiallyFailed = false
             sentenceState = .idle
             return
         }
 
         isSearching = true
         isSlowSearch = false
+        searchFailed = false
+        searchPartiallyFailed = false
         let delay = debounceNs
         debounceTask = Task { [weak self] in
             if delay > 0 {
@@ -401,21 +457,61 @@ final class FirstRunViewModel212A: ObservableObject {
             isSearching = true
             isSlowSearch = false
             searchCompletedOnce = false
+            searchFailed = false
+            searchPartiallyFailed = false
         }
         Task { [weak self] in
             await self?.performTypeahead(query: query)
         }
     }
 
-    func fetchTypeaheadSuggestions(query rawQuery: String) async -> [FirstRunSuggestion212A] {
+    func fetchTypeaheadOutcome(query rawQuery: String) async -> (suggestions: [FirstRunSuggestion212A], allFailed: Bool, anyFailed: Bool) {
         let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count >= 2 else { return [] }
+        guard trimmed.count >= 2 else { return ([], false, false) }
 
-        async let locTask: [TeamSearchResult] = (try? await searchLocationTeams(trimmed)) ?? []
-        async let nameTask: [TeamSearchResult] = (try? await searchTeamsByName(trimmed)) ?? []
-        async let globalTask: SearchResponse? = try? await searchGlobal(trimmed)
+        let locSearch = searchLocationTeams
+        let nameSearch = searchTeamsByName
+        let globalSearch = searchGlobal
 
-        let (locResults, nameResults, globalResponse) = await (locTask, nameTask, globalTask)
+        async let locTask: Result<[TeamSearchResult], Error> = {
+            do { return .success(try await locSearch(trimmed)) }
+            catch { return .failure(error) }
+        }()
+        async let nameTask: Result<[TeamSearchResult], Error> = {
+            do { return .success(try await nameSearch(trimmed)) }
+            catch { return .failure(error) }
+        }()
+        async let globalTask: Result<SearchResponse, Error> = {
+            do { return .success(try await globalSearch(trimmed)) }
+            catch { return .failure(error) }
+        }()
+
+        let (locRes, nameRes, globalRes) = await (locTask, nameTask, globalTask)
+
+        var anySuccess = false
+        var nonCancelFailure = false
+
+        let locResults: [TeamSearchResult]
+        switch locRes {
+        case .success(let v): locResults = v; anySuccess = true
+        case .failure(let e): locResults = []; if !DiscoverViewModel.isCancellation(e) { nonCancelFailure = true }
+        }
+
+        let nameResults: [TeamSearchResult]
+        switch nameRes {
+        case .success(let v): nameResults = v; anySuccess = true
+        case .failure(let e): nameResults = []; if !DiscoverViewModel.isCancellation(e) { nonCancelFailure = true }
+        }
+
+        let globalResponse: SearchResponse?
+        switch globalRes {
+        case .success(let v): globalResponse = v; anySuccess = true
+        case .failure(let e): globalResponse = nil; if !DiscoverViewModel.isCancellation(e) { nonCancelFailure = true }
+        }
+
+        guard anySuccess else {
+            return ([], nonCancelFailure, nonCancelFailure)
+        }
 
         var combined: [FirstRunSuggestion212A] = []
         let prioritizedCityTeams = Self.prioritizedCityTeams(locResults, query: trimmed)
@@ -433,7 +529,17 @@ final class FirstRunViewModel212A: ObservableObject {
             combined.append(contentsOf: FirstRunSuggestion212A.fromTeamSearchResults(nameResults))
         }
 
-        return FirstRunSuggestion212A.mergeDeduplicating(combined)
+        let deduped = FirstRunSuggestion212A.mergeDeduplicating(combined)
+        // #14911: a partial refusal/failure with zero surviving matches must never
+        // present as "Nothing found"; only an error-free empty response may do so.
+        if deduped.isEmpty && nonCancelFailure {
+            return ([], true, true)
+        }
+        return (deduped, false, nonCancelFailure)
+    }
+
+    func fetchTypeaheadSuggestions(query rawQuery: String) async -> [FirstRunSuggestion212A] {
+        await fetchTypeaheadOutcome(query: rawQuery).suggestions
     }
 
     func performTypeahead(query: String) async {
@@ -446,6 +552,8 @@ final class FirstRunViewModel212A: ObservableObject {
             isSearching = false
             isSlowSearch = false
             searchCompletedOnce = false
+            searchFailed = false
+            searchPartiallyFailed = false
             return
         }
         let searchId = UUID()
@@ -454,6 +562,8 @@ final class FirstRunViewModel212A: ObservableObject {
         isSearching = true
         isSlowSearch = false
         searchCompletedOnce = false
+        searchFailed = false
+        searchPartiallyFailed = false
 
         let thresholdNs = slowSearchThresholdNs
         slowSearchTask = Task { [weak self] in
@@ -467,16 +577,18 @@ final class FirstRunViewModel212A: ObservableObject {
             self.isSlowSearch = true
         }
 
-        let merged = await fetchTypeaheadSuggestions(query: trimmed)
+        let outcome = await fetchTypeaheadOutcome(query: trimmed)
         guard activeTypeaheadId == searchId,
               searchQuery.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed else { return }
 
         slowSearchTask?.cancel()
         slowSearchTask = nil
-        suggestions = merged
+        suggestions = outcome.suggestions
         isSearching = false
         isSlowSearch = false
-        searchCompletedOnce = true
+        searchFailed = outcome.allFailed
+        searchPartiallyFailed = !outcome.allFailed && outcome.anyFailed
+        searchCompletedOnce = !outcome.allFailed
     }
 
     private static func prioritizedCityTeams(_ results: [TeamSearchResult], query: String) -> [TeamSearchResult] {

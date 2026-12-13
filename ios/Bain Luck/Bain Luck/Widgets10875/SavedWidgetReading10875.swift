@@ -254,8 +254,15 @@ enum SavedWidgetReadingRules10875 {
                 shares = .game(away: away, home: pair.home)
             }
         } else {
-            // Draw-priced: the lone home number, rounded alone (#5271).
-            homeFigure = formatProbability(pair.home)
+            // Draw-priced: use served home integer when it is not a two-way
+            // complement pair (`#14707`), falling back to local rounding (#5271).
+            let servedDrawHome: Int? = {
+                guard let servedHome = shown.homeRenderedPercent else { return nil }
+                let isComplementPair = shown.drawRenderedPercent == nil
+                    && shown.awayRenderedPercent.map { $0 + servedHome == 100 } == true
+                return isComplementPair ? nil : servedHome
+            }()
+            homeFigure = formatProbability(pair.home, renderedPercent: servedDrawHome)
         }
 
         let phase: SavedWidgetReading10875.Phase
@@ -318,6 +325,7 @@ enum SavedWidgetReadingRules10875 {
         let home: Double?
         let awayRenderedPercent: Int?
         let homeRenderedPercent: Int?
+        var drawRenderedPercent: Int? = nil
         let isOpeningLine: Bool
     }
 
@@ -326,12 +334,12 @@ enum SavedWidgetReadingRules10875 {
             guard event.status != "live", !EventState.isFinished(event.status),
                   let home = event.heroProbability, home.isFinite, home > 0, home < 1 else { return nil }
             return HeroPair(away: event.heroProbabilityAway.flatMap { $0.isFinite ? $0 : nil }, home: home,
-                            awayRenderedPercent: nil, homeRenderedPercent: nil, isOpeningLine: true)
+                            awayRenderedPercent: nil, homeRenderedPercent: nil, drawRenderedPercent: nil, isOpeningLine: true)
         }
         guard let odds = event.currentOdds else { return nil }
         return HeroPair(away: odds.awayProbability, home: odds.homeProbability,
                         awayRenderedPercent: odds.awayRenderedPercent, homeRenderedPercent: odds.homeRenderedPercent,
-                        isOpeningLine: false)
+                        drawRenderedPercent: odds.drawRenderedPercent, isOpeningLine: false)
     }
 
     /// `EventDetailView.heroPairPercents`: the served integers BOTH OR NEITHER.

@@ -19,7 +19,7 @@ from typing import Optional
 
 # Preference keys — add new types here when new email categories are introduced.
 # All default to False (opt-in required).
-EMAIL_PREF_KEYS = frozenset({"digest", "bug_updates", "market_alerts"})
+EMAIL_PREF_KEYS = frozenset({"digest", "bug_updates", "market_alerts", "oddly_fun"})
 
 # Base URL for unsubscribe links
 _API_BASE_URL = os.environ.get("API_BASE_URL", "https://api.bainluck.com")
@@ -88,6 +88,12 @@ def get_default_email_preferences() -> dict:
     return {key: False for key in sorted(EMAIL_PREF_KEYS)}
 
 
+def public_email_preferences(existing: Optional[dict]) -> dict[str, bool]:
+    """Return public boolean email preference flags with defaults."""
+    prefs = existing if isinstance(existing, dict) else {}
+    return {key: bool(prefs.get(key, False)) for key in sorted(EMAIL_PREF_KEYS)}
+
+
 def merge_email_preferences(
     existing: Optional[dict], updates: dict
 ) -> dict:
@@ -115,7 +121,9 @@ def generate_unsubscribe_url(
               If None, unsubscribes from all email types.
     """
     base = f"{_API_BASE_URL}/api/unsubscribe?token={unsubscribe_token}"
-    if pref and pref in EMAIL_PREF_KEYS:
+    if pref is not None:
+        if not isinstance(pref, str) or pref not in EMAIL_PREF_KEYS:
+            raise ValueError(f"Unknown email preference scope: {pref!r}")
         base += f"&pref={pref}"
     return base
 

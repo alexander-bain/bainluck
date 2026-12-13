@@ -164,7 +164,7 @@ final class TeamPathDivisionRankAgreesWithTheRace10234Tests: XCTestCase {
         XCTAssertEqual(view.components(separatedBy: "TeamDivisionRace.pathRank(").count - 1, 1)
         XCTAssertFalse(view.contains("let rank = entry.rank"),
                        "the path row must not print the served rank directly")
-        XCTAssertEqual(view.components(separatedBy: "raceSettled = true").count - 1, 1,
-                       "the page must mark the race fetch settled exactly once")
+        XCTAssertEqual(view.components(separatedBy: "raceSettled = true").count - 1, 2,
+                       "the initial load and a successful retry must each mark the race fetch settled")
     }
 }

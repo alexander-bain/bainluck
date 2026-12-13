@@ -226,8 +226,8 @@ enum AnalyticsPrivacy {
         "push_opened",
         // Notifications, Live Activities & widgets (#13261 rows 11–13)
         "push_permission_result", "live_activity_action", "widget_open",
-        // Set hubs & game-page interactions (#13261 rows 9 & 10)
-        "collection_hub_action", "game_page_action",
+        // Set hubs, game-page interactions & shares (#13261 rows 9 & 10, #14758)
+        "collection_hub_action", "game_page_action", "share",
     ]
 
     /// Keys that must NEVER reach Firebase, even if some caller adds them. Raw
@@ -256,8 +256,8 @@ enum AnalyticsPrivacy {
         // Follow & pin (#13261)
         "relation_type",
         // Entities (opaque ids and categorical labels — joinable, not personal)
-        "event_id", "market_id", "item_id", "item_type", "result_type",
-        "sport", "category", "status", "entry_method", "range", "surface", "source",
+        "event_id", "market_id", "item_id", "item_type", "item_name", "result_type",
+        "sport", "category", "status", "entry_method", "range", "surface", "source", "source_section",
         // Auth / onboarding
         "method", "entry_point", "step", "step_name", "teams_count",
         "last_step_completed", "last_step_name",
@@ -335,6 +335,23 @@ enum AnalyticsPrivacy {
         guard let campaignIdPattern else { return false }
         let range = NSRange(value.startIndex..., in: value)
         return campaignIdPattern.firstMatch(in: value, options: [], range: range) != nil
+    }
+
+    private static let numericEntityIdPattern = try? NSRegularExpression(
+        pattern: "^[0-9]{1,16}$", options: []
+    )
+
+    /// Shape guard for entity ids (`"15327537"` or collection slug) so numeric IDs of 7+
+    /// digits and multi-word hyphenated slugs survive intact for `"share"` / `item_id`
+    /// while arbitrary free text is scrubbed.
+    static func isSafeEntityId(_ value: String) -> Bool {
+        if let numericEntityIdPattern {
+            let range = NSRange(value.startIndex..., in: value)
+            if numericEntityIdPattern.firstMatch(in: value, options: [], range: range) != nil {
+                return true
+            }
+        }
+        return isSafeSlug(value)
     }
 
     private static let slugPattern = try? NSRegularExpression(
@@ -457,6 +474,14 @@ enum AnalyticsPrivacy {
             if key == "slug" {
                 if let string = value as? String, isSafeSlug(string) {
                     out[key] = string
+                }
+                continue
+            }
+            if key == "item_id" {
+                if let string = value as? String {
+                    out[key] = isSafeEntityId(string) ? string : scrub(string)
+                } else if value is Int || value is NSNumber {
+                    out[key] = value
                 }
                 continue
             }

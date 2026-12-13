@@ -432,10 +432,16 @@ struct FeedView: View {
 
                 // #14515 (`584: B` #5 + `593`): futures shelf leaves the bottom on game nights;
                 // only leading shelf on a quiet day stays. Today ends cleanly with closing line + Search row.
+                // #15300: never draw an incomplete/short list as the whole list.
                 if case .content = state {
+                    let loadedCount = liveCount + upCount + happenedCount
+                    let isShortList = vm.siblingsPending || !vm.isGamesListComplete
                     dayFooterSection14515(
                         pill: selectedDayPill14515,
-                        count: liveCount + upCount + happenedCount
+                        count: loadedCount,
+                        truncated: isShortList,
+                        shortListTotal: (selectedCategory == "all") ? vm.serverGamesTotal : nil,
+                        showShortListNotice: !vm.siblingsPending && isShortList
                     )
                 }
             }
@@ -446,24 +452,55 @@ struct FeedView: View {
         #endif
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if vm.refreshFailed, state != .nothingToShow(refreshFailed: true) {
-                HStack(spacing: 8) {
-                    Image(systemName: "arrow.clockwise.circle")
-                        .foregroundStyle(DS.textSecondaryReadable)
-                    Text("Showing recent games — couldn't refresh")
-                        .font(.footnote)
-                        .foregroundStyle(DS.textSecondaryReadable)
-                    Spacer(minLength: 8)
-                    Button("Retry") {
-                        performExplicitReload14338()
+                let icon = Image(systemName: "wifi.exclamationmark")
+                    .font(.title3)
+                    .foregroundStyle(.orange)
+                let title = Text("Showing recent games")
+                    .font(.caption.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                let subtitle = Text("Couldn't refresh. Pull down or retry")
+                    .font(.caption2)
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .fixedSize(horizontal: false, vertical: true)
+                let retryButton = Button("Retry") {
+                    performExplicitReload14338()
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.blue)
+                .buttonStyle(.borderless)
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("sports-stale-retry-button")
+
+                Group {
+                    if dynamicTypeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                icon
+                                title
+                            }
+                            subtitle
+                            retryButton
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        HStack(spacing: 12) {
+                            icon
+                            VStack(alignment: .leading, spacing: 2) {
+                                title
+                                subtitle
+                            }
+                            Spacer(minLength: 8)
+                            retryButton
+                        }
                     }
-                    .font(.footnote.weight(.semibold))
-                    .buttonStyle(.borderless)
-                    .frame(minHeight: 44)
-                    .accessibilityIdentifier("sports-stale-retry-button")
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 4)
-                .background(Color.cardBackground)
+                .padding(.vertical, 8)
+                .background(
+                    Color.cardBackground
+                        .overlay(Color.orange.opacity(0.08))
+                )
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 .overlay(
                     RoundedRectangle(cornerRadius: 12)
@@ -472,6 +509,9 @@ struct FeedView: View {
                 .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
                 .padding(.horizontal)
                 .padding(.vertical, 6)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Showing recent games. Couldn't refresh.")
+                .accessibilityHint("Double-tap Retry to reload the latest games")
                 .accessibilityIdentifier("sports-stale-retry-banner")
                 .noteReviewPromptTrouble12304()
             }
@@ -711,9 +751,39 @@ struct FeedView: View {
     }
 
     @ViewBuilder
-    private func dayFooterSection14515(pill: SportsDayPill14515, count: Int, truncated: Bool = false) -> some View {
+    private func dayFooterSection14515(
+        pill: SportsDayPill14515,
+        count: Int,
+        truncated: Bool = false,
+        shortListTotal: Int? = nil,
+        showShortListNotice: Bool = false
+    ) -> some View {
         Section {
-            if let closingLine = SportsDayRow14515.closingLine(for: pill, count: count, truncated: truncated) {
+            if showShortListNotice {
+                HStack(spacing: 8) {
+                    Text(
+                        (shortListTotal ?? 0) > count
+                            ? "Showing \(count) of \(shortListTotal!) games"
+                            : "Couldn't load the full list"
+                    )
+                    .font(.footnote)
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    Button("Try again") {
+                        performExplicitReload14338()
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.blue)
+                    .buttonStyle(.borderless)
+                    .fixedSize(horizontal: true, vertical: false)
+                }
+                .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 6, trailing: 16))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("sports.shortListNotice")
+            } else if let closingLine = SportsDayRow14515.closingLine(for: pill, count: count, truncated: truncated) {
                 Text(closingLine)
                     .font(.footnote)
                     .foregroundStyle(DS.textSecondaryReadable)

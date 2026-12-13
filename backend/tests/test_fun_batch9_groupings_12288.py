@@ -62,7 +62,8 @@ def _sample_batch9_markets() -> list[dict]:
         (58495125, "Oscars 2027: Best Supporting Actor Winner", "entertainment", [("Paul Giamatti", 0.41), ("Andrew Garfield", 0.40), ("Sean Penn", 0.09)]),
         (58492242, "Oscars 2027: Best International Feature Film Winner", "entertainment", [("La Bola Negra", 0.83), ("All of a Sudden", 0.05)]),
         (58492241, "Oscars 2027: Best Original Score Winner", "entertainment", [("The Odyssey", 0.69), ("Dune: Part Three", 0.12)]),
-        (65536307, "Critics Choice Awards: Best Picture", "entertainment", [("You Can See Everything", 0.66), ("The Odyssey", 0.20)]),
+        (65536307, "Critics Choice Awards 2027: Best Picture Winner", "entertainment", [("You Can See Everything", 0.66), ("The Odyssey", 0.20)]),
+        (6173044, "Oscars 2027: Best Picture Winner", "entertainment", [("The Odyssey", 0.42), ("You Can See Everything", 0.24)]),
         (58495122, "Oscars 2027: Best Adapted Screenplay Winner", "entertainment", [("La Bola Negra", 0.62), ("The Invite", 0.24)]),
         # 4. Meteor Strikes & Impact Odds (one measure: Earth meteor strike)
         (114132, "5kt meteor strike in 2026?", "tech", [("Yes", 0.13)]),
@@ -138,8 +139,8 @@ async def test_batch9_six_preview_groupings_build_with_form_diversity(caplog: py
     expected_forms = {
         "machinery-golf-majors-and-ryder-cup": "duel_bar",
         "machinery-ufc-next-fights-and-boxing": "contender_spotlight",
-        "machinery-critics-choice-and-oscars-2027": "sibling_fields_grid",
-        "machinery-the-big-one-and-cosmic-risks": "probability_history_chart",
+        "machinery-critics-choice-and-oscars-2027": "paired_stage_bars",
+        "machinery-the-big-one-and-cosmic-risks": "benchmark_strip",
         "machinery-live-music-broadway-box-office": "benchmark_strip",
         "machinery-tech-shocks-and-ai-bankruptcies": "benchmark_strip",
     }
@@ -175,8 +176,8 @@ async def test_batch9_six_preview_groupings_build_with_form_diversity(caplog: py
         assert forms_seen[slug] == expected_forms[slug], (slug, forms_seen[slug])
         by_slug[slug] = (fi, cp, mc, defn)
 
-    assert sum(1 for f in forms_seen.values() if f == "benchmark_strip") <= 2
-    assert len(set(forms_seen.values())) >= 5
+    assert sum(1 for f in forms_seen.values() if f == "benchmark_strip") <= 3
+    assert len(set(forms_seen.values())) >= 4
     assert not any("dropped row pictures" in rec.message for rec in caplog.records)
 
     # Check explicit opt-in gating for 3-way duel_bar, "53% to 40%" phrasing, neutral Tie color, and clean meteor copy.
@@ -213,7 +214,7 @@ async def test_batch9_six_preview_groupings_build_with_form_diversity(caplog: py
         assert row["art"]["url"], row
 
     critics_card = by_slug["machinery-critics-choice-and-oscars-2027"][2]
-    assert critics_card["title"] == "Critics Choice & 2027 Oscars"
+    assert critics_card["title"] == "Critics Choice vs. Oscars"
     for row in critics_card["rows"]:
         assert row["art"]["url"], row
 

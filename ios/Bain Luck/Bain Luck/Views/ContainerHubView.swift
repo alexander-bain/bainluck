@@ -25,6 +25,8 @@ private enum ContainerHubThemeTokens {
 /// It stays in its caller's NavigationStack, so Back reveals the same StateObject
 /// and scroll binding rather than constructing a replacement hub.
 struct ContainerHubView: View {
+    static let unavailableMessage = "Nothing on this list right now."
+
     let displayName: String
     @StateObject private var vm: ContainerHubViewModel
     @Environment(\.firstRunChecklistStore364A) private var checklistStore
@@ -51,9 +53,13 @@ struct ContainerHubView: View {
             case .loading:
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             case .loaded(let presentation):
-                hub(presentation)
+                if presentation.response.state == .unavailable {
+                    status(Self.unavailableMessage, retry: false)
+                } else {
+                    hub(presentation)
+                }
             case .unavailable:
-                status("We couldn’t find this collection, or it isn’t available right now.", retry: false)
+                status(Self.unavailableMessage, retry: false)
             case .error(let message):
                 status(message, retry: true)
             }
@@ -68,7 +74,8 @@ struct ContainerHubView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     ShareLink(
                         item: shareURL,
-                        subject: Text(effectiveShareTitle)
+                        subject: Text(effectiveShareTitle),
+                        message: Text(effectiveShareSentence)
                     ) {
                         Image(systemName: "square.and.arrow.up")
                             .font(.system(size: 14))
@@ -91,7 +98,7 @@ struct ContainerHubView: View {
     }
 
     static func shareLinkURL(slug: String) -> URL {
-        URL(string: collectionShareURL(slug)) ?? bainLuckFallbackURL
+        URL(string: collectionShareURL(slug, surface: .page)) ?? bainLuckFallbackURL
     }
 
     private var shareURL: URL {
@@ -99,13 +106,25 @@ struct ContainerHubView: View {
     }
 
     private var effectiveShareTitle: String {
-        if case .loaded(let presentation) = vm.state,
-           let title = presentation.title?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !title.isEmpty {
-            return title
+        if case .loaded(let presentation) = vm.state {
+            if let short = presentation.response.container?.shortName?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !short.isEmpty {
+                return short
+            }
+            if let title = presentation.title?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !title.isEmpty {
+                return title
+            }
         }
         let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? "Bain Luck" : trimmed
+    }
+
+    private var effectiveShareSentence: String {
+        if case .loaded(let presentation) = vm.state {
+            return presentation.shareSentence
+        }
+        return formatMarketShareFallback656A(effectiveShareTitle)
     }
 
     private func recordShareOpened() {
@@ -207,7 +226,7 @@ struct ContainerHubView: View {
                 if let note = presentation.note {
                     Text(note)
                         .font(.subheadline)
-                        .foregroundStyle(hubTextSecondary)
+                        .foregroundStyle(isEmptyHub(presentation) ? hubTextPrimary : hubTextSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if presentation.response.edition?.isTheme == true, presentation.isPartial {
@@ -324,6 +343,16 @@ struct ContainerHubView: View {
                             }
                         }
                     }
+                }
+                if isEmptyHub(presentation) {
+                    if presentation.note == nil {
+                        Text(Self.unavailableMessage)
+                            .font(.subheadline)
+                            .foregroundStyle(hubTextPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Button("Back") { dismiss() }
+                        .buttonStyle(.borderedProminent)
                 }
                 if let pagerCount = presentation.pagerCountLabel {
                     Text(pagerCount)
@@ -474,9 +503,9 @@ struct ContainerHubView: View {
                     // than the Discover hero's current `nil -> 0%` treatment.
                     FuturesCardView(futures: feed)
                     if search.topOutcomes?.isEmpty != false {
-                        Text("Prices aren't available right now.").font(.caption).foregroundStyle(hubTextSecondary)
+                        Text("Probabilities aren't available right now.").font(.caption).foregroundStyle(hubTextSecondary)
                     } else if search.topOutcomes?.contains(where: { $0.probability == nil }) == true {
-                        Text("Some prices aren't available right now.").font(.caption).foregroundStyle(hubTextSecondary)
+                        Text("Some probabilities aren't available right now.").font(.caption).foregroundStyle(hubTextSecondary)
                     }
                 }
             }
@@ -492,15 +521,21 @@ struct ContainerHubView: View {
         })
     }
 
+    private func isEmptyHub(_ presentation: ContainerHubPresentation) -> Bool {
+        presentation.displaySections.isEmpty
+            && presentation.children.isEmpty
+            && vm.pairedMetricSets.isEmpty
+    }
+
     private func status(_ message: String, retry: Bool) -> some View {
         VStack(spacing: 16) {
-            Text(message).font(.subheadline).foregroundStyle(hubTextSecondary)
+            Text(message).font(.subheadline).foregroundStyle(hubTextPrimary)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
             if retry {
                 Button("Try Again") { Task { await vm.load() } }.buttonStyle(.borderedProminent)
             } else {
-                Button("Back to Discover") { dismiss() }.buttonStyle(.borderedProminent)
+                Button("Back") { dismiss() }.buttonStyle(.borderedProminent)
             }
         }
         .padding(24)

@@ -99,7 +99,7 @@ nonisolated struct SavedWidgetSubject10875: Codable, Hashable, Sendable {
 
     /// What a saved item is called before its own title has loaded, in the
     /// pin list's words (`SavedPin.fallbackTitle`).
-    var fallbackTitle: String { kind == .game ? "Saved game" : "Saved market" }
+    var fallbackTitle: String { kind == .game ? "Pinned game" : "Pinned market" }
 }
 
 nonisolated struct SavedWidgetSnapshot10875: Codable, Equatable, Sendable {

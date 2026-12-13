@@ -23,13 +23,13 @@ enum MacSearchResultAction10878: Hashable {
     static func actions(for route: Route) -> [MacSearchResultAction10878] {
         switch route {
         case .eventDetail(let id):
-            let link = eventShareURL(id)
+            let link = eventShareURL(id, surface: .menu)
             return [.copyLink(link), .share(shareURL(link)), .openInNewWindow(eventID: id)]
         case .futuresDetail(let id):
-            let link = futuresShareURL(id)
+            let link = futuresShareURL(id, surface: .menu)
             return [.copyLink(link), .share(shareURL(link))]
         case .containerHub(let slug, _):
-            let link = collectionShareURL(slug)
+            let link = collectionShareURL(slug, surface: .menu)
             return [.copyLink(link), .share(shareURL(link))]
         default:
             return []
@@ -54,5 +54,34 @@ enum MacSearchResultAction10878: Hashable {
 
     private static func shareURL(_ link: String) -> URL {
         URL(string: link) ?? bainLuckFallbackURL
+    }
+
+    static func trackCopyLink(for route: Route) {
+        switch route {
+        case .eventDetail(let id):
+            AnalyticsService.trackShareOpened(
+                contentType: OutgoingShareContentType14758.event.rawValue,
+                itemId: String(id),
+                method: "clipboard",
+                sourceSection: OutgoingShareSurface14758.menu.rawValue
+            )
+        case .futuresDetail(let id):
+            AnalyticsService.trackShareOpened(
+                contentType: OutgoingShareContentType14758.futures.rawValue,
+                itemId: String(id),
+                method: "clipboard",
+                sourceSection: OutgoingShareSurface14758.menu.rawValue
+            )
+        case .containerHub(let slug, let name):
+            AnalyticsService.trackShareOpened(
+                contentType: OutgoingShareContentType14758.collection.rawValue,
+                itemId: slug,
+                method: "clipboard",
+                itemName: name,
+                sourceSection: OutgoingShareSurface14758.menu.rawValue
+            )
+        default:
+            break
+        }
     }
 }

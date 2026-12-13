@@ -47,7 +47,7 @@ struct LiveUpdateStatusView: View {
                     .font(.caption2)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .foregroundStyle(.secondary)
+            .foregroundStyle(DS.textSecondaryReadable)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(status.accessibilityText)
             .accessibilityIdentifier("live-update-status")

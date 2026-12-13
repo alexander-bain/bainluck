@@ -244,20 +244,14 @@ def test_every_futures_outcome_insert_names_the_grade_pair():
         named = {kw.arg for kw in node.keywords if kw.arg}
         sites.append((node.lineno, named, any(kw.arg is None for kw in node.keywords)))
 
-    # The count is a TRIPWIRE, not bookkeeping: it forces a human to look at any
-    # new INSERT site rather than letting the per-site loop below quietly bless
-    # one. Four sites today — `_create_settled_market`, the poll's per-outcome
-    # upsert, (#3518) the poll's unpriced-outcome placeholder write, and (#3569)
-    # `_refresh_linked_game_books`, the bounded per-series pass that reaches
-    # linked games the frozen main scan never revisits. The fourth was READ
-    # before this number moved: it names `is_winner=None` and
-    # `resolution_source=None` for the same reason the third does — a placeholder
-    # for a leg nobody has called must be born ungraded, and the column's
-    # `DEFAULT false` would make an omission an affirmative loss. Raise it only
-    # after reading the new site; the assertions below are necessary and the
-    # count is what makes them get read.
-    assert len(sites) == 4, (
-        f"expected 4 futures_outcomes INSERT sites in kalshi.py, found {len(sites)} "
+    # Five sites today — `_create_settled_market`, the poll's per-outcome
+    # upsert, (#3518) the poll's unpriced-outcome placeholder write, (#3569)
+    # `_refresh_linked_game_books`, and (#15343) `_sync_added_options_for_event`.
+    # The fifth was READ before this number moved: it names `is_winner` and
+    # `resolution_source` explicitly from `graded_columns` with no splat, so a
+    # leg nobody has called is born ungraded rather than inheriting DEFAULT false.
+    assert len(sites) == 5, (
+        f"expected 5 futures_outcomes INSERT sites in kalshi.py, found {len(sites)} "
         f"at lines {[s[0] for s in sites]} — a new one must name is_winner and "
         "resolution_source explicitly, or it inherits the false default"
     )

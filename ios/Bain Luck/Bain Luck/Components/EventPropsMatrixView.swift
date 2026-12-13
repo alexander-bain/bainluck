@@ -266,12 +266,12 @@ struct EventPropsMatrixView: View {
                     let current = row.current.currentProbability(now: now)
                     let text = EventPropsMatrixLayout.cellText(row, now: now)
                     Text(text)
-                        .font(.subheadline.monospacedDigit())
+                        .font(row.current.hasNoRecentProbability ? .caption2 : .subheadline.monospacedDigit())
                         .fontWeight(current == nil ? .regular : .semibold)
                         .foregroundStyle(current == nil ? Color.secondary : Color.primary)
                         // #10236 — "No update" is two words in a cell sized for
                         // "39%": it wraps onto two lines rather than print "No upda…".
-                        .lineLimit(text == EventPropsMatrixLayout.staleCellText ? 2 : 1)
+                        .lineLimit(row.current.hasNoRecentProbability || text == EventPropsMatrixLayout.staleCellText ? 2 : 1)
                         .multilineTextAlignment(.center)
                     if let change = EventPropsMatrixLayout.changeText(row, now: now) {
                         Text(change)
@@ -491,18 +491,19 @@ struct EventPropsMatrixDetailView: View {
     @ViewBuilder
     private func comparison(_ row: DuringPropRow, current now: Double, clock: Date) -> some View {
         if let c = row.comparison, c.isComparable, let base = c.baseline?.probability, base.isFinite {
+            let change = EventPropsMatrixLayout.changeText(row, now: clock)
             HStack {
                 Text("Pregame \(formatProbability(base))")
                 Image(systemName: "arrow.right").font(.caption).accessibilityHidden(true)
                 Text("now \(formatProbability(now))")
                 Spacer()
-                if let change = EventPropsMatrixLayout.changeText(row, now: clock) {
+                if let change {
                     Text(change).monospacedDigit().foregroundStyle(.secondary)
                 }
             }
             .font(.subheadline)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Pregame \(EventPropsMatrixLayout.exactPercent(base)), now \(EventPropsMatrixLayout.exactPercent(now))")
+            .accessibilityLabel(EventPropsMatrixLayout.comparisonAccessibilityLabel(base: base, now: now, change: change))
         } else {
             Text("No pregame comparison")
                 .font(.subheadline)

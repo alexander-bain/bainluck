@@ -80,11 +80,47 @@ const EXEMPTIONS: Record<string, Exemption> = {
     },
   },
   "collections/[slug]/page.tsx": {
-    reason: "Server component (#13103); delegates all three hooks to CollectionPageClient.tsx.",
+    reason: "Legacy /collections/<slug> permanentRedirect to /containers/<slug> (#15382).",
+    validate: (src) => /\b(permanentRedirect|redirect)\(/.test(src),
+  },
+  "containers/[slug]/page.tsx": {
+    reason: "Server component (#15382 / #13103); delegates all three hooks to CollectionPageClient.tsx.",
     validate: (src, absPath) => {
       if (!/CollectionPageClient/.test(src)) return false;
       const sibling = path.join(path.dirname(absPath), "CollectionPageClient.tsx");
       return fs.existsSync(sibling) && fileHasAllHooks(fs.readFileSync(sibling, "utf8"));
+    },
+  },
+  "guess/page.tsx": {
+    reason: "Server component (#14649); delegates all three hooks to GuessPageClient.tsx.",
+    validate: (src, absPath) => {
+      if (!/GuessPageClient/.test(src)) return false;
+      const sibling = path.join(path.dirname(absPath), "GuessPageClient.tsx");
+      return fs.existsSync(sibling) && fileHasAllHooks(fs.readFileSync(sibling, "utf8"));
+    },
+  },
+  "guess/start/page.tsx": {
+    reason: "Server component (#15061); delegates all three hooks to StartPageClient.tsx.",
+    validate: (src, absPath) => {
+      if (!/StartPageClient/.test(src)) return false;
+      const sibling = path.join(path.dirname(absPath), "StartPageClient.tsx");
+      return fs.existsSync(sibling) && fileHasAllHooks(fs.readFileSync(sibling, "utf8"));
+    },
+  },
+  "guess/known-for-rodeo/page.tsx": {
+    reason: "Server component (#15415); delegates all three hooks to KnownForRodeo.tsx.",
+    validate: (src, absPath) => {
+      if (!/<KnownForRodeo\b/.test(src)) return false;
+      const client = path.join(path.dirname(absPath), "KnownForRodeo.tsx");
+      return fs.existsSync(client) && fileHasAllHooks(fs.readFileSync(client, "utf8"));
+    },
+  },
+  "guess/shared/page.tsx": {
+    reason: "Score links render the same instrumented GuessPageClient as /guess.",
+    validate: (src, absPath) => {
+      if (!/GuessPageClient/.test(src)) return false;
+      const client = path.resolve(path.dirname(absPath), "../GuessPageClient.tsx");
+      return fs.existsSync(client) && fileHasAllHooks(fs.readFileSync(client, "utf8"));
     },
   },
 };

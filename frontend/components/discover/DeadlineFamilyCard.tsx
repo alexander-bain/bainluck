@@ -11,6 +11,7 @@ import {
 import { wholePointFraction, type DeadlineFamilyCardModel } from "@/lib/discover/deadlineFamilyCard";
 import { resolveDiscoverFuturesVisual } from "@/lib/discover/discoverEntityVisual";
 import type { FeedFuturesData, FeedItem } from "@/lib/types";
+import type { ShareContentType } from "@/lib/share";
 import { BundleActionBar } from "./BundleActionBar";
 import { BundleHeader } from "./BundleHeader";
 import { chipCategory } from "./constants";
@@ -26,6 +27,9 @@ export interface DeadlineFamilyCardProps {
   setId?: string | null;
   positionIndex?: number;
   defaultExpanded?: boolean;
+  sharePath?: string | null;
+  shareContentType?: ShareContentType;
+  shareItemId?: string | null;
   onDismiss?: () => void;
 }
 
@@ -47,6 +51,9 @@ export function DeadlineFamilyCard({
   setId,
   positionIndex,
   defaultExpanded = false,
+  sharePath,
+  shareContentType,
+  shareItemId,
   onDismiss,
 }: DeadlineFamilyCardProps) {
   const [expanded, setExpanded] = useState(defaultExpanded);
@@ -386,6 +393,9 @@ export function DeadlineFamilyCard({
             ? null
             : rep.priceObservedAt
         }
+        sharePath={sharePath}
+        shareContentType={shareContentType}
+        shareItemId={shareItemId}
         onDismiss={onDismiss}
       />
     </article>

@@ -125,6 +125,7 @@ nonisolated struct CurrentOdds: Decodable, Sendable {
     // beside a derived one — the mismatched-pair trap `duelPercents` documents.
     var homeRenderedPercent: Int?
     var awayRenderedPercent: Int?
+    var drawRenderedPercent: Int? = nil
     let spread: Double?
     let homeSpread: Double?
     let overUnder: Double?
@@ -157,6 +158,12 @@ nonisolated struct CurrentOdds: Decodable, Sendable {
     /// #12616 — optional draw probability when a three-way match-winner reading
     /// carries an explicit draw share (never derived from `1 - home`).
     var drawProbability: Double? = nil
+
+    /// Call 298 (`#15527`): `withhold_live_projected_score` sets both sportsbook
+    /// projected score fields to `null` when live books sit out of the blend.
+    var hasClearedSportsbookScores: Bool {
+        projectedHomeScore == nil && projectedAwayScore == nil
+    }
 }
 
 /// `current_odds.live_projection`, field for field (#2920). The marked
@@ -277,6 +284,7 @@ nonisolated struct PrematchOdds: Decodable, Sendable {
     /// reading, so unlike `current_odds`' pair they may be printed beside it.
     let homeRenderedPercent: Int?
     let awayRenderedPercent: Int?
+    var drawRenderedPercent: Int? = nil
     /// The rung: `kalshi`, `polymarket` or `books`.
     let source: String?
     /// #12616 — optional draw probability when a three-way pre-match reading

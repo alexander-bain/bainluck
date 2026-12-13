@@ -133,6 +133,7 @@ enum EventPropsMatrixLayout {
     /// #10236 — what a cell prints for a quote too old to be current: no
     /// number, never the dash (which means no price exists).
     static let staleCellText = "No update"
+    static let noRecentProbabilityText = "No recent probability"
 
     /// The legend for ``staleCellText``, printed once under a grid that has one.
     static let staleLegend = "No update: no new probability for over 30 minutes"
@@ -141,6 +142,7 @@ enum EventPropsMatrixLayout {
     /// grade, or the dash.
     static func cellText(_ row: DuringPropRow, now: Date) -> String {
         if let p = row.current.currentProbability(now: now) { return formatProbability(p) }
+        if row.current.hasNoRecentProbability { return noRecentProbabilityText }
         if row.current.isStale(now: now) { return staleCellText }
         if row.current.isActualOnly {
             switch row.result?.hit {
@@ -218,6 +220,8 @@ enum EventPropsMatrixLayout {
                 let noun = abs(points) == 1 ? "point" : "points"
                 parts.append("\(points > 0 ? "up" : "down") \(abs(points)) \(noun) since pregame")
             }
+        } else if row.current.hasNoRecentProbability {
+            parts.append(noRecentProbabilityText)
         } else if row.current.isStale(now: now) {
             // #10236: the old number is not spoken as a current chance.
             parts.append("no recent probability update")
@@ -237,6 +241,17 @@ enum EventPropsMatrixLayout {
         return String(format: "%.1f%%", probability * 100)
     }
 
+    /// Bounded spoken comparison matching visible `formatProbability` + optional change (#14701 List 50).
+    @MainActor
+    static func comparisonAccessibilityLabel(base: Double, now: Double, change: String?) -> String {
+        let baseStr = formatProbability(base)
+        let nowStr = formatProbability(now)
+        if let change, !change.isEmpty {
+            return "Pregame \(baseStr), now \(nowStr), \(change)"
+        }
+        return "Pregame \(baseStr), now \(nowStr)"
+    }
+
     /// Which sources the chance comes from, by name. A source key the app
     /// cannot name is not printed (#4135).
     static func basisText(_ row: DuringPropRow) -> String? {
@@ -247,7 +262,7 @@ enum EventPropsMatrixLayout {
         }
         switch row.current.basis {
         case "blend_mean":
-            return names.count > 1 ? "Average of \(names.joined(separator: " and "))" : "Average of \(row.contributors.count) prices"
+            return names.count > 1 ? "Average of \(names.joined(separator: " and "))" : "Average of \(row.contributors.count) probabilities"
         case "single_source":
             return names.first
         default:

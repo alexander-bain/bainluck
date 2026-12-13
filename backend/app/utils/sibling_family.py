@@ -999,6 +999,9 @@ def _build_member_card(member: _SiblingMember) -> dict[str, Any]:
     }
     if member.is_graded and member.settled_winner:
         card["settled_winner"] = member.settled_winner
+    clean_subject = str(member.subject or "").strip()
+    if clean_subject:
+        card["short_label"] = clean_subject
     return card
 
 
@@ -1874,13 +1877,16 @@ def select_sibling_family(
         sec_members: list[dict[str, Any]] = []
         for pm in ordered_cohort:
             card = _build_member_card(pm)
-            entry = {
+            entry: dict[str, Any] = {
                 "type": MEMBER_MARKET,
                 "id": pm.market_id,
                 "destination": market_destination(pm.market_id),
                 "card": card,
                 "event_id": None,
             }
+            clean_subject = str(pm.subject or "").strip()
+            if clean_subject:
+                entry["short_label"] = clean_subject
             sec_members.append(entry)
             all_member_entries.append(entry)
             all_revision_ids.append(pm.market_id)
@@ -1971,6 +1977,7 @@ async def _load_markets_from_db(
 
     from app.models import FuturesMarket
     from app.routes.futures import withheld_price_outcome_ids_for_markets
+    from app.utils.futures_price_screen import project_dated_trade_market
 
     clean_group_id = str(group_id).strip() if group_id else None
     clean_title_ilike = str(title_ilike).strip() if title_ilike else None
@@ -2068,6 +2075,7 @@ async def _load_markets_from_db(
         ):
             continue
 
+        m = project_dated_trade_market(m, withheld.get(mid))
         outcomes_list = []
         for o in getattr(m, "outcomes", None) or ():
             outcome = {
@@ -2614,6 +2622,7 @@ def build_sibling_family_producer(
     return RoundupProducer(
         slug=slug,
         name=name,
+        short_name=str(definition.get("short_name") or "").strip() or None,
         kind=kind,
         category=category,
         section_title=section_title,

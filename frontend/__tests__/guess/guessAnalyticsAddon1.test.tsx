@@ -27,7 +27,7 @@ import ChanceGame from "@/app/guess/ChanceGame";
 import { KNOWN_EVENT_NAMES, sanitizeEvent } from "@/lib/analytics/sanitize";
 import { emptyEntry, fullGuess } from "@/lib/guess/engine";
 import { GUESS_PACK } from "@/lib/guess/pack";
-import { saveGame } from "@/lib/guess/storage";
+import { saveBetCheckAnswer, saveGame } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -133,6 +133,7 @@ describe("Daily game add-on item 1 — analytics contract & funnel step emission
   beforeEach(() => {
     mockTrackEvent.mockReset();
     window.localStorage.clear();
+    saveBetCheckAnswer("no");
     window.history.replaceState(null, "", "/guess");
     window.scrollTo = jest.fn();
     host = document.createElement("div");
@@ -303,7 +304,7 @@ describe("Daily game add-on item 1 — analytics contract & funnel step emission
     expect(trackedEventsOf("guess_game_finish")).toHaveLength(0);
   });
 
-  it("tracks step-end copy and native share failures vs successes", async () => {
+  it("tracks reveal copy and native share failures vs successes and omits step-share on step-end", async () => {
     const mockWriteText = jest.fn(async () => undefined);
     const mockShare = jest.fn(async () => undefined);
     Object.defineProperty(navigator, "clipboard", {
@@ -323,7 +324,7 @@ describe("Daily game add-on item 1 — analytics contract & funnel step emission
       packId: DAILY_PACK.id,
       groupCode: "",
       joinedGroups: [],
-      phase: "round",
+      phase: "reveal",
       index: DAILY_PACK.perRound - 1,
       turn: 0,
       here: [alex, sam],
@@ -348,37 +349,45 @@ describe("Daily game add-on item 1 — analytics contract & funnel step emission
     // Rejected clipboard/share must NOT emit guess_link_share
     mockWriteText.mockRejectedValueOnce(new Error("blocked"));
     mockShare.mockRejectedValueOnce(new Error("AbortError"));
-    const stepCopy = host.querySelector('[data-testid="step-share-panel-copy"]') as HTMLButtonElement;
-    const stepShare = host.querySelector('[data-testid="step-share-panel-share"]') as HTMLButtonElement;
+    const revealCopy = host.querySelector('[data-testid="reveal-send-game-panel-copy"]') as HTMLButtonElement;
+    const revealShare = host.querySelector('[data-testid="reveal-send-game-panel-share"]') as HTMLButtonElement;
     await act(async () => {
-      stepCopy.click();
-      stepShare.click();
+      revealCopy.click();
+      revealShare.click();
     });
     await flushUi(1);
     expect(trackedEventsOf("guess_link_share")).toHaveLength(0);
 
-    // Resolved copy & share emit once each with step_end
+    // Resolved copy & share emit once each with card_reveal
     await act(async () => {
-      stepCopy.click();
-      stepShare.click();
+      revealCopy.click();
+      revealShare.click();
     });
     await flushUi(1);
     expect(trackedEventsOf("guess_link_share")).toEqual([
       {
         guess_day: "2026-11-28",
         share_method: "copy",
-        share_surface: "step_end",
+        share_surface: "card_reveal",
         has_group: false,
         is_legacy_pack: false,
       },
       {
         guess_day: "2026-11-28",
         share_method: "native_share",
-        share_surface: "step_end",
+        share_surface: "card_reveal",
         has_group: false,
         is_legacy_pack: false,
       },
     ]);
+
+    const nextBtn = host.querySelector('[data-testid="next-button"]') as HTMLButtonElement;
+    await act(async () => {
+      nextBtn.click();
+    });
+    await flushUi(1);
+    expect(host.querySelector('[data-testid="step-end"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="step-share"]')).toBeNull();
 
     const roundBtn = host.querySelector('[data-testid="round-button"]') as HTMLButtonElement;
     await act(async () => {
@@ -447,11 +456,8 @@ describe("Daily game add-on item 1 — analytics contract & funnel step emission
     });
 
     await advanceReveal(host);
-    const roundBtn = host.querySelector('[data-testid="round-button"]') as HTMLButtonElement;
-    await act(async () => {
-      roundBtn.click();
-    });
-    await flushUi();
+    // Call 257 (#15273 Block 11): card 15 reveal transitions straight to results with no round stop.
+    expect(host.querySelector('[data-testid="round-button"]')).toBeNull();
 
     const finishes = trackedEventsOf("guess_game_finish");
     expect(finishes).toHaveLength(1);

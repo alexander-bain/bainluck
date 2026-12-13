@@ -170,6 +170,12 @@ export interface GamePack {
    * lucky one. A set without this list lets the Coin flip for itself.
    */
   coinTaps?: (number | null)[];
+  /**
+   * What Pure Luck guesses on each slider card, by card (null for a tap). Drawn
+   * once when the day's set is built (#15085, Call 212). Sets without this list
+   * fall back to the middle of each slider.
+   */
+  coinSliders?: (number | null)[];
   topics: string[];
   cards: PackCard[];
 }

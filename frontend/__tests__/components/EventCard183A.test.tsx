@@ -301,9 +301,9 @@ describe("EventCard183A unified web game card (#12616, Rulings 199, 200-B, 201)"
       "A win locks Lions into the NFC #1 seed entering Thanksgiving.",
     );
 
-    const saveBtn = host.querySelector('button[aria-label="Save game"]') as HTMLButtonElement | null;
-    expect(saveBtn).not.toBeNull();
-    act(() => saveBtn!.click());
+    const pinBtn = host.querySelector('button[aria-label="Pin game"]') as HTMLButtonElement | null;
+    expect(pinBtn).not.toBeNull();
+    act(() => pinBtn!.click());
     expect(onPin).toHaveBeenCalledTimes(1);
   });
 

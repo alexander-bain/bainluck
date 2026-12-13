@@ -70,6 +70,7 @@ export const TOURNAMENT_SHARE_REVALIDATE_SECONDS = 300;
 export interface TournamentShareBoardRow {
   display_name?: string | null;
   probability?: number | null;
+  state?: string | null;
 }
 
 export interface TournamentShareBoard {
@@ -333,6 +334,44 @@ function payloadIsStale(source: TournamentShareSource, now: number): boolean {
  * beneath it is the defect that split implementation produces, so there is one
  * implementation and both readers take it.
  */
+function boardWinners(board: TournamentShareBoard): string[] {
+  const winners: string[] = [];
+  for (const row of board.rows ?? []) {
+    if (!row) continue;
+    if ((row.state ?? "").trim().toLowerCase() !== "won") continue;
+    const name = cleanText(row.display_name);
+    if (name) winners.push(name);
+  }
+  return winners;
+}
+
+function decidedTournamentWinners(source: TournamentShareSource): string[] {
+  const boards = (source.boards ?? []).filter(
+    (board): board is TournamentShareBoard =>
+      board != null && (board.rows ?? []).some((row) => row != null),
+  );
+  if (boards.length === 0) return [];
+  const perBoard = boards.map(boardWinners);
+  if (perBoard.some((w) => w.length === 0)) return [];
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+  for (const group of perBoard) {
+    for (const name of group) {
+      if (!seen.has(name)) {
+        seen.add(name);
+        ordered.push(name);
+      }
+    }
+  }
+  return ordered;
+}
+
+function joinWinnerNames(names: string[]): string {
+  if (names.length <= 1) return names[0] ?? "";
+  if (names.length === 2) return `${names[0]} and ${names[1]}`;
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
 export interface TournamentShareFacts {
   /** The hub's own title, or `"Tournament"` when it has none. */
   name: string;
@@ -340,6 +379,8 @@ export interface TournamentShareFacts {
   venue: string | null;
   /** One front-runner per priced board, in board order. */
   leaders: BoardLeader[];
+  /** Settled champions in board order when every board with rows has a `won` row. */
+  winners?: string[];
 }
 
 export function tournamentShareFacts(
@@ -347,6 +388,7 @@ export function tournamentShareFacts(
   /** Injected so the staleness rule is testable without moving a clock. */
   now: number = Date.now()
 ): TournamentShareFacts {
+  const winners = decidedTournamentWinners(source);
   return {
     name: cleanText(source.title) ?? "Tournament",
     venue: cleanText(source.subtitle),
@@ -355,7 +397,8 @@ export function tournamentShareFacts(
     // Meadows, whatever the prices were doing when the body was built. Only the
     // numbers rot, so only the numbers are withheld, and both halves land on
     // the rung they already take for an unpriced hub.
-    leaders: payloadIsStale(source, now) ? [] : leaders(source),
+    leaders: winners.length > 0 || payloadIsStale(source, now) ? [] : leaders(source),
+    winners,
   };
 }
 
@@ -376,7 +419,14 @@ export function buildTournamentShareCopy(
   title: string;
   description: string;
 } {
-  const { name, venue, leaders: found } = tournamentShareFacts(source, now);
+  const { name, venue, leaders: found, winners = [] } = tournamentShareFacts(source, now);
+
+  if (winners.length > 0) {
+    return {
+      title: name,
+      description: truncateShareText(`${name}: ${joinWinnerNames(winners)} won.`),
+    };
+  }
 
   if (found.length === 0) {
     // No board this module will put a number on — every one is unpriced, or

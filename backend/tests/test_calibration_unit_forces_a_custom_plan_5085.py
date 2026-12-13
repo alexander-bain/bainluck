@@ -332,7 +332,16 @@ from app.tasks.calibration_main_build import UNIT_PLAN_CACHE_MODE
 #: the same cost #5355 named and NOT MEASURED for the same reason (ruling 134).
 #: The published predicate moves ``598e0ed8…`` -> ``ea3ef49d…`` and is declared
 #: to the gate as a narrowing succession; the version is not bumped.
-LIVE_INPUT_FINGERPRINT = "dc2df778434ef3322f0b124214589736"
+#:
+#: RE-ANCHORED for #14671 (final inline calibration copy): ``dc2df778…`` ->
+#: ``370cdb6c…``. Moved: ``compute_calibration_payload`` only, from rewording
+#: three inline disclosure strings (``writer_bar_filter.relation_to_liquidity_filter``,
+#: ``exclusion_symmetry.note``, ``heuristic_filter.rule``) — zero SQL or scoring
+#: changes. Both ``staged_unit_fingerprint`` (``5de54fd2…``) and
+#: ``population_predicate_fingerprint`` (``ea3ef49d…``) are unmoved, so no
+#: banked unit is discarded and no published population predicate changes; only
+#: an in-flight carried PHASE output is re-read.
+LIVE_INPUT_FINGERPRINT = "370cdb6c8e25c66b86c9bfd65708b56b"
 
 
 class _Db:

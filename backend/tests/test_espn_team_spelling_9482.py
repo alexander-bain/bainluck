@@ -194,8 +194,10 @@ def test_the_live_pass_respells_before_it_resolves_the_team():
     from app.tasks import espn_sync
 
     source = inspect.getsource(espn_sync._process_live_sport)
-    respell = source.index("apply_espn_respelling(event, ee, team_cache")
-    assert respell < source.index("await upsert_team_fn(session, event.home_team_name")
+    orient = source.index("team_ee = orient_espn_event_to_row(event, ee)")
+    respell = source.index("apply_espn_respelling(event, team_ee, team_cache")
+    upsert = source.index("await upsert_team_fn(session, event.home_team_name")
+    assert orient < respell < upsert
 
 
 class TestTheRepairPlan:

@@ -186,9 +186,10 @@ class TestControls:
         ]
 
     def test_a_field_with_withheld_members_stays_raw(self):
-        assert page_legs(NETFLIX_LEGS, field_complete=False) == [
-            p for _n, p in NETFLIX_LEGS
-        ]
+        # Call 299 (#15539): incomplete < 100% stays raw; > 100% caps to 100%.
+        under = [("a", 0.50), ("b", 0.40)]
+        assert page_legs(under, field_complete=False) == [0.50, 0.40]
+        assert sum(page_legs(NETFLIX_LEGS, field_complete=False)) == pytest.approx(1.0)
 
     def test_a_real_zero_stays_zero(self):
         page = page_legs(NASCAR_LEGS)

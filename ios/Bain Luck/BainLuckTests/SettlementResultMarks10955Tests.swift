@@ -287,9 +287,9 @@ final class SettlementResultMarks10955Tests: XCTestCase {
             chart.leg(name).map { "\($0.date.timeIntervalSince1970)|\($0.probability)|\($0.run)|\($0.standsAlone)" }
         }
         XCTAssertEqual(shape(settled, G.rams.name), shape(healthy, G.rams.name))
-        XCTAssertEqual(Set(healthy.leg(G.rams.name).map(\.run)), [0, 1], "the control has a real gap")
+        XCTAssertEqual(Set(healthy.leg(G.rams.name).map(\.run)), [0], "#11989 continuous run even across a ten-hour quiet stretch")
         XCTAssertEqual(settled.bridges.map(\.id), healthy.bridges.map(\.id))
-        XCTAssertEqual(settled.bridges.map(\.id), ["gap:Los Angeles Rams#1"])
+        XCTAssertTrue(settled.bridges.isEmpty, "#11989 continuous line emits zero dotted bridges")
         XCTAssertEqual(shape(settled, G.bills.name), shape(healthy, G.bills.name),
                        "the settled line's prices draw exactly as the healthy one's")
         XCTAssertTrue(healthy.marks.isEmpty && healthy.results.isEmpty)

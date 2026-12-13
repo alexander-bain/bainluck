@@ -7,14 +7,21 @@ nonisolated enum SearchCollectionRows {
         guard let discovery = response.collectionDiscovery else { return [] }
         var seen = Set<String>()
         return discovery.collections.compactMap { card in
-            guard let rawLeague = card.edition.league,
-                  let season = card.edition.season, season > 0,
-                  let league = ContainerDiscoveryLeague(rawValue: rawLeague) else { return nil }
-            let request = ContainerDiscoveryRequest(league: league, season: season)
-            guard let entry = request.entries(in: discovery, asOf: now).first(where: {
-                $0.collection.id == card.id && $0.collection.slug == card.slug
-            }), seen.insert(entry.id).inserted else { return nil }
-            return entry
+            if let rawLeague = card.edition.league,
+               let season = card.edition.season, season > 0,
+               let league = ContainerDiscoveryLeague(rawValue: rawLeague) {
+                let request = ContainerDiscoveryRequest(league: league, season: season)
+                guard let entry = request.entries(in: discovery, asOf: now).first(where: {
+                    $0.collection.id == card.id && $0.collection.slug == card.slug
+                }), seen.insert(entry.id).inserted else { return nil }
+                return entry
+            }
+            // #14657: also admit published non-sports/evergreen collections returned
+            // by Search (e.g. `theme_continuing` / `theme_edition`) while still
+            // refusing malformed sports-league cards.
+            guard ContainerDiscoveryRequest.isValidNonLeagueCollection(card, asOf: now),
+                  seen.insert(card.slug).inserted else { return nil }
+            return ContainerDiscoveryEntry(collection: card)
         }
     }
 

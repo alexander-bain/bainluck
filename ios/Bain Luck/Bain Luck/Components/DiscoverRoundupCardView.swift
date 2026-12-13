@@ -179,6 +179,43 @@ struct DiscoverRoundupCardView: View {
         }
     }
 
+    private func settledResultColor(for row: DiscoverRoundupRowModel) -> Color {
+        switch row.settledResultTone {
+        case .positive:
+            return isDark ? DS.emerald : DS.greenReadable
+        case .negative:
+            return secondaryReadableInk
+        case .neutral:
+            return primaryInk
+        }
+    }
+
+    private func settledResultValueView(
+        _ settledResult: String,
+        row: DiscoverRoundupRowModel,
+        subject: String,
+        numberSize: CGFloat,
+        spacing: CGFloat
+    ) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: spacing) {
+            Text(settledResult)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(settledResultColor(for: row))
+                .fixedSize(horizontal: false, vertical: true)
+            if let srcMark = SourceMarkButton(
+                row.sourceMark,
+                number: nil,
+                renderedPercent: nil,
+                subject: subject,
+                numberSize: numberSize,
+                compactRow: true,
+                showsTenths: false
+            ) {
+                srcMark.buttonStyle(.borderless)
+            }
+        }
+    }
+
     @ViewBuilder
     private func standardRowView(_ row: DiscoverRoundupRowModel) -> some View {
         let divDisplay = row.divisionDisplay
@@ -193,7 +230,34 @@ struct DiscoverRoundupCardView: View {
             ? (isDark ? Color.white.opacity(0.32) : DS.textMuted.opacity(0.65))
             : DS.blue
 
-        if let divDisplay, isUnpricedOrOut {
+        if let settledResult = row.settledResultLabel {
+            VStack(alignment: .leading, spacing: 4) {
+                if dynamicTypeSize.isAccessibilitySize || isNarrowTwoColumn {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(row.label)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(primaryInk)
+                            .fixedSize(horizontal: false, vertical: true)
+                        settledResultValueView(settledResult, row: row, subject: row.label, numberSize: 16, spacing: 6)
+                    }
+                } else {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(row.label)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(primaryInk)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 6)
+                        settledResultValueView(settledResult, row: row, subject: row.label, numberSize: 16, spacing: 4)
+                    }
+                }
+                if let callout = row.detailCallout {
+                    Text(callout)
+                        .font(.caption)
+                        .foregroundStyle(secondaryReadableInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        } else if let divDisplay, isUnpricedOrOut {
             VStack(alignment: .leading, spacing: 6) {
                 if dynamicTypeSize.isAccessibilitySize || isNarrowTwoColumn {
                     VStack(alignment: .leading, spacing: 2) {
@@ -342,26 +406,39 @@ struct DiscoverRoundupCardView: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    percentView(marker: row.marker, digits: row.digits, font: .headline)
-                    if let srcMark = SourceMarkButton(
-                        row.sourceMark,
-                        number: row.sourceMark?.state == .settled ? nil : row.rawProbability,
-                        renderedPercent: row.sourceMark?.state == .settled ? nil : row.renderedPercent,
-                        subject: row.opponentLabel ?? row.label,
-                        numberSize: 15,
-                        compactRow: true,
-                        showsTenths: row.digits.contains(".")
-                    ) {
-                        srcMark.buttonStyle(.borderless)
+                if let settledResult = row.settledResultLabel {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        settledResultValueView(
+                            settledResult,
+                            row: row,
+                            subject: row.opponentLabel ?? row.label,
+                            numberSize: 15,
+                            spacing: 4
+                        )
+                        Spacer(minLength: 0)
                     }
-                    Spacer(minLength: 0)
-                    if row.showsRowAgeMark,
-                       let mark = PriceAgeMarkView(observedAt: row.observedAt, cadence: row.cadence, now: now) {
-                        mark
+                } else {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        percentView(marker: row.marker, digits: row.digits, font: .headline)
+                        if let srcMark = SourceMarkButton(
+                            row.sourceMark,
+                            number: row.sourceMark?.state == .settled ? nil : row.rawProbability,
+                            renderedPercent: row.sourceMark?.state == .settled ? nil : row.renderedPercent,
+                            subject: row.opponentLabel ?? row.label,
+                            numberSize: 15,
+                            compactRow: true,
+                            showsTenths: row.digits.contains(".")
+                        ) {
+                            srcMark.buttonStyle(.borderless)
+                        }
+                        Spacer(minLength: 0)
+                        if row.showsRowAgeMark,
+                           let mark = PriceAgeMarkView(observedAt: row.observedAt, cadence: row.cadence, now: now) {
+                            mark
+                        }
                     }
+                    proportionalBar(fill: row.fill, barHeight: 5, barColor: DS.blue)
                 }
-                proportionalBar(fill: row.fill, barHeight: 5, barColor: DS.blue)
             }
         }
         .padding(10)

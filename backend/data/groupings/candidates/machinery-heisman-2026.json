@@ -1,0 +1,141 @@
+{
+  "slug": "machinery-heisman-2026",
+  "stage": "preview",
+  "look": "bars",
+  "membership": "computed-produced",
+  "kind": "roundup",
+  "relations": [
+    "same_event",
+    "sibling"
+  ],
+  "level": "member",
+  "kicker": "COLLEGE FOOTBALL",
+  "name": "Heisman Trophy",
+  "category": "football",
+  "tag": "COLLEGE FOOTBALL",
+  "section_title": "Heisman finalists",
+  "footer": "",
+  "rule": {
+    "producer": "container_machinery",
+    "refusal": "all-or-nothing",
+    "materialize": "read-time",
+    "valid_from": "2026-12-07T00:00:00-08:00",
+    "valid_until": "2026-12-13T00:00:00-08:00",
+    "require_fresh_members": true,
+    "card_rows": 3,
+    "card_section_key": "heisman_winner",
+    "suppress_card_photo": true,
+    "sections": [
+      {
+        "key": "heisman_winner",
+        "title": "Heisman finalists",
+        "item_noun": "finalists",
+        "note": "Each finalist’s chance to win. Players who share the trophy split the result.",
+        "atom_query": {
+          "kind": "markets",
+          "awards_ceremony": "heisman",
+          "awards_edition": 2026,
+          "awards_role": "lead",
+          "shape": "any",
+          "order_by": "lead_prob_desc",
+          "min_items": 1,
+          "max_items": 1,
+          "max_outcomes": 4,
+          "initial_visible_limit": 3,
+          "required_outcomes": [
+            "Devon Dampier",
+            "Gio Lopez",
+            "Darian Mensah",
+            "Jeremiah Smith"
+          ],
+          "allowed_outcomes": [
+            "Devon Dampier",
+            "Gio Lopez",
+            "Darian Mensah",
+            "Jeremiah Smith"
+          ]
+        }
+      },
+      {
+        "key": "heisman_conference",
+        "title": "Winner’s conference",
+        "item_noun": "conferences",
+        "note": "Which conference has the winner by Dec 26. A later award counts as Other.",
+        "atom_query": {
+          "kind": "markets",
+          "awards_ceremony": "heisman",
+          "awards_edition": 2026,
+          "awards_role": "conference",
+          "shape": "any",
+          "order_by": "lead_prob_desc",
+          "min_items": 1,
+          "max_items": 1,
+          "max_outcomes": 3,
+          "initial_visible_limit": 3,
+          "required_outcomes": [
+            "ACC",
+            "Big 12",
+            "Big Ten"
+          ],
+          "allowed_outcomes": [
+            "ACC",
+            "Big 12",
+            "Big Ten"
+          ]
+        }
+      },
+      {
+        "key": "heisman_class",
+        "title": "Winner’s year in school",
+        "item_noun": "years",
+        "note": "The winner’s year as listed by his school.",
+        "atom_query": {
+          "kind": "markets",
+          "awards_ceremony": "heisman",
+          "awards_edition": 2026,
+          "awards_role": "class",
+          "shape": "any",
+          "order_by": "lead_prob_desc",
+          "min_items": 1,
+          "max_items": 1,
+          "max_outcomes": 4,
+          "initial_visible_limit": 3,
+          "min_priced_outcomes": 2,
+          "required_outcomes": [
+            "Junior",
+            "Senior/Graduate"
+          ],
+          "allowed_outcomes": [
+            "Junior",
+            "Senior/Graduate"
+          ]
+        }
+      },
+      {
+        "key": "heisman_vote",
+        "title": "Every first-place vote",
+        "item_noun": "answers",
+        "note": "The chance that every voter puts the winner first.",
+        "atom_query": {
+          "kind": "markets",
+          "awards_ceremony": "heisman",
+          "awards_edition": 2026,
+          "awards_role": "vote",
+          "shape": "any",
+          "order_by": "lead_prob_desc",
+          "min_items": 1,
+          "max_items": 1,
+          "max_outcomes": 1,
+          "initial_visible_limit": 1,
+          "required_outcomes": [
+            "Yes"
+          ],
+          "allowed_outcomes": [
+            "Yes"
+          ]
+        }
+      }
+    ],
+    "card_subtitle": "Four finalists are up for college football’s top player award."
+  }
+}

@@ -17,9 +17,11 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import ChanceGame from "@/app/guess/ChanceGame";
+import GuessLoading from "@/app/guess/loading";
+import { alt as guessShareAlt } from "@/app/guess/opengraph-image";
+import * as guessPage from "@/app/guess/page";
 import { ALL_COPY_BANS, findBannedCopy, visibleTextFromHtml } from "@/lib/copyBans";
 import { GUESS_PACK } from "@/lib/guess/pack";
-import { defaultShareCard } from "@/lib/shareCard";
 
 jest.mock("@/hooks", () => ({
   usePageTracking: jest.fn(),
@@ -47,17 +49,53 @@ const PAGE_FILES = filesIn("app/guess");
 const LIB_FILES = filesIn("lib/guess");
 
 describe("/guess — the page", () => {
+  it("provides a first-paint loading status for navigation within the game routes", () => {
+    const html = renderToStaticMarkup(<GuessLoading />);
+    expect(html).toContain('role="status"');
+    expect(visibleTextFromHtml(html)).toContain("Loading the game");
+  });
+
+  it("revalidates /guess every 10 minutes for server examples and renders without a pack read", async () => {
+    const fetchSpy = jest.spyOn(globalThis, "fetch").mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ examples: [] }),
+    } as unknown as Response);
+    try {
+      expect(guessPage.dynamic).toBe("error");
+      expect(guessPage.revalidate).toBe(600);
+      expect(guessPage).not.toHaveProperty("generateMetadata");
+      const element = await guessPage.default();
+      expect(visibleTextFromHtml(renderToStaticMarkup(element))).toContain("Loading today");
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(String(fetchSpy.mock.calls[0]?.[0])).toContain("/api/guess/examples");
+      expect(
+        (fetchSpy.mock.calls[0]?.[1] as { next?: { revalidate?: number } } | undefined)?.next?.revalidate,
+      ).toBe(600);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it("is unlisted, with its own canonical address and an explicit share card", async () => {
     const { metadata } = await import("@/app/guess/layout");
     expect(metadata.robots).toEqual({ index: false, follow: false });
     expect(metadata.alternates).toEqual({ canonical: "/guess" });
     expect(metadata.openGraph?.url).toBe("/guess");
-    expect(metadata.openGraph?.images).toEqual(defaultShareCard());
-    expect(metadata.title).toBe("Guess the Chance");
+    expect(metadata.openGraph?.images).toEqual([
+      {
+        url: "/guess/opengraph-image",
+        width: 1200,
+        height: 630,
+        alt: guessShareAlt,
+      },
+    ]);
+    expect(metadata.twitter?.images).toEqual(["/guess/opengraph-image"]);
+    expect(metadata.title).toBe("Oddly Fun");
   });
 
   it("calls the three GA4 hooks above its first return", () => {
-    const code = stripComments(read("app/guess/page.tsx"));
+    const code = stripComments(read("app/guess/GuessPageClient.tsx"));
     const firstReturn = code.indexOf("return");
     for (const hook of ["usePageTracking(", "useScrollDepth(", "useEngagementTime("]) {
       const at = code.indexOf(hook);
@@ -77,13 +115,14 @@ describe("/guess — the page", () => {
     }
   });
 
-  it("reaches only /api/guess endpoints and touches no accounts, websockets, or external URLs", () => {
+  it("reaches only /api/guess endpoints (plus anonymous bug reports) and touches no accounts, websockets, or external URLs", () => {
     for (const file of [...PAGE_FILES, ...LIB_FILES]) {
       const code = stripComments(read(file));
       expect({ file, badProto: /XMLHttpRequest|sendBeacon|WebSocket/.test(code) }).toEqual({ file, badProto: false });
       const apiMatches = Array.from(code.matchAll(/\/api\/[a-zA-Z0-9_/-]*/g), (m) => m[0]);
       for (const route of apiMatches) {
-        expect(route.startsWith("/api/guess/")).toBe(true);
+        // #15010 (Decision 666: A): board-name reports reuse the existing anonymous bug-report route.
+        expect(route.startsWith("/api/guess/") || route === "/api/feedback/bug-report").toBe(true);
       }
       expect({ file, externalUrl: /https?:\/\/(?!localhost)/.test(code) }).toEqual({ file, externalUrl: false });
     }
@@ -102,26 +141,49 @@ describe("/guess — the page", () => {
   });
 
   it("follows the design system: light only, no hex colours, no inline colour", () => {
+    // Satori OG share pictures render outside the DOM/CSS custom-property tree
+    // and cannot read `var(--...)` tokens (matching app/opengraph-image.tsx and
+    // app/futures/[id]/opengraph-image.tsx). Only that file is exempt by name.
+    const OG_IMAGE_FILE = "app/guess/opengraph-image.tsx";
+    const hasDisallowedHex = (file: string, code: string) =>
+      file !== OG_IMAGE_FILE && /#[0-9a-fA-F]{3,8}\b/.test(code);
+
     for (const file of PAGE_FILES) {
       const code = stripComments(read(file));
       expect({ file, dark: /\bdark:/.test(code) }).toEqual({ file, dark: false });
-      expect({ file, hex: /#[0-9a-fA-F]{3,8}\b/.test(code) }).toEqual({ file, hex: false });
+      expect({ file, hex: hasDisallowedHex(file, code) }).toEqual({ file, hex: false });
       expect({ file, rgb: /\brgba?\(|\bhsla?\(/.test(code) }).toEqual({ file, rgb: false });
     }
+    // Negative control: the hex exemption belongs strictly to opengraph-image.tsx by name.
+    expect(hasDisallowedHex("app/guess/page.tsx", 'const c = "#111827";')).toBe(true);
+    expect(hasDisallowedHex(OG_IMAGE_FILE, 'const c = "#111827";')).toBe(false);
   });
 
   it("opens on a screen that asks for a name, says when the numbers were read, and passes the copy bans", async () => {
-    const Page = (await import("@/app/guess/page")).default;
-    const shellHtml = renderToStaticMarkup(<Page />);
-    const shellText = visibleTextFromHtml(shellHtml);
-    expect(shellText).toContain("Guess the Chance");
-    expect(findBannedCopy(shellText, ALL_COPY_BANS).map((h) => h.ban.id)).toEqual([]);
-    expect(shellText).not.toMatch(/\bquestions?\b/i);
+    const fetchSpy = jest.spyOn(globalThis, "fetch").mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ examples: [] }),
+    } as unknown as Response);
+    try {
+      const Page = (await import("@/app/guess/page")).default;
+      const shellHtml = renderToStaticMarkup(await Page());
+      const shellText = visibleTextFromHtml(shellHtml);
+      expect(shellText).toContain("Oddly Fun");
+      expect(findBannedCopy(shellText, ALL_COPY_BANS).map((h) => h.ban.id)).toEqual([]);
+      expect(shellText).not.toMatch(/\bquestions?\b/i);
+    } finally {
+      fetchSpy.mockRestore();
+    }
 
     const html = renderToStaticMarkup(<ChanceGame pack={GUESS_PACK} />);
     const text = visibleTextFromHtml(html);
-    expect(text).toContain("Guess the Chance");
-    expect(text).toContain("Who is playing on this phone?");
+    expect(text).toContain("Oddly Fun");
+    expect(text).toContain("Your name on the board (optional)");
+    expect(text).toContain(
+      "Guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.",
+    );
+    expect(text).not.toContain("Just for fun");
     expect(text).toContain(`Numbers as of ${GUESS_PACK.asOf}`);
     expect(html).toContain('data-testid="start-button"');
     expect(findBannedCopy(text, ALL_COPY_BANS).map((h) => h.ban.id)).toEqual([]);

@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import Charts
 
@@ -29,6 +30,7 @@ struct ProjectedFinalPointsChartView: View {
     /// never disagrees with the headline while the lines show one book's movement.
     var pageProjectedPair: (away: Int, home: Int)? = nil
     var renderExpandedBodyOnly: Bool = false
+    var onPeriodMarkersBuiltForTesting: (() -> Void)? = nil
 
     @State private var expanded = false
     // The card and the full-screen sheet open their details apart, so Done
@@ -36,6 +38,7 @@ struct ProjectedFinalPointsChartView: View {
     @State private var detailsShown = false
     @State private var expandedDetailsShown = false
     @State private var plotWidth: CGFloat = 0
+    @StateObject private var markerCache = GameStateMarkerCache14993()
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityDifferentiateWithoutColor) private var accessibilityDifferentiateWithoutColor
 
@@ -58,6 +61,19 @@ struct ProjectedFinalPointsChartView: View {
     /// The strip above the plot that holds the period chips, so a chip never
     /// sits on a line near the top of the scale.
     static let markerStripHeight: CGFloat = 16
+
+    /// #14826: standard-text fullscreen fills the available viewport without pushing
+    /// `"How to read this"` below the bottom edge, while allowing ScrollView when expanded.
+    static func fullscreenPlotHeight14826(
+        availableHeight: CGFloat,
+        isAccessibilitySize: Bool,
+        hasMarkers: Bool
+    ) -> CGFloat {
+        guard !isAccessibilitySize else { return expandedPlotHeight }
+        let strip = hasMarkers ? markerStripHeight : 0
+        let reservedChrome: CGFloat = 172
+        return max(240, availableHeight - reservedChrome - strip)
+    }
     static let axisTypeCeiling: DynamicTypeSize = .xxLarge
     static let expandSymbol = "arrow.up.left.and.arrow.down.right"
     /// Apple's minimum comfortable tap target.
@@ -65,10 +81,57 @@ struct ProjectedFinalPointsChartView: View {
 
     private var full: ProjectedFinalPointsSeries? { ProjectedFinalPointsSeries.build(input) }
 
+    private final class GameStateMarkerCache14993: ObservableObject {
+        private var lastMarkersPayload: [PeriodMarkerPayload]?
+        private var lastSportKey: String?
+        private var lastStart: Date?
+        private var lastEnd: Date?
+        private var lastPhase: ProjectedFinalPointsSeries.Phase?
+        private var lastFloor: Date?
+        private var cached: [GameStateMarker] = []
+
+        func markers(
+            payload: [PeriodMarkerPayload]?,
+            sportKey: String?,
+            series: ProjectedFinalPointsSeries,
+            floor: Date?,
+            onBuild: (() -> Void)?
+        ) -> [GameStateMarker] {
+            if lastMarkersPayload == payload,
+               lastSportKey == sportKey,
+               lastStart == series.start,
+               lastEnd == series.end,
+               lastPhase == series.phase,
+               lastFloor == floor {
+                return cached
+            }
+            let built = ProjectedFinalPointsChartView.gameStateMarkers(
+                payload,
+                sportKey: sportKey,
+                series: series,
+                floor: floor
+            )
+            onBuild?()
+            lastMarkersPayload = payload
+            lastSportKey = sportKey
+            lastStart = series.start
+            lastEnd = series.end
+            lastPhase = series.phase
+            lastFloor = floor
+            cached = built
+            return built
+        }
+    }
+
     var body: some View {
         if let full {
-            let markers = Self.gameStateMarkers(periodMarkers, sportKey: sportKey, series: full,
-                                                floor: input.kickoffAt ?? input.scoreObservationStartAt)
+            let markers = markerCache.markers(
+                payload: periodMarkers,
+                sportKey: sportKey,
+                series: full,
+                floor: input.kickoffAt ?? input.scoreObservationStartAt,
+                onBuild: onPeriodMarkersBuiltForTesting
+            )
             if renderExpandedBodyOnly {
                 fullscreenChart(full: full, markers: markers)
             } else {
@@ -96,18 +159,31 @@ struct ProjectedFinalPointsChartView: View {
     @ViewBuilder
     private func fullscreenChart(full: ProjectedFinalPointsSeries, markers: [GameStateMarker]) -> some View {
         NavigationStack {
-            Group {
-                if dynamicTypeSize.isAccessibilitySize {
-                    ScrollView {
-                        content(full: full, markers: markers, height: Self.expandedPlotHeight, details: $expandedDetailsShown, isExpandedSurface: true)
-                            .padding()
-                    }
-                } else {
-                    content(full: full, markers: markers, height: Self.expandedPlotHeight, details: $expandedDetailsShown, isExpandedSurface: true, fillsHeight: true)
-                        .padding()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            GeometryReader { proxy in
+                ScrollView {
+                    let plotHeight = Self.fullscreenPlotHeight14826(
+                        availableHeight: proxy.size.height,
+                        isAccessibilitySize: dynamicTypeSize.isAccessibilitySize,
+                        hasMarkers: !markers.isEmpty
+                    )
+                    content(
+                        full: full,
+                        markers: markers,
+                        height: plotHeight,
+                        details: $expandedDetailsShown,
+                        isExpandedSurface: true,
+                        fillsHeight: false
+                    )
+                    .padding()
+                    .frame(
+                        minWidth: proxy.size.width,
+                        maxWidth: .infinity,
+                        minHeight: dynamicTypeSize.isAccessibilitySize ? nil : proxy.size.height,
+                        alignment: .topLeading
+                    )
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .navigationTitle(Self.title)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -194,6 +270,8 @@ struct ProjectedFinalPointsChartView: View {
             }
             .tint(DS.blueReadable)
             .font(.caption)
+            .fixedSize(horizontal: false, vertical: true)
+            .layoutPriority(1)
         }
         // No implicit movement or animation, so there is nothing for Reduce Motion to stop.
         .accessibilityIdentifier("projected-final-points-10239")

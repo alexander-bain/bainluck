@@ -247,7 +247,7 @@ nonisolated struct BainLuckShortcuts10873: AppShortcutsProvider {
             phrases: [
                 "Open My Stuff in \(.applicationName)",
                 "Show My Stuff in \(.applicationName)",
-                "Show my saved markets in \(.applicationName)",
+                "Show my pinned markets in \(.applicationName)",
                 "Go to My Stuff in \(.applicationName)",
                 "\(.applicationName) My Stuff",
             ],

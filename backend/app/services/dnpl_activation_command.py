@@ -102,39 +102,19 @@ async def preview(
 
 
 async def _configured_preview(expected, primary, *, budgets=OperatorBudgets()):
-    from redis.asyncio import Redis
-    from redis.backoff import NoBackoff
-    from redis.retry import Retry
-    from sqlalchemy.engine import make_url
-    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-    from sqlalchemy.pool import NullPool
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+    from app.services.dnpl_operator_budget import open_operator_clients
 
     # No DATABASE_URL / REDIS_URL fallback: invocation must select its targets.
-    url = make_url(os.environ["DNPL_COMMAND_DATABASE_URL"])
-    if url.get_backend_name() not in ("postgres", "postgresql"):
-        raise ValueError("PostgreSQL required")
-    url = url.set(drivername="postgresql+asyncpg")
-    redis_url = os.environ["DNPL_COMMAND_REDIS_URL"]
-    engine = create_async_engine(
-        url,
-        poolclass=NullPool,
-        connect_args={
-            "timeout": max(READ_BUDGET_S, budgets.io_s),
-            "server_settings": {
-                "default_transaction_read_only": "on",
-                "statement_timeout": "150",
-                "lock_timeout": "150",
-            },
-        },
-    )
-    client = Redis.from_url(
-        redis_url,
-        decode_responses=True,
-        socket_timeout=budgets.io_s,
-        socket_connect_timeout=budgets.io_s,
-        retry=Retry(NoBackoff(), 0),
-    )
-    try:
+    raw_db_url = os.environ["DNPL_COMMAND_DATABASE_URL"]
+    raw_redis_url = os.environ["DNPL_COMMAND_REDIS_URL"]
+    async with open_operator_clients(
+        raw_db_url,
+        raw_redis_url,
+        budgets,
+        timeout_floor_s=READ_BUDGET_S,
+        read_only=True,
+    ) as (engine, client):
         result = await preview(
             OperatorAuthorityStore(
                 async_sessionmaker(engine, expire_on_commit=False), budgets
@@ -146,9 +126,6 @@ async def _configured_preview(expected, primary, *, budgets=OperatorBudgets()):
         )
         result["transport_budgets"] = asdict(budgets)
         return result
-    finally:
-        await client.aclose()
-        await engine.dispose()
 
 
 def main(argv=None) -> int:

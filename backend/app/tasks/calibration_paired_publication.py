@@ -166,11 +166,11 @@ def _policy() -> dict[str, Any]:
         "event_order": "commence_time_desc_event_id_desc",
         "scope": "recent_events_sample",
         "early_observation": (
-            "the standing eligible price 24 hours before the reported start, "
+            "the standing eligible probability 24 hours before the reported start, "
             "last confirmed no more than 12 hours before that instant"
         ),
         "final_observation": (
-            "the last eligible price before the reported start, last confirmed "
+            "the last eligible probability before the reported start, last confirmed "
             "no more than 6 hours before it — not an exact closing quote"
         ),
         "score": "brier",

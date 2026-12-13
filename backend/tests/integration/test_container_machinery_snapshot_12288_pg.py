@@ -935,6 +935,43 @@ async def _seed_all_candidates(session, now_dt: datetime) -> None:
         category="politics",
         outcomes=[("Yes", 0.06, 0.06)],
     )
+    # 8b. Celebrity Splits & Who Is Expecting (#14684, Decision 623: B)
+    await _add_market(
+        external_id="KXSPLIT-COUPLEA",
+        name="Will Jordan Reed and Avery Brooks divorce?",
+        category="entertainment",
+        outcomes=[("Yes", 0.31, 0.31)],
+    )
+    await _add_market(
+        external_id="KXSPLIT-COUPLEB",
+        name="Will Devon Cole and Riley Park split up?",
+        category="entertainment",
+        outcomes=[("Yes", 0.24, 0.24)],
+    )
+    await _add_market(
+        external_id="KXSPLIT-COUPLEC",
+        name="Will Morgan Hayes and Quinn Bennett get divorced?",
+        category="politics",
+        outcomes=[("Yes", 0.19, 0.19)],
+    )
+    await _add_market(
+        external_id="KXEXP-COUPLEA",
+        name="Will Hailey Sterling be pregnant next season?",
+        category="entertainment",
+        outcomes=[("Yes", 0.37, 0.37)],
+    )
+    await _add_market(
+        external_id="KXEXP-COUPLEB",
+        name="Will Cameron Blake and Skye Hart announce expecting a baby?",
+        category="culture",
+        outcomes=[("Yes", 0.26, 0.26)],
+    )
+    await _add_market(
+        external_id="KXEXP-COUPLEC",
+        name="Will Peyton Quinn give birth before autumn?",
+        category="politics",
+        outcomes=[("Yes", 0.18, 0.18)],
+    )
 
     # 9. #13097 Batch 2 fun preview groupings (Taylor Swift, Long Shots, Long-Awaited, Space & Mars)
     for mid, ext, name, cat, outs in (
@@ -954,7 +991,7 @@ async def _seed_all_candidates(session, now_dt: datetime) -> None:
         (108273, "KXSP-SPX", "Will SpaceX land anything successfully on Mars before 2030?", "tech", [("Yes", 0.24, 0.24)]),
         # 10. #12288 Batch 3 preview groupings (2026 Summed Up, Cast/Delayed/Cancelled, Stage & Cover, Musk Side Quests)
         (109517, "KXB3-SPOTART", "Top artist on Spotify in 2026?", "entertainment", [("Bad Bunny", 0.96, 0.96), ("Drake", 0.03, 0.03)]),
-        (109614, "KXB3-GOTY", "The Game Awards: Game of the Year", "entertainment", [("Grand Theft Auto VI", 0.92, 0.92), ("Resident Evil Requiem", 0.03, 0.03)]),
+        (109614, "KXGAMEAWARDS-2026", "The Game Awards: Game of the Year", "entertainment", [("Grand Theft Auto VI", 0.92, 0.92), ("Resident Evil Requiem", 0.03, 0.03)]),
         (109527, "KXB3-WRAPPED", "When will Spotify release 2026 Wrapped?", "entertainment", [("Before Dec 5, 2026", 0.88, 0.88), ("Before Dec 4, 2026", 0.87, 0.87)]),
         (109214, "KXB3-AVENGERS", "Avengers: Doomsday: Cast", "entertainment", [("Hugh Jackman as Wolverine?", 0.97, 0.97), ("Ryan Reynolds as Deadpool?", 0.96, 0.96)]),
         (59172754, "KXB3-DUNEAV", "Dune vs Avengers: Highest Rotten Tomatoes Score", "entertainment", [("Dune: Part Three", 0.84, 0.84), ("Avengers: Doomsday", 0.25, 0.25)]),
@@ -965,9 +1002,6 @@ async def _seed_all_candidates(session, now_dt: datetime) -> None:
         (109412, "KXB3-RYANAIR", "Will Elon purchase Ryanair?", "politics", [("Yes", 0.05, 0.05)]),
         (109633, "KXB3-SUPERMAN", "Next Superman film: Will Elon Musk be cast?", "entertainment", [("Yes", 0.05, 0.05)]),
         # 11. #12288 Batch 4 preview groupings (Game Awards, 2026-27 Championships, Unsolved Big Problems, AI & Big Tech)
-        (58399979, "PMB4-TGADIR", "The Game Awards: Best Game Direction", "entertainment", [("Grand Theft Auto VI", 0.84, 0.84), ("Control Resonant", 0.10, 0.10)]),
-        (58399941, "PMB4-TGANAR", "The Game Awards: Best Narrative", "entertainment", [("Grand Theft Auto VI", 0.79, 0.79), ("The Blood of Dawnwalker", 0.08, 0.08)]),
-        (58399980, "PMB4-TGAAUD", "The Game Awards: Best Audio Design", "entertainment", [("Grand Theft Auto VI", 0.72, 0.72), ("Ace Combat 8", 0.08, 0.08)]),
         (57792807, "PMB4-HEISMAN", "NCAA Football: 2026 Heisman Award Winner", "football", [("Jeremiah Smith", 0.63, 0.63), ("Darian Mensah", 0.17, 0.17)]),
         (66031970, "PMB4-NBAMVP", "NBA: 2026-27 MVP", "basketball", [("Victor Wembanyama", 0.39, 0.39), ("Luka Doncic", 0.38, 0.38)]),
         (70732924, "PMB4-UCL27", "UEFA Champions League: 2027 Champion", "soccer", [("Barcelona", 0.22, 0.22), ("Paris Saint-Germain", 0.18, 0.18)]),
@@ -983,6 +1017,22 @@ async def _seed_all_candidates(session, now_dt: datetime) -> None:
             external_id=ext,
             name=name,
             category=cat,
+            outcomes=outs,
+        )
+
+    for mid, ext, src, name, outs in (
+        (58321581, "797729", "polymarket", "The Game Awards: Game of the Year", [("Grand Theft Auto VI", 0.94, 0.94), ("Resident Evil Requiem", 0.03, 0.03), ("Studio Gamma", 0.02, 0.02)]),
+        (58399979, "800697", "polymarket", "The Game Awards: Best Game Direction", [("Grand Theft Auto VI", 0.84, 0.84), ("Control Resonant", 0.10, 0.10)]),
+        (58399941, "800698", "polymarket", "The Game Awards: Best Narrative", [("Grand Theft Auto VI", 0.79, 0.79), ("The Blood of Dawnwalker", 0.08, 0.08)]),
+        (58399980, "800688", "polymarket", "The Game Awards: Best Audio Design", [("Grand Theft Auto VI", 0.72, 0.72), ("Ace Combat 8", 0.08, 0.08)]),
+        (61484880, "KXGAMEAWARDSBGD-2026", "kalshi", "Game Awards: Best Game Direction", [("Grand Theft Auto VI", 0.86, 0.86), ("Control Resonant", 0.09, 0.09)]),
+    ):
+        await _add_market(
+            market_id=mid,
+            external_id=ext,
+            source=src,
+            name=name,
+            category="entertainment",
             outcomes=outs,
         )
 
@@ -1037,6 +1087,7 @@ async def _seed_all_candidates(session, now_dt: datetime) -> None:
             category=cat,
             outcomes=outs,
         )
+
     await _add_market(
         market_id=61484904,
         external_id="KXB6-GGNOM",
@@ -1176,6 +1227,8 @@ async def _seed_all_candidates(session, now_dt: datetime) -> None:
         (58492242, "PMB9-OINTL", "Oscars 2027: Best International Feature Film Winner", "entertainment", False, [("La Bola Negra", 0.83, 0.81), ("All of a Sudden", 0.05, 0.06)]),
         (58492241, "PMB9-OSCORE", "Oscars 2027: Best Original Score Winner", "entertainment", False, [("The Odyssey", 0.69, 0.71), ("Dune: Part Three", 0.12, 0.10)]),
         (65536307, "PMB9-CCPIC", "Critics Choice Awards: Best Picture", "entertainment", False, [("You Can See Everything", 0.66, 0.64), ("The Odyssey", 0.20, 0.21)]),
+        (72150366, "PMB9-CCPIC27", "Critics Choice Awards 2027: Best Picture Winner", "entertainment", False, [("You Can See Everything", 0.66, 0.64), ("The Odyssey", 0.20, 0.21), ("Dune: Part Three", 0.14, 0.15)]),
+        (57313556, "PMB9-OSCPIC27", "Oscars 2027: Best Picture Winner", "entertainment", False, [("The Odyssey", 0.42, 0.40), ("You Can See Everything", 0.24, 0.25), ("Dune: Part Three", 0.15, 0.16)]),
         (58495122, "PMB9-OADAPT", "Oscars 2027: Best Adapted Screenplay Winner", "entertainment", False, [("La Bola Negra", 0.62, 0.50), ("The Invite", 0.24, 0.24)]),
         (71652319, "PMB9-GRMSOTY", "Grammy Winner: Song Of The Year", "entertainment", False, [("Choosin' Texas", 0.50, 0.48), ("the cure", 0.30, 0.31)]),
         (62368098, "PMB9-GRMRNB", "Grammy Winner: Best R&B Solo Performance", "entertainment", False, [("What You Need", 0.48, 0.45), ("Out The Window", 0.26, 0.27)]),
@@ -1200,7 +1253,102 @@ async def _seed_all_candidates(session, now_dt: datetime) -> None:
             outcomes=outs,
             with_history=hist,
         )
+    # Dated events use official fixture and award keys. Use later start times so
+    # these rows exercise the scheduled-key read without changing generic slates.
+    for index, (sport, espn_key, away, home) in enumerate((
+        (nba, "401909456", "San Antonio Spurs", "Boston Celtics"),
+        (ncaaf, "401874295", "Indiana Hoosiers", "BYU Cougars"),
+        (ncaaf, "401874296", "Iowa Hawkeyes", "Tennessee Volunteers"),
+        (ncaaf, "401874297", "Boise State Broncos", "Texas Longhorns"),
+        (ncaaf, "401874298", "Texas Tech Red Raiders", "Miami Hurricanes"),
+    )):
+        session.add(Event(
+            sport_id=sport.id, external_id=f"fixture-{espn_key}", espn_id=espn_key,
+            home_team_name=home, away_team_name=away, status="scheduled",
+            commence_time=now_dt + timedelta(days=14, hours=index),
+            win_probability_sources=_wps(0.55),
+        ))
+
+    # Test values for the existing all-candidate preview test, including the
+    # positive controls that the dated public replies could not supply.
+    for provider, external, label, category, rows, exclusive in (
+        ("polymarket", "1308956", "NBA: 2026 NBA Cup MVP", "basketball",
+         [("Victor Wembanyama", .57), ("Jayson Tatum", .43)], True),
+        ("kalshi", "KXNBACUP1STTEAM-26", "Pro Basketball Cup All-Tournament Team Selections",
+         "basketball", [("Victor Wembanyama", .71), ("Jayson Tatum", .54)], False),
+        ("kalshi", "KXHEISMAN-27", "Heisman Trophy Winner", "football",
+         [("Jeremiah Smith", .55), ("Devon Dampier", .25), ("Darian Mensah", .15), ("Gio Lopez", .05)], True),
+        ("kalshi", "KXHEISMANSPECIAL-26CONF", "Conference of Heisman Trophy Winner", "football",
+         [("Big Ten", .55), ("Big 12", .25), ("ACC", .20)], True),
+        ("polymarket", "801462", "NCAA Football: Conference of Heisman Winner", "football",
+         [("Big Ten", .51), ("Big 12", .27), ("ACC", .22)], True),
+        ("kalshi", "KXHEISMANSPECIAL-26CLASS", "Class of Heisman Trophy Winner", "football",
+         [("Junior", .60), ("Senior/Graduate", .40)], True),
+        ("polymarket", "796722", "NCAA Football: Class of Heisman Winner", "football",
+         [("Junior", .40), ("Senior/Graduate", .60)], True),
+        ("kalshi", "KXHEISMANSPECIAL-26UNANIMOUS", "Will the 2026 Heisman Trophy winner be unanimous?",
+         "football", [("Yes", .07)], True),
+    ):
+        await _add_market(external_id=external, source=provider, name=label, category=category,
+                          outcomes=[(name, p, p) for name, p in rows], mutually_exclusive=exclusive)
+
     await session.commit()
+
+
+FIXED_NOW_DT = datetime(2026, 12, 10, 20, 0, tzinfo=timezone.utc)
+
+
+def _in_window_eval_now(defn: dict, default_now: datetime) -> datetime | None:
+    """Return an instant strictly inside a candidate's validity window, or None if unwindowed."""
+    rule = defn.get("rule") or {}
+    raw_from, raw_until = rule.get("valid_from"), rule.get("valid_until")
+    if raw_from is None and raw_until is None:
+        return None
+    start = (
+        datetime.fromisoformat(str(raw_from).replace("Z", "+00:00")).astimezone(timezone.utc)
+        if raw_from is not None
+        else None
+    )
+    end = (
+        datetime.fromisoformat(str(raw_until).replace("Z", "+00:00")).astimezone(timezone.utc)
+        if raw_until is not None
+        else None
+    )
+    if (start is None or default_now >= start) and (end is None or default_now < end):
+        return default_now
+    if start is not None and end is not None:
+        return start + (end - start) / 2
+    if start is not None:
+        return start + timedelta(hours=1)
+    assert end is not None
+    return end - timedelta(hours=1)
+
+
+async def _evaluate_candidates_respecting_windows(session, default_now: datetime) -> list[dict]:
+    """Evaluate windowed candidates inside their own window and the rest at ``default_now``."""
+    definitions = [load_machinery_definition(path) for path in discover_machinery_candidate_paths()]
+    windowed_by_slug: dict[str, datetime] = {}
+    rest_slugs: list[str] = []
+    for defn in definitions:
+        slug = defn["slug"]
+        win_now = _in_window_eval_now(defn, default_now)
+        if win_now is None:
+            rest_slugs.append(slug)
+        else:
+            windowed_by_slug[slug] = win_now
+
+    by_slug: dict[str, dict] = {}
+    if rest_slugs:
+        for item in await evaluate_machinery_candidates_preview(
+            session, slugs=rest_slugs, now=default_now
+        ):
+            by_slug[item["slug"]] = item
+    for slug, win_now in windowed_by_slug.items():
+        for item in await evaluate_machinery_candidates_preview(
+            session, slugs=[slug], now=win_now
+        ):
+            by_slug[item["slug"]] = item
+    return [by_slug[defn["slug"]] for defn in definitions if defn["slug"] in by_slug]
 
 
 @pytest.fixture
@@ -1222,7 +1370,7 @@ async def pg_machinery(monkeypatch):
             await conn.run_sync(tbl.create)
 
     maker = async_sessionmaker(engine, expire_on_commit=False)
-    now_dt = datetime.now(timezone.utc)
+    now_dt = FIXED_NOW_DT
     async with maker() as seed_session:
         await _seed_all_candidates(seed_session, now_dt)
 
@@ -1477,7 +1625,7 @@ async def test_evaluate_machinery_candidates_preview_returns_all_ok_with_zero_er
 
     caplog.set_level(logging.WARNING, logger=cm.__name__)
     async with maker() as session:
-        items = await evaluate_machinery_candidates_preview(session, now=now_dt)
+        items = await _evaluate_candidates_respecting_windows(session, now_dt)
 
     assert len(items) == expected_count
     for item in items:
@@ -1500,7 +1648,14 @@ async def test_evaluate_machinery_candidates_preview_returns_all_ok_with_zero_er
         call_count += 1
         return await real_load(db, defn, *args, **kwargs)
 
+    real_produce = cm.produce_container_machinery
+
+    async def _fixed_produce(db, defn, *, now=None):
+        return await real_produce(db, defn, now=now or now_dt)
+
     monkeypatch.setattr(cm, "_load_snapshot_from_db", _counting_load)
+    monkeypatch.setattr(cm, "produce_container_machinery", _fixed_produce)
+    monkeypatch.setattr(cm.time, "time", lambda: now_dt.timestamp())
     caplog.set_level(logging.INFO, logger=cm.__name__)
     async with maker() as session:
         first = await cm.serve_machinery_candidate_preview(
@@ -1541,7 +1696,7 @@ async def test_error_item_logs_slug_and_exception_class_and_keeps_session_usable
     caplog.set_level(logging.WARNING, logger=cm.__name__)
 
     async with maker() as session:
-        items = await evaluate_machinery_candidates_preview(session, now=now_dt)
+        items = await _evaluate_candidates_respecting_windows(session, now_dt)
 
     by_slug = {it["slug"]: it for it in items}
     assert by_slug["machinery-nfl-week"]["status"] == "error"

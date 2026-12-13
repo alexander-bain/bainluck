@@ -109,73 +109,169 @@ def _detail_for(
 
 
 def _build_full_bank_details(sched: dict, *, stamp: str) -> dict[int, dict]:
-    """Populate playable market details for every card in the checked-in bank."""
-    outcomes_by_market: dict[int, list[tuple[str, float]]] = {}
-    side_idx = 0
-    versus_idx = 0
-    leader_idx = 0
-    chance_idx = 0
+    """Populate playable market details for every card in the checked-in bank.
 
+    Each ``(market_id, outcome_name)`` gets at most one outcome row whose
+    probability satisfies every card across ``sched`` that references it.
+    """
+    probs_by_market: dict[int, dict[str, float]] = {}
+
+    def _iter_templates():
+        for day_key in sorted(sched["days"].keys()):
+            day_obj = sched["days"][day_key]
+            for grp in ("step_cards", "spares"):
+                for step in ("easy", "medium", "hard"):
+                    for tmpl in (day_obj.get(grp) or {}).get(step) or ():
+                        yield day_key, grp, step, tmpl
+
+    # Record which (market_id, outcome_name) pairs are used by `four` cards so
+    # any shared `leader` option gets a slot-flexible probability in [31..69]%.
+    four_keys: set[tuple[int, str]] = {
+        (int(tmpl["source"]["market_id"]), str(tmpl["source"]["outcome_name"]))
+        for _, _, _, tmpl in _iter_templates()
+        if tmpl["kind"] == "four"
+    }
+
+    # Pass 1: leader cards (bounded <=1.0 sum when dependent, >=5pp top-2 lead gap;
+    # all values <=0.38 so any shared `side` or `chance` card also clears mid-gap).
+    leader_idx = 0
+    for _, _, _, tmpl in _iter_templates():
+        if tmpl["kind"] != "leader":
+            continue
+        mid = int(tmpl["market_id"])
+        bucket = probs_by_market.setdefault(mid, {})
+        opts = tmpl["options"]
+        preferred_slots = [
+            i for i, opt in enumerate(opts) if (mid, str(opt["outcome_name"])) in four_keys
+        ]
+        if preferred_slots:
+            winner_slot = preferred_slots[0]
+        else:
+            existing_winners = [
+                i for i, opt in enumerate(opts) if bucket.get(str(opt["outcome_name"])) == 0.38
+            ]
+            winner_slot = existing_winners[0] if existing_winners else (leader_idx % 4)
+        leader_idx += 1
+
+        secondary_probs = [0.24, 0.18, 0.12]
+        sec_pos = 0
+        for i, opt in enumerate(opts):
+            oname = str(opt["outcome_name"])
+            if i == winner_slot:
+                bucket.setdefault(oname, 0.38)
+            else:
+                if (mid, oname) in four_keys and bucket.get(oname) is None:
+                    bucket[oname] = 0.31
+                else:
+                    bucket.setdefault(oname, secondary_probs[sec_pos % len(secondary_probs)])
+                sec_pos += 1
+
+    # Pass 2: versus pairs (must keep >=8pp gap between the two named outcomes).
+    versus_idx = 0
+    for _, _, _, tmpl in _iter_templates():
+        if tmpl["kind"] != "versus":
+            continue
+        opts = tmpl["options"]
+        m0, n0 = int(opts[0]["market_id"]), str(opts[0]["outcome_name"])
+        m1, n1 = int(opts[1]["market_id"]), str(opts[1]["outcome_name"])
+        b0 = probs_by_market.setdefault(m0, {})
+        b1 = probs_by_market.setdefault(m1, {})
+        p0, p1 = b0.get(n0), b1.get(n1)
+        if p0 is None and p1 is None:
+            p0, p1 = (0.72, 0.24) if versus_idx % 2 == 0 else (0.24, 0.72)
+        elif p0 is not None and p1 is None:
+            p1 = 0.74 if p0 < 0.50 else 0.24
+        elif p1 is not None and p0 is None:
+            p0 = 0.74 if p1 < 0.50 else 0.24
+        elif abs(p0 - p1) < 0.10:
+            if (m1, n1) not in four_keys:
+                p1 = 0.74 if p0 < 0.50 else 0.24
+            else:
+                p0 = 0.74 if p1 < 0.50 else 0.24
+        b0[n0] = p0
+        b1[n1] = p1
+        versus_idx += 1
+
+    # Pass 3: remaining side, four, and chance cards (ensure each Easy step keeps
+    # at least one side <50 and one >50 even when an earlier card set one side).
+    side_idx = 0
+    chance_idx = 0
     for day_key in sorted(sched["days"].keys()):
         day_obj = sched["days"][day_key]
         for grp in ("step_cards", "spares"):
             for step in ("easy", "medium", "hard"):
-                for tmpl in (day_obj.get(grp) or {}).get(step) or ():
+                cards = list((day_obj.get(grp) or {}).get(step) or ())
+                seen_low = False
+                seen_high = False
+                if grp == "step_cards" and step == "easy":
+                    for tmpl in cards:
+                        if tmpl["kind"] != "side":
+                            continue
+                        src = tmpl["source"]
+                        existing = probs_by_market.get(int(src["market_id"]), {}).get(
+                            str(src["outcome_name"])
+                        )
+                        if existing is not None:
+                            if existing < 0.50:
+                                seen_low = True
+                            elif existing > 0.50:
+                                seen_high = True
+                for tmpl in cards:
                     kind = tmpl["kind"]
                     if kind == "side":
                         src = tmpl["source"]
-                        prob = 0.28 if side_idx % 2 == 0 else 0.74
-                        side_idx += 1
-                        outcomes_by_market.setdefault(int(src["market_id"]), []).append(
-                            (str(src["outcome_name"]), prob)
-                        )
-                    elif kind == "versus":
-                        opts = tmpl["options"]
-                        first_p, second_p = (
-                            (0.72, 0.24) if versus_idx % 2 == 0 else (0.24, 0.72)
-                        )
-                        versus_idx += 1
-                        outcomes_by_market.setdefault(int(opts[0]["market_id"]), []).append(
-                            (str(opts[0]["outcome_name"]), first_p)
-                        )
-                        outcomes_by_market.setdefault(int(opts[1]["market_id"]), []).append(
-                            (str(opts[1]["outcome_name"]), second_p)
-                        )
+                        mid, oname = int(src["market_id"]), str(src["outcome_name"])
+                        bucket = probs_by_market.setdefault(mid, {})
+                        if oname not in bucket:
+                            if grp == "step_cards" and step == "easy":
+                                if seen_low and not seen_high:
+                                    prob = 0.74
+                                elif seen_high and not seen_low:
+                                    prob = 0.28
+                                else:
+                                    prob = 0.28 if side_idx % 2 == 0 else 0.74
+                                if prob < 0.50:
+                                    seen_low = True
+                                else:
+                                    seen_high = True
+                            else:
+                                prob = 0.28 if side_idx % 2 == 0 else 0.74
+                            bucket[oname] = prob
+                            side_idx += 1
                     elif kind == "four":
                         src = tmpl["source"]
-                        outcomes_by_market.setdefault(int(src["market_id"]), []).append(
-                            (str(src["outcome_name"]), 0.37)
+                        probs_by_market.setdefault(int(src["market_id"]), {}).setdefault(
+                            str(src["outcome_name"]), 0.37
                         )
-                    elif kind == "leader":
-                        mid = int(tmpl["market_id"])
-                        base_probs = [0.24, 0.18, 0.14, 0.12]
-                        winner_slot = leader_idx % 4
-                        leader_idx += 1
-                        probs = list(base_probs)
-                        probs[winner_slot] = 0.44
-                        bucket = outcomes_by_market.setdefault(mid, [])
-                        existing_names = {n for n, _ in bucket}
-                        for opt, prob in zip(tmpl["options"], probs):
-                            oname = str(opt["outcome_name"])
-                            if oname not in existing_names:
-                                bucket.append((oname, prob))
-                                existing_names.add(oname)
                     elif kind == "chance":
                         src = tmpl["source"]
-                        prob = 0.34 if chance_idx % 2 == 0 else 0.71
-                        chance_idx += 1
-                        outcomes_by_market.setdefault(int(src["market_id"]), []).append(
-                            (str(src["outcome_name"]), prob)
-                        )
+                        bucket = probs_by_market.setdefault(int(src["market_id"]), {})
+                        if str(src["outcome_name"]) not in bucket:
+                            bucket[str(src["outcome_name"])] = (
+                                0.34 if chance_idx % 2 == 0 else 0.71
+                            )
+                            chance_idx += 1
 
     return {
-        mid: _detail_for(mid, outs, stamp=stamp)
-        for mid, outs in outcomes_by_market.items()
+        mid: _detail_for(mid, list(outcomes_map.items()), stamp=stamp)
+        for mid, outcomes_map in probs_by_market.items()
     }
 
 
-def _pack_template_fps(pack: dict, fp_by_bank_id: dict[str, str]) -> set[str]:
-    return {fp_by_bank_id[c["id"]] for c in pack["cards"]}
+def _pack_template_fps(
+    pack: dict,
+    fp_by_bank_id: dict[str, str],
+    fp_by_sched_key: dict[tuple[date, str], str] | None = None,
+    target_day: date | None = None,
+) -> set[str]:
+    fps: set[str] = set()
+    for c in pack["cards"]:
+        cid = c["id"]
+        if fp_by_sched_key is not None and target_day is not None and (target_day, cid) in fp_by_sched_key:
+            fps.add(fp_by_sched_key[(target_day, cid)])
+        else:
+            fps.add(fp_by_bank_id[cid])
+    return fps
 
 
 @pytest.fixture
@@ -254,6 +350,7 @@ async def test_dec5_to_dec18_fill_15_cards_identically_with_no_7_day_repeats(
     # Map content fingerprints for both scheduled days (to check Dec 5 against Nov 29..Dec 4)
     # and synthesized bank cards (`b_e_<fp>`, etc.).
     fp_by_bank_id: dict[str, str] = {}
+    fp_by_sched_key: dict[tuple[date, str], str] = {}
     scheduled_fps_by_day: dict[date, set[str]] = {}
     for dk, dv in sched["days"].items():
         d_obj = date.fromisoformat(dk)
@@ -265,6 +362,7 @@ async def test_dec5_to_dec18_fill_15_cards_identically_with_no_7_day_repeats(
                     fp_by_bank_id[f"b_{st[0]}_{fp}"] = fp
                     if bucket == "step_cards":
                         fps.add(fp)
+                        fp_by_sched_key[(d_obj, str(tmpl["id"]))] = fp
         scheduled_fps_by_day[d_obj] = fps
 
     day_fps: dict[date, set[str]] = dict(scheduled_fps_by_day)
@@ -289,7 +387,12 @@ async def test_dec5_to_dec18_fill_15_cards_identically_with_no_7_day_repeats(
         assert [c["kind"] for c in cards[:5]].count("side") >= 2
         assert len({c["id"] for c in cards}) == 15
 
-        fps = _pack_template_fps(body1["pack"], fp_by_bank_id)
+        fps = _pack_template_fps(
+            body1["pack"],
+            fp_by_bank_id,
+            fp_by_sched_key=fp_by_sched_key,
+            target_day=target_day,
+        )
         for back in range(1, 7):
             prev = day_fps.get(target_day - timedelta(days=back), set())
             assert not (fps & prev), (
@@ -361,7 +464,17 @@ async def test_insufficient_live_cards_falls_back_as_unscheduled_and_logs_loudly
     auto_bank_env, caplog
 ):
     client, clock, sched, details_override = auto_bank_env
-    clock["now"] = datetime(2026, 12, 7, 16, 0, tzinfo=timezone.utc)
+    first_unscheduled = max(date.fromisoformat(dk) for dk in sched["days"]) + timedelta(
+        days=1
+    )
+    clock["now"] = datetime(
+        first_unscheduled.year,
+        first_unscheduled.month,
+        first_unscheduled.day,
+        16,
+        0,
+        tzinfo=timezone.utc,
+    )
 
     # Leave only 10 open markets so the Hard step cannot fill 5 playable cards.
     details = _build_full_bank_details(
@@ -391,3 +504,65 @@ async def test_insufficient_live_cards_falls_back_as_unscheduled_and_logs_loudly
     msg = "\n".join(warnings)
     assert "resolved=" in msg
     assert "market_not_playable:" in msg
+
+
+def test_synthesize_day_before_scheduled_day_excludes_coming_day_cards_call183():
+    """Call 183: auto-bank synthesis only draws from scheduled days strictly before day_pt."""
+    import copy
+
+    sched = gd_mod.load_daily_schedule()
+    coming_days = tuple(
+        dk for dk in sorted(sched["days"]) if date.fromisoformat(dk) > date(2026, 12, 6)
+    )
+    prior_fps = {
+        _template_fingerprint(tmpl)
+        for dk, dv in sched["days"].items()
+        if date.fromisoformat(dk) < date(2026, 12, 6)
+        for st in ("easy", "medium", "hard")
+        for bucket in ("step_cards", "spares")
+        for tmpl in (dv.get(bucket) or {}).get(st) or ()
+    }
+    coming_only_fps = {
+        _template_fingerprint(tmpl)
+        for dk in coming_days
+        for st in ("easy", "medium", "hard")
+        for bucket in ("step_cards", "spares")
+        for tmpl in (sched["days"][dk].get(bucket) or {}).get(st) or ()
+    } - prior_fps
+    assert coming_only_fps, "Expected scheduled days after Dec 6 to add fresh cards"
+
+    synth_dec6 = gd_mod.synthesize_daily_schedule_day(date(2026, 12, 6), sched)
+    assert synth_dec6 is not None
+    dec6_fps = {
+        _template_fingerprint(tmpl)
+        for st in ("easy", "medium", "hard")
+        for bucket in ("step_cards", "spares")
+        for tmpl in (synth_dec6.get(bucket) or {}).get(st) or ()
+    }
+    assert not (dec6_fps & coming_only_fps)
+
+    # Sentinel card scheduled one day after the first unscheduled day must not enter synthesis on it.
+    last_day = max(date.fromisoformat(dk) for dk in sched["days"])
+    first_unscheduled = last_day + timedelta(days=1)
+    sentinel_day = last_day + timedelta(days=2)
+    after_sentinel = last_day + timedelta(days=3)
+
+    custom = copy.deepcopy(sched)
+    sentinel = copy.deepcopy(sched["days"][last_day.isoformat()])
+    sentinel_card = sentinel["step_cards"]["hard"][0]
+    sentinel_card["prompt"] = "Sentinel future card scheduled only after first unscheduled day"
+    sentinel_card["context"] = "Unique future card context for Call 183."
+    sentinel_fp = _template_fingerprint(sentinel_card)
+    custom["days"][sentinel_day.isoformat()] = sentinel
+
+    synth_unscheduled = gd_mod.synthesize_daily_schedule_day(first_unscheduled, custom)
+    assert synth_unscheduled is not None
+    unscheduled_fps = {
+        _template_fingerprint(tmpl)
+        for st in ("easy", "medium", "hard")
+        for bucket in ("step_cards", "spares")
+        for tmpl in (synth_unscheduled.get(bucket) or {}).get(st) or ()
+    }
+    assert sentinel_fp not in unscheduled_fps
+    bank_after, _ = gd_mod._extract_schedule_bank(custom, before_day=after_sentinel)
+    assert any(fp == sentinel_fp for fp, _ in bank_after["hard"])

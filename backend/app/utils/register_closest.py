@@ -323,21 +323,22 @@ def select_register_closest(
             dropped_reasons.append(("register_closest", f"partial_field:{kalshi_id}"))
             continue
 
-        divisor = display_probability_divisor(
-            outcome_dicts,
-            mutually_exclusive=True,
-            field_complete=True,
-            question=str(primary.get("name") or entry.kalshi_name),
-        )
-        if divisor is None:
-            dropped_reasons.append(("register_closest", f"guard_failed:{kalshi_id}"))
-            continue
-        normalize_display_probs(
-            outcome_dicts,
-            mutually_exclusive=True,
-            field_complete=True,
-            question=str(primary.get("name") or entry.kalshi_name),
-        )
+        if not any(c.get("has_dated_trade_prices") for c in contributors):
+            divisor = display_probability_divisor(
+                outcome_dicts,
+                mutually_exclusive=True,
+                field_complete=True,
+                question=str(primary.get("name") or entry.kalshi_name),
+            )
+            if divisor is None:
+                dropped_reasons.append(("register_closest", f"guard_failed:{kalshi_id}"))
+                continue
+            normalize_display_probs(
+                outcome_dicts,
+                mutually_exclusive=True,
+                field_complete=True,
+                question=str(primary.get("name") or entry.kalshi_name),
+            )
 
         outcome_dicts.sort(key=lambda od: (-float(od["probability"]), int(od["id"])))
         leader = outcome_dicts[0]
@@ -504,6 +505,7 @@ async def produce_register_closest(
 
         from app.models import FuturesMarket
         from app.routes.futures import withheld_price_outcome_ids_for_markets
+        from app.utils.futures_price_screen import project_dated_trade_market
 
         all_ids: set[int] = set()
         for entry in MIDTERMS_TWIN_BY_KALSHI_ID.values():
@@ -538,12 +540,14 @@ async def produce_register_closest(
             if not isinstance(mid, int) or isinstance(mid, bool):
                 continue
             mid_withheld = withheld.get(int(mid), set())
+            m = project_dated_trade_market(m, mid_withheld)
             by_id[int(mid)] = {
                 "id": int(mid),
                 "name": getattr(m, "name", None),
                 "status": getattr(m, "status", None),
                 "source": getattr(m, "source", None),
                 "mutually_exclusive": getattr(m, "mutually_exclusive", None),
+                "has_dated_trade_prices": getattr(m, "has_dated_trade_prices", False),
                 "resolution_date": getattr(m, "resolution_date", None),
                 "updated_at": getattr(m, "updated_at", None),
                 "outcomes": [

@@ -50,7 +50,7 @@ const EXACT_LINES = [
 const HOT_LINE = "{n} {has} been the closest three cards running. Somebody check {n}’s phone.";
 const ALL_HIGH_LINE = "Every one of you guessed too high. In this room, everything happens.";
 const ALL_LOW_LINE = "Every one of you guessed too low. According to this room, nothing ever happens.";
-const COIN_LINE = "The Coin beat {n} on that one. It was not even listening.";
+const COIN_LINE = "Pure Luck beat {n} on that one. It was not even listening.";
 
 interface Slot {
   /** The player's whole name, as the game keeps it. */
@@ -75,15 +75,18 @@ export function sayNames(names: string[], everyone: boolean): string {
 /**
  * Fill a template. `names` decides singular or plural. `everyone` says the
  * names are the whole table. `{n}` at the start of a sentence is capitalised.
+ * Fails closed (`null`) if any unknown token, unmatched brace, or empty line
+ * remains so raw braces never reach a player (#14809 parity).
  */
 export function fillLine(
   template: string,
   names: string[],
   values: Record<string, string | number> = {},
   everyone: boolean = false,
-): string {
-  const many = names.length > 1;
+): string | null {
   const said = sayNames(names, everyone);
+  const isYou = names.length === 1 && said.trim().toLowerCase() === "you";
+  const many = names.length > 1 || isYou;
   const map: Record<string, string> = {
     s: many ? "" : "s",
     has: many ? "have" : "has",
@@ -93,14 +96,27 @@ export function fillLine(
   Object.entries(values).forEach(([key, value]) => {
     map[key] = String(value);
   });
-  return template.replace(/\{(\w+)\}/g, (whole, key: string, at: number) => {
+  let unknown = false;
+  const filled = template.replace(/\{(\w+)\}/g, (whole, key: string, at: number) => {
     if (key === "n") {
       const before = template.slice(0, at).trimEnd();
       const opensSentence = before === "" || /[.!?]$/.test(before);
+      if (isYou) {
+        return opensSentence ? "You" : "you";
+      }
       return opensSentence ? said.charAt(0).toUpperCase() + said.slice(1) : said;
     }
-    return key in map ? map[key] : whole;
+    if (key in map) {
+      return map[key];
+    }
+    unknown = true;
+    return whole;
   });
+  if (unknown || filled.includes("{") || filled.includes("}")) {
+    return null;
+  }
+  const trimmed = filled.trim();
+  return trimmed ? trimmed : null;
 }
 
 function unit(card: SliderCard): string {
@@ -117,13 +133,15 @@ function exactLine(card: SliderCard, slots: Slot[], index: number): RoastLine | 
   if (card.kind === "chance" && worst >= HOWLER) return null;
   const exact = slots.filter((s) => s.guess === card.answer);
   if (exact.length === 0) return null;
+  const text = fillLine(
+    EXACT_LINES[index % EXACT_LINES.length],
+    exact.map((s) => s.said),
+    { g: shown(card, card.answer), w: shown(card, card.answer) },
+    exact.length === slots.length,
+  );
+  if (!text) return null;
   return {
-    text: fillLine(
-      EXACT_LINES[index % EXACT_LINES.length],
-      exact.map((s) => s.said),
-      { g: shown(card, card.answer), w: shown(card, card.answer) },
-      exact.length === slots.length,
-    ),
+    text,
     rule: "exact",
     names: exact.map((s) => s.name),
   };
@@ -145,21 +163,20 @@ function farLine(card: SliderCard, slots: Slot[]): RoastLine | null {
     const [wa, wb] = [card.parts[0].answer, card.parts[1].answer];
     const flipped = a !== b && wa !== wb && a > b !== wa > wb;
     if (flipped && card.roastFlip) {
-      return { text: fillLine(card.roastFlip, said, { d: worstMiss }, everyone), rule: "flip", names };
+      const text = fillLine(card.roastFlip, said, { d: worstMiss }, everyone);
+      return text ? { text, rule: "flip", names } : null;
     }
     const second = Math.abs(b - wb) > Math.abs(a - wa);
     const part = card.parts[second ? 1 : 0];
-    return {
-      text: fillLine(card.roastFar, said, { part: part.short, g: `${second ? b : a}%`, w: `${part.answer}%`, d: worstMiss }, everyone),
-      rule: "far",
-      names,
-    };
+    const text = fillLine(card.roastFar, said, { part: part.short, g: `${second ? b : a}%`, w: `${part.answer}%`, d: worstMiss }, everyone);
+    return text ? { text, rule: "far", names } : null;
   }
 
   const values = { g: first.guess, w: card.answer, d: worstMiss };
   const template = first.guess > card.answer ? card.roastHigh : card.roastLow;
   if (!template) return null;
-  return { text: fillLine(template, said, values, everyone), rule: "far", names };
+  const text = fillLine(template, said, values, everyone);
+  return text ? { text, rule: "far", names } : null;
 }
 
 function tableLine(pack: GamePack, index: number, card: SliderCard, people: PlayerEntry[], slots: Slot[], coin: PlayerEntry | null): RoastLine | null {
@@ -168,7 +185,8 @@ function tableLine(pack: GamePack, index: number, card: SliderCard, people: Play
     const coinPoints = pointsFor(card, coin.guesses[index] ?? null);
     const best = Math.max(...slots.map((s) => s.points));
     if (coinPoints - best >= 5) {
-      return { text: fillLine(COIN_LINE, slots.map((s) => s.said), {}, true), rule: "coin", names: slots.map((s) => s.name) };
+      const text = fillLine(COIN_LINE, slots.map((s) => s.said), {}, true);
+      return text ? { text, rule: "coin", names: slots.map((s) => s.name) } : null;
     }
   }
 
@@ -191,7 +209,10 @@ function tableLine(pack: GamePack, index: number, card: SliderCard, people: Play
     const three = [closestOn(index - 2), closestOn(index - 1), closestOn(index)];
     if (three[0] !== null && three[0] === three[1] && three[1] === three[2]) {
       const slot = slots.find((s) => s.name === three[0]);
-      if (slot) return { text: fillLine(HOT_LINE, [slot.said]), rule: "hot", names: [slot.name] };
+      if (slot) {
+        const text = fillLine(HOT_LINE, [slot.said]);
+        return text ? { text, rule: "hot", names: [slot.name] } : null;
+      }
     }
   }
   return null;

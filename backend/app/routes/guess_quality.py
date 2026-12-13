@@ -50,7 +50,12 @@ _CARD_RATINGS_SQL = text(
         roast_okay,
         roast_good,
         roast_funny,
-        roast_too_good
+        roast_too_good,
+        down_unknown_subject,
+        down_too_hard,
+        down_too_obvious,
+        down_confusing,
+        down_not_interesting
     FROM guess_card_ratings
     WHERE day_pt >= :start_day AND day_pt <= :end_day
     """
@@ -95,7 +100,7 @@ async def get_guess_admin_quality(
             status_code=403,
             detail="Query-string secret is not accepted; use Authorization: Bearer header.",
         )
-    _check_admin_secret(None, request=request)
+    _check_admin_secret(None, request=request, allow_readonly=True)
 
     target_end = end_day or today_pt()
     start_day = target_end - timedelta(days=days - 1)
@@ -143,6 +148,11 @@ async def get_guess_admin_quality(
                     "roast_good": m.get("roast_good"),
                     "roast_funny": m.get("roast_funny"),
                     "roast_too_good": m.get("roast_too_good"),
+                    "down_unknown_subject": m.get("down_unknown_subject"),
+                    "down_too_hard": m.get("down_too_hard"),
+                    "down_too_obvious": m.get("down_too_obvious"),
+                    "down_confusing": m.get("down_confusing"),
+                    "down_not_interesting": m.get("down_not_interesting"),
                 }
             )
     except (OperationalError, ProgrammingError) as exc:

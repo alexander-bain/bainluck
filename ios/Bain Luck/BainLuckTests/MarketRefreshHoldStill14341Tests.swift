@@ -305,4 +305,55 @@ final class MarketRefreshHoldStill14341Tests: XCTestCase {
 
         vm.setVisible(false)
     }
+
+    func testDuplicateOutcomeIdsDoNotTrapAndKeepFirstRowOutState() async throws {
+        let dec = JSONDecoder()
+        dec.keyDecodingStrategy = .convertFromSnakeCase
+        let initialData = try JSONSerialization.data(withJSONObject: [
+            "id": 108327,
+            "name": "Who will win?",
+            "category": "politics",
+            "llm_sport_category": "politics",
+            "status": "active",
+            "source": "kalshi",
+            "mutually_exclusive": true,
+            "resolution_date": "2028-11-07T23:59:00Z",
+            "outcomes": [
+                ["id": 1, "name": "Candidate A", "probability": 0.60, "is_out": false, "observed_at": "2026-12-03T12:00:00Z"],
+                ["id": 1, "name": "Candidate A duplicate", "probability": 0.05, "is_out": true, "observed_at": "2026-12-03T12:00:00Z"],
+                ["id": 2, "name": "Candidate B", "probability": 0.35, "is_out": false, "observed_at": "2026-12-03T12:00:00Z"],
+            ],
+        ])
+        let swappedData = try JSONSerialization.data(withJSONObject: [
+            "id": 108327,
+            "name": "Who will win?",
+            "category": "politics",
+            "llm_sport_category": "politics",
+            "status": "active",
+            "source": "kalshi",
+            "mutually_exclusive": true,
+            "resolution_date": "2028-11-07T23:59:00Z",
+            "outcomes": [
+                ["id": 1, "name": "Candidate A", "probability": 0.40, "is_out": false, "observed_at": "2026-12-03T12:01:00Z"],
+                ["id": 2, "name": "Candidate B", "probability": 0.60, "is_out": false, "observed_at": "2026-12-03T12:01:00Z"],
+            ],
+        ])
+        let initial = try dec.decode(FuturesMarketDetail.self, from: initialData)
+        let swapped = try dec.decode(FuturesMarketDetail.self, from: swappedData)
+
+        let client = ScriptedDetailClient14341(
+            responses: [initial, swapped],
+            pairedResponses: [nil, nil]
+        )
+        let vm = FuturesDetailViewModel(marketId: 108327, client: client)
+
+        await vm.load()
+        // Duplicate id 1 in initial payload must keep order [1, 2, 1] (eliminated row last) without trapping.
+        XCTAssertEqual(vm.lockedOutcomeOrder, [1, 2, 1])
+
+        // Second passive load drops the duplicate row; because the first row for id 1
+        // had `isOut == false`, outStateChanged stays false and lockedOutcomeOrder stays locked.
+        await vm.load()
+        XCTAssertEqual(vm.lockedOutcomeOrder, [1, 2, 1])
+    }
 }

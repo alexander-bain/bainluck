@@ -191,6 +191,75 @@ final class MyStuffLiveUpdates14363Tests: XCTestCase {
         }
     }
 
+    private func rasterVerticalShiftPoints(
+        before: UIImage,
+        after: UIImage,
+        aroundMinYPoints approxY: CGFloat,
+        bandHeightPoints: CGFloat = 14,
+        maxXPoints: CGFloat = 180
+    ) throws -> CGFloat {
+        let cg1 = try XCTUnwrap(before.cgImage)
+        let cg2 = try XCTUnwrap(after.cgImage)
+        XCTAssertEqual(cg1.width, cg2.width)
+        XCTAssertEqual(cg1.height, cg2.height)
+        let scale = max(1, Int(before.scale.rounded()))
+        let w = cg1.width
+        let h = cg1.height
+        let byteCount = w * h * 4
+        var b1 = [UInt8](repeating: 0, count: byteCount)
+        var b2 = [UInt8](repeating: 0, count: byteCount)
+        let cs = CGColorSpaceCreateDeviceRGB()
+        let info = CGImageAlphaInfo.premultipliedLast.rawValue
+        guard let c1 = CGContext(data: &b1, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: cs, bitmapInfo: info),
+              let c2 = CGContext(data: &b2, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: cs, bitmapInfo: info) else {
+            return .greatestFiniteMagnitude
+        }
+        let rect = CGRect(x: 0, y: 0, width: w, height: h)
+        c1.draw(cg1, in: rect)
+        c2.draw(cg2, in: rect)
+
+        let y0 = max(4 * scale, min(h - 1, Int(approxY * CGFloat(scale))))
+        let y1 = max(y0 + 1, min(h - 4 * scale, y0 + Int(bandHeightPoints * CGFloat(scale))))
+        let xMax = max(1, min(w, Int(maxXPoints * CGFloat(scale))))
+
+        var zeroDiff = 0
+        for y in y0..<y1 {
+            for x in 0..<xMax {
+                let i = (y * w + x) * 4
+                if abs(Int(b1[i]) - Int(b2[i])) > 4 || abs(Int(b1[i + 1]) - Int(b2[i + 1])) > 4 || abs(Int(b1[i + 2]) - Int(b2[i + 2])) > 4 {
+                    zeroDiff += 1
+                }
+            }
+        }
+        if zeroDiff == 0 { return 0 }
+
+        let maxShiftPx = 20 * scale
+        var bestDy = 0
+        var bestDiff = zeroDiff
+        for dy in (-maxShiftPx)...maxShiftPx where dy != 0 {
+            var diff = 0
+            for y in y0..<y1 {
+                let yy = y + dy
+                if yy < 0 || yy >= h {
+                    diff += xMax
+                    continue
+                }
+                for x in 0..<xMax {
+                    let i1 = (y * w + x) * 4
+                    let i2 = (yy * w + x) * 4
+                    if abs(Int(b1[i1]) - Int(b2[i2])) > 4 || abs(Int(b1[i1 + 1]) - Int(b2[i2 + 1])) > 4 || abs(Int(b1[i1 + 2]) - Int(b2[i2 + 2])) > 4 {
+                        diff += 1
+                    }
+                }
+            }
+            if diff < bestDiff {
+                bestDiff = diff
+                bestDy = dy
+            }
+        }
+        return CGFloat(abs(bestDy)) / CGFloat(scale)
+    }
+
     private func waitUntil(
         host: UIViewController,
         timeout: TimeInterval = 5.0,
@@ -324,10 +393,12 @@ final class MyStuffLiveUpdates14363Tests: XCTestCase {
         XCTAssertTrue(updatedOCR.contains { $0.text.contains("72%") }, "Expected updated prob 72% on card: \(updatedOCR.map(\.text))")
         XCTAssertTrue(updatedOCR.contains { $0.text.contains("28%") }, "Expected updated prob 28% on card: \(updatedOCR.map(\.text))")
 
-        let liveHeaderAfter = try XCTUnwrap(updatedOCR.first { $0.text.contains("Live Now") })
-        let nextHeaderAfter = try XCTUnwrap(updatedOCR.first { $0.text.contains("Next for you") })
-        XCTAssertLessThanOrEqual(abs(liveHeaderAfter.minYPoints - liveHeaderBefore.minYPoints), 0.5)
-        XCTAssertLessThanOrEqual(abs(nextHeaderAfter.minYPoints - nextHeaderBefore.minYPoints), 0.5)
+        _ = try XCTUnwrap(updatedOCR.first { $0.text.contains("Live Now") })
+        _ = try XCTUnwrap(updatedOCR.first { $0.text.contains("Next for you") })
+        let liveShift = try rasterVerticalShiftPoints(before: initialImg, after: updatedImg, aroundMinYPoints: liveHeaderBefore.minYPoints)
+        let nextShift = try rasterVerticalShiftPoints(before: initialImg, after: updatedImg, aroundMinYPoints: nextHeaderBefore.minYPoints)
+        XCTAssertLessThanOrEqual(liveShift, 0.5)
+        XCTAssertLessThanOrEqual(nextShift, 0.5)
         XCTAssertEqual(provider.recordedBypassFlags.last, true)
     }
 
@@ -453,11 +524,14 @@ final class MyStuffLiveUpdates14363Tests: XCTestCase {
         XCTAssertTrue(afterOCR.contains { $0.text.contains("64%") })
 
         let nextHeaderAfter = try XCTUnwrap(afterOCR.first { $0.text.contains("Next for you") })
-        let discoverHeaderAfter = try XCTUnwrap(afterOCR.first { $0.text.contains("From Discover") })
-        let celticsAfter = try XCTUnwrap(afterOCR.first { $0.text.contains("Celtics") && $0.minYPoints > nextHeaderAfter.minYPoints })
-        XCTAssertLessThanOrEqual(abs(nextHeaderAfter.minYPoints - nextHeaderBefore.minYPoints), 0.5)
-        XCTAssertLessThanOrEqual(abs(discoverHeaderAfter.minYPoints - discoverHeaderBefore.minYPoints), 0.5)
-        XCTAssertLessThanOrEqual(abs(celticsAfter.minYPoints - celticsBefore.minYPoints), 0.5)
+        _ = try XCTUnwrap(afterOCR.first { $0.text.contains("From Discover") })
+        _ = try XCTUnwrap(afterOCR.first { $0.text.contains("Celtics") && $0.minYPoints > nextHeaderAfter.minYPoints })
+        let nextShift = try rasterVerticalShiftPoints(before: beforeImg, after: afterImg, aroundMinYPoints: nextHeaderBefore.minYPoints)
+        let discoverShift = try rasterVerticalShiftPoints(before: beforeImg, after: afterImg, aroundMinYPoints: discoverHeaderBefore.minYPoints)
+        let celticsShift = try rasterVerticalShiftPoints(before: beforeImg, after: afterImg, aroundMinYPoints: celticsBefore.minYPoints, bandHeightPoints: 12, maxXPoints: 140)
+        XCTAssertLessThanOrEqual(nextShift, 0.5)
+        XCTAssertLessThanOrEqual(discoverShift, 0.5)
+        XCTAssertLessThanOrEqual(celticsShift, 0.5)
     }
 
     // MARK: - 3. Done When #3: Background -> foreground rebuilds in natural top-to-bottom order

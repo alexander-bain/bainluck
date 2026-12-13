@@ -56,6 +56,30 @@
         "/api/admin/celery/task-metrics/{task_name}"
       ],
       "description": "Read-only stored metrics and verdict for any single Celery task (573: A, #14183)."
+    },
+    {
+      "name": "ranking_label_flagged",
+      "path": "/api/admin/ranking/label/flagged",
+      "templates": [],
+      "description": "Read-only anonymized daily helper Drop & Fix list; helpers labeled Helper 1..N (620, #14353)."
+    },
+    {
+      "name": "guess_admin_return_counts",
+      "path": "/api/guess/admin/return-counts",
+      "templates": [],
+      "description": "Read-only daily /guess Day-N return counts (620, #14353)."
+    },
+    {
+      "name": "guess_admin_quality",
+      "path": "/api/guess/admin/quality",
+      "templates": [],
+      "description": "Read-only daily /guess quality totals (620, #14353)."
+    },
+    {
+      "name": "funnel_summary",
+      "path": "/api/admin/funnel-summary",
+      "templates": [],
+      "description": "Read-only daily anonymous funnel step counts once #14583 is live (620, #14353)."
     }
   ]
 }

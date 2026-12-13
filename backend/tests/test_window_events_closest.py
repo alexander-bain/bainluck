@@ -175,9 +175,9 @@ def test_sports_day_window_is_6am_to_6am_et_per_ruling_c():
     assert end_next == datetime(2026, 11, 5, 11, 0, tzinfo=timezone.utc)
 
 
-def test_selects_four_lowest_blended_leaders_and_orders_highest_first():
-    """#6 member rule: from tonight's eligible set, pick the 4 games with the lowest
-    blended leader probability, shown highest first, and format '{n}' with the eligible count.
+def test_selects_four_lowest_blended_leaders_and_orders_closest_first():
+    """#6 / Call 282 member rule: from tonight's eligible set with blended leader <= 65%,
+    pick the 4 closest games, shown closest first, and format '{n}' with the eligible count.
     """
     now = datetime(2026, 11, 3, 22, 0, tzinfo=timezone.utc)  # 5:00 PM EST
     w_start, w_end = sports_day_window(now)
@@ -187,10 +187,12 @@ def test_selects_four_lowest_blended_leaders_and_orders_highest_first():
         _game_card(101, home="Lakers", away="Suns", home_prob=0.51, away_prob=0.49, commence_time="2026-11-04T03:00:00+00:00"),
         _game_card(102, home="Celtics", away="Bucks", home_prob=0.61, away_prob=0.39, commence_time="2026-11-04T00:30:00+00:00"),
         _game_card(103, home="Rangers", away="Devils", sport="icehockey_nhl", status="live", home_score=2, away_score=2, home_prob=0.46, away_prob=0.54, commence_time="2026-11-03T21:00:00+00:00"),
-        _game_card(104, home="Nuggets", away="Timberwolves", home_prob=0.58, away_prob=0.42, commence_time="2026-11-04T06:30:00+00:00"),  # 1:30 AM ET (inside sports day!)
-        _game_card(105, home="Thunder", away="Pistons", home_prob=0.78, away_prob=0.22, commence_time="2026-11-04T01:00:00+00:00"),
-        _game_card(106, home="Bruins", away="Maple Leafs", sport="icehockey_nhl", home_prob=0.67, away_prob=0.33, commence_time="2026-11-04T00:00:00+00:00"),
-        _game_card(107, home="Warriors", away="Kings", home_prob=0.73, away_prob=0.27, commence_time="2026-11-04T03:30:00+00:00"),
+        _game_card(104, home="Avalanche", away="Wild", sport="icehockey_nhl", home_prob=0.58, away_prob=0.42, commence_time="2026-11-04T06:30:00+00:00"),  # 1:30 AM ET (inside sports day!)
+        _game_card(105, home="Thunder", away="Pistons", home_prob=0.63, away_prob=0.37, commence_time="2026-11-04T01:00:00+00:00"),
+        _game_card(106, home="Bruins", away="Maple Leafs", sport="icehockey_nhl", home_prob=0.64, away_prob=0.36, commence_time="2026-11-04T00:00:00+00:00"),
+        _game_card(107, home="Warriors", away="Kings", home_prob=0.65, away_prob=0.35, commence_time="2026-11-04T03:30:00+00:00"),
+        # 8) Lopsided game (> 65%) excluded from selection, but still counts toward tonight's '{n}':
+        _game_card(108, home="Nuggets", away="Jazz", home_prob=0.78, away_prob=0.22, commence_time="2026-11-04T02:00:00+00:00"),
         # Ineligible games that must be excluded from both selection and '{n}':
         # 1) Tomorrow's sports day (after 6 AM ET Nov 4)
         _game_card(201, home="Heat", away="Bulls", home_prob=0.505, away_prob=0.495, commence_time="2026-11-04T12:00:00+00:00"),
@@ -216,15 +218,15 @@ def test_selects_four_lowest_blended_leaders_and_orders_highest_first():
         footer_template="The 4 closest of {n} games tonight",
     )
     assert not isinstance(result, RoundupRefusal)
-    # 4 lowest leaders are 101 (0.51), 103 (0.54 Devils), 104 (0.58), 102 (0.61);
-    # ordered highest leader first -> [102 (0.61), 104 (0.58), 103 (0.54), 101 (0.51)].
-    assert [m["id"] for m in result.members] == [102, 104, 103, 101]
+    # 4 closest leaders <= 0.65 are 101 (0.51), 103 (0.54 Devils), 104 (0.58), 102 (0.61);
+    # ordered closest first -> [101 (0.51), 103 (0.54), 104 (0.58), 102 (0.61)].
+    assert [m["id"] for m in result.members] == [101, 103, 104, 102]
     assert [m["type"] for m in result.members] == ["event", "event", "event", "event"]
-    assert [r["event_id"] for r in result.rows] == [102, 104, 103, 101]
-    assert [r["probability"] for r in result.rows] == [0.61, 0.58, 0.54, 0.51]
-    assert result.rows[0]["label"] == "Bucks at Celtics: Celtics"
-    assert result.rows[2]["label"] == "Devils at Rangers: Devils"
-    assert result.footer == "The 4 closest of 7 games tonight"
+    assert [r["event_id"] for r in result.rows] == [101, 103, 104, 102]
+    assert [r["probability"] for r in result.rows] == [0.51, 0.54, 0.58, 0.61]
+    assert result.rows[3]["label"] == "Bucks at Celtics: Celtics"
+    assert result.rows[1]["label"] == "Devils at Rangers: Devils"
+    assert result.footer == "The 4 closest of 8 games tonight"
 
 
 @pytest.mark.asyncio
@@ -339,25 +341,28 @@ async def test_reusable_producer_serves_container_and_second_definition_without_
     )
     monkeypatch.setitem(ROUNDUP_PRODUCERS, second_def["slug"], second_producer)
 
-    # 1. All-sports closest games tonight picks [303 (0.60), 302 (0.56), 301 (0.52), 305 (0.51)] of 5 games.
+    # 1. All-sports closest games tonight drops odd-league NHL 305 (#15084) and refills NBA 304 -> [304, 303, 302, 301],
+    # and updates title/section_title/subtitle to name NBA truthfully.
     served_tonight = await get_container(slug=CLOSEST_GAMES_TONIGHT_SLUG, db=None)
     assert served_tonight["state"] == "published"
     assert served_tonight["slug"] == CLOSEST_GAMES_TONIGHT_SLUG
-    assert served_tonight["subtitle"] == "The 4 closest of 5 games tonight"
+    assert served_tonight["container"]["name"] == "The closest NBA games tonight"
+    assert served_tonight["sections"][0]["title"] == "The 4 closest NBA games"
+    assert served_tonight["subtitle"] == "The 4 closest NBA games tonight"
     assert served_tonight["container"]["id"] == roundup_container_id(CLOSEST_GAMES_TONIGHT_SLUG)
     assert served_tonight["container"]["kind"] == "roundup"
-    assert [m["id"] for m in served_tonight["sections"][0]["members"]] == [303, 302, 301, 305]
-    assert served_tonight["revision"] == roundup_revision([303, 302, 301, 305])
-    served_celtics = served_tonight["sections"][0]["members"][2]["card"]
+    assert [m["id"] for m in served_tonight["sections"][0]["members"]] == [301, 302, 303, 304]
+    assert served_tonight["revision"] == roundup_revision([301, 302, 303, 304])
+    served_celtics = served_tonight["sections"][0]["members"][0]["card"]
     assert served_celtics["source_mark"] == celtics["source_mark"]
     assert served_celtics["away_source_mark"] == celtics["away_source_mark"]
 
-    # 2. NBA-only definition excludes NHL game 305 and picks [304 (0.64), 303 (0.60), 302 (0.56), 301 (0.52)] of 4 NBA games.
+    # 2. NBA-only definition excludes NHL game 305 and picks [301 (0.52), 302 (0.56), 303 (0.60), 304 (0.64)] of 4 NBA games.
     served_nba = await get_container(slug=second_def["slug"], db=None)
     assert served_nba["state"] == "published"
     assert served_nba["subtitle"] == "The 4 closest of 4 NBA games tonight"
-    assert [m["id"] for m in served_nba["sections"][0]["members"]] == [304, 303, 302, 301]
-    assert served_nba["revision"] == roundup_revision([304, 303, 302, 301])
+    assert [m["id"] for m in served_nba["sections"][0]["members"]] == [301, 302, 303, 304]
+    assert served_nba["revision"] == roundup_revision([301, 302, 303, 304])
 
     # 3. roundup_feed_items includes both definitions with matching collection_ref revisions and event items.
     feed_items = await roundup_feed_items(None)
@@ -367,7 +372,7 @@ async def test_reusable_producer_serves_container_and_second_definition_without_
     assert tonight_card["data"]["collection_ref"]["revision"] == served_tonight["revision"]
     assert tonight_card["data"]["roundup"]["footer"] == served_tonight["subtitle"]
     assert [it["type"] for it in tonight_card["data"]["items"]] == ["event"] * 4
-    assert [it["data"]["id"] for it in tonight_card["data"]["items"]] == [303, 302, 301, 305]
+    assert [it["data"]["id"] for it in tonight_card["data"]["items"]] == [301, 302, 303, 304]
     load_tonight.assert_awaited_once()
     rows = {r["event_id"]: r for r in tonight_card["data"]["roundup"]["rows"]}
     assert rows[301]["source_mark"] == celtics["source_mark"]
@@ -515,9 +520,9 @@ async def test_row_probability_equals_event_page_hero_through_hydrate_event_card
         outcome = await produce_window_events_closest(defn, fake_db, now=now)
         assert not isinstance(outcome, RoundupRefusal)
         # Events 405 (raw book), 406 (opening), and 407 (final_unresolved) are refused
-        # while the 4 blended siblings [404, 403, 401, 402] survive:
+        # while the 4 blended siblings [402, 401, 403, 404] survive closest first:
         assert outcome.footer == "The 4 closest of 4 games tonight"
-        assert [r["event_id"] for r in outcome.rows] == [404, 403, 401, 402]
+        assert [r["event_id"] for r in outcome.rows] == [402, 401, 403, 404]
 
         # Every row's probability equals resolve_hero(event)'s leader and its observed_at
         # equals hero_probability_observed_at (not current_odds.captured_at):
@@ -617,7 +622,7 @@ def test_opening_and_final_unresolved_refused_while_blended_sibling_survives():
         minimum=4,
     )
     assert not isinstance(result, RoundupRefusal)
-    assert [r["event_id"] for r in result.rows] == [514, 513, 512, 511]
+    assert [r["event_id"] for r in result.rows] == [511, 512, 513, 514]
     assert result.footer == "The 4 closest of 4 games tonight"
     for row in result.rows:
         assert row["observed_at"] == hero_stamp
@@ -728,13 +733,13 @@ async def test_shortlist_preselects_closest_12_before_hydrating_20_plus_slate(
     with Session(eng, expire_on_commit=False) as s:
         s.add(Sport(id=sport_id, key="basketball_nba", name="NBA", group="Basketball"))
         next_team_id = 1
-        # 20 eligible blended games: event 601 (0.505) through 620 (0.695),
+        # 20 eligible blended games: event 601 (0.515) through 620 (0.648),
         # intentionally inserted in reverse closeness so the DB order disagrees
         # with the closeness shortlist.
         for idx in range(20):
             eid = 620 - idx
-            # idx=19 -> eid=601 -> home_prob=0.505; idx=0 -> eid=620 -> 0.695
-            home_prob = round(0.695 - idx * 0.01, 4)
+            # idx=19 -> eid=601 -> home_prob=0.515; idx=0 -> eid=620 -> 0.648
+            home_prob = round(0.648 - idx * 0.007, 4)
             home_name = f"HomeTeam{eid}"
             away_name = f"AwayTeam{eid}"
             for nm, abbr in ((home_name, f"H{idx:02d}"), (away_name, f"A{idx:02d}")):
@@ -855,7 +860,149 @@ async def test_shortlist_preselects_closest_12_before_hydrating_20_plus_slate(
         assert len(hydrate_calls[0]) == 12
         # Closest 12 of [601..620] are 601..612, never 613..620 or 701..703:
         assert set(hydrate_calls[0]) == set(range(601, 613))
-        # Closest 4 ordered highest leader prob first: [604 (0.535), 603 (0.525), 602 (0.515), 601 (0.505)]:
-        assert [r["event_id"] for r in outcome.rows] == [604, 603, 602, 601]
+        # Closest 4 ordered closest leader prob first: [601 (0.515), 602 (0.522), 603 (0.529), 604 (0.536)]:
+        assert [r["event_id"] for r in outcome.rows] == [601, 602, 603, 604]
         assert outcome.footer == "The 4 closest of 20 games tonight"
+
+
+def test_15084_drops_singleton_league_outlier_without_refill():
+    """3 NBA + 1 NCAAB with no 4th NBA in pool drops the odd NCAAB game and names NBA (#15084 / Call 217)."""
+    now = datetime(2026, 11, 3, 22, 0, tzinfo=timezone.utc)
+    w_start, w_end = sports_day_window(now)
+    cards = [
+        _game_card(801, home="Celtics", away="Knicks", sport="basketball_nba", home_prob=0.55, away_prob=0.45, commence_time="2026-11-04T00:00:00+00:00"),
+        _game_card(802, home="Lakers", away="Suns", sport="basketball_nba", home_prob=0.58, away_prob=0.42, commence_time="2026-11-04T02:00:00+00:00"),
+        _game_card(803, home="Duke", away="UNC", sport="basketball_ncaab", home_prob=0.51, away_prob=0.49, commence_time="2026-11-04T01:00:00+00:00"),
+        _game_card(804, home="Bucks", away="Heat", sport="basketball_nba", home_prob=0.61, away_prob=0.39, commence_time="2026-11-04T01:30:00+00:00"),
+    ]
+    result = select_closest_window_events(
+        cards,
+        now=now,
+        window_start=w_start,
+        window_end=w_end,
+        count=4,
+        minimum=4,
+        footer_template="The 4 closest of {n} games tonight",
+    )
+    assert not isinstance(result, RoundupRefusal)
+    assert [m["id"] for m in result.members] == [801, 802, 804]
+    assert result.title == "The closest NBA games tonight"
+    assert result.sections[0]["title"] == "The 3 closest NBA games"
+    assert result.footer == "The 3 closest NBA games tonight"
+
+
+def test_15084_drops_singleton_league_outlier_and_refills_shared_league():
+    """3 NBA + 1 NCAAB refills with a 4th NBA game and names NBA truthfully when 5 NBA exist (#15084 / Call 217)."""
+    now = datetime(2026, 11, 3, 22, 0, tzinfo=timezone.utc)
+    w_start, w_end = sports_day_window(now)
+    cards = [
+        _game_card(811, home="Celtics", away="Knicks", sport="basketball_nba", home_prob=0.53, away_prob=0.47, commence_time="2026-11-04T00:00:00+00:00"),
+        _game_card(812, home="Lakers", away="Suns", sport="basketball_nba", home_prob=0.56, away_prob=0.44, commence_time="2026-11-04T02:00:00+00:00"),
+        _game_card(813, home="Duke", away="UNC", sport="basketball_ncaab", home_prob=0.51, away_prob=0.49, commence_time="2026-11-04T01:00:00+00:00"),
+        _game_card(814, home="Bucks", away="Heat", sport="basketball_nba", home_prob=0.60, away_prob=0.40, commence_time="2026-11-04T01:30:00+00:00"),
+        _game_card(815, home="Nuggets", away="Warriors", sport="basketball_nba", home_prob=0.63, away_prob=0.37, commence_time="2026-11-04T03:00:00+00:00"),
+        _game_card(816, home="Spurs", away="Rockets", sport="basketball_nba", home_prob=0.65, away_prob=0.35, commence_time="2026-11-04T03:30:00+00:00"),
+    ]
+    result = select_closest_window_events(
+        cards,
+        now=now,
+        window_start=w_start,
+        window_end=w_end,
+        count=4,
+        minimum=4,
+        footer_template="The 4 closest of {n} games tonight",
+    )
+    assert not isinstance(result, RoundupRefusal)
+    assert [m["id"] for m in result.members] == [811, 812, 814, 815]
+    assert result.title == "The closest NBA games tonight"
+    assert result.sections[0]["title"] == "The 4 closest NBA games"
+    assert result.footer == "The 4 closest of 5 NBA games tonight"
+
+
+def test_15084_drops_singleton_outlier_on_three_game_group_and_keeps_two_by_two():
+    """Call 217 majority-not-all guard in both directions:
+    - 2 NBA + 1 NCAAB -> 2 NBA
+    - 3 NBA + 2 NHL (5-game group) -> 3 NBA (or refilled NBA)
+    - 2 NBA + 2 NHL -> keeps all 4 intact
+    - 2 NBA + 2 NHL + 1 NCAAB (5-game mixed group) -> keeps all 5 intact.
+    """
+    now = datetime(2026, 11, 3, 22, 0, tzinfo=timezone.utc)
+    w_start, w_end = sports_day_window(now)
+
+    three = [
+        _game_card(821, home="Celtics", away="Knicks", sport="basketball_nba", home_prob=0.54, away_prob=0.46, commence_time="2026-11-04T00:00:00+00:00"),
+        _game_card(822, home="Lakers", away="Suns", sport="basketball_nba", home_prob=0.57, away_prob=0.43, commence_time="2026-11-04T02:00:00+00:00"),
+        _game_card(823, home="Duke", away="UNC", sport="basketball_ncaab", home_prob=0.51, away_prob=0.49, commence_time="2026-11-04T01:00:00+00:00"),
+    ]
+    res_three = select_closest_window_events(
+        three,
+        now=now,
+        window_start=w_start,
+        window_end=w_end,
+        count=3,
+        minimum=3,
+        footer_template="The 3 closest of {n} games tonight",
+    )
+    assert not isinstance(res_three, RoundupRefusal)
+    assert [m["id"] for m in res_three.members] == [821, 822]
+    assert res_three.title == "The closest NBA games tonight"
+    assert res_three.footer == "The 2 closest NBA games tonight"
+
+    five_lopsided = [
+        _game_card(841, home="Celtics", away="Knicks", sport="basketball_nba", home_prob=0.54, away_prob=0.46, commence_time="2026-11-04T00:00:00+00:00"),
+        _game_card(842, home="Lakers", away="Suns", sport="basketball_nba", home_prob=0.57, away_prob=0.43, commence_time="2026-11-04T02:00:00+00:00"),
+        _game_card(843, home="Bucks", away="Heat", sport="basketball_nba", home_prob=0.60, away_prob=0.40, commence_time="2026-11-04T01:00:00+00:00"),
+        _game_card(844, home="Rangers", away="Devils", sport="icehockey_nhl", home_prob=0.51, away_prob=0.49, commence_time="2026-11-04T01:30:00+00:00"),
+        _game_card(845, home="Bruins", away="Maple Leafs", sport="icehockey_nhl", home_prob=0.52, away_prob=0.48, commence_time="2026-11-04T02:30:00+00:00"),
+    ]
+    res_five_lopsided = select_closest_window_events(
+        five_lopsided,
+        now=now,
+        window_start=w_start,
+        window_end=w_end,
+        count=5,
+        minimum=5,
+        footer_template="The 5 closest of {n} games tonight",
+    )
+    assert not isinstance(res_five_lopsided, RoundupRefusal)
+    assert [m["id"] for m in res_five_lopsided.members] == [841, 842, 843]
+    assert res_five_lopsided.title == "The closest NBA games tonight"
+    assert res_five_lopsided.footer == "The 3 closest NBA games tonight"
+
+    balanced = [
+        _game_card(831, home="Celtics", away="Knicks", sport="basketball_nba", home_prob=0.54, away_prob=0.46, commence_time="2026-11-04T00:00:00+00:00"),
+        _game_card(832, home="Lakers", away="Suns", sport="basketball_nba", home_prob=0.57, away_prob=0.43, commence_time="2026-11-04T02:00:00+00:00"),
+        _game_card(833, home="Rangers", away="Devils", sport="icehockey_nhl", home_prob=0.51, away_prob=0.49, commence_time="2026-11-04T01:00:00+00:00"),
+        _game_card(834, home="Bruins", away="Maple Leafs", sport="icehockey_nhl", home_prob=0.60, away_prob=0.40, commence_time="2026-11-04T01:30:00+00:00"),
+    ]
+    res_balanced = select_closest_window_events(
+        balanced,
+        now=now,
+        window_start=w_start,
+        window_end=w_end,
+        count=4,
+        minimum=4,
+        footer_template="The 4 closest of {n} games tonight",
+    )
+    assert not isinstance(res_balanced, RoundupRefusal)
+    assert [m["id"] for m in res_balanced.members] == [833, 831, 832, 834]
+    assert res_balanced.title is None
+    assert res_balanced.footer == "The 4 closest of 4 games tonight"
+
+    five_mixed = balanced + [
+        _game_card(835, home="Duke", away="UNC", sport="basketball_ncaab", home_prob=0.63, away_prob=0.37, commence_time="2026-11-04T03:00:00+00:00"),
+    ]
+    res_five_mixed = select_closest_window_events(
+        five_mixed,
+        now=now,
+        window_start=w_start,
+        window_end=w_end,
+        count=5,
+        minimum=5,
+        footer_template="The 5 closest of {n} games tonight",
+    )
+    assert not isinstance(res_five_mixed, RoundupRefusal)
+    assert [m["id"] for m in res_five_mixed.members] == [833, 831, 832, 834, 835]
+    assert res_five_mixed.title is None
+    assert res_five_mixed.footer == "The 5 closest of 5 games tonight"
 

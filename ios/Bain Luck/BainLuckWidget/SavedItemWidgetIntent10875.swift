@@ -109,12 +109,12 @@ struct SavedItemEntityQuery10875: EntityQuery {
         let id = SavedWidgetSelection10875.entityID(scope: scope, subject: subject)
         switch SavedWidgetSelectionStatus10875.of(scope: scope, subject: subject, in: snapshot) {
         case .otherAccount:
-            return SavedItemEntity10875(id: id, title: "Saved on another account")
+            return SavedItemEntity10875(id: id, title: "Pinned on another account")
         case .unknown:
-            return SavedItemEntity10875(id: id, title: "Open Bain Luck to load your saved items")
+            return SavedItemEntity10875(id: id, title: "Open Bain Luck to load your pinned items")
         case .removed:
             let held = SavedItemWidgetFetch10875.cache.title(scope: scope, subject: subject)
-            return SavedItemEntity10875(id: id, title: "\(held ?? subject.fallbackTitle) (no longer saved)")
+            return SavedItemEntity10875(id: id, title: "\(held ?? subject.fallbackTitle) (no longer pinned)")
         case .saved:
             let title = await SavedItemWidgetFetch10875.payload(for: subject)?.title
                 ?? SavedItemWidgetFetch10875.cache.title(scope: scope, subject: subject)
@@ -192,9 +192,9 @@ struct SavedOutcomeEntityQuery10875: EntityQuery {
 // MARK: - The configuration
 
 struct SelectSavedItemIntent10875: WidgetConfigurationIntent {
-    static var title: LocalizedStringResource = "Choose a saved game or market"
+    static var title: LocalizedStringResource = "Choose a pinned game or market"
     static var description = IntentDescription(
-        "Keep one of your saved games or markets on your Home Screen or Lock Screen.")
+        "Keep one of your pinned games or markets on your Home Screen or Lock Screen.")
 
     @Parameter(title: "Game or market")
     var item: SavedItemEntity10875?

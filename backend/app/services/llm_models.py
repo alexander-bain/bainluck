@@ -95,6 +95,11 @@ class ModelSpec:
     replacement: Optional[str] = None
     #: Provider family: ``"openai"`` (Chat Completions) or ``"anthropic"`` (Messages).
     provider: str = "openai"
+    #: Anthropic adaptive-thinking effort level (``output_config.effort``):
+    #: ``"low" | "medium" | "high" | "xhigh" | "max"``.
+    effort: Optional[str] = None
+    #: Whether the model accepts sampling kwargs (``temperature``, ``top_p``, ``top_k``).
+    supports_sampling: bool = True
 
 
 LEGACY_MODEL = "gpt-4o-mini"
@@ -103,6 +108,11 @@ REPLACEMENT_MODEL = "gpt-6-luna"
 #: List prices read Nov 19, 2026: Sonnet $2/$10, Opus $4/$20 per million tokens.
 CLAUDE_SONNET_MODEL = "claude-sonnet-5-5"
 CLAUDE_OPUS_MODEL = "claude-opus-5-5"
+#: Strongest model for Daily card writing & judge (684: A, PR #15015).
+#: Anthropic Claude Fable 5.2 list prices read 2026-12-07: $8.00 / $40.00 per MTok;
+#: adaptive thinking always on, billed as output, counts toward max_tokens;
+#: effort via output_config.effort ("max"); temperature/top_p/top_k & forced tool_choice unsupported.
+STRONGEST_MODEL = "claude-fable-5-2"
 
 #: Rates from the provider model pages as recorded in #11042 (2026-10-14) and
 #: #13102 (2026-11-19). Re-check them at the canary: a lower listed rate does
@@ -138,6 +148,15 @@ MODELS: dict[str, ModelSpec] = {
         input_per_m=4.00,
         output_per_m=20.00,
         provider="anthropic",
+    ),
+    STRONGEST_MODEL: ModelSpec(
+        model=STRONGEST_MODEL,
+        reasoning=False,
+        input_per_m=8.00,
+        output_per_m=40.00,
+        provider="anthropic",
+        effort="max",
+        supports_sampling=False,
     ),
 }
 
@@ -179,12 +198,16 @@ TASKS: dict[str, str] = {
     # utils/guess_daily_writer.py (#14482, Ruling 574: A; #14495 second look)
     "guess_daily_writer": "Nightly /guess daily card writing pass (#14482)",
     "guess_daily_second_look": "Nightly /guess second-look prompt-vs-outcome grounding check (#14495)",
+    # utils/guess_rodeo_bank.py (#14919, Decision 671: A)
+    "guess_rodeo_writer": "Stage 2 Rodeo single-card statement writer (#14919)",
 }
 
 #: Tasks whose default model differs from ``LEGACY_MODEL`` (e.g., Anthropic tasks).
 _TASK_DEFAULT_MODEL: dict[str, str] = {
     "fun_scout_sets": CLAUDE_SONNET_MODEL,
-    "guess_daily_writer": CLAUDE_SONNET_MODEL,
+    "guess_daily_writer": STRONGEST_MODEL,
+    "guess_daily_second_look": STRONGEST_MODEL,
+    "guess_rodeo_writer": STRONGEST_MODEL,
 }
 
 
@@ -206,34 +229,43 @@ def _today_utc() -> date:
     return datetime.now(timezone.utc).date()
 
 
-def resolve_model(task: str, *, today: Optional[date] = None) -> str:
+def resolve_model(
+    task: str,
+    *,
+    today: Optional[date] = None,
+    model_override: Optional[str] = None,
+) -> str:
     """The model ``task`` should call now.
 
-    Order: ``LLM_MODEL_<TASK>``, the task's pre-registry variable, ``LLM_MODEL``
-    (for tasks sharing the same provider family as ``LLM_MODEL``), then the
-    task's registered default (``LEGACY_MODEL`` for OpenAI tasks,
-    ``CLAUDE_SONNET_MODEL`` for ``fun_scout_sets``). Raises
+    Order when ``model_override`` is ``None``: ``LLM_MODEL_<TASK>``, the task's
+    pre-registry variable, ``LLM_MODEL`` (for tasks sharing the same provider
+    family as ``LLM_MODEL``), then the task's registered default. Raises
     ``UnsupportedModelError`` for an unregistered task or an unrecorded model.
     """
     if task not in TASKS:
         raise UnsupportedModelError(f"unregistered LLM task {task!r}")
-    default_model = default_model_for_task(task)
-    default_provider = MODELS[default_model].provider
-    global_override = (os.getenv("LLM_MODEL") or "").strip() or None
-    if (
-        global_override is not None
-        and global_override in MODELS
-        and MODELS[global_override].provider != default_provider
-    ):
-        # Never let a global OpenAI migration override (e.g. LLM_MODEL=gpt-6-luna)
-        # silently redirect an Anthropic task onto OpenAI (or vice versa).
-        global_override = None
-    candidates = (
-        os.getenv(f"LLM_MODEL_{task.upper()}"),
-        os.getenv(_LEGACY_ENV[task]) if task in _LEGACY_ENV else None,
-        global_override,
-    )
-    model = next((c.strip() for c in candidates if c and c.strip()), default_model)
+    if model_override is not None:
+        model = str(model_override).strip()
+        if not model:
+            raise UnsupportedModelError(f"no recorded request shape/price for model {model_override!r}")
+    else:
+        default_model = default_model_for_task(task)
+        default_provider = MODELS[default_model].provider
+        global_override = (os.getenv("LLM_MODEL") or "").strip() or None
+        if (
+            global_override is not None
+            and global_override in MODELS
+            and MODELS[global_override].provider != default_provider
+        ):
+            # Never let a global OpenAI migration override (e.g. LLM_MODEL=gpt-6-luna)
+            # silently redirect an Anthropic task onto OpenAI (or vice versa).
+            global_override = None
+        candidates = (
+            os.getenv(f"LLM_MODEL_{task.upper()}"),
+            os.getenv(_LEGACY_ENV[task]) if task in _LEGACY_ENV else None,
+            global_override,
+        )
+        model = next((c.strip() for c in candidates if c and c.strip()), default_model)
     spec = MODELS.get(model)
     if spec is None:
         raise UnsupportedModelError(f"no recorded request shape/price for model {model!r}")
@@ -249,12 +281,39 @@ def resolve_model(task: str, *, today: Optional[date] = None) -> str:
     return model
 
 
+_UNSET: Any = object()
+VALID_ANTHROPIC_EFFORTS: frozenset[str] = frozenset({"low", "medium", "high", "xhigh", "max"})
+
+
+def validate_effort_override(model: str, effort_override: Any) -> Optional[str]:
+    """Validate an explicit Anthropic effort override against ``VALID_ANTHROPIC_EFFORTS``."""
+    if effort_override is None:
+        return None
+    if not isinstance(effort_override, str):
+        raise UnsupportedModelError(f"invalid effort override {effort_override!r} for model {model!r}")
+    stripped = effort_override.strip()
+    if not stripped:
+        return None
+    spec = MODELS.get(model)
+    if spec is None:
+        raise UnsupportedModelError(f"no recorded request shape/price for model {model!r}")
+    if spec.provider != "anthropic":
+        raise UnsupportedModelError(f"effort override {stripped!r} is only supported for Anthropic models, not {model!r}")
+    if stripped not in VALID_ANTHROPIC_EFFORTS:
+        raise UnsupportedModelError(
+            f"unsupported Anthropic effort {stripped!r} for model {model!r}; expected one of {sorted(VALID_ANTHROPIC_EFFORTS)}"
+        )
+    return stripped
+
+
 def chat_request_kwargs(
     task: str,
     *,
     max_output_tokens: int,
     temperature: float,
     today: Optional[date] = None,
+    model_override: Optional[str] = None,
+    effort_override: Any = _UNSET,
 ) -> dict[str, Any]:
     """Chat Completions arguments for ``task``: model, token limit, sampling.
 
@@ -263,7 +322,7 @@ def chat_request_kwargs(
     call site has always had; with ``reasoning_effort="none"`` no hidden
     reasoning tokens compete for it.
     """
-    model = resolve_model(task, today=today)
+    model = resolve_model(task, today=today, model_override=model_override)
     spec = MODELS[model]
     if spec.reasoning:
         kwargs: dict[str, Any] = {
@@ -276,7 +335,17 @@ def chat_request_kwargs(
         if spec.reasoning_effort == "none":
             kwargs["temperature"] = temperature
         return kwargs
-    return {"model": model, "max_tokens": max_output_tokens, "temperature": temperature}
+    kwargs_out: dict[str, Any] = {"model": model, "max_tokens": max_output_tokens}
+    if spec.supports_sampling:
+        kwargs_out["temperature"] = temperature
+    effective_effort = (
+        spec.effort
+        if effort_override is _UNSET
+        else validate_effort_override(model, effort_override)
+    )
+    if effective_effort is not None:
+        kwargs_out["output_config"] = {"effort": effective_effort}
+    return kwargs_out
 
 
 #: Chat Completions frames each message with a few special tokens and primes
@@ -318,15 +387,40 @@ def cost_upper_bound_usd(model: str, messages: Any, max_output_tokens: int) -> f
     return (prompt * spec.input_per_m + max_output_tokens * spec.output_per_m) / 1_000_000
 
 
-def estimate_cost_usd(model: str, usage: Any) -> Optional[float]:
+def extract_advisor_iteration_tokens(usage: Any) -> tuple[int, int]:
+    """Sum `(input_tokens, output_tokens)` across `usage.iterations[]` `advisor_message` entries (Call 188)."""
+    if usage is None:
+        return 0, 0
+    iterations = usage.get("iterations") if isinstance(usage, dict) else getattr(usage, "iterations", None)
+    if not iterations:
+        return 0, 0
+    adv_in = 0
+    adv_out = 0
+    for item in iterations:
+        itype = item.get("type") if isinstance(item, dict) else getattr(item, "type", None)
+        if itype != "advisor_message":
+            continue
+        it_in = item.get("input_tokens") if isinstance(item, dict) else getattr(item, "input_tokens", 0)
+        it_out = item.get("output_tokens") if isinstance(item, dict) else getattr(item, "output_tokens", 0)
+        if isinstance(it_in, int) and it_in > 0:
+            adv_in += it_in
+        if isinstance(it_out, int) and it_out > 0:
+            adv_out += it_out
+    return adv_in, adv_out
+
+
+def estimate_cost_usd(
+    model: str,
+    usage: Any,
+    *,
+    advisor_model: Optional[str] = None,
+) -> Optional[float]:
     """USD for one response's ``usage``, or ``None`` when it cannot be known.
 
     ``None`` for an unrecorded model or a response with no usable token counts.
     Supports both OpenAI (``prompt_tokens`` / ``completion_tokens``) and
-    Anthropic (``input_tokens`` / ``output_tokens``) usage payloads.
-    Reasoning tokens are billed as output and are already inside
-    ``completion_tokens``; cached prompt tokens are charged at the full input
-    rate (see ``ModelSpec``).
+    Anthropic (``input_tokens`` / ``output_tokens`` plus ``usage.iterations[]``
+    ``advisor_message`` tokens billed at ``advisor_model``'s rate per Call 188).
     """
     spec = MODELS.get(model)
     if spec is None or usage is None:
@@ -340,4 +434,11 @@ def estimate_cost_usd(model: str, usage: Any) -> Optional[float]:
         return None
     if prompt < 0 or completion < 0:
         return None
-    return (prompt * spec.input_per_m + completion * spec.output_per_m) / 1_000_000
+    total = (prompt * spec.input_per_m + completion * spec.output_per_m) / 1_000_000
+    adv_in, adv_out = extract_advisor_iteration_tokens(usage)
+    if adv_in or adv_out:
+        adv_spec = MODELS.get(advisor_model or STRONGEST_MODEL)
+        if adv_spec is None:
+            return None
+        total += (adv_in * adv_spec.input_per_m + adv_out * adv_spec.output_per_m) / 1_000_000
+    return total

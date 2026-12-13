@@ -330,8 +330,8 @@ final class CutoffsAndSetNoun13386Tests: XCTestCase {
     }
 
     /// Reads 8.5 pt initials inside the rendered 22 pt colored circle badges on the left column
-    /// by detecting each colored circle band (`x: 5%..16%`), binarizing white interior glyph pixels
-    /// onto a high-contrast padded canvas at 4x scale, and running English Vision OCR.
+    /// by detecting each colored circle band (`x: 5%..16%`) and reading its original pixels
+    /// on a padded canvas at 4x scale. Binarizing the glyphs made Vision read PHI as PHIR.
     private func recognizeBadgeTokens(in image: UIImage) throws -> Set<String> {
         let cg = try XCTUnwrap(image.cgImage)
         let w = cg.width, h = cg.height
@@ -399,37 +399,17 @@ final class CutoffsAndSetNoun13386Tests: XCTestCase {
             guard maxX - minX >= 24 else { continue }
             let bw = maxX - minX + 1, bh = y1 - y0
             let pad = 20, upscale = 4
-            let outW = (bw + pad * 2) * upscale, outH = (bh + pad * 2) * upscale
-            var tile = [UInt8](repeating: 255, count: bw * bh * 4)
-            for ty in 0..<bh {
-                for tx in 0..<bw {
-                    let dx = Double(tx) - Double(bw) / 2.0
-                    let dy = Double(ty) - Double(bh) / 2.0
-                    let radius = Double(min(bw, bh)) * 0.44
-                    if dx * dx + dy * dy <= radius * radius {
-                        let sIdx = ((y0 + ty) * sw + (minX + tx)) * 4
-                        let r = Int(rgba[sIdx]), g = Int(rgba[sIdx + 1]), b = Int(rgba[sIdx + 2])
-                        let lum = (r * 299 + g * 587 + b * 114) / 1000
-                        let chroma = max(r, max(g, b)) - min(r, min(g, b))
-                        let v: UInt8 = (lum > 140 && chroma < 80) ? 0 : 255
-                        let tIdx = (ty * bw + tx) * 4
-                        tile[tIdx] = v; tile[tIdx + 1] = v; tile[tIdx + 2] = v; tile[tIdx + 3] = 255
-                    }
-                }
-            }
-            guard let tCtx = CGContext(
-                      data: &tile, width: bw, height: bh, bitsPerComponent: 8, bytesPerRow: bw * 4, space: cs,
-                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue),
-                  let tCG = tCtx.makeImage(),
+            let outW = bw * upscale + pad * 2, outH = bh * upscale + pad * 2
+            guard let badge = strip.cropping(to: CGRect(x: minX, y: y0, width: bw, height: bh)),
                   let uCtx = CGContext(
-                      data: nil, width: outW, height: outH, bitsPerComponent: 8, bytesPerRow: outW * 4, space: cs,
+                      data: nil, width: outW, height: outH, bitsPerComponent: 8, bytesPerRow: 0, space: cs,
                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue) else {
                 continue
             }
             uCtx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
             uCtx.fill(CGRect(x: 0, y: 0, width: outW, height: outH))
             uCtx.interpolationQuality = .high
-            uCtx.draw(tCG, in: CGRect(x: pad * upscale, y: pad * upscale, width: bw * upscale, height: bh * upscale))
+            uCtx.draw(badge, in: CGRect(x: pad, y: pad, width: bw * upscale, height: bh * upscale))
             guard let uCG = uCtx.makeImage() else { continue }
             let req = VNRecognizeTextRequest()
             req.recognitionLevel = .accurate

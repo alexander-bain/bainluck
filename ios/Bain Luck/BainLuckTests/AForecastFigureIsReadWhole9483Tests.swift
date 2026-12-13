@@ -120,7 +120,11 @@ final class AForecastFigureIsReadWhole9483Tests: XCTestCase {
     private func assertTilesReadWhole(_ lines: [String], _ name: String, line: UInt = #line) {
         let text = lines.joined(separator: " ")
         for words in ["ACTUAL", "SPORTSBOOK", "PROJECTION", "DEN by 3", "OKC by about 2"] {
-            XCTAssertTrue(text.contains(words), "\(name): \"\(words)\" is not read whole: \(lines)", line: line)
+            XCTAssertTrue(
+                OCRTestText.contains(text, phrase: words, caseInsensitive: false),
+                "\(name): \"\(words)\" is not read whole: \(lines)",
+                line: line
+            )
         }
         XCTAssertFalse(lines.contains(where: isCut), "\(name): a tile is cut off: \(lines)", line: line)
     }
@@ -143,7 +147,7 @@ final class AForecastFigureIsReadWhole9483Tests: XCTestCase {
         let lines = try read(OldFixedRow(tiles: Self.specimenTiles),
                              width: Self.cardContent393, at: .xxxLarge, name: "control-old-row-393-xxxl")
         let text = lines.joined(separator: " ")
-        XCTAssertFalse(text.contains("OKC by about 2"),
+        XCTAssertFalse(OCRTestText.contains(text, phrase: "OKC by about 2", caseInsensitive: false),
                        "control: the pre-repair row reads whole, so this rig cannot see a cut: \(lines)")
     }
 

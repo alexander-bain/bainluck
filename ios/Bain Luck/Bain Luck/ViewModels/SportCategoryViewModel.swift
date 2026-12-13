@@ -10,8 +10,11 @@ final class SportCategoryViewModel: ObservableObject {
     @Published private(set) var loading = true
     @Published private(set) var error: String?
     @Published private(set) var loadingMore = false
+    @Published private(set) var loadMoreFailed = false
     @Published private(set) var hasMore = true
     @Published private(set) var leagueMarkets: LeagueMarketsResponse?
+    @Published private(set) var leagueMarketsFailed = false
+    @Published private(set) var retryingLeagueMarkets = false
 
     let categoryKey: String
     private let pageSize = 50
@@ -62,6 +65,7 @@ final class SportCategoryViewModel: ObservableObject {
     func load() async {
         let isInitial = items.isEmpty && leagueMarkets == nil
         if isInitial { loading = true }
+        loadMoreFailed = false
 
         let useCategory = Self.usesCategoryFeed(for: categoryKey)
         let mode = Self.feedMode(for: categoryKey)
@@ -74,16 +78,9 @@ final class SportCategoryViewModel: ObservableObject {
         // #14341: run category feed and league markets concurrently and keep `loading = true`
         // until both settle, then commit atomically so late sections never shove the list down
         // or trigger a premature `loadMore(offset: 0)`.
-        async let marketsTask: LeagueMarketsResponse? = {
-            guard shouldLoadMarkets else { return nil }
-            if key == "tennis" {
-                async let atpTask = try? fetchMarketsFn("tennis_atp")
-                async let wtaTask = try? fetchMarketsFn("tennis_wta")
-                let parts = await [atpTask, wtaTask].compactMap { $0 }
-                guard !parts.isEmpty else { return nil }
-                return Self.mergeTourLeagueResponses(parts, sportKey: "tennis")
-            }
-            return try? await fetchMarketsFn(key)
+        async let marketsTask: Result<LeagueMarketsResponse?, Error> = {
+            guard shouldLoadMarkets else { return .success(nil) }
+            return await Self.fetchLeagueMarketsOutcome(for: key, fetchFn: fetchMarketsFn)
         }()
 
         async let feedTask: Result<FeedResponse, Error> = {
@@ -101,11 +98,22 @@ final class SportCategoryViewModel: ObservableObject {
             }
         }()
 
-        let (resolvedMarkets, feedResult) = await (marketsTask, feedTask)
+        let (marketsResult, feedResult) = await (marketsTask, feedTask)
 
-        if let resolvedMarkets {
-            leagueMarkets = resolvedMarkets
-            logger.info("League markets for \(self.categoryKey): \(resolvedMarkets.totalMarkets) total, \(resolvedMarkets.allGames.count) games")
+        var marketsErrored = false
+        switch marketsResult {
+        case .success(let resolvedMarkets):
+            if let resolvedMarkets {
+                leagueMarkets = resolvedMarkets
+                logger.info("League markets for \(self.categoryKey): \(resolvedMarkets.totalMarkets) total, \(resolvedMarkets.allGames.count) games")
+            }
+            leagueMarketsFailed = false
+        case .failure(let marketsErr):
+            marketsErrored = true
+            if leagueMarkets == nil {
+                leagueMarketsFailed = true
+            }
+            logger.error("League markets for \(self.categoryKey) failed: \(marketsErr)")
         }
 
         switch feedResult {
@@ -118,7 +126,7 @@ final class SportCategoryViewModel: ObservableObject {
             if items.isEmpty {
                 hasMore = false
             }
-            if isInitial && drawsNoRows {
+            if isInitial && (drawsNoRows || (marketsErrored && items.isEmpty && leagueMarkets == nil)) {
                 self.error = err.localizedDescription
             }
             logger.error("Category feed error: \(err)")
@@ -127,19 +135,85 @@ final class SportCategoryViewModel: ObservableObject {
         loading = false
     }
 
+    private nonisolated static func fetchLeagueMarketsOutcome(
+        for key: String,
+        fetchFn: @Sendable (_ sportKey: String) async throws -> LeagueMarketsResponse
+    ) async -> Result<LeagueMarketsResponse?, Error> {
+        if key == "tennis" {
+            @Sendable func fetchTour(_ tourKey: String) async -> Result<LeagueMarketsResponse, Error> {
+                do {
+                    return .success(try await fetchFn(tourKey))
+                } catch {
+                    return .failure(error)
+                }
+            }
+            async let atpResult = fetchTour("tennis_atp")
+            async let wtaResult = fetchTour("tennis_wta")
+            let (atp, wta) = await (atpResult, wtaResult)
+            var parts: [LeagueMarketsResponse] = []
+            var firstFailure: Error?
+            for res in [atp, wta] {
+                switch res {
+                case .success(let resp):
+                    parts.append(resp)
+                case .failure(let err):
+                    if !DiscoverViewModel.isCancellation(err), firstFailure == nil {
+                        firstFailure = err
+                    }
+                }
+            }
+            if !parts.isEmpty {
+                return .success(Self.mergeTourLeagueResponses(parts, sportKey: "tennis"))
+            }
+            if let firstFailure {
+                return .failure(firstFailure)
+            }
+            return .success(nil)
+        }
+        do {
+            return .success(try await fetchFn(key))
+        } catch {
+            if DiscoverViewModel.isCancellation(error) {
+                return .success(nil)
+            }
+            return .failure(error)
+        }
+    }
+
+    func retryLeagueMarkets() async {
+        guard !retryingLeagueMarkets, Self.loadsLeagueMarkets(for: categoryKey) else { return }
+        retryingLeagueMarkets = true
+        defer { retryingLeagueMarkets = false }
+        let outcome = await Self.fetchLeagueMarketsOutcome(for: categoryKey, fetchFn: leagueMarketsFetch)
+        switch outcome {
+        case .success(let resolved):
+            if let resolved {
+                leagueMarkets = resolved
+            }
+            leagueMarketsFailed = false
+        case .failure:
+            if leagueMarkets == nil {
+                leagueMarketsFailed = true
+            }
+        }
+    }
+
     /// Seed `items` without a network call, so the section partition (#1471)
     /// can be tested on a captured production payload. Test-only by
     /// convention — `items` stays `private(set)` for every other caller.
     func setItemsForTesting(_ newItems: [FeedItem], leagueMarkets: LeagueMarketsResponse? = nil, hasMore: Bool = false) {
         items = newItems
         self.leagueMarkets = leagueMarkets
+        self.leagueMarketsFailed = false
         self.hasMore = hasMore
+        loadMoreFailed = false
         loading = false
     }
 
     func loadMore() async {
         guard !loadingMore, hasMore else { return }
         loadingMore = true
+        loadMoreFailed = false
         let useCategory = Self.usesCategoryFeed(for: categoryKey)
         do {
             let feed = try await feedFetch(
@@ -153,7 +227,9 @@ final class SportCategoryViewModel: ObservableObject {
             hasMore = feed.hasMore
             logger.info("Category \(self.categoryKey) loaded more: +\(feed.items.count), total \(self.items.count)")
         } catch {
-            hasMore = false
+            // #14653: never mark a sport's list complete on a failed next-page read.
+            // Keep `hasMore` true and surface the footer retry row instead.
+            loadMoreFailed = !DiscoverViewModel.isCancellation(error)
             logger.error("Category load more error: \(error)")
         }
         loadingMore = false
@@ -266,6 +342,7 @@ final class SportCategoryViewModel: ObservableObject {
             && leagueLiveGames.isEmpty && leagueUpcomingGames.isEmpty && leagueRecentGames.isEmpty
             && topMarkets.isEmpty && otherEvents.isEmpty
             && (leagueMarkets?.sections.values.allSatisfy(\.isEmpty) ?? true)
+            && !leagueMarketsFailed
     }
 
     nonisolated static func mergeTourLeagueResponses(_ responses: [LeagueMarketsResponse], sportKey: String = "tennis") -> LeagueMarketsResponse {

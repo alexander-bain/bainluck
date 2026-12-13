@@ -48,15 +48,32 @@ holds a slot beside the live price poll for one budget plus one build at most.
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import math
 import os
 import time
 from typing import Optional
 
-from app.utils.container_nfl import STAGE_POSTSEASON, STAGE_REGULAR
-from app.utils.container_presentation import EDITION_NFL_WEEK, edition_for_slug
+from app.utils.container_nfl_leaders import compose_week_leader_card
+from app.utils.container_nfl_leaders_cache import (
+    WEEK_LEADERS_DISCOVER_KEY,
+    WEEK_PROP_LEADERS_KIND,
+    WeekLeaders,
+    decode_week_leaders,
+    week_game_ids,
+    week_leaders_key,
+    week_prop_leaders_licensed,
+)
+from app.utils.container_presentation import (
+    EDITION_NFL_WEEK,
+    container_destination,
+    edition_for_slug,
+)
 from app.utils.container_read_cache import CachedRead, decode_entry, encode_entry
+from app.utils.grouping_licence_registry import record_runtime_kind_suspension
+from app.utils.nfl_week_identity import STAGE_POSTSEASON, STAGE_PRESEASON, STAGE_REGULAR
 
 logger = logging.getLogger(__name__)
 
@@ -135,6 +152,141 @@ def _reader_hubs(collections: list[dict]) -> list[tuple[str, bool]]:
     return [(next(latest_weeks)[-1], True) if compact else (slug, False) for slug, compact in selected]
 
 
+def _discover_week_slug(collections: list[dict]) -> str | None:
+    # Browse already derives each week's status from its scheduled games.
+    # Prefer the in-progress week, otherwise the next one in the league's order.
+    stage_order = {STAGE_PRESEASON: 0, STAGE_REGULAR: 1, STAGE_POSTSEASON: 2}
+    choices = []
+    for card in collections:
+        slug, status = card.get("slug"), card.get("status")
+        edition = edition_for_slug(slug) or {}
+        if edition.get("kind") == EDITION_NFL_WEEK and status in ("live", "scheduled"):
+            choices.append((
+                -edition["season"], status != "live", stage_order[edition["stage"]],
+                edition["week"], slug,
+            ))
+    return min(choices)[-1] if choices else None
+
+
+async def _publish_discover_week_card(
+    client, published, leaders: WeekLeaders | None
+) -> bool:
+    """Return whether writing a prepared Discover card failed."""
+    from app.utils.grouping_licences import detect_served_card_violation
+
+    now = time.time()
+    card = (
+        compose_week_leader_card(
+            published.slug,
+            published.revision,
+            leaders,
+            destination_href=container_destination(published.slug)["web"],
+            now=now,
+        )
+        if leaders is not None
+        else None
+    )
+    if card is not None:
+        violation = detect_served_card_violation(card)
+        if violation is not None:
+            wrong_slug, reason = violation
+            record_runtime_kind_suspension(
+                WEEK_PROP_LEADERS_KIND, wrong_card_slug=wrong_slug, reason=reason,
+            )
+            card = None
+    ttl = max(1, math.ceil(leaders.valid_until - now)) if card is not None else 1
+    try:
+        async with asyncio.timeout(0.1):
+            saved = await asyncio.to_thread(
+                client.set, WEEK_LEADERS_DISCOVER_KEY, json.dumps(card), ex=ttl,
+            )
+        if saved is False:
+            raise RuntimeError("Redis refused the week leader Discover card")
+    except Exception:
+        logger.debug("Week prop leaders Discover cache write failed", exc_info=True)
+        if card is not None:
+            logger.warning(
+                "NFL week leaders Discover publish failed for %s: "
+                "discover_cache_write_failed",
+                published.slug,
+            )
+            return True
+    return False
+
+
+def _week_snapshot_result(
+    snapshot: WeekLeaders | None, missing_reason: str
+) -> tuple[WeekLeaders | None, str | None]:
+    """A completed evaluation with omitted lists is a prepared snapshot."""
+    if snapshot is None or snapshot.summary["status"] == "unavailable":
+        return snapshot, missing_reason
+    return snapshot, None
+
+
+async def _warm_week_leaders(
+    client, published, remaining_s: float
+) -> tuple[WeekLeaders | None, str | None]:
+    from app.tasks.container_week_leaders import prepare_week_leaders
+
+    game_ids = week_game_ids(published.members, published.container_id)
+    if not game_ids:
+        return None, None
+    if remaining_s <= 0:
+        return None, "pass_budget_exhausted"
+    key = week_leaders_key(published.slug, published.revision)
+    started = time.monotonic()
+    try:
+        async with asyncio.timeout(min(0.1, remaining_s)):
+            raw = await asyncio.to_thread(client.get, key)
+    except Exception:
+        logger.debug("NFL week leader snapshot cache read failed", exc_info=True)
+        return None, "snapshot_read_failed"
+    now = time.time()
+    current = decode_week_leaders(raw, now)
+    if current is not None and current.valid_until - now > BEAT_PERIOD_S:
+        return _week_snapshot_result(current, "game_inputs_unavailable")
+
+    # Leave space for the cache write. The per-game read owns its earlier
+    # deadline so it can return games that finished while another timed out.
+    budget_s = remaining_s - (time.monotonic() - started) - 0.1
+    if budget_s <= 0:
+        return _week_snapshot_result(current, "pass_budget_exhausted")
+    try:
+        fresh = await prepare_week_leaders(game_ids, client, budget_s=budget_s)
+    except Exception:
+        logger.debug("NFL week leader snapshot build failed", exc_info=True)
+        fallback = (
+            current
+            if current is not None and current.valid_until > time.time()
+            else None
+        )
+        return _week_snapshot_result(fallback, "snapshot_build_failed")
+    now = time.time()
+    if (
+        fresh.summary["status"] == "unavailable"
+        and current is not None
+        and current.valid_until > now
+    ):
+        return _week_snapshot_result(current, "game_inputs_unavailable")
+    ttl = math.ceil(fresh.valid_until - now)
+    if ttl <= 0:
+        return None, "snapshot_expired"
+    try:
+        async with asyncio.timeout(0.1):
+            saved = await asyncio.to_thread(client.set, key, fresh.encode(), ex=ttl)
+        if saved is False:
+            raise RuntimeError("Redis refused the week leader snapshot")
+    except Exception:
+        logger.debug("NFL week leader snapshot cache write failed", exc_info=True)
+        fallback = (
+            current
+            if current is not None and current.valid_until > time.time()
+            else None
+        )
+        return _week_snapshot_result(fallback, "snapshot_write_failed")
+    return _week_snapshot_result(fresh, "game_inputs_unavailable")
+
+
 async def _warm_container_hubs() -> dict:
     """One pass. Returns a summary whose ``status`` is ``ok`` unless a build failed."""
     from app.routes.containers import _build_entry, _prepare_week_market_preview
@@ -149,7 +301,14 @@ async def _warm_container_hubs() -> dict:
     )
     from app.utils.container_week_preview import prepared_week_preview_key
 
-    summary: dict = {"status": "ok", "hubs": 0, "built": [], "skipped": [], "failed": []}
+    summary: dict = {
+        "status": "ok",
+        "hubs": 0,
+        "built": [],
+        "skipped": [],
+        "failed": [],
+        "week_leaders_missing": 0,
+    }
     if not container_hub_warmer_enabled() or not container_read_cache_enabled():
         summary["status"] = "disabled"
         return summary
@@ -158,8 +317,22 @@ async def _warm_container_hubs() -> dict:
     client = get_redis_client()
     async with async_session_maker() as session:
         read = await discover_collections(session, limit=MAX_COLLECTIONS)
-    candidates = _reader_hubs([card for card in read.collections if isinstance(card, dict)])
+    collections = [card for card in read.collections if isinstance(card, dict)]
+    candidates = _reader_hubs(collections)
+    leaders_licensed = week_prop_leaders_licensed()
+    discover_week = _discover_week_slug(collections) if leaders_licensed else None
+    if discover_week is not None:
+        preferred = (discover_week, True)
+        if preferred not in candidates and len(candidates) >= MAX_HUBS:
+            replace_index = max(
+                (i for i, (_slug, compact) in enumerate(candidates) if compact),
+                default=len(candidates) - 1,
+            )
+            candidates.pop(replace_index)
+        candidates = [preferred, *(candidate for candidate in candidates if candidate != preferred)]
     summary["hubs"] = len(candidates)
+    leader_results: dict[str, tuple[WeekLeaders | None, str | None]] = {}
+    discover_write_failed = False
 
     for slug, compact in candidates:
         if time.monotonic() - started > PASS_BUDGET_S:
@@ -174,12 +347,31 @@ async def _warm_container_hubs() -> dict:
                 # The reader opens the compact NFL week. A full inventory has
                 # a separate key and does not warm that page.
                 key = container_read_cache_key(slug, published.revision, True, compact)
+                week_leaders = None
+                remaining_s = PASS_BUDGET_S - (time.monotonic() - started)
+                if leaders_licensed and compact:
+                    week_leaders, reason = await _warm_week_leaders(
+                        client, published, remaining_s
+                    )
+                    if week_leaders is not None or reason is not None:
+                        leader_results[slug] = (week_leaders, reason)
+                    if (
+                        slug == discover_week
+                        and remaining_s > 0
+                        and reason != "pass_budget_exhausted"
+                    ):
+                        discover_write_failed = await _publish_discover_week_card(
+                            client, published, week_leaders
+                        )
                 if not needs_rebuild(_read_shared(client, key), time.time()):
                     summary["skipped"].append(slug)
                     continue
                 preview = await _prepare_week_market_preview(session, published) if compact else None
+                build_options = {"week_leaders": week_leaders} if week_leaders is not None else {}
                 if preview is None:
-                    fresh = await _build_entry(session, published, True, compact=compact)
+                    fresh = await _build_entry(
+                        session, published, True, compact=compact, **build_options,
+                    )
                 else:
                     # Publish the few IDs and counts before card hydration. A
                     # concurrent reader missing the body can reuse this work.
@@ -189,12 +381,33 @@ async def _warm_container_hubs() -> dict:
                             client.set(prepared_week_preview_key(key), preview.encode(), ex=ttl)
                         except Exception:  # noqa: BLE001 — the warm body can still be built
                             logger.debug("NFL week: prepared preview write failed", exc_info=True)
-                    fresh = await _build_entry(session, published, True, compact=True, prepared_preview=preview)
+                    fresh = await _build_entry(
+                        session, published, True, compact=True,
+                        prepared_preview=preview, **build_options,
+                    )
             _write_shared(client, key, fresh)
             summary["built"].append(slug)
         except Exception:  # noqa: BLE001 — one hub never stops the others
             logger.warning("container hub warmer: build failed for %s", slug, exc_info=True)
             summary["failed"].append(slug)
             summary["status"] = "partial"
+    finished_at = time.time()
+    for slug, (snapshot, reason) in leader_results.items():
+        if (
+            reason is None
+            and snapshot is not None
+            and snapshot.valid_until <= finished_at
+        ):
+            reason = "snapshot_expired"
+        if reason is not None:
+            summary["week_leaders_missing"] += 1
+            logger.warning("NFL week leaders unavailable for %s: %s", slug, reason)
     summary["elapsed_s"] = round(time.monotonic() - started, 2)
+    if leaders_licensed:
+        logger.info(
+            "Container hub warmer finished with week_leaders_missing=%d "
+            "week_leaders_discover_write_failures=%d",
+            summary["week_leaders_missing"],
+            discover_write_failed,
+        )
     return summary

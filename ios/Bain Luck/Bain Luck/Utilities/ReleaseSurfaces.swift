@@ -92,7 +92,26 @@ enum ReleaseSurfaces {
         enabled || defaults.bool(forKey: eventPageAtlasLaunchKey)
     }
 
-    /// #12619 PR 1 — The playable 15-card native daily game (`GET /api/guess/today`).
-    /// Must ship `false` for all 1.0.8 builds (`dailyGamePR1` condition 1).
-    static let dailyGameEnabled = false
+    /// #12619 — Playable 15-card native daily game (`GET /api/guess/today`).
+    /// Driven by the plain Xcode build setting `BL_DAILY_GAME_ENABLED` via `Bain-Luck-Info.plist`
+    /// (`YES` for tonight's TestFlight builds; set to `NO` for App Store builds until owner approval).
+    /// Fails closed (`false`) if unset or unexpanded.
+    nonisolated static let dailyGameEnabledPlistEntry = "BLDailyGameEnabled"
+
+    nonisolated static func isDailyGameEnabled(infoDictionary: [String: Any]?) -> Bool {
+        guard let raw = infoDictionary?[dailyGameEnabledPlistEntry] else { return false }
+        if let flag = raw as? Bool { return flag }
+        if let number = raw as? NSNumber { return number.boolValue }
+        if let text = raw as? String {
+            switch text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "1", "true", "yes": return true
+            default: return false
+            }
+        }
+        return false
+    }
+
+    nonisolated static var dailyGameEnabled: Bool {
+        isDailyGameEnabled(infoDictionary: Bundle.main.infoDictionary)
+    }
 }

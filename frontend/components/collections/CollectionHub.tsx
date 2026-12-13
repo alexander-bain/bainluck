@@ -15,6 +15,12 @@ import { fetchPairedMetricsByCeremony } from "@/lib/api";
 import { APP_STORE_CAMPAIGNS, appStoreCampaignUrl } from "@/lib/brandCopy";
 import { AsOfStamp } from "@/components/AsOfStamp";
 import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
+import PageShareControl from "@/components/PageShareControl";
+import {
+  buildCollectionPageShareSentence,
+  toBundleShareMemberFromFutures,
+  type BundleShareMember,
+} from "@/lib/share";
 import type { PairedMetricSet } from "@/lib/discover/visualForms";
 import type { FeedFuturesData, FeedItem } from "@/lib/types";
 import { useDiscoverPriceStream } from "@/hooks/useDiscoverPriceStream";
@@ -22,8 +28,9 @@ import { usePairedMetricSetStream } from "@/hooks/usePairedMetricSetStream";
 import { usePriceVisibility } from "@/hooks/usePriceVisibility";
 import { patchMachineryVisualBlock } from "@/lib/machineryVisualBlockPatch";
 import { priceKey } from "@/lib/discover/priceRefresh";
+import ReminderStoryAnswerCard from "@/components/ReminderStoryAnswerCard";
 import {
-  acceptedCollection, collectionMemberDomId, collectionReadAdmitted, collectionRefreshInterval, fetchCollection, openCollectionRead, reconcileCollectionContext,
+  acceptedCollection, collectionMemberDomId, collectionReadAdmitted, collectionRefreshInterval, containerPath, fetchCollection, MACHINERY_SLUG_PREFIX, openCollectionRead, publicContainerSlug, reconcileCollectionContext,
   isNflWeekCollectionSlug, pricedCollectionMember, relatedMarketLinks, servedSettledMember, settleCollectionPage, settleCollectionRead,
   type CollectionHub as Hub, type CollectionMember, type CollectionPageRequest, type CollectionReadingContext,
 } from "@/lib/collections";
@@ -170,12 +177,14 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
     return () => ctrl.abort();
   }, [isOscarsHub]);
 
-  const allowMachineryBlocks = isMachinerySlice1Enabled() || slug.startsWith("machinery-");
+  const isMachineryCollection =
+    Boolean(shown?.storedSlug?.startsWith(MACHINERY_SLUG_PREFIX)) ||
+    slug.startsWith(MACHINERY_SLUG_PREFIX);
+  const allowMachineryBlocks = isMachinerySlice1Enabled() || isMachineryCollection;
   const machinerySectionsActive =
     allowMachineryBlocks && Boolean(shown?.sections.some((s) => s.visualBlock));
-  const isMachinerySlug = slug.startsWith("machinery-");
   const machineryReadIncomplete =
-    isMachinerySlug &&
+    isMachineryCollection &&
     Boolean(
       shown &&
         (shown.state !== "published" ||
@@ -378,7 +387,11 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
     return candidate;
   })();
 
-  return <div className={`mx-auto w-full space-y-6${slug === "midterms-2026" ? "" : " max-w-4xl"}`} data-collection-hub={slug}>
+  const canonicalSlug = publicContainerSlug(slug);
+  const canonicalPath = containerPath(slug) ?? `/containers/${canonicalSlug}`;
+
+  return <div className={`mx-auto w-full space-y-6${canonicalSlug === "midterms-2026" ? "" : " max-w-4xl"}`} data-collection-hub={canonicalSlug}>
+    <ReminderStoryAnswerCard pathname={canonicalPath} />
     <header className="space-y-2" data-collection-header>
       {shown?.parent && (
         <Link href={shown.parent.href} data-collection-parent={shown.parent.slug} className="inline-flex items-center gap-1 text-sm font-medium text-text-secondary hover:text-text-primary hover:underline">
@@ -390,6 +403,52 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
       {/* #11040 / #13103: the set's one-line reason sits directly under the title. */}
       {shown?.dek && <p data-collection-dek className="text-sm text-text-secondary">{shown.dek}</p>}
       {headerSubline && <p data-collection-subline className="text-xs text-text-muted">{headerSubline}</p>}
+      {shown?.state === "published" && (() => {
+        const ordered = [...shown.sections.flatMap((s) => s.members), ...shown.members];
+        const seenKeys = new Set<string>();
+        const marketMembers: BundleShareMember[] = [];
+        for (const member of ordered) {
+          if (member.type !== "market" || seenKeys.has(member.key)) continue;
+          seenKeys.add(member.key);
+          const liveMember = priced(member);
+          const initialData = member.item.data as FeedFuturesData | undefined;
+          const data = liveMember.item.data as FeedFuturesData & {
+            settled_winner?: string | null;
+            winning_outcome?: string | null;
+            is_settled?: boolean;
+          };
+          marketMembers.push(
+            toBundleShareMemberFromFutures(data, {
+              shortLabel: member.shortLabel ?? data?.short_label ?? initialData?.short_label ?? null,
+              forceSettled: servedSettledMember(member),
+            }),
+          );
+        }
+        const totalMarkets =
+          shown.theme && typeof shown.theme.totalCount === "number" && shown.theme.totalCount > 0
+            ? shown.theme.totalCount
+            : marketMembers.length;
+        const { title: shareTitle, sentence: shareSentence } = buildCollectionPageShareSentence({
+          title: shown.title,
+          shortName: shown.shortName ?? null,
+          parentName: shown.parent?.name ?? null,
+          isTheme: shown.theme != null,
+          isPairedComparison: shown.pairedMetricSet != null,
+          members: marketMembers,
+          totalMarkets,
+        });
+        return (
+          <PageShareControl
+            path={canonicalPath}
+            contentType="collection"
+            itemId={canonicalSlug}
+            title={shareTitle}
+            shareSentence={shareSentence}
+            sourceSection="collection_page"
+            className="pt-1"
+          />
+        );
+      })()}
       {fetching && shown && <p role="status" className="text-xs text-text-muted">Updating…</p>}
       {/* #12233: zero-number model commentary with set-read figures labelled with when true and linked to source */}
       {shown?.caption && (
@@ -429,7 +488,16 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
       const member = shown.members.find((member) => (document.getElementById(collectionMemberDomId(member.key))?.getBoundingClientRect().bottom ?? 0) > 0);
       if (member) remember(member.key);
     }} />}
-    {!machineryReadIncomplete && shown?.note && <p role="status" className="text-sm text-text-secondary">{shown.note}</p>}
+    {!machineryReadIncomplete && (shown?.state === "unavailable" ? (
+      <div className="space-y-3" data-testid="collection-unavailable">
+        <p role="status" className="text-sm text-text-secondary">{shown.note ?? "Nothing on this list right now."}</p>
+        <Link href="/discover" className="inline-block text-sm font-semibold text-accent-brand hover:underline">
+          Back to Discover
+        </Link>
+      </div>
+    ) : shown?.note ? (
+      <p role="status" className="text-sm text-text-secondary">{shown.note}</p>
+    ) : null)}
     {!machineryReadIncomplete && shown?.theme && !shown.theme.inventoryComplete && <p className="text-sm text-text-secondary">This list may not include every market yet.</p>}
     {!machineryReadIncomplete && shown?.children.map((child) => <Link key={child.key} id={collectionMemberDomId(child.key)} data-collection-child={child.key.replace(/^container:/, "")} href={child.href} onClick={() => remember(child.key)} className="flex justify-between gap-4 rounded-card border border-surface-border bg-surface-card p-4 font-semibold text-text-primary hover:bg-surface-elevated">{child.name}<span aria-hidden>›</span></Link>)}
     {!machineryReadIncomplete && activePairedSets.length > 0 && (
@@ -454,15 +522,19 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
     )}
     {/* #10985: a hub served as one unclassified list (every provider event) has no
         section to name, so "More" would follow nothing; the page title names it. */}
-    {!machineryReadIncomplete && <div data-collection-sections className={shown?.slug === "midterms-2026" ? "grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6 items-start" : "space-y-6"}>
+    {!machineryReadIncomplete && (() => {
+      const firstLeaderBarsKey =
+        shown?.sections.find((s) => s.visualBlock?.form_id === "leader_bars")?.key ?? null;
+      return <div data-collection-sections className={shown?.slug === "midterms-2026" ? "grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6 items-start" : "space-y-6"}>
     {(shown?.slug === "midterms-2026"
       ? [shown.sections.slice(0, 2), ...shown.sections.slice(2).map(section => [section])]
       : [shown?.sections ?? []]).map((group, groupIndex) => <div key={group[0]?.key ?? groupIndex} className={shown?.slug === "midterms-2026" && groupIndex === 0 ? "grid grid-cols-1 md:col-span-2 md:grid-cols-2 xl:col-span-1 xl:grid-cols-1 gap-6 items-start" : "space-y-6 min-w-0"}>
     {group.map((section, sectionIndex) => {
+      const isLeaderBars = section.visualBlock?.form_id === "leader_bars";
       const visibleSectionMembers = pairedCoveredMarketIds.size > 0
         ? section.members.filter((m) => !(m.type === "market" && pairedCoveredMarketIds.has(m.id)))
         : section.members;
-      if (visibleSectionMembers.length === 0 && section.layout !== "party") return null;
+      if (visibleSectionMembers.length === 0 && section.layout !== "party" && !isLeaderBars) return null;
       const lone = shown?.sections.length === 1 && section.cls === "unclassified";
       const midterms = shown?.slug === "midterms-2026";
       const repeatsPageHeadline =
@@ -479,18 +551,46 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
       {!lone && repeatsPageHeadline && section.note && (
         <p data-section-note={section.cls} className="text-sm text-text-secondary">{section.note}</p>
       )}
-      {allowMachineryBlocks && section.visualBlock ? (
-        <PricedSectionShell
-          owner={`section-${section.key}`}
-          members={visibleSectionMembers}
-          report={reportPriceVisibility}
-        >
+      {(allowMachineryBlocks || isLeaderBars) && section.visualBlock ? (() => {
+        const machineryContent = visibleSectionMembers.length > 0 ? (
+          <PricedSectionShell
+            owner={`section-${section.key}`}
+            members={visibleSectionMembers}
+            report={reportPriceVisibility}
+          >
+            <MachinerySectionRenderer
+              visualBlock={patchMachineryVisualBlock(section.visualBlock, pricedByKey)}
+              members={visibleSectionMembers.map(priced)}
+            />
+          </PricedSectionShell>
+        ) : (
           <MachinerySectionRenderer
-            visualBlock={patchMachineryVisualBlock(section.visualBlock, pricedByKey)}
-            members={visibleSectionMembers.map(priced)}
+            visualBlock={section.visualBlock}
+            members={[]}
           />
-        </PricedSectionShell>
-      ) : section.layout === "party" && control(108620) && control(108621) ? (
+        );
+        const partialLeaders =
+          isLeaderBars &&
+          section.key === firstLeaderBarsKey &&
+          shown?.weekLeaders &&
+          shown.weekLeaders.evaluated_game_count !== null &&
+          shown.weekLeaders.evaluated_game_count < shown.weekLeaders.game_count
+            ? shown.weekLeaders
+            : null;
+        return partialLeaders ? (
+          <div className="space-y-2">
+            {machineryContent}
+            <p
+              data-testid="week-leaders-partial-note"
+              className="text-sm text-text-secondary"
+            >
+              From {partialLeaders.evaluated_game_count} of {partialLeaders.game_count} games
+            </p>
+          </div>
+        ) : (
+          machineryContent
+        );
+      })() : section.layout === "party" && control(108620) && control(108621) ? (
         midterms && atlasEnabled ? (
           <MidtermsAtlasChamberControl senate={control(108620)} house={control(108621)} />
         ) : (
@@ -518,7 +618,8 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
     </section>;
     })}
     </div>)}
-    </div>}
+    </div>;
+    })()}
     {shown?.relatedSummary && shown.relatedSummary.count > 0 && <p data-related-market-summary className="text-sm text-text-secondary">
       {shown.relatedSummary.count.toLocaleString()} more linked markets
       {shown.relatedSummary.unclassifiedCount > 0 && <> · {shown.relatedSummary.unclassifiedCount.toLocaleString()} uncategorized</>}

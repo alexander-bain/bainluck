@@ -71,17 +71,37 @@ enum TeamDetailTeamColour {
     }
 }
 
+/// #14911 — distinguishes genuine 404 missing-team responses from refused/failed
+/// reads (429 / 5xx / timeout) so the Team Page never labels a rate-limit refusal "Team Not Found".
+enum TeamPageLoadError14911: Equatable {
+    case notFound
+    case loadFailed
+
+    static func classify(_ error: Error) -> TeamPageLoadError14911 {
+        if let apiError = error as? APIError,
+           case .httpError(let statusCode, _) = apiError,
+           statusCode == 404 {
+            return .notFound
+        }
+        return .loadFailed
+    }
+}
+
 struct TeamDetailView: View {
     let slug: String
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var data: TeamPageResponse?
     @State private var loading = true
-    @State private var error: String?
+    @State private var loadError: TeamPageLoadError14911?
     /// #9368 — best-effort, like the web page: a failed or absent grid hides the
     /// Division Race and changes nothing else.
     @State private var race: TeamDivisionRace.Race?
     /// #10234 — the grid fetch has finished (or was never needed).
     @State private var raceSettled = false
+    /// #14653 — distinguish a failed championship grid fetch from an absent division race.
+    @State private var raceLoadFailed = false
+    @State private var retryingRace = false
     /// #12823 — outcome labels resolved from `/api/futures/{id}` for unquantified totals
     /// containers (`"Pro Football: 2026 Regular Season Win Totals"` -> `"O 9.5 — New England Patriots"` -> `"10+ wins"`).
     @State private var resolvedTotalsOutcomeNames: [Int: String] = [:]
@@ -155,9 +175,48 @@ struct TeamDetailView: View {
         Group {
             if loading {
                 ProgressView()
-            } else if let error {
-                ContentUnavailableView("Team Not Found", systemImage: "person.crop.circle.badge.questionmark", description: Text(error))
+            } else if let loadError {
+                switch loadError {
+                case .notFound:
+                    ContentUnavailableView(
+                        "Team not found",
+                        systemImage: "person.crop.circle.badge.questionmark",
+                        description: Text("We couldn't find that team.")
+                    )
+                case .loadFailed:
+                    ScrollView {
+                        VStack(spacing: 16) {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.title2)
+                                .foregroundStyle(DS.textSecondaryReadable)
+                                .accessibilityHidden(true)
+                            Text("Couldn't load team")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(DS.textPrimary)
+                                .multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text("Try again in a moment.")
+                                .font(.caption)
+                                .foregroundStyle(DS.textSecondaryReadable)
+                                .multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Button("Try again") {
+                                Task { await loadTeam() }
+                            }
+                            .font(.subheadline.weight(.semibold))
+                            .buttonStyle(.borderedProminent)
+                            .tint(DS.blueReadable)
+                            .frame(minHeight: 44)
+                            .accessibilityIdentifier("team-detail-retry-button")
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 60)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(DS.surface)
                     .noteReviewPromptTrouble12304()
+                }
             } else if let activeData = retryController.pageOverride ?? data {
                 teamContent(activeData)
             }
@@ -166,9 +225,17 @@ struct TeamDetailView: View {
         .task { await loadTeam() }
     }
 
+    private enum GridLoadOutcome14653: Sendable {
+        case loaded(ChampionshipGridResponse)
+        case failed
+        case timedOut
+    }
+
     @MainActor
     private func loadTeam() async {
         guard !skipNetworkLoad else { return }
+        loading = true
+        loadError = nil
         let currentSlug = slug
         let pageFetcher = teamPageFetchOverride
         let gridFetcher = championshipGridFetchOverride
@@ -191,7 +258,7 @@ struct TeamDetailView: View {
                 for: page.futures,
                 fetcher: detailFetcher
             )
-            async let gridTask: ChampionshipGridResponse? = {
+            async let gridTask: GridLoadOutcome14653? = {
                 guard let gridSlug else { return nil }
                 return await Self.loadGridWithBudget(
                     slug: gridSlug,
@@ -201,19 +268,28 @@ struct TeamDetailView: View {
             }()
 
             let resolvedLines = await resolvedLinesTask
-            let grid = await gridTask
+            let gridOutcome = await gridTask
             guard !Task.isCancelled else { return }
 
             resolvedTotalsOutcomeNames = resolvedLines
-            race = grid.flatMap {
-                TeamDivisionRace.build(grid: $0, teamId: page.team.id, teamName: page.team.name)
+            switch gridOutcome {
+            case .loaded(let grid):
+                race = TeamDivisionRace.build(grid: grid, teamId: page.team.id, teamName: page.team.name)
+                raceLoadFailed = false
+            case .failed:
+                race = nil
+                raceLoadFailed = true
+            case .timedOut, nil:
+                race = nil
+                raceLoadFailed = false
             }
             raceSettled = true
             data = page
             loading = false
         } catch {
             guard !Task.isCancelled else { return }
-            self.error = "Could not load team"
+            if DiscoverViewModel.isCancellation(error) { return }
+            self.loadError = TeamPageLoadError14911.classify(error)
             loading = false
         }
     }
@@ -222,21 +298,55 @@ struct TeamDetailView: View {
         slug: String,
         budget: Duration,
         fetcher: (@Sendable (_ gridSlug: String) async throws -> ChampionshipGridResponse)?
-    ) async -> ChampionshipGridResponse? {
-        await withTaskGroup(of: ChampionshipGridResponse?.self) { group in
+    ) async -> GridLoadOutcome14653 {
+        await withTaskGroup(of: GridLoadOutcome14653.self) { group in
             group.addTask {
-                if let fetcher {
-                    return try? await fetcher(slug)
+                do {
+                    let grid: ChampionshipGridResponse
+                    if let fetcher {
+                        grid = try await fetcher(slug)
+                    } else {
+                        grid = try await APIClient.shared.fetchChampionshipGrid(slug: slug)
+                    }
+                    return .loaded(grid)
+                } catch {
+                    return DiscoverViewModel.isCancellation(error) ? .timedOut : .failed
                 }
-                return try? await APIClient.shared.fetchChampionshipGrid(slug: slug)
             }
             group.addTask {
                 try? await Task.sleep(for: budget)
-                return nil
+                return .timedOut
             }
-            let first = await group.next() ?? nil
+            let first = await group.next() ?? .timedOut
             group.cancelAll()
             return first
+        }
+    }
+
+    @MainActor
+    private func retryDivisionRace() async {
+        guard !retryingRace,
+              let team = data?.team,
+              let gridSlug = TeamDivisionRace.gridSlug(sportKey: team.sportKey) else { return }
+        retryingRace = true
+        defer { retryingRace = false }
+        let fetcher = championshipGridFetchOverride
+        do {
+            let grid: ChampionshipGridResponse
+            if let fetcher {
+                grid = try await fetcher(gridSlug)
+            } else {
+                grid = try await APIClient.shared.fetchChampionshipGrid(slug: gridSlug)
+            }
+            guard !Task.isCancelled else { return }
+            race = TeamDivisionRace.build(grid: grid, teamId: team.id, teamName: team.name)
+            raceLoadFailed = false
+            raceSettled = true
+        } catch {
+            guard !Task.isCancelled else { return }
+            if !DiscoverViewModel.isCancellation(error) {
+                raceLoadFailed = true
+            }
         }
     }
 
@@ -454,6 +564,8 @@ struct TeamDetailView: View {
             // #9368 — web's order: the race, then the list it makes honest.
             if let race {
                 divisionRaceSection(race)
+            } else if raceLoadFailed {
+                divisionRaceFailedSection
             }
 
             // #9396: only omit questions actually answered above; a tier
@@ -615,6 +727,64 @@ struct TeamDetailView: View {
             }
         } header: {
             Text("Division Race · \(race.divisionLabel)")
+        }
+    }
+
+    private var divisionRaceFailedSection: some View {
+        Section {
+            Group {
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Couldn't load Division Race.")
+                            .font(.subheadline)
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button {
+                            Task { await retryDivisionRace() }
+                        } label: {
+                            if retryingRace {
+                                ProgressView()
+                                    .frame(minHeight: 44, alignment: .leading)
+                            } else {
+                                Text("Try again")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(DS.blueReadable)
+                                    .frame(minHeight: 44, alignment: .leading)
+                            }
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(retryingRace)
+                    }
+                } else {
+                    HStack(spacing: 12) {
+                        Text("Couldn't load Division Race.")
+                            .font(.subheadline)
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 8)
+                        Button {
+                            Task { await retryDivisionRace() }
+                        } label: {
+                            if retryingRace {
+                                ProgressView()
+                                    .frame(minHeight: 44)
+                            } else {
+                                Text("Try again")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(DS.blueReadable)
+                                    .frame(minHeight: 44)
+                            }
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(retryingRace)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("teamDetail.retryDivisionRace")
+            .noteReviewPromptTrouble12304()
+        } header: {
+            Text("Division Race")
         }
     }
 

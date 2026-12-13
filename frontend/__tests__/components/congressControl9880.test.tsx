@@ -371,7 +371,7 @@ describe("Congress control bundle & PartyControlRow (#9880)", () => {
     expect(html).not.toContain("2 sources");
   });
 
-  test("W3: missing rendered_percent refuses two-sided row and falls back to FuturesCompactRow without client arithmetic", () => {
+  test("W3: missing rendered_percent refuses two-sided row and falls back to FuturesCompactRow (Decision 659 keeps both outcomes)", () => {
     const senate = clone(REAL_SENATE_ITEM);
     delete (senate.data as FeedFuturesData).top_outcomes[1].rendered_percent;
     const house = clone(REAL_HOUSE_ITEM);
@@ -386,7 +386,7 @@ describe("Congress control bundle & PartyControlRow (#9880)", () => {
       Array.from(html.matchAll(/data-testid="compact-row-title"/g)),
     ).toHaveLength(1);
     expect(html).toContain('data-testid="compact-row-percent">66%<');
-    expect(html).not.toContain("34%");
+    expect(html).toContain('data-testid="compact-row-second-percent">34%<');
   });
 
   test("W4: pair total over 100% (0.52 + 0.50 = 1.02) is refused rather than normalized or squeezed", () => {

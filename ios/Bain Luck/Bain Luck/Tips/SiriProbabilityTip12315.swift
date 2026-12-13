@@ -204,7 +204,7 @@ struct MyStuffSiriTipsSheet12315: View {
                     tipCard(
                         icon: "bookmark.fill",
                         title: "Pin games and follow teams",
-                        detail: "Tap the bookmark on any game or market to save it here, or follow a team to keep live and upcoming matchups at the top of My Stuff."
+                        detail: "Tap the bookmark on any game or market to pin it here, or follow a team to keep live and upcoming matchups at the top of My Stuff."
                     )
 
                     tipCard(

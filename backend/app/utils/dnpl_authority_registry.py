@@ -6,9 +6,11 @@ observations cannot create preview chains in the recovered domain.
 """
 
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timezone
 import json
-from typing import Any
+import os
+import re
+from typing import Any, Optional
 
 from app.services.dnpl_authority import Authority
 from app.utils.blend_preview import (
@@ -52,6 +54,7 @@ class AuthorityLedgerRegistry(LedgerRegistry):
         self._authority = None
         self._observed_after = None
         self._halted = False
+        self._halt_reason: str | None = None
         if authority is not None:
             self._bind(authority, observed_after)
         elif observed_after is not None:
@@ -88,6 +91,14 @@ class AuthorityLedgerRegistry(LedgerRegistry):
     @property
     def authority(self):
         return self._authority
+
+    @property
+    def is_halted(self) -> bool:
+        return self._halted
+
+    @property
+    def halt_reason(self) -> str | None:
+        return self._halt_reason
 
     def _ticket_matches(self, ticket, source):
         return (
@@ -229,6 +240,7 @@ class AuthorityLedgerRegistry(LedgerRegistry):
             "policy_mismatch",
         }:
             self._halted = True
+            self._halt_reason = result[0]
         return result
 
     async def _eval(self, call, *argv: Any):
@@ -346,3 +358,165 @@ class AuthorityLedgerRegistry(LedgerRegistry):
         return await super().prepare(
             [item for item in items if item is not None], call, stats
         )
+
+
+PREVIEW_AUTHORITY_HEALTH_KEY_PREFIX = "bainluck:preview_authority_stopped:"
+PREVIEW_AUTHORITY_HEALTH_TTL_S = 300
+PREVIEW_AUTHORITY_LIVE_KEY_PREFIX = "bainluck:preview_authority_live:"
+PREVIEW_AUTHORITY_LIVE_TTL_S = 180
+PREVIEW_AUTHORITY_MARKER_TIMEOUT_S = 0.5
+PREVIEW_AUTHORITY_HEALTH_SOURCES = ("kalshi", "polymarket")
+ALLOWED_HALT_REASONS: frozenset[str] = frozenset(
+    {
+        "identity_changed",
+        "guard_refused",
+        "guard_lost",
+        "dirty_result",
+        "lost",
+        "lost_admission",
+        "policy_mismatch",
+        "authority_stopped",
+    }
+)
+
+
+def sanitize_halt_reason(reason: Optional[str]) -> str:
+    """Allow-list halt reasons so arbitrary strings can never reach /api/health (#6404)."""
+    if isinstance(reason, str) and reason in ALLOWED_HALT_REASONS:
+        return reason
+    return "authority_stopped"
+
+
+def build_preview_authority_stopped_marker(
+    source: str,
+    reason: Optional[str],
+    *,
+    dyno: Optional[str] = None,
+    reported_at: Optional[str] = None,
+) -> Optional[tuple[str, str, int]]:
+    """Build ``(key, json_payload, ttl_s)`` for an async stopped-preview marker (#14652)."""
+    if source not in PREVIEW_AUTHORITY_HEALTH_SOURCES:
+        return None
+    payload = {
+        "stop_reported": True,
+        "source": source,
+        "reason": sanitize_halt_reason(reason),
+        "dyno": dyno if dyno is not None else (os.getenv("DYNO") or None),
+        "reported_at": reported_at or datetime.now(timezone.utc).isoformat(),
+    }
+    return (
+        f"{PREVIEW_AUTHORITY_HEALTH_KEY_PREFIX}{source}",
+        json.dumps(payload),
+        PREVIEW_AUTHORITY_HEALTH_TTL_S,
+    )
+
+
+def build_preview_authority_live_marker(
+    source: str,
+    incarnation: int,
+    frames_published_total: int,
+    last_frame_published_at: datetime,
+) -> Optional[tuple[str, str, int]]:
+    """Build expiring evidence of a ready producer's acknowledged frames."""
+    if source not in PREVIEW_AUTHORITY_HEALTH_SOURCES or frames_published_total < 1:
+        return None
+    return (
+        f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{source}",
+        json.dumps({
+            "bound": True,
+            "authority_state": "ready",
+            "incarnation": incarnation,
+            "frames_published_total": frames_published_total,
+            "last_frame_published_at": last_frame_published_at.isoformat(),
+            "dyno": _live_marker_dyno(os.getenv("DYNO")),
+        }),
+        PREVIEW_AUTHORITY_LIVE_TTL_S,
+    )
+
+
+def _live_marker_dyno(value: Any) -> Optional[str]:
+    if isinstance(value, str) and re.fullmatch(r"[a-z][a-z0-9-]{0,39}\.\d{1,8}", value):
+        return value
+    return None
+
+
+def _read_health_marker(raw: Any) -> Optional[dict[str, Any]]:
+    if not isinstance(raw, (str, bytes)):
+        return None
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _marker_time(value: Any) -> Optional[datetime]:
+    if not isinstance(value, str):
+        return None
+    try:
+        at = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return at if at.tzinfo is not None else None
+
+
+def read_preview_authority_health(
+    redis_client, *, now: Optional[datetime] = None,
+) -> Optional[dict[str, Any]]:
+    """Read stop reports and recent publication evidence in one bounded MGET."""
+    if redis_client is None:
+        return None
+    keys = [
+        f"{prefix}{src}"
+        for prefix in (PREVIEW_AUTHORITY_HEALTH_KEY_PREFIX, PREVIEW_AUTHORITY_LIVE_KEY_PREFIX)
+        for src in PREVIEW_AUTHORITY_HEALTH_SOURCES
+    ]
+    try:
+        raw_values = redis_client.mget(keys)
+    except Exception:
+        return None
+
+    now = now or datetime.now(timezone.utc)
+    sources = {}
+    stop_reported = False
+    source_count = len(PREVIEW_AUTHORITY_HEALTH_SOURCES)
+    for src, raw_stop, raw_live in zip(
+        PREVIEW_AUTHORITY_HEALTH_SOURCES, raw_values[:source_count], raw_values[source_count:],
+        strict=True,
+    ):
+        stop = _read_health_marker(raw_stop)
+        live = _read_health_marker(raw_live) or {}
+        published_at = _marker_time(live.get("last_frame_published_at"))
+        incarnation = live.get("incarnation")
+        count = live.get("frames_published_total")
+        recent = (
+            live.get("bound") is True and live.get("authority_state") == "ready"
+            and type(incarnation) is int and incarnation >= 0
+            and type(count) is int and count > 0 and published_at is not None
+        )
+        source = {
+            "bound": recent,
+            "authority_state": "ready" if recent else "unknown",
+            "incarnation": incarnation if recent else None,
+            "frames_published_total": count if recent else 0,
+            "last_frame_published_at": published_at.isoformat() if recent else None,
+            "last_frame_age_s": max(0.0, (now - published_at).total_seconds()) if recent else None,
+            "dyno": _live_marker_dyno(live.get("dyno")) if recent else None,
+        }
+        if stop is not None:
+            stop_reported = True
+            stopped_at = _marker_time(stop.get("reported_at"))
+            source["reason"] = sanitize_halt_reason(stop.get("reason"))
+            source["reported_at"] = stopped_at.isoformat() if stopped_at is not None else None
+            if not recent or stopped_at is None or stopped_at >= published_at:
+                source["bound"] = False
+                source["authority_state"] = "stopped"
+                dyno = stop.get("dyno")
+                source["dyno"] = dyno if isinstance(dyno, str) else None
+        sources[src] = source
+    return {
+        "stop_reported": stop_reported,
+        "window_s": PREVIEW_AUTHORITY_HEALTH_TTL_S,
+        "bound": all(source["bound"] for source in sources.values()),
+        "sources": sources,
+    }

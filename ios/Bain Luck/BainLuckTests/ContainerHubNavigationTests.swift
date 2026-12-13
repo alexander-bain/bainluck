@@ -22,7 +22,10 @@ final class ContainerHubNavigationTests: XCTestCase {
         let coordinator = NavigationCoordinator()
         let url = try XCTUnwrap(URL(string: "bainluck://containers/nfl-2026-week-5?name=NFL%20Week%205"))
         await assertPublishes(.containerHub(slug: "nfl-2026-week-5", name: "NFL Week 5"), from: coordinator, opening: url)
-        XCTAssertEqual(coordinator.selectedTab, .leagues)
+        XCTAssertEqual(
+            coordinator.selectedTab,
+            PhoneTabLayout624A.normalizedTab(.leagues, dailyGameEnabled: coordinator.dailyGameEnabledForTabRouting)
+        )
     }
 
     @MainActor

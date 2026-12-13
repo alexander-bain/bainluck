@@ -94,6 +94,22 @@ def test_models_or_migration_requires_all_database_groups_before_merge(tmp_path)
         assert out["run_db_groups"] is True
 
 
+def test_db_group_manifest_or_runner_change_requires_all_database_groups_before_merge(tmp_path):
+    root = _plant_repo(tmp_path)
+    for path in (
+        ".github/ci-postgres-groups.json",
+        ".github/scripts/provision-pg-trgm.py",
+        ".github/scripts/run-pg-junit-gate.sh",
+    ):
+        out = pr_impact.analyze_pr_impact(root, [path], scope="full")
+        assert out["pr_mode"] == "full_pr", (path, out)
+        assert out["run_db_groups"] is True, (path, out)
+
+    unrelated = pr_impact.analyze_pr_impact(root, [".github/workflows/ci.yml"], scope="full")
+    assert unrelated["pr_mode"] == "full_pr"
+    assert unrelated["run_db_groups"] is False
+
+
 def test_native_ios_only_skips_shards_while_mixed_falls_back_to_full(tmp_path):
     repo = tmp_path / "gitrepo"
     repo.mkdir()
@@ -388,3 +404,115 @@ def test_indexed_closure_matches_reference_matcher_on_multihop_and_prefix_import
     assert "tests.test_via_test_chain" in idx_affected
     assert "tests.test_unrelated" not in idx_affected
     assert elapsed < 0.5, f"closure regressed to {elapsed:.3f}s"
+
+
+def test_hub_fanout_and_forced_full_keep_db_groups_when_any_changed_file_hits_pg(tmp_path):
+    """#14681: early full_pr fallback must never drop run_db_groups for a PG-tested module."""
+    root = _plant_repo(tmp_path)
+    (root / "backend" / "app" / "services" / "no_pg_service.py").write_text("Z = 3\n", encoding="utf-8")
+    (root / "backend" / "app" / "routes" / "no_pg_route.py").write_text(
+        "from app.services import no_pg_service\n", encoding="utf-8"
+    )
+    (root / "backend" / "app" / "routes" / "hub_route.py").write_text("HUB = 1\n", encoding="utf-8")
+    for idx in range(pr_impact.MAX_APP_FANOUT + 5):
+        (root / "backend" / "app" / "services" / f"caller_{idx}.py").write_text(
+            "from app.routes import hub_route\n", encoding="utf-8"
+        )
+    pg_dir = root / "backend" / "tests" / "integration"
+    pg_dir.mkdir(parents=True)
+    (pg_dir / "test_widget_pg.py").write_text(
+        "import pytest\npytestmark = pytest.mark.integration\nfrom app.routes import alpha_routes\n",
+        encoding="utf-8",
+    )
+
+    clean_out = pr_impact.analyze_pr_impact(root, ["backend/app/services/no_pg_service.py"], scope="full")
+    assert clean_out["run_db_groups"] is False
+
+    hub_with_pg = pr_impact.analyze_pr_impact(
+        root,
+        ["backend/app/routes/hub_route.py", "backend/app/services/widget_alpha.py"],
+        scope="full",
+    )
+    assert hub_with_pg["pr_mode"] == "full_pr"
+    assert hub_with_pg["run_db_groups"] is True
+
+    forced_with_pg = pr_impact.analyze_pr_impact(
+        root,
+        [".github/workflows/ci.yml", "backend/app/services/widget_alpha.py"],
+        scope="full",
+    )
+    assert forced_with_pg["pr_mode"] == "full_pr"
+    assert forced_with_pg["run_db_groups"] is True
+
+
+def test_real_repo_venue_poll_and_14551_set_trigger_db_groups_while_non_pg_does_not():
+    """#14681 both-sides guard on the real repository graph."""
+    poll_only = pr_impact.analyze_pr_impact(
+        REPO_ROOT, ["backend/app/tasks/venue_poll_30s.py"], scope="full"
+    )
+    assert poll_only["run_db_groups"] is True
+
+    multi_14551 = pr_impact.analyze_pr_impact(
+        REPO_ROOT,
+        [
+            "backend/app/routes/events.py",
+            "backend/app/tasks/venue_poll_30s.py",
+            "backend/tests/integration/test_futures_price_refresh_writes_pg.py",
+            "/".join(("frontend", "components", "DuringPlayerPropsMatrix.tsx")),
+        ],
+        scope="full",
+    )
+    assert multi_14551["pr_mode"] == "full_pr"
+    assert multi_14551["run_db_groups"] is True
+
+    non_pg_only = pr_impact.analyze_pr_impact(
+        REPO_ROOT, ["backend/app/services/pexels_service.py"], scope="full"
+    )
+    assert non_pg_only["run_db_groups"] is False
+
+
+def test_script_changes_under_backend_or_root_scripts_include_outbound_tag_guard(tmp_path):
+    """Any change under backend/scripts/ or scripts/ must run test_agent_origin_outbound_tag.py
+    even when AST dependency placement selects a bounded PR subset (#14855 follow-up)."""
+    root = _plant_repo(tmp_path)
+    (root / "backend" / "scripts").mkdir(parents=True, exist_ok=True)
+    (root / "scripts").mkdir(parents=True, exist_ok=True)
+    (root / "backend" / "scripts" / "sample_probe.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (root / "backend" / "tests" / "test_sample_probe.py").write_text(
+        "from scripts import sample_probe\n", encoding="utf-8"
+    )
+    (root / "backend" / "tests" / "test_agent_origin_outbound_tag.py").write_text(
+        "def test_ok():\n    pass\n", encoding="utf-8"
+    )
+
+    backend_script_subset = pr_impact.analyze_pr_impact(
+        root, ["backend/scripts/sample_probe.py"], scope="full"
+    )
+    assert backend_script_subset["pr_mode"] == "subset"
+    assert "tests/test_sample_probe.py" in backend_script_subset["pr_tests"]
+    assert "tests/test_agent_origin_outbound_tag.py" in backend_script_subset["pr_tests"]
+
+    # Non-script backend edits must NOT pull test_agent_origin_outbound_tag.py into subset.
+    app_subset = pr_impact.analyze_pr_impact(
+        root, ["backend/app/services/widget_alpha.py"], scope="full"
+    )
+    assert "tests/test_agent_origin_outbound_tag.py" not in app_subset["pr_tests"]
+
+    # #14855 exact file regression on the real repository graph.
+    real_14855 = pr_impact.analyze_pr_impact(
+        REPO_ROOT,
+        [
+            "backend/scripts/plan_2288_polymarket_mlb_props.py",
+            "backend/tests/test_plan_2288_polymarket_mlb_props.py",
+        ],
+        scope="full",
+    )
+    assert real_14855["pr_mode"] == "subset"
+    assert "tests/test_plan_2288_polymarket_mlb_props.py" in real_14855["pr_tests"]
+    assert "tests/test_agent_origin_outbound_tag.py" in real_14855["pr_tests"]
+
+    # Root scripts/ (if unplaced -> full_pr, which runs all shards incl. outbound tag;
+    # and if placed via path reference -> subset still includes outbound tag).
+    (root / "scripts" / "root_probe.py").write_text("X = 1\n", encoding="utf-8")
+    root_script_out = pr_impact.analyze_pr_impact(root, ["scripts/root_probe.py"], scope="full")
+    assert root_script_out["pr_mode"] == "full_pr"

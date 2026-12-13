@@ -9,6 +9,8 @@ import {
 import { propStalenessLabel } from "../lib/matchDetail";
 import { sourceLabel } from "../lib/sourceLabels";
 
+const NO_RECENT_PROBABILITY = "No recent probability";
+
 // #10358 — a reader reads a venue's name and its own wording for the leg, never
 // the stored source key or the typed side spelled again ("polymarket · Under ·
 // under" was the served line).
@@ -127,12 +129,14 @@ export default function DuringPlayerPropsMatrix({ data, initialStatKey, initialS
             {player.cells.map((cell, index) => {
               const probability = cell && !matrix.columns[index].underOnly ? quotedChance(cell) : null;
               const change = cell && probability !== null ? compactChange(cell) : null;
-              const accessible = `${player.label}, ${stat?.label ?? statKey}, ${matrix.columns[index].label}, ${probability === null ? "current chance unavailable" : `${chanceLabel(probability)} chance`}${change ? `, ${change.replace(/%/g, " percentage points")} since pregame` : ""}${matrix.columns[index].underOnly ? ", exact under line available" : ""}`;
+              const noRecent = cell?.current.reason === "no_recent_probability";
+              const missingChance = noRecent ? NO_RECENT_PROBABILITY : "current chance unavailable";
+              const accessible = `${player.label}, ${stat?.label ?? statKey}, ${matrix.columns[index].label}, ${probability === null ? missingChance : `${chanceLabel(probability)} chance`}${change ? `, ${change.replace(/%/g, " percentage points")} since pregame` : ""}${matrix.columns[index].underOnly ? ", exact under line available" : ""}`;
               return <td key={matrix.columns[index].key} className="snap-start border-b border-surface-border p-0 text-center align-middle">
                 {cell ? <button type="button" aria-label={accessible} aria-haspopup="dialog" onClick={event => open(cell, event.currentTarget)}
                   className="flex min-h-[72px] w-full flex-col items-center justify-center gap-1 px-2 py-3 text-text-primary hover:bg-surface-elevated focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-brand">
                   <span className="font-mono text-[22px] font-semibold tabular-nums">{probability === null ? "—" : chanceLabel(probability)}</span>
-                  {change ? <span className="font-mono text-xs tabular-nums text-text-secondary">{change}</span> : probability === null ? <span className="text-[10px] text-text-muted">{matrix.columns[index].underOnly ? "See under" : "No quote"}</span> : null}
+                  {change ? <span className="font-mono text-xs tabular-nums text-text-secondary">{change}</span> : probability === null ? <span className="text-[10px] text-text-muted">{matrix.columns[index].underOnly ? "See under" : noRecent ? NO_RECENT_PROBABILITY : "No quote"}</span> : null}
                 </button> : <span aria-label={accessible} className="flex min-h-[72px] items-center justify-center text-xl text-text-muted">—</span>}
               </td>;
             })}</tr>)}</tbody>
@@ -158,7 +162,7 @@ export default function DuringPlayerPropsMatrix({ data, initialStatKey, initialS
             <button ref={closeButton} type="button" onClick={close} className="min-h-[44px] px-2 text-sm font-medium text-accent-brand">Close</button></div>
           {!row ? <p role="status" className="mt-4 text-sm text-text-secondary">This prop line isn&apos;t available right now.</p> : <>
             <p className="mt-1 text-sm text-text-muted">{row.period_key === "full_game" ? "Full game" : row.period_key} · {row.predicate.side === "under" ? "Under" : "Over"}</p>
-            <div className="my-5"><p className="font-mono text-3xl font-semibold tabular-nums text-text-primary">{chance === null ? "Unavailable" : exactChanceLabel(chance)}</p>
+            <div className="my-5"><p className="font-mono text-3xl font-semibold tabular-nums text-text-primary">{chance === null ? row.current.reason === "no_recent_probability" ? NO_RECENT_PROBABILITY : "Unavailable" : exactChanceLabel(chance)}</p>
               <p className="mt-1 text-sm text-text-secondary">{source ? contributorLabel(contributor ?? source) : row.current.basis === "blend_mean" ? "Blended chance" : "Current chance"}</p>
               <p className="mt-2 break-words text-xs text-text-muted">{clock(source ? contributor?.observed_at ?? null : row.current.observed_at)}</p>
               {source && !contributor && <p role="status" className="mt-2 text-sm text-text-secondary">This source isn&apos;t quoting this prop line right now. Pick another source.</p>}

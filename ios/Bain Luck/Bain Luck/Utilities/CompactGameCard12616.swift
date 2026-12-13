@@ -141,7 +141,7 @@ enum CompactGameCard12616 {
     nonisolated static func formatSingleLiveTenths(_ value: Double?) -> String? {
         guard let value, value.isFinite else { return nil }
         let pct = value * 100
-        if pct < 1 { return "<1%" }
+        if pct < 1 { return belowOnePercent }
         if pct > 99 { return ">99%" }
         let tenths = min(990, max(10, Int(((value * 10000) / 10).rounded())))
         return String(format: "%.1f%%", Double(tenths) / 10.0)
@@ -262,19 +262,28 @@ enum CompactGameCard12616 {
         if isLive {
             guard hasExplicitThreeWayCurrent(event),
                   let draw = usableProbability(event.currentOdds?.drawProbability) else { return nil }
+            let servedDraw = (event.currentOdds?.awayRenderedPercent != nil
+                && event.currentOdds?.homeRenderedPercent != nil)
+                ? event.currentOdds?.drawRenderedPercent : nil
             return showsLiveTenths
                 ? formatSingleLiveTenths(draw)
-                : formatProbability(draw, renderedPercent: nil)
+                : formatProbability(draw, renderedPercent: servedDraw)
         }
         if isScheduled {
             guard hasExplicitThreeWayCurrent(event),
                   let draw = usableProbability(event.currentOdds?.drawProbability) else { return nil }
-            return formatProbability(draw, renderedPercent: nil)
+            let servedDraw = (event.currentOdds?.awayRenderedPercent != nil
+                && event.currentOdds?.homeRenderedPercent != nil)
+                ? event.currentOdds?.drawRenderedPercent : nil
+            return formatProbability(draw, renderedPercent: servedDraw)
         }
         if isFinished {
             guard hasExplicitThreeWayPrematch(event),
                   let draw = usableProbability(event.prematchOdds?.drawProbability) else { return nil }
-            return formatProbability(draw, renderedPercent: nil)
+            let servedDraw = (event.prematchOdds?.awayRenderedPercent != nil
+                && event.prematchOdds?.homeRenderedPercent != nil)
+                ? event.prematchOdds?.drawRenderedPercent : nil
+            return formatProbability(draw, renderedPercent: servedDraw)
         }
         return nil
     }
@@ -420,7 +429,10 @@ enum CompactGameCard12616 {
         let drawText: String?
         if hasExplicitThreeWayPrematch(event),
            let draw = usableProbability(event.prematchOdds?.drawProbability) {
-            drawText = formatProbability(draw, renderedPercent: nil)
+            let servedDraw = (event.prematchOdds?.awayRenderedPercent != nil
+                && event.prematchOdds?.homeRenderedPercent != nil)
+                ? event.prematchOdds?.drawRenderedPercent : nil
+            drawText = formatProbability(draw, renderedPercent: servedDraw)
         } else {
             drawText = nil
         }

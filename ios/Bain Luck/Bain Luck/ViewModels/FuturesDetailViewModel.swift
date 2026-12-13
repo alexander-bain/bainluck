@@ -115,7 +115,8 @@ final class FuturesDetailViewModel: ObservableObject {
             adopt(fetched)
             if let currentMarket = market {
                 let previousOutById = Dictionary(
-                    uniqueKeysWithValues: (previousMarket?.outcomes ?? []).map { ($0.id, $0.isOut == true) }
+                    (previousMarket?.outcomes ?? []).map { ($0.id, $0.isOut == true) },
+                    uniquingKeysWith: { first, _ in first }
                 )
                 let outStateChanged = previousMarket != nil && currentMarket.outcomes.contains { outcome in
                     previousOutById[outcome.id] != (outcome.isOut == true)

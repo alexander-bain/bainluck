@@ -313,7 +313,14 @@ function everyOgRoute(dir: string): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) return everyOgRoute(full);
-    return entry.name === "opengraph-image.tsx" ? [full] : [];
+    if (entry.name === "opengraph-image.tsx") return [full];
+    if (
+      (entry.name === "route.ts" || entry.name === "route.tsx") &&
+      /\bnew ImageResponse\(/.test(fs.readFileSync(full, "utf8"))
+    ) {
+      return [full];
+    }
+    return [];
   });
 }
 

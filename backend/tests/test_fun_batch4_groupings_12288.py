@@ -39,8 +39,35 @@ BATCH4_SLUGS = (
 
 def _sample_batch4_markets() -> list[dict]:
     rows = [
-        # Set 1: The Game Awards 2026 (6 rows)
-        {"id": 58399979, "name": "The Game Awards: Best Game Direction", "status": "open", "source": "polymarket", "category": "entertainment", "outcomes": [{"id": 101, "name": "Grand Theft Auto VI", "probability": 0.84}, {"id": 102, "name": "Control Resonant", "probability": 0.10}]},
+        # Set 1: The Game Awards 2026 (lead award cross-venue pair + 6 categories)
+        {
+            "id": 109614,
+            "name": "The Game Awards: Game of the Year",
+            "status": "open",
+            "source": "kalshi",
+            "external_id": "KXGAMEAWARDS-2026",
+            "group_id": "kalshi:KXGAMEAWARDS-2026",
+            "category": "entertainment",
+            "outcomes": [
+                {"id": 1001, "name": "Studio Alpha", "probability": 0.62},
+                {"id": 1002, "name": "Studio Beta", "probability": 0.22},
+            ],
+        },
+        {
+            "id": 58321581,
+            "name": "The Game Awards: Game of the Year",
+            "status": "open",
+            "source": "polymarket",
+            "external_id": "797729",
+            "group_id": "polymarket:797729",
+            "category": "entertainment",
+            "outcomes": [
+                {"id": 1003, "name": "Studio Alpha", "probability": 0.66},
+                {"id": 1004, "name": "Studio Beta", "probability": 0.20},
+                {"id": 1005, "name": "Studio Gamma", "probability": 0.08},
+            ],
+        },
+        {"id": 58399979, "name": "The Game Awards: Best Game Direction", "status": "open", "source": "polymarket", "external_id": "800697", "category": "entertainment", "outcomes": [{"id": 101, "name": "Grand Theft Auto VI", "probability": 0.84}, {"id": 102, "name": "Control Resonant", "probability": 0.10}]},
         {"id": 58399941, "name": "The Game Awards: Best Narrative", "status": "open", "source": "polymarket", "category": "entertainment", "outcomes": [{"id": 103, "name": "Grand Theft Auto VI", "probability": 0.79}, {"id": 104, "name": "The Blood of Dawnwalker", "probability": 0.08}]},
         {"id": 58399980, "name": "The Game Awards: Best Audio Design", "status": "open", "source": "polymarket", "category": "entertainment", "outcomes": [{"id": 105, "name": "Grand Theft Auto VI", "probability": 0.72}]},
         {"id": 58399978, "name": "The Game Awards: Best Multiplayer", "status": "open", "source": "polymarket", "category": "entertainment", "outcomes": [{"id": 106, "name": "Big Walk", "probability": 0.68}]},
@@ -117,7 +144,11 @@ def test_batch4_definitions_are_preview_non_politics_with_verified_pd_or_cc0_art
         assert str(rule.get("card_image_source_page") or "").startswith(
             "https://commons.wikimedia.org/wiki/File:"
         )
-        sec = rule["sections"][0]
+        sec = next(
+            s
+            for s in rule["sections"]
+            if str((s.get("atom_query") or {}).get("fun_sub_tag") or "").strip()
+        )
         sub_tag = sec["atom_query"]["fun_sub_tag"]
         ids = fun_market_ids_for_sub_tag(sub_tag)
         assert len(ids) == expected_counts[slug]
@@ -152,7 +183,7 @@ async def test_batch4_four_preview_sets_build_with_plain_speech_headlines_and_pa
         assert fi["data"]["image_url"] == defn["rule"]["card_image_url"]
         if slug == "machinery-big-championships-2027":
             card_rows = res.machinery_card["rows"]
-            assert len(card_rows) == 3
+            assert len(card_rows) == 5
             assert (card_rows[0].get("art") or {}).get("url") == (
                 "https://a.espncdn.com/i/headshots/college-football/players/full/5079720.png"
             )
@@ -179,7 +210,7 @@ async def test_championships_barcelona_row_3_keeps_all_three_row_pictures() -> N
     db = {"events": [], "markets": markets, "paired_sets": {}, "market_histories": {}}
     res = await produce_container_machinery(db, defn, now=NOW)
     card_rows = res.machinery_card["rows"]
-    assert [r["market_id"] for r in card_rows] == [57792807, 66031970, 70732924]
+    assert [r["market_id"] for r in card_rows] == [57792807, 66031970, 70732924, 20569230, 52755659]
     assert (card_rows[2].get("art") or {}).get("url") == (
         "https://a.espncdn.com/i/teamlogos/soccer/500/83.png"
     )
@@ -198,7 +229,7 @@ async def test_benchmark_strip_drops_partial_row_art_instead_of_leaving_empty_sl
     db = {"events": [], "markets": markets, "paired_sets": {}, "market_histories": {}}
     res = await produce_container_machinery(db, defn, now=NOW)
     card_rows = res.machinery_card["rows"]
-    assert len(card_rows) == 3
+    assert len(card_rows) == 5
     assert str((card_rows[0].get("art") or {}).get("url") or "").strip()
     assert str((card_rows[1].get("art") or {}).get("url") or "").strip()
     assert (card_rows[2].get("art") or {}).get("url") is None

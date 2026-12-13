@@ -352,6 +352,33 @@ export function isDeclaredCalendarDay(value: string | null | undefined): boolean
   return DATE_ONLY.test(value) || UTC_MIDNIGHT.test(value);
 }
 
+/**
+ * Shared declared calendar-day formatter (#14700): any bare YYYY-MM-DD or
+ * exact UTC midnight timestamp preserves its declared UTC calendar day in all
+ * reader timezones (e.g. New York and Los Angeles read the same day). Real
+ * non-midnight timestamps format in the caller's timezone.
+ */
+export function formatDeclaredOrInstantDate(
+  value: string | null | undefined,
+  options: Intl.DateTimeFormatOptions = {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  },
+  locales?: Intl.LocalesArgument,
+): string {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const zone = isDeclaredCalendarDay(value)
+    ? { timeZone: "UTC" as const }
+    : {};
+  return date.toLocaleDateString(locales, {
+    ...options,
+    ...zone,
+  });
+}
+
 export function formatResolvesLabel(
   resolutionDate: string | null | undefined,
   now: number = Date.now(),
@@ -361,39 +388,12 @@ export function formatResolvesLabel(
   if (Number.isNaN(end.getTime())) return "";
   if (end.getTime() <= now) return "";
 
-  // ── C270 P1: a date-only value is a calendar date, not an instant ──
-  //
-  // `new Date("2026-12-31")` parses as UTC MIDNIGHT, and `toLocaleDateString`
-  // then renders that instant in the browser's zone. West of UTC it lands on
-  // the day BEFORE, so a tournament declaring 2026-12-31 printed "Resolves
-  // Dec 30, 2026" to every user in the Americas, and 2028-02-29 printed
-  // "Feb 28, 2028". The declared day is the only thing this label exists to
-  // say, and it was the thing being lost.
-  //
-  // Invisible to CI because CI runs UTC, where the shift is exactly zero —
-  // gotcha #44 in a new hat. The logic was never wrong under the one
-  // environment anybody checked it in.
-  //
-  // Golf is a live producer of this shape, not a hypothetical: `routes/golf.py`
-  // deliberately writes DataGolf's semantic `end_date` string into
-  // `resolution_date`, and the feed passes it through unchanged.
-  //
-  // Timestamps keep local formatting — those really are instants, and "when
-  // does this resolve, my time" is the right question to answer for them.
-  //
-  // #4081: a full timestamp AT EXACTLY UTC MIDNIGHT is a declared day wearing an
-  // instant's clothes, and is the shape every futures market sends. See
-  // `isDeclaredCalendarDay` for the discriminator, its cost and its measurement.
-  const zone = isDeclaredCalendarDay(resolutionDate)
-    ? { timeZone: "UTC" as const }
-    : {};
-
-  return `Resolves ${end.toLocaleDateString([], {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    ...zone,
-  })}`;
+  const formatted = formatDeclaredOrInstantDate(
+    resolutionDate,
+    { month: "short", day: "numeric", year: "numeric" },
+    [],
+  );
+  return formatted ? `Resolves ${formatted}` : "";
 }
 
 /**

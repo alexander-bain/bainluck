@@ -42,7 +42,14 @@ NFL_LABELS = {
     "rushing_yards": "Rushing Yards",
     "touchdowns": "Touchdowns",
 }
-_LABELS = {r[0]: r[1] for r in STAT_TABLE} | NFL_LABELS
+NBA_EXTRA_STATS = {
+    "3-pointers made": "three_pointers_made",
+}
+NBA_EXTRA_LABELS = {
+    "three_pointers_made": "3-Pointers Made",
+}
+_EXTRA_PROP_STATS = NFL_STATS | NBA_EXTRA_STATS
+_LABELS = {r[0]: r[1] for r in STAT_TABLE} | NFL_LABELS | NBA_EXTRA_LABELS
 _VERIFIED_PARTICIPATION_HOLDS = frozenset(
     {
         "passing_touchdowns",
@@ -131,7 +138,7 @@ def _typed(
         row.get("outcome_name"),
         player_and_stat,
         team_forms,
-        additional_stats=NFL_STATS,
+        additional_stats=_EXTRA_PROP_STATS,
     )
     if protected and typed.get("stat_key") != protected:
         typed = {"refused": "protected_stat_mismatch"}
@@ -237,6 +244,7 @@ def blend_nba_prop_rows(
     markets: Mapping[int, Any],
     sport_key: str | None,
     is_live: bool = False,
+    live_movements: Mapping[int, bool] | None = None,
 ) -> list[dict]:
     """Fold two standard NBA books on the existing full-game count predicate.
 
@@ -274,7 +282,7 @@ def blend_nba_prop_rows(
 
         current = pair
         if is_live and not proved:
-            current = recent_live_prop_readings(*pair)
+            current = recent_live_prop_readings(*pair, movements=live_movements)
             if len(current) == 1:
                 source_mark = fold_prop_source_marks(leg.get("source_mark") for leg in current)
 

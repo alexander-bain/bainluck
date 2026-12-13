@@ -785,6 +785,8 @@ export interface EventHistoryResponse {
       away_score: number;
       spread_source: string;
       total_source: string;
+      spread_sources?: string[];
+      total_sources?: string[];
     };
   };
 }
@@ -955,6 +957,8 @@ export interface SettlementDisplay {
 
 export interface FuturesOutcome {
   rendered_percent?: number | null;
+  /** A display-only bound, without a current probability. */
+  probability_bound?: string;
   /** Venue-graded elimination on an otherwise open field. */
   is_out?: boolean;
   id: number;
@@ -1110,6 +1114,9 @@ export interface FuturesMarket {
   // weather/entertainment) then a hub-less sport's sport page (soccer, …).
   category_page?: string | null;
   sport_page_key?: string | null;
+  /** #15378: count of withheld outcome prices and explicit no-recent-probability flag for search rows. */
+  prices_withheld?: number | null;
+  no_recent_probability?: boolean | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -1327,6 +1334,9 @@ export interface FuturesMarketDetailResponse extends FuturesMarket {
    *  the page sends the reader there. Null everywhere else; absent on builds
    *  before #10173. */
   container_of_event_id?: number | null;
+  /** #14658: on a single-date container_member, its parent `field` ladder
+   *  (same `group_id`). Absent when none or not a single-date member. */
+  parent_ladder?: { id: number; name: string } | null;
   /** #9387/#10224 — the EFFECTIVE representation, present only when the caller
    *  opted in. Absent ⇒ source (old server, or a caller that did not ask). */
   representation?: FuturesRepresentation;
@@ -1729,6 +1739,12 @@ export interface UserPreferencesResponse {
   sport_affinities: Record<string, number>;
   onboarding_completed: boolean;
   favorites: UserFavoriteItem[];
+  email_preferences?: {
+    digest?: boolean;
+    bug_updates?: boolean;
+    market_alerts?: boolean;
+    oddly_fun?: boolean;
+  };
 }
 
 export interface OnboardingSubmission {
@@ -1941,6 +1957,7 @@ export interface FeedFuturesOutcome {
 export interface FeedFuturesData {
   id: number;
   name: string;
+  short_label?: string | null;
   /** #13390 / #13393: single-row bundle title already names the resolved template answer. */
   title_states_single_answer?: boolean;
   sport: string | null;
@@ -2344,6 +2361,14 @@ export type FeedRoundupRow = {
   secondary_bar_label?: string | null;
   /** The OLDEST contributing price behind this row. */
   observed_at?: string | null;
+  /** Vetted TMDB poster art attached by server (#15079, #15083). */
+  art?: import("@/lib/discover/filmPosterArt").FilmPosterArt | null;
+  /** Film box-office card payload when present on a roundup row (#15079). */
+  box_office_card?: {
+    art?: import("@/lib/discover/filmPosterArt").FilmPosterArt | null;
+    film_title?: string | null;
+    [key: string]: unknown;
+  } | null;
 } & (
   | { market_id: number; outcome_id?: number; event_id?: never }
   | { event_id: number; market_id?: never; outcome_id?: never }
@@ -2375,6 +2400,7 @@ export interface FeedThemeCollectionRef {
   slug: string;
   href?: string;
   name: string;
+  short_name?: string | null;
   revision: number;
   collection_count: number;
 }
@@ -2491,6 +2517,9 @@ export interface FeedResponse {
   my_teams_only?: boolean;
   requires_auth?: boolean;
   matched_teams?: string[];
+  // Present when Discover filtered out cards from sports marked Hide (#14346)
+  hidden_sports_filtered_count?: number;
+  hidden_sports_notice?: string;
   // Present when user is authenticated
   personalized?: boolean;
   personalization?: {
@@ -3727,4 +3756,34 @@ export interface SourceMark {
   }[];
   settled?: { source: string | null; result: string; at: string | null };
   reason?: string;
+}
+
+/**
+ * Batch result for multi-ID lookups that distinguishes healthy items from
+ * individual failures so a caller never drops failed items silently (#14655).
+ */
+export interface SettledBatchResult<T> {
+  items: T[];
+  failedIds: number[];
+}
+
+export type OutgoingShareSurface = "card" | "page" | "game" | "my_stuff" | "menu";
+
+export type OutgoingShareContentType =
+  | "event"
+  | "futures"
+  | "grid"
+  | "collection"
+  | "game"
+  | "scorecard"
+  | "my_odds"
+  | "challenge";
+
+export interface OutgoingShareLinkInput {
+  path: string;
+  surface: OutgoingShareSurface;
+  contentType: OutgoingShareContentType;
+  itemId: string | number;
+  params?: Record<string, string | number | null | undefined>;
+  hash?: string | null;
 }

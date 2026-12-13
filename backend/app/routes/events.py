@@ -87,7 +87,11 @@ from app.utils.game_market_club_names import (
     repair_card_club_names,
     repair_club_names,
 )
-from app.utils.market_staleness import board_touched_at, unobserved_board_keys
+from app.utils.market_staleness import (
+    board_touched_at,
+    stale_observation_keys,
+    unobserved_board_keys,
+)
 from app.utils.nation_flags import flag_nation
 from app.utils.series_card_labels import (
     market_threshold_label,
@@ -104,12 +108,17 @@ from app.utils.futures_market_snapshot import (
     outcome_prints_a_price as _outcome_prints_a_price,
 )
 from app.utils.opening_quote_validity import load_unsupported_opening_ids
+from app.utils.aggregation import sportsbooks_sitting_out_live_blend
 from app.utils.card_projected_pair import (
     LIVE_PROJECTION_KEY,
     attach_card_projected_pair,
     card_projection_read_timeout_ms,
     event_live_projection,
     own_event_rows,
+    withhold_live_projected_score,
+)
+from app.utils.recent_line_readings import (
+    withhold_pinned_handicap_projection as _withhold_pinned_handicap_projection,
 )
 from app.utils.pregame_projection import (
     attach_pregame_projection,
@@ -130,7 +139,6 @@ from app.utils.final_score_margin import margin_verdict_from_final_score
 from app.utils.resolution_authority import authority_tier, is_authoritative
 from app.utils.box_score_capture import BOX_SCORE_SOURCES, box_is_live_capture
 from app.utils.prop_window import (
-    names_a_contest_segment,
     prop_window_closed,
     prop_window_span,
 )
@@ -141,7 +149,11 @@ from app.utils.event_rails import (
 from app.utils.lifecycle import EVENT_NOT_STARTED, served_event_status
 from app.utils.score_observation import score_observation_fields
 from app.utils.score_source_availability import score_source_unavailable_fields
-from app.utils.event_props_matrix import blend_mean, build_during_player_props
+from app.utils.event_props_matrix import (
+    blend_mean,
+    build_during_player_props,
+    live_prop_movements,
+)
 from app.utils.prop_expectation_actual import build_after_player_props
 from app.utils.event_question_matrix import (
     build_game_question_matrix,
@@ -172,10 +184,19 @@ from app.utils.game_market_class import (
     extract_ou_subject,
     fold_ascii,
     is_game_winner_market,
-    is_named_team_ou_market,
-    kalshi_series_period,
-    names_a_scoped_segment,
     outcomes_refute_game_winner,
+)
+from app.utils.game_market_classification import (
+    _KALSHI_PERIOD_LEAGUE_PREFIXES,
+    _MATCHUP_SUBJECT_RE,
+    _PLAYER_PROP_OU_RE,
+    _PLAYER_PROP_RE,
+    _classify_game_market,
+    _is_extra_innings_market,
+    _is_kalshi_game_winner_series,
+    _is_scoring_race_market,
+    _is_team_stat_market,
+    _names_a_match_segment,
 )
 from app.utils.graded_card import rendered_duel_percents
 from app.utils.market_shape import (
@@ -580,6 +601,7 @@ _PLACEHOLDER_TEAM_RE = re.compile(
 # 38-item ladder to the 3 meaningful lines on event 14961907).
 _SPREAD_DEEP_OTM_FLOOR = 0.02
 from app.utils.event_twin_fold import fold_twin_events, team_name_fold_key
+from app.utils.team_search_dedupe import dedupe_generic_womens_team_rows
 from app.utils.kalshi_expiration_start import (
     KALSHI_EXPIRATION_RECOVERY_STAMP,
     recover_kalshi_expiration_starts,
@@ -810,6 +832,9 @@ def _search_question_identity(market) -> tuple[str, bool]:
 
     Search only. The shared key is untouched — `league_futures` reads it.
     """
+    next_team = _search_next_team_key(market)
+    if next_team is not None:
+        return next_team, False
     key = _futures_dedup_question_key(market)
     if not key.startswith("name:"):
         return key, False
@@ -901,7 +926,8 @@ def _is_paraphrase_of_a_kept_board(market, kept_boards: list) -> bool:
     matcher alone also pairs Kalshi's `2028 Presidential Election winner?
     (Party)` with the person board, whose two outcomes share no name with it.
     At least `_SEARCH_SAME_FIELD_MIN_SHARED` names in common, or, when both
-    boards list two or fewer (Yes/No), the same names.
+    boards list two or fewer (Yes/No), the same names. Call 260 keys
+    next-team fields on the named player.
 
     Cross-venue only, like #8378. The first row kept is the ranking's choice and
     its numbers are shown as they are.
@@ -914,8 +940,9 @@ def _is_paraphrase_of_a_kept_board(market, kept_boards: list) -> bool:
         return False
     from app.utils.cross_source_matching import is_same_question
 
-    for kept_source, kept_name, kept_names, *_ in kept_boards:
-        if kept_source == source:
+    next_team = _search_next_team_key(market)
+    for kept_source, kept_name, kept_names, _, _, kept_next_team in kept_boards:
+        if kept_source == source or kept_next_team != next_team:
             continue
         if not _search_boards_list_the_same_field(names, kept_names):
             continue
@@ -1008,8 +1035,16 @@ def _is_same_award_race_as_a_kept_board(market, kept_boards: list) -> bool:
     if race is None:
         return False
     names = _search_listed_names(market)
-    for kept_source, kept_name, kept_names, kept_race, kept_resolution in kept_boards:
-        if kept_source == source or kept_race != race:
+    next_team = _search_next_team_key(market)
+    for (
+        kept_source,
+        kept_name,
+        kept_names,
+        kept_race,
+        kept_resolution,
+        kept_next_team,
+    ) in kept_boards:
+        if kept_source == source or kept_race != race or kept_next_team != next_team:
             continue
         if not _search_boards_list_the_same_field(names, kept_names):
             continue
@@ -1068,13 +1103,68 @@ def _search_same_question_folded_ids(
     left out of the comparison and kept.
     """
     folded: set[int] = set()
-    kept: list[tuple] = []  # (listed names, card item), rank order
+    kept: list[tuple] = []  # (next-team key, listed names, card item)
     for m in markets:
         if _search_same_question_as_a_kept_card(
             m, withheld_by_market.get(m.id), kept
         ):
             folded.add(m.id)
     return folded
+
+
+def _search_ladder_member_folded_ids(markets: Sequence) -> set[int]:
+    """Ids of ``container_member`` dates whose parent ``field`` ladder (same ``group_id``)
+    appears in ``markets`` (#14658).
+    """
+    ladder_group_ids = {
+        getattr(m, "group_id", None)
+        for m in markets
+        if getattr(m, "market_type", None) == "field" and getattr(m, "group_id", None)
+    }
+    if not ladder_group_ids:
+        return set()
+    return {
+        m.id
+        for m in markets
+        if getattr(m, "market_type", None) == "container_member"
+        and getattr(m, "group_id", None) in ladder_group_ids
+    }
+
+
+def _select_search_futures_page_with_ladder_fold(
+    surviving_futures: list, page_size: int = 10
+) -> tuple[list, set[int]]:
+    """Slice ``surviving_futures`` to ``page_size`` while folding out any
+    ``container_member`` date whose parent ``field`` ladder (same ``group_id``)
+    is in the same page (#14658).
+
+    Returns ``(page_markets, pool_folded_ids)``:
+    - ``page_markets`` drops dates whose parent ladder lands on the page (so a
+      ladder below the page never folds a date off the page while remaining
+      absent itself).
+    - ``pool_folded_ids`` drops dates whose parent ladder appears anywhere in
+      ``surviving_futures`` so ``futures_families`` does not re-list them.
+    """
+    pool_folded_ids = _search_ladder_member_folded_ids(surviving_futures)
+    candidate_page = [
+        m for m in surviving_futures if m.id not in pool_folded_ids
+    ][:page_size]
+    page_ladder_group_ids = {
+        getattr(m, "group_id", None)
+        for m in candidate_page
+        if getattr(m, "market_type", None) == "field" and getattr(m, "group_id", None)
+    }
+    if not page_ladder_group_ids:
+        return surviving_futures[:page_size], pool_folded_ids
+    page_markets = [
+        m
+        for m in surviving_futures
+        if not (
+            getattr(m, "market_type", None) == "container_member"
+            and getattr(m, "group_id", None) in page_ladder_group_ids
+        )
+    ][:page_size]
+    return page_markets, pool_folded_ids
 
 
 def _search_same_question_as_a_kept_card(market, withheld, kept: list) -> bool:
@@ -1096,6 +1186,7 @@ def _search_same_question_as_a_kept_card(market, withheld, kept: list) -> bool:
     from app.utils.discover_bundles import fold_same_question_cards
 
     try:
+        next_team = _search_next_team_key(market)
         item = {
             "type": "futures",
             "data": {
@@ -1112,13 +1203,18 @@ def _search_same_question_as_a_kept_card(market, withheld, kept: list) -> bool:
             getattr(market, "id", None), exc_info=True,
         )
         return False
-    if any(
-        _search_boards_list_the_same_field(names, kept_names)
-        and len(fold_same_question_cards([kept_item, item])) == 1
-        for kept_names, kept_item in kept
-    ):
-        return True
-    kept.append((names, item))
+    for kept_next_team, kept_names, kept_item in kept:
+        if next_team != kept_next_team:
+            continue
+        if next_team is not None:
+            if market.source != kept_item["data"]["source"]:
+                return True
+        elif (
+            _search_boards_list_the_same_field(names, kept_names)
+            and len(fold_same_question_cards([kept_item, item])) == 1
+        ):
+            return True
+    kept.append((next_team, names, item))
     return False
 
 
@@ -1151,11 +1247,35 @@ def _search_ladder_key(market) -> Optional[str]:
     return "ladder:" + _SEARCH_LADDER_LINE.sub(r"\1#", name.lower())
 
 
+_SEARCH_NEXT_TEAM_TITLE = re.compile(
+    r"\bnext\s+team(?:\s+(?:before|by)\s+[^?!]+)?\s*[?!]?\s*$", re.I
+)
+
+
+def _search_next_team_key(market) -> str | None:
+    """Call 260: one open next-team field per player across venues in Search."""
+    if (
+        getattr(market, "market_type", None) != "field"
+        or getattr(market, "mutually_exclusive", None) is not True
+        or getattr(market, "status", None) not in ("open", "active")
+        or not getattr(market, "source", None)
+    ):
+        return None
+    name = futures_reader_name(market) or ""
+    if not _SEARCH_NEXT_TEAM_TITLE.search(name):
+        return None
+    from app.utils.futures_categorization import detect_player_destination
+    from app.utils.name_normalization import strip_diacritics
+
+    return detect_player_destination(strip_diacritics(name))
+
+
 def _admit_search_future(
     market, seen_keys: set, kept_sources_by_question: dict, kept_boards: list
 ) -> bool:
     """The search page's per-row dedup decision, and its bookkeeping.
 
+    Call 260 keeps the ranked leader for a player's next-team field across venues.
     False = drop the row: its tiered key is already on the page (the rule since
     #993/#1769), or it is another venue's copy of a question already kept
     (#8378), or another series of one race (#8410), or another rung of an O/U
@@ -1167,6 +1287,10 @@ def _admit_search_future(
     required, not defaulted, for the same reason.
     """
     dkey = _normalize_futures_dedup_key(market)
+    next_team = _search_next_team_key(market)
+    if next_team is not None:
+        dkey = f"next-team:{dkey}"
+
     lkey = _search_ladder_key(market)
     if (
         dkey in seen_keys
@@ -1190,6 +1314,7 @@ def _admit_search_future(
             _search_listed_names(market),
             _search_award_race(market),
             getattr(market, "resolution_date", None),
+            next_team,
         )
     )
     return True
@@ -3461,10 +3586,18 @@ def _team_card_keyed(
     """
     from app.utils.search_match_class import rank_with_keys
 
+    filtered_rows = dedupe_generic_womens_team_rows(
+        team_rows or (),
+        get_name=lambda row: getattr(row, "name", None),
+        get_sport_key=lambda row: getattr(row, "sport_key", None),
+        get_logo=lambda row: (
+            getattr(row, "logo_url_small", None) or getattr(row, "logo_url", None)
+        ),
+    )
     rows = sorted(
         _pick_team_row_per_name(_sort_matched_team_rows(
             _dedupe_prefix_duplicate_team_rows(_drop_stem_only_team_rows([
-                row for row in (team_rows or ())
+                row for row in filtered_rows
                 if not _is_individual_sport(row.sport_key)
             ], query))
         )),
@@ -14014,6 +14147,11 @@ async def search_events(
         # already read, so a search row and the page it opens agree.
         _odds_entry = aggregated_odds_map.get(event.id)
         if _odds_entry and isinstance(formatted.get("current_odds"), dict):
+            _search_blend_view = (
+                FoldedBlendView(event, _read.folded_sources)
+                if _read is not None and _read.folded_sources is not None
+                else event
+            )
             try:
                 attach_card_projected_pair(
                     formatted["current_odds"],
@@ -14023,6 +14161,7 @@ async def search_events(
                             event,
                             served_status=formatted.get("status"),
                             sport_key=loaded_sport_key(event),
+                            blend_view=_search_blend_view,
                         )
                     },
                 )
@@ -14893,8 +15032,18 @@ async def search_events(
     _same_question_folded_ids = _search_same_question_folded_ids(
         futures_markets, _withheld_by_market
     )
-    futures_markets = [
+    _surviving_futures = [
         m for m in futures_markets if m.id not in _same_question_folded_ids
+    ]
+    # #14658: fold container_member single-date markets when their same-group
+    # `field` ladder is listed in the same results (filter-then-slice).
+    _ladder_page, _ladder_member_folded_ids = (
+        _select_search_futures_page_with_ladder_fold(
+            _surviving_futures, page_size=_SEARCH_FUTURES_PAGE
+        )
+    )
+    futures_markets = [
+        m for m in _ladder_page
     ][:_SEARCH_FUTURES_PAGE]  # flat list (unchanged shape)
 
     # UX-P259/#2579: the tournament a player can win is reachable by their name.
@@ -15270,6 +15419,14 @@ async def search_events(
         degraded.append("verified_title")
     deduped_futures = _dedup_verified_title_markets(deduped_futures, _verified_by_id)
     futures_markets = _dedup_verified_title_markets(futures_markets, _verified_by_id)
+    from app.utils.container_member_rendered_percent import (
+        apply_board_member_rendered_percents,
+        load_board_member_rendered_percents,
+    )
+
+    _member_rps_by_market = await load_board_member_rendered_percents(
+        db, (*deduped_futures, *futures_markets)
+    )
     _formatted_by_id = {
         m.id: _format_futures_for_search(
             m, _withheld_by_market.get(m.id), query_terms=expanded,  # #8842
@@ -15277,6 +15434,12 @@ async def search_events(
         )
         for m in (*deduped_futures, *futures_markets)
     }
+    for m in (*deduped_futures, *futures_markets):
+        _member_rps = _member_rps_by_market.get(m.id)
+        if _member_rps:
+            apply_board_member_rendered_percents(
+                _formatted_by_id[m.id].get("top_outcomes") or [], _member_rps
+            )
     # #10298: a Polymarket game listing whose game is on this page says so; the
     # families read the same dicts, so one stamp covers both reader lists.
     for m in (*deduped_futures, *futures_markets):
@@ -15341,6 +15504,7 @@ async def search_events(
             and m.id not in _container_parent_ids
             and not _answers_a_served_game_card(m, _served_event_ids)  # #8734
             and m.id not in _same_question_folded_ids  # #8851
+            and m.id not in _ladder_member_folded_ids  # #14658
         ],
         expanded,
         lambda m: _formatted_by_id[m.id],
@@ -16007,6 +16171,11 @@ async def _run_live_search_refresh(
         )
         odds_entry = unified_live.odds_map.get(ev.id)
         if odds_entry and isinstance(card.get("current_odds"), dict):
+            _live_blend_view = (
+                FoldedBlendView(ev, read.folded_sources)
+                if read is not None and read.folded_sources is not None
+                else ev
+            )
             try:
                 attach_card_projected_pair(
                     card["current_odds"],
@@ -16016,6 +16185,7 @@ async def _run_live_search_refresh(
                             ev,
                             served_status=card.get("status"),
                             sport_key=loaded_sport_key(ev),
+                            blend_view=_live_blend_view,
                         )
                     },
                 )
@@ -23070,11 +23240,14 @@ async def get_event(
                         event,
                         served_status=response.get("status"),
                         sport_key=event_sport_key,
+                        blend_view=blend_view,
                     )
                 },
             )
         except Exception:  # noqa: BLE001 — gotcha #42
             logger.exception("live projection failed for event %s", event.id)
+        if sportsbooks_sitting_out_live_blend(blend_view, response.get("status")):
+            withhold_live_projected_score(response["current_odds"])
 
         # Show ALL bookmakers in the table (not just filtered ones)
         # so users see every book we ever had odds from.
@@ -23926,13 +24099,6 @@ _SPREAD_RE = re.compile(
     r"(?:spread|margin|handicap)\b",
     re.IGNORECASE,
 )
-_PLAYER_PROP_RE = re.compile(
-    r"(?:points|assists|rebounds|steals|blocks|three.?pointers?|3.?pointers?|"
-    r"turnovers|strikeouts|hits|runs|home.?runs|goals|saves|sacks|"
-    r"passing.?yards|rushing.?yards|receiving.?yards|touchdowns|"
-    r"PRA|PA|PR|RA|double.?doubles?|triple.?doubles?|first.?basket)\b",
-    re.IGNORECASE,
-)
 _THRESHOLD_RE = re.compile(r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)(?![A-Za-z0-9]|\.\d)")
 
 # THE LINE IS THE NUMBER BESIDE THE O/U TOKEN, NOT THE FIRST NUMBER IN THE NAME.
@@ -23998,79 +24164,6 @@ _NON_MATCH_SCOPE_TOTAL_RES: dict[str, tuple[re.Pattern[str], ...]] = {
     "tennis": (_TENNIS_SET_SCOPED_TOTAL_RE, _TENNIS_SETS_UNIT_TOTAL_RE),
     "esports": (_ESPORTS_MAP_SCOPED_TOTAL_RE, _ESPORTS_ROUNDS_UNIT_TOTAL_RE),
 }
-
-# Polymarket names a player prop "<Player>: <Stat> O/U <line>" — the line is on the
-# MARKET, and the outcomes are a bare "Over"/"Under". That shape has to be told apart
-# from a genuine total that also carries "O/U" ("Cardinals vs. Reds: O/U 10.5") and
-# from a team stat total ("Yankees at Red Sox: Total Runs"). A bare stat-word search
-# is NOT enough to do it — it matches both of those too (#1976 §5), so the test is
-# structural: a non-matchup subject, then a stat word, then the O/U line.
-_PLAYER_PROP_OU_RE = re.compile(
-    r"^\s*(?P<who>[^:]{2,60}?)\s*:\s*(?P<stat>[^:]*?)\bO/U\b\s*\d+(?:\.\d+)?\s*$",
-    re.IGNORECASE,
-)
-# "Yankees vs Red Sox", "Boston at Atlanta" — a matchup subject means the line belongs
-# to the GAME, not to a person.
-_MATCHUP_SUBJECT_RE = re.compile(r"\b(?:vs\.?|at)\b", re.IGNORECASE)
-
-# The stat words `_PLAYER_PROP_RE` never learned, and the reason #3594 happened:
-# Polymarket's baseball card quotes "<Player>: Total Bases O/U n" and "bases" is in
-# neither vocabulary, so the structural test above returned False and the market fell
-# through to `game_total`. Measured on production 2026-09-06: `Total Bases` was the
-# ONLY missing family (52 open markets across 5 events; every other subject-prefixed
-# O/U stat — home runs, hits, strikeouts, hits + runs + rbis — already matched).
-#
-# Kept SEPARATE from `_PLAYER_PROP_RE` on purpose. That regex is the shared vocabulary
-# three other classifier branches consult, and it is asked a looser question there
-# ("does this name mention a stat"); this one is only ever asked of a name that has
-# already proved the `<non-matchup subject>: <stat> O/U <line>` shape, so a word may be
-# safe here and unsafe there. Widening the shared one instead would move markets on
-# paths this issue never measured.
-#
-# `outs` joined the list for #3995: "Sean Manaea: Outs Recorded O/U 16.5" proved the
-# shape, matched neither vocabulary, and so classified `game_total` — putting a
-# PITCHER'S outs line on the run ladder as a rung at 16.5, five runs past the top of
-# the real one. Measured on production 2026-09-08: 21 such markets across 18 events.
-# `\bouts\b` cannot match "strikeouts" — the preceding "e" is a word character, so the
-# opening `\b` fails — which is why the word is safe to add here even though
-# `_PLAYER_PROP_RE` already carries "strikeouts" for the looser question.
-#
-# The football words joined for #6909. Polymarket's NFL card quotes
-# "<Player>: Receptions O/U 3.5", "Passing Completions O/U 21.5", "Passing
-# Attempts O/U 35.5" and "Longest Reception O/U 19.5", and none of those stat
-# words is in either vocabulary, so all four classified `game_total` — the
-# game's combined POINTS. Measured on production 2026-09-28 (NFL, 21 days):
-# 446 + 37 + 34 + 25 markets across 30 events, and the only sport any of the
-# four words appears in. Two ways that went wrong, both on the same page:
-#   * lines inside football's 15–120 band stayed on the points ladder —
-#     `Bo Nix: Passing Attempts O/U 35.5` served as a 35.5-point total rung on
-#     Broncos–Rams (`/api/events/14780548/game-markets`), and five such rungs on
-#     Cowboys–Ravens;
-#   * lines below it (every receptions line) were deleted by the range guard
-#     before kick-off — Monday night's 18 receptions lines reached no section —
-#     and after the final were rescued to `other[]` as a Won/Lost pair with no
-#     stat line, though the grader already maps "receptions", "passing
-#     completions" and "longest reception" to box-score keys.
-# NCAAF's "Utah State Total Receptions: O/U 19.5" is NOT this shape — the stat
-# sits in the subject and the part after the colon is empty — so it does not
-# move here.
-_PLAYER_PROP_OU_STAT_RE = re.compile(
-    r"\b(?:bases|rbis?|walks|doubles|triples|singles|outs|"
-    r"receptions|completions|attempts|longest\s+(?:reception|rush))\b",
-    re.IGNORECASE,
-)
-
-
-def _is_player_prop_ou_market(name: str) -> bool:
-    """True for Polymarket's "<Player>: <Stat> O/U <line>" player-prop shape."""
-    m = _PLAYER_PROP_OU_RE.match(name or "")
-    if not m:
-        return False
-    if _MATCHUP_SUBJECT_RE.search(m.group("who")):
-        return False
-    stat = m.group("stat")
-    return bool(_PLAYER_PROP_RE.search(stat) or _PLAYER_PROP_OU_STAT_RE.search(stat))
-
 
 def _prop_side(outcome_name: Optional[str]) -> str:
     """Which side of the line a prop row quotes, as the build loop reads it.
@@ -24185,29 +24278,6 @@ def _leg_names_its_own_subject(outcome_name: Optional[str]) -> bool:
     return bool(_PLAYER_OUTCOME_RE.match(name) or _SUBJECT_LADDER_LEG_RE.match(name))
 
 
-def _is_team_stat_market(name: str) -> bool:
-    """Check if this is a team-level stat market (not a player prop).
-
-    Team stat markets have patterns like "Cleveland at LA: Points" where
-    the part after the colon is ONLY a stat word. Player props have a
-    player name before the stat: "Cleveland at LA: Trae Young Points".
-    """
-    colon_idx = name.find(":")
-    if colon_idx < 0:
-        return False
-    after_colon = name[colon_idx + 1:].strip()
-    # If the text after the colon is JUST a stat word (with optional whitespace),
-    # it's a team stat market, not a player prop
-    return bool(re.fullmatch(
-        r"(?:points|assists|rebounds|steals|blocks|three.?pointers?|3.?pointers?|"
-        r"turnovers|strikeouts|hits|runs|home.?runs|goals|saves|sacks|"
-        r"passing.?yards|rushing.?yards|receiving.?yards|touchdowns|kills|"
-        r"double.?doubles?|triple.?doubles?)",
-        after_colon,
-        re.IGNORECASE,
-    ))
-
-
 _TEAM_POINTS_TOTAL_SUFFIX_RE = re.compile(
     r"^(?:team\s+total(?:\s+points)?|team\s+points|team\s+score)(?:\s*[:(\-–—]|\s+o/u\b|\s*$)",
     re.IGNORECASE,
@@ -24245,60 +24315,6 @@ def _is_team_stat_line(
     return False
 
 
-#: A SCORING RACE: which side reaches a score first, or neither (#5133 defect A).
-#:
-#: Kalshi ships six per NFL game — `KXNFLRACE-26SEP09NESEA-{7,10,14,21,28,35}`,
-#: named "New Orleans vs Detroit: Race to 14 Points" — with three team-level
-#: outcomes: "Detroit reaches 14 points first", "New Orleans reaches 14 points
-#: first", "Neither team reaches 14 points".
-#:
-#: `_PLAYER_PROP_RE` matches the bare word "Points" and `_is_team_stat_market` is
-#: False (the text after the colon is not a LONE stat word), so every one of them
-#: classified `player_prop`. Measured on production 2026-09-11, 11 NFL events:
-#: 153 of 174 no-colon rows in `player_props[]` were these, and the web card
-#: rendered six of them as PLAYERS — stat groups headed "RACE TO 14 POINTS",
-#: "RACE TO 10 POINTS", … interleaved with Jahmyr Gibbs's yardage ladder. They
-#: reached `props_script` too, so THE SCRIPT printed the prop mark "Detroit
-#: reaches 14 points first".
-#:
-#: A race names no player and can never carry one, in any sport. The pattern is
-#: deliberately narrower than "race to": it requires the SCORE unit, so a
-#: hypothetical player race ("Race to 5 catches") is not swept up by grammar into
-#: a rule measured only on team scoring races. All 94 rows in the table on
-#: 2026-09-11 match it, and they are all Kalshi NFL.
-_SCORING_RACE_RE = re.compile(r"\brace to\s+\d+(?:\.\d+)?\s+points?\b", re.IGNORECASE)
-_EXTRA_INNINGS_RE = re.compile(r"\bextra\s+innings?\b", re.IGNORECASE)
-
-
-def _is_scoring_race_market(name: str) -> bool:
-    """True for "…: Race to 14 Points" — a team market, never a player prop."""
-    return bool(_SCORING_RACE_RE.search(name or ""))
-
-
-def _is_extra_innings_market(name: str) -> bool:
-    """True for "…: Extra Innings" — "extRA" ends in RA (`_PLAYER_PROP_RE`),
-    but extra innings is a game-level other market, never a player prop."""
-    return bool(_EXTRA_INNINGS_RE.search(name or ""))
-
-
-#: One inning, not a run of them. `\binning\b` matches "2nd Inning Total" and
-#: "1st Inning Winner" and CANNOT match "First 5 Innings Total" — the plural's
-#: trailing "s" is a word character, so the closing `\b` fails. That is the whole
-#: separation between a period market and the half-game aggregates #3951 pins.
-_SINGLE_INNING_RE = re.compile(r"\binning\b")
-
-#: Both-teams-to-score, in the two spellings the venues actually publish (#2127):
-#: Kalshi suffixes the abbreviation (`"Gijon vs Eldense: BTTS"`), Polymarket
-#: writes it out (`"Aruba vs. Antigua and Barbuda: Both Teams to Score"`).
-#:
-#: `btts` is word-anchored on purpose. Unanchored it is a substring, and the
-#: lesson this whole issue is built on — the ticker arm refused in
-#: `game_market_class.py` — is that an unanchored `btts` hits the trailing
-#: TEAM-CODE PAIR of real game tickers (`KXBSLGAME-26MAR220830MB|BTTS`, a
-#: basketball moneyline). The `\b` is what keeps a vocabulary word from
-#: matching an identifier fragment. Nothing here reads the ticker at all.
-_BTTS_RE = re.compile(r"\bbtts\b|\bboth teams to score\b")
-
 #: The half a BTTS market is scoped to, when it says so ("… in First Half").
 _BTTS_FIRST_HALF_RE = re.compile(r"\bfirst half\b|\b1st half\b")
 _BTTS_SECOND_HALF_RE = re.compile(r"\bsecond half\b|\b2nd half\b")
@@ -24328,41 +24344,6 @@ def _btts_reader_facing_name(market_name: str) -> str:
     if _BTTS_SECOND_HALF_RE.search(lower):
         return "Both teams to score (2nd half)"
     return "Both teams to score"
-
-#: A total of the WHOLE game that counts something other than the score (#3995).
-#:
-#: #3992 was the wrong SCOPE — an inning is a fraction of the contest. This is the
-#: other axis: the right scope, the wrong UNIT. Kalshi lists
-#: "New York M vs Miami: Total Bases" (`KXMLBTB`) beside "…: Total Runs"
-#: (`KXMLBTOTAL`), and "total" with no period marker and no "team" made it a
-#: `game_total`. Its five rungs — 2.0, 3.0, 4.0, 5.0, 6.0 — then interleaved with the
-#: real ladder's halves on one rail, so the Runs map read
-#: `0.5, 1.5, 2.0, 2.5, 3.0, 3.5 … 11.5` and alternated between two quantities every
-#: step. Measured on production 2026-09-08: 1,597 events carry it, 1,529 of them
-#: beside the `Total Runs` ladder it contaminates.
-#:
-#: Deliberately NOT the `_NON_MATCH_SCOPE_TOTAL_RES` registry, which is the other
-#: shape this could have taken. That filter DELETES the rung from the response, and
-#: it is fail-open per event, so it would have fixed only the 1,529 and dropped the
-#: market entirely on those. A label moves the rungs instead: they leave the run rail
-#: on all 1,597 and land in `other`, which the page already renders. Nothing is
-#: deleted anywhere, which is the difference between a classification and a filter.
-#:
-#: `\bbases\b` is scoped to the totals branch and cannot reach "Total Runs". The
-#: player-prop form ("Brandon Marsh: Total Bases O/U 2.5") is already `player_prop`
-#: by the check above this one, so ORDER is load-bearing: this must stay below it.
-#:
-#: `corners` is the soccer half of the same class (#9308). Polymarket lists a corners
-#: ladder beside the goals one on nearly every fixture ("O/U 9.5 Total Corners",
-#: "1st Half O/U 4.5 Total Corners", "<Club> O/U 5.5 Corners"); Kalshi lists
-#: "<A> vs <B>: Total Corners". Measured 2026-09-28 over 60 days of linked totals
-#: markets: 26,405 name corners, and 0 name cards, bookings, shots, fouls or offsides.
-#: So those words stay OUT until a venue lists them ("Cards" is also a Cardinals
-#: nickname). On a 400-market sample, 303 classified `game_total` and 86 `half_total`.
-#: Japan–Venezuela (15312535) served "O/U 8.5 Total Corners" as its 8.5-GOALS rung,
-#: and León–Juárez's 1st-half goals map read "Four lines quoted" 0.5/3.5/4.5/5.5.
-_NON_SCORING_TOTAL_RE = re.compile(r"\b(?:bases|corners?)\b")
-
 
 #: The shapes that only ever exist as the *output* of decomposing a container
 #: (`app/utils/market_shape.py`: "container_member — a yes/no member of a
@@ -25196,6 +25177,8 @@ def _squeeze_exclusive_field_markets(other_rows: list, markets: list) -> list:
         copies = [dict(row) for row in rows]
         if normalize_display_probs(copies) and len(copies) == len(rows):
             for row, copy in zip(rows, copies):
+                if row.get("probability") is None:
+                    continue
                 mark = row.get("source_mark") or {}
                 sources = mark.get("sources", [])
                 raw = float(row["probability"])
@@ -25741,307 +25724,6 @@ def _withhold_redundant_parent_futures(
         [r for r in home_futures if _keep(r)],
         [r for r in away_futures if _keep(r)],
     )
-
-
-def _is_kalshi_game_winner_series(external_id: Optional[str]) -> bool:
-    """True for a Kalshi ticker whose SERIES token ends in GAME (`KXMLBGAME-…`).
-
-    The whole series token, never a substring of the ticker: `game` appears
-    inside other series names and team codes, which is how a loose ticker read
-    goes wrong (see the btts note in `app/utils/game_market_class.py`).
-    """
-    if not external_id:
-        return False
-    series = external_id.split("-", 1)[0].upper()
-    return series.startswith("KX") and series.endswith("GAME")
-
-
-def _names_a_match_segment(name: str) -> bool:
-    """True if a title scopes itself to a PART of the match (#1529).
-
-    Two shipped readers, either of which is positive evidence on its own:
-    `names_a_contest_segment` ("Map 1", "Set #1", "Halftime", "Q1", plus every
-    window `prop_window_span` knows) and the shared winner door's ordinal test,
-    which also reads the ordinal in FRONT of the word ("2nd Period", "1st Set").
-    Neither reads "Game Winner", "Match Winner" or "Round of 16" as a segment.
-    """
-    return names_a_contest_segment(name) or names_a_scoped_segment(name)
-
-
-def _classify_game_market(name: str, external_id: Optional[str] = None) -> str:
-    """Classify a game-level market name into a type.
-
-    Distinguishes team-level stat markets ("Cleveland at LA: Rebounds")
-    from player props ("Trae Young Points") by checking whether the
-    stat word is the ENTIRE content after the colon (team stat) vs.
-    having a player name before it (player prop).
-
-    Falls back to the Kalshi ticker prefix (``external_id``) when the
-    market *name* doesn't contain explicit period markers such as "1st
-    Half" or "2H".  Kalshi uses tickers like ``KXNBA2HSPREAD-…`` even
-    though the event title is just "Celtics at Warriors".
-    """
-    lower = name.lower()
-
-    # "1st 5 innings" is the form POLYMARKET emits (measured on Detroit v
-    # Minnesota, #3951: "1st 5 Innings O/U 2.5", "1st 5 Innings Spread -1.5").
-    # The list carried "first 5 innings" and "f5" and so read Polymarket's
-    # half-game lines as full-game ones — a 2.5-run "total" for a 9-inning
-    # game. Ordinal-vs-word is the same distinction the list already draws
-    # either side of it ("1st half" AND "first half").
-    # `first inning`/`1st inning` USED to live here, which made a single inning a
-    # "half". It is not one, and only the FIRST inning was ever caught — Kalshi
-    # ships one market per inning (`KXMLBINNINGTOTAL-…-2` … `-9`), so innings 2-9
-    # wore `game_total` and poured 16 rungs at 0.5 and 1.5 into the pool that
-    # prices the projection (#3992). An inning is a PERIOD, and every inning is.
-    #
-    # Singular `inning` vs plural `innings` is what separates the two families,
-    # and it is exact: "2nd Inning Total" is one inning, "First 5 Innings Total"
-    # is half the game and must stay `half_total` (#3951 pins it). `\binning\b`
-    # cannot match "innings" — the trailing "s" is a word character, so the
-    # right-hand `\b` fails.
-    _HALF_PATTERNS = ("1st half", "1h", "2nd half", "2h", "first half", "second half",
-                      "first 5 innings", "1st 5 innings", "f5 innings", "f5")
-    _QUARTER_PATTERNS = ("1st quarter", "2nd quarter", "3rd quarter", "4th quarter",
-                         "1q", "2q", "3q", "4q")
-
-    # Head-to-head and 3-ball matchups (golf)
-    if any(x in lower for x in ("head-to-head", "h2h", "head to head")):
-        return "h2h"
-    # "matchup" alone is too generic (used in team vs team contexts),
-    # only classify as h2h when combined with golf-specific signals
-    if "matchup" in lower and any(x in lower for x in ("golf", "vs.", "vs ")):
-        return "h2h"
-    if any(x in lower for x in ("3-ball", "3ball", "three-ball", "three ball", "3 ball")):
-        return "3ball"
-
-    # A scoring race is decided by its OWN name, before any other branch reads a
-    # stat word out of it (#5133 defect A). It sits here rather than beside the
-    # player-prop check it currently reaches because the family is a team market
-    # whatever else the title says — putting it later would leave the answer
-    # resting on "Race to 14 Points" happening to contain no over/under token.
-    if _is_scoring_race_market(name):
-        return "scoring_race"
-
-    # Both-teams-to-score is decided by its OWN name too, and for the reason the
-    # race above spells out — except here the "happening to contain no over/under
-    # token" luck has already run out (#2127). A BTTS market is a binary yes/no
-    # about BOTH sides scoring; it carries no line and names no player.
-    #
-    # 🔴 IT MUST SIT ABOVE THE over/under ARM, because that arm is a bare
-    # substring test and TEAM NAMES CONTAIN THESE WORDS. Measured 2026-09-22:
-    # of 18,680 BTTS rows, 68 carry "under" inside the name — Seattle So*under*s,
-    # S*under*land — and reached `game_total`, a market wearing the label of a
-    # QUANTITY IT DOES NOT PRICE. The remaining 18,612 fell to `other`. This is
-    # the same defect class as the ticker arm refused in `game_market_class.py`:
-    # a substring test on a name hits the CLUB, not the market kind.
-    if _BTTS_RE.search(lower):
-        return "btts"
-
-    # Totals first — "Total Points" is a total, not a player prop
-    if "total" in lower or "o/u" in lower:
-        # ...but a NAMED PLAYER in front of the line makes it a player prop, which
-        # is the exact test the Over/Under branch below already applies. This
-        # branch was missing it, and "o/u" is tested here first — so Polymarket's
-        # "<Player>: <Stat> O/U <line>" shape never reached the player check and
-        # classified as a game total. On a Polymarket-only game that is the WHOLE
-        # prop set, and the totals path then reads the line from the OUTCOME name
-        # ("Over"/"Under" — no number), so every row dropped and the page served
-        # six empty sections over a complete prop set. #1976 §5.
-        if _is_player_prop_ou_market(name):
-            return "player_prop"
-        if "team" in lower:
-            return "team_total"
-        # Right scope, wrong unit: a whole-game total that counts bases, not runs
-        # (#3995). Below the player-prop check on purpose — "<Player>: Total Bases
-        # O/U 2.5" is a prop and has already returned.
-        if _NON_SCORING_TOTAL_RE.search(lower):
-            return "stat_total"
-        if _SINGLE_INNING_RE.search(lower):
-            return "inning_total"
-        if any(x in lower for x in _HALF_PATTERNS):
-            return "half_total"
-        if any(x in lower for x in _QUARTER_PATTERNS):
-            return "quarter_total"
-        # #13754: "A vs. B: <Team> O/U N" (without "team") is one club's scoring
-        # ladder, never the combined-game total. Period & non-scoring checks above
-        # have already run so "1st Half <Team> O/U" stays period-scoped.
-        if is_named_team_ou_market(name):
-            return "team_total"
-        # Name says "total" but no period marker — check ticker for period
-        ticker_type = _classify_from_ticker(external_id) if external_id else None
-        if ticker_type and ticker_type.endswith("_total"):
-            return ticker_type  # half_total or quarter_total
-        return "game_total"
-    # Over/Under without "total" — check if it's a player prop or game total
-    if "over" in lower or "under" in lower:
-        # If a stat word precedes "Over/Under", it's a player prop
-        # e.g., "Rebounds Over 8.5" vs just "Over 224.5"
-        if _PLAYER_PROP_RE.search(name) and not _is_team_stat_market(name):
-            return "player_prop"
-        return "game_total"
-    if "spread" in lower or "margin" in lower or "handicap" in lower:
-        if _SINGLE_INNING_RE.search(lower):
-            return "inning_spread"
-        if any(x in lower for x in _HALF_PATTERNS):
-            return "half_spread"
-        if any(x in lower for x in _QUARTER_PATTERNS):
-            return "quarter_spread"
-        # Name says "spread" but no period marker — check ticker
-        ticker_type = _classify_from_ticker(external_id) if external_id else None
-        if ticker_type and ticker_type.endswith("_spread"):
-            return ticker_type  # half_spread or quarter_spread
-        return "spread"
-    # Team-level stat markets: "Team at Team: Points" (no player name)
-    if _is_team_stat_market(name):
-        return "team_total"
-    # Player props without over/under (e.g., "Trae Young Points").
-    #
-    # …EXCEPT A KALSHI GAME-WINNER SERIES (#10180). `_PLAYER_PROP_RE` has no
-    # leading word boundary, so its `PA|RA` arms match the end of a team name —
-    # "Game 1: New York Y vs Tampa Bay" (`KXMLBGAME-…`) read Tam-PA as a stat and
-    # was served as a prop: "…vs Tampa Bay: 1+ — 55%", the hero's own number. A
-    # series token ending in GAME is the game's winner on every one of the 80
-    # such series measured (2026-10-02); falling through lets the arms below
-    # classify it exactly as they classify "Game 1: Chicago WS vs Cleveland".
-    # The regex itself is NOT changed here: tests for #1588/#1735/#5088/#4189
-    # reach their subject only through that same Tampa/Mirra match (see #10180).
-    if (
-        _PLAYER_PROP_RE.search(name)
-        and not _is_kalshi_game_winner_series(external_id)
-        and not _is_extra_innings_market(name)
-    ):
-        return "player_prop"
-    if "moneyline" in lower or "winner" in lower or "win" in lower:
-        if _SINGLE_INNING_RE.search(lower):
-            return "inning_winner"
-        if any(x in lower for x in _HALF_PATTERNS):
-            return "half_winner"
-        if any(x in lower for x in _QUARTER_PATTERNS):
-            return "quarter_winner"
-        # Name says "winner" but no period marker — check ticker
-        ticker_type = _classify_from_ticker(external_id) if external_id else None
-        if ticker_type and ticker_type.endswith("_winner"):
-            return ticker_type  # half_winner or quarter_winner
-        # A winner of a MAP, SET, LEG, FRAME or PERIOD is not the game's winner
-        # (#1529). The half/quarter/inning arms above have no name for those
-        # segments, so "Counter-Strike: 1WIN vs B8 - Map 1 Winner", "Set 1
-        # Winner: A vs B" and an NHL "2nd Period Winner" all fell through to
-        # "moneyline". `names_a_contest_segment` is the scope test the
-        # Polymarket condition refresh already asks (#4983); it is read off the
-        # name only, so "Game Winner" and "Match Winner" stay moneylines.
-        if _names_a_match_segment(name):
-            return "segment_winner"
-        return "moneyline"
-
-    # ── Ticker-only fallback ───────────────────────────────────────────
-    # Market name has no recognizable keywords at all.  Derive entirely
-    # from the Kalshi ticker prefix when available.
-    if external_id:
-        ticker_type = _classify_from_ticker(external_id)
-        if ticker_type != "other":
-            return ticker_type
-
-    # ── A title that is only the matchup (#1529) ───────────────────────
-    # A segment-scoped matchup first: "Phantom Academy vs. Noir Verse: Map 1"
-    # carries no "winner" word and its outcomes are the two sides, so it is the
-    # map's winner — never the match's. It stays in the same `other` section it
-    # was served in; only the label stops claiming nothing about it.
-    if _names_a_match_segment(name):
-        return "segment_winner"
-    # Then the dominant real game-winner phrasing, which carries no English
-    # winner word at all: Polymarket's "Yankees vs. Red Sox" on a condition hash.
-    # This classifier only rescued it through a Kalshi `…GAME` ticker, so every
-    # Polymarket bare-matchup winner was labelled `other`. The shared recognizer
-    # decides it, so this route and the blend cannot disagree about one title.
-    #
-    # NOT when a Kalshi ticker names a period. Kalshi titles some period books
-    # with the matchup alone ("Rays at Braves" on `KXMLBRFI`, the first inning),
-    # and the ticker is then the only thing that says which part of the game is
-    # priced; the shared recognizer reads the title first and would call it the
-    # game. This refuses the whole measured period grammar (`KXMLBF5`, `KXEPL1H`,
-    # `KXMLBRFI` …), so such a book is never labelled the game — and keeps its
-    # place in the section the reader already sees it in. (Kalshi's F5 winner,
-    # "Los Angeles Dodgers vs Milwaukee: First 5 Innings", is labelled a segment
-    # just above and reads in `other` as a three-way card; `period_markets`
-    # would put it behind the collapsed line browser.)
-    #
-    # Outcomes are not read here, and do not need to be: the player-contract
-    # rescue in `_build_game_markets` and the projection's outcome pass both
-    # treat `moneyline` exactly as they treat `other`, so a bare-matchup
-    # CONTAINER whose legs are "Jaylen Brown: 25+" still serves them as props.
-    if kalshi_series_period(external_id) is None and is_game_winner_market(
-        name, external_id
-    ):
-        return "moneyline"
-    return "other"
-
-
-# Ticker-prefix → market type mapping.  Built once at import time so
-# the hot path in _classify_game_market does a cheap dict lookup.
-_KALSHI_PERIOD_LEAGUE_PREFIXES = (
-    "nba", "nfl", "nhl", "mlb", "wnba", "mls", "ncaab", "ncaamb", "ncaaf"
-)
-
-_TICKER_PERIOD_MAP: dict[str, str] = {}
-for _league in _KALSHI_PERIOD_LEAGUE_PREFIXES:
-    for _h in ("1h", "2h"):
-        _TICKER_PERIOD_MAP[f"kx{_league}{_h}total"] = "half_total"
-        _TICKER_PERIOD_MAP[f"kx{_league}{_h}spread"] = "half_spread"
-        _TICKER_PERIOD_MAP[f"kx{_league}{_h}winner"] = "half_winner"
-    for _q in ("1q", "2q", "3q", "4q"):
-        _TICKER_PERIOD_MAP[f"kx{_league}{_q}total"] = "quarter_total"
-        _TICKER_PERIOD_MAP[f"kx{_league}{_q}spread"] = "quarter_spread"
-        _TICKER_PERIOD_MAP[f"kx{_league}{_q}winner"] = "quarter_winner"
-
-#: Leagues whose per-inning tickers Kalshi ships (`KXMLBINNINGTOTAL-…-7`,
-#: `KXMLBINNINGWIN-…-3`). NAMED, never inferred — which is the whole point of
-#: #4001. #3992 asked `"inning" in ticker_lower`, and `KXPGAWINNINGSCORE`
-#: contains it, so golf's Winning Score classified as a baseball inning. A
-#: prefix table cannot collide that way: `kxpgawinningscore` does not START with
-#: `kxmlbinning…`. Same construction, and the same collision-freedom, as the
-#: half/quarter entries above.
-#:
-#: A new baseball league listing per-inning markets is one line here. That is the
-#: deliberate trade — a league we have not named keeps the old, loud failure
-#: (an inning read as the game) rather than the quiet one this fixes (someone
-#: else's market read as an inning).
-_KALSHI_INNING_LEAGUE_PREFIXES = ("mlb",)
-
-for _league in _KALSHI_INNING_LEAGUE_PREFIXES:
-    _TICKER_PERIOD_MAP[f"kx{_league}inningtotal"] = "inning_total"
-    _TICKER_PERIOD_MAP[f"kx{_league}inningspread"] = "inning_spread"
-    # Kalshi truncates this one: the ticker is `…INNINGWIN`, not `…INNINGWINNER`,
-    # unlike the half/quarter winners above. Measured on production 2026-09-08 —
-    # `KXMLBINNINGTOTAL` and `KXMLBINNINGWIN` are the only inning roots that
-    # exist, 1,170 markets each.
-    _TICKER_PERIOD_MAP[f"kx{_league}inningwin"] = "inning_winner"
-
-
-def _classify_from_ticker(external_id: str) -> str:
-    """Derive market type from a Kalshi external_id (ticker).
-
-    Returns a period-specific type (half_spread, quarter_total, …) or
-    "other" if the ticker doesn't match any known period prefix.
-    """
-    ticker_lower = external_id.lower()
-    for prefix, mtype in _TICKER_PERIOD_MAP.items():
-        if ticker_lower.startswith(prefix):
-            return mtype
-    # Kalshi's per-inning tickers are entries in `_TICKER_PERIOD_MAP` above, and
-    # are matched as PREFIXES rather than searched for as a substring (#4001).
-    # `"inning" in ticker_lower` was the first cut of this rule (#3992) and it
-    # matches `KXPGAWINNINGSCORE` — `kxpgaw·inning·score` — so golf's Winning
-    # Score answered `inning_winner`, a baseball period, and would then have been
-    # dropped from the projection pool by `_PM_PERIOD_SCOPES`.
-    # Catch-all for base types when no period prefix matched.
-    if "spread" in ticker_lower:
-        return "spread"
-    if "total" in ticker_lower:
-        return "game_total"
-    if "winner" in ticker_lower or "game" in ticker_lower:
-        return "moneyline"
-    return "other"
 
 
 #: `_classify_game_market` labels that price a PERIOD rather than the match.
@@ -29381,6 +29063,7 @@ async def _build_game_markets(
     # gate below must not disagree about "now" halfway down a long page build.
     _gm_now = datetime.now(timezone.utc)
     event_is_finished = _event_is_really_finished(event, _gm_now)
+    event_is_live = served_event_status(event.status, event.commence_time, _gm_now) == "live"
     # #6595 — the event side of the settlement gate, computed once beside the
     # clock it shares so no branch below can grade against a different event.
     # Every `_settled_grade_fields` call in this build carries it; see that
@@ -30053,13 +29736,29 @@ async def _build_game_markets(
                 for o in market_outcomes
             ]
         )
+        market_type = _classify_game_market(market.name, external_id=market.external_id)
+        empty_live_player_ids: set[int] = set()
+        if (
+            event_is_live
+            and market_type == "player_prop"
+            and market.source == "polymarket"
+            and market.status == "open"
+            and market.event_id in market_event_ids
+        ):
+            empty_live_player_ids = {
+                o.id for o in market_outcomes
+                if o.current_probability is None
+                and o.is_winner is not True
+                and o.resolution_source is None
+                and getattr(o, "current_yes_bid", None) == 0
+                and getattr(o, "current_yes_ask", None) == 1
+            }
         _team_total_proved_ids: set = set()
         if (
             _no_real_price
             and not _score_proved_ids
             and event_is_finished
-            and _classify_game_market(market.name, external_id=market.external_id)
-            == "team_total"
+            and market_type == "team_total"
         ):
             _team_total_proved_ids = {
                 o.id
@@ -30069,7 +29768,10 @@ async def _build_game_markets(
                     _settled_grade_fields(market, o, **_grade_ctx),
                 )
             }
-        if _no_real_price and not _score_proved_ids and not _team_total_proved_ids:
+        if (
+            _no_real_price and not _score_proved_ids and not _team_total_proved_ids
+            and not empty_live_player_ids
+        ):
             continue
         if _team_total_proved_ids:
             market_outcomes = [
@@ -30077,8 +29779,6 @@ async def _build_game_markets(
             ]
         if _PLACEHOLDER_TEAM_RE.search(market.name or ""):
             continue
-
-        market_type = _classify_game_market(market.name, external_id=market.external_id)
 
         # Determine period label ("1H", "2H", "1Q"–"4Q") for period markets.
         # Ticker is authoritative; fall back to name-based detection.
@@ -30344,7 +30044,8 @@ async def _build_game_markets(
                 if threshold is None:
                     threshold = market_threshold
                 prob = float(o.current_probability) if o.current_probability is not None else None
-                if prob is None:
+                empty_live_book = o.id in empty_live_player_ids
+                if prob is None and not empty_live_book:
                     continue
                 if _is_team_stat_line(market.name, o.name):
                     _append_other_market(market, o, prob, preserve_zero_prob=True)
@@ -30357,7 +30058,7 @@ async def _build_game_markets(
                     or re.match(r'^.+:\s*\d+\+', pp_name_lower)  # "Aaron Judge: 1+"
                 )
                 is_under = pp_name_lower.startswith("under") or pp_name_lower == "no"
-                over_prob = prob if is_over or not is_under else 1.0 - prob
+                over_prob = 1.0 - prob if prob is not None and is_under and not is_over else prob
 
                 # Try to extract player name and stat type from market name
                 # Market names look like "Boston at Atlanta: Trae Young Points"
@@ -30375,10 +30076,10 @@ async def _build_game_markets(
                 pp = {
                     "market_name": market.name,
                     "outcome_name": o.name,
-                    "observed_at": _observed(o),
+                    "observed_at": None if empty_live_book else _observed(o),
                     "contributor_outcome_ids": [o.id],
                     "threshold": threshold,
-                    "over_probability": round(over_prob, 4),
+                    "over_probability": round(over_prob, 4) if over_prob is not None else None,
                     "opening_over_probability": opening_over,
                     # #5509: see the team_total branch — a pin stamped after
                     # first pitch is in-play and falls through to the opening.
@@ -30388,6 +30089,7 @@ async def _build_game_markets(
                     # belong to the sibling leg, and THE SCRIPT prints this one's
                     # name beside them.
                     "_inverted": bool(is_under and not is_over),
+                    "_empty_live_player_book": empty_live_book,
                     "source": market.source,
                     "movement": round(float(o.current_probability) - _pp_op, 4)
                         if _pp_op is not None and o.current_probability is not None else None,
@@ -31374,9 +31076,7 @@ async def _build_game_markets(
     _during_prop_candidates: Optional[list[dict]] = None
     _after_prop_candidates: Optional[list[dict]] = None
     _pregame_mark_by_market_id: dict = {}
-    if served_event_status(
-        event.status, event.commence_time, datetime.now(timezone.utc)
-    ) == "live":
+    if event_is_live:
         _during_prop_candidates = deepcopy(player_props)
     elif event_is_finished:
         _after_prop_candidates = deepcopy(player_props)
@@ -31386,16 +31086,32 @@ async def _build_game_markets(
             if isinstance(_meta, dict) and _meta.get("pregame_mark") is not None:
                 _pregame_mark_by_market_id[_m.id] = _meta["pregame_mark"]
 
+    _live_prop_movements = None
+    if sport_key == "basketball_nba" and _during_prop_candidates:
+        _live_prop_movements = live_prop_movements(
+            _during_prop_candidates,
+            pregame_mark_by_market_id=_pregame_mark_by_market_id,
+            price_changed_at_by_outcome={
+                o.id: getattr(o, "price_changed_at", None) for o in outcomes
+            },
+            commence_time=event.commence_time,
+            is_pregame=_pregame_mark_is_pregame,
+        )
+
     # #14088: canonical standard NBA pairs use the already-typed count before
     # the price band or raw-threshold dedup. The comparison matrices keep their
     # original contributor rows from the copy above.
     from app.utils.game_prop_sources import blend_nba_prop_rows
 
+    # The grid can name an unavailable line. The older cards require a
+    # readable chance or a verdict to have something to display.
+    player_props = [row for row in player_props if not row.get("_empty_live_player_book")]
     player_props = blend_nba_prop_rows(
         player_props,
         markets=market_map,
         sport_key=sport_key,
         is_live=_during_prop_candidates is not None,
+        live_movements=_live_prop_movements,
     )
 
     # 9. Filter out boring player props where neither side is interesting
@@ -32154,6 +31870,7 @@ async def _build_game_markets(
                 home_team=event.home_team_name,
                 away_team=event.away_team_name,
                 sport_key=sport_key,
+                live_movements=_live_prop_movements,
             )
             if _during_prop_candidates is not None
             else None
@@ -32229,6 +31946,179 @@ def _strip_related_futures_american_odds(payload: Any) -> Any:
                             if isinstance(out, dict):
                                 out.pop("american_odds", None)
     return payload
+
+
+_RELATED_FUTURES_INFLIGHT: dict[int, Any] = {}
+_RELATED_FUTURES_SPORT_CACHE_TTL_S = 300.0
+_RELATED_FUTURES_SPORT_CACHE_MAX_ENTRIES = 8
+_SPORT_PLAYER_META_CACHE: dict[tuple[int, int], tuple[float, dict[str, dict]]] = {}
+_SPORT_FAMILY_ROWS_CACHE: dict[tuple[int, int, str], tuple[float, list[SimpleNamespace]]] = {}
+_SERIES_SPORTS_CACHE: dict[tuple[int, str, bool, tuple[int, ...]], tuple[float, bool]] = {}
+
+
+async def _sport_has_open_series_markets(
+    db: AsyncSession,
+    bind_token: int,
+    sport_key: str,
+    compatible_sport_ids: list[int],
+    event_is_finished: bool,
+    rf_status_filter: Any,
+    sport_filters: list[Any],
+    series_detection: list[Any],
+    competition_filters: list[Any],
+) -> bool:
+    """True when this sport currently has at least one matching series-like future in DB (#14811)."""
+    if not series_detection or not sport_filters:
+        return False
+    if bind_token == 0:
+        return True
+    cache_key = (
+        bind_token,
+        sport_key,
+        bool(event_is_finished),
+        tuple(sorted(compatible_sport_ids)),
+    )
+    mono_now = time.monotonic()
+    cached = _rf_cache_get(_SERIES_SPORTS_CACHE, cache_key, mono_now)
+    if cached is not None:
+        return bool(cached)
+
+    probe_result = await db.execute(
+        select(FuturesMarket.id)
+        .where(
+            rf_status_filter,
+            or_(*sport_filters),
+            or_(*series_detection),
+            *competition_filters,
+        )
+        .limit(1)
+    )
+    has_series = bool(probe_result.all())
+    _rf_cache_set(_SERIES_SPORTS_CACHE, cache_key, has_series, mono_now)
+    return has_series
+
+
+def _rf_cache_get(cache: dict, key: tuple, now_mono: float):
+    entry = cache.get(key)
+    if entry is None:
+        return None
+    expires_at, value = entry
+    if now_mono >= expires_at:
+        cache.pop(key, None)
+        return None
+    return value
+
+
+def _rf_cache_set(cache: dict, key: tuple, value: Any, now_mono: float) -> None:
+    if len(cache) >= _RELATED_FUTURES_SPORT_CACHE_MAX_ENTRIES and key not in cache:
+        oldest_key = min(cache, key=lambda k: cache[k][0])
+        cache.pop(oldest_key, None)
+    cache[key] = (now_mono + _RELATED_FUTURES_SPORT_CACHE_TTL_S, value)
+
+
+class _RelatedFuturesBuildAbandoned(Exception):
+    """The leader request for a cold related-futures build was cancelled before finishing."""
+
+
+def _timeout_503_related_futures(event_id: int, *, reason: str) -> HTTPException:
+    """Schedule one background refresh and build a 503 on timeout/DB-cancel (#14811)."""
+    _serve_stale_and_refresh(
+        f"related_futures:{event_id}", lambda: _rebuild_related_futures(event_id)
+    )
+    logger.warning(
+        "related-futures build %s — returning 503 and refreshing behind",
+        reason,
+    )
+    return HTTPException(
+        status_code=503,
+        detail="Related futures temporarily unavailable",
+    )
+
+
+async def _coalesced_related_futures_build(
+    event_id: int,
+    db: AsyncSession,
+    *,
+    budget_seconds: float | None = None,
+) -> dict:
+    """Run at most one in-process cold build per `event_id`, bounded inside Heroku's 30 s limit (#14811)."""
+    from app.utils import related_futures_cache as rfc
+    from app.utils.db_cancellation import is_query_canceled
+    from app.utils.futures_chart_budget import (
+        ChartBudgetExceeded,
+        _PY_WAIT_GRACE_S,
+        new_chart_deadline,
+        run_bounded_db_stage,
+        safe_rollback,
+    )
+
+    budget = rfc.INLINE_BUILD_BUDGET_SECONDS if budget_seconds is None else budget_seconds
+    while True:
+        shared = _RELATED_FUTURES_INFLIGHT.get(event_id)
+        if shared is not None:
+            try:
+                async with asyncio.timeout(budget + _PY_WAIT_GRACE_S + 0.25):
+                    return await asyncio.shield(shared)
+            except TimeoutError as exc:
+                raise _timeout_503_related_futures(
+                    event_id, reason="waiter_timeout"
+                ) from exc
+            except _RelatedFuturesBuildAbandoned:
+                continue
+
+        shared = asyncio.get_running_loop().create_future()
+        # Nobody may be waiting; mark any unread exception observed so shutdown/tests never warn.
+        shared.add_done_callback(lambda f: f.cancelled() or f.exception())
+        _RELATED_FUTURES_INFLIGHT[event_id] = shared
+        deadline = new_chart_deadline(max(1, int(round(budget * 1000))))
+
+        async def _run_leader_build() -> dict:
+            response, source_status, market_ids, cacheable = (
+                await _build_related_futures(event_id, db)
+            )
+            _strip_related_futures_american_odds(response)
+            if not cacheable:
+                # An `empty` exit. NOT published, and that is carried across from the
+                # pre-LAT-P136 behaviour rather than newly decided: the old dict was
+                # written only at the bottom of the build, so the four early exits have
+                # never been cached. Publishing them now would make an event whose
+                # futures have not been ingested yet answer "no futures" for a TTL after
+                # they appear — a content change smuggled inside a latency change.
+                return response
+            published = await _publish_related_futures(
+                event_id, source_status, response, market_ids, db
+            )
+            return _strip_related_futures_american_odds(published)
+
+        try:
+            result = await run_bounded_db_stage(db, deadline, _run_leader_build)
+        except ChartBudgetExceeded as exc:
+            reason = "db_canceled" if is_query_canceled(exc) else "timeout"
+            err = _timeout_503_related_futures(event_id, reason=reason)
+            if not shared.done():
+                shared.set_exception(err)
+            raise err from exc
+        except Exception as exc:
+            if is_query_canceled(exc):
+                await safe_rollback(db)
+                err = _timeout_503_related_futures(event_id, reason="db_canceled")
+                if not shared.done():
+                    shared.set_exception(err)
+                raise err from exc
+            if not shared.done():
+                shared.set_exception(exc)
+            raise
+        except BaseException:
+            if not shared.done():
+                shared.set_exception(_RelatedFuturesBuildAbandoned())
+            raise
+        finally:
+            if _RELATED_FUTURES_INFLIGHT.get(event_id) is shared:
+                del _RELATED_FUTURES_INFLIGHT[event_id]
+
+        if not shared.done():
+            shared.set_result(result)
+        return result
 
 
 @router.get("/{event_id}/related-futures")
@@ -32309,22 +32199,7 @@ async def get_related_futures(
         # No running loop to refresh behind us — fall through and build, rather
         # than serve stale with nothing coming to replace it.
 
-    response, source_status, market_ids, cacheable = await _build_related_futures(
-        event_id, db
-    )
-    _strip_related_futures_american_odds(response)
-    if not cacheable:
-        # An `empty` exit. NOT published, and that is carried across from the
-        # pre-LAT-P136 behaviour rather than newly decided: the old dict was
-        # written only at the bottom of the build, so the four early exits have
-        # never been cached. Publishing them now would make an event whose
-        # futures have not been ingested yet answer "no futures" for a TTL after
-        # they appear — a content change smuggled inside a latency change.
-        return response
-    published = await _publish_related_futures(
-        event_id, source_status, response, market_ids, db
-    )
-    return _strip_related_futures_american_odds(published)
+    return await _coalesced_related_futures_build(event_id, db)
 
 
 def _read_related_futures_memo(event_id: int):
@@ -32861,7 +32736,11 @@ async def _related_futures_withheld_ids(
     from app.routes.league_futures import _board_has_a_verdict, _page_withheld_outcome_ids
 
     _league_futures_mod = sys.modules["app.routes.league_futures"]
-    from app.utils.futures_price_screen import withheld_price_outcome_ids_for_markets
+    from app.utils.futures_price_screen import (
+        MarketPriceScreen,
+        project_dated_trade_market,
+        withheld_price_outcome_ids_for_markets,
+    )
     from app.utils.futures_unsupported_price import (
         print_is_unanchored_during_live_play,
     )
@@ -32899,7 +32778,7 @@ async def _related_futures_withheld_ids(
             )
         }
 
-    withheld: set[int] = set()
+    withheld = MarketPriceScreen()
     batched_ok = False
     if _can_batch_related_futures_withheld(_league_futures_mod, _page_withheld_outcome_ids):
         try:
@@ -32912,9 +32791,13 @@ async def _related_futures_withheld_ids(
             for idx, board in enumerate(boards):
                 if idx and idx % _RELATED_FUTURES_YIELD_EVERY == 0:
                     await asyncio.sleep(0)
-                withheld |= set(by_market.get(board.id, ()))
+                prices = by_market.get(board.id, set())
+                withheld.include(prices)
                 outcomes = getattr(board, "outcomes", None) or ()
-                observations = [(o.id, getattr(o, "last_updated", None)) for o in outcomes]
+                observations = [
+                    (o.id, getattr(o, "last_updated", None))
+                    for o in outcomes if o.id not in withheld.trades
+                ]
                 status = getattr(board, "status", None)
                 if status == "open":
                     withheld |= stale_observation_keys(observations)
@@ -32925,18 +32808,20 @@ async def _related_futures_withheld_ids(
                         fleet_newest_observation=fleet_newest,
                         board_has_a_verdict=_board_has_a_verdict(outcomes),
                     )
-                withheld |= _live_play_ids(board)
+                withheld |= _live_play_ids(project_dated_trade_market(board, prices))
             batched_ok = True
         except Exception:  # noqa: BLE001 — fall back to per-board isolation so one bad board never affects the rest
             withheld.clear()
+            withheld.trades.clear()
 
     if not batched_ok:
         for idx, board in enumerate(boards):
             if idx and idx % _RELATED_FUTURES_YIELD_EVERY == 0:
                 await asyncio.sleep(0)
             try:
-                withheld |= await _page_withheld_outcome_ids(db, board)
-                withheld |= _live_play_ids(board)
+                prices = await _page_withheld_outcome_ids(db, board)
+                withheld.include(prices)
+                withheld |= _live_play_ids(project_dated_trade_market(board, prices))
             except Exception:  # noqa: BLE001 - one board never un-refuses the rest
                 logger.warning(
                 "related futures: could not evaluate the price refusal for market %s; "
@@ -32974,6 +32859,19 @@ async def _build_related_futures(
         is_wrong_sport_leak,
         compute_playoff_stage,
     )
+    from app.utils.unified_game_read import _session_bind_token
+
+    _t_build_start = time.monotonic()
+    _stage_ms: dict[str, float] = {}
+    _t_stage = _t_build_start
+
+    def _mark_stage(name: str) -> None:
+        nonlocal _t_stage
+        now_m = time.monotonic()
+        _stage_ms[name] = round((now_m - _t_stage) * 1000.0, 2)
+        _t_stage = now_m
+
+    _bind_token = _session_bind_token(db)
 
     # 1. Load event with sport
     result = await db.execute(
@@ -32996,6 +32894,7 @@ async def _build_related_futures(
     }
 
     # 2. Determine sport family for filtering
+    _mark_stage("event")
     event_sport_key = event.sport.key if event.sport else None
     if not event_sport_key:
         return empty, event.status or "", [], False
@@ -33302,6 +33201,7 @@ async def _build_related_futures(
         select(FuturesMarket.id).where(*game_prop_filters)
     )
     game_prop_ids = [row.id for row in game_prop_result.all()]
+    _mark_stage("season_and_props")
 
     # Pass 3: Series-level markets (tier 5, not linked to events)
     # During playoffs, Kalshi has rich series-level markets (Series Winner,
@@ -33312,36 +33212,46 @@ async def _build_related_futures(
     # team names in the market name + series-related ticker prefixes.
     series_market_ids: list[int] = []
     if event.home_team_name and event.away_team_name:
-        _series_home_patterns = _team_name_patterns(event.home_team_name)
-        _series_away_patterns = _team_name_patterns(event.away_team_name)
-        # Require a team pattern of at least 4 chars from each side. #10825: each
-        # side is an OR group, so `_or_group_minimal_patterns` drops the patterns
-        # that cannot decide a match (production, 15324058's shape: 4,553 → 163 ms).
-        _series_home_ilike = [
-            FuturesMarket.name.ilike(f"%{p}%")
-            for p in _or_group_minimal_patterns(
-                [p for p in _series_home_patterns if len(p) >= 4]
-            )
+        from app.utils.sport_keys import KALSHI_FUTURES_TICKER_TO_SPORT_KEY
+
+        _series_ticker_conditions = [
+            FuturesMarket.external_id.ilike(f"{prefix}%")
+            for prefix, sk in KALSHI_FUTURES_TICKER_TO_SPORT_KEY.items()
+            if "series" in prefix and sk == event_sport_key
         ]
-        _series_away_ilike = [
-            FuturesMarket.name.ilike(f"%{p}%")
-            for p in _or_group_minimal_patterns(
-                [p for p in _series_away_patterns if len(p) >= 4]
-            )
+        _series_name_conditions = [
+            FuturesMarket.name.ilike("%series%"),
         ]
-        if _series_home_ilike and _series_away_ilike:
-            # Detect series markets by ticker prefix or name pattern
-            from app.utils.sport_keys import KALSHI_FUTURES_TICKER_TO_SPORT_KEY
-            _series_ticker_conditions = [
-                FuturesMarket.external_id.ilike(f"{prefix}%")
-                for prefix, sk in KALSHI_FUTURES_TICKER_TO_SPORT_KEY.items()
-                if "series" in prefix and sk == event_sport_key
+        _series_detection = _series_ticker_conditions + _series_name_conditions
+        if _series_detection and await _sport_has_open_series_markets(
+            db,
+            _bind_token,
+            event_sport_key,
+            compatible_sport_ids,
+            event_is_finished,
+            rf_status_filter,
+            sport_filters,
+            _series_detection,
+            _competition_filters,
+        ):
+            _series_home_patterns = _team_name_patterns(event.home_team_name)
+            _series_away_patterns = _team_name_patterns(event.away_team_name)
+            # Require a team pattern of at least 4 chars from each side. #10825: each
+            # side is an OR group, so `_or_group_minimal_patterns` drops the patterns
+            # that cannot decide a match (production, 15324058's shape: 4,553 → 163 ms).
+            _series_home_ilike = [
+                FuturesMarket.name.ilike(f"%{p}%")
+                for p in _or_group_minimal_patterns(
+                    [p for p in _series_home_patterns if len(p) >= 4]
+                )
             ]
-            _series_name_conditions = [
-                FuturesMarket.name.ilike("%series%"),
+            _series_away_ilike = [
+                FuturesMarket.name.ilike(f"%{p}%")
+                for p in _or_group_minimal_patterns(
+                    [p for p in _series_away_patterns if len(p) >= 4]
+                )
             ]
-            _series_detection = _series_ticker_conditions + _series_name_conditions
-            if _series_detection:
+            if _series_home_ilike and _series_away_ilike:
                 series_result = await db.execute(
                     select(FuturesMarket.id)
                     .where(
@@ -33355,6 +33265,7 @@ async def _build_related_futures(
                     .limit(50)
                 )
                 series_market_ids = [row.id for row in series_result.all()]
+    _mark_stage("series_discovery")
 
     sport_market_ids = season_market_ids + game_prop_ids
     # Series markets are returned as a separate top-level array, not mixed
@@ -33465,23 +33376,42 @@ async def _build_related_futures(
     # Supplement player_metadata with ALL rosters in this sport for award headshots.
     # Award outcomes (MVP, DPOY) reference players from any team, not just the event's two.
     if event.sport_id and len(player_metadata) < 500:
-        all_rosters_result = await db.execute(
-            select(Team.roster_players)
-            .where(Team.sport_id == event.sport_id, Team.roster_players.isnot(None))
+        _mono_now = time.monotonic()
+        _meta_cache_key = (_bind_token, int(event.sport_id))
+        _cached_sport_meta = (
+            _rf_cache_get(_SPORT_PLAYER_META_CACHE, _meta_cache_key, _mono_now)
+            if _bind_token != 0
+            else None
         )
-        for row in all_rosters_result.all():
-            roster = row.roster_players
-            if not isinstance(roster, list):
-                continue
-            for item in roster:
-                if isinstance(item, dict):
-                    pname = item.get("name")
-                    if pname and pname.lower() not in player_metadata:
-                        if item.get("espn_id") or item.get("headshot"):
-                            player_metadata[pname.lower()] = {
-                                k: v for k, v in item.items()
-                                if k in ("espn_id", "headshot", "name")
-                            }
+        if _cached_sport_meta is None:
+            all_rosters_result = await db.execute(
+                select(Team.roster_players)
+                .where(Team.sport_id == event.sport_id, Team.roster_players.isnot(None))
+            )
+            _cached_sport_meta = {}
+            for row in all_rosters_result.all():
+                roster = row.roster_players
+                if not isinstance(roster, list):
+                    continue
+                for item in roster:
+                    if isinstance(item, dict):
+                        pname = item.get("name")
+                        if pname and pname.lower() not in _cached_sport_meta:
+                            if item.get("espn_id") or item.get("headshot"):
+                                _cached_sport_meta[pname.lower()] = {
+                                    k: v for k, v in item.items()
+                                    if k in ("espn_id", "headshot", "name")
+                                }
+            if _bind_token != 0:
+                _rf_cache_set(
+                    _SPORT_PLAYER_META_CACHE,
+                    _meta_cache_key,
+                    _cached_sport_meta,
+                    _mono_now,
+                )
+        for _pname_key, _meta in _cached_sport_meta.items():
+            player_metadata.setdefault(_pname_key, dict(_meta))
+    _mark_stage("rosters")
 
     # Outcome name matching: the same rows as one `name ILIKE '%p%'` arm per
     # pattern, but the arms include every roster player, and on a UTF8
@@ -33538,6 +33468,7 @@ async def _build_related_futures(
 
     if not outcomes:
         return empty, event.status or "", [], False
+    _mark_stage("outcomes")
 
     # 6. Classify each outcome as home or away
     # Priority: team_id (reliable for player outcomes) > name matching (team outcomes)
@@ -33710,9 +33641,10 @@ async def _build_related_futures(
                 return False
         return True
 
-    # 7. Count bookmakers per outcome for liquidity scoring (skip discarded props/wrong-sport rows)
-    outcome_ids = [o.id for o in outcomes if _outcome_passes_pre_team_filters(o)]
-    bookmaker_counts = await _count_bookmakers_per_outcome(db, outcome_ids)
+    # 7. Defer `_count_bookmakers_per_outcome` until after home/away classification
+    # and the #9008 withheld drop so `futures_odds_snapshots` recursive scans run
+    # only on outcomes that belong to this event's teams (#14811).
+    _score_inputs_by_oid: dict[int, tuple[int | None, float | None, float | None, float | None]] = {}
 
     # ── #8052 — IN A TWO-CLUB CITY THE TICKER DECIDES WHOSE PAGE A ROW IS ON ─
     #
@@ -33807,7 +33739,17 @@ async def _build_related_futures(
     async def _read_family_rows() -> list:
         nonlocal family_rows_memo
         if family_rows_memo is None:
-            family_rows_memo = (
+            _mono_now = time.monotonic()
+            _fam_key = (_bind_token, int(event.sport_id or 0), sport_prefix)
+            _cached_fam = (
+                _rf_cache_get(_SPORT_FAMILY_ROWS_CACHE, _fam_key, _mono_now)
+                if _bind_token != 0
+                else None
+            )
+            if _cached_fam is not None:
+                family_rows_memo = _cached_fam
+                return family_rows_memo
+            raw_rows = (
                 await db.execute(
                     select(
                         Team.id,
@@ -33828,6 +33770,21 @@ async def _build_related_futures(
                     )
                 )
             ).all()
+            family_rows_memo = [
+                SimpleNamespace(
+                    id=t.id,
+                    sport_id=t.sport_id,
+                    name=t.name,
+                    abbreviation=t.abbreviation,
+                    location=t.location,
+                    alternate_names=list(t.alternate_names) if isinstance(t.alternate_names, list) else t.alternate_names,
+                    logo_url_small=t.logo_url_small,
+                    logo_url=t.logo_url,
+                )
+                for t in raw_rows
+            ]
+            if _bind_token != 0:
+                _rf_cache_set(_SPORT_FAMILY_ROWS_CACHE, _fam_key, family_rows_memo, _mono_now)
         return family_rows_memo
 
     def _build_label_identities(family_rows: list) -> None:
@@ -34052,19 +34009,21 @@ async def _build_related_futures(
         # If matches both teams, prefer home (rare edge case)
         side = "home" if is_home else "away"
 
-        # Compute days to resolution
+        # Compute days to resolution (relevance_score finalized after team filtering & withheld drop)
         days_to_resolution = None
         if market.resolution_date:
             delta = (market.resolution_date - now).total_seconds() / 86400
             days_to_resolution = max(0, delta)
 
-        # Compute relevance score
-        relevance_score, relevance_reason = compute_relevance_score(
-            market_tier=market.market_tier,
-            probability=float(outcome.current_probability) if outcome.current_probability else None,
-            probability_change_24h=float(outcome.probability_change_24h) if outcome.probability_change_24h else None,
-            days_to_resolution=days_to_resolution,
-            bookmaker_count=bookmaker_counts.get(outcome.id, 1),
+        probability = float(outcome.current_probability) if outcome.current_probability else None
+        probability_change_24h = (
+            float(outcome.probability_change_24h) if outcome.probability_change_24h else None
+        )
+        _score_inputs_by_oid[outcome.id] = (
+            market.market_tier,
+            probability,
+            probability_change_24h,
+            days_to_resolution,
         )
 
         # Compute next update time based on source
@@ -34091,7 +34050,6 @@ async def _build_related_futures(
             outcome.name, market.name or ""
         )
 
-        probability = float(outcome.current_probability) if outcome.current_probability else None
         entry = {
             "market_id": market.id,
             "market_name": market.name,
@@ -34125,19 +34083,19 @@ async def _build_related_futures(
             ),
             "opening_probability": float(outcome.opening_probability) if outcome.opening_probability else None,
             "rank": outcome.rank,
-            "relevance_score": relevance_score,
-            "relevance_reason": relevance_reason,
+            "relevance_score": 0.0,
+            "relevance_reason": "",
             "last_updated": outcome.last_updated.isoformat() if outcome.last_updated else None,
             "next_update_expected": next_update.isoformat(),
             "resolution_date": market.resolution_date.isoformat() if market.resolution_date else None,
-            "bookmaker_count": bookmaker_counts.get(outcome.id, 1),
+            "bookmaker_count": 1,
         }
 
         # Add matched player metadata (ESPN headshot) when outcome matches a roster player
         player_lookup = outcome.name.split(":")[0].strip().lower()
         matched = player_metadata.get(player_lookup)
         if matched:
-            entry["matched_player"] = matched
+            entry["matched_player"] = dict(matched)
 
         row_markets[market.id] = market
         if claimed_by_a_club:
@@ -34155,12 +34113,59 @@ async def _build_related_futures(
     # the cross-source merge: the merge keeps the entry with the most bookmakers,
     # so a refused Kalshi leg could otherwise beat a priced Polymarket copy of the
     # same answer, and `relevance_score` above was scored off the refused number.
+    _mark_stage("classify")
     rail_withheld = await _related_futures_withheld_ids(
         db, row_markets.keys(), live_play=event.status == "live"
     )
     if rail_withheld:
         home_futures = [f for f in home_futures if f["outcome_id"] not in rail_withheld]
         away_futures = [f for f in away_futures if f["outcome_id"] not in rail_withheld]
+    from app.utils.futures_price_screen import dated_trade_points, served_outcome_probability
+    from app.utils.source_mark import quote_source_mark
+
+    rail_trades = dated_trade_points(rail_withheld)
+    for entry in home_futures + away_futures:
+        oid = entry["outcome_id"]
+        if oid in rail_trades:
+            selected = served_outcome_probability(oid, None, rail_withheld)
+            probability = float(selected) if selected is not None else None
+            trade = rail_trades[oid]
+            market = row_markets[entry["market_id"]]
+            entry.update(
+                probability=probability,
+                probability_change_24h=None,
+                opening_probability=None,
+                last_updated=trade.observed_at.isoformat() if trade is not None else None,
+                source_mark=quote_source_mark([{
+                    "key": market.source,
+                    "probability": probability,
+                    "observed_at": trade.observed_at.isoformat(),
+                }])
+                if trade is not None and probability is not None else None,
+            )
+            tier, _, _, resolution_days = _score_inputs_by_oid[oid]
+            _score_inputs_by_oid[oid] = (tier, probability, None, resolution_days)
+    _mark_stage("withheld")
+
+    surviving_entries = home_futures + away_futures
+    if surviving_entries:
+        surviving_oids = list(dict.fromkeys(f["outcome_id"] for f in surviving_entries))
+        bookmaker_counts = await _count_bookmakers_per_outcome(db, surviving_oids)
+        for entry in surviving_entries:
+            oid = entry["outcome_id"]
+            bm_count = bookmaker_counts.get(oid, 1)
+            m_tier, prob, chg_24h, dtr = _score_inputs_by_oid[oid]
+            rel_score, rel_reason = compute_relevance_score(
+                market_tier=m_tier,
+                probability=prob,
+                probability_change_24h=chg_24h,
+                days_to_resolution=dtr,
+                bookmaker_count=bm_count,
+            )
+            entry["bookmaker_count"] = bm_count
+            entry["relevance_score"] = rel_score
+            entry["relevance_reason"] = rel_reason
+    _mark_stage("bookmaker_counts")
 
     # #9082 — AFTER the #9008 drop, because a refused club leg is what strands a
     # `Tie` under the other club's name. BEFORE the fold and the merges, while
@@ -34454,6 +34459,16 @@ async def _build_related_futures(
             # null and printed "---". The league and hub cards' own rule decides
             # it (#3868), over the WHOLE field, so a retraction or an unlicensed
             # FALSE never reads Lost. `is_winner` passes through raw.
+            from app.utils.futures_price_screen import project_dated_trade_outcome
+
+            series_trades = dated_trade_points(series_withheld)
+            traded_series = any(o.id in series_trades for o in outcomes_list)
+            if traded_series:
+                outcomes_list = sorted(
+                    (project_dated_trade_outcome(o, series_withheld) for o in outcomes_list),
+                    key=lambda o: float(o.current_probability or 0),
+                    reverse=True,
+                )
             field_has_winner = _field_has_a_winner(outcomes_list)
             top_outcomes = []
             for so in outcomes_list[:10]:  # cap outcomes per market
@@ -34488,7 +34503,7 @@ async def _build_related_futures(
                 top_outcomes,
                 exclusive=(
                     getattr(mkt, "mutually_exclusive", None)
-                    if _mkt_series_family != FAMILY_SERIES_TOTAL_GAMES
+                    if not traded_series and _mkt_series_family != FAMILY_SERIES_TOTAL_GAMES
                     else False
                 ),
                 decided_lost={so.id for so in outcomes_list if so.is_winner is False},
@@ -34672,6 +34687,15 @@ async def _build_related_futures(
                 event.id, exc,
             )
             _series_context = None
+
+    _mark_stage("post_and_series")
+    _total_ms = round((time.monotonic() - _t_build_start) * 1000.0, 2)
+    if _total_ms >= 1000.0:
+        logger.info(
+            "related-futures slow build total_ms=%.1f stages=%s",
+            _total_ms,
+            _stage_ms,
+        )
 
     resp = {
         "event_id": event_id,
@@ -35267,7 +35291,7 @@ async def _load_fast_nugget_stakes(
         }
         matched = player_meta.get(oname.split(":")[0].strip().lower())
         if matched:
-            entry["matched_player"] = matched
+            entry["matched_player"] = dict(matched)
 
         if is_home and not is_away:
             home_entries.append(entry)
@@ -37927,6 +37951,7 @@ async def get_event_odds_history(
                 durable_enabled as _finished_durable_enabled,
                 is_durable_bypassed as _finished_durable_bypassed,
                 read_finished_event_history_with_status as _read_finished_durable_status,
+                refresh_stored_win_prob_sources as _refresh_finished_win_prob_sources,
                 session_supports_durable as _session_supports_finished_durable,
                 write_finished_event_history as _write_finished_durable,
             )
@@ -37966,7 +37991,9 @@ async def get_event_odds_history(
                             )
                         import copy as _copy
 
-                        return _copy.deepcopy(_stored_payload)
+                        return _refresh_finished_win_prob_sources(
+                            _copy.deepcopy(_stored_payload)
+                        )
 
                 if _durable_status != "unavailable":
                     _miss_mode = _finished_cold_miss_mode()
@@ -38886,6 +38913,8 @@ async def get_event_odds_history(
     # ── Prediction market spread/total binary contracts ──
     # Query FuturesMarkets linked to this event for spread/total data,
     # then derive implied spread, total, and projected final score.
+    folded_blend_view = None
+    folded_blend_revision = None
     pm_spread_data = {}
     try:
         from app.utils.binary_spread import (
@@ -39345,6 +39374,61 @@ async def get_event_odds_history(
                     "total_source": best_total_source,
                 }
 
+        if _is_live_event and projected is not None and (
+            projected.get("spread_source") == "sportsbook"
+            or projected.get("total_source") == "sportsbook"
+            or "sportsbook" in (projected.get("spread_sources") or ())
+            or "sportsbook" in (projected.get("total_sources") or ())
+        ):
+            if len(series_event_ids) > 1:
+                if folded_blend_view is None:
+                    folded_sources, folded_blend_revision = (
+                        await folded_probability_sources_with_revision(db, event, absorbed)
+                    )
+                    folded_blend_view = FoldedBlendView(event, folded_sources)
+                _pm_sit_out = sportsbooks_sitting_out_live_blend(
+                    folded_blend_view, event.status
+                )
+            else:
+                _pm_sit_out = sportsbooks_sitting_out_live_blend(
+                    event, event.status
+                )
+            if _pm_sit_out:
+                projected = None
+                _no_sb_sp = {k: v for k, v in implied_spreads.items() if k != "sportsbook"}
+                _no_sb_to = {k: v for k, v in implied_totals.items() if k != "sportsbook"}
+                if projected_final_blend_enabled():
+                    _no_sb_blended = blend_projected_final(
+                        {k: v for k, v in blend_spread_inputs.items() if k != "sportsbook"},
+                        {k: v for k, v in blend_total_inputs.items() if k != "sportsbook"},
+                        is_live=True,
+                        now=_blend_now,
+                        state_changed_at=_live_clock,
+                        sport_key=(
+                            getattr(getattr(event, "sport", None), "key", None)
+                            or getattr(event, "sport_key", None)
+                        ),
+                    )
+                    if _no_sb_blended is not None:
+                        projected = {
+                            "home_score": _no_sb_blended.projection.home_score,
+                            "away_score": _no_sb_blended.projection.away_score,
+                            "spread_source": _no_sb_blended.spread_source,
+                            "total_source": _no_sb_blended.total_source,
+                            "spread_sources": list(_no_sb_blended.spread_sources),
+                            "total_sources": list(_no_sb_blended.total_sources),
+                        }
+                else:
+                    _no_sb_pair = select_projected_final(_no_sb_sp, _no_sb_to)
+                    if _no_sb_pair is not None:
+                        _bs, _bt, _p = _no_sb_pair
+                        projected = {
+                            "home_score": _p.home_score,
+                            "away_score": _p.away_score,
+                            "spread_source": _bs,
+                            "total_source": _bt,
+                        }
+
         pm_spread_data = {
             "implied_spreads": implied_spreads,
             "implied_totals": implied_totals,
@@ -39376,8 +39460,6 @@ async def get_event_odds_history(
             event, getattr(event, "status", None)
         )
     speaking_sources = _hero_sources
-    folded_blend_view = None
-    folded_blend_revision = None
     withhold_opening_only_pin = False
     kickoff = event.commence_time
     if (
@@ -39555,15 +39637,28 @@ async def get_event_odds_history(
 
         # Add each win_prob source
         for source_key, points in win_prob_history.items():
-            source_points = [
-                TimestampedProb(
-                    timestamp=datetime.fromisoformat(p["timestamp"]),
-                    home_probability=p["home_probability"],
+            last_obs_ts: Optional[datetime] = None
+            source_points = []
+            for p in points:
+                if (
+                    p.get("home_probability") is None
+                    and p.get("_explicit_source_withdrawal") is not True
+                ):
+                    continue
+                point_ts = datetime.fromisoformat(p["timestamp"])
+                if not p.get("live_edge"):
+                    if last_obs_ts is None or point_ts > last_obs_ts:
+                        last_obs_ts = point_ts
+                    obs_ts = None
+                else:
+                    obs_ts = last_obs_ts if last_obs_ts is not None else point_ts
+                source_points.append(
+                    TimestampedProb(
+                        timestamp=point_ts,
+                        home_probability=p["home_probability"],
+                        observed_timestamp=obs_ts,
+                    )
                 )
-                for p in points
-                if p.get("home_probability") is not None
-                or p.get("_explicit_source_withdrawal") is True
-            ]
             if source_points:
                 agg_sources[source_key] = source_points
 
@@ -42930,6 +43025,9 @@ def _format_event_with_odds(event: Event) -> dict:
             ),
         }
 
+    if sportsbooks_sitting_out_live_blend(event, response.get("status")):
+        withhold_live_projected_score(response.get("current_odds"))
+
     if is_finished_status(response.get("status")) and isinstance(
         response.get("current_odds"), dict
     ):
@@ -42981,6 +43079,9 @@ def _format_event_with_latest_odds(event: Event, latest_odds: Optional[OddsSnaps
                 else {}
             ),
         }
+
+    if sportsbooks_sitting_out_live_blend(event, response.get("status")):
+        withhold_live_projected_score(response.get("current_odds"))
 
     if is_finished_status(response.get("status")) and isinstance(
         response.get("current_odds"), dict
@@ -43152,6 +43253,8 @@ def _format_event_with_aggregated_odds(event: Event, odds_data: Optional[dict], 
             _list_current_odds["home_rendered_percent"] = _list_home_pct
             _list_current_odds["away_rendered_percent"] = _list_away_pct
             _list_current_odds["draw_rendered_percent"] = _list_draw_pct
+        if sportsbooks_sitting_out_live_blend(_hero_view, response.get("status")):
+            withhold_live_projected_score(_list_current_odds)
         response["current_odds"] = _list_current_odds
 
         # Include ALL bookmakers in the table (not just filtered ones)
@@ -44009,6 +44112,9 @@ def _futures_card_has_no_answer(
     prices stopped (`_search_market_is_past_and_frozen`). Its numbers are real
     but they answer a question that already closed, printed as if it were open.
     """
+    from app.utils.futures_price_screen import project_dated_trade_market
+
+    market = project_dated_trade_market(market, withheld)
     return (
         _futures_market_has_no_outcome_rows(market)
         or _futures_market_is_wholly_unpriced(market)
@@ -44017,6 +44123,35 @@ def _futures_card_has_no_answer(
         or _futures_market_prices_all_withheld(market, withheld)
         or _search_market_is_past_and_frozen(market)
     )
+
+
+def _search_open_market_has_no_recent_probability(
+    market: "FuturesMarket", withheld: Optional[set]
+) -> bool:
+    """Open market whose in-play options all lack current prices (#15378).
+
+    Distinguishes active open markets withheld by per-leg staleness or empty
+    books (which must stay in search saying ``No recent probability``) from
+    dead/unobserved legacy boards (``board_unobserved=True``, #8661) and
+    graded multi-winner markets carrying settled winners (#9675).
+    """
+    if getattr(market, "status", None) != "open":
+        return False
+    if not withheld or getattr(withheld, "board_unobserved", True):
+        return False
+    real = _search_surviving_legs(market)
+    ungraded = [
+        o
+        for o in real
+        if not leg_is_graded(
+            getattr(o, "is_winner", None), getattr(o, "resolution_source", None)
+        )
+    ]
+    if not ungraded:
+        return False
+    if any(bool(getattr(o, "is_winner", False)) for o in real):
+        return False
+    return all(o.current_probability is None or o.id in withheld for o in ungraded)
 
 
 def _futures_market_prices_all_withheld(
@@ -44031,6 +44166,8 @@ def _futures_market_prices_all_withheld(
     never withdraw a card.
     """
     if not withheld:
+        return False
+    if _search_open_market_has_no_recent_probability(market, withheld):
         return False
     priced = [
         o for o in _search_surviving_legs(market) if o.current_probability is not None
@@ -44776,8 +44913,10 @@ def _build_search_top_outcomes(
         normalized_field_comparisons,
         reader_change_24h,
     )
+    from app.utils.futures_price_screen import dated_trade_points, project_dated_trade_market
 
-    source_market = market
+    trade_backed = bool(dated_trade_points(withheld))
+    source_market = market = project_dated_trade_market(market, withheld)
     source_outcomes = {o.id: o for o in market.outcomes}
     _verified_changed = False
     if verified is not None:
@@ -44799,6 +44938,8 @@ def _build_search_top_outcomes(
     # dropdown keeps its row and its name-reachability (#4723's control) and
     # simply stops printing a set that does not add up.
     if _futures_board_is_mostly_unserved(market):
+        return []
+    if _search_open_market_has_no_recent_probability(market, withheld):
         return []
     # #6327: a market where NOTHING is priced draws a ranked ladder of dashes —
     # sixteen rungs, an order implying a favourite, and not one number. Measured
@@ -45133,7 +45274,7 @@ def _build_search_top_outcomes(
     comparisons = None if _verified_changed else normalized_field_comparisons(
         market,
         full_display,
-        field_complete=not _withheld_ids,
+        field_complete=not _withheld_ids and not trade_backed,
     )
     if _verified_changed:
         for row in out:
@@ -45145,7 +45286,7 @@ def _build_search_top_outcomes(
     if changed is None:
         changed = _normalize_search_outcome_probs(
             full_display, mutually_exclusive=getattr(market, "mutually_exclusive", True),
-            field_complete=not _withheld_ids, question=getattr(market, "name", None),
+            field_complete=not _withheld_ids and not trade_backed, question=getattr(market, "name", None),
         )
     by_id = {o["id"]: o for o in full_display}
     selected_ids = {name: o.id for o, name in named}
@@ -45260,6 +45401,16 @@ async def _search_withheld_price_ids(
 
     try:
         withheld = await _withheld_price_outcome_ids(db, market)
+        from app.utils.futures_price_screen import MarketPriceScreen, dated_trade_points
+
+        if not isinstance(withheld, MarketPriceScreen):
+            withheld = MarketPriceScreen(withheld)
+        trades = dated_trade_points(withheld)
+        outcomes = getattr(market, "outcomes", None) or []
+        if getattr(market, "status", None) == "open":
+            stale_ids = stale_observation_keys((o.id, o.last_updated) for o in outcomes)
+            stale_ids.difference_update(trades)
+            withheld |= stale_ids
         # #8661 — AND THE SIXTH ARM, WHICH THE HELPER DOES NOT CARRY.
         #
         # `?q=nfl mvp` at 390px (2026-09-25) drew *NFL Championship MVP?* —
@@ -45278,13 +45429,14 @@ async def _search_withheld_price_ids(
         # its own recency gate), and `unobserved_board_keys` reads None as
         # "withhold nothing", so a live board pays nothing and a graded board
         # keeps its result by construction.
-        outcomes = getattr(market, "outcomes", None) or []
-        withheld |= unobserved_board_keys(
-            ((o.id, o.last_updated) for o in outcomes),
+        unobserved_ids = unobserved_board_keys(
+            ((o.id, o.last_updated) for o in outcomes if o.id not in trades),
             board_touched_at=board_touched_at(market),
             fleet_newest_observation=await _fleet_newest_observation(db, market),
             board_has_a_verdict=_board_has_a_verdict(outcomes),
         )
+        withheld |= unobserved_ids
+        withheld.board_unobserved = bool(unobserved_ids)
         await _close(commit=True)
         return withheld
     except AttributeError:
@@ -45352,7 +45504,11 @@ async def _batch_search_withheld_prices(
     if shed:
         return {m.id: _fail_closed_withheld_market(m, shed) for m in eval_markets}
 
-    from app.utils.futures_price_screen import withheld_price_outcome_ids_for_markets
+    from app.utils.futures_price_screen import (
+        MarketPriceScreen,
+        dated_trade_points,
+        withheld_price_outcome_ids_for_markets,
+    )
 
     savepoint = await db.begin_nested() if hasattr(db, "begin_nested") else None
 
@@ -45368,13 +45524,24 @@ async def _batch_search_withheld_prices(
         out: dict[int, set[int]] = {}
         for market in eval_markets:
             outcomes = getattr(market, "outcomes", None) or []
-            withheld = set(by_market.get(market.id, ()))
-            withheld |= unobserved_board_keys(
-                ((o.id, o.last_updated) for o in outcomes),
+            withheld = by_market.get(market.id, set())
+            if not isinstance(withheld, MarketPriceScreen):
+                withheld = MarketPriceScreen(withheld)
+            trades = dated_trade_points(withheld)
+            if getattr(market, "status", None) == "open":
+                stale_ids = stale_observation_keys(
+                    (o.id, o.last_updated) for o in outcomes
+                )
+                stale_ids.difference_update(trades)
+                withheld |= stale_ids
+            unobserved_ids = unobserved_board_keys(
+                ((o.id, o.last_updated) for o in outcomes if o.id not in trades),
                 board_touched_at=board_touched_at(market),
                 fleet_newest_observation=fleet_newest,
                 board_has_a_verdict=_board_has_a_verdict(outcomes),
             )
+            withheld |= unobserved_ids
+            withheld.board_unobserved = bool(unobserved_ids)
             out[market.id] = withheld
         await _close(commit=True)
         return out
@@ -46910,6 +47077,9 @@ def _format_futures_for_search(
     # 236) per card — measured, ~0.2 ms on a 20-card response worst case. The
     # single-pass win (filter once, hand the same list to both call sites) is
     # latency's under notice 41 and is named in #5516's remainder.
+    from app.utils.futures_price_screen import project_dated_trade_market
+
+    market = project_dated_trade_market(market, withheld)
     real_count = len(_search_surviving_legs(market))
 
     _TIER_LABELS_SEARCH = {1: "Championship", 2: "Conference", 3: "Award", 4: "Division", 5: "Prop"}
@@ -46975,6 +47145,14 @@ def _format_futures_for_search(
         # byte-for-byte (it is the row's write time and other readers key off
         # it); this is the additive field the age pip reads instead.
         "prices_updated_at": _served_prices_as_of(market, top_outcomes, withheld),
+        **(
+            {
+                "prices_withheld": len(withheld),
+                "no_recent_probability": True,
+            }
+            if _search_open_market_has_no_recent_probability(market, withheld)
+            else {}
+        ),
         # #12335: additive — which numbers these are, in the page's own words.
         **(
             {
@@ -47065,3 +47243,24 @@ async def _search_stale_game_market_ids(
     )
     stale_events = {eid for (eid,) in rows.all()}
     return {mid for mid, eid in linked.items() if eid in stale_events}
+
+
+# Re-exports moved to `app.utils.game_market_classification` (#14798) that are not
+# referenced in this module directly, kept via PEP 562 `__getattr__` for tests
+# that import them from `app.routes.events` without unused-import alerts.
+_LEGACY_GAME_MARKET_REEXPORTS = frozenset({
+    "_NON_SCORING_TOTAL_RE",
+    "_PLAYER_PROP_OU_STAT_RE",
+    "_SINGLE_INNING_RE",
+    "_TICKER_PERIOD_MAP",
+    "_classify_from_ticker",
+    "_is_player_prop_ou_market",
+})
+
+
+def __getattr__(name: str):
+    if name in _LEGACY_GAME_MARKET_REEXPORTS:
+        from app.utils import game_market_classification as _gmc
+
+        return getattr(_gmc, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
