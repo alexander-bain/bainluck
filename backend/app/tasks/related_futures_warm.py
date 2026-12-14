@@ -68,11 +68,11 @@ async def _warm_related_futures(
                         or_(
                             Event.status == "live",
                             and_(
-                                Event.status == "scheduled",
                                 Event.commence_time
                                 >= now - timedelta(hours=RECENT_LIVE_LOOKBACK_HOURS),
                                 Event.commence_time
                                 <= now + timedelta(hours=UPCOMING_HORIZON_HOURS),
+                                (Event.status == "scheduled")
                             ),
                             and_(
                                 Event.status == "completed",
@@ -84,8 +84,8 @@ async def _warm_related_futures(
                     )
                     .order_by(
                         case(
-                            (Event.status == "live", 0),
-                            (Event.status == "scheduled", 1),
+                            {"live": 0, "scheduled": 1},
+                            value=Event.status,
                             else_=2,
                         ),
                         case(

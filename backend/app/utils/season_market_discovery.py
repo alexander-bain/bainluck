@@ -324,16 +324,15 @@ def write_series(
 ) -> bool:
     """Persist series-market presence in Redis (`TTL_SERIES_FOUND`/`TTL_SERIES_EMPTY`)."""
     client = rc if rc is not None else _client()
-    if client is None:
-        return False
-    key = series_cache_key(sport_key, event_is_finished, compatible_sport_ids)
-    ttl = TTL_SERIES_FOUND if has_series else TTL_SERIES_EMPTY
-    try:
-        client.setex(key, ttl, "1" if has_series else "0")
-        return True
-    except Exception:
-        logger.warning("series-market discovery: write failed for %s", sport_key)
-        return False
+    if client is not None:
+        key = series_cache_key(sport_key, event_is_finished, compatible_sport_ids)
+        ttl = TTL_SERIES_FOUND if has_series else TTL_SERIES_EMPTY
+        try:
+            client.setex(key, ttl, "1" if has_series else "0")
+            return True
+        except Exception:
+            logger.warning("series-market discovery: write failed for %s", sport_key)
+    return False
 
 
 def _client():
