@@ -422,3 +422,146 @@ def test_ungrounded_context_is_rejected_not_replaced_with_date_fallback_call332(
         is False
     )
     assert "context_date_only_fallback" in reasons
+
+
+def test_grounding_abbreviations_inflections_and_connectors_bidirectional_call334():
+    now = _past_now()
+    detail = _fictional_market_detail(
+        990104,
+        now=now,
+        name="Does Northwind Reach No. 1 in the U.S. Annual Ranking?",
+        description=(
+            "Larkspur Charts publishes the U.S. No. 1 ranking in June. "
+            "The panel reviews streamed audio tracks, certifies releases, "
+            "and announces winners on July 4, 2025."
+        ),
+    )
+    detail["resolution_date"] = "2025-07-05T00:00:00+00:00"
+    details = {990104: detail}
+    base = {
+        "kind": "side",
+        "topic": "Stars",
+        "emoji": "🎵",
+        "extras": ["🏆", "📋"],
+        "prompt": "Northwind takes No. 1 in the annual U.S. ranking",
+        "short": "Northwind tops the annual U.S. chart",
+        "source": {"market_id": 990104, "outcome_name": "Yes"},
+    }
+
+    must_pass = (
+        # Abbreviation across period (`No. 1`, `U.S.`) does not split sentence fragments cleanly:
+        "Reaching No. 1 in the U.S. ranking is announced in July 2025.",
+        # Inflected word forms (`releases` <-> `released`, `streamed` <-> `streaming`, `certifies` <-> `certified`):
+        "Only certified streaming releases count before Larkspur Charts announces winners.",
+        # Neutral rule-summary connectors (`means`, `counts`):
+        "Published July 4, 2025 means only Larkspur Charts ranking of streamed tracks counts.",
+    )
+    for line in must_pass:
+        reasons: list[str] = []
+        assert (
+            validate_written_card(
+                dict(base, context=line),
+                expected_step="easy",
+                market_details=details,
+                reference_time=now,
+                day_seed="2025-06-16",
+                played_fps=set(),
+                reasons_out=reasons,
+            )
+            is True
+        ), (line, reasons)
+
+    must_refuse = (
+        # Number not in any supplied field:
+        "Reaching No. 1 requires 14 consecutive weeks at the top.",
+        # Name not in any supplied field:
+        "Reaching No. 1 was judged by Elena Vance at Larkspur Charts.",
+        # Date / month+year not in any supplied field:
+        "Reaching No. 1 is decided on August 19, 2025.",
+        # Past result not in any supplied field:
+        "Northwind last won the ranking twice before retiring the trophy.",
+    )
+    for line in must_refuse:
+        reasons = []
+        assert (
+            validate_written_card(
+                dict(base, context=line),
+                expected_step="easy",
+                market_details=details,
+                reference_time=now,
+                day_seed="2025-06-16",
+                played_fps=set(),
+                reasons_out=reasons,
+            )
+            is False
+        ), line
+        assert reasons and reasons[0] in {
+            "context_ungrounded_fact",
+            "deadline_mismatch_end_date",
+        }, (line, reasons)
+
+
+@pytest.mark.asyncio
+async def test_write_guess_daily_day_counts_roast_ungrounded_fallback_call334():
+    import json as _json
+
+    now = _past_now()
+    details = _past_details()
+    base_cards = _sample_written_cards()
+    candidates = [
+        {
+            "id": mid,
+            "t": "Sports",
+            "q": d["name"],
+            "end": d.get("resolution_date"),
+            "o": [[o["name"], round(o["probability"] * 100)] for o in d["outcomes"]],
+        }
+        for mid, d in details.items()
+    ]
+
+    def _reply(kwargs: dict) -> str:
+        payload = _json.loads((kwargs.get("messages") or [{}])[-1].get("content") or "{}")
+        if payload.get("stage") == "choose":
+            return _json.dumps({"plan": _plan_from_cards(base_cards, payload.get("candidates") or ())})
+        step = payload.get("step")
+        out = []
+        for c in base_cards:
+            kind = c.get("kind")
+            c_step = "easy" if kind in ("side", "versus") else ("medium" if kind in ("four", "leader") else "hard")
+            if c_step != step:
+                continue
+            item = dict(c)
+            if isinstance(item.get("source"), dict) and item["source"].get("market_id") == 900032:
+                item["roastHigh"] = "{n} said {g}%. They won seven straight titles in 1994."
+            out.append(item)
+        return _json.dumps({"cards": out})
+
+    client = SimpleNamespace(
+        messages=SimpleNamespace(
+            create=lambda **kw: SimpleNamespace(
+                content=[SimpleNamespace(text=_reply(kw))],
+                usage=SimpleNamespace(input_tokens=800, output_tokens=1200),
+            )
+        ),
+        chat=SimpleNamespace(
+            completions=SimpleNamespace(
+                create=lambda **kw: SimpleNamespace(
+                    choices=[SimpleNamespace(message=SimpleNamespace(content=_reply(kw)))],
+                    usage=SimpleNamespace(prompt_tokens=800, completion_tokens=1200),
+                )
+            )
+        ),
+    )
+    day_entry, metrics = await write_guess_daily_day(
+        target_day=date(2025, 6, 16),
+        candidates=candidates,
+        market_details=details,
+        played_fps=set(),
+        reference_time=now,
+        client=client,
+        second_look_enabled=False,
+        max_calls=8,
+        today=date(2025, 6, 15),
+    )
+    assert day_entry is not None, metrics
+    assert metrics["rejections"].get("roast_ungrounded_fallback", 0) >= 1

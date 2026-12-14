@@ -1173,7 +1173,7 @@ _SIBILANT_ES_RE = re.compile(r"(?:ch|sh|x|z|ss|o)es$")
 
 
 def _fold_plural_variants(words: set[str]) -> set[str]:
-    """Return `words` plus trailing 'es'/'s'-folded singular stems for comparison."""
+    """Return `words` plus singular, common verb-inflection stems, and shorthand equivalents for grounding."""
     folded = set(words)
     for w in words:
         if len(w) <= 3 or w.endswith(("ss", "us", "is")):
@@ -1182,6 +1182,22 @@ def _fold_plural_variants(words: set[str]) -> set[str]:
             folded.add(w[:-2])
         elif w.endswith("s"):
             folded.add(w[:-1])
+        if len(w) >= 5 and w.endswith("ies"):
+            folded.add(w[:-3] + "y")
+        if len(w) >= 5 and w.endswith("ied"):
+            folded.add(w[:-3] + "y")
+        if len(w) >= 5 and w.endswith("ed"):
+            folded.add(w[:-2])
+            folded.add(w[:-1])
+        if len(w) >= 6 and w.endswith("ing"):
+            folded.add(w[:-3])
+            folded.add(w[:-3] + "e")
+        if w == "advertisement":
+            folded.add("ad")
+        elif w == "ad":
+            folded.add("advertisement")
+        elif w == "audioclip":
+            folded.update(("audio", "clip"))
     return folded
 
 
@@ -1543,6 +1559,91 @@ _FACTUAL_STOP_WORDS: frozenset[str] = frozenset(
         "than",
         "also",
         "about",
+        "means",
+        "mean",
+        "comes",
+        "come",
+        "counts",
+        "count",
+        "counted",
+        "counting",
+        "measured",
+        "measure",
+        "measures",
+        "measuring",
+        "decides",
+        "decide",
+        "decided",
+        "total",
+        "totals",
+        "bar",
+        "falls",
+        "fall",
+        "short",
+        "strictly",
+        "greater",
+        "less",
+        "must",
+        "only",
+        "alone",
+        "none",
+        "nothing",
+        "neither",
+        "not",
+        "does",
+        "do",
+        "did",
+        "any",
+        "all",
+        "every",
+        "some",
+        "other",
+        "same",
+        "whole",
+        "full",
+        "first",
+        "last",
+        "second",
+        "third",
+        "value",
+        "values",
+        "status",
+        "qualify",
+        "qualifies",
+        "qualified",
+        "exclude",
+        "excludes",
+        "excluded",
+        "include",
+        "includes",
+        "included",
+        "including",
+        "instead",
+        "regardless",
+        "unless",
+        "except",
+        "provided",
+        "require",
+        "requires",
+        "required",
+        "need",
+        "needs",
+        "needed",
+        "official",
+        "published",
+        "reported",
+        "listed",
+        "considered",
+        "determined",
+        "calculated",
+        "appearing",
+        "appears",
+        "appear",
+        "happens",
+        "happen",
+        "then",
+        "once",
+        "enough",
     }
 )
 _NON_ENTITY_TITLE_WORDS: frozenset[str] = frozenset(
@@ -1818,6 +1919,20 @@ def _is_factual_clause_grounded(
     return all(_fold_plural_variants({tok}) & corpus_tokens for tok in claim_tokens)
 
 
+_ABBREV_DOT_MASK_RE = re.compile(
+    r"\b(?:(?:No|Inc|Ltd|Co|Corp|St|Mr|Mrs|Ms|Dr|Prof|Rev|Jr|Sr|Jan|Feb|Mar|Apr|Aug|Sept?|Oct|Nov|Dec|U\.S\.A|U\.S|U\.K|E\.U|U\.N|D\.C)|(?:vs|etc|approx|e\.g|i\.e|a\.m|p\.m))\.",
+)
+
+
+def _split_grounding_clauses(text: str) -> list[str]:
+    """Split context/roast text into sentences without breaking inside abbreviations."""
+    raw = str(text or "").strip()
+    if not raw:
+        return []
+    masked = _ABBREV_DOT_MASK_RE.sub(lambda m: m.group(0).replace(".", "\x00"), raw)
+    return [c.replace("\x00", ".").strip() for c in re.split(r"(?<=[.!?])\s+|\n+", masked) if c.strip()]
+
+
 def _check_ancillary_fact_grounding(
     template: Mapping[str, Any],
     *,
@@ -1826,9 +1941,8 @@ def _check_ancillary_fact_grounding(
     """Ensure factual claims in context/sub and roasts are grounded in supplied facts."""
     corpus = _card_supplied_fact_corpus(template, market_details)
     for line in _context_lines(template):
-        for clause in re.split(r"(?<=[.!?])\s+|\n+", line):
-            clause_str = clause.strip()
-            if clause_str and not _is_factual_clause_grounded(
+        for clause_str in _split_grounding_clauses(line):
+            if not _is_factual_clause_grounded(
                 clause_str, corpus=corpus, is_roast=False
             ):
                 return "context_ungrounded_fact"
@@ -1838,9 +1952,8 @@ def _check_ancillary_fact_grounding(
             raw = str(template.get(field_name) or "").strip()
             if not raw:
                 continue
-            for clause in re.split(r"(?<=[.!?])\s+|\n+", raw):
-                clause_str = clause.strip()
-                if clause_str and not _is_factual_clause_grounded(
+            for clause_str in _split_grounding_clauses(raw):
+                if not _is_factual_clause_grounded(
                     clause_str, corpus=corpus, is_roast=True
                 ):
                     return "roast_ungrounded_fact"
@@ -1883,10 +1996,9 @@ def _ungrounded_context_clauses(
     if not context_raw:
         return []
     return [
-        clause.strip()
-        for clause in re.split(r"(?<=[.!?])\s+|\n+", context_raw)
-        if clause.strip()
-        and not _is_factual_clause_grounded(clause.strip(), corpus=corpus, is_roast=False)
+        clause_str
+        for clause_str in _split_grounding_clauses(context_raw)
+        if not _is_factual_clause_grounded(clause_str, corpus=corpus, is_roast=False)
     ]
 
 
@@ -1911,9 +2023,8 @@ def ground_ancillary_copy(
 
     sub_raw = str(updated.get("sub") or "").strip()
     if sub_raw and any(
-        clause.strip()
-        and not _is_factual_clause_grounded(clause.strip(), corpus=corpus, is_roast=False)
-        for clause in re.split(r"(?<=[.!?])\s+|\n+", sub_raw)
+        not _is_factual_clause_grounded(clause_str, corpus=corpus, is_roast=False)
+        for clause_str in _split_grounding_clauses(sub_raw)
     ):
         updated.pop("sub", None)
 
@@ -1925,9 +2036,8 @@ def ground_ancillary_copy(
         for field_name, fallback in fallback_roasts.items():
             raw = str(updated.get(field_name) or "").strip()
             if raw and any(
-                clause.strip()
-                and not _is_factual_clause_grounded(clause.strip(), corpus=corpus, is_roast=True)
-                for clause in re.split(r"(?<=[.!?])\s+|\n+", raw)
+                not _is_factual_clause_grounded(clause_str, corpus=corpus, is_roast=True)
+                for clause_str in _split_grounding_clauses(raw)
             ):
                 updated[field_name] = fallback
     return updated
@@ -4534,6 +4644,12 @@ async def write_guess_daily_day(
                     allow_date_fallback=False,
                 )
                 if sanitized_card is not None:
+                    for rf in ("roastHigh", "roastLow"):
+                        if str(sanitized_card.get(rf) or "") != str(card.get(rf) or ""):
+                            rejection_counts["roast_ungrounded_fallback"] = (
+                                rejection_counts.get("roast_ungrounded_fallback", 0) + 1
+                            )
+                            break
                     claim_fp = card_claim_fingerprint(sanitized_card)
                     tmpl_fp = template_content_fingerprint(sanitized_card)
                     sanitized_card["id"] = f"w_{step_key[0]}_{tmpl_fp}"
