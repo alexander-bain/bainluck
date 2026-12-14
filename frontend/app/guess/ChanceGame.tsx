@@ -5610,10 +5610,14 @@ export default function ChanceGame({
             {boardContextLine}
           </p>
         )}
-        {!isLegacyPack && auth?.isAuthenticated && accountStreak > 0 && (
-          <p className="px-1 text-xs font-bold text-text-secondary" data-testid="account-daily-streak">
-            {accountStreak === 1 ? "1-day streak on your account." : `${accountStreak}-day streak on your account.`}
-          </p>
+        {!isLegacyPack && (
+          <div className="flex h-[20px] items-center px-1">
+            {auth?.isAuthenticated && accountStreak > 0 && (
+              <p className="text-xs font-bold text-text-secondary" data-testid="account-daily-streak">
+                {accountStreak === 1 ? "1-day streak on your account." : `${accountStreak}-day streak on your account.`}
+              </p>
+            )}
+          </div>
         )}
         {!isLegacyPack && auth?.isAuthenticated && dailyAccountSyncPending && (
           <button
@@ -5755,6 +5759,7 @@ export default function ChanceGame({
           <div data-testid="you-over-time-slot">
             <SignedInStatsPanel
               isAuthenticated={Boolean(auth?.isAuthenticated)}
+              authLoading={Boolean(auth?.isAuthAvailable && auth.isLoading)}
               stats={myStats}
               loading={myStatsLoading}
               error={myStatsError}

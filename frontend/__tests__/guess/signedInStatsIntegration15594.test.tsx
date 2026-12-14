@@ -315,7 +315,7 @@ describe("#15594 — ChanceGame signed-in stats & public board badge integration
     expect(host.querySelector('[data-testid="signed-in-stats"]')).toBeNull();
     const loadingStatsEl = host.querySelector('[data-testid="signed-in-stats-loading"]') as HTMLElement;
     expect(loadingStatsEl).not.toBeNull();
-    expect(loadingStatsEl.className).toContain("h-[328px]");
+    expect(loadingStatsEl.className).toContain("h-[280px]");
 
     await act(async () => {
       resolveStats(
@@ -355,7 +355,7 @@ describe("#15594 — ChanceGame signed-in stats & public board badge integration
     expect(siblingsAfterFunVote).toEqual(siblingsBeforeFunVote);
     expect(funVoteIndexAfter).toBe(funVoteIndexBefore);
     expect(checkInIndexAfter).toBe(checkInIndexBefore);
-    expect(statsEl.className).toContain("h-[328px]");
+    expect(statsEl.className).toContain("h-[280px]");
     expect(
       Boolean(yourCardsEl.compareDocumentPosition(statsEl) & Node.DOCUMENT_POSITION_FOLLOWING),
     ).toBe(true);
@@ -365,5 +365,90 @@ describe("#15594 — ChanceGame signed-in stats & public board badge integration
     expect(
       Boolean(statsEl.compareDocumentPosition(funVoteEl) & Node.DOCUMENT_POSITION_FOLLOWING),
     ).toBe(true);
+  });
+
+  it("holds the you-over-time slot at fixed height while sign-in state loads late for signed-in or signed-out", async () => {
+    seedFinishedLocalDaily(DAY_TEST.id);
+    mockAuthState = {
+      ...mockAuthState,
+      isLoading: true,
+      isAuthenticated: false,
+    };
+
+    const fetchMock = jest.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/guess/me/stats")) {
+        return mockJsonResponse(200, {
+          available: true,
+          error: null,
+          days_played: 3,
+          current_streak: 3,
+          best_streak: 3,
+          best_score: 210,
+          average_score: 190,
+          accuracy_by_topic: {
+            Sports: { hits: 9, cards: 10, earned_points: 180, max_points: 200, accuracy: 0.9 },
+          },
+          recent_plays: [{ day: "2025-11-15", score: 210, correct_count: 11 }],
+        });
+      }
+      if (url.includes("/api/guess/board")) {
+        return mockJsonResponse(200, {
+          day: DAY_TEST.id,
+          total_count: 1,
+          page: 1,
+          page_size: 25,
+          entries: [],
+          pure_luck: null,
+        });
+      }
+      return mockJsonResponse(200, {});
+    });
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    await act(async () => {
+      root.render(<ChanceGame pack={DAY_TEST} isToday={false} />);
+    });
+    await waitForCondition(() => host.querySelector('[data-testid="fun-vote"]') !== null);
+
+    const loadingSlotChild = host.querySelector('[data-testid="you-over-time-slot"] > section') as HTMLElement;
+    expect(loadingSlotChild).not.toBeNull();
+    expect(loadingSlotChild.className).toContain("h-[280px]");
+
+    const resultsEl = host.querySelector('[data-testid="results"]') as HTMLElement;
+    const funVoteIdxLoading = Array.from(resultsEl.children).findIndex((el) =>
+      el.querySelector('[data-testid="fun-vote"]') || el.getAttribute("data-testid") === "fun-vote",
+    );
+
+    mockAuthState = {
+      ...mockAuthState,
+      isLoading: false,
+      isAuthenticated: false,
+    };
+    await act(async () => {
+      root.render(<ChanceGame pack={DAY_TEST} isToday={false} />);
+    });
+    const signedOutChild = host.querySelector('[data-testid="results-sign-in-ask"]') as HTMLElement;
+    expect(signedOutChild).not.toBeNull();
+    expect(signedOutChild.className).toContain("h-[280px]");
+
+    mockAuthState = {
+      ...mockAuthState,
+      isLoading: false,
+      isAuthenticated: true,
+      user: { uid: "uid-maya", displayName: "Maya" },
+      getToken: jest.fn(async () => "tok-maya"),
+    };
+    await act(async () => {
+      root.render(<ChanceGame pack={DAY_TEST} isToday={false} />);
+    });
+    await waitForCondition(() => host.querySelector('[data-testid="signed-in-stats"]') !== null);
+    const signedInChild = host.querySelector('[data-testid="signed-in-stats"]') as HTMLElement;
+    expect(signedInChild.className).toContain("h-[280px]");
+
+    const funVoteIdxAfter = Array.from(resultsEl.children).findIndex((el) =>
+      el.querySelector('[data-testid="fun-vote"]') || el.getAttribute("data-testid") === "fun-vote",
+    );
+    expect(funVoteIdxAfter).toBe(funVoteIdxLoading);
   });
 });

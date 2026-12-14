@@ -17,7 +17,8 @@ const PRIMARY =
 const TILE = "rounded-2xl border border-surface-border bg-surface-elevated px-2.5 py-2";
 const QUIET =
   "min-h-[44px] rounded-2xl border border-surface-border bg-surface-elevated px-3.5 text-sm font-bold text-text-primary transition-transform active:scale-95";
-const FIXED_SLOT_HEIGHT = "h-[328px] flex flex-col justify-between";
+export const STATS_PANEL_HEIGHT_CLASS = "h-[280px] flex flex-col justify-between";
+export const MAX_DISPLAYED_TOPICS = 3;
 
 const SHORT_MONTHS = [
   "Jan", "Feb", "Mar", "Apr", "May", "Jun",
@@ -55,6 +56,28 @@ export function sortTopicAccuracy(
     });
 }
 
+export function selectTopTopicRows(
+  accuracyByTopic: Record<string, GuessTopicStats>,
+  limit = MAX_DISPLAYED_TOPICS,
+): Array<[string, GuessTopicStats]> {
+  const valid = Object.entries(accuracyByTopic).filter(([, row]) => Boolean(row) && row.cards > 0);
+  const byMostCards = [...valid].sort(([topicA, a], [topicB, b]) => {
+    if (b.cards !== a.cards) return b.cards - a.cards;
+    if (b.accuracy !== a.accuracy) return b.accuracy - a.accuracy;
+    return topicA.localeCompare(topicB);
+  });
+  return byMostCards
+    .slice(0, limit)
+    .sort(([topicA, a], [topicB, b]) => {
+      const aUnderMin = a.cards < MIN_TOPIC_SAMPLE_CARDS ? 1 : 0;
+      const bUnderMin = b.cards < MIN_TOPIC_SAMPLE_CARDS ? 1 : 0;
+      if (aUnderMin !== bUnderMin) return aUnderMin - bUnderMin;
+      if (b.accuracy !== a.accuracy) return b.accuracy - a.accuracy;
+      if (b.cards !== a.cards) return b.cards - a.cards;
+      return topicA.localeCompare(topicB);
+    });
+}
+
 export function statsLeadFinding(
   stats: GuessUserStatsResponse,
   topics: Array<[string, GuessTopicStats]>,
@@ -81,6 +104,7 @@ export interface SignedOutOverTimeAskProps {
 
 export interface SignedInStatsPanelProps {
   isAuthenticated: boolean;
+  authLoading?: boolean;
   stats: GuessUserStatsResponse | null;
   loading: boolean;
   error: string | null;
@@ -90,6 +114,7 @@ export interface SignedInStatsPanelProps {
 
 export default function SignedInStatsPanel({
   isAuthenticated,
+  authLoading = false,
   stats,
   loading,
   error,
@@ -99,13 +124,41 @@ export default function SignedInStatsPanel({
   const [choicesOpen, setChoicesOpen] = useState(false);
 
   if (!isAuthenticated) {
+    if (authLoading) {
+      return (
+        <section className={`${PANEL} ${STATS_PANEL_HEIGHT_CLASS}`} data-testid="signed-in-stats-loading">
+          <div className="space-y-3">
+            <div className="flex items-baseline justify-between gap-2">
+              <h2 className="text-base font-black text-text-primary">You, over time</h2>
+              <span className="text-xs font-bold text-text-secondary">Loading…</span>
+            </div>
+            <p className="text-sm text-text-secondary">Checking your account and recent days.</p>
+            <div className="space-y-2.5 pt-1" aria-hidden="true">
+              <div className="h-3 w-4/5 rounded-full bg-surface-elevated" />
+              <div className="h-3 w-3/5 rounded-full bg-surface-elevated" />
+              <div className="h-3 w-2/3 rounded-full bg-surface-elevated" />
+            </div>
+          </div>
+          <div className="grid grid-cols-3 gap-2" aria-hidden="true">
+            <div className={`${TILE} h-[52px]`} />
+            <div className={`${TILE} h-[52px]`} />
+            <div className={`${TILE} h-[52px]`} />
+          </div>
+        </section>
+      );
+    }
     if (!signedOutAsk || !signedOutAsk.visible) return null;
     return (
-      <section className={`${PANEL} space-y-3`} data-testid="results-sign-in-ask">
-        <h2 className="text-base font-black text-text-primary">You, over time</h2>
-        <p className="text-sm font-bold text-text-primary" data-testid="results-sign-in-profile-line">
-          Add {signedOutAsk.dayPossessive} answers to your profile. Free.
-        </p>
+      <section className={`${PANEL} ${STATS_PANEL_HEIGHT_CLASS}`} data-testid="results-sign-in-ask">
+        <div className="space-y-2">
+          <h2 className="text-base font-black text-text-primary">You, over time</h2>
+          <p className="text-sm font-bold text-text-primary" data-testid="results-sign-in-profile-line">
+            Add {signedOutAsk.dayPossessive} answers to your profile. Free.
+          </p>
+          <p className="text-xs text-text-secondary">
+            Keep your Daily streak, best score, and accuracy by topic.
+          </p>
+        </div>
         {!choicesOpen ? (
           <button
             type="button"
@@ -139,7 +192,7 @@ export default function SignedInStatsPanel({
 
   if (loading && !stats && !error) {
     return (
-      <section className={`${PANEL} ${FIXED_SLOT_HEIGHT}`} data-testid="signed-in-stats-loading">
+      <section className={`${PANEL} ${STATS_PANEL_HEIGHT_CLASS}`} data-testid="signed-in-stats-loading">
         <div className="space-y-3">
           <div className="flex items-baseline justify-between gap-2">
             <h2 className="text-base font-black text-text-primary">You, over time</h2>
@@ -163,7 +216,7 @@ export default function SignedInStatsPanel({
 
   if (error || (stats && !stats.available)) {
     return (
-      <section className={`${PANEL} ${FIXED_SLOT_HEIGHT}`} data-testid="signed-in-stats-unavailable">
+      <section className={`${PANEL} ${STATS_PANEL_HEIGHT_CLASS}`} data-testid="signed-in-stats-unavailable">
         <div className="space-y-2">
           <h2 className="text-base font-black text-text-primary">You, over time</h2>
           <p className="text-sm text-text-secondary">
@@ -188,7 +241,7 @@ export default function SignedInStatsPanel({
 
   if (!stats) {
     return (
-      <section className={`${PANEL} ${FIXED_SLOT_HEIGHT}`} data-testid="signed-in-stats-loading">
+      <section className={`${PANEL} ${STATS_PANEL_HEIGHT_CLASS}`} data-testid="signed-in-stats-loading">
         <div className="space-y-2">
           <h2 className="text-base font-black text-text-primary">You, over time</h2>
           <p className="text-sm text-text-secondary">Reading your record across recent days.</p>
@@ -204,7 +257,7 @@ export default function SignedInStatsPanel({
 
   if (stats.days_played <= 0) {
     return (
-      <section className={`${PANEL} ${FIXED_SLOT_HEIGHT}`} data-testid="signed-in-stats-empty">
+      <section className={`${PANEL} ${STATS_PANEL_HEIGHT_CLASS}`} data-testid="signed-in-stats-empty">
         <div className="space-y-2">
           <h2 className="text-base font-black text-text-primary">You, over time</h2>
           <p className="text-sm text-text-secondary">
@@ -229,14 +282,15 @@ export default function SignedInStatsPanel({
     );
   }
 
-  const topics = sortTopicAccuracy(stats.accuracy_by_topic ?? {});
-  const totalAnsweredCards = topics.reduce((sum, [, row]) => sum + row.cards, 0);
+  const allTopics = sortTopicAccuracy(stats.accuracy_by_topic ?? {});
+  const displayedTopics = selectTopTopicRows(stats.accuracy_by_topic ?? {}, MAX_DISPLAYED_TOPICS);
+  const totalAnsweredCards = allTopics.reduce((sum, [, row]) => sum + row.cards, 0);
   const sparseSample = stats.days_played === 1 || totalAnsweredCards < 15;
-  const finding = statsLeadFinding(stats, topics, sparseSample);
+  const finding = statsLeadFinding(stats, allTopics, sparseSample);
 
   return (
-    <section className={`${PANEL} ${FIXED_SLOT_HEIGHT}`} data-testid="signed-in-stats">
-      <div className="min-h-0 flex-1 flex flex-col space-y-2">
+    <section className={`${PANEL} ${STATS_PANEL_HEIGHT_CLASS}`} data-testid="signed-in-stats">
+      <div className="space-y-2">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h2 className="text-base font-black text-text-primary">You, over time</h2>
           <span className="text-xs font-bold text-text-secondary" data-testid="stats-days-played">
@@ -244,29 +298,29 @@ export default function SignedInStatsPanel({
           </span>
         </div>
 
-        <p className="text-sm font-bold leading-snug text-text-primary" data-testid="stats-finding">
+        <p className="line-clamp-2 text-sm font-bold leading-snug text-text-primary" data-testid="stats-finding">
           {finding}
         </p>
 
-        {sparseSample && topics.length > 0 && (
+        {sparseSample && displayedTopics.length > 0 && (
           <p className="text-xs text-text-secondary" data-testid="stats-sparse-note">
             Early read from {stats.days_played} {stats.days_played === 1 ? "day" : "days"} played.
           </p>
         )}
 
-        <div className="min-h-0 flex-1 overflow-y-auto" data-testid="stats-topics-section">
-          {topics.length === 0 ? (
+        <div data-testid="stats-topics-section">
+          {displayedTopics.length === 0 ? (
             <p className="text-sm text-text-secondary" data-testid="stats-topics-empty">
               Play a full day of cards to see accuracy by topic.
             </p>
           ) : (
-            <ul className="space-y-2">
-              {topics.map(([topic, row]) => {
+            <ul className="space-y-1.5">
+              {displayedTopics.map(([topic, row]) => {
                 const pct = Math.round(row.accuracy * 100);
                 return (
                   <li
                     key={topic}
-                    className="space-y-1"
+                    className="space-y-0.5"
                     data-testid={`stats-topic-${topic}`}
                   >
                     <div className="flex items-baseline justify-between gap-2">
