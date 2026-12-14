@@ -1,8 +1,11 @@
 /**
  * Shared outer slot spacing + minimum height floor for `GamePlayCard` and
- * `GamePlayCardPlaceholder` so short states (score-only, no probability,
- * soccer draw / away withheld, live with no score yet) and wider viewports
- * (tablet / desktop single-row layout) share the same 86 px footprint
- * (`74 px` border-box height + `12 px` top margin).
+ * `GamePlayCardPlaceholder`:
+ * - Phone (`< 640 px`): `min-h-[91px]` (`103 px` with `12 px` top margin) holds
+ *   all common states plus two-line scoring-play sentences (`102 px`) and
+ *   carried-and-dated score readouts (`103 px`) at one uniform footprint.
+ * - Tablet / desktop (`sm:` >= `640 px`): `sm:min-h-[74px]` (`86 px` with
+ *   `12 px` top margin) matches the single-row layout without adding slack.
  */
-export const GAME_PLAY_CARD_SLOT_CLASS = "mt-3 border-t border-surface-border pt-3 min-h-[74px]";
+export const GAME_PLAY_CARD_SLOT_CLASS =
+  "mt-3 border-t border-surface-border pt-3 min-h-[91px] sm:min-h-[74px]";
