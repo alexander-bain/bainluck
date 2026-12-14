@@ -33,6 +33,7 @@ from app.dependencies.auth import get_current_user, get_optional_user
 from app.models.models import (
     GuessCardRating,
     GuessCardUserRating,
+    BugReport,
     GuessDailyEdition,
     GuessGroupEntry,
     GuessReturnCount,
@@ -1558,20 +1559,44 @@ async def rename_guess_group_entry(
     }
 
 
+class ReportGuessEntryRequest(BaseModel):
+    reason: Optional[str] = Field(default=None, max_length=200)
+
+
 @router.post("/entries/{entry_id}/report")
 async def report_guess_entry(
     entry_id: int,
+    body: Optional[ReportGuessEntryRequest] = None,
     db: AsyncSession = Depends(get_db_rw),
 ):
-    """Hide a reported board entry at once (807: A, #15642); owner restores via /admin/entries/{id}/unhide."""
+    """Hide a reported board entry at once (807: A, #15642) and log to admin BugReport."""
     entry = await db.scalar(
         select(GuessGroupEntry).where(GuessGroupEntry.id == entry_id)
     )
     if entry is None:
         raise HTTPException(status_code=404, detail="Entry not found.")
-    if entry.hidden_at is None:
+    was_already_hidden = entry.hidden_at is not None
+    if not was_already_hidden:
         entry.hidden_at = datetime.now(timezone.utc)
-        await db.commit()
+    clean_reason = (body.reason or "").strip() if body is not None else ""
+    db.add(
+        BugReport(
+            category="guess_board_report",
+            status="new",
+            description=(
+                f"Board entry {int(entry.id)} ({entry.day_pt.isoformat()}) reported"
+                + (f": {clean_reason}" if clean_reason else "")
+            ),
+            app_state={
+                "entry_id": int(entry.id),
+                "day_pt": entry.day_pt.isoformat(),
+                "reported_name": entry.nickname,
+                "reason": clean_reason or None,
+                "already_hidden": was_already_hidden,
+            },
+        )
+    )
+    await db.commit()
     await _invalidate_public_board_cache(entry.day_pt.isoformat())
     return {
         "status": "reported",

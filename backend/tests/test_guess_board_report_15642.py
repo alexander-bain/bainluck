@@ -16,7 +16,7 @@ from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import sessionmaker
 
 from app.main import app
-from app.models.models import Base, GuessDailyEdition, GuessGroupEntry, GuessUserGame, RankingGrade, User
+from app.models.models import Base, BugReport, GuessDailyEdition, GuessGroupEntry, GuessUserGame, RankingGrade, User
 from app.routes import auth as auth_routes
 from app.routes import guess as guess_routes
 from app.services.database import get_db, get_db_rw
@@ -93,6 +93,7 @@ def board_report_env(monkeypatch):
     engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
     needed_tables = {
         User.__table__,
+        BugReport.__table__,
         GuessDailyEdition.__table__,
         GuessGroupEntry.__table__,
         GuessUserGame.__table__,
@@ -184,15 +185,38 @@ async def test_report_hides_on_public_and_group_board_idempotent_and_owner_resto
         assert day_str in cache_store
 
         # Signed-out report works and invalidates cache
-        rep1 = await client.post(f"/api/guess/entries/{eid}/report")
+        rep1 = await client.post(
+            f"/api/guess/entries/{eid}/report",
+            json={"reason": "synthetic spam"},
+        )
         assert rep1.status_code == 200
         assert rep1.json()["status"] == "reported"
         assert day_str not in cache_store
 
-        # Same person reporting twice does not error
+        # Same person reporting twice does not error (and records already_hidden=True)
         rep2 = await client.post(f"/api/guess/entries/{eid}/report")
         assert rep2.status_code == 200
         assert rep2.json()["status"] == "reported"
+
+        # Existing BugReport table stores copy of reported name, reason, and already_hidden
+        reports = sync_db.scalars(
+            select(BugReport).where(BugReport.category == "guess_board_report").order_by(BugReport.id.asc())
+        ).all()
+        assert len(reports) == 2
+        assert reports[0].app_state == {
+            "entry_id": eid,
+            "day_pt": day_str,
+            "reported_name": "Rowdy Guest",
+            "reason": "synthetic spam",
+            "already_hidden": False,
+        }
+        assert reports[1].app_state == {
+            "entry_id": eid,
+            "day_pt": day_str,
+            "reported_name": "Rowdy Guest",
+            "reason": None,
+            "already_hidden": True,
+        }
 
         # Gone from BOTH public board and group board on the very next read
         pub_after = await client.get(f"/api/guess/board?day={day_str}&page=1&page_size=25")
