@@ -228,7 +228,13 @@ class TestThePrefixReadsNoPriceBags:
 
     def _rows(self):
         bag = {"polymarket": {"value": 0.6}, "noise": {"value": 0.5, "pad": "x" * 4096}}
-        base = dict(home_team_name="Arsenal", away_team_name="Chelsea", win_probability_sources=bag)
+        base = dict(
+            home_team_name="Arsenal",
+            away_team_name="Chelsea",
+            home_team_id=None,
+            away_team_id=None,
+            win_probability_sources=bag,
+        )
         return [
             dict(base, id=C, win_probability_sources_rev=4, tagged=False),
             dict(base, id=T, win_probability_sources_rev=9, tagged=True),
