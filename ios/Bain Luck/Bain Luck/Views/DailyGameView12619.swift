@@ -64,6 +64,8 @@ struct DailyGameView12619: View {
     @State private var lastLoadedBoardKey: String?
     @State private var canReloadExistingBoard = false
     @State private var moreDetailsExpanded15642 = false
+    @State private var yourCardsExpanded15642 = false
+    @State private var selectedMarketId15642: Int?
     @State private var keptGroupCodeState: String?
     @State private var savedBoardNameState: String?
     @State private var activeBoardNicknameState: String?
@@ -127,7 +129,8 @@ struct DailyGameView12619: View {
         initialChallengeShareFailed: Bool = false,
         initialReminderPermissionNote: String? = nil,
         initialReminderSchedulingFailed: Bool = false,
-        initialMoreDetailsExpanded15642: Bool = false
+        initialMoreDetailsExpanded15642: Bool = false,
+        initialYourCardsExpanded15642: Bool = false
     ) {
         self.vm = vm
         self.isSignedIn = isSignedIn
@@ -162,6 +165,7 @@ struct DailyGameView12619: View {
         self._reminderPermissionNote = State(initialValue: initialReminderPermissionNote)
         self._reminderSchedulingFailed = State(initialValue: initialReminderSchedulingFailed)
         self._moreDetailsExpanded15642 = State(initialValue: initialMoreDetailsExpanded15642)
+        self._yourCardsExpanded15642 = State(initialValue: initialYourCardsExpanded15642)
     }
 
     var body: some View {
@@ -328,6 +332,9 @@ struct DailyGameView12619: View {
         }
         .sheet(isPresented: $showPrePlayBoardSheet) {
             prePlayPublicBoardSheet
+        }
+        .navigationDestination(item: $selectedMarketId15642) { marketId in
+            FuturesDetailView(marketId: marketId)
         }
         .onAppear {
             gameOnScreen = true
@@ -1983,8 +1990,8 @@ struct DailyGameView12619: View {
                 .disabled(isPostingFinishedScore)
             }
 
-            // 4. Liked cards (Slice 2 moves full 15-card table + thumbs here).
-            likedCardsSection(pack: pack)
+            // 4. Your 15 cards (`#15642` Slice 2: 3 visible + Show all 15 + thumbs + market tap-through).
+            yourCardsSection15642(pack: pack)
 
             // 5. Middle asks & more to play.
             if offersFirstForecast {
@@ -2011,7 +2018,16 @@ struct DailyGameView12619: View {
             // 6. Folded behind one tap: step/topic breakdowns, charts, curve, and Everyone today.
             VStack(alignment: .leading, spacing: 0) {
                 Button {
-                    moreDetailsExpanded15642.toggle()
+                    let nextOpen = !moreDetailsExpanded15642
+                    moreDetailsExpanded15642 = nextOpen
+                    if nextOpen {
+                        AnalyticsService.trackGuessResultsTap(
+                            guessDay: pack.id,
+                            tapTarget: "open_more_details",
+                            hasGroup: activeGroupBoardCode != nil,
+                            isLegacyPack: false
+                        )
+                    }
                 } label: {
                     HStack(spacing: 8) {
                         Text(DailyGameCopy12619.moreDetailsHeading)
@@ -2308,6 +2324,12 @@ struct DailyGameView12619: View {
                         .accessibilityIdentifier("dailyGame12619.firstToPlayToday")
                 } else if let me = board.me {
                     Button {
+                        AnalyticsService.trackGuessResultsTap(
+                            guessDay: vm.pack?.id ?? currentBoardDayPT ?? "",
+                            tapTarget: "jump_everyone_today",
+                            hasGroup: activeGroupBoardCode != nil,
+                            isLegacyPack: false
+                        )
                         moreDetailsExpanded15642 = true
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                             withAnimation(.easeInOut(duration: 0.25)) {
@@ -2361,6 +2383,32 @@ struct DailyGameView12619: View {
         .background(DS.cardBg)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(DS.border, lineWidth: 1))
+    }
+
+    private func yourCardsSection15642(pack: DailyGamePack12619) -> some View {
+        let day = vm.edition?.day ?? pack.id
+        let hasGroup = activeGroupBoardCode != nil
+        return DailyGameYourCardsPanel15642(
+            pack: pack,
+            dayPT: day,
+            answers: vm.answers,
+            hasGroup: hasGroup,
+            ratingController: cardRatingController,
+            initialExpanded: yourCardsExpanded15642,
+            onTapMarket: { marketId in
+                selectedMarketId15642 = marketId
+            },
+            onTrackTap: { tapTarget, cardIndex, marketId in
+                AnalyticsService.trackGuessResultsTap(
+                    guessDay: pack.id,
+                    tapTarget: tapTarget,
+                    cardIndex: cardIndex,
+                    marketId: marketId,
+                    hasGroup: hasGroup,
+                    isLegacyPack: false
+                )
+            }
+        )
     }
 
     private func likedCardsSection(pack: DailyGamePack12619) -> some View {

@@ -285,6 +285,30 @@ enum AnalyticsService {
         log("share", params)
     }
 
+    /// Mirrors `trackGuessResultsTap` / `GuessResultsTapParams` in `frontend/lib/analytics/types.ts`.
+    nonisolated static func trackGuessResultsTap(
+        guessDay: String,
+        tapTarget: String,
+        cardIndex: Int? = nil,
+        marketId: Int? = nil,
+        hasGroup: Bool,
+        isLegacyPack: Bool = false
+    ) {
+        var params: [String: Any] = [
+            "guess_day": guessDay,
+            "tap_target": tapTarget,
+            "has_group": hasGroup,
+            "is_legacy_pack": isLegacyPack,
+        ]
+        if let cardIndex {
+            params["card_index"] = cardIndex
+        }
+        if let marketId {
+            params["market_id"] = marketId
+        }
+        log("guess_results_tap", params)
+    }
+
     nonisolated static func trackDiscoverCategoryFilter(category: String) {
         log("filter_category", [
             "action": "select",

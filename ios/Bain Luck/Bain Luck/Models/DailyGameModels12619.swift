@@ -661,4 +661,79 @@ enum DailyGameScoring12619 {
             }
         }
     }
+
+    // MARK: - Results Card Summary & Market Resolution (`#15642` Slice 2)
+
+    /// Concise real-world figure/answer string for a finished card, matching
+    /// `cardAnswerLabel` in `frontend/lib/guess/engine.ts`.
+    static func cardAnswerLabel(_ card: DailyGameCard12619) -> String {
+        switch card.kind {
+        case .side, .four, .chance:
+            return "\(card.answer ?? 0)%"
+        case .versus, .leader:
+            let bestIndex = fullGuess(card)
+            guard card.tapOptions.indices.contains(bestIndex) else { return "" }
+            let best = card.tapOptions[bestIndex]
+            return "\(best.short ?? best.label) \(best.percent)%"
+        case .count:
+            return "\(card.answer ?? 0) of \(card.maxCount ?? 0)"
+        case .duo:
+            guard card.parts.count >= 2 else { return "" }
+            let a = card.parts[0].answer ?? card.parts[0].percent ?? 0
+            let b = card.parts[1].answer ?? card.parts[1].percent ?? 0
+            return "\(a)% and \(b)%"
+        }
+    }
+
+    /// Player's recorded guess for the `"Your 15 cards"` results rows (`"--"` when skipped/invalid).
+    static func cardResultGuessLabel(for card: DailyGameCard12619, guess: Int?) -> String {
+        guard let guess, isValidGuess(card, guess: guess) else { return "--" }
+        switch card.kind {
+        case .side:
+            return guess == 1 ? DailyGameCopy12619.sideAboveLabel : DailyGameCopy12619.sideBelowLabel
+        case .versus, .leader:
+            return card.tapOptions.indices.contains(guess)
+                ? (card.tapOptions[guess].short ?? card.tapOptions[guess].label)
+                : "--"
+        case .four:
+            return card.percentOptions.indices.contains(guess)
+                ? "\(card.percentOptions[guess])%"
+                : "--"
+        case .chance:
+            return "\(guess)%"
+        case .count:
+            return "\(guess) of \(card.maxCount ?? 0)"
+        case .duo:
+            let (a, b) = duoParts(guess)
+            return "\(a)% and \(b)%"
+        }
+    }
+
+    /// Resolves a single native `FuturesDetailView` market id from `card.followTargets`,
+    /// mirroring `resolveCardMarketId` in `frontend/lib/guess/engine.ts`.
+    static func resolveCardMarketId(_ card: DailyGameCard12619) -> Int? {
+        let validTargets = card.followTargets.filter { $0.marketId > 0 }
+        guard !validTargets.isEmpty else { return nil }
+
+        if card.kind == .versus || card.kind == .leader {
+            let bestIdx = fullGuess(card)
+            let bestShort = card.tapOptions.indices.contains(bestIdx)
+                ? (card.tapOptions[bestIdx].short ?? card.tapOptions[bestIdx].label)
+                : nil
+            if card.followTargets.indices.contains(bestIdx) {
+                let positional = card.followTargets[bestIdx]
+                if positional.marketId > 0,
+                   bestShort == nil || positional.short.isEmpty || positional.short == bestShort {
+                    return positional.marketId
+                }
+            }
+            if let bestShort,
+               let matched = validTargets.first(where: { $0.short == bestShort }) {
+                return matched.marketId
+            }
+            return validTargets.count == 1 ? validTargets[0].marketId : nil
+        }
+
+        return validTargets.count == 1 ? validTargets[0].marketId : nil
+    }
 }

@@ -190,6 +190,28 @@ enum DailyGameCopy12619 {
 
     static let likedCardsHeading = "Which of these were good? Tap any you liked."
 
+    // MARK: - Your 15 Cards (`#15642` Slice 2)
+    static func yourCardsHeading(count: Int) -> String {
+        "Your \(count) \(count == 1 ? "card" : "cards")"
+    }
+
+    static func yourCardsVisibleCount(visible: Int, total: Int) -> String {
+        "\(visible) of \(total)"
+    }
+
+    static func yourCardsShowAll(total: Int) -> String {
+        "Show all \(total)"
+    }
+
+    static let yourCardsShowFirstThree = "Show first 3"
+    static let yourCardsOpenMarket = "Open market"
+    static let yourCardsYouLabel = "You"
+    static let yourCardsWorldLabel = "World"
+
+    static func yourCardsPoints(_ points: Int) -> String {
+        "\(points) points"
+    }
+
     static func finishedTotalsSummaryLine(yourTotal: Int, pureLuckTotal: Int, maxPoints: Int) -> String {
         let comparison: String
         if yourTotal > pureLuckTotal {
