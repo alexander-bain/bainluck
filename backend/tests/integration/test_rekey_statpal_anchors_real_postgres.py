@@ -373,3 +373,143 @@ class TestApplyRollbackRoundTrip:
         rollback_rekey(cur)
         assert _rows(cur)[ids["bystander"]] == before
         conn.rollback()
+
+
+@needs_postgres
+class TestAnchorTwinLookupScale15604:
+    """#15604 — census + twin lookup UNION shape at realistic table size."""
+
+    def test_census_and_twin_lookup_with_anchors_scale_bound(self, pg_schema):
+        import asyncio
+        import time
+
+        from sqlalchemy import text
+        from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+        from app.tasks.reconcile_unanchored_events import (
+            DEFAULT_STALE_DAYS,
+            UNANCHORED_TAG,
+            _CENSUS_SQL,
+            _TWIN_SQL,
+            reconcile,
+        )
+
+        async def _run():
+            engine = create_async_engine(DB_URL)
+            maker = async_sessionmaker(engine, expire_on_commit=False)
+            try:
+                async with maker() as session:
+                    commence = datetime(2026, 9, 1, 23, 0, tzinfo=timezone.utc)
+                    seen_at = datetime(2026, 8, 24, 12, 0, tzinfo=timezone.utc)
+                    await session.execute(
+                        text(
+                            "INSERT INTO sports (id, key, name, active) "
+                            "VALUES (1, 'baseball_mlb', 'MLB', true)"
+                        )
+                    )
+                    event_rows = [
+                        {
+                            "id": g,
+                            "sport_id": 1,
+                            "home": f"Home {g}",
+                            "away": f"Away {g}",
+                            "commence": commence,
+                            "status": "closed",
+                            "tags": (
+                                f'["{UNANCHORED_TAG}", "provenance:source:polymarket"]'
+                                if g <= 1000
+                                else "[]"
+                            ),
+                            "ext": f"ext-{g}" if g > 1000 else None,
+                            "espn": "espn-scale-1" if g in (1, 1001) else None,
+                        }
+                        for g in range(1, 20001)
+                    ]
+                    await session.execute(
+                        text(
+                            "INSERT INTO events "
+                            "(id, sport_id, home_team_name, away_team_name, "
+                            "commence_time, status, event_tags, external_id, espn_id) "
+                            "VALUES (:id, :sport_id, :home, :away, :commence, "
+                            ":status, CAST(:tags AS jsonb), :ext, :espn)"
+                        ),
+                        event_rows,
+                    )
+                    anchor_rows = (
+                        [
+                            {
+                                "event_id": g + 1,
+                                "source": "polymarket",
+                                "source_id": f"pm-scale-{g}",
+                                "id_kind": "game",
+                                "first_seen_at": seen_at,
+                            }
+                            for g in range(1, 51)
+                        ]
+                        + [
+                            {
+                                "event_id": g + 1001,
+                                "source": "polymarket",
+                                "source_id": f"pm-scale-{g}",
+                                "id_kind": "game",
+                                "first_seen_at": seen_at,
+                            }
+                            for g in range(1, 51)
+                        ]
+                        + [
+                            {
+                                "event_id": g + 2000,
+                                "source": "polymarket",
+                                "source_id": f"pm-bg-{g}",
+                                "id_kind": "game",
+                                "first_seen_at": seen_at,
+                            }
+                            for g in range(1, 1001)
+                        ]
+                    )
+                    await session.execute(
+                        text(
+                            "INSERT INTO event_provider_anchors "
+                            "(event_id, source, source_id, id_kind, first_seen_at) "
+                            "VALUES (:event_id, :source, :source_id, :id_kind, :first_seen_at)"
+                        ),
+                        anchor_rows,
+                    )
+                    await session.commit()
+
+                    await session.execute(text("ANALYZE events"))
+                    await session.execute(text("ANALYZE event_provider_anchors"))
+
+                    t0 = time.monotonic()
+                    census_res = await session.execute(
+                        _CENSUS_SQL,
+                        {
+                            "tag_json": f'["{UNANCHORED_TAG}"]',
+                            "stale_days": DEFAULT_STALE_DAYS,
+                            "lim": 1000,
+                        },
+                    )
+                    census_rows = census_res.mappings().all()
+                    census_s = time.monotonic() - t0
+                    assert len(census_rows) == 1000
+                    assert census_s < 2.0, f"census took {census_s:.3f}s"
+
+                    t1 = time.monotonic()
+                    twin_res = await session.execute(_TWIN_SQL, {"eid": 2})
+                    twin_rows = twin_res.mappings().all()
+                    twin_s = time.monotonic() - t1
+                    assert len(twin_rows) == 1
+                    assert twin_rows[0]["id"] == 1002
+                    assert twin_s < 0.5, f"twin lookup took {twin_s:.3f}s"
+
+                    out = await reconcile(session, apply=False, limit=1000)
+                    assert out["reconciled"] == 51
+                    anchor_drained = [
+                        d for d in out["drained"]
+                        if any(s.startswith("anchor:polymarket:") for s in d["shared_on"])
+                    ]
+                    assert len(anchor_drained) == 50
+            finally:
+                await engine.dispose()
+
+        asyncio.run(_run())

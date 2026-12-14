@@ -219,23 +219,30 @@ _CENSUS_SQL = text(
               WHERE a.event_id = e.id AND a.id_kind = 'game'
            ) AS has_game_anchor,
            (
-             SELECT COUNT(*) FROM events o
-              WHERE o.id <> e.id
-                AND (
-                     (e.external_id IS NOT NULL AND o.external_id = e.external_id)
-                  OR (e.espn_id IS NOT NULL AND o.espn_id = e.espn_id)
-                  OR (e.statpal_fixture_id IS NOT NULL
-                      AND o.statpal_fixture_id = e.statpal_fixture_id)
-                  OR EXISTS (
-                       SELECT 1 FROM event_provider_anchors a1
-                         JOIN event_provider_anchors a2
-                           ON a2.source = a1.source
-                          AND a2.source_id = a1.source_id
-                          AND a2.id_kind = a1.id_kind
-                          AND a2.id_kind = 'game'
-                        WHERE a1.event_id = e.id AND a2.event_id = o.id
-                  )
-                )
+             SELECT COUNT(*) FROM (
+               SELECT o.id FROM events o
+                WHERE o.id <> e.id
+                  AND e.external_id IS NOT NULL AND o.external_id = e.external_id
+               UNION
+               SELECT o.id FROM events o
+                WHERE o.id <> e.id
+                  AND e.espn_id IS NOT NULL AND o.espn_id = e.espn_id
+               UNION
+               SELECT o.id FROM events o
+                WHERE o.id <> e.id
+                  AND e.statpal_fixture_id IS NOT NULL
+                  AND o.statpal_fixture_id = e.statpal_fixture_id
+               UNION
+               SELECT a2.event_id AS id
+                 FROM event_provider_anchors a1
+                 JOIN event_provider_anchors a2
+                   ON a2.source = a1.source
+                  AND a2.source_id = a1.source_id
+                  AND a2.id_kind = a1.id_kind
+                WHERE a1.event_id = e.id
+                  AND a1.id_kind = 'game'
+                  AND a2.event_id <> e.id
+             ) t
            ) AS twin_count,
            CASE WHEN (e.external_id IS NOT NULL OR e.espn_id IS NOT NULL
                       OR e.statpal_fixture_id IS NOT NULL
@@ -320,24 +327,32 @@ _TWIN_SQL = text(
     SELECT o.id, o.external_id, o.espn_id, o.statpal_fixture_id,
            o.home_team_name, o.away_team_name, o.commence_time
       FROM events o
-     WHERE o.id <> :eid
-       AND (
-            (CAST(:external_id AS varchar) IS NOT NULL
-             AND o.external_id = CAST(:external_id AS varchar))
-         OR (CAST(:espn_id AS varchar) IS NOT NULL
-             AND o.espn_id = CAST(:espn_id AS varchar))
-         OR (CAST(:statpal_fixture_id AS varchar) IS NOT NULL
-             AND o.statpal_fixture_id = CAST(:statpal_fixture_id AS varchar))
-         OR EXISTS (
-              SELECT 1 FROM event_provider_anchors a1
-                JOIN event_provider_anchors a2
-                  ON a2.source = a1.source
-                 AND a2.source_id = a1.source_id
-                 AND a2.id_kind = a1.id_kind
-                 AND a2.id_kind = 'game'
-               WHERE a1.event_id = :eid AND a2.event_id = o.id
-         )
-       )
+     WHERE o.id IN (
+       SELECT o1.id FROM events o1
+        WHERE o1.id <> :eid
+          AND CAST(:external_id AS varchar) IS NOT NULL
+          AND o1.external_id = CAST(:external_id AS varchar)
+       UNION
+       SELECT o2.id FROM events o2
+        WHERE o2.id <> :eid
+          AND CAST(:espn_id AS varchar) IS NOT NULL
+          AND o2.espn_id = CAST(:espn_id AS varchar)
+       UNION
+       SELECT o3.id FROM events o3
+        WHERE o3.id <> :eid
+          AND CAST(:statpal_fixture_id AS varchar) IS NOT NULL
+          AND o3.statpal_fixture_id = CAST(:statpal_fixture_id AS varchar)
+       UNION
+       SELECT a2.event_id AS id
+         FROM event_provider_anchors a1
+         JOIN event_provider_anchors a2
+           ON a2.source = a1.source
+          AND a2.source_id = a1.source_id
+          AND a2.id_kind = a1.id_kind
+        WHERE a1.event_id = :eid
+          AND a1.id_kind = 'game'
+          AND a2.event_id <> :eid
+     )
     """
 )
 
@@ -469,8 +484,9 @@ async def reconcile(
                         anchors_by_eid.setdefault(int(ar["event_id"]), set()).add(
                             (str(ar["source"]), str(ar["source_id"]))
                         )
-            except Exception:  # noqa: BLE001 — fail open when anchor table absent in mocks
-                anchors_by_eid = {}
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"anchor lookup for {row.id}: {type(exc).__name__}")
+                continue
             row.game_anchors = anchors_by_eid.get(int(row.id), set())
 
         for twin in twins:

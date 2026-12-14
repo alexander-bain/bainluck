@@ -153,10 +153,19 @@ class _Savepoint:
 class _Session:
     """Answers the census, then the twin lookup. Records every write."""
 
-    def __init__(self, census_rows, twin_rows=None, raise_on_census=False):
+    def __init__(
+        self,
+        census_rows,
+        twin_rows=None,
+        raise_on_census=False,
+        anchor_rows=None,
+        raise_on_anchors=False,
+    ):
         self._census = census_rows
         self._twins = twin_rows or []
         self._raise = raise_on_census
+        self._anchors = anchor_rows or []
+        self._raise_on_anchors = raise_on_anchors
         self.calls = 0
         self.writes: list = []
         self.committed = False
@@ -170,6 +179,10 @@ class _Session:
         if "DELETE FROM events" in sql or "UPDATE " in sql:
             self.writes.append((sql.strip().split("\n")[0], params))
             return _Result([])
+        if "SELECT event_id, source, source_id" in sql:
+            if self._raise_on_anchors:
+                raise RuntimeError("anchor lookup failed")
+            return _Result(self._anchors)
         if self.calls == 1:
             if self._raise:
                 raise RuntimeError("relation \"events\" does not exist")
@@ -330,3 +343,22 @@ class TestGameAnchorsTwinLookup:
         assert may_merge(a, c) is False
         with pytest.raises(UnanchoredMergeRefused):
             assert_mergeable(a, c, context="test")
+
+    @pytest.mark.asyncio
+    async def test_anchor_lookup_failure_records_error_and_skips_row(self):
+        """If the game-anchor lookup raises, record the error and skip the row."""
+        rows = [_Row(id=11, has_game_anchor=True, twin_count=1)]
+        twins = [{
+            "id": 22, "espn_id": None, "external_id": None,
+            "statpal_fixture_id": None, "home_team_name": "Home FC",
+            "away_team_name": "Away FC", "commence_time": None,
+        }]
+        session = _Session(rows, twins, raise_on_anchors=True)
+
+        out = await reconcile(session, apply=True)
+
+        assert out["reconciled"] == 0
+        assert out["drained"] == []
+        assert out["refused"] == []
+        assert any("anchor lookup for 11: RuntimeError" in e for e in out["errors"])
+        assert session.writes == []
