@@ -32277,6 +32277,7 @@ async def _sport_has_open_series_markets(
         compat_tuple,
     )
     mono_now = time.monotonic()
+    lease = None
     if not debug:
         cached = _rf_cache_get(_SERIES_SPORTS_CACHE, cache_key, mono_now)
         if cached is not None:
@@ -32290,11 +32291,7 @@ async def _sport_has_open_series_markets(
         if shared_cached is not None:
             _rf_cache_set(_SERIES_SPORTS_CACHE, cache_key, bool(shared_cached), mono_now)
             return bool(shared_cached)
-    else:
-        _smd = None
 
-    lease = None
-    if not debug and _smd is not None:
         leased_val, lease = await _smd.claim_or_await_series(
             sport_key,
             event_is_finished,
@@ -32327,7 +32324,9 @@ async def _sport_has_open_series_markets(
                 )
         return has_series
     finally:
-        if lease is not None and _smd is not None:
+        if lease is not None:
+            from app.utils import season_market_discovery as _smd
+
             await asyncio.to_thread(_smd.release_build, lease)
 
 
