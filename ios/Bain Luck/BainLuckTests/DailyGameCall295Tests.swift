@@ -557,7 +557,10 @@ final class DailyGameCall295Tests: XCTestCase {
                 window.rootViewController = nil
             }
             let strings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host).joined(separator: " ")
-            XCTAssertTrue(strings.contains("Your Result"), "Expected 'Your Result' after midnight: \(strings)")
+            XCTAssertTrue(
+                strings.contains("You beat Pure Luck.") || strings.contains("Pure Luck wins. Ouch.") || strings.contains("You tied Pure Luck."),
+                "Expected solo result headline after midnight: \(strings)"
+            )
             XCTAssertFalse(strings.contains("Today's Result"), "Must not say 'Today's Result' after midnight: \(strings)")
         }
     }

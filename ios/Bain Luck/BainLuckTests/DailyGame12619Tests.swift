@@ -597,7 +597,10 @@ final class DailyGame12619Tests: XCTestCase {
             )
             let img = h.snapshot()
             let ocr = DailyGameAXTreeCall227.collectScrollAwareStrings(in: h.host)
-            XCTAssertTrue(ocr.contains { $0.contains("Today's Result") }, "Missing finished headline: \(ocr)")
+            XCTAssertTrue(
+                ocr.contains { $0.contains("You beat Pure Luck.") || $0.contains("Pure Luck wins. Ouch.") || $0.contains("You tied Pure Luck.") },
+                "Missing finished headline: \(ocr)"
+            )
             XCTAssertTrue(ocr.contains { $0.contains("Played today") }, "Missing Played today pill: \(ocr)")
             XCTAssertTrue(
                 ocr.contains { $0.contains("New cards in ") && !$0.contains("Pacific") },

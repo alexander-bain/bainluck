@@ -275,10 +275,27 @@ enum DailyGameCopy12619 {
     static let moreDetailsHeading = "More details"
     static let moreDetailsCollapsedHint = "Steps, topics, charts, and everyone"
     static let moreDetailsHideHint = "Hide"
+    static let selfRowLabel = "You"
+    static let pureLuckName = "Pure Luck"
+    static let firstToPlayToday = "You are the first to play today."
     static let groupBoardHeading = "Your group"
     static let newCardsMidnightPacificLine = "New cards at midnight Pacific."
     static let pointsSuffix = "pts"
     static let stepBreakdownHeading = "Step by step"
+
+    /// "Ann", "Ann and Bo", "Ann, Bo and Cy" (matches website `joinNames`).
+    static func joinNames(_ names: [String]) -> String {
+        switch names.count {
+        case 0:
+            return ""
+        case 1:
+            return names[0]
+        case 2:
+            return "\(names[0]) and \(names[1])"
+        default:
+            return "\(names.dropLast().joined(separator: ", ")) and \(names[names.count - 1])"
+        }
+    }
     static let topicBreakdownHeading = "Your numbers by topic"
     static func cardByCardSummaryLine(playerBetter: Int, pureLuckBetter: Int, level: Int) -> String {
         "Card by card: you did better on \(playerBetter), Pure Luck on \(pureLuckBetter), level on \(level)."
