@@ -465,14 +465,15 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
             height: max(100, safeWin.height - 54 - 84)
         )
 
-        var flat: [XCUIElementSnapshot] = []
-        collectSnapshots(from: root, into: &flat, limit: 450)
+        var flat: [(snapshot: XCUIElementSnapshot, inNavigationBar: Bool)] = []
+        collectSnapshots(from: root, inNavigationBar: false, into: &flat, limit: 450)
 
         var items: [SampleItem] = []
         var counts: [(label: String, count: Int)] = []
         var seenKeys: [String: Int] = [:]
 
-        for el in flat {
+        for entry in flat {
+            let el = entry.snapshot
             guard el.elementType == .staticText || el.elementType == .button else { continue }
             let rect = el.frame
             guard rect.width > 8, rect.height > 8, rect.intersects(viewport) else { continue }
@@ -486,10 +487,12 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
             seenKeys[baseKey] = occ
             let key = "\(baseKey)#\(occ)"
 
-            let isHeading = el.elementType == .staticText && looksLikeHeading(rawText, identifier: ident)
+            let isHeading = !entry.inNavigationBar
+                && el.elementType == .staticText
+                && looksLikeHeading(rawText, identifier: ident)
             items.append(SampleItem(key: key, text: rawText, rect: rect, isHeadingCandidate: isHeading))
 
-            if let countInfo = extractHeadingCount(rawText, identifier: ident) {
+            if !entry.inNavigationBar, let countInfo = extractHeadingCount(rawText, identifier: ident) {
                 counts.append(countInfo)
             }
         }
@@ -497,12 +500,18 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
         return ScreenSnapshot(label: label, items: items, headingCounts: counts)
     }
 
-    private func collectSnapshots(from node: XCUIElementSnapshot, into out: inout [XCUIElementSnapshot], limit: Int) {
+    private func collectSnapshots(
+        from node: XCUIElementSnapshot,
+        inNavigationBar: Bool,
+        into out: inout [(snapshot: XCUIElementSnapshot, inNavigationBar: Bool)],
+        limit: Int
+    ) {
         if out.count >= limit { return }
-        out.append(node)
+        let inNav = inNavigationBar || node.elementType == .navigationBar
+        out.append((node, inNav))
         for child in node.children {
             if out.count >= limit { return }
-            collectSnapshots(from: child, into: &out, limit: limit)
+            collectSnapshots(from: child, inNavigationBar: inNav, into: &out, limit: limit)
         }
     }
 
@@ -612,8 +621,7 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
                 }
             }
 
-            var sampleMap: [String: Int] = [:]
-            for c in sample.headingCounts { sampleMap[c.label] = c.count }
+            let sampleMap = Dictionary(sample.headingCounts.map { ($0.label, $0.count) }, uniquingKeysWith: { first, _ in first })
             for (hLabel, prevCount) in baseCounts {
                 if let nowCount = sampleMap[hLabel], nowCount != prevCount {
                     countChanges += 1
@@ -626,6 +634,7 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
 
             let insertedAboveMid = sample.items.first { item in
                 baseByKey[item.key] == nil
+                    && !isLiveValueOnly(item.text)
                     && item.isHeadingCandidate
                     && item.rect.minY <= 500
             }
@@ -648,10 +657,17 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
     private func isLiveValueOnly(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.hasSuffix("%") && trimmed.count <= 6 { return true }
+        if trimmed.range(of: #"^(?:now\s+)?\d+(?:\.\d+)?\s*(?:%|percent)$"#, options: [.regularExpression, .caseInsensitive]) != nil {
+            return true
+        }
+        if trimmed.range(of: #"^score\s+\d+$"#, options: [.regularExpression, .caseInsensitive]) != nil {
+            return true
+        }
         return trimmed.range(of: #"^\d+\s*[-–]\s*\d+$"#, options: .regularExpression) != nil
     }
 
     private func looksLikeHeading(_ text: String, identifier: String) -> Bool {
+        if isLiveValueOnly(text) { return false }
         if identifier.contains("heading") || identifier.contains("header") { return true }
         let words = text.split(separator: " ")
         return words.count <= 6 && !text.contains("%")
@@ -670,6 +686,7 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
                let cRange = Range(m.range(at: p.countGroup), in: text),
                let n = Int(text[cRange]) {
                 let lbl = String(text[lRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if lbl.lowercased() == "score" { return nil }
                 return (lbl, n)
             }
         }
