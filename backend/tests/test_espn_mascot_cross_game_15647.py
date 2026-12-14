@@ -24,7 +24,7 @@ def test_bare_mascot_is_excluded_when_display_and_location_present():
 
 
 def test_unanchored_kentucky_vs_sdsu_does_not_match_abilene_christian_vs_south_dakota():
-    kickoff = datetime(2026, 11, 28, 20, 30, tzinfo=timezone.utc)
+    kickoff = datetime(2025, 11, 28, 20, 30, tzinfo=timezone.utc)
     our_event = SimpleNamespace(
         id=15348584,
         espn_id=None,
@@ -38,7 +38,7 @@ def test_unanchored_kentucky_vs_sdsu_does_not_match_abilene_christian_vs_south_d
     )
     wrong_espn = SimpleNamespace(
         espn_id="401918545",
-        date=datetime(2026, 11, 28, 16, 0, tzinfo=timezone.utc),
+        date=datetime(2025, 11, 28, 16, 0, tzinfo=timezone.utc),
         home_team=_espn_team("Abilene Christian Wildcats", "Abilene Christian", "Wildcats", "Abilene Christian"),
         away_team=_espn_team("South Dakota Coyotes", "South Dakota", "Coyotes", "South Dakota"),
     )
@@ -50,7 +50,7 @@ def test_unanchored_kentucky_vs_sdsu_does_not_match_abilene_christian_vs_south_d
 
 
 def test_real_kentucky_vs_sdsu_still_matches():
-    kickoff = datetime(2026, 11, 28, 20, 30, tzinfo=timezone.utc)
+    kickoff = datetime(2025, 11, 28, 20, 30, tzinfo=timezone.utc)
     our_event = SimpleNamespace(
         id=15355499,
         espn_id=None,
