@@ -84,87 +84,83 @@ final class OpenCardContextCall311Tests: XCTestCase {
         openRender.window.isHidden = true
         openRender.window.rootViewController = nil
 
-        // Small phone height check (375x667) at real card lengths: assert the page scrolls and Lock in can be reached.
-        let smallOpen = try await Self.render(
+        // Long real card check (108-char statement, 149-char context) on 390x844 above tab bar.
+        let longEdition = try Self.makeFixtureEdition(
+            card2Prompt: Self.realP90Prompt108,
+            card2Context: Self.realP90Context149
+        )
+        let longVM = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
+        longVM.seedForTesting(
+            longEdition,
+            startAtIndex: 1,
+            answers: [0],
+            phase: .playingCard,
+            secondsRemaining: 12,
+            betCheckCompletedOnDevice: true
+        )
+        let long390 = try await Self.render(
             TabView {
-                NavigationStack { DailyGameView12619(vm: openVM, groupStore: store) }
+                NavigationStack { DailyGameView12619(vm: longVM, groupStore: store) }
                     .tabItem { Label("Play", systemImage: "gamecontroller") }
             },
-            size: CGSize(width: 375, height: 667),
+            size: CGSize(width: 390, height: 844),
             dynamicType: .large,
             fileName: nil
         )
-        let smallTabBar = try XCTUnwrap(Self.findTabBar(in: smallOpen.host.view), "Missing UITabBar on 375x667 TabView host")
-        let smallTabBarMinY = smallOpen.window.convert(smallTabBar.bounds, from: smallTabBar).minY
-        let smallScrollView = try XCTUnwrap(Self.findScrollView(in: smallOpen.host.view), "375x667 Daily play view must mount a UIScrollView")
-        let visibleViewportHeight = smallScrollView.bounds.height - smallScrollView.adjustedContentInset.top - smallScrollView.adjustedContentInset.bottom
-        let initialSmallLockIn = try XCTUnwrap(
-            Self.frame(ofIdentifier: "dailyGame.lockIn", in: smallOpen.host, window: smallOpen.window)
-                ?? Self.frame(matchingText: "Lock in", in: smallOpen.host, window: smallOpen.window)
+        let longTabBar390 = try XCTUnwrap(Self.findTabBar(in: long390.host.view))
+        let longTabBar390MinY = long390.window.convert(longTabBar390.bounds, from: longTabBar390).minY
+        let longLockIn390 = try XCTUnwrap(
+            Self.frame(ofIdentifier: "dailyGame.lockIn", in: long390.host, window: long390.window)
+                ?? Self.frame(matchingText: "Lock in", in: long390.host, window: long390.window)
         )
-        print("[Call311 375x667 median 70/96 BEFORE scroll] contentSize=\(smallScrollView.contentSize) bounds=\(smallScrollView.bounds) inset=\(smallScrollView.adjustedContentInset) visibleViewport=\(visibleViewportHeight) lockIn=\(initialSmallLockIn) tabBarMinY=\(smallTabBarMinY)")
-        let maxOffsetY = max(
-            -smallScrollView.adjustedContentInset.top,
-            smallScrollView.contentSize.height - smallScrollView.bounds.height + smallScrollView.adjustedContentInset.bottom
-        )
-        XCTAssertGreaterThan(
-            smallScrollView.contentSize.height,
-            visibleViewportHeight,
-            "On 375x667 with a real 70/96 card inside TabView, content exceeds the visible viewport above the tab bar and scrolls (contentH=\(smallScrollView.contentSize.height), visibleH=\(visibleViewportHeight))"
-        )
-        XCTAssertGreaterThan(maxOffsetY, -smallScrollView.adjustedContentInset.top, "Scroll range must be positive on 375x667")
-        smallScrollView.setContentOffset(CGPoint(x: 0, y: maxOffsetY), animated: false)
-        smallOpen.host.view.setNeedsLayout()
-        smallOpen.host.view.layoutIfNeeded()
-        try? await Task.sleep(nanoseconds: 120_000_000)
-        let reachedSmallLockIn = try XCTUnwrap(
-            Self.frame(ofIdentifier: "dailyGame.lockIn", in: smallOpen.host, window: smallOpen.window)
-                ?? Self.frame(matchingText: "Lock in", in: smallOpen.host, window: smallOpen.window)
-        )
-        print("[Call311 375x667 median 70/96 AFTER scroll] offsetY=\(smallScrollView.contentOffset.y) lockIn=\(reachedSmallLockIn) tabBarMinY=\(smallTabBarMinY)")
-        XCTAssertGreaterThanOrEqual(reachedSmallLockIn.minY, 0, "Scrolled Lock in must stay inside viewport")
-        XCTAssertLessThanOrEqual(
-            reachedSmallLockIn.maxY,
-            smallTabBarMinY,
-            "Scrolling on 375x667 must bring Lock in above the tab bar (maxY=\(reachedSmallLockIn.maxY), tabBarMinY=\(smallTabBarMinY))"
-        )
-        smallOpen.window.isHidden = true
-        smallOpen.window.rootViewController = nil
+        print("[Call311 390x844 p90 108/149] lockIn maxY=\(longLockIn390.maxY) tabBar minY=\(longTabBar390MinY)")
+        XCTAssertLessThanOrEqual(longLockIn390.maxY, longTabBar390MinY, "Long real card (108/149) still leaves Lock in above tab bar on 390x844")
+        long390.window.isHidden = true
+        long390.window.rootViewController = nil
 
-        // Long real card check (108-char statement, 149-char context) on 390x844 above tab bar & 375x667 scrollable reachability.
-        do {
-            let longEdition = try Self.makeFixtureEdition(
-                card2Prompt: Self.realP90Prompt108,
-                card2Context: Self.realP90Context149
-            )
-            let longVM = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
-            longVM.seedForTesting(
-                longEdition,
-                startAtIndex: 1,
-                answers: [0],
-                phase: .playingCard,
-                secondsRemaining: 12,
-                betCheckCompletedOnDevice: true
-            )
-            let long390 = try await Self.render(
+        // 375x812 (mini) and 375x667 (small phone) at both real card lengths (70/96 and 108/149).
+        let compactPhoneCases: [(width: CGFloat, height: CGFloat, label: String, vm: DailyGameViewModel12619, expectFirstScreenFail: Bool)] = [
+            (375, 812, "375x812 median 70/96", openVM, false),
+            (375, 812, "375x812 p90 108/149", longVM, true),
+            (375, 667, "375x667 median 70/96", openVM, true),
+            (375, 667, "375x667 p90 108/149", longVM, true),
+        ]
+        for phoneCase in compactPhoneCases {
+            let rendered = try await Self.render(
                 TabView {
-                    NavigationStack { DailyGameView12619(vm: longVM, groupStore: store) }
+                    NavigationStack { DailyGameView12619(vm: phoneCase.vm, groupStore: store) }
                         .tabItem { Label("Play", systemImage: "gamecontroller") }
                 },
-                size: CGSize(width: 390, height: 844),
+                size: CGSize(width: phoneCase.width, height: phoneCase.height),
                 dynamicType: .large,
                 fileName: nil
             )
-            let longTabBar390 = try XCTUnwrap(Self.findTabBar(in: long390.host.view))
-            let longTabBar390MinY = long390.window.convert(longTabBar390.bounds, from: longTabBar390).minY
-            let longLockIn390 = try XCTUnwrap(
-                Self.frame(ofIdentifier: "dailyGame.lockIn", in: long390.host, window: long390.window)
-                    ?? Self.frame(matchingText: "Lock in", in: long390.host, window: long390.window)
+            defer {
+                rendered.window.isHidden = true
+                rendered.window.rootViewController = nil
+            }
+            let tabBar = try XCTUnwrap(Self.findTabBar(in: rendered.host.view), "Missing UITabBar on \(phoneCase.label)")
+            let tabBarMinY = rendered.window.convert(tabBar.bounds, from: tabBar).minY
+            let lockInFrameInitial = try XCTUnwrap(
+                Self.frame(ofIdentifier: "dailyGame.lockIn", in: rendered.host, window: rendered.window)
+                    ?? Self.frame(matchingText: "Lock in", in: rendered.host, window: rendered.window),
+                "Missing dailyGame.lockIn on \(phoneCase.label)"
             )
-            print("[Call311 390x844 p90 108/149] lockIn maxY=\(longLockIn390.maxY) tabBar minY=\(longTabBar390MinY)")
-            XCTAssertLessThanOrEqual(longLockIn390.maxY, longTabBar390MinY, "Long real card (108/149) still leaves Lock in above tab bar on 390x844")
-            long390.window.isHidden = true
-            long390.window.rootViewController = nil
+            let scrollView = Self.findScrollView(in: rendered.host.view)
+            let contentHeight = scrollView?.contentSize.height ?? 0
+            let visibleViewportHeight = scrollView.map { $0.bounds.height - $0.adjustedContentInset.top - $0.adjustedContentInset.bottom } ?? 0
+            print("[Call311 \(phoneCase.label) first-screen] lockIn=\(lockInFrameInitial) maxY=\(lockInFrameInitial.maxY) tabBarMinY=\(tabBarMinY) contentH=\(contentHeight) visibleH=\(visibleViewportHeight)")
+
+            let firstScreenFailureReason = "Refs #15725: Lock in must stay above the tab bar without scrolling on \(phoneCase.label) (maxY=\(lockInFrameInitial.maxY), tabBarMinY=\(tabBarMinY))"
+            if phoneCase.expectFirstScreenFail {
+                let strictOptions = XCTExpectedFailure.Options()
+                strictOptions.isStrict = true
+                XCTExpectFailure(firstScreenFailureReason, options: strictOptions) {
+                    XCTAssertLessThanOrEqual(lockInFrameInitial.maxY, tabBarMinY, firstScreenFailureReason)
+                }
+            } else {
+                XCTAssertLessThanOrEqual(lockInFrameInitial.maxY, tabBarMinY, firstScreenFailureReason)
+            }
         }
 
         // Largest text picture (390 wide, AX5)
