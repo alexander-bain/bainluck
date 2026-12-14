@@ -580,6 +580,59 @@ final class DailyGamePublicBoard12619Tests: XCTestCase {
         XCTAssertTrue(flat.contains("You"), "Reader's row must say 'You' on entryId 42: \(flat)")
     }
 
+    func testPureLuckRowHasRandomPillAndNoRankNumberOnPublicBoard() async throws {
+        let board = DailyGamePublicBoardResponse12619(
+            day: "2026-12-08",
+            editionCode: "ED-TEST",
+            totalCount: 2,
+            page: 1,
+            pageSize: 20,
+            totalPages: 1,
+            entries: [
+                DailyGamePublicBoardEntry12619(entryId: 101, rank: 1, nickname: "Maya", points: 165, stepPoints: [50, 50, 65], stepLabels: ["5 of 5", "5 of 5", "65 pts"], totalTimeSeconds: 40),
+                DailyGamePublicBoardEntry12619(entryId: 102, rank: 2, nickname: "Devon", points: 95, stepPoints: [30, 30, 35], stepLabels: ["3 of 5", "3 of 5", "35 pts"], totalTimeSeconds: 44),
+            ],
+            me: DailyGamePublicBoardEntry12619(entryId: 102, rank: 2, nickname: "Devon", points: 95, stepPoints: [30, 30, 35], stepLabels: ["3 of 5", "3 of 5", "35 pts"], totalTimeSeconds: 44),
+            pureLuck: DailyGamePublicBoardPureLuck12619(
+                nickname: "Pure Luck",
+                isPureLuck: true,
+                rank: 3,
+                points: 124,
+                stepPoints: [40, 50, 34],
+                stepLabels: ["4 of 5", "2 of 5", "34 pts"],
+                totalTimeSeconds: 0
+            )
+        )
+        let vm = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in board })
+        await vm.load(day: "2026-12-08", page: 1, entryId: 102)
+        let rendered = Self.renderPhoneFittingView(
+            DailyGamePublicBoardCard12619(
+                vm: vm,
+                currentPlayerEntryId: 102,
+                onPageChange: { _ in },
+                onRetry: {}
+            )
+            .padding(16)
+            .background(DS.surface),
+            width: 390,
+            style: .light,
+            dynamicType: .large,
+            contentSize: .large
+        )
+        let flat = rendered.strings.joined(separator: " ")
+        XCTAssertTrue(flat.contains("Pure Luck"), "Missing Pure Luck row: \(flat)")
+        XCTAssertTrue(flat.contains("Random"), "Missing Random pill on Pure Luck row: \(flat)")
+        XCTAssertFalse(flat.contains("#3"), "Pure Luck must never display a rank number (#3) on Everyone today: \(flat)")
+        XCTAssertTrue(flat.contains("Maya") && flat.contains("#1") && flat.contains("You") && flat.contains("#2"), "Human rows keep rank subtitles: \(flat)")
+        XCTAssertTrue(try DailyGameAXTreeCall227.drawnEllipsisLines(in: rendered.image).isEmpty)
+        if let outDir = ProcessInfo.processInfo.environment["EXPORT_PUBLIC_BOARD_DIR"]
+            ?? ProcessInfo.processInfo.environment["TEST_RUNNER_EXPORT_PUBLIC_BOARD_DIR"] {
+            try FileManager.default.createDirectory(atPath: outDir, withIntermediateDirectories: true)
+            let url = URL(fileURLWithPath: outDir).appendingPathComponent("public-board-pure-luck-no-rank-390.png")
+            try XCTUnwrap(rendered.image.pngData()).write(to: url)
+        }
+    }
+
     private static func renderPhoneFittingView<V: View>(
         _ view: V,
         width: CGFloat,
