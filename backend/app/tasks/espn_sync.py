@@ -200,11 +200,12 @@ def get_espn_name_variants(espn_team) -> list[str]:
     # exist and differ from `name`, e.g. display_name="Abilene Christian Wildcats",
     # location="Abilene Christian", name="Wildcats") must not match another
     # school sharing the same mascot via suffix containment (#15647).
-    include_name = not (
-        display and location and name and name != display and name != location
-    )
+    candidates = [display, short]
+    if not (display and location and name and name != display and name != location):
+        candidates.append(name)
+    candidates.append(location)
     variants = []
-    for v in (display, short, name if include_name else None, location):
+    for v in candidates:
         if v and v not in variants:
             variants.append(v)
     return variants
