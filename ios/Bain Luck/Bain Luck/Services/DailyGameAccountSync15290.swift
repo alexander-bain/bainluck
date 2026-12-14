@@ -768,10 +768,6 @@ nonisolated struct DailyGameMyStats15594: Decodable, Equatable, Sendable {
 
     var formattedAverageScore: String {
         guard let averageScore, averageScore.isFinite else { return "--" }
-        let rounded = (averageScore * 10.0).rounded() / 10.0
-        if rounded.truncatingRemainder(dividingBy: 1.0) == 0 {
-            return String(Int(rounded))
-        }
-        return String(format: "%.1f", rounded)
+        return String(Int(averageScore.rounded()))
     }
 }

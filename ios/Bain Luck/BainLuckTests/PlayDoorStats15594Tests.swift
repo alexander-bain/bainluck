@@ -93,7 +93,7 @@ final class PlayDoorStats15594Tests: XCTestCase {
         XCTAssertEqual(stats.bestStreak, 5)
         XCTAssertEqual(stats.bestScore, 264)
         XCTAssertEqual(stats.formattedBestScore, "264")
-        XCTAssertEqual(stats.formattedAverageScore, "218.5")
+        XCTAssertEqual(stats.formattedAverageScore, "219")
         XCTAssertFalse(stats.isSparseTopicSample)
 
         // Topics with >= 5 cards sort first (Weather 0.875, then Sports 20 cards / Culture 10 cards at 0.8);
@@ -411,7 +411,7 @@ final class PlayDoorStats15594Tests: XCTestCase {
                 "Best score",
                 "264",
                 "Average",
-                "218.5",
+                "219",
                 "What you are good at",
                 "Weather",
                 "88% (14 of 16)",
@@ -437,7 +437,7 @@ final class PlayDoorStats15594Tests: XCTestCase {
                 "Best score",
                 "264",
                 "Average",
-                "218.5",
+                "219",
                 "Weather",
                 "88% (14 of 16)",
                 "Sports",

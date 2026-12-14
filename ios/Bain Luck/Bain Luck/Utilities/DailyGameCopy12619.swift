@@ -226,10 +226,54 @@ enum DailyGameCopy12619 {
         isTodaysDaily ? finishedTitle : finishedEarlierTitle
     }
     static let finishedSubtitle = "All 15 cards finished"
-    // Draft D4: say on the finished Daily when new cards arrive.
+    // #15642 Slice 1: whole-hours countdown (never a time zone).
+    static func hoursUntilNextDailyCards(now: Date = Date()) -> String {
+        let pacific = DailyGameReturnPing12619.pacificTimeZone
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = pacific
+        let hour = calendar.component(.hour, from: now)
+        let minute = calendar.component(.minute, from: now)
+        let minutesRemaining = max(1, 24 * 60 - (hour * 60 + minute))
+        let hours = max(1, Int((Double(minutesRemaining) / 60.0).rounded()))
+        return hours == 1 ? "New cards in 1 hour." : "New cards in \(hours) hours."
+    }
+
+    static func pureLuckBeatSentence(pack: DailyGamePack12619, targetScore: Int) -> String {
+        let n = DailyGameScoring12619.pureLuckBeatChancePerHundred(pack: pack, targetScore: targetScore)
+        if n <= 0 {
+            return "Pure Luck beats \(targetScore) less than once in 100."
+        }
+        return "Pure Luck beats \(targetScore) about \(n) \(n == 1 ? "time" : "times") in 100."
+    }
+
+    static func challengeSendFriendSubtitle(score: Int) -> String {
+        "Same 15 cards. A friend tries to beat \(score)."
+    }
+
+    static let moreDetailsHeading = "More details"
+    static let moreDetailsCollapsedHint = "Steps, topics, charts, and everyone"
+    static let moreDetailsHideHint = "Hide"
+    static let selfRowLabel = "You"
+    static let pureLuckName = "Pure Luck"
+    static let firstToPlayToday = "You are the first to play today."
+    static let groupBoardHeading = "Your group"
     static let newCardsMidnightPacificLine = "New cards at midnight Pacific."
     static let pointsSuffix = "pts"
     static let stepBreakdownHeading = "Step by step"
+
+    /// "Ann", "Ann and Bo", "Ann, Bo and Cy" (matches website `joinNames`).
+    static func joinNames(_ names: [String]) -> String {
+        switch names.count {
+        case 0:
+            return ""
+        case 1:
+            return names[0]
+        case 2:
+            return "\(names[0]) and \(names[1])"
+        default:
+            return "\(names.dropLast().joined(separator: ", ")) and \(names[names.count - 1])"
+        }
+    }
     static let topicBreakdownHeading = "Your numbers by topic"
     static func cardByCardSummaryLine(playerBetter: Int, pureLuckBetter: Int, level: Int) -> String {
         "Card by card: you did better on \(playerBetter), Pure Luck on \(pureLuckBetter), level on \(level)."
@@ -377,7 +421,34 @@ enum DailyGameCopy12619 {
     static let crownOfferError = "Couldn't switch the app icon right now."
 
     // MARK: - Public Board (`GET /api/guess/board`)
-    static let publicBoardHeading = "Everyone who played today"
+    static let publicBoardHeading = "Everyone today"
+    static let yourGroupRowPill = "your group"
+
+    static func publicBoardHeading(isToday: Bool, dayPT: String?) -> String {
+        if isToday { return publicBoardHeading }
+        if let dayPT, !dayPT.isEmpty {
+            return "Everyone on \(formattedBoardDay(dayPT))"
+        }
+        return publicBoardHeading
+    }
+
+    static func formattedBoardDay(_ dayPT: String) -> String {
+        let pacific = DailyGameReturnPing12619.pacificTimeZone
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = pacific
+        let parser = DateFormatter()
+        parser.calendar = calendar
+        parser.timeZone = pacific
+        parser.locale = Locale(identifier: "en_US_POSIX")
+        parser.dateFormat = "yyyy-MM-dd"
+        guard let date = parser.date(from: dayPT) else { return dayPT }
+        let out = DateFormatter()
+        out.calendar = calendar
+        out.timeZone = pacific
+        out.locale = Locale(identifier: "en_US")
+        out.dateFormat = "MMM d"
+        return out.string(from: date)
+    }
     static let publicBoardSheetTitle = "Today's board"
     static let publicBoardSeeButton = "See today's board"
     static let publicBoardHideButton = "Hide today's board"

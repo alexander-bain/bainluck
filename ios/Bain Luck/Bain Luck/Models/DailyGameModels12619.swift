@@ -431,6 +431,63 @@ enum DailyGameScoring12619 {
         }
     }
 
+    /// Exact deterministic probability (0...100, rounded to whole times per 100) that a
+    /// uniformly random player ("Pure Luck") finishes strictly ahead of `targetScore` on `pack`.
+    static func pureLuckBeatChancePerHundred(pack: DailyGamePack12619, targetScore: Int) -> Int {
+        guard !pack.cards.isEmpty else { return 0 }
+        var dist: [Int: Double] = [0: 1.0]
+        for card in pack.cards {
+            var cardDist: [Int: Double] = [:]
+            if isTap(card) {
+                let count = max(1, optionCount(card))
+                let p = 1.0 / Double(count)
+                for guess in 0..<count {
+                    let pts = pointsFor(card, guess: guess)
+                    cardDist[pts, default: 0] += p
+                }
+            } else if card.kind == .duo {
+                var firstDist: [Int: Double] = [:]
+                var secondDist: [Int: Double] = [:]
+                let pSingle = 1.0 / 101.0
+                let a1 = card.parts.indices.contains(0) ? (card.parts[0].answer ?? card.parts[0].percent ?? 0) : 0
+                let a2 = card.parts.indices.contains(1) ? (card.parts[1].answer ?? card.parts[1].percent ?? 0) : 0
+                for g in 0...100 {
+                    let p1 = max(0, fullSliderPoints - abs(g - a1))
+                    let p2 = max(0, fullSliderPoints - abs(g - a2))
+                    firstDist[p1, default: 0] += pSingle
+                    secondDist[p2, default: 0] += pSingle
+                }
+                for (p1, w1) in firstDist {
+                    for (p2, w2) in secondDist {
+                        let pts = Int((Double(p1 + p2) / 2.0).rounded())
+                        cardDist[pts, default: 0] += w1 * w2
+                    }
+                }
+            } else {
+                let upper = maxGuess(card)
+                let count = upper + 1
+                let p = 1.0 / Double(count)
+                for guess in 0...upper {
+                    let pts = pointsFor(card, guess: guess)
+                    cardDist[pts, default: 0] += p
+                }
+            }
+            var nextDist: [Int: Double] = [:]
+            nextDist.reserveCapacity(dist.count * max(1, cardDist.count))
+            for (totalSoFar, wTotal) in dist {
+                for (pts, wCard) in cardDist {
+                    nextDist[totalSoFar + pts, default: 0] += wTotal * wCard
+                }
+            }
+            dist = nextDist
+        }
+        var beatProb = 0.0
+        for (score, prob) in dist where score > targetScore {
+            beatProb += prob
+        }
+        return min(100, max(0, Int((beatProb * 100.0).rounded())))
+    }
+
     static func sliderPoints(miss: Int, step: Int) -> Int {
         max(0, fullSliderPoints - step * miss)
     }

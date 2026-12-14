@@ -561,7 +561,8 @@ final class DailyGameScoreCurve704ATests: XCTestCase {
                         store: store,
                         tracker: tracker,
                         submitter: { _, _ in throw URLError(.cannotLoadFromNetwork) }
-                    )
+                    ),
+                    initialMoreDetailsExpanded15642: true
                 )
             }
             .frame(width: 390, height: 844, alignment: .top)
@@ -606,7 +607,7 @@ final class DailyGameScoreCurve704ATests: XCTestCase {
                 try await Task.sleep(nanoseconds: 20_000_000)
             }
 
-            let loadingBackFrame = try XCTUnwrap(Self.accessibilityFrame(matchingText: DailyGameCopy12619.backTomorrowPrompt, in: host))
+            let loadingBackFrame = try XCTUnwrap(Self.accessibilityFrame(matchingText: DailyGameCopy12619.publicBoardHeading, in: host))
             XCTAssertFalse(Self.accessibilityText(in: host).contains("Pure Luck played today's game 10,000 times."))
             if let outDir = ProcessInfo.processInfo.environment["BUILDER_C_EXPORT_704A_PLACEHOLDER_DIR"], !outDir.isEmpty {
                 let dirURL = URL(fileURLWithPath: outDir, isDirectory: true)
@@ -637,13 +638,7 @@ final class DailyGameScoreCurve704ATests: XCTestCase {
                 try await Task.sleep(nanoseconds: 20_000_000)
             }
 
-            let loadedBackFrame = try XCTUnwrap(Self.accessibilityFrame(matchingText: DailyGameCopy12619.backTomorrowPrompt, in: host))
-            let loadedCurveText = try XCTUnwrap(
-                Self.firstAccessibilityText(matching: "Pure Luck played today's game 10,000 times.", in: host),
-                "Missing Pure Luck count sentence in loaded view: \(Self.accessibilityText(in: host))"
-            )
-            XCTAssertFalse(loadedCurveText.contains("%"), "Loaded Pure Luck curve line must omit %: \(loadedCurveText)")
-            XCTAssertFalse(loadedCurveText.localizedCaseInsensitiveContains("random"), "Loaded Pure Luck curve line must omit 'random': \(loadedCurveText)")
+            let loadedBackFrame = try XCTUnwrap(Self.accessibilityFrame(matchingText: DailyGameCopy12619.publicBoardHeading, in: host))
             XCTAssertFalse(Self.accessibilityText(in: host).localizedCaseInsensitiveContains("random games"))
             if let outDir = ProcessInfo.processInfo.environment["BUILDER_C_EXPORT_704A_PLACEHOLDER_DIR"], !outDir.isEmpty {
                 let dirURL = URL(fileURLWithPath: outDir, isDirectory: true)
@@ -698,7 +693,8 @@ final class DailyGameScoreCurve704ATests: XCTestCase {
                         store: store,
                         tracker: tracker,
                         submitter: { _, _ in throw URLError(.cannotLoadFromNetwork) }
-                    )
+                    ),
+                    initialMoreDetailsExpanded15642: true
                 )
             }
             .frame(width: 390, height: 844, alignment: .top)
@@ -742,7 +738,7 @@ final class DailyGameScoreCurve704ATests: XCTestCase {
                 host.view.layoutIfNeeded()
                 try await Task.sleep(nanoseconds: 20_000_000)
             }
-            let loadingBackFrame = try XCTUnwrap(Self.accessibilityFrame(matchingText: DailyGameCopy12619.backTomorrowPrompt, in: host))
+            let loadingBackFrame = try XCTUnwrap(Self.accessibilityFrame(matchingText: DailyGameCopy12619.publicBoardHeading, in: host))
 
             switch outcome {
             case .success(let resp):
@@ -764,7 +760,7 @@ final class DailyGameScoreCurve704ATests: XCTestCase {
                 try await Task.sleep(nanoseconds: 20_000_000)
             }
 
-            let collapsedBackFrame = try XCTUnwrap(Self.accessibilityFrame(matchingText: DailyGameCopy12619.backTomorrowPrompt, in: host))
+            let collapsedBackFrame = try XCTUnwrap(Self.accessibilityFrame(matchingText: DailyGameCopy12619.publicBoardHeading, in: host))
             XCTAssertFalse(Self.accessibilityText(in: host).contains("Pure Luck played today's game 10,000 times."))
             XCTAssertLessThan(
                 collapsedBackFrame.minY,
