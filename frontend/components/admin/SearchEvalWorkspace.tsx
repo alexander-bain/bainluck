@@ -2,10 +2,16 @@
 
 import {
   NOTHING_FITS_LABEL,
+  NO_CARDS_FOUND_COPY,
   UNCLEAR_LABEL,
+  cardKindLabel,
+  extractOutcomeCounts,
+  formatCardMetaLine,
   formatHeadlineShare,
+  formatPassDay,
   groupLabel,
   orderedGroupEntries,
+  visibleCardOutcomes,
   type SearchEvalAnswer,
   type SearchEvalItem,
   type SearchEvalScoresResponse,
@@ -22,7 +28,10 @@ export interface SearchEvalWorkspaceProps {
   onRetryLoad: () => void;
   total: number;
   gradedCount: number;
+  passDay?: string | null;
   currentItem: SearchEvalItem | null;
+  canGoBack: boolean;
+  onBackOne: () => void;
   submitting: boolean;
   submitError: string | null;
   onSubmitAnswer: (answer: SearchEvalAnswer, chosenCardId?: string | null) => void;
@@ -43,7 +52,10 @@ export default function SearchEvalWorkspace({
   onRetryLoad,
   total,
   gradedCount,
+  passDay,
   currentItem,
+  canGoBack,
+  onBackOne,
   submitting,
   submitError,
   onSubmitAnswer,
@@ -57,9 +69,11 @@ export default function SearchEvalWorkspace({
   const safeTotal = Math.max(total, 0);
   const safeGraded = Math.min(Math.max(gradedCount, 0), safeTotal || gradedCount);
   const pctDone = safeTotal > 0 ? Math.min(100, Math.round((safeGraded / safeTotal) * 100)) : 0;
+  const allComplete = safeTotal > 0 && safeGraded >= safeTotal;
+  const passDayLabel = formatPassDay(passDay);
 
   return (
-    <div className="min-h-screen bg-surface-deep px-4 pt-5 pb-24">
+    <div className="min-h-screen bg-surface-deep px-4 pt-5 pb-36">
       <div className="mx-auto max-w-md space-y-4">
         <div className="flex items-start justify-between gap-3">
           <div>
@@ -107,6 +121,9 @@ export default function SearchEvalWorkspace({
           </div>
         ) : tab === "totals" ? (
           <TotalsPanel
+            allComplete={allComplete}
+            gradedCount={safeGraded}
+            total={safeTotal}
             scores={scores}
             loading={scoresLoading}
             error={scoresError}
@@ -118,11 +135,24 @@ export default function SearchEvalWorkspace({
           <div className="space-y-4">
             {safeTotal > 0 && (
               <div className="bg-surface-card border border-surface-border rounded-xl p-3 space-y-2">
-                <div className="flex items-center justify-between text-xs text-text-secondary">
+                <div className="flex items-center justify-between gap-2 text-xs text-text-secondary">
                   <span data-testid="search-eval-progress">
-                    {safeGraded} of {safeTotal} graded
+                    {safeGraded} of {safeTotal} answered
                   </span>
-                  <span className="font-medium text-text-primary">{pctDone}%</span>
+                  <div className="flex items-center gap-2">
+                    {canGoBack && (
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={onBackOne}
+                        data-testid="search-eval-back-one"
+                        className="min-h-[36px] px-2.5 rounded-md border border-surface-border bg-surface-elevated text-xs font-medium text-text-primary hover:bg-surface-hover disabled:opacity-50"
+                      >
+                        Back one
+                      </button>
+                    )}
+                    <span className="font-medium text-text-primary">{pctDone}%</span>
+                  </div>
                 </div>
                 <div className="w-full h-1.5 rounded-full bg-surface-elevated overflow-hidden">
                   <div
@@ -164,17 +194,29 @@ export default function SearchEvalWorkspace({
                 <p className="text-sm text-text-secondary">
                   Every search in this 200-search set has an answer saved.
                 </p>
-                <button
-                  type="button"
-                  onClick={() => onTabChange("totals")}
-                  className="min-h-[44px] px-4 rounded-lg bg-accent-brand text-text-inverse text-sm font-medium"
-                >
-                  View totals
-                </button>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onTabChange("totals")}
+                    className="min-h-[44px] px-4 rounded-lg bg-accent-brand text-text-inverse text-sm font-medium"
+                  >
+                    View totals
+                  </button>
+                  {canGoBack && (
+                    <button
+                      type="button"
+                      onClick={onBackOne}
+                      data-testid="search-eval-back-one-done"
+                      className="min-h-[44px] px-4 rounded-lg border border-surface-border bg-surface-elevated text-sm font-medium text-text-primary"
+                    >
+                      Back one
+                    </button>
+                  )}
+                </div>
               </div>
             ) : (
               <div className="space-y-3">
-                <div className="bg-surface-card border border-surface-border rounded-xl p-4 space-y-1.5">
+                <div className="bg-surface-card border border-surface-border rounded-xl p-4 space-y-1">
                   <div className="text-[11px] font-semibold uppercase tracking-wide text-text-muted">
                     Search as typed
                   </div>
@@ -184,6 +226,14 @@ export default function SearchEvalWorkspace({
                   >
                     {currentItem.query}
                   </div>
+                  {passDayLabel && (
+                    <div
+                      className="text-xs text-text-secondary pt-0.5"
+                      data-testid="search-eval-results-as-of"
+                    >
+                      Results as of {passDayLabel}
+                    </div>
+                  )}
                 </div>
 
                 {submitError && (
@@ -196,10 +246,11 @@ export default function SearchEvalWorkspace({
                 )}
 
                 {currentItem.cards.length > 0 ? (
-                  <div className="space-y-2" data-testid="search-eval-cards">
+                  <div className="space-y-2 pb-2" data-testid="search-eval-cards">
                     {currentItem.cards.map((card, idx) => {
-                      const meta = [card.category, card.subtitle].filter(Boolean).join(" · ");
-                      const outcomes = (card.outcomes || []).slice(0, 4);
+                      const kindText = cardKindLabel(card);
+                      const meta = formatCardMetaLine(card);
+                      const outcomes = visibleCardOutcomes(card);
                       return (
                         <button
                           key={card.card_id}
@@ -213,11 +264,24 @@ export default function SearchEvalWorkspace({
                             {idx + 1}
                           </span>
                           <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className="inline-flex items-center rounded bg-surface-elevated border border-surface-border px-1.5 py-0.5 text-[11px] font-medium text-text-secondary"
+                                data-testid={`search-eval-card-kind-${idx}`}
+                              >
+                                {kindText}
+                              </span>
+                            </div>
                             <div className="text-sm font-medium text-text-primary break-words">
                               {card.title}
                             </div>
                             {meta && (
-                              <div className="text-xs text-text-muted break-words">{meta}</div>
+                              <div
+                                className="text-xs text-text-muted break-words"
+                                data-testid={`search-eval-card-meta-${idx}`}
+                              >
+                                {meta}
+                              </div>
                             )}
                             {outcomes.length > 0 && (
                               <div className="flex flex-wrap gap-1.5 pt-0.5">
@@ -241,35 +305,40 @@ export default function SearchEvalWorkspace({
                     className="bg-surface-card border border-surface-border rounded-xl p-4 text-sm text-text-muted"
                     data-testid="search-eval-empty-cards"
                   >
-                    No candidate cards matched offline.
+                    {NO_CARDS_FOUND_COPY}
                   </div>
                 )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-                  <button
-                    type="button"
-                    disabled={submitting}
-                    onClick={() => onSubmitAnswer("nothing_fits")}
-                    data-testid="search-eval-nothing-fits"
-                    className="min-h-[48px] px-4 rounded-xl border border-surface-border bg-surface-card hover:bg-surface-elevated text-sm font-medium text-text-primary transition-colors disabled:opacity-60 flex items-center justify-between gap-2"
-                  >
-                    <span>{NOTHING_FITS_LABEL}</span>
-                    <span className="text-xs text-text-muted border border-surface-border rounded px-1.5 py-0.5">
-                      N
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={submitting}
-                    onClick={() => onSubmitAnswer("unclear")}
-                    data-testid="search-eval-unclear"
-                    className="min-h-[48px] px-4 rounded-xl border border-surface-border bg-surface-card hover:bg-surface-elevated text-sm font-medium text-text-primary transition-colors disabled:opacity-60 flex items-center justify-between gap-2"
-                  >
-                    <span>{UNCLEAR_LABEL}</span>
-                    <span className="text-xs text-text-muted border border-surface-border rounded px-1.5 py-0.5">
-                      C
-                    </span>
-                  </button>
+                <div
+                  className="sticky bottom-[calc(57px+env(safe-area-inset-bottom)+var(--consent-banner-height,0px)+8px)] z-40 mt-3 md:bottom-4 rounded-2xl border border-surface-border bg-surface-card p-2 shadow-sm"
+                  data-testid="search-eval-pinned-answers"
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => onSubmitAnswer("nothing_fits")}
+                      data-testid="search-eval-nothing-fits"
+                      className="min-h-[44px] px-3.5 rounded-xl border border-surface-border bg-surface-elevated hover:bg-surface-hover text-sm font-medium text-text-primary transition-colors disabled:opacity-60 flex items-center justify-between gap-2"
+                    >
+                      <span>{NOTHING_FITS_LABEL}</span>
+                      <span className="text-xs text-text-muted border border-surface-border bg-surface-card rounded px-1.5 py-0.5">
+                        N
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => onSubmitAnswer("unclear")}
+                      data-testid="search-eval-unclear"
+                      className="min-h-[44px] px-3.5 rounded-xl border border-surface-border bg-surface-elevated hover:bg-surface-hover text-sm font-medium text-text-primary transition-colors disabled:opacity-60 flex items-center justify-between gap-2"
+                    >
+                      <span>{UNCLEAR_LABEL}</span>
+                      <span className="text-xs text-text-muted border border-surface-border bg-surface-card rounded px-1.5 py-0.5">
+                        C
+                      </span>
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
@@ -281,6 +350,9 @@ export default function SearchEvalWorkspace({
 }
 
 function TotalsPanel({
+  allComplete,
+  gradedCount,
+  total,
   scores,
   loading,
   error,
@@ -288,6 +360,9 @@ function TotalsPanel({
   onToggleHeldBack,
   onRefresh,
 }: {
+  allComplete: boolean;
+  gradedCount: number;
+  total: number;
   scores: SearchEvalScoresResponse | null;
   loading: boolean;
   error: string | null;
@@ -295,12 +370,27 @@ function TotalsPanel({
   onToggleHeldBack: (next: boolean) => void;
   onRefresh: () => void;
 }) {
+  if (!allComplete) {
+    return (
+      <div
+        className="bg-surface-card border border-surface-border rounded-xl p-5 space-y-2"
+        data-testid="search-eval-totals-locked"
+      >
+        <h2 className="text-sm font-semibold text-text-primary">
+          {total > 0 ? `${gradedCount} of ${total} answered` : "No search batch loaded yet"}
+        </h2>
+        <p className="text-sm text-text-secondary">
+          {total > 0
+            ? `Score totals stay closed until all ${total} searches are answered.`
+            : "Totals appear once the 200-search batch is loaded and answered."}
+        </p>
+      </div>
+    );
+  }
+
   const headline = scores?.weighted_headline || {};
   const totalWeight = Number(headline.total_weight || 0);
-  const rightFirst = Number(headline.right_first || 0);
-  const wrongFirst = Number(headline.wrong_first || 0);
-  const nothingShown = Number(headline.nothing_shown || 0);
-  const unclear = Number(headline.unclear || 0);
+  const headlineCounts = extractOutcomeCounts(headline);
   const groupRows = orderedGroupEntries(scores?.per_group || {});
 
   return (
@@ -344,10 +434,14 @@ function TotalsPanel({
               </span>
             </div>
             <div className="grid grid-cols-2 gap-2">
-              <StatTile label="Right first" value={formatHeadlineShare(rightFirst, totalWeight)} count={rightFirst} />
-              <StatTile label="Wrong first" value={formatHeadlineShare(wrongFirst, totalWeight)} count={wrongFirst} />
-              <StatTile label="Nothing shown" value={formatHeadlineShare(nothingShown, totalWeight)} count={nothingShown} />
-              <StatTile label="Unclear" value={formatHeadlineShare(unclear, totalWeight)} count={unclear} />
+              <StatTile label="Right first" value={formatHeadlineShare(headlineCounts.rightFirst, totalWeight)} count={headlineCounts.rightFirst} />
+              <StatTile label="Wrong first" value={formatHeadlineShare(headlineCounts.wrongFirst, totalWeight)} count={headlineCounts.wrongFirst} />
+              <StatTile label="Nothing shown, something fit" value={formatHeadlineShare(headlineCounts.nothingShownSomethingFit, totalWeight)} count={headlineCounts.nothingShownSomethingFit} />
+              <StatTile label="Nothing shown, nothing fit" value={formatHeadlineShare(headlineCounts.nothingShownNothingFit, totalWeight)} count={headlineCounts.nothingShownNothingFit} />
+              <StatTile label="Unclear" value={formatHeadlineShare(headlineCounts.unclear, totalWeight)} count={headlineCounts.unclear} />
+              {headlineCounts.notJudged > 0 && (
+                <StatTile label="Not judged" value={formatHeadlineShare(headlineCounts.notJudged, totalWeight)} count={headlineCounts.notJudged} />
+              )}
             </div>
           </div>
 
@@ -359,21 +453,26 @@ function TotalsPanel({
               <div className="p-4 text-sm text-text-muted">No graded searches yet.</div>
             ) : (
               <div className="divide-y divide-surface-border">
-                {groupRows.map(([key, row]) => (
-                  <div
-                    key={key}
-                    className="px-4 py-3 space-y-1 text-xs"
-                  >
-                    <div className="font-medium text-text-primary">{groupLabel(key)}</div>
-                    <div className="flex flex-wrap items-center gap-3 text-text-secondary">
-                      <span>Graded {row.graded}</span>
-                      <span>Right {row.right_first}</span>
-                      <span>Wrong {row.wrong_first}</span>
-                      <span>Nothing {row.nothing_shown}</span>
-                      <span>Unclear {row.unclear}</span>
+                {groupRows.map(([key, row]) => {
+                  const counts = extractOutcomeCounts(row);
+                  return (
+                    <div
+                      key={key}
+                      className="px-4 py-3 space-y-1 text-xs"
+                    >
+                      <div className="font-medium text-text-primary">{groupLabel(key)}</div>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-text-secondary">
+                        <span>Answered {row.graded}</span>
+                        <span>Right {counts.rightFirst}</span>
+                        <span>Wrong {counts.wrongFirst}</span>
+                        <span>Nothing shown, fit {counts.nothingShownSomethingFit}</span>
+                        <span>Nothing shown, none {counts.nothingShownNothingFit}</span>
+                        <span>Unclear {counts.unclear}</span>
+                        {counts.notJudged > 0 && <span>Not judged {counts.notJudged}</span>}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

@@ -1,12 +1,14 @@
 "use client";
 
 /**
- * #15675 (Call 363) — /grade/search: phone-first owner-only screen for the
- * 200-search grading set.
+ * #15675 (Calls 363, 367, 368) — /grade/search: phone-first owner-only screen
+ * for the 200-search grading set.
  *
  * Uses existing `AdminAuthProvider` with `minLevel="owner"` and
  * `allowSecretFallback={false}` so only the owner's signed-in account can open
- * or grade the set. Keeps Discover learning closed while mounted.
+ * or grade the set. Keeps Discover learning closed while mounted, locks score
+ * totals until all 200 searches are answered, leaves held-back excluded by
+ * default, and supports "Back one" via newest-row-wins grading.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -53,8 +55,10 @@ function SearchEvalSession() {
 
   const [total, setTotal] = useState(0);
   const [gradedCount, setGradedCount] = useState(0);
+  const [passDay, setPassDay] = useState<string | null>(null);
   const [items, setItems] = useState<SearchEvalItem[]>([]);
   const [idx, setIdx] = useState(0);
+  const answeredKeysRef = useRef<Set<string>>(new Set());
 
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -63,7 +67,7 @@ function SearchEvalSession() {
   const [scores, setScores] = useState<SearchEvalScoresResponse | null>(null);
   const [scoresLoading, setScoresLoading] = useState(false);
   const [scoresError, setScoresError] = useState<string | null>(null);
-  const [includeHeldBack, setIncludeHeldBack] = useState(true);
+  const [includeHeldBack, setIncludeHeldBack] = useState(false);
 
   const loadBatch = useCallback(async () => {
     if (!secret) return;
@@ -77,8 +81,10 @@ function SearchEvalSession() {
       );
       setTotal(res.total || 0);
       setGradedCount(res.graded || 0);
+      setPassDay(res.pass_day ?? res.as_of_day ?? res.captured_at ?? null);
       setItems(Array.isArray(res.items) ? res.items : []);
       setIdx(0);
+      answeredKeysRef.current = new Set();
     } catch (err) {
       if (isAdminAuthError(err)) {
         setOwnerForbidden(true);
@@ -90,9 +96,11 @@ function SearchEvalSession() {
     }
   }, [secret]);
 
+  const allComplete = total > 0 && gradedCount >= total;
+
   const loadScores = useCallback(
     async (heldBack: boolean) => {
-      if (!secret) return;
+      if (!secret || !allComplete) return;
       setScoresLoading(true);
       setScoresError(null);
       try {
@@ -111,7 +119,7 @@ function SearchEvalSession() {
         setScoresLoading(false);
       }
     },
-    [secret]
+    [secret, allComplete]
   );
 
   useEffect(() => {
@@ -119,12 +127,19 @@ function SearchEvalSession() {
   }, [loadBatch]);
 
   useEffect(() => {
-    if (tab === "totals" && !ownerForbidden) {
+    if (tab === "totals" && !ownerForbidden && allComplete) {
       void loadScores(includeHeldBack);
     }
-  }, [tab, includeHeldBack, ownerForbidden, loadScores]);
+  }, [tab, includeHeldBack, ownerForbidden, allComplete, loadScores]);
 
   const currentItem = idx < items.length ? items[idx] : null;
+  const canGoBack = idx > 0;
+
+  const handleBackOne = useCallback(() => {
+    if (submittingRef.current || idx <= 0) return;
+    setSubmitError(null);
+    setIdx((i) => Math.max(0, i - 1));
+  }, [idx]);
 
   const submitAnswer = useCallback(
     async (answer: SearchEvalAnswer, chosenCardId?: string | null) => {
@@ -133,13 +148,17 @@ function SearchEvalSession() {
       setSubmitting(true);
       setSubmitError(null);
       try {
-        const payload = buildGradePayload(currentItem.item_key, answer, chosenCardId);
+        const itemKey = currentItem.item_key;
+        const payload = buildGradePayload(itemKey, answer, chosenCardId);
         await adminFetchJSON("/api/admin/ranking/search-eval/grade", secret, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         });
-        setGradedCount((g) => g + 1);
+        if (!answeredKeysRef.current.has(itemKey)) {
+          answeredKeysRef.current.add(itemKey);
+          setGradedCount((g) => g + 1);
+        }
         setIdx((i) => i + 1);
       } catch (err) {
         if (isAdminAuthError(err)) {
@@ -193,7 +212,10 @@ function SearchEvalSession() {
       onRetryLoad={() => void loadBatch()}
       total={total}
       gradedCount={gradedCount}
+      passDay={passDay}
       currentItem={currentItem}
+      canGoBack={canGoBack}
+      onBackOne={handleBackOne}
       submitting={submitting}
       submitError={submitError}
       onSubmitAnswer={(answer, chosen) => void submitAnswer(answer, chosen)}

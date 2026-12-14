@@ -1,9 +1,12 @@
 /**
- * Owner-only 200-search grading set (#15675, Call 363).
+ * Owner-only 200-search grading set (#15675, Calls 363, 367, 368).
  *
- * Pure state helpers, request payload builders, keyboard bindings, and
+ * Pure state helpers, request payload builders, keyboard bindings, card display
+ * formatting (no raw sport keys, no title-duplicating outcome chips), and
  * totals formatting so unit tests can verify every rule in Node.
  */
+
+import { getLeagueDisplay } from "@/lib/sportCategories";
 
 export type SearchEvalAnswer = "pick" | "nothing_fits" | "unclear";
 
@@ -15,6 +18,16 @@ export interface SearchEvalCard {
   subtitle?: string;
   category?: string;
   outcomes?: string[];
+  card_label?: string;
+  league?: string | null;
+  league_name?: string | null;
+  sport_key?: string | null;
+  sport_name?: string | null;
+  commence_time?: string | null;
+  status?: string | null;
+  state?: string | null;
+  group_title?: string | null;
+  family_label?: string | null;
 }
 
 export interface SearchEvalItem {
@@ -30,6 +43,9 @@ export interface SearchEvalBatchResponse {
   slate_id: string;
   total: number;
   graded: number;
+  pass_day?: string | null;
+  as_of_day?: string | null;
+  captured_at?: string | null;
   items: SearchEvalItem[];
 }
 
@@ -43,15 +59,25 @@ export interface SearchEvalGroupTotals {
   graded: number;
   right_first: number;
   wrong_first: number;
-  nothing_shown: number;
+  nothing_shown?: number;
+  nothing_shown_something_fit?: number;
+  nothing_shown_fit?: number;
+  nothing_shown_nothing_fit?: number;
+  nothing_shown_unfit?: number;
   unclear: number;
+  not_judged?: number;
 }
 
 export interface SearchEvalWeightedHeadline {
   right_first: number;
   wrong_first: number;
-  nothing_shown: number;
+  nothing_shown?: number;
+  nothing_shown_something_fit?: number;
+  nothing_shown_fit?: number;
+  nothing_shown_nothing_fit?: number;
+  nothing_shown_unfit?: number;
   unclear: number;
+  not_judged?: number;
   total_weight: number;
 }
 
@@ -69,6 +95,17 @@ export type SearchEvalAction =
 
 export const NOTHING_FITS_LABEL = "Nothing here fits";
 export const UNCLEAR_LABEL = "Can't tell what they wanted";
+export const NO_CARDS_FOUND_COPY = "No cards were found for this search.";
+
+export const CARD_KIND_LABELS: Record<string, string> = {
+  team: "Team",
+  collection: "Collection",
+  event_concept: "Tournament page",
+  tournament: "Tournament page",
+  event: "Game",
+  market: "Market",
+  family_headline: "Market",
+};
 
 export const SEARCH_EVAL_GROUP_LABELS: Record<string, string> = {
   top_20: "Top 20 searches",
@@ -80,6 +117,177 @@ export const SEARCH_EVAL_GROUP_LABELS: Record<string, string> = {
 
 export function groupLabel(groupKey: string): string {
   return SEARCH_EVAL_GROUP_LABELS[groupKey] || groupKey.replace(/_/g, " ");
+}
+
+export function cardKindLabel(card: Pick<SearchEvalCard, "kind" | "card_label">): string {
+  if (card.card_label && card.card_label.trim()) return card.card_label.trim();
+  const raw = (card.kind || "").trim().toLowerCase();
+  return CARD_KIND_LABELS[raw] || "Market";
+}
+
+/** Convert raw sport/league keys (`basketball_nba`) to display names, leaving readable brands alone. */
+export function formatLeagueOrCategory(raw?: string | null): string {
+  const trimmed = (raw || "").trim();
+  if (!trimmed) return "";
+  if (/^[a-z0-9]+(?:_[a-z0-9]+)+$/i.test(trimmed)) {
+    return getLeagueDisplay(trimmed.toLowerCase());
+  }
+  return trimmed;
+}
+
+export function formatGameWhenPt(iso?: string | null): string {
+  const raw = (iso || "").trim();
+  if (!raw) return "";
+  const dt = new Date(raw);
+  if (Number.isNaN(dt.getTime())) return "";
+  try {
+    const formatted = new Intl.DateTimeFormat("en-US", {
+      timeZone: "America/Los_Angeles",
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    }).format(dt);
+    return `${formatted} PT`;
+  } catch {
+    return "";
+  }
+}
+
+export function formatPassDay(raw?: string | null): string {
+  const trimmed = (raw || "").trim();
+  if (!trimmed) return "";
+  const dateOnly = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (dateOnly) {
+    const dt = new Date(Date.UTC(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3])));
+    try {
+      return new Intl.DateTimeFormat("en-US", {
+        timeZone: "UTC",
+        month: "short",
+        day: "numeric",
+      }).format(dt);
+    } catch {
+      return trimmed;
+    }
+  }
+  const dt = new Date(trimmed);
+  if (Number.isNaN(dt.getTime())) return trimmed;
+  try {
+    return new Intl.DateTimeFormat("en-US", {
+      timeZone: "America/Los_Angeles",
+      month: "short",
+      day: "numeric",
+    }).format(dt);
+  } catch {
+    return trimmed;
+  }
+}
+
+export function formatCardStateLabel(status?: string | null): string {
+  const clean = (status || "").trim().toLowerCase();
+  if (!clean) return "";
+  if (clean === "scheduled" || clean === "upcoming" || clean === "pre") return "Scheduled";
+  if (clean === "in_progress" || clean === "live") return "Live";
+  if (clean === "completed" || clean === "closed" || clean === "final") return "Final";
+  if (clean === "open" || clean === "active") return "Open";
+  if (clean === "settled" || clean === "resolved") return "Settled";
+  return clean.slice(0, 1).toUpperCase() + clean.slice(1);
+}
+
+/** Build the reader-facing subline for one card under Call 368 Rule 4 (zero raw sport keys). */
+export function formatCardMetaLine(card: SearchEvalCard): string {
+  const kind = (card.kind || "").trim().toLowerCase();
+  const league = formatLeagueOrCategory(
+    card.league_name || card.sport_name || card.league || card.sport_key || card.category
+  );
+  const subtitle = formatLeagueOrCategory(card.subtitle);
+  const stateLabel = formatCardStateLabel(card.status || card.state);
+
+  if (kind === "event") {
+    const when = formatGameWhenPt(card.commence_time);
+    const leagueOrSub = league || subtitle;
+    return dedupeParts([leagueOrSub, when, stateLabel]).join(" · ");
+  }
+
+  if (kind === "team") {
+    return dedupeParts([league || subtitle]).join(" · ");
+  }
+
+  if (kind === "collection") {
+    return dedupeParts([subtitle, league]).join(" · ");
+  }
+
+  if (kind === "event_concept" || kind === "tournament") {
+    return dedupeParts([subtitle, league]).join(" · ");
+  }
+
+  const groupLine = (card.group_title || card.family_label || "").trim();
+  return dedupeParts([groupLine, subtitle, league, stateLabel]).join(" · ");
+}
+
+function dedupeParts(parts: Array<string | undefined | null>): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of parts) {
+    const clean = (part || "").trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+  }
+  return out;
+}
+
+/** Drop outcome chips that merely repeat words already in the card title. */
+export function visibleCardOutcomes(card: Pick<SearchEvalCard, "kind" | "title" | "outcomes">): string[] {
+  const outcomes = card.outcomes || [];
+  if (outcomes.length === 0) return [];
+  const titleNorm = (card.title || "").trim().toLowerCase();
+  const kept: string[] = [];
+  const seen = new Set<string>();
+  for (const o of outcomes) {
+    const clean = (o || "").trim();
+    if (!clean) continue;
+    const norm = clean.toLowerCase();
+    if (titleNorm && titleNorm.includes(norm)) continue;
+    if (seen.has(norm)) continue;
+    seen.add(norm);
+    kept.push(clean);
+    if (kept.length >= 4) break;
+  }
+  return kept;
+}
+
+/** Extract the five scored Call 368 counts plus `not_judged` cleanly across field aliases. */
+export function extractOutcomeCounts(
+  row: Partial<SearchEvalGroupTotals & SearchEvalWeightedHeadline>
+): {
+  rightFirst: number;
+  wrongFirst: number;
+  nothingShownSomethingFit: number;
+  nothingShownNothingFit: number;
+  unclear: number;
+  notJudged: number;
+} {
+  const nothingFit =
+    row.nothing_shown_something_fit ??
+    row.nothing_shown_fit ??
+    0;
+  const nothingUnfit =
+    row.nothing_shown_nothing_fit ??
+    row.nothing_shown_unfit ??
+    0;
+  const fallbackNothing =
+    nothingFit === 0 && nothingUnfit === 0 ? Number(row.nothing_shown || 0) : 0;
+  return {
+    rightFirst: Number(row.right_first || 0),
+    wrongFirst: Number(row.wrong_first || 0),
+    nothingShownSomethingFit: Number(nothingFit) + fallbackNothing,
+    nothingShownNothingFit: Number(nothingUnfit),
+    unclear: Number(row.unclear || 0),
+    notJudged: Number(row.not_judged || 0),
+  };
 }
 
 /** Build the exact POST /api/admin/ranking/search-eval/grade request payload. */

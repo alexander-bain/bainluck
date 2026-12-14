@@ -20,7 +20,8 @@ const SAMPLE_ITEM: SearchEvalItem = {
       id: 901,
       title: "Meadowlark Cup Winner",
       subtitle: "Annual finals",
-      category: "Sports",
+      category: "basketball_nba",
+      status: "open",
       outcomes: ["Meadowlark Owls", "Redwood Stags"],
     },
     {
@@ -28,9 +29,18 @@ const SAMPLE_ITEM: SearchEvalItem = {
       kind: "event",
       id: 902,
       title: "Redwood Stags @ Meadowlark Owls",
-      subtitle: "League Cup",
-      category: "basketball",
+      subtitle: "basketball_nba",
+      category: "basketball_nba",
+      commence_time: "2026-12-14T23:30:00Z",
+      status: "scheduled",
       outcomes: ["Meadowlark Owls", "Redwood Stags"],
+    },
+    {
+      card_id: "team:903",
+      kind: "team",
+      id: 903,
+      title: "Meadowlark Owls",
+      category: "basketball_nba",
     },
   ],
 };
@@ -48,14 +58,17 @@ function renderWorkspace(
       onRetryLoad={jest.fn()}
       total={200}
       gradedCount={6}
+      passDay="2026-12-13"
       currentItem={SAMPLE_ITEM}
+      canGoBack
+      onBackOne={jest.fn()}
       submitting={false}
       submitError={null}
       onSubmitAnswer={jest.fn()}
       scores={null}
       scoresLoading={false}
       scoresError={null}
-      includeHeldBack={true}
+      includeHeldBack={false}
       onToggleHeldBack={jest.fn()}
       onRefreshScores={jest.fn()}
       {...overrides}
@@ -63,8 +76,8 @@ function renderWorkspace(
   );
 }
 
-describe("SearchEvalWorkspace & /grade/search page (#15675 Call 363)", () => {
-  test("renders the query verbatim and mixed unlabelled candidate cards without leaking holdout/provenance", () => {
+describe("SearchEvalWorkspace & /grade/search page (#15675 Calls 363 & 368)", () => {
+  test("renders kind labels, pass day, Back one, pinned answers, and drops raw sport keys and title-repeating chips", () => {
     const leakyItem = {
       ...SAMPLE_ITEM,
       holdout: true,
@@ -74,27 +87,53 @@ describe("SearchEvalWorkspace & /grade/search page (#15675 Call 363)", () => {
 
     const html = renderWorkspace({ currentItem: leakyItem });
 
-    expect(html).toContain("6 of 200 graded");
+    expect(html).toContain("6 of 200 answered");
+    expect(html).toContain("Back one");
     expect(html).toContain("meadowlark championship");
-    expect(html).toContain("Meadowlark Cup Winner");
-    expect(html).toContain("Redwood Stags @ Meadowlark Owls");
+    expect(html).toContain("Results as of Dec 13");
+    expect(html).toContain("Market");
+    expect(html).toContain("Game");
+    expect(html).toContain("Team");
+    expect(html).toContain("NBA");
+    expect(html).toContain("Scheduled");
     expect(html).toContain("Nothing here fits");
     expect(html).toContain("Can&#x27;t tell what they wanted");
+    expect(html).toContain('data-testid="search-eval-pinned-answers"');
 
+    // No raw sport keys, no holdout/provenance leaks, and event card drops duplicate side chips.
+    expect(html).not.toContain("basketball_nba");
     expect(html).not.toContain("holdout");
     expect(html).not.toContain("served_first_card_id");
-    expect(html).not.toContain("wide lookup");
     expect(html).not.toContain("412");
   });
 
-  test("renders empty-cards notice and keeps both bottom options available", () => {
+  test("renders Call 368 empty-cards copy and keeps both bottom options available", () => {
     const html = renderWorkspace({
       currentItem: { ...SAMPLE_ITEM, cards: [] },
     });
 
-    expect(html).toContain("No candidate cards matched offline.");
+    expect(html).toContain("No cards were found for this search.");
+    expect(html).not.toContain("offline");
     expect(html).toContain("Nothing here fits");
     expect(html).toContain("Can&#x27;t tell what they wanted");
+  });
+
+  test("locks totals until all 200 searches are answered", () => {
+    const html = renderWorkspace({
+      tab: "totals",
+      gradedCount: 6,
+      total: 200,
+      scores: {
+        slate_id: "search-first-200-v1",
+        weighted_headline: { right_first: 100, total_weight: 100 },
+        per_group: {},
+      },
+    });
+
+    expect(html).toContain("6 of 200 answered");
+    expect(html).toContain("Score totals stay closed until all 200 searches are answered.");
+    expect(html).not.toContain("Weighted headline");
+    expect(html).not.toContain("Right first");
   });
 
   test("renders owner-only access message on 401/403", () => {
@@ -104,32 +143,52 @@ describe("SearchEvalWorkspace & /grade/search page (#15675 Call 363)", () => {
     expect(html).not.toContain("meadowlark championship");
   });
 
-  test("renders completed state and weighted totals view", () => {
-    const doneHtml = renderWorkspace({ currentItem: null });
+  test("renders completed state and Call 368 weighted totals view once all 200 are answered", () => {
+    const doneHtml = renderWorkspace({ currentItem: null, gradedCount: 200, total: 200 });
     expect(doneHtml).toContain("All caught up");
     expect(doneHtml).toContain("View totals");
+    expect(doneHtml).toContain("Back one");
 
     const scores: SearchEvalScoresResponse = {
       slate_id: "search-first-200-v1",
-      include_held_back: true,
+      include_held_back: false,
       weighted_headline: {
-        right_first: 300,
+        right_first: 250,
         wrong_first: 50,
-        nothing_shown: 30,
+        nothing_shown_something_fit: 40,
+        nothing_shown_nothing_fit: 30,
         unclear: 20,
+        not_judged: 10,
         total_weight: 400,
       },
       per_group: {
-        top_20: { graded: 20, right_first: 16, wrong_first: 2, nothing_shown: 1, unclear: 1 },
+        top_20: {
+          graded: 20,
+          right_first: 14,
+          wrong_first: 2,
+          nothing_shown_something_fit: 1,
+          nothing_shown_nothing_fit: 1,
+          unclear: 1,
+          not_judged: 1,
+        },
       },
     };
-    const totalsHtml = renderWorkspace({ tab: "totals", scores });
+    const totalsHtml = renderWorkspace({
+      tab: "totals",
+      gradedCount: 200,
+      total: 200,
+      scores,
+      includeHeldBack: false,
+    });
     expect(totalsHtml).toContain("Weighted headline");
-    expect(totalsHtml).toContain("75%");
+    expect(totalsHtml).toContain("63%");
+    expect(totalsHtml).toContain("Nothing shown, something fit");
+    expect(totalsHtml).toContain("Nothing shown, nothing fit");
+    expect(totalsHtml).toContain("Not judged");
     expect(totalsHtml).toContain("Top 20 searches");
   });
 
-  test("page locks to owner-only, pauses Discover learning, targets Call 363 routes, and marks noindex", () => {
+  test("page locks to owner-only, keeps includeHeldBack false by default, locks totals until allComplete, and marks noindex", () => {
     const pageSrc = readFileSync(
       join(REPO_ROOT, "frontend/app/grade/search/page.tsx"),
       "utf8"
@@ -142,6 +201,8 @@ describe("SearchEvalWorkspace & /grade/search page (#15675 Call 363)", () => {
     expect(pageSrc).toContain('minLevel="owner"');
     expect(pageSrc).toContain("allowSecretFallback={false}");
     expect(pageSrc).toContain("setDiscoverLearningGate(() => false)");
+    expect(pageSrc).toContain("useState(false)");
+    expect(pageSrc).toContain("if (!secret || !allComplete) return;");
     expect(pageSrc).toContain("usePageTracking");
     expect(pageSrc).toContain("useScrollDepth");
     expect(pageSrc).toContain("useEngagementTime");
