@@ -1309,11 +1309,10 @@ def _cumulative_leg_parts(
 def _classify_outcome_ladder_names(
     names: tuple[str | None, ...],
     dates: bool,
-    question: str | None,
+    question_direction: str | None,
+    question_date_word: str | None,
 ) -> tuple[tuple[tuple[float, int], ...], str] | None:
     """Cacheable pure core of :func:`cumulative_outcome_ladder` over outcome names."""
-    question_direction = question_ladder_direction(question)
-    question_date_word = question_ladder_date_word(question)
     indexed: list[tuple[float, int]] = []
     directions = set()
     affixes: set[str] = set()
@@ -1393,7 +1392,11 @@ def cumulative_outcome_ladder(
         v if isinstance((v := row.get(name_key)), str) else None
         for row in outcomes
     )
-    classified = _classify_outcome_ladder_names(names, bool(dates), question)
+    question_direction = question_ladder_direction(question)
+    question_date_word = question_ladder_date_word(question)
+    classified = _classify_outcome_ladder_names(
+        names, bool(dates), question_direction, question_date_word
+    )
     if classified is None:
         return None
     indexed, direction = classified
