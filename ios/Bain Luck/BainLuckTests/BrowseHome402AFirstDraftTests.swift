@@ -234,7 +234,7 @@ final class BrowseHome402AFirstDraftTests: XCTestCase {
             ("machinery-ai-model-leaderboard-2026", "AI Model Leaderboard", "Tech & AI · 7 markets", "cpu.fill", .systemBlue, .systemTeal),
             ("machinery-space-race", "Race to the Moon & Mars", "Tech & Space · 8 markets", "moon.stars.fill", .systemBlue, .black),
             ("machinery-stage-and-cover", "Stage & Cover", "Entertainment · 6 markets", "music.mic", .systemPink, .systemPurple),
-            ("machinery-long-shots", "Long Shots", "Long Shots · 14 markets", "scope", .systemTeal, .systemGreen),
+            ("machinery-distant-tails", "Distant Tails", "Distant Tails · 14 markets", "scope", .systemTeal, .systemGreen),
         ]
 
         let publicSets = setSpecs.map {
@@ -451,7 +451,7 @@ final class BrowseHome402AFirstDraftTests: XCTestCase {
                 "AI Model Leaderboard",
                 "Race to the Moon & Mars",
                 "Stage & Cover",
-                "Long Shots",
+                "Distant Tails",
             ] {
                 XCTAssertFalse(browseOCR.localizedCaseInsensitiveContains(hiddenSet), "Browse (\(sTag)) first screen should only show top 4 sets, hiding '\(hiddenSet)' behind See all sets")
             }
@@ -466,7 +466,7 @@ final class BrowseHome402AFirstDraftTests: XCTestCase {
             let allSetsOCR = try ocrLines(allSetsImg)
                 .joined(separator: " ")
                 .replacingOccurrences(of: "Al ", with: "AI ")
-            for token in ["All Sets", "2026 Summed Up", "AI Model Leaderboard", "Long Shots"] {
+            for token in ["All Sets", "2026 Summed Up", "AI Model Leaderboard", "Distant Tails"] {
                 XCTAssertTrue(allSetsOCR.localizedCaseInsensitiveContains(token), "All Sets (\(sTag)) missing '\(token)' in \(allSetsOCR)")
             }
 
@@ -481,7 +481,7 @@ final class BrowseHome402AFirstDraftTests: XCTestCase {
                     )
                 },
                 scheme: scheme,
-                height: 1180
+                height: 1500
             )
             let searchOCR = try ocrLines(searchImg).joined(separator: " ")
             XCTAssertFalse(searchOCR.localizedCaseInsensitiveContains("LIVE SETS"), "Search (\(sTag)) still says LIVE SETS: \(searchOCR)")
@@ -490,7 +490,7 @@ final class BrowseHome402AFirstDraftTests: XCTestCase {
             for token in ["SETS", "2026 Summed Up", "Oscars Best Picture", "Race to the Moon & Mars", "All sets", "CATEGORIES", "Entertainment", "Tech and business", "Economics", "Weather", "Politics", "NBA"] {
                 XCTAssertTrue(searchOCR.localizedCaseInsensitiveContains(token), "Search (\(sTag)) missing '\(token)' in \(searchOCR)")
             }
-            for hiddenSearchSet in ["Stage & Cover", "Long Shots"] {
+            for hiddenSearchSet in ["Stage & Cover", "Distant Tails"] {
                 XCTAssertFalse(searchOCR.localizedCaseInsensitiveContains(hiddenSearchSet), "Search (\(sTag)) default 6-set cap should hide '\(hiddenSearchSet)' behind All sets: \(searchOCR)")
             }
 
@@ -604,7 +604,7 @@ final class BrowseHome402AFirstDraftTests: XCTestCase {
             },
             width: 390,
             scheme: .light,
-            height: 1180
+            height: 1500
         )
         let ocr6 = try ocrLines(sixPlusOneImg).joined(separator: " ")
         XCTAssertTrue(ocr6.contains("Live Set 1") && ocr6.contains("Live Set 6"), "First 6 set pills missing: \(ocr6)")
@@ -625,7 +625,7 @@ final class BrowseHome402AFirstDraftTests: XCTestCase {
             },
             width: 390,
             scheme: .light,
-            height: 1220
+            height: 1620
         )
         let ocr8 = try ocrLines(eightPillImg).joined(separator: " ")
         XCTAssertTrue(ocr8.contains("Live Set 1") && ocr8.contains("Live Set 8"), "8-pill option missing sets: \(ocr8)")
@@ -683,7 +683,7 @@ final class BrowseHome402AFirstDraftTests: XCTestCase {
             },
             width: 390,
             scheme: .light,
-            height: 1180
+            height: 1500
         )
         let ocr = try ocrLines(searchImg).joined(separator: " ")
         for shown in ["Lakers", "Celtics", "Fed rate", "Oscars", "Nvidia", "See more", "SETS"] {

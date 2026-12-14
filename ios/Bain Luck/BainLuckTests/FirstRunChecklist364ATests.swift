@@ -37,6 +37,12 @@ private final class TraitContainer364A: UIViewController {
 @MainActor
 final class FirstRunChecklist364ATests: XCTestCase {
 
+    private static let easternCalendar: Calendar = {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "America/New_York")!
+        return cal
+    }()
+
     private static let fixtureNow: Date = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime]
@@ -383,7 +389,7 @@ final class FirstRunChecklist364ATests: XCTestCase {
 
     func testLiveExtractionObeysYesSideRangeGrimAndLookupContracts() throws {
         let items = try makeSampleFeedItems()
-        let content = FirstRunChecklistExtractor364A.buildContent(from: items, now: Self.fixtureNow)
+        let content = FirstRunChecklistExtractor364A.buildContent(from: items, now: Self.fixtureNow, calendar: Self.easternCalendar)
 
         XCTAssertEqual(content.lookupExamples.count, 3)
         XCTAssertEqual(content.lookupExamples.map(\.kind), [.game, .award, .election])
@@ -767,7 +773,7 @@ final class FirstRunChecklist364ATests: XCTestCase {
         }
         """
         let items = try makeDecoder().decode(FeedResponse.self, from: Data(json.utf8)).items
-        let content = FirstRunChecklistExtractor364A.buildContent(from: items, now: Self.fixtureNow)
+        let content = FirstRunChecklistExtractor364A.buildContent(from: items, now: Self.fixtureNow, calendar: Self.easternCalendar)
 
         let biggest = try XCTUnwrap(content.startWithTonight.first { $0.slotLabel == "Biggest game" })
         XCTAssertEqual(biggest.subjectLabel, "Ravens")
@@ -1918,7 +1924,7 @@ final class FirstRunChecklist364ATests: XCTestCase {
         }
         """
         let items = try makeDecoder().decode(FeedResponse.self, from: Data(json.utf8)).items
-        let content = FirstRunChecklistExtractor364A.buildContent(from: items, now: Self.fixtureNow)
+        let content = FirstRunChecklistExtractor364A.buildContent(from: items, now: Self.fixtureNow, calendar: Self.easternCalendar)
 
         XCTAssertFalse(content.startWithTonight.contains(where: { $0.id.contains("9951") || $0.id.contains("9952") }))
         XCTAssertFalse((content.alertsRowPreview?.subtitle ?? "").contains("Cardiff"))
