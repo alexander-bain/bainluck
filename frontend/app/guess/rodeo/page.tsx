@@ -520,15 +520,24 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
 function RodeoTable() {
   const deck = useRodeoDeck();
   return (
-    <div className="min-h-[680px]" data-testid="rodeo-table-slot">
+    <div className="min-h-[680px] space-y-1.5 sm:space-y-4" data-testid="rodeo-table-slot">
       {!deck.ready ? (
-        <div className="space-y-4">
-          <div className="grid grid-cols-3 gap-2" aria-hidden="true">
-            <div className="h-[52px] rounded-xl border border-surface-border bg-surface-card" />
-            <div className="h-[52px] rounded-xl border border-surface-border bg-surface-card" />
-            <div className="h-[52px] rounded-xl border border-surface-border bg-surface-card" />
+        <>
+          <div className="grid grid-cols-3 gap-2" aria-hidden="true" data-testid="rodeo-opening-stats">
+            <div className="min-w-0 rounded-xl border-2 border-surface-border bg-surface-card px-2 py-1 sm:rounded-2xl sm:px-3 sm:py-2" data-testid="rodeo-opening-stat-0">
+              <div className="text-[10px] font-black leading-none sm:text-xs">&nbsp;</div>
+              <div className="mt-0.5 text-base font-black leading-none sm:text-2xl">&nbsp;</div>
+            </div>
+            <div className="min-w-0 rounded-xl border-2 border-surface-border bg-surface-card px-2 py-1 sm:rounded-2xl sm:px-3 sm:py-2" data-testid="rodeo-opening-stat-1">
+              <div className="text-[10px] font-black leading-none sm:text-xs">&nbsp;</div>
+              <div className="mt-0.5 text-base font-black leading-none sm:text-2xl">&nbsp;</div>
+            </div>
+            <div className="min-w-0 rounded-xl border-2 border-surface-border bg-surface-card px-2 py-1 sm:rounded-2xl sm:px-3 sm:py-2" data-testid="rodeo-opening-stat-2">
+              <div className="text-[10px] font-black leading-none sm:text-xs">&nbsp;</div>
+              <div className="mt-0.5 text-base font-black leading-none sm:text-2xl">&nbsp;</div>
+            </div>
           </div>
-          <div className={`${PANEL} min-h-[460px] flex flex-col justify-between`}>
+          <div className={`${PANEL} min-h-[460px] flex flex-col justify-between`} data-testid="rodeo-opening-card">
             <p className="text-center text-base font-bold text-text-primary" data-testid="guess-deck-opening" role="status">
               Opening.
             </p>
@@ -539,7 +548,7 @@ function RodeoTable() {
               <div className="h-[52px] w-full rounded-2xl bg-surface-elevated" />
             </div>
           </div>
-        </div>
+        </>
       ) : (
         <RodeoGame bank={deck.cards} readLabel={deck.readLabel} served={deck.served} />
       )}

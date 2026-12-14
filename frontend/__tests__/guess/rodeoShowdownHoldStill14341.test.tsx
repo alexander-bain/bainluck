@@ -84,6 +84,12 @@ describe("#14341 — Rodeo and Showdown hold their slot while opening", () => {
     const slotWhileOpening = host.querySelector('[data-testid="rodeo-table-slot"]') as HTMLElement;
     expect(slotWhileOpening).not.toBeNull();
     expect(slotWhileOpening.className).toContain("min-h-[680px]");
+    expect(slotWhileOpening.className).toContain("space-y-1.5 sm:space-y-4");
+    const stat0 = host.querySelector('[data-testid="rodeo-opening-stat-0"]') as HTMLElement;
+    expect(stat0).not.toBeNull();
+    expect(stat0.className).toContain("px-2 py-1");
+    expect(stat0.className).not.toContain("h-[52px]");
+    expect(host.querySelector('[data-testid="rodeo-opening-card"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="guess-deck-opening"]')?.textContent).toBe("Opening.");
     const backLinkBefore = host.querySelector('a[href="/guess/start"]') as HTMLAnchorElement;
     expect(backLinkBefore.textContent).toBe("Back to Oddly Fun");
