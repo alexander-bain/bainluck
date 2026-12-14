@@ -33,8 +33,11 @@ from scripts.evals.owner_card_ratings import (
     agreement_with_owner,
     load_owner_ratings,
     owner_good,
+    owner_great,
+    owner_great_rate_text,
     owner_holdout_hashes,
     owner_rate_text,
+    ratings_have_great,
 )
 
 __all__ = [
@@ -98,13 +101,22 @@ def render_score(
     percent = f"{score.percent:.1f}%" if score.percent is not None else "incomplete"
     lines = []
     ratings = load_owner_ratings() if owner_ratings is None else owner_ratings
-    owner = owner_good(scored_statement_hashes(score), ratings)
+    hashes = scored_statement_hashes(score)
+    owner = owner_good(hashes, ratings)
     if owner:
         lines.append(f"owner good {owner_rate_text(owner.overall)}")
         lines.extend(
             f"  {topic}  {owner_rate_text(rate)}"
             for topic, rate in owner.by_topic.items()
         )
+        if ratings_have_great(ratings):
+            great = owner_great(hashes, ratings)
+            if great:
+                lines.append(f"owner great {owner_great_rate_text(great.overall)}")
+                lines.extend(
+                    f"  {topic}  {owner_great_rate_text(rate)}"
+                    for topic, rate in great.by_topic.items()
+                )
     lines.append(f"Set score {percent}")
     refusals = Counter(
         card.fixed_failure for card in score.cards if card.fixed_failure is not None

@@ -241,12 +241,20 @@ def summarize_guess_quality_ratings(
     rated_cards.sort(key=lambda item: (item["day"], item["card_id"]))
     down_cards.sort(key=lambda item: (-item["down"], item["day"], item["card_id"]))
 
+    summary_raw = payload.get("summary")
+    owner_grades = (
+        summary_raw.get("owner_grades")
+        if isinstance(summary_raw, Mapping)
+        else None
+    ) or payload.get("owner_grades")
+
     return {
         "as_of_day": cutoff.isoformat(),
         "min_ratings_for_rate": min_ratings,
         "completed_days": days_included,
         "excluded_days": excluded_days,
         "overall": overall,
+        "owner_grades": dict(owner_grades) if isinstance(owner_grades, Mapping) else None,
         "by_reason": dict(overall["reasons"]),
         "by_topic": {k: by_topic[k] for k in sorted(by_topic)},
         "by_kind": {k: by_kind[k] for k in sorted(by_kind)},
@@ -254,6 +262,22 @@ def summarize_guess_quality_ratings(
         "rated_cards": rated_cards,
         "down_cards": down_cards,
     }
+
+
+def _fmt_grade_cell(cell: Mapping[str, Any]) -> str:
+    rated = int(cell.get("rated") or 0)
+    great = int(cell.get("great") or 0)
+    good_or_better = int(cell.get("good_or_better") or 0)
+    if rated <= 0:
+        return "0 rated"
+    share_great = cell.get("share_great")
+    share_gob = cell.get("share_good_or_better")
+    great_pct = f"{float(share_great) * 100:.1f}%" if share_great is not None else "0.0%"
+    gob_pct = f"{float(share_gob) * 100:.1f}%" if share_gob is not None else "0.0%"
+    return (
+        f"share great {great_pct} ({great}/{rated}), "
+        f"good or better {gob_pct} ({good_or_better}/{rated})"
+    )
 
 
 def _fmt_bucket_rate(bucket: Mapping[str, Any], *, min_ratings: int) -> str:
@@ -295,6 +319,29 @@ def format_digest_markdown(
         f"**Totals:** {overall['up']} up, {overall['down']} down "
         f"({overall['total']} ratings; {_fmt_bucket_rate(overall, min_ratings=min_n)})"
     )
+    owner_grades = digest.get("owner_grades")
+    if isinstance(owner_grades, Mapping):
+        overall_grades = owner_grades.get("overall") or {}
+        if int(overall_grades.get("rated") or 0) > 0:
+            lines.append(
+                f"**Owner grades (beside thumbs):** {_fmt_grade_cell(overall_grades)}"
+            )
+            by_game = owner_grades.get("by_game") or {}
+            if isinstance(by_game, Mapping) and by_game:
+                for game, cell in sorted(by_game.items()):
+                    lines.append(f"- game `{game}`: {_fmt_grade_cell(cell)}")
+            by_author = owner_grades.get("by_author") or {}
+            if isinstance(by_author, Mapping) and by_author:
+                for author, cell in sorted(by_author.items()):
+                    lines.append(f"- author `{author}`: {_fmt_grade_cell(cell)}")
+            by_ga = owner_grades.get("by_game_and_author") or {}
+            if isinstance(by_ga, Mapping) and by_ga:
+                for game, authors in sorted(by_ga.items()):
+                    if isinstance(authors, Mapping):
+                        for author, cell in sorted(authors.items()):
+                            lines.append(
+                                f"- `{game}` / `{author}`: {_fmt_grade_cell(cell)}"
+                            )
     lines.append("")
     lines.append("**Thumbs-down by reason (counts):**")
     for reason in DOWN_REASONS:
