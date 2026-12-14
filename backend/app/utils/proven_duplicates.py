@@ -550,6 +550,79 @@ def orientation_agrees(
     return aligned and not crossed
 
 
+def scores_are_swapped(
+    canonical_home_score: int | None,
+    canonical_away_score: int | None,
+    other_home_score: int | None,
+    other_away_score: int | None,
+) -> bool:
+    """True when both rows hold non-tied scores and the twin's sides are swapped (#15604)."""
+    if (
+        canonical_home_score is None
+        or canonical_away_score is None
+        or other_home_score is None
+        or other_away_score is None
+    ):
+        return False
+    if canonical_home_score == canonical_away_score:
+        return False
+    return (
+        canonical_home_score == other_away_score
+        and canonical_away_score == other_home_score
+    )
+
+
+def is_espn_source(source: object) -> bool:
+    """True for ESPN-sourced series or ``win_probability_sources`` keys (#15604)."""
+    if not isinstance(source, str):
+        return False
+    low = source.lower()
+    return low == "espn" or low.startswith("espn_")
+
+
+def strip_espn_sources(sources: object) -> object:
+    """Return ``sources`` without ESPN-sourced entries for a score-swapped twin (#15604)."""
+    if not isinstance(sources, dict):
+        return sources
+    if not any(is_espn_source(k) for k in sources):
+        return sources
+    return {k: v for k, v in sources.items() if not is_espn_source(k)}
+
+
+async def swapped_score_twin_ids(
+    db,
+    canonical_event,
+    candidate_ids: Sequence[int],
+) -> set[int]:
+    """Return the subset of ``candidate_ids`` (excluding canonical) whose score is swapped (#15604)."""
+    canonical_id = getattr(canonical_event, "id", None)
+    twin_ids = [int(eid) for eid in candidate_ids if eid != canonical_id]
+    if not twin_ids:
+        return set()
+    c_home = getattr(canonical_event, "home_score", None)
+    c_away = getattr(canonical_event, "away_score", None)
+    if c_home is None or c_away is None or c_home == c_away:
+        return set()
+    rows = (
+        await db.execute(
+            select(Event.id, Event.home_score, Event.away_score).where(
+                Event.id.in_(twin_ids)
+            )
+        )
+    ).all()
+    out: set[int] = set()
+    for row in rows:
+        if isinstance(row, (tuple, list)) or hasattr(row, "_mapping"):
+            rid, r_home, r_away = row[0], row[1], row[2]
+        else:
+            rid = getattr(row, "id", None)
+            r_home = getattr(row, "home_score", None)
+            r_away = getattr(row, "away_score", None)
+        if rid is not None and int(rid) != canonical_id and scores_are_swapped(c_home, c_away, r_home, r_away):
+            out.add(int(rid))
+    return out
+
+
 def read_orientation_agrees(
     canonical_home: str | None,
     canonical_away: str | None,
@@ -730,6 +803,8 @@ async def folded_series_event_ids(
                 Event.away_team_name,
                 Event.home_team_id,
                 Event.away_team_id,
+                Event.home_score,
+                Event.away_score,
             ).where(
                 or_(
                     Event.id == canonical_event_id,
@@ -1219,19 +1294,32 @@ async def folded_probability_sources(db, event, absorbed: Sequence = ()) -> dict
 
 
 def _fold_row(row) -> tuple:
-    """``(id, home, away, sources, rev, tagged, home_id, away_id)`` off one fold row.
+    """``(id, home, away, sources, rev, tagged, home_id, away_id, home_score, away_score)`` off one fold row.
 
-    A production ``Row`` has all eight columns. The route rigs that answer this
-    lookup by hand predate #9051 / Call 316 and hand back narrower twin rows:
-    those came from the tagged-only query, so they are tagged, and they carry no
-    revision, which :func:`~app.utils.wps_revision.fold_revision_vector` turns
-    into "no claim" for the whole vector, never into a zero.
+    A production ``Row`` has all ten columns. The route rigs that answer this
+    lookup by hand predate #9051 / Call 316 / #15604 and hand back narrower
+    twin rows: those came from the tagged-only query, so they are tagged, and
+    they carry no revision, which :func:`~app.utils.wps_revision.fold_revision_vector`
+    turns into "no claim" for the whole vector, never into a zero.
     """
     rev = row[4] if len(row) > 4 else None
     tagged = bool(row[5]) if len(row) > 5 else True
     home_id = row[6] if len(row) > 6 else None
     away_id = row[7] if len(row) > 7 else None
-    return row[0], row[1], row[2], row[3], rev, tagged, home_id, away_id
+    home_score = row[8] if len(row) > 8 else None
+    away_score = row[9] if len(row) > 9 else None
+    return (
+        row[0],
+        row[1],
+        row[2],
+        row[3],
+        rev,
+        tagged,
+        home_id,
+        away_id,
+        home_score,
+        away_score,
+    )
 
 
 async def folded_probability_sources_with_revision(
@@ -1312,6 +1400,8 @@ async def _read_fold(db, event, absorbed: Sequence, *, bags: bool):
                 tagged_duplicate_of(event.id).label("tagged"),
                 Event.home_team_id,
                 Event.away_team_id,
+                Event.home_score,
+                Event.away_score,
             ).where(
                 or_(
                     Event.id == event.id,
@@ -1325,8 +1415,8 @@ async def _read_fold(db, event, absorbed: Sequence, *, bags: bool):
     for row in rows:
         if not bags:
             row = (*row[:3], None, *row[3:])
-        row_id, home, away, sources, rev, tagged, home_id, away_id = _fold_row(row)
-        read[row_id] = (home, away, sources, rev, tagged, home_id, away_id)
+        row_id, home, away, sources, rev, tagged, home_id, away_id, home_score, away_score = _fold_row(row)
+        read[row_id] = (home, away, sources, rev, tagged, home_id, away_id, home_score, away_score)
 
     one_snapshot = event.id in read
     if one_snapshot:
@@ -1341,15 +1431,39 @@ async def _read_fold(db, event, absorbed: Sequence, *, bags: bool):
             if read[event.id][6] is not None
             else getattr(event, "away_team_id", None)
         )
+        canonical_home_score = (
+            read[event.id][7]
+            if read[event.id][7] is not None
+            else getattr(event, "home_score", None)
+        )
+        canonical_away_score = (
+            read[event.id][8]
+            if read[event.id][8] is not None
+            else getattr(event, "away_score", None)
+        )
     else:
         canonical_sources = event.win_probability_sources
         canonical_rev = None
         canonical_home_id = getattr(event, "home_team_id", None)
         canonical_away_id = getattr(event, "away_team_id", None)
+        canonical_home_score = getattr(event, "home_score", None)
+        canonical_away_score = getattr(event, "away_score", None)
 
     oriented = [
-        (row_id, sources, rev)
-        for row_id, (home, away, sources, rev, tagged, other_home_id, other_away_id) in read.items()
+        (
+            row_id,
+            strip_espn_sources(sources)
+            if bags
+            and scores_are_swapped(
+                canonical_home_score,
+                canonical_away_score,
+                other_home_score,
+                other_away_score,
+            )
+            else sources,
+            rev,
+        )
+        for row_id, (home, away, sources, rev, tagged, other_home_id, other_away_id, other_home_score, other_away_score) in read.items()
         if row_id != event.id
         and tagged
         and read_orientation_agrees(
@@ -1476,23 +1590,26 @@ async def _folded_twins_batch(db, events) -> tuple[dict, dict]:
     by_tag = {duplicate_tag(cid): cid for cid in canonicals}
 
     ordered = sorted(canonicals)
+    batch_columns = (
+        Event.id,
+        Event.home_team_name,
+        Event.away_team_name,
+        Event.win_probability_sources,
+        Event.event_tags,
+        Event.opening_home_probability,
+        Event.opening_away_probability,
+        Event.home_team_id,
+        Event.away_team_id,
+        Event.home_score,
+        Event.away_score,
+    )
     rows: list[tuple] = []
     if _is_postgres_bind(db) and len(ordered) > 1:
         # Join against unnested needle strings so Postgres probes ix_events_event_tags
         # via Nested Loop + Bitmap Index Scan in 1 round trip instead of N/100 sequential queries.
         tags = [duplicate_tag(cid) for cid in ordered]
         needles_sub = select(func.unnest(cast(tags, PG_ARRAY(Text))).label("tag")).subquery("needles")
-        stmt = select(
-            Event.id,
-            Event.home_team_name,
-            Event.away_team_name,
-            Event.win_probability_sources,
-            Event.event_tags,
-            Event.opening_home_probability,
-            Event.opening_away_probability,
-            Event.home_team_id,
-            Event.away_team_id,
-        ).join(
+        stmt = select(*batch_columns).join(
             needles_sub,
             Event.event_tags.contains(func.jsonb_build_array(needles_sub.c.tag)),
         )
@@ -1503,17 +1620,9 @@ async def _folded_twins_batch(db, events) -> tuple[dict, dict]:
             rows.extend(
                 (
                     await db.execute(
-                        select(
-                            Event.id,
-                            Event.home_team_name,
-                            Event.away_team_name,
-                            Event.win_probability_sources,
-                            Event.event_tags,
-                            Event.opening_home_probability,
-                            Event.opening_away_probability,
-                            Event.home_team_id,
-                            Event.away_team_id,
-                        ).where(or_(*(tagged_duplicate_of(cid) for cid in chunk)))
+                        select(*batch_columns).where(
+                            or_(*(tagged_duplicate_of(cid) for cid in chunk))
+                        )
                     )
                 ).all()
             )
@@ -1528,6 +1637,8 @@ async def _folded_twins_batch(db, events) -> tuple[dict, dict]:
         seen_twin_ids.add(twin_int)
         other_home_id = row[7] if len(row) > 7 else None
         other_away_id = row[8] if len(row) > 8 else None
+        other_home_score = row[9] if len(row) > 9 else None
+        other_away_score = row[10] if len(row) > 10 else None
         # One twin may be tagged against several canonicals on this page. Reading
         # ITS OWN tags is what attributes it to the right one: the `OR` above
         # tells us the row matched SOME arm, never which, and guessing would fold
@@ -1548,8 +1659,18 @@ async def _folded_twins_batch(db, events) -> tuple[dict, dict]:
                 other_away_id=other_away_id,
             ):
                 continue
+            twin_sources = (
+                strip_espn_sources(sources)
+                if scores_are_swapped(
+                    getattr(canonical, "home_score", None),
+                    getattr(canonical, "away_score", None),
+                    other_home_score,
+                    other_away_score,
+                )
+                else sources
+            )
             folded.setdefault(canonical_id, []).append(
-                (twin_id, sources, open_home, open_away)
+                (twin_id, twin_sources, open_home, open_away)
             )
 
     return canonicals, folded
