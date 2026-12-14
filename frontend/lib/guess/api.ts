@@ -559,6 +559,30 @@ export interface GuessTopicStats {
   earned_points: number;
   max_points: number;
   accuracy: number;
+  all_accuracy?: number | null;
+  all_cards?: number | null;
+  slider_bias?: number | null;
+  slider_cards?: number;
+}
+
+export interface GuessPureLuckLead {
+  topic: string;
+  beat_days: number;
+  total_days: number;
+}
+
+export interface GuessSliderBiasSummary {
+  topic: string;
+  mean_points: number;
+  rounded_points: number;
+  direction: "high" | "low";
+  cards: number;
+}
+
+export interface GuessFriendRecord {
+  nickname: string;
+  wins: number;
+  games: number;
 }
 
 export interface GuessUserStatsResponse {
@@ -575,6 +599,9 @@ export interface GuessUserStatsResponse {
     score: number;
     correct_count: number;
   }[];
+  pure_luck_lead?: GuessPureLuckLead | null;
+  slider_bias?: GuessSliderBiasSummary | null;
+  friend_record?: GuessFriendRecord | null;
 }
 
 export async function fetchMyGuessStats(token: string): Promise<GuessUserStatsResponse> {

@@ -24,7 +24,7 @@ from typing import Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import func, select, text, update as sa_update
+from sqlalchemy import and_, case, func, or_, select, text, update as sa_update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -976,10 +976,130 @@ async def get_my_guess_stats(
             }
         raise
 
+    editions_by_day: dict[date, dict] = {}
+    all_topic_totals: dict[str, dict[str, int]] = {}
+    friend_entries: list[dict] = []
+
+    if daily_games:
+        try:
+            topic_rows = (
+                await db.execute(
+                    select(
+                        GuessUserAnswer.topic,
+                        func.count(GuessUserAnswer.id),
+                        func.sum(
+                            case(
+                                (
+                                    or_(
+                                        GuessUserAnswer.is_correct.is_(True),
+                                        and_(
+                                            GuessUserAnswer.is_correct.is_(None),
+                                            GuessUserAnswer.points > 0,
+                                        ),
+                                    ),
+                                    1,
+                                ),
+                                else_=0,
+                            )
+                        ),
+                    )
+                    .where(GuessUserAnswer.game_kind == "daily")
+                    .group_by(GuessUserAnswer.topic)
+                )
+            ).all()
+            for raw_topic, total_cards, total_hits in topic_rows:
+                t_name = str(raw_topic or "Other").strip() or "Other"
+                bucket = all_topic_totals.setdefault(t_name, {"cards": 0, "hits": 0})
+                bucket["cards"] += int(total_cards or 0)
+                bucket["hits"] += int(total_hits or 0)
+
+            played_days = sorted({row.day_pt for row in daily_games})
+            editions = list(
+                (
+                    await db.scalars(
+                        select(GuessDailyEdition).where(GuessDailyEdition.day_pt.in_(played_days))
+                    )
+                ).all()
+            )
+            for ed in editions:
+                if isinstance(ed.pack_json, dict):
+                    editions_by_day[ed.day_pt] = ed.pack_json
+
+            entry_ids = [
+                int(row.board_entry_id)
+                for row in daily_games
+                if row.board_entry_id is not None
+            ]
+            if entry_ids:
+                my_entries = list(
+                    (
+                        await db.scalars(
+                            select(GuessGroupEntry).where(
+                                GuessGroupEntry.id.in_(entry_ids),
+                                GuessGroupEntry.group_code != "",
+                            )
+                        )
+                    ).all()
+                )
+                game_score_by_entry = {
+                    int(row.board_entry_id): int(row.score or 0)
+                    for row in daily_games
+                    if row.board_entry_id is not None
+                }
+                group_context: dict[tuple[date, str], tuple[int, int]] = {}
+                for my_entry in my_entries:
+                    group_context[(my_entry.day_pt, my_entry.group_code)] = (
+                        int(my_entry.id),
+                        game_score_by_entry.get(int(my_entry.id), 0),
+                    )
+                if group_context:
+                    ctx_days = sorted({k[0] for k in group_context})
+                    ctx_codes = sorted({k[1] for k in group_context})
+                    sibling_rows = list(
+                        (
+                            await db.scalars(
+                                select(GuessGroupEntry).where(
+                                    GuessGroupEntry.day_pt.in_(ctx_days),
+                                    GuessGroupEntry.group_code.in_(ctx_codes),
+                                    GuessGroupEntry.hidden_at.is_(None),
+                                )
+                            )
+                        ).all()
+                    )
+                    for sib in sibling_rows:
+                        ctx = group_context.get((sib.day_pt, sib.group_code))
+                        if ctx is None or int(sib.id) == ctx[0]:
+                            continue
+                        pack = editions_by_day.get(sib.day_pt)
+                        if not pack:
+                            continue
+                        try:
+                            opp_scored = score_answers(pack, sib.answers, sib.step_times)
+                        except GuessInvalidSubmissionError:
+                            continue
+                        friend_entries.append(
+                            {
+                                "day_pt": sib.day_pt,
+                                "group_code": sib.group_code,
+                                "nickname": sib.nickname,
+                                "my_points": ctx[1],
+                                "opp_points": int(opp_scored["points"]),
+                            }
+                        )
+        except (OperationalError, ProgrammingError):
+            pass
+
     return {
         "available": True,
         "error": None,
-        **summarize_user_game_stats(daily_games, answers, today=today_pt()),
+        **summarize_user_game_stats(
+            daily_games,
+            answers,
+            today=today_pt(),
+            editions_by_day=editions_by_day,
+            all_topic_totals=all_topic_totals,
+            friend_entries=friend_entries,
+        ),
     }
 
 

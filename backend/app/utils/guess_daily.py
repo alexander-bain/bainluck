@@ -3030,13 +3030,111 @@ async def sweep_expired_guess_data(
     }
 
 
+PURE_LUCK_LEAD_MIN_DAYS = 3
+SLIDER_BIAS_MIN_CARDS = 5
+SLIDER_BIAS_MIN_ABS_POINTS = 2
+ALL_TOPIC_MIN_CARDS = 5
+FRIEND_RECORD_MIN_GAMES = 2
+_PLACEHOLDER_OPPONENT_RE = re.compile(r"^player\s+\d+$", re.IGNORECASE)
+
+
+def _pure_luck_topic_points_by_day(
+    editions_by_day: Mapping[date, Mapping[str, Any]],
+) -> dict[date, dict[str, dict[str, int]]]:
+    """Return {day: {card_id: {'topic': str, 'points': int}}} for Pure Luck's pack draws."""
+    per_day: dict[date, dict[str, dict[str, int]]] = {}
+    for day_val, pack in editions_by_day.items():
+        if not isinstance(pack, Mapping):
+            continue
+        cards = pack.get("cards") or ()
+        if not cards:
+            continue
+        pl_answers = pure_luck_answers_for_pack(pack)
+        card_map: dict[str, dict[str, int]] = {}
+        for idx, card in enumerate(cards):
+            if not isinstance(card, Mapping):
+                continue
+            card_id = str(card.get("id") or "")
+            if not card_id:
+                continue
+            pl_guess = pl_answers[idx] if idx < len(pl_answers) else None
+            card_map[card_id] = {
+                "topic": str(card.get("topic") or "Other").strip() or "Other",
+                "points": int(points_for(card, pl_guess)),
+            }
+        per_day[day_val] = card_map
+    return per_day
+
+
+def _summarize_friend_record(
+    friend_entries: Optional[Sequence[Mapping[str, Any]]],
+) -> Optional[dict[str, Any]]:
+    """Aggregate unique group-board wins against named friends (#15642 Slice 5)."""
+    if not friend_entries:
+        return None
+    seen_matchups: set[tuple[date, str, str]] = set()
+    by_friend: dict[str, dict[str, Any]] = {}
+    for item in friend_entries:
+        group_code = str(item.get("group_code") or "").strip()
+        raw_name = str(item.get("nickname") or "").strip()
+        day_val = item.get("day_pt")
+        if not group_code or not raw_name or not isinstance(day_val, date):
+            continue
+        key = raw_name.lower()
+        if key in {"you", "pure luck"} or _PLACEHOLDER_OPPONENT_RE.match(raw_name):
+            continue
+        matchup_key = (day_val, group_code, key)
+        if matchup_key in seen_matchups:
+            continue
+        seen_matchups.add(matchup_key)
+        entry = by_friend.setdefault(
+            key,
+            {
+                "nickname": raw_name,
+                "wins": 0,
+                "games": 0,
+                "latest_day": day_val,
+            },
+        )
+        entry["games"] += 1
+        if int(item.get("my_points") or 0) > int(item.get("opp_points") or 0):
+            entry["wins"] += 1
+        if day_val >= entry["latest_day"]:
+            entry["latest_day"] = day_val
+            entry["nickname"] = raw_name
+
+    eligible = [
+        item for item in by_friend.values() if int(item["games"]) >= FRIEND_RECORD_MIN_GAMES
+    ]
+    if not eligible:
+        return None
+    best = max(
+        eligible,
+        key=lambda item: (
+            1 if int(item["wins"]) > 0 else 0,
+            int(item["games"]),
+            int(item["wins"]),
+            item["latest_day"].toordinal(),
+            item["nickname"],
+        ),
+    )
+    return {
+        "nickname": str(best["nickname"]),
+        "wins": int(best["wins"]),
+        "games": int(best["games"]),
+    }
+
+
 def summarize_user_game_stats(
     daily_games: Sequence[GuessUserGame],
     answers: Sequence[GuessUserAnswer],
     *,
     today: Optional[date] = None,
+    editions_by_day: Optional[Mapping[date, Mapping[str, Any]]] = None,
+    all_topic_totals: Optional[Mapping[str, Mapping[str, Any]]] = None,
+    friend_entries: Optional[Sequence[Mapping[str, Any]]] = None,
 ) -> dict[str, Any]:
-    """Compute Pacific-day Daily streaks, scores, and topic accuracy from existing sync tables."""
+    """Compute Pacific-day Daily streaks, scores, topic accuracy, and #15642 comparisons."""
     effective_today = today or today_pt()
     ordered = sorted(daily_games, key=lambda row: (row.day_pt, int(row.id or 0)))
     if not ordered:
@@ -3048,6 +3146,9 @@ def summarize_user_game_stats(
             "average_score": None,
             "accuracy_by_topic": {},
             "recent_plays": [],
+            "pure_luck_lead": None,
+            "slider_bias": None,
+            "friend_record": None,
         }
 
     days_set = {row.day_pt for row in ordered}
@@ -3079,6 +3180,10 @@ def summarize_user_game_stats(
     best_score = max(scores)
     avg_score = round(sum(scores) / len(scores), 1)
 
+    pl_by_day = _pure_luck_topic_points_by_day(editions_by_day or {})
+    day_topic_points: dict[tuple[date, str], list[int]] = {}
+    bias_totals: dict[str, list[float | int]] = {}
+
     topic_totals: dict[str, dict[str, Any]] = {}
     for ans in answers:
         topic = str(ans.topic or "Other").strip() or "Other"
@@ -3087,16 +3192,103 @@ def summarize_user_game_stats(
         is_hit = bool(ans.is_correct) if ans.is_correct is not None else earned > 0
         bucket = topic_totals.setdefault(
             topic,
-            {"hits": 0, "cards": 0, "earned_points": 0, "max_points": 0, "accuracy": 0.0},
+            {
+                "hits": 0,
+                "cards": 0,
+                "earned_points": 0,
+                "max_points": 0,
+                "accuracy": 0.0,
+                "all_accuracy": None,
+                "all_cards": None,
+                "slider_bias": None,
+                "slider_cards": 0,
+            },
         )
         bucket["cards"] += 1
         if is_hit:
             bucket["hits"] += 1
         bucket["earned_points"] += earned
         bucket["max_points"] += max_pts
-    for bucket in topic_totals.values():
+
+        kind = str(ans.card_kind or "").strip().lower()
+        if ans.signed_bias is not None and kind not in {"tap", "pick", "side", "versus", "four", "leader"}:
+            bt = bias_totals.setdefault(topic, [0.0, 0])
+            bt[0] = float(bt[0]) + float(ans.signed_bias)
+            bt[1] = int(bt[1]) + 1
+
+        day_map = pl_by_day.get(ans.day_pt)
+        if day_map is not None:
+            pl_card = day_map.get(str(ans.card_id or ""))
+            if pl_card is not None:
+                pair = day_topic_points.setdefault((ans.day_pt, topic), [0, 0])
+                pair[0] += earned
+                pair[1] += int(pl_card["points"])
+
+    for topic, bucket in topic_totals.items():
         cards = bucket["cards"]
         bucket["accuracy"] = round(bucket["hits"] / cards, 4) if cards > 0 else 0.0
+        if all_topic_totals and topic in all_topic_totals:
+            all_row = all_topic_totals[topic]
+            all_cards = int(all_row.get("cards") or 0)
+            all_hits = int(all_row.get("hits") or 0)
+            if all_cards >= ALL_TOPIC_MIN_CARDS and all_cards > cards:
+                bucket["all_accuracy"] = round(all_hits / all_cards, 4)
+                bucket["all_cards"] = all_cards
+        if topic in bias_totals:
+            bias_sum, bias_cards = float(bias_totals[topic][0]), int(bias_totals[topic][1])
+            if bias_cards > 0:
+                bucket["slider_bias"] = round(bias_sum / bias_cards, 1)
+                bucket["slider_cards"] = bias_cards
+
+    pl_topic_days: dict[str, list[int]] = {}
+    for (_day_val, topic), (user_pts, pl_pts) in day_topic_points.items():
+        counts = pl_topic_days.setdefault(topic, [0, 0])
+        counts[1] += 1
+        if user_pts > pl_pts:
+            counts[0] += 1
+
+    pure_luck_lead: Optional[dict[str, Any]] = None
+    eligible_pl = [
+        (topic, beat_days, total_days)
+        for topic, (beat_days, total_days) in pl_topic_days.items()
+        if total_days >= PURE_LUCK_LEAD_MIN_DAYS and beat_days > 0
+    ]
+    if eligible_pl:
+        best_topic, beat_days, total_days = max(
+            eligible_pl,
+            key=lambda item: (item[1] / item[2], item[1], item[2], item[0]),
+        )
+        pure_luck_lead = {
+            "topic": best_topic,
+            "beat_days": beat_days,
+            "total_days": total_days,
+        }
+
+    slider_bias: Optional[dict[str, Any]] = None
+    eligible_bias = []
+    for topic, bucket in topic_totals.items():
+        mean_bias = bucket.get("slider_bias")
+        bias_cards = int(bucket.get("slider_cards") or 0)
+        if mean_bias is None or bias_cards < SLIDER_BIAS_MIN_CARDS:
+            continue
+        rounded_pts = round(float(mean_bias))
+        if abs(rounded_pts) < SLIDER_BIAS_MIN_ABS_POINTS:
+            continue
+        eligible_bias.append((topic, float(mean_bias), int(rounded_pts), bias_cards))
+    if eligible_bias:
+        b_topic, b_mean, b_rounded, b_cards = max(
+            eligible_bias,
+            key=lambda item: (abs(item[1]), item[3], item[0]),
+        )
+        slider_bias = {
+            "topic": b_topic,
+            "mean_points": round(b_mean, 1),
+            "rounded_points": abs(b_rounded),
+            "direction": "high" if b_rounded > 0 else "low",
+            "cards": b_cards,
+        }
+
+    friend_record = _summarize_friend_record(friend_entries)
 
     recent_plays = [
         {
@@ -3115,6 +3307,9 @@ def summarize_user_game_stats(
         "average_score": avg_score,
         "accuracy_by_topic": topic_totals,
         "recent_plays": recent_plays,
+        "pure_luck_lead": pure_luck_lead,
+        "slider_bias": slider_bias,
+        "friend_record": friend_record,
     }
 
 

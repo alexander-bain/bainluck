@@ -208,7 +208,7 @@ describe("#15594 — ChanceGame signed-in stats & public board badge integration
     await waitForCondition(() => host.querySelector('[data-testid="signed-in-stats"]') !== null);
     await waitForCondition(() => host.querySelector('[data-testid="public-board-signed-in-401"]') !== null);
 
-    expect(host.querySelector('[data-testid="stats-current-streak"]')?.textContent).toBe("3 days");
+    expect(host.querySelector('[data-testid="stats-current-streak"]')?.textContent).toBe("3-day streak");
     expect(host.querySelector('[data-testid="stats-best-score"]')?.textContent).toBe("210");
     expect(host.querySelector('[data-testid="stats-topic-Sports"]')?.textContent).toContain("90% (9 of 10)");
     expect(host.querySelector('[data-testid="public-board-signed-in-401"]')?.textContent).toBe("Signed in");

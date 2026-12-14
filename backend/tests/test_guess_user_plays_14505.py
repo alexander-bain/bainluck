@@ -32,7 +32,7 @@ from app.models.models import (
 from app.routes import guess as guess_routes
 from app.routes import guess_sync as guess_sync_routes
 from app.services.database import get_db, get_db_rw
-from app.utils.guess_daily import full_guess
+from app.utils.guess_daily import full_guess, score_answers
 
 SCHEDULE_PATH = Path(__file__).resolve().parents[1] / "data" / "guess" / "daily_schedule.json"
 
@@ -781,6 +781,200 @@ async def test_concurrent_integrity_error_never_fails_group_submission(monkeypat
             )
             assert r_group.status_code == 201
             assert len(r_group.json()["entries"]) == 1
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_me_stats_returns_slice5_comparisons_pure_luck_bias_and_friend_record(monkeypatch):
+    """/me/stats returns all_accuracy, pure_luck_lead, slider_bias, and friend_record (#15642 Slice 5)."""
+    engine, session_factory = _setup_sqlite_db()
+    days = [date(2025, 11, 13), date(2025, 11, 14), date(2025, 11, 15)]
+    packs = {d: _sample_pack(d.isoformat(), f"p{idx}") for idx, d in enumerate(days)}
+
+    with session_factory() as session:
+        user_maya = User(firebase_uid="uid-s5-maya", email="maya@example.com", display_name="Maya")
+        user_devon = User(firebase_uid="uid-s5-devon", email="devon@example.com", display_name="Devon")
+        session.add_all([user_maya, user_devon])
+        for d, pack in packs.items():
+            session.add(
+                GuessDailyEdition(
+                    day_pt=d,
+                    edition_code=pack["code"],
+                    frozen_at=datetime(d.year, d.month, d.day, 8, 5, tzinfo=timezone.utc),
+                    pack_json=pack,
+                    source_snapshot=[],
+                )
+            )
+        session.commit()
+        uid_maya = int(user_maya.id)
+        uid_devon = int(user_devon.id)
+
+        for idx, d in enumerate(days):
+            pack = packs[d]
+            cards = pack["cards"]
+            maya_answers = [
+                (min(100, int(c["answer"]) + 10) if c["kind"] == "chance" else full_guess(c))
+                for c in cards
+            ]
+            if idx == 2:
+                sam_answers = [full_guess(c) for c in cards]
+            else:
+                sam_answers = [
+                    (1 - full_guess(c) if c["kind"] == "side" else 0)
+                    for c in cards
+                ]
+            maya_group_entry = GuessGroupEntry(
+                day_pt=d,
+                group_code="grps5",
+                nickname="Maya",
+                nickname_lower="maya",
+                answers=maya_answers,
+                step_times=[10, 10, 10],
+            )
+            sam_group_entry = GuessGroupEntry(
+                day_pt=d,
+                group_code="grps5",
+                nickname="Sam",
+                nickname_lower="sam",
+                answers=sam_answers,
+                step_times=[12, 12, 12],
+            )
+            placeholder_entry = GuessGroupEntry(
+                day_pt=d,
+                group_code="grps5",
+                nickname="Player 9912",
+                nickname_lower="player 9912",
+                answers=[full_guess(c) for c in cards],
+                step_times=[10, 10, 10],
+            )
+            hidden_entry = GuessGroupEntry(
+                day_pt=d,
+                group_code="grps5",
+                nickname="HiddenPal",
+                nickname_lower="hiddenpal",
+                answers=[full_guess(c) for c in cards],
+                step_times=[10, 10, 10],
+                hidden_at=datetime(d.year, d.month, d.day, 12, 0, tzinfo=timezone.utc),
+            )
+            session.add_all([maya_group_entry, sam_group_entry, placeholder_entry, hidden_entry])
+            session.flush()
+
+            scored_maya = score_answers(pack, maya_answers, [10, 10, 10])
+            game_maya = GuessUserGame(
+                user_id=uid_maya,
+                game_kind="daily",
+                day_pt=d,
+                client_game_id=f"maya-{d.isoformat()}",
+                edition_code=pack["code"],
+                board_entry_id=int(maya_group_entry.id),
+                score=scored_maya["points"],
+                correct_count=sum(1 for p in scored_maya["card_points"] if p > 0),
+                cards_count=15,
+            )
+            session.add(game_maya)
+            session.flush()
+
+            for card_idx, card in enumerate(cards):
+                is_slider = card["kind"] in ("chance", "duo")
+                topic = "Stars" if is_slider else str(card["topic"])
+                guess_val = maya_answers[card_idx]
+                ans_val = int(card["answer"])
+                pts = scored_maya["card_points"][card_idx]
+                session.add(
+                    GuessUserAnswer(
+                        game_id=int(game_maya.id),
+                        user_id=uid_maya,
+                        game_kind="daily",
+                        day_pt=d,
+                        card_index=card_idx,
+                        card_id=card["id"],
+                        card_kind=card["kind"],
+                        topic=topic,
+                        categories_snapshot=[],
+                        guess_value=guess_val,
+                        answer_value=ans_val,
+                        abs_error=float(abs(guess_val - ans_val)),
+                        signed_bias=float(guess_val - ans_val) if is_slider else None,
+                        is_correct=(pts > 0),
+                        points=pts,
+                    )
+                )
+
+            game_devon = GuessUserGame(
+                user_id=uid_devon,
+                game_kind="daily",
+                day_pt=d,
+                client_game_id=f"devon-{d.isoformat()}",
+                edition_code=pack["code"],
+                score=60,
+                correct_count=3,
+                cards_count=15,
+            )
+            session.add(game_devon)
+            session.flush()
+            for card_idx, card in enumerate(cards):
+                is_slider = card["kind"] in ("chance", "duo")
+                topic = "Stars" if is_slider else str(card["topic"])
+                session.add(
+                    GuessUserAnswer(
+                        game_id=int(game_devon.id),
+                        user_id=uid_devon,
+                        game_kind="daily",
+                        day_pt=d,
+                        card_index=card_idx,
+                        card_id=card["id"],
+                        card_kind=card["kind"],
+                        topic=topic,
+                        categories_snapshot=[],
+                        guess_value=0,
+                        answer_value=1,
+                        abs_error=1.0,
+                        signed_bias=None,
+                        is_correct=False,
+                        points=0,
+                    )
+                )
+
+        session.commit()
+
+    async def _override_db():
+        with session_factory() as session:
+            yield _SyncAsyncSession(session)
+
+    monkeypatch.setattr(
+        auth_deps,
+        "verify_id_token",
+        lambda token: {"uid": "uid-s5-maya"} if token == "tok-maya-s5" else None,
+    )
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[get_db_rw] = _override_db
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.get("/api/guess/me/stats", headers={"Authorization": "Bearer tok-maya-s5"})
+            assert resp.status_code == 200
+            body = resp.json()
+            assert body["available"] is True
+            assert body["days_played"] == 3
+            assert body["accuracy_by_topic"]["Sports"]["accuracy"] == 1.0
+            assert body["accuracy_by_topic"]["Sports"]["all_accuracy"] == 0.5
+            assert body["pure_luck_lead"] is not None
+            assert body["pure_luck_lead"]["total_days"] == 3
+            assert body["pure_luck_lead"]["beat_days"] == 3
+            assert body["slider_bias"] == {
+                "topic": "Stars",
+                "mean_points": 10.0,
+                "rounded_points": 10,
+                "direction": "high",
+                "cards": 30,
+            }
+            assert body["friend_record"] == {
+                "nickname": "Sam",
+                "wins": 2,
+                "games": 3,
+            }
     finally:
         app.dependency_overrides.clear()
         engine.dispose()
