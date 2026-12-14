@@ -11,7 +11,9 @@ This is NOT a gambling product. We show you one clean number, thoughtfully blend
 
 Bain Luck started with sports and now covers politics, economics, entertainment, tech, geopolitics, and weather.
 
-**[Live Site](https://bainluck.com)** · **[Discover Feed](https://bainluck.com/discover)** · **[Calibration](https://bainluck.com/calibration)** · **[API Docs](https://api.bainluck.com/docs)**
+**[Live Site](https://bainluck.com)** · **[Discover Feed](https://bainluck.com/discover)** · **[Calibration](https://bainluck.com/calibration)** · **[Evals](https://bainluck.com/evals)** · **[API Docs](https://api.bainluck.com/docs)**
+
+New to the repo? **[Start here](docs/START-HERE.md)**: what the product is, what matters now, who does what and where everything lives.
 
 ---
 
@@ -32,11 +34,12 @@ It isn't just sports. The same probability lines tracked who would stand in Tayl
 
 ## Features
 
-- **Discover feed**: ranked, story-grouped prediction cards across every category, with Today's Challenge
+- **Discover feed**: ranked, story-grouped prediction cards across every category, with grouped comparisons and collections for big occasions
+- **Oddly Fun, the games**: a daily game of fifteen cards (guess the chance, beat Pure Luck, compare with friends), an endless Rodeo, and a head-to-head Showdown. A nightly writer on the server drafts the cards and players rate them; hand-scheduled sets have been the bridge while the writer matures
 - **Probability-first event pages**: blended win probability charts, market maps, player props, championship paths
 - **Cross-source aggregation**: algorithms, prediction markets, and sportsbooks inform one probability per outcome. Sources and inputs include ESPN, DataGolf, MLB Stats API, Kalshi, Polymarket, and a consensus from 12+ sportsbooks via The Odds API.
 - **Championship grids**: visual probability grids for NBA, NHL, MLB, NFL, and Golf
-- **Multi-platform**: web (Next.js), iOS and macOS (shared SwiftUI), Apple Watch app (ships; the complication is not yet wired)
+- **Multi-platform**: web (Next.js), an iPhone app on the App Store with iPad and Mac from the same SwiftUI code, Apple Watch app (ships; the complication is not yet wired)
 - **Real-time**: live game updates, ESPN win probability, score tracking
 - **Tested**: thousands of backend (pytest), frontend (Jest), and native (XCTest) tests, run on every push. Exact counts move every day, so they aren't pinned here — `cd backend && pytest --collect-only -q | tail -1` is the current one
 
@@ -55,14 +58,16 @@ It isn't just sports. The same probability lines tracked who would stand in Tayl
 | Database | PostgreSQL | Heroku Postgres |
 | Task Queue | Celery + Redis | Heroku Redis |
 | Frontend | Next.js 14 (React) | Vercel |
-| iOS/macOS | SwiftUI (shared codebase) | TestFlight |
+| iOS/macOS | SwiftUI (shared codebase) | App Store; builds through Xcode Cloud |
 | watchOS | SwiftUI (app ships; complication unwired) | Direct install |
 
 **Data Sources:** The Odds API, Kalshi, Polymarket, ESPN, DataGolf, MLB Stats API
 
 ## How it's built
 
-This repo is developed by one person orchestrating multiple AI agent lanes running in parallel: a backend lane, a frontend/iOS lane, a read-only production verification lane, and a fenced adversarial audit lane, all coordinated through file-based work queues, with automated sentinels watching production and filing issues. Product judgment stays human. Taste, ranking, and calibration calls are made by the maintainer and recorded as standing rulings in [docs/PRODUCT-BRAIN.md](docs/PRODUCT-BRAIN.md). The GitHub Issues board is the single source of priority.
+One person owns this repo and directs AI agents that work in parallel lanes: two for the server, one for the website, one for the app, one for builds and Apple's platform pieces, a research lane for Content Understanding, and a judge that grades blind and pushes nothing. A coordinating agent keeps the one priority list, reviews anything a reader will see, and brings each decision to the owner as lettered options with one recommendation.
+
+Every change is one branch and one pull request. An independent review bot reads each consequential change at its head, and CI is the only integrator. Product judgment stays human: taste, ranking and calibration calls are the owner's. They are recorded on a public [decision log](https://github.com/alexander-bain/bainluck/issues/12538) and sorted by subject in [docs/STANDING-DECISIONS.md](docs/STANDING-DECISIONS.md). The live queue is the [NOW issue](https://github.com/alexander-bain/bainluck/issues/11852), the single source of priority.
 
 ## Project Structure
 
@@ -91,14 +96,17 @@ bainluck/
 
 | Doc | Purpose |
 |-----|---------|
+| [Start here](docs/START-HERE.md) | The map for a new person or agent: product, priorities, roles, where things live, how a change lands |
+| [PRD](docs/PRD.md) | The product's voice: what it is, what comes first, journeys, measures, principles |
+| [Standing decisions](docs/STANDING-DECISIONS.md) | The owner's decisions since November 2026, by subject |
 | [Architecture](docs/architecture-reference.md) | System design, aggregation, resilience |
 | [Weighting Methodology](docs/aggregation-weighting-methodology.md) | How today's hand-set source weights become fitted-skill weights (staged, not live) |
-| [Product Brain](docs/PRODUCT-BRAIN.md) | Standing product rulings and the reasoning behind them |
+| [Product Brain](docs/PRODUCT-BRAIN.md) | The four pillars, and the rulings before November 2026 with the reasoning behind them |
 | [Feature Reference](docs/feature-reference.md) | Detailed feature documentation |
 | [Design System](docs/design-system.md) | Colors, typography, components |
 | [Completed Features](docs/completed-features.md) | Shipped features log |
 | [Gotchas](docs/gotchas-reference.md) | Known pitfalls and workarounds |
-| [GitHub Issues](https://github.com/alexander-bain/bainluck/issues) | The single source of priority |
+| [NOW](https://github.com/alexander-bain/bainluck/issues/11852) | The single source of priority |
 
 ## API
 

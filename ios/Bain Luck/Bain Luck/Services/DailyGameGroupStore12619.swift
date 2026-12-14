@@ -15,6 +15,7 @@ final class DailyGameGroupStore12619: @unchecked Sendable {
         static let submittedNicknames = "bl_12619_group_submitted_nicknames"
         static let submittedEntryIds = "bl_12619_group_submitted_entry_ids"
         static let senderNicknames = "bl_12619_group_sender_nicknames"
+        static let multiPlayerPairs = "bl_12619_group_multi_pairs"
     }
 
     private let defaults: UserDefaults
@@ -218,6 +219,32 @@ final class DailyGameGroupStore12619: @unchecked Sendable {
         var map = (defaults.dictionary(forKey: DefaultsName.senderNicknames) as? [String: String]) ?? [:]
         map[groupCode] = cleaned
         defaults.set(map, forKey: DefaultsName.senderNicknames)
+        lock.unlock()
+    }
+
+    func hasKnownMultiPlayerGroup(groupCode: String, dayPT: String) -> Bool {
+        guard DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode), !dayPT.isEmpty else { return false }
+        let token = "\(dayPT)|\(groupCode)"
+        lock.lock()
+        let stored = defaults.stringArray(forKey: DefaultsName.multiPlayerPairs) ?? []
+        lock.unlock()
+        return stored.contains(token)
+    }
+
+    func recordMultiPlayerGroup(groupCode: String, dayPT: String, entryCount: Int) {
+        guard entryCount >= 2,
+              DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode),
+              !dayPT.isEmpty else { return }
+        let token = "\(dayPT)|\(groupCode)"
+        lock.lock()
+        var stored = defaults.stringArray(forKey: DefaultsName.multiPlayerPairs) ?? []
+        if !stored.contains(token) {
+            stored.append(token)
+            if stored.count > 60 {
+                stored.removeFirst(stored.count - 60)
+            }
+            defaults.set(stored, forKey: DefaultsName.multiPlayerPairs)
+        }
         lock.unlock()
     }
 }

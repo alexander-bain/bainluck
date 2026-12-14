@@ -347,4 +347,58 @@ describe("#15561 — finished unnamed game saves once per group across reloads a
     expect(fetchCalls.filter((c) => c.method === "POST").length).toBe(postCountBeforeReplay);
     expect(loadGame(DAY_ONE)?.boardEntryKey).toBe("key-101");
   });
+
+  it("does not save the same finished game again on reload or group visit when the device has lost its entry key", async () => {
+    await act(async () => {
+      root?.render(<ChanceGame pack={DAY_ONE} autoStartFromDoor={true} />);
+    });
+    await flushUi(6);
+
+    await finishAllCardsAsCurrentPlayer(host, DAY_ONE);
+    await flushUi(8);
+
+    const groupCode = window.location.search.match(/[?&]group=([A-Za-z0-9]+)/)?.[1] ?? loadGame(DAY_ONE)?.groupCode ?? "";
+    expect(groupCode).toBeTruthy();
+    expect(groups[groupCode]).toHaveLength(1);
+    const postsAfterInitialFinish = fetchCalls.filter((c) => c.method === "POST").length;
+    expect(postsAfterInitialFinish).toBe(1);
+
+    // Strip the held key/group-entry metadata from SavedGame while keeping the finished answers (lost-key simulation).
+    // Also rotate the device's default random nickname so recovery cannot depend on matching `Player NNNN`.
+    const slotKey = `bainluck_guess_v1:${DAY_ONE.id}`;
+    const rawSaved = JSON.parse(localStorage.getItem(slotKey) ?? "{}");
+    delete rawSaved.boardEntryKey;
+    delete rawSaved.boardEntryId;
+    delete rawSaved.boardNickname;
+    delete rawSaved.groupEntries;
+    delete rawSaved.joinedGroups;
+    localStorage.setItem(slotKey, JSON.stringify(rawSaved));
+    localStorage.setItem("bainluck_guess_device_player_v1", "Player 9998");
+
+    // Revisit the group URL without the key: must adopt existing row by answers+times and emit 0 new POSTs.
+    window.history.replaceState({}, "", `/guess?group=${groupCode}`);
+    await act(async () => {
+      root?.unmount();
+    });
+    root = createRoot(host);
+    await act(async () => {
+      root?.render(<ChanceGame pack={DAY_ONE} initialGroupCode={groupCode} />);
+    });
+    await flushUi(8);
+    expect(fetchCalls.filter((c) => c.method === "POST").length).toBe(postsAfterInitialFinish);
+
+    // Also simulate losing groupCode from SavedGame and opening /guess directly: must not mint a new group and re-POST.
+    delete rawSaved.groupCode;
+    localStorage.setItem(slotKey, JSON.stringify(rawSaved));
+    window.history.replaceState({}, "", "/guess");
+    await act(async () => {
+      root?.unmount();
+    });
+    root = createRoot(host);
+    await act(async () => {
+      root?.render(<ChanceGame pack={DAY_ONE} />);
+    });
+    await flushUi(8);
+    expect(fetchCalls.filter((c) => c.method === "POST").length).toBe(postsAfterInitialFinish);
+  });
 });

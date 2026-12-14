@@ -139,7 +139,7 @@ final class DiscoverPrincipalGateTests: XCTestCase {
     private func cached(_ ids: [Int], identity: String) throws -> CachedDiscoverFeed {
         CachedDiscoverFeed(
             response: try response(ids: ids),
-            storedAt: ISO8601DateFormatter().date(from: "2026-07-29T12:00:00Z")!,
+            storedAt: Date().addingTimeInterval(-60),
             ttlSeconds: 5, identity: identity)
     }
 

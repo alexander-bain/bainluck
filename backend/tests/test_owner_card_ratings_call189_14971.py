@@ -118,7 +118,7 @@ async def test_rodeo_served_deck_follows_call_189_by_statement_hash(monkeypatch)
         owner_statement_hash("Machine card rated good enters served deck"): "good",
         owner_statement_hash("Machine card rated meh stays excluded"): "meh",
     })
-    assert not bank_mod.RODEO_MACHINE_CARDS_CLEARED
+    assert bank_mod.RODEO_MACHINE_CARDS_CLEARED
 
     now = datetime(2025, 11, 15, 20, 0, tzinfo=timezone.utc)
     engine, db, sync_db = _make_rodeo_session()
@@ -129,7 +129,7 @@ async def test_rodeo_served_deck_follows_call_189_by_statement_hash(monkeypatch)
             (3, "Daily stock good card rated good", "daily_stock", True),
             (4, "Daily stock unrated stays dealt", "daily_stock", True),
             (5, "Machine card rated good enters served deck", "machine", True),
-            (6, "Machine card unrated stays undealt", "machine", True),
+            (6, "Machine card unrated enters served deck", "machine", True),
             (7, "Machine card rated meh stays excluded", "machine", True),
         ]
         for idx, prompt, src, active in entries:
@@ -185,6 +185,15 @@ async def test_rodeo_served_deck_follows_call_189_by_statement_hash(monkeypatch)
         payload = await load_served_rodeo_cards(db, now_utc=now, limit=50)
         served_prompts = {c["prompt"] for c in payload["cards"]}
         assert served_prompts == {
+            "Daily stock good card rated good",
+            "Daily stock unrated stays dealt",
+            "Machine card rated good enters served deck",
+            "Machine card unrated enters served deck",
+        }
+
+        monkeypatch.setattr(bank_mod, "RODEO_MACHINE_CARDS_CLEARED", False)
+        un_cleared_payload = await load_served_rodeo_cards(db, now_utc=now, limit=50)
+        assert {c["prompt"] for c in un_cleared_payload["cards"]} == {
             "Daily stock good card rated good",
             "Daily stock unrated stays dealt",
             "Machine card rated good enters served deck",

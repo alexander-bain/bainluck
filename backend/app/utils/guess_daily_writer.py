@@ -57,6 +57,7 @@ from app.utils.guess_daily import (
     today_pt,
     versus_prompt_is_valid,
 )
+from app.utils.guess_rodeo_rules import has_context_lean_language
 
 logger = logging.getLogger(__name__)
 
@@ -167,25 +168,6 @@ _BANNED_LANGUAGE_RE = re.compile(
     r"\b(?:un)?pric(?:e|es|ed|ing)\b|"
     r"(?<!\w)[+-]\d{3,4}(?!\w)"
     r")",
-    re.IGNORECASE,
-)
-
-#: Lean words banned in card hint lines (`context` / `sub`) per #14989.
-_CONTEXT_LEAN_RE = re.compile(
-    r"\b(?:"
-    r"favor(?:ite|ites|ed)|"
-    r"front[\s-]?runners?|"
-    r"unlikely|"
-    r"likely|"
-    r"expected|"
-    r"leads|"
-    r"leading|"
-    r"top\s+picks?|"
-    r"long[\s-]?shots?|"
-    r"(?:few|most)\s+think|"
-    r"most\s+expect|"
-    r"a\s+lock"
-    r")\b",
     re.IGNORECASE,
 )
 
@@ -646,13 +628,35 @@ def _iter_schedule_day_cards(
     return out
 
 
+def collect_scheduled_main_market_ids_near_day(
+    target_day: date,
+    *,
+    window_days: int = 6,
+    only_days: Optional[Sequence[date] | set[date] | frozenset[date]] = None,
+    schedule: Optional[Mapping[str, Any]] = None,
+) -> list[int]:
+    """Return sorted main-card market IDs from written schedule days within ±window_days."""
+    sched = schedule if schedule is not None else load_daily_schedule()
+    allowed_days = set(only_days) if only_days is not None else None
+    avoid: set[int] = set()
+    for raw_k, day_obj in (sched.get("days") or {}).items():
+        if not isinstance(day_obj, Mapping):
+            continue
+        try:
+            sched_day = date.fromisoformat(str(raw_k))
+        except ValueError:
+            continue
+        if allowed_days is not None and sched_day not in allowed_days:
+            continue
+        if abs((sched_day - target_day).days) > window_days:
+            continue
+        for tmpl in _iter_schedule_day_cards(day_obj, include_spares=False):
+            avoid.update(_referenced_market_ids(tmpl))
+    return sorted(avoid)
+
+
 def has_banned_reader_language(text: str) -> bool:
     return bool(_BANNED_LANGUAGE_RE.search(str(text or "")))
-
-
-def has_context_lean_language(text: str) -> bool:
-    """Return True when a hint line under a card gives away which side leans."""
-    return bool(_CONTEXT_LEAN_RE.search(str(text or "")))
 
 
 _INTERROGATIVE_START_RE = re.compile(
@@ -1146,7 +1150,7 @@ _SIBILANT_ES_RE = re.compile(r"(?:ch|sh|x|z|ss|o)es$")
 
 
 def _fold_plural_variants(words: set[str]) -> set[str]:
-    """Return `words` plus trailing 'es'/'s'-folded singular stems for comparison."""
+    """Return `words` plus singular, common verb-inflection stems, and shorthand equivalents for grounding."""
     folded = set(words)
     for w in words:
         if len(w) <= 3 or w.endswith(("ss", "us", "is")):
@@ -1155,6 +1159,22 @@ def _fold_plural_variants(words: set[str]) -> set[str]:
             folded.add(w[:-2])
         elif w.endswith("s"):
             folded.add(w[:-1])
+        if len(w) >= 5 and w.endswith("ies"):
+            folded.add(w[:-3] + "y")
+        if len(w) >= 5 and w.endswith("ied"):
+            folded.add(w[:-3] + "y")
+        if len(w) >= 6 and w.endswith("ed"):
+            folded.add(w[:-2])
+            folded.add(w[:-1])
+        if len(w) >= 6 and w.endswith("ing"):
+            folded.add(w[:-3])
+            folded.add(w[:-3] + "e")
+        if w == "advertisement":
+            folded.add("ad")
+        elif w == "ad":
+            folded.add("advertisement")
+        elif w == "audioclip":
+            folded.update(("audio", "clip"))
     return folded
 
 
@@ -1516,6 +1536,26 @@ _FACTUAL_STOP_WORDS: frozenset[str] = frozenset(
         "than",
         "also",
         "about",
+        "means",
+        "mean",
+        "comes",
+        "come",
+        "counts",
+        "count",
+        "counted",
+        "counting",
+        "measured",
+        "measure",
+        "measures",
+        "measuring",
+        "decides",
+        "decide",
+        "appears",
+        "appear",
+        "appearing",
+        "happens",
+        "happen",
+        "then",
     }
 )
 _NON_ENTITY_TITLE_WORDS: frozenset[str] = frozenset(
@@ -1791,6 +1831,20 @@ def _is_factual_clause_grounded(
     return all(_fold_plural_variants({tok}) & corpus_tokens for tok in claim_tokens)
 
 
+_ABBREV_DOT_MASK_RE = re.compile(
+    r"\b(?:(?:No|Inc|Ltd|Co|Corp|St|Mr|Mrs|Ms|Dr|Prof|Rev|Jr|Sr|Jan|Feb|Mar|Apr|Aug|Sept?|Oct|Nov|Dec|U\.S\.A|U\.S|U\.K|E\.U|U\.N|D\.C)|(?:vs|etc|approx|e\.g|i\.e|a\.m|p\.m))\.",
+)
+
+
+def _split_grounding_clauses(text: str) -> list[str]:
+    """Split context/roast text into sentences without breaking inside abbreviations."""
+    raw = str(text or "").strip()
+    if not raw:
+        return []
+    masked = _ABBREV_DOT_MASK_RE.sub(lambda m: m.group(0).replace(".", "\x00"), raw)
+    return [c.replace("\x00", ".").strip() for c in re.split(r"(?<=[.!?])\s+|\n+", masked) if c.strip()]
+
+
 def _check_ancillary_fact_grounding(
     template: Mapping[str, Any],
     *,
@@ -1799,9 +1853,8 @@ def _check_ancillary_fact_grounding(
     """Ensure factual claims in context/sub and roasts are grounded in supplied facts."""
     corpus = _card_supplied_fact_corpus(template, market_details)
     for line in _context_lines(template):
-        for clause in re.split(r"(?<=[.!?])\s+|\n+", line):
-            clause_str = clause.strip()
-            if clause_str and not _is_factual_clause_grounded(
+        for clause_str in _split_grounding_clauses(line):
+            if not _is_factual_clause_grounded(
                 clause_str, corpus=corpus, is_roast=False
             ):
                 return "context_ungrounded_fact"
@@ -1811,9 +1864,8 @@ def _check_ancillary_fact_grounding(
             raw = str(template.get(field_name) or "").strip()
             if not raw:
                 continue
-            for clause in re.split(r"(?<=[.!?])\s+|\n+", raw):
-                clause_str = clause.strip()
-                if clause_str and not _is_factual_clause_grounded(
+            for clause_str in _split_grounding_clauses(raw):
+                if not _is_factual_clause_grounded(
                     clause_str, corpus=corpus, is_roast=True
                 ):
                     return "roast_ungrounded_fact"
@@ -1840,22 +1892,42 @@ def _fallback_decided_by_context(
     return f"Decided by {calendar.month_name[end_d.month]} {end_d.day}, {end_d.year}."
 
 
+_DATE_ONLY_FALLBACK_CONTEXT_RE = re.compile(
+    r"^decided\s+by\s+[a-z]+\s+\d{1,2},\s+\d{4}\.?$", re.IGNORECASE
+)
+
+
+def _ungrounded_context_clauses(
+    template: Mapping[str, Any],
+    *,
+    market_details: Mapping[int, Mapping[str, Any]],
+) -> list[str]:
+    """Return ungrounded factual clauses in `template['context']`."""
+    corpus = _card_supplied_fact_corpus(template, market_details)
+    context_raw = str(template.get("context") or "").strip()
+    if not context_raw:
+        return []
+    return [
+        clause_str
+        for clause_str in _split_grounding_clauses(context_raw)
+        if not _is_factual_clause_grounded(clause_str, corpus=corpus, is_roast=False)
+    ]
+
+
 def ground_ancillary_copy(
     template: Mapping[str, Any],
     *,
     market_details: Mapping[int, Mapping[str, Any]],
+    allow_date_fallback: bool = False,
 ) -> Optional[dict[str, Any]]:
-    """Return a copy where ungrounded context falls back to supplied date (or None if unavailable) and ungrounded roasts use nonfactual copy."""
+    """Return a copy with nonfactual fallback for ungrounded roasts; reject ungrounded context by default."""
     updated = dict(template)
     corpus = _card_supplied_fact_corpus(updated, market_details)
     kind = str(updated.get("kind") or "").strip()
 
-    context_raw = str(updated.get("context") or "").strip()
-    if context_raw and any(
-        clause.strip()
-        and not _is_factual_clause_grounded(clause.strip(), corpus=corpus, is_roast=False)
-        for clause in re.split(r"(?<=[.!?])\s+|\n+", context_raw)
-    ):
+    if _ungrounded_context_clauses(updated, market_details=market_details):
+        if not allow_date_fallback:
+            return None
         fallback_context = _fallback_decided_by_context(updated, market_details)
         if fallback_context is None:
             return None
@@ -1863,9 +1935,8 @@ def ground_ancillary_copy(
 
     sub_raw = str(updated.get("sub") or "").strip()
     if sub_raw and any(
-        clause.strip()
-        and not _is_factual_clause_grounded(clause.strip(), corpus=corpus, is_roast=False)
-        for clause in re.split(r"(?<=[.!?])\s+|\n+", sub_raw)
+        not _is_factual_clause_grounded(clause_str, corpus=corpus, is_roast=False)
+        for clause_str in _split_grounding_clauses(sub_raw)
     ):
         updated.pop("sub", None)
 
@@ -1877,9 +1948,8 @@ def ground_ancillary_copy(
         for field_name, fallback in fallback_roasts.items():
             raw = str(updated.get(field_name) or "").strip()
             if raw and any(
-                clause.strip()
-                and not _is_factual_clause_grounded(clause.strip(), corpus=corpus, is_roast=True)
-                for clause in re.split(r"(?<=[.!?])\s+|\n+", raw)
+                not _is_factual_clause_grounded(clause_str, corpus=corpus, is_roast=True)
+                for clause_str in _split_grounding_clauses(raw)
             ):
                 updated[field_name] = fallback
     return updated
@@ -1941,6 +2011,8 @@ def validate_written_card(
             return _reject("banned_reader_language")
 
     for line in _context_lines(template):
+        if _DATE_ONLY_FALLBACK_CONTEXT_RE.match(line.strip()):
+            return _reject("context_date_only_fallback")
         if has_context_lean_language(line):
             return _reject("context_gives_away_lean")
         if _context_names_partial_options(template, line):
@@ -2082,15 +2154,22 @@ def _assemble_day_entry(
     market_details: Mapping[int, Mapping[str, Any]],
     reference_time: datetime,
     failure_out: Optional[dict[str, str]] = None,
+    avoid_main_market_ids: Optional[set[int]] = None,
 ) -> Optional[dict[str, Any]]:
     """Select 15 primaries + spares from `validated_by_step` satisfying pack invariants."""
     day_str = day_pt.isoformat()
+    avoid_main_set = avoid_main_market_ids or set()
     pools: dict[str, list[dict[str, Any]]] = {
         step_key: [copy.deepcopy(c) for c in validated_by_step.get(step_key) or ()]
         for step_key in ("easy", "medium", "hard")
     }
     for step_key in ("easy", "medium", "hard"):
-        if len(pools[step_key]) < 5:
+        eligible_primary_count = sum(
+            1
+            for c in pools[step_key]
+            if not (avoid_main_set and any(mid in avoid_main_set for mid in _referenced_market_ids(c)))
+        )
+        if eligible_primary_count < 5:
             if failure_out is not None:
                 failure_out["step"] = step_key
                 failure_out["reason"] = (
@@ -2112,6 +2191,8 @@ def _assemble_day_entry(
         if target_kind is None and cand.get("kind") not in allowed_kinds:
             return False
         mids = _referenced_market_ids(cand)
+        if avoid_main_set and any(mid in avoid_main_set for mid in mids):
+            return False
         if any(mid in used_market_ids for mid in mids):
             return False
         if _card_subject_keys(cand, market_details) & used_subject_keys:
@@ -3768,6 +3849,7 @@ async def write_guess_daily_day(
     effort_override: Any = _UNSET,
     advisor_config: Optional[Mapping[str, Any]] = None,
     reserved_stories: Optional[Any] = None,
+    avoid_main_market_ids: Optional[Sequence[int] | set[int]] = None,
 ) -> tuple[Optional[dict[str, Any]], dict[str, Any]]:
     """Two-stage daily writer: choose planned markets once, then write step cards on those markets."""
     call_day_early = today or reference_time.date()
@@ -3835,6 +3917,10 @@ async def write_guess_daily_day(
             is None
         ]
     candidates_by_id: dict[int, Mapping[str, Any]] = {int(c["id"]): c for c in candidates}
+    avoid_main_set: set[int] = {int(mid) for mid in (avoid_main_market_ids or ())}
+    avoid_main_candidates_excluded = (
+        sum(1 for cid in candidates_by_id if cid in avoid_main_set) if avoid_main_set else 0
+    )
     allowed_candidate_outcomes: dict[int, set[str]] = {
         int(cand["id"]): {
             str(item[0])
@@ -4077,7 +4163,7 @@ async def write_guess_daily_day(
                         used_fixed.update(mids)
                         plan_by_step[sk].append(dict(ent))
     elif candidates:
-        initial_plan = _run_choose(step_cycle, blocked_mids=set())
+        initial_plan = _run_choose(step_cycle, blocked_mids=set(avoid_main_set))
         if initial_plan is None:
             max_calls = 0
         else:
@@ -4087,6 +4173,7 @@ async def write_guess_daily_day(
         max_calls = 0
 
     write_attempts_by_step: dict[str, int] = {s: 0 for s in step_cycle}
+    spare_choose_used = False
     for attempt_idx in range(max_calls):
         needed = {
             step_key: max(0, 7 - len(validated_by_step[step_key]))
@@ -4098,12 +4185,14 @@ async def write_guess_daily_day(
                 day_pt=target_day,
                 market_details=market_details,
                 reference_time=reference_time,
+                avoid_main_market_ids=avoid_main_set,
             )
             if day_entry is not None:
                 built_day_entry = day_entry
                 break
         spare_only_pass = (
-            all(len(validated_by_step[s]) >= 5 for s in step_cycle)
+            built_day_entry is not None
+            and all(len(validated_by_step[s]) >= 5 for s in step_cycle)
             and builder_retry_step is None
         )
         if spare_only_pass and spare_write_call_used:
@@ -4112,6 +4201,7 @@ async def write_guess_daily_day(
                 day_pt=target_day,
                 market_details=market_details,
                 reference_time=reference_time,
+                avoid_main_market_ids=avoid_main_set,
             )
             if day_entry is not None:
                 built_day_entry = day_entry
@@ -4123,7 +4213,9 @@ async def write_guess_daily_day(
             stopped_reason = "no_candidate_markets"
             break
 
-        blocked_for_call = refused_market_ids if spare_only_pass else twice_refused_market_ids
+        blocked_for_call = (
+            refused_market_ids if spare_only_pass else twice_refused_market_ids
+        ) | (avoid_main_set if not spare_only_pass else set())
 
         # Pick high-effort cutoff retry step or builder-named retry step first,
         # then primaries (<5), then spares (<7).
@@ -4146,6 +4238,10 @@ async def write_guess_daily_day(
         if needed[target_step] == 0 and builder_retry_step != target_step:
             target_step = min(step_cycle, key=lambda s: len(validated_by_step[s]))
 
+        # Adjust primary-vs-spare block list once a valid 15-card day has been built
+        # (`built_day_entry is not None`); while no day exists, every card obeys `avoid_main_set` (Call 321).
+        if built_day_entry is not None:
+            blocked_for_call = refused_market_ids if spare_only_pass else twice_refused_market_ids
         step_candidates, step_plan_entries = _planned_candidates_for_step(
             plan_by_step[target_step],
             candidates_by_id=candidates_by_id,
@@ -4174,12 +4270,41 @@ async def write_guess_daily_day(
             }
             extra_plan = _run_choose(
                 short_steps,
-                blocked_mids=accepted_market_ids | refused_market_ids | already_planned_mids,
+                blocked_mids=accepted_market_ids | refused_market_ids | already_planned_mids | avoid_main_set,
                 per_step_count=5,
             )
             if extra_plan:
                 for sk in short_steps:
                     plan_by_step[sk].extend(extra_plan.get(sk) or ())
+                step_candidates, step_plan_entries = _planned_candidates_for_step(
+                    plan_by_step[target_step],
+                    candidates_by_id=candidates_by_id,
+                    accepted_market_ids=accepted_market_ids,
+                    blocked_market_ids=blocked_for_call,
+                )
+        elif (
+            spare_only_pass
+            and avoid_main_set
+            and not step_candidates
+            and not spare_choose_used
+            and fixed_plan is None
+        ):
+            spare_choose_used = True
+            spare_steps = [s for s in step_cycle if needed[s] > 0] or [target_step]
+            already_planned_mids = {
+                mid
+                for s in step_cycle
+                for ent in plan_by_step[s]
+                for mid in _plan_entry_market_ids(ent)
+            }
+            extra_spare_plan = _run_choose(
+                spare_steps,
+                blocked_mids=accepted_market_ids | refused_market_ids | already_planned_mids,
+                per_step_count=2,
+            )
+            if extra_spare_plan:
+                for sk in spare_steps:
+                    plan_by_step[sk].extend(extra_spare_plan.get(sk) or ())
                 step_candidates, step_plan_entries = _planned_candidates_for_step(
                     plan_by_step[target_step],
                     candidates_by_id=candidates_by_id,
@@ -4206,6 +4331,7 @@ async def write_guess_daily_day(
                         day_pt=target_day,
                         market_details=market_details,
                         reference_time=reference_time,
+                        avoid_main_market_ids=avoid_main_set,
                     )
                     if day_entry is not None:
                         built_day_entry = day_entry
@@ -4358,6 +4484,7 @@ async def write_guess_daily_day(
         batch_seen_fps = set(accepted_fps)
         batch_seen_market_ids = set(accepted_market_ids)
         batch_seen_subjects = set(accepted_subject_keys)
+        batch_step_counts = {s: len(validated_by_step[s]) for s in step_cycle}
         pending_batch: list[tuple[str, dict[str, Any], str, str]] = []
         for raw_card in extracted_cards:
             card = copy.deepcopy(dict(raw_card))
@@ -4384,26 +4511,59 @@ async def write_guess_daily_day(
             tmpl_fp = template_content_fingerprint(card)
             card["id"] = f"w_{step_key[0]}_{tmpl_fp}"
             reasons: list[str] = []
-            passed = validate_written_card(
-                card,
-                expected_step=step_key,
-                market_details=market_details,
-                reference_time=reference_time,
-                day_seed=target_day.isoformat(),
-                played_fps=batch_seen_fps,
-                allowed_candidate_outcomes=allowed_candidate_outcomes,
-                used_market_ids=batch_seen_market_ids,
-                used_subject_keys=batch_seen_subjects,
-                reasons_out=reasons,
-                reserved_stories=reserved_stories,
-            )
+            # Call 321: while no day has been built, every card obeys `avoid_main_set`;
+            # once a day is built, extra spares may draw from it.
+            if (
+                built_day_entry is None
+                and avoid_main_set
+                and any(mid in avoid_main_set for mid in _referenced_market_ids(card))
+            ):
+                passed = False
+                reasons = ["avoid_main_market"]
+            else:
+                passed = validate_written_card(
+                    card,
+                    expected_step=step_key,
+                    market_details=market_details,
+                    reference_time=reference_time,
+                    day_seed=target_day.isoformat(),
+                    played_fps=batch_seen_fps,
+                    allowed_candidate_outcomes=allowed_candidate_outcomes,
+                    used_market_ids=batch_seen_market_ids,
+                    used_subject_keys=batch_seen_subjects,
+                    reasons_out=reasons,
+                    reserved_stories=reserved_stories,
+                )
             if not passed and reasons and set(reasons).issubset(
                 {"context_ungrounded_fact", "roast_ungrounded_fact"}
             ):
+                if "context_ungrounded_fact" in reasons:
+                    bad_clauses = _ungrounded_context_clauses(
+                        card, market_details=market_details
+                    )
+                    logger.info(
+                        "guess_daily_writer_grounding_refused day=%s step=%s id=%s market_ids=%s reason=context_ungrounded_fact context=%r ungrounded=%r",
+                        target_day.isoformat(),
+                        step_key,
+                        card.get("id"),
+                        _referenced_market_ids(card),
+                        str(card.get("context") or ""),
+                        bad_clauses,
+                    )
+                else:
+                    bad_clauses = []
                 sanitized_card = ground_ancillary_copy(
-                    card, market_details=market_details
+                    card,
+                    market_details=market_details,
+                    allow_date_fallback=False,
                 )
                 if sanitized_card is not None:
+                    for rf in ("roastHigh", "roastLow"):
+                        if str(sanitized_card.get(rf) or "") != str(card.get(rf) or ""):
+                            rejection_counts["roast_ungrounded_fallback"] = (
+                                rejection_counts.get("roast_ungrounded_fallback", 0) + 1
+                            )
+                            break
                     claim_fp = card_claim_fingerprint(sanitized_card)
                     tmpl_fp = template_content_fingerprint(sanitized_card)
                     sanitized_card["id"] = f"w_{step_key[0]}_{tmpl_fp}"
@@ -4428,6 +4588,7 @@ async def write_guess_daily_day(
                 batch_seen_fps.add(tmpl_fp)
                 batch_seen_market_ids.update(_referenced_market_ids(card))
                 batch_seen_subjects.update(_card_subject_keys(card, market_details))
+                batch_step_counts[step_key] += 1
                 pending_batch.append((step_key, card, claim_fp, tmpl_fp))
             else:
                 r = reasons[0] if reasons else "rejected"
@@ -4435,7 +4596,19 @@ async def write_guess_daily_day(
                     r = cutoff_reason
                     cutoff_reported_this_call = True
                 rejection_counts[r] = rejection_counts.get(r, 0) + 1
-                _record_refused_card(step_key, card, r)
+                if r != "avoid_main_market":
+                    fb_reason = r
+                    if r == "context_ungrounded_fact":
+                        bad_clauses = _ungrounded_context_clauses(
+                            card, market_details=market_details
+                        )
+                        clause_note = (
+                            f": {bad_clauses[0][:80]}" if bad_clauses else ""
+                        )
+                        fb_reason = (
+                            f"context_ungrounded_fact{clause_note} — rewrite 1 crisp sentence strictly from supplied title/desc/rules, never bare date"
+                        )
+                    _record_refused_card(step_key, card, fb_reason)
                 _log_writer_card(
                     target_day,
                     status="refused",
@@ -4566,6 +4739,7 @@ async def write_guess_daily_day(
                 market_details=market_details,
                 reference_time=reference_time,
                 failure_out=failure_info,
+                avoid_main_market_ids=avoid_main_set,
             )
             if candidate_day is not None and second_look_enabled and second_look_client is not None and not day_subject_overlap_checked:
                 day_subject_overlap_checked = True
@@ -4624,6 +4798,7 @@ async def write_guess_daily_day(
                             market_details=market_details,
                             reference_time=reference_time,
                             failure_out=failure_info,
+                            avoid_main_market_ids=avoid_main_set,
                         )
             if candidate_day is not None:
                 built_day_entry = candidate_day
@@ -4645,6 +4820,7 @@ async def write_guess_daily_day(
         day_pt=target_day,
         market_details=market_details,
         reference_time=reference_time,
+        avoid_main_market_ids=avoid_main_set,
     )
     if day_entry is None and built_day_entry is not None:
         day_entry = built_day_entry
@@ -4746,6 +4922,7 @@ async def write_guess_daily_day(
         "cards_per_topic": cards_per_topic,
         "candidate_pool_per_topic": candidate_pool_per_topic,
         "rejections": rejection_counts,
+        "avoid_main_candidates_excluded": avoid_main_candidates_excluded,
         "stopped_reason": stopped_reason,
     }
     return day_entry, metrics

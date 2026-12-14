@@ -1146,6 +1146,59 @@ def select_field_leaders(
     )
 
 
+def _is_postgres_session(db: Any) -> bool:
+    """Return True when ``db`` is bound to PostgreSQL without triggering mocks."""
+    bind = getattr(db, "bind", None)
+    if getattr(getattr(bind, "dialect", None), "name", None) == "postgresql":
+        return True
+    if callable(getattr(type(db), "get_bind", None)):
+        try:
+            bind = db.get_bind()
+        except Exception:
+            bind = None
+        return getattr(getattr(bind, "dialect", None), "name", None) == "postgresql"
+    return False
+
+
+def _orm_market_needs_price_screen(
+    m: Any, *, domain: str, effective_now: datetime
+) -> bool:
+    """Return True when an ORM market can pass domain/window filters and needs price screening."""
+    if getattr(m, "mutually_exclusive", None) is not True:
+        return False
+    outcomes = getattr(m, "outcomes", None)
+    if not outcomes or len(outcomes) < 2:
+        return False
+    res_dt = _parse_dt(getattr(m, "resolution_date", None))
+    if domain == "weather_daily_highs":
+        if res_dt is None:
+            return False
+        return "high" in str(getattr(m, "name", "") or "").lower()
+    if domain == "box_office_opening_weekend":
+        if res_dt is None:
+            return False
+        res_utc = res_dt.astimezone(timezone.utc)
+        return effective_now < res_utc <= effective_now + timedelta(days=6)
+    if domain == "economic_releases_week":
+        if res_dt is not None:
+            res_utc = res_dt.astimezone(timezone.utc)
+            if res_utc <= effective_now or res_utc > effective_now + timedelta(days=7):
+                return False
+        meta = getattr(m, "market_metadata", None)
+        release_raw = (
+            getattr(m, "release_at", None)
+            or getattr(m, "release_time", None)
+            or (meta.get("release_at") if isinstance(meta, Mapping) else None)
+            or (meta.get("release_time") if isinstance(meta, Mapping) else None)
+        )
+        release_dt = _parse_dt(release_raw)
+        if release_dt is None:
+            return False
+        release_utc = release_dt.astimezone(timezone.utc)
+        return effective_now < release_utc <= effective_now + timedelta(days=7)
+    return True
+
+
 async def _load_field_leaders_from_db(
     db: Any,
     *,
@@ -1156,7 +1209,7 @@ async def _load_field_leaders_from_db(
     if not hasattr(db, "execute") or not callable(db.execute):
         return {}, {}
 
-    from sqlalchemy import and_, or_, select
+    from sqlalchemy import and_, func, or_, select
     from sqlalchemy.ext.asyncio import AsyncSession
     from sqlalchemy.orm import selectinload
 
@@ -1167,6 +1220,7 @@ async def _load_field_leaders_from_db(
     effective_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     window_floor = effective_now - timedelta(days=1)
     window_ceil = effective_now + timedelta(days=8)
+    is_pg = _is_postgres_session(db)
 
     if domain == "weather_daily_highs":
         cat_filter = and_(
@@ -1175,7 +1229,6 @@ async def _load_field_leaders_from_db(
                 FuturesMarket.llm_sport_category == "weather",
             ),
             FuturesMarket.name.ilike("%high%"),
-            ~FuturesMarket.name.ilike("%low%"),
             FuturesMarket.resolution_date >= window_floor,
             FuturesMarket.resolution_date <= window_ceil,
         )
@@ -1199,7 +1252,7 @@ async def _load_field_leaders_from_db(
             FuturesMarket.resolution_date <= window_ceil,
         )
     else:
-        cat_filter = and_(
+        econ_clauses: list[Any] = [
             or_(
                 FuturesMarket.category == "economics",
                 FuturesMarket.llm_sport_category == "economics",
@@ -1211,17 +1264,28 @@ async def _load_field_leaders_from_db(
                     FuturesMarket.resolution_date <= window_ceil,
                 ),
             ),
-        )
+        ]
+        if is_pg:
+            # #14074: skip the 95% of open economics markets lacking a release timestamp
+            # instead of eager-loading their outcomes and calling price screens before refusal.
+            econ_clauses.append(
+                and_(
+                    func.jsonb_typeof(FuturesMarket.market_metadata) == "object",
+                    or_(
+                        func.jsonb_exists(FuturesMarket.market_metadata, "release_at"),
+                        func.jsonb_exists(FuturesMarket.market_metadata, "release_time"),
+                    ),
+                )
+            )
+        cat_filter = and_(*econ_clauses)
 
     stmt = (
         select(FuturesMarket)
-        .options(
-            selectinload(FuturesMarket.sport),
-            selectinload(FuturesMarket.outcomes),
-        )
+        .options(selectinload(FuturesMarket.outcomes))
         .where(
             and_(
                 FuturesMarket.status == "open",
+                FuturesMarket.mutually_exclusive.is_(True),
                 cat_filter,
             )
         )
@@ -1244,6 +1308,9 @@ async def _load_field_leaders_from_db(
         if not isinstance(m, Mapping)
         and isinstance(getattr(m, "id", None), int)
         and not isinstance(getattr(m, "id", None), bool)
+        and _orm_market_needs_price_screen(
+            m, domain=domain, effective_now=effective_now
+        )
     ]
     withheld: dict[int, set[int]] = {}
     if isinstance(db, AsyncSession) and orm_rows:

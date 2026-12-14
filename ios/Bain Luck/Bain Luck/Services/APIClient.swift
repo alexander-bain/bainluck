@@ -1277,9 +1277,17 @@ actor APIClient {
     // MARK: - Search
 
     /// Searches event pages by text query, with optional sport scoping and pagination.
-    func fetchSearch(query: String, sport: String? = nil, page: Int = 1) async throws -> SearchResponse {
+    func fetchSearch(
+        query: String,
+        sport: String? = nil,
+        page: Int = 1,
+        requiresNetwork: Bool = false
+    ) async throws -> SearchResponse {
         var q: [String: String] = ["q": query, "page": "\(page)"]
         if let sport { q["sport"] = sport }
+        if requiresNetwork {
+            return try await fetch("/api/events/search", query: q, requiresNetwork: true)
+        }
         return try await fetch("/api/events/search", query: q)
     }
 

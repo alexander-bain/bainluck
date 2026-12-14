@@ -2920,6 +2920,7 @@ async def build_public_board_snapshot(
     signed_in_ids = await _signed_in_entry_ids_for_day(db, edition.day_pt)
     pack = edition.pack_json
     entries_out: list[dict[str, Any]] = []
+    entries_by_id: dict[int, dict[str, Any]] = {}
     seen_games: dict[tuple[tuple[int, ...], tuple[int, ...]], int] = {}
     aliases: dict[str, int] = {}
     used_names: set[str] = set()
@@ -2929,21 +2930,24 @@ async def build_public_board_snapshot(
         dedup_key = (tuple(scored["answers"]), tuple(scored["step_times"]))
         row_id = int(row.id)
         if dedup_key in seen_games:
-            aliases[str(row_id)] = seen_games[dedup_key]
+            canon_id = seen_games[dedup_key]
+            aliases[str(row_id)] = canon_id
+            if row_id in signed_in_ids:
+                entries_by_id[canon_id]["is_signed_in"] = True
             continue
         seen_games[dedup_key] = row_id
         assigned_name = assign_public_board_name(day_iso, row_id, used_names)
-        entries_out.append(
-            {
-                "entry_id": row_id,
-                "nickname": assigned_name,
-                "points": scored["points"],
-                "step_points": scored["step_points"],
-                "step_labels": scored["step_labels"],
-                "total_time_seconds": scored["total_time_seconds"],
-                "is_signed_in": int(row.id) in signed_in_ids,
-            }
-        )
+        entry_dict = {
+            "entry_id": row_id,
+            "nickname": assigned_name,
+            "points": scored["points"],
+            "step_points": scored["step_points"],
+            "step_labels": scored["step_labels"],
+            "total_time_seconds": scored["total_time_seconds"],
+            "is_signed_in": row_id in signed_in_ids,
+        }
+        entries_by_id[row_id] = entry_dict
+        entries_out.append(entry_dict)
     entries_out.sort(key=lambda e: (-e["points"], e["total_time_seconds"], e["entry_id"]))
 
     prev_points: Optional[int] = None

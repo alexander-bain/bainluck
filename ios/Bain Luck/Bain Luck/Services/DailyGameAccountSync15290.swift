@@ -722,6 +722,8 @@ nonisolated struct DailyGameMyStats15594: Decodable, Equatable, Sendable {
         case recentPlays = "recent_plays"
     }
 
+    static let minimumTopicCardsForPrimaryRank = 5
+
     static func decode(from data: Data) throws -> DailyGameMyStats15594 {
         try JSONDecoder().decode(DailyGameMyStats15594.self, from: data)
     }
@@ -741,8 +743,13 @@ nonisolated struct DailyGameMyStats15594: Decodable, Equatable, Sendable {
                 )
             }
             .sorted { lhs, rhs in
-                if rhs.accuracy != lhs.accuracy { return rhs.accuracy < lhs.accuracy }
-                if rhs.cards != lhs.cards { return rhs.cards < lhs.cards }
+                let lhsHasMinSample = lhs.cards >= Self.minimumTopicCardsForPrimaryRank
+                let rhsHasMinSample = rhs.cards >= Self.minimumTopicCardsForPrimaryRank
+                if lhsHasMinSample != rhsHasMinSample {
+                    return lhsHasMinSample && !rhsHasMinSample
+                }
+                if lhs.accuracy != rhs.accuracy { return lhs.accuracy > rhs.accuracy }
+                if lhs.cards != rhs.cards { return lhs.cards > rhs.cards }
                 return lhs.topic.localizedCompare(rhs.topic) == .orderedAscending
             }
     }
@@ -761,10 +768,6 @@ nonisolated struct DailyGameMyStats15594: Decodable, Equatable, Sendable {
 
     var formattedAverageScore: String {
         guard let averageScore, averageScore.isFinite else { return "--" }
-        let rounded = (averageScore * 10.0).rounded() / 10.0
-        if rounded.truncatingRemainder(dividingBy: 1.0) == 0 {
-            return String(Int(rounded))
-        }
-        return String(format: "%.1f", rounded)
+        return String(Int(averageScore.rounded()))
     }
 }

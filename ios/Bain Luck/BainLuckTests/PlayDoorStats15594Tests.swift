@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import SwiftUI
 import XCTest
@@ -63,6 +64,20 @@ final class PlayDoorStats15594Tests: XCTestCase {
               "earned_points": 0,
               "max_points": 0,
               "accuracy": 0.0
+            },
+            "Science": {
+              "hits": 2,
+              "cards": 2,
+              "earned_points": 40,
+              "max_points": 40,
+              "accuracy": 1.0
+            },
+            "Tech": {
+              "hits": 3,
+              "cards": 4,
+              "earned_points": 60,
+              "max_points": 80,
+              "accuracy": 0.75
             }
           },
           "recent_plays": [
@@ -78,13 +93,14 @@ final class PlayDoorStats15594Tests: XCTestCase {
         XCTAssertEqual(stats.bestStreak, 5)
         XCTAssertEqual(stats.bestScore, 264)
         XCTAssertEqual(stats.formattedBestScore, "264")
-        XCTAssertEqual(stats.formattedAverageScore, "218.5")
+        XCTAssertEqual(stats.formattedAverageScore, "219")
         XCTAssertFalse(stats.isSparseTopicSample)
 
-        // Weather (0.875) first; tie between Sports (20 cards) and Culture (10 cards) broken by cards descending;
+        // Topics with >= 5 cards sort first (Weather 0.875, then Sports 20 cards / Culture 10 cards at 0.8);
+        // topics with < 5 cards sort strictly below them even at 100% (Science 2/2, then Tech 3/4);
         // Pop Culture (0 cards) excluded.
-        XCTAssertEqual(stats.rankedTopics.map(\.topic), ["Weather", "Sports", "Culture"])
-        XCTAssertEqual(stats.rankedTopics.map(\.percent), [88, 80, 80])
+        XCTAssertEqual(stats.rankedTopics.map(\.topic), ["Weather", "Sports", "Culture", "Science", "Tech"])
+        XCTAssertEqual(stats.rankedTopics.map(\.percent), [88, 80, 80, 100, 75])
     }
 
     func testSparseSampleIntegerAverageAndUnavailableDecode() throws {
@@ -384,19 +400,18 @@ final class PlayDoorStats15594Tests: XCTestCase {
             view: signedInPopulatedView,
             fileName: "15594-play-door-stats-390.png",
             dynamicType: .large,
-            height: 1220,
+            height: 1180,
             expected: [
                 "Welcome back, Jordan",
+                "Games played",
+                "Days in a row",
                 "Your Daily stats",
-                "6 days played",
-                "Streak",
-                "4 days",
                 "Best streak",
                 "5 days",
                 "Best score",
                 "264",
                 "Average",
-                "218.5",
+                "219",
                 "What you are good at",
                 "Weather",
                 "88% (14 of 16)",
@@ -405,7 +420,7 @@ final class PlayDoorStats15594Tests: XCTestCase {
                 "Odd stuff",
                 "73% (11 of 15)",
             ],
-            forbidden: ["Could not load", "Play a full day of cards"]
+            forbidden: ["Could not load", "Play a full day of cards", "6 days played"]
         )
 
         // 4. Signed-in player with finished games (390pt AX5 largest text size).
@@ -413,14 +428,16 @@ final class PlayDoorStats15594Tests: XCTestCase {
             view: signedInPopulatedView,
             fileName: "15594-play-door-stats-ax5-390.png",
             dynamicType: .accessibility5,
-            height: 4300,
+            height: 4100,
             expected: [
                 "Welcome back, Jordan",
                 "Your Daily stats",
-                "6 days played",
-                "4 days",
+                "Best streak",
+                "5 days",
+                "Best score",
                 "264",
-                "218.5",
+                "Average",
+                "219",
                 "Weather",
                 "88% (14 of 16)",
                 "Sports",
@@ -428,7 +445,7 @@ final class PlayDoorStats15594Tests: XCTestCase {
                 "Odd stuff",
                 "73% (11 of 15)",
             ],
-            forbidden: ["Could not load"]
+            forbidden: ["Could not load", "6 days played"]
         )
 
         // 5. Empty topics + fetch unavailable states while signed in after a finished game.
@@ -557,6 +574,120 @@ final class PlayDoorStats15594Tests: XCTestCase {
         XCTAssertEqual(afterPopulated.showdownMinY, beforeFrames.showdownMinY, accuracy: 0.5)
         XCTAssertEqual(afterFailed.rodeoMinY, beforeFrames.rodeoMinY, accuracy: 0.5)
         XCTAssertEqual(afterFailed.showdownMinY, beforeFrames.showdownMinY, accuracy: 0.5)
+    }
+
+    func testLateReturningSummaryAndStatsArrivalDoesNotMovePlayDoorButtons14341() throws {
+        final class LateStatsState14341: ObservableObject {
+            @Published var isPlayedToday: Bool = true
+            @Published var isSignedIn: Bool = true
+            @Published var hasFinishedAnyGame: Bool = true
+            @Published var returningSummary: PlayDoorWelcomeBackSummary15310? = nil
+            @Published var myStats: DailyGameMyStats15594? = nil
+        }
+
+        struct LateStatsHost14341: View {
+            @ObservedObject var state: LateStatsState14341
+
+            var body: some View {
+                NavigationStack {
+                    PlayDoorView14973(
+                        isPlayedToday: state.isPlayedToday,
+                        hasFinishedAnyGame: state.hasFinishedAnyGame,
+                        isSignedIn: state.isSignedIn,
+                        returningSummary: state.returningSummary,
+                        myStats: state.myStats,
+                        dailyDestination: { Text("Daily") },
+                        rodeoDestination: { Text("Rodeo") },
+                        showdownDestination: { Text("Showdown") }
+                    )
+                }
+            }
+        }
+
+        let populatedStats = try DailyGameMyStats15594.decode(from: Data("""
+        {
+          "available": true,
+          "error": null,
+          "days_played": 6,
+          "current_streak": 4,
+          "best_streak": 5,
+          "best_score": 264,
+          "average_score": 218.5,
+          "accuracy_by_topic": {
+            "Weather": { "hits": 14, "cards": 16, "earned_points": 240, "max_points": 320, "accuracy": 0.875 }
+          },
+          "recent_plays": []
+        }
+        """.utf8))
+
+        for (label, dynamicType, height) in [
+            ("390-default", DynamicTypeSize.large, CGFloat(1400)),
+            ("390-ax5", DynamicTypeSize.accessibility5, CGFloat(3800)),
+        ] {
+            let state = LateStatsState14341()
+            let bounds = CGRect(x: 0, y: 0, width: 390, height: height)
+            let host = hostForMeasurement(
+                LateStatsHost14341(state: state)
+                    .frame(width: 390, height: height, alignment: .top)
+                    .background(DS.surface)
+                    .environment(\.colorScheme, .light)
+                    .environment(\.horizontalSizeClass, .compact),
+                at: dynamicType
+            )
+            host.safeAreaRegions = []
+            host.overrideUserInterfaceStyle = .light
+            host.traitOverrides.horizontalSizeClass = .compact
+
+            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+            window.frame = bounds
+            window.overrideUserInterfaceStyle = .light
+            window.rootViewController = host
+            window.isHidden = false
+            window.makeKeyAndVisible()
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+            }
+
+            func settle() {
+                host.view.frame = bounds
+                for _ in 0..<8 {
+                    host.view.setNeedsLayout()
+                    host.view.layoutIfNeeded()
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+                }
+            }
+
+            settle()
+            let beforeSeeToday = try XCTUnwrap(
+                DailyGameAXTreeCall227.element(in: host, matchingLabel: { $0.contains("See today's game") })
+            ).accessibilityFrame.minY
+            let beforeRodeo = try XCTUnwrap(
+                DailyGameAXTreeCall227.element(in: host, matchingLabel: { $0.contains("Keep going: the Rodeo") })
+            ).accessibilityFrame.minY
+
+            state.returningSummary = PlayDoorWelcomeBackSummary15310(
+                givenName: "Jordan",
+                gamesPlayed: 6,
+                streakDays: 4
+            )
+            state.myStats = populatedStats
+            settle()
+
+            let afterSeeToday = try XCTUnwrap(
+                DailyGameAXTreeCall227.element(in: host, matchingLabel: { $0.contains("See today's game") })
+            ).accessibilityFrame.minY
+            let afterRodeo = try XCTUnwrap(
+                DailyGameAXTreeCall227.element(in: host, matchingLabel: { $0.contains("Keep going: the Rodeo") })
+            ).accessibilityFrame.minY
+
+            XCTAssertEqual(afterSeeToday, beforeSeeToday, accuracy: 0.5, "See today's game shifted on \(label)")
+            XCTAssertEqual(afterRodeo, beforeRodeo, accuracy: 0.5, "Rodeo shifted on \(label)")
+
+            let strings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host).joined(separator: " ")
+            XCTAssertTrue(strings.localizedCaseInsensitiveContains("Your Daily stats"), "Stats missing on \(label)")
+        }
     }
     #endif
 

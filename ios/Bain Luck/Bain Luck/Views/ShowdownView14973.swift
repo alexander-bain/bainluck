@@ -452,11 +452,15 @@ struct ShowdownView14973: View {
                 .font(.title2.weight(.heavy))
                 .foregroundStyle(DS.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("showdown14973.cardPrompt")
 
-            Text(card.sub)
-                .font(.subheadline)
-                .foregroundStyle(DS.textSecondaryReadable)
-                .fixedSize(horizontal: false, vertical: true)
+            if !card.sub.isEmpty {
+                Text(card.sub)
+                    .font(.subheadline)
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("showdown14973.cardSub")
+            }
 
             if vm.phase == .guess {
                 Text(ShowdownCopy14973.guessPrompt)

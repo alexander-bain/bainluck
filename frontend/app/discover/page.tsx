@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useCallback, useEffect, useLayoutEffect, useRef, useMemo, type ReactNode } from "react";
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 import ErrorBoundary from "@/components/ErrorBoundary";
 import Link from "next/link";
 import useSWR from "swr";
@@ -90,7 +91,7 @@ import {
 } from "@/lib/discoverFirstRun";
 import { CHALLENGE_SURFACES_ENABLED } from "@/lib/launchSurfaces";
 import { useDiscoverPriceStream } from "@/hooks/useDiscoverPriceStream";
-import { groupedLeaves, priceKey } from "@/lib/discover/priceRefresh";
+import { collectAbsentPriceKeys, groupedLeaves, isHeldFieldCoverageNotice, priceKey, priceLeaves } from "@/lib/discover/priceRefresh";
 import { admitCollection, isCollectionItem, placeCollections, splitCollections } from "@/lib/discover/collectionFeed";
 import { DISCOVER_OPENING_EDITION_ENABLED } from "@/lib/discover/openingEditionOption";
 import {
@@ -601,6 +602,30 @@ export default function DiscoverPage() {
   const [page1Items, setPage1Items] = useState<FeedItem[]>([]);
   const page1ItemsRef = useRef<FeedItem[]>(page1Items);
   page1ItemsRef.current = page1Items;
+  const [absentPriceKeys, setAbsentPriceKeys] = useState<Set<string>>(() => new Set());
+  const markAbsentFromFreshPage = useCallback((incoming: readonly FeedItem[]) => {
+    // Compare only against held page-1 seats: load-more pages (allItems) are
+    // outside a page-zero response and must never be marked absent by it.
+    const held = page1ItemsRef.current;
+    if (held.length === 0) return;
+    const incomingKeys = new Set(
+      priceLeaves(incoming as FeedItem[])
+        .map(priceKey)
+        .filter((k): k is string => k !== null),
+    );
+    const newlyAbsent = collectAbsentPriceKeys(held, incoming, getItemId);
+    setAbsentPriceKeys((prev) => {
+      const next = new Set<string>();
+      for (const k of prev) {
+        if (!incomingKeys.has(k)) next.add(k);
+      }
+      for (const k of newlyAbsent) next.add(k);
+      if (next.size === prev.size && [...next].every((k) => prev.has(k))) return prev;
+      return next;
+    });
+  }, []);
+  const markAbsentFromFreshPageRef = useRef(markAbsentFromFreshPage);
+  markAbsentFromFreshPageRef.current = markAbsentFromFreshPage;
   const [savedDeckPreview, setSavedDeckPreview] = useState(false);
   const previewOwnerRef = useRef<string | null>(null);
   const replacePreviewRef = useRef(false);
@@ -708,7 +733,7 @@ export default function DiscoverPage() {
   const lastActionWasDismissRef = useRef(false);
   const exitSnapshotRef = useRef({ itemCount: 0, hasError: false, isLoading: true });
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     setDismissed(getDismissed());
     setDismissedOwner(learningAuthRef.current.uid);
     const profile = readDiscoverInteractionProfile();
@@ -959,6 +984,7 @@ export default function DiscoverPage() {
     setNewerCardsAvailable(false);
     retiredTailRef.current = null;
     setAgedHeldIds(new Set());
+    setAbsentPriceKeys(new Set());
     lastFailureKindRef.current = "page-zero";
     restorePendingRef.current = false;
     setPendingScrollY(null);
@@ -1015,7 +1041,7 @@ export default function DiscoverPage() {
    * `deck.bodies` holds the new ones.
    */
   const canRefreshBody = useCallback(
-    (item: FeedItem) => feedItemHasRenderableContent(item) && !isStale(item),
+    (item: FeedItem) => (feedItemHasRenderableContent(item) || isHeldFieldCoverageNotice(item)) && !isStale(item),
     [],
   );
 
@@ -1120,6 +1146,8 @@ export default function DiscoverPage() {
         return;
       }
       if (source === "background-page-zero" && hadAcceptedDeck) {
+        const restartItems = (payload as { items?: FeedItem[] } | null)?.items;
+        if (Array.isArray(restartItems)) markAbsentFromFreshPageRef.current(restartItems);
         setNewerCardsAvailable(true);
         return;
       }
@@ -1129,6 +1157,7 @@ export default function DiscoverPage() {
     if (transition.kind === "replace") {
       if (source === "background-page-zero" && hadAcceptedDeck) {
         applyHeldBodyReconcile(transition.items);
+        markAbsentFromFreshPageRef.current(transition.items);
         const heldDeck = editionDeckRef.current;
         if (
           transition.items.length > 0 &&
@@ -1169,7 +1198,9 @@ export default function DiscoverPage() {
           setPage1Items((prev) => reconcilePage1(prev, items, getItemId));
         }
         applyHeldBodyReconcile(items);
+        markAbsentFromFreshPageRef.current(items);
       } else {
+        markAbsentFromFreshPageRef.current(items);
         setPage1Items((prev) => reconcilePage1(prev, items, getItemId));
         setAllItems((prev) => reconcileHeldBodies(prev, items, getItemId, canRefreshBody).items);
         writeFirstDeck({ items, hasMore: transition.deck.hasMore }, firstDeckOwner(user?.uid, false));
@@ -1238,10 +1269,12 @@ export default function DiscoverPage() {
         editionScoresRef.current = new Map();
         setPage1Items(incoming);
         setAllItems([]);
+        setAbsentPriceKeys(new Set());
         setSavedDeckPreview(false);
         setVisibleCount(PAGE_SIZE);
         setInitialVisibleCount(PAGE_SIZE);
       } else {
+        markAbsentFromFreshPageRef.current(incoming);
         setPage1Items((prev) => reconcilePage1(prev, incoming, getItemId));
       }
       writeFirstDeck({ items: incoming, hasMore: decision.hasMore }, firstDeckOwner(user?.uid, false));
@@ -1569,86 +1602,6 @@ export default function DiscoverPage() {
     }
   }, [mutateFeed, user, editionEnabled, issueEditionPageZero, decideEdition, replaceEdition, requestPrincipal, holdEditionPager, releaseEditionPager, ownsEditionRequest]);
 
-  // Infinite scroll observer. Re-armed whenever the sentinel unmounts and
-  // remounts (L2-238: an unavailable page swaps the spinner for a retry, so the
-  // node this observes is destroyed and rebuilt — an observer left watching the
-  // detached node would silently kill infinite scroll after a successful retry).
-  //
-  // 🔴 LAT-P172: `isLoading` is a REQUIRED dependency, not a completeness tidy.
-  // The sentinel is now gated on `!isLoading`, so on a cold load the node does
-  // not exist when this effect first runs. Without `isLoading` here the effect
-  // would never re-run, `sentinelRef.current` would stay null, and infinite
-  // scroll would be dead on every cold load — the fix would trade one uninvited
-  // fetch for no pagination at all.
-  // 🔴 #8176 — THIS OBSERVER RECORDS A LEVEL AND ADVANCES NOTHING. It used to
-  // call `setVisibleCount` directly from the intersection callback, which made
-  // the window advance EDGE-triggered. Because rendering is capped at
-  // `visibleCount` (`processedItems.slice(0, visibleCount)`), the window is the
-  // only thing that makes the document taller — so a window that stopped
-  // advancing froze the document, which kept the sentinel inside the 400px
-  // band, which meant no further transition was ever delivered to re-start it.
-  // Measured on production: the feed died at 40 of 115 cards behind a spinner
-  // that could never resolve. See `shouldAdvanceWindow` for the full account.
-  useEffect(() => {
-    const sentinel = sentinelRef.current;
-    if (!sentinel) return;
-    const observer = new IntersectionObserver(
-      ([entry]) => setSentinelVisible(entry.isIntersecting),
-      { rootMargin: "400px" }
-    );
-    observer.observe(sentinel);
-    // #13195: if the reader jumped straight to the bottom (End key or scrollbar drag)
-    // as the sentinel mounted, measure its band position immediately and on scroll/resize
-    // so a delayed or missed IntersectionObserver edge cannot leave the spinner stuck.
-    const SENTINEL_BAND_PX = 400;
-    const syncSentinelInBand = () => {
-      if (typeof sentinel.getBoundingClientRect !== "function") return;
-      const rect = sentinel.getBoundingClientRect();
-      if (rect.width === 0 && rect.height === 0) return;
-      const inBand =
-        rect.top <= window.innerHeight + SENTINEL_BAND_PX &&
-        rect.bottom >= -SENTINEL_BAND_PX;
-      setSentinelVisible(inBand);
-    };
-    let syncFrame: number | null = null;
-    const scheduleSync = () => {
-      if (typeof requestAnimationFrame === "function") {
-        syncFrame = requestAnimationFrame(syncSentinelInBand);
-      } else {
-        syncSentinelInBand();
-      }
-    };
-    const cancelSync = () => {
-      if (syncFrame !== null && typeof cancelAnimationFrame === "function") {
-        cancelAnimationFrame(syncFrame);
-        syncFrame = null;
-      }
-    };
-    scheduleSync();
-    const onScrollOrResize = () => {
-      cancelSync();
-      scheduleSync();
-    };
-    window.addEventListener("scroll", onScrollOrResize, { passive: true });
-    window.addEventListener("resize", onScrollOrResize, { passive: true });
-    return () => {
-      cancelSync();
-      window.removeEventListener("scroll", onScrollOrResize);
-      window.removeEventListener("resize", onScrollOrResize);
-      observer.disconnect();
-      // 🔴 The sentinel is conditionally rendered (LAT-P172 gates it on
-      // `!isLoading`, L2-238 swaps it for a retry). A disconnected observer
-      // delivers no exit event, so without this the level would stay stuck
-      // `true` after the node it describes has gone and the advance effect
-      // would keep firing against a sentinel nobody can see.
-      setSentinelVisible(false);
-    };
-    // #5105 & #13195 — every gate that mounts/unmounts `<div ref={sentinelRef}>`
-    // (`isLoading`, `authLoading`, `savedDeckPreview`, `feedUnavailable`, `hasMore`,
-    // and edition generation) MUST be listed here so the observer never misses the
-    // sentinel mounting when e.g. `/api/feed` finishes before `authLoading` settles.
-  }, [feedUnavailable, isLoading, authLoading, savedDeckPreview, hasMore, editionEnabled ? editionDeck?.generation ?? null : null]);
-
   /**
    * #7417 — land the reader on the offset they left from, once the restored
    * document is actually tall enough to hold it.
@@ -1937,10 +1890,92 @@ export default function DiscoverPage() {
   const editionAwaitingOwnReply = editionEnabled && !editionLegacySessionRef.current && editionDeck === null &&
     !!data && data.openingRequest?.owner !== editionOwner;
 
-  const streamedPrices = useDiscoverPriceStream(processedItems, user?.uid ?? 'anonymous');
+  const streamedPrices = useDiscoverPriceStream(processedItems, user?.uid ?? 'anonymous', absentPriceKeys);
   const visibleItems = streamedPrices.items.slice(0, visibleCount);
+  const waitingForFirstCards = visibleItems.length === 0;
   // #5105 — how much of the visible window is opening; null = one flat list.
   const visibleOpeningCount = openingCount === null ? null : Math.min(openingCount, visibleItems.length);
+
+  // Infinite scroll observer. Re-armed whenever the sentinel unmounts and
+  // remounts (L2-238: an unavailable page swaps the spinner for a retry, so the
+  // node this observes is destroyed and rebuilt — an observer left watching the
+  // detached node would silently kill infinite scroll after a successful retry).
+  //
+  // 🔴 LAT-P172: `isLoading` is a REQUIRED dependency, not a completeness tidy.
+  // The sentinel is now gated on `!isLoading`, so on a cold load the node does
+  // not exist when this effect first runs. Without `isLoading` here the effect
+  // would never re-run, `sentinelRef.current` would stay null, and infinite
+  // scroll would be dead on every cold load — the fix would trade one uninvited
+  // fetch for no pagination at all.
+  // 🔴 #8176 — THIS OBSERVER RECORDS A LEVEL AND ADVANCES NOTHING. It used to
+  // call `setVisibleCount` directly from the intersection callback, which made
+  // the window advance EDGE-triggered. Because rendering is capped at
+  // `visibleCount` (`processedItems.slice(0, visibleCount)`), the window is the
+  // only thing that makes the document taller — so a window that stopped
+  // advancing froze the document, which kept the sentinel inside the 400px
+  // band, which meant no further transition was ever delivered to re-start it.
+  // Measured on production: the feed died at 40 of 115 cards behind a spinner
+  // that could never resolve. See `shouldAdvanceWindow` for the full account.
+  useEffect(() => {
+    const sentinel = sentinelRef.current;
+    if (!sentinel) return;
+    const observer = new IntersectionObserver(
+      ([entry]) => setSentinelVisible(entry.isIntersecting),
+      { rootMargin: "400px" }
+    );
+    observer.observe(sentinel);
+    // #13195: if the reader jumped straight to the bottom (End key or scrollbar drag)
+    // as the sentinel mounted, measure its band position immediately and on scroll/resize
+    // so a delayed or missed IntersectionObserver edge cannot leave the spinner stuck.
+    const SENTINEL_BAND_PX = 400;
+    const syncSentinelInBand = () => {
+      if (typeof sentinel.getBoundingClientRect !== "function") return;
+      const rect = sentinel.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) return;
+      const inBand =
+        rect.top <= window.innerHeight + SENTINEL_BAND_PX &&
+        rect.bottom >= -SENTINEL_BAND_PX;
+      setSentinelVisible(inBand);
+    };
+    let syncFrame: number | null = null;
+    const scheduleSync = () => {
+      if (typeof requestAnimationFrame === "function") {
+        syncFrame = requestAnimationFrame(syncSentinelInBand);
+      } else {
+        syncSentinelInBand();
+      }
+    };
+    const cancelSync = () => {
+      if (syncFrame !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(syncFrame);
+        syncFrame = null;
+      }
+    };
+    scheduleSync();
+    const onScrollOrResize = () => {
+      cancelSync();
+      scheduleSync();
+    };
+    window.addEventListener("scroll", onScrollOrResize, { passive: true });
+    window.addEventListener("resize", onScrollOrResize, { passive: true });
+    return () => {
+      cancelSync();
+      window.removeEventListener("scroll", onScrollOrResize);
+      window.removeEventListener("resize", onScrollOrResize);
+      observer.disconnect();
+      // 🔴 The sentinel is conditionally rendered (LAT-P172 gates it on
+      // `!isLoading`, L2-238 swaps it for a retry). A disconnected observer
+      // delivers no exit event, so without this the level would stay stuck
+      // `true` after the node it describes has gone and the advance effect
+      // would keep firing against a sentinel nobody can see.
+      setSentinelVisible(false);
+    };
+    // #5105 & #13195 — every gate that mounts/unmounts `<div ref={sentinelRef}>`
+    // (`isLoading`, `authLoading`, `editionAwaitingOwnReply`, `savedDeckPreview`,
+    // `waitingForFirstCards`, `feedUnavailable`, `hasMore`, and edition generation)
+    // MUST be listed here so the observer never misses the sentinel mounting when
+    // e.g. `/api/feed` finishes before `authLoading` settles.
+  }, [feedUnavailable, isLoading, authLoading, editionAwaitingOwnReply, savedDeckPreview, waitingForFirstCards, hasMore, editionEnabled ? editionDeck?.generation ?? null : null]);
 
   // Queue 309 — the whole first-run decision, in two lines. Both delegate to
   // pure functions that take no time input, so neither can expire on a timer
@@ -2324,12 +2359,6 @@ export default function DiscoverPage() {
         </div>
       </header>
 
-      {/* Queue 309 Item 1 — one quiet line between the header and the feed, so a
-          first-time reader learns what the numbers ARE inside one viewport. It
-          can coexist with the swipe-hint toast below: they say different things
-          and sit in different places. */}
-      <FirstRunOrientation visible={isFirstRunAnon} />
-
       {/* Swipe hint toast for first-time visitors */}
       {showSwipeHint && (
         <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-40 animate-fade-in">
@@ -2438,6 +2467,13 @@ export default function DiscoverPage() {
           )
         )}
 
+        {!isLoading && !authLoading && visibleItems.length > 0 && (
+          <div className="-mx-4 -mt-4 mb-4 empty:hidden">
+            {/* #14341 — render the Queue 309 orientation line inside `<main>` alongside the loaded cards so resolving localStorage/auth never pushes `<main>` or its skeletons down 51 px after initial paint. */}
+            <FirstRunOrientation visible={isFirstRunAnon} />
+          </div>
+        )}
+
         {/* Daily Challenge — passive progress tracker, counts guesses from feed.
             Queue 309 Item 3: content before the game. A first-run anonymous
             reader meets ~8 cards (or taps one) before this appears; everyone
@@ -2492,7 +2528,7 @@ export default function DiscoverPage() {
             `!isLoading`, which SWR holds true only until the first payload —
             background revalidation keeps `data`, so the sentinel does not
             flicker out from under an infinite scroll already in progress. */}
-        {!isLoading && !authLoading && !savedDeckPreview && !feedUnavailable && (visibleCount < processedItems.length || hasMore) && (
+        {!isLoading && !authLoading && !editionAwaitingOwnReply && !savedDeckPreview && !waitingForFirstCards && !feedUnavailable && (visibleCount < processedItems.length || hasMore) && (
           <div ref={sentinelRef} className="h-10 flex items-center justify-center mt-4">
             <div className="w-5 h-5 border-2 border-text-muted/30 border-t-text-muted rounded-full animate-spin" />
           </div>

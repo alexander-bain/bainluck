@@ -22,7 +22,8 @@ import time
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 from celery.exceptions import SoftTimeLimitExceeded
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
+from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from sqlalchemy.orm.attributes import set_committed_value
@@ -31,6 +32,7 @@ from app.models.models import (
     Event,
     FuturesMarket,
     FuturesOutcome,
+    GuessCardRating,
     GuessDailyEdition,
     GuessRodeoCard,
 )
@@ -64,7 +66,14 @@ from app.utils.guess_rodeo_rules import (
     statement_market_faults,
 )
 from app.utils.ladder_monotonicity import cumulative_outcome_ladder
-from app.utils.owner_card_ratings import owner_card_rating_for_statement
+from app.utils.owner_card_ratings import (
+    OWNER_CARD_RATINGS_PATH,
+    OWNER_POSITIVE_VERDICTS,
+    is_owner_positive_verdict,
+    load_owner_card_ratings_rows,
+    owner_card_rating_for_statement,
+    owner_statement_hash,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -88,13 +97,474 @@ RODEO_WRITER_MAX_OUTPUT_TOKENS: int = 4096
 DAILY_STOCK_TAG_SOURCE = "daily_stock"
 DEFAULT_MACHINE_CARD_SOURCE = "machine"
 PROPOSER_VERSION = 1
-#: Named switch gating machine-written Rodeo cards on GET /api/guess/rodeo/cards (#14919).
-#: Remains False until machine cards pass Call 175 / Call 177 Checker clearance.
-RODEO_MACHINE_CARDS_CLEARED: bool = False
+#: Owner ``"great"`` carries double the positive weight of ``"good"`` (or a player
+#: thumbs-up = 1) in Call 309 writer feedback and picker preference/skip resistance,
+#: separating standout cards from merely acceptable ones without erasing repeated
+#: player thumbs-down (#15141 Call 319).
+OWNER_GREAT_WEIGHT: int = 2
+#: Named switch gating machine-written Rodeo cards on GET /api/guess/rodeo/cards (#14919, Decision 782 / Call 308).
+RODEO_MACHINE_CARDS_CLEARED: bool = True
 
 
 def _is_daily_stock_row(row: GuessRodeoCard) -> bool:
     return str((row.tags or {}).get("source") or "") == DAILY_STOCK_TAG_SOURCE
+
+
+_RODEO_CARD_ID_RE = re.compile(r"^srv-(\d+)$")
+
+
+async def _load_thumbs_down_retired_card_ids(
+    db: AsyncSession,
+    card_ids: Optional[Sequence[int]] = None,
+) -> set[int]:
+    """Return bank card ids whose stored player thumbs-down strictly outnumber thumbs-up (#14919, Call 308)."""
+    stmt = (
+        select(GuessCardRating.card_id)
+        .group_by(GuessCardRating.card_id)
+        .having(
+            func.coalesce(func.sum(GuessCardRating.card_down), 0)
+            > func.coalesce(func.sum(GuessCardRating.card_up), 0)
+        )
+    )
+    if card_ids is not None:
+        keys = [f"srv-{int(cid)}" for cid in card_ids]
+        if not keys:
+            return set()
+        stmt = stmt.where(GuessCardRating.card_id.in_(keys))
+    else:
+        stmt = stmt.where(GuessCardRating.card_id.like("srv-%"))
+
+    retired: set[int] = set()
+    try:
+        if hasattr(db, "begin_nested"):
+            async with db.begin_nested():
+                rows = (await db.scalars(stmt)).all()
+        else:
+            rows = (await db.scalars(stmt)).all()
+    except (OperationalError, ProgrammingError) as exc:
+        msg = str(exc).lower()
+        if "no such table" in msg or "does not exist" in msg or "undefinedtable" in msg:
+            return set()
+        raise
+    for raw_cid in rows:
+        m = _RODEO_CARD_ID_RE.match(str(raw_cid or ""))
+        if m:
+            retired.add(int(m.group(1)))
+    return retired
+
+
+FEEDBACK_SKIP_MIN_RATINGS: int = 3
+
+
+async def _load_rodeo_player_rating_rows(
+    db: AsyncSession,
+) -> list[dict[str, Any]]:
+    """Return cumulative player rating + reason counts per Rodeo card id ('srv-<id>')."""
+    stmt = (
+        select(
+            GuessCardRating.card_id,
+            func.coalesce(func.sum(GuessCardRating.card_up), 0).label("card_up"),
+            func.coalesce(func.sum(GuessCardRating.card_down), 0).label("card_down"),
+            func.coalesce(func.sum(GuessCardRating.down_unknown_subject), 0).label(
+                "down_unknown_subject"
+            ),
+            func.coalesce(func.sum(GuessCardRating.down_too_hard), 0).label("down_too_hard"),
+            func.coalesce(func.sum(GuessCardRating.down_too_obvious), 0).label(
+                "down_too_obvious"
+            ),
+            func.coalesce(func.sum(GuessCardRating.down_confusing), 0).label("down_confusing"),
+            func.coalesce(func.sum(GuessCardRating.down_not_interesting), 0).label(
+                "down_not_interesting"
+            ),
+        )
+        .where(GuessCardRating.card_id.like("srv-%"))
+        .group_by(GuessCardRating.card_id)
+    )
+    try:
+        if hasattr(db, "begin_nested"):
+            async with db.begin_nested():
+                rows = (await db.execute(stmt)).all()
+        else:
+            rows = (await db.execute(stmt)).all()
+    except (OperationalError, ProgrammingError) as exc:
+        msg = str(exc).lower()
+        if "no such table" in msg or "does not exist" in msg or "undefinedtable" in msg:
+            return []
+        raise
+
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        raw_cid = row[0] if isinstance(row, tuple) else getattr(row, "card_id", "")
+        m = _RODEO_CARD_ID_RE.match(str(raw_cid or ""))
+        if not m:
+            continue
+        out.append(
+            {
+                "card_id": int(m.group(1)),
+                "card_up": max(0, int((row[1] if isinstance(row, tuple) else row.card_up) or 0)),
+                "card_down": max(
+                    0, int((row[2] if isinstance(row, tuple) else row.card_down) or 0)
+                ),
+                "down_unknown_subject": max(
+                    0,
+                    int((row[3] if isinstance(row, tuple) else row.down_unknown_subject) or 0),
+                ),
+                "down_too_hard": max(
+                    0, int((row[4] if isinstance(row, tuple) else row.down_too_hard) or 0)
+                ),
+                "down_too_obvious": max(
+                    0, int((row[5] if isinstance(row, tuple) else row.down_too_obvious) or 0)
+                ),
+                "down_confusing": max(
+                    0, int((row[6] if isinstance(row, tuple) else row.down_confusing) or 0)
+                ),
+                "down_not_interesting": max(
+                    0,
+                    int((row[7] if isinstance(row, tuple) else row.down_not_interesting) or 0),
+                ),
+            }
+        )
+    return out
+
+
+def build_rodeo_feedback_context(
+    existing_rows: Sequence[GuessRodeoCard],
+    player_rows: Sequence[Mapping[str, Any]],
+    owner_rows: Sequence[Mapping[str, Any]] = (),
+    *,
+    min_skip_ratings: int = FEEDBACK_SKIP_MIN_RATINGS,
+) -> dict[str, Any]:
+    """Build Call 309 nightly feedback summary + picker skip sets from stored & owner ratings."""
+    cards_by_id: dict[int, GuessRodeoCard] = {}
+    cards_by_hash: dict[str, GuessRodeoCard] = {}
+    for row in existing_rows:
+        rid = getattr(row, "id", None)
+        if rid is not None:
+            cards_by_id[int(rid)] = row
+        h = owner_statement_hash(str(getattr(row, "prompt", "") or ""))
+        if h:
+            cards_by_hash.setdefault(h, row)
+
+    def _new_acc(topic_disp: str, label_disp: str) -> dict[str, Any]:
+        return {
+            "topic": topic_disp,
+            "label": label_disp,
+            "up": 0,
+            "raw_up": 0,
+            "great": 0,
+            "down": 0,
+            "rating_count": 0,
+            "boring": 0,
+            "unknown": 0,
+            "confusing": 0,
+            "hard": 0,
+        }
+
+    buckets: dict[tuple[str, str, str], dict[str, Any]] = {}
+    topic_owner_acc: dict[str, dict[str, int]] = {}
+
+    def _record_card_feedback(
+        row: GuessRodeoCard,
+        *,
+        up: int,
+        raw_up: int,
+        great: int,
+        down: int,
+        rating_count: int,
+        boring: int = 0,
+        unknown: int = 0,
+        confusing: int = 0,
+        hard: int = 0,
+    ) -> None:
+        topic_disp = str(getattr(row, "topic", "") or "").strip() or "unknown"
+        topic_low = topic_disp.lower()
+        row_tags = getattr(row, "tags", None) or {}
+        for dim, raw_label in (
+            ("kind", row_tags.get("archetype")),
+            ("subject", row_tags.get("subtopic")),
+        ):
+            label_disp = str(raw_label or "").strip()
+            if not label_disp:
+                continue
+            key = (topic_low, dim, label_disp.lower())
+            acc = buckets.setdefault(key, _new_acc(topic_disp, label_disp))
+            acc["up"] += up
+            acc["raw_up"] += raw_up
+            acc["great"] += great
+            acc["down"] += down
+            acc["rating_count"] += rating_count
+            acc["boring"] += boring
+            acc["unknown"] += unknown
+            acc["confusing"] += confusing
+            acc["hard"] += hard
+
+    for pr in player_rows:
+        cid = int(pr.get("card_id") or 0)
+        card_row = cards_by_id.get(cid)
+        if card_row is None:
+            continue
+        p_up = int(pr.get("card_up") or 0)
+        p_down = int(pr.get("card_down") or 0)
+        _record_card_feedback(
+            card_row,
+            up=p_up,
+            raw_up=p_up,
+            great=0,
+            down=p_down,
+            rating_count=p_up + p_down,
+            boring=int(pr.get("down_not_interesting") or 0),
+            unknown=int(pr.get("down_unknown_subject") or 0),
+            confusing=int(pr.get("down_confusing") or 0),
+            hard=int(pr.get("down_too_hard") or 0),
+        )
+
+    for orow in owner_rows:
+        h = str(orow.get("h") or "").strip().lower()
+        v = str(orow.get("v") or "").strip().lower()
+        if v not in ("great", "good", "meh", "bad"):
+            continue
+        great = 1 if v == "great" else 0
+        raw_up = 1 if v in OWNER_POSITIVE_VERDICTS else 0
+        up = OWNER_GREAT_WEIGHT if v == "great" else (1 if v == "good" else 0)
+        down = 1 if v in ("meh", "bad") else 0
+        whys = {str(w).strip().lower() for w in (orow.get("why") or ())}
+        boring = 1 if "boring" in whys else 0
+        unknown = 1 if "subject" in whys else 0
+        confusing = 1 if "confusing" in whys else 0
+        hard = 1 if "hard" in whys else 0
+
+        matched = cards_by_hash.get(h) if h else None
+        if matched is not None:
+            _record_card_feedback(
+                matched,
+                up=up,
+                raw_up=raw_up,
+                great=great,
+                down=down,
+                rating_count=1,
+                boring=boring,
+                unknown=unknown,
+                confusing=confusing,
+                hard=hard,
+            )
+        else:
+            # Owner hashes without a matching card row have no kind/subject tags;
+            # they only inform the topic-level prompt list and never trigger skips.
+            t_disp = str(orow.get("topic") or "").strip()
+            if t_disp:
+                t_acc = topic_owner_acc.setdefault(
+                    t_disp,
+                    {
+                        "up": 0,
+                        "raw_up": 0,
+                        "great": 0,
+                        "down": 0,
+                        "rating_count": 0,
+                        "boring": 0,
+                        "unknown": 0,
+                        "confusing": 0,
+                        "hard": 0,
+                    },
+                )
+                t_acc["up"] += up
+                t_acc["raw_up"] += raw_up
+                t_acc["great"] += great
+                t_acc["down"] += down
+                t_acc["rating_count"] += 1
+                t_acc["boring"] += boring
+                t_acc["unknown"] += unknown
+                t_acc["confusing"] += confusing
+                t_acc["hard"] += hard
+
+    skipped_kinds: set[tuple[str, str]] = set()
+    skipped_subjects: set[tuple[str, str]] = set()
+    skipped_buckets: list[dict[str, Any]] = []
+    bucket_stats: dict[tuple[str, str, str], dict[str, int]] = {}
+    lines_by_topic: dict[str, list[str]] = {}
+
+    for (topic_low, dim, label_low), acc in sorted(
+        buckets.items(),
+        key=lambda kv: (
+            kv[1]["topic"],
+            -(kv[1]["up"] + kv[1]["down"]),
+            -kv[1]["great"],
+            kv[0][1],
+            kv[1]["label"],
+        ),
+    ):
+        total = acc["up"] + acc["down"]
+        rating_count = acc["rating_count"]
+        bucket_stats[(topic_low, dim, label_low)] = {
+            "up": acc["up"],
+            "raw_up": acc["raw_up"],
+            "great": acc["great"],
+            "down": acc["down"],
+            "total": total,
+            "rating_count": rating_count,
+        }
+        if rating_count >= min_skip_ratings and acc["down"] > acc["up"]:
+            if dim == "kind":
+                skipped_kinds.add((topic_low, label_low))
+            elif dim == "subject":
+                skipped_subjects.add((topic_low, label_low))
+            skipped_buckets.append(
+                {
+                    "topic": acc["topic"],
+                    "dimension": dim,
+                    "label": acc["label"],
+                    "up": acc["up"],
+                    "down": acc["down"],
+                    "total": rating_count,
+                    "down_share": round(acc["down"] / total, 4) if total > 0 else 0.0,
+                }
+            )
+
+        signals: list[str] = []
+        if acc["boring"] > 0:
+            signals.append(f"boring={acc['boring']}")
+        if acc["unknown"] > 0:
+            signals.append(f"unknown={acc['unknown']}")
+        if acc["confusing"] > 0:
+            signals.append(f"confusing={acc['confusing']}")
+        if acc["hard"] > 0:
+            signals.append(f"too_hard={acc['hard']}")
+        if rating_count >= min_skip_ratings and acc["up"] > acc["down"]:
+            if acc["great"] > 0:
+                signals.append(f"great={acc['great']}")
+            signals.append(f"liked={acc['raw_up']}/{rating_count}")
+        elif rating_count >= min_skip_ratings and acc["down"] > acc["up"]:
+            signals.append(f"disliked={acc['down']}/{rating_count}")
+
+        if signals:
+            lines_by_topic.setdefault(acc["topic"], []).append(
+                f"{dim} '{acc['label']}' ({', '.join(signals)})"
+            )
+
+    for t_disp, t_acc in sorted(topic_owner_acc.items()):
+        total = t_acc["rating_count"]
+        if total <= 0:
+            continue
+        signals: list[str] = []
+        for k, label in (
+            ("boring", "boring"),
+            ("unknown", "unknown"),
+            ("confusing", "confusing"),
+            ("hard", "too_hard"),
+        ):
+            if t_acc[k] > 0:
+                signals.append(f"{label}={t_acc[k]}")
+        if total >= min_skip_ratings and t_acc["up"] > t_acc["down"]:
+            if t_acc["great"] > 0:
+                signals.append(f"great={t_acc['great']}")
+            signals.append(f"liked={t_acc['raw_up']}/{total}")
+        elif total >= min_skip_ratings and t_acc["down"] > t_acc["up"]:
+            signals.append(f"disliked={t_acc['down']}/{total}")
+        if signals:
+            lines_by_topic.setdefault(t_disp, []).append(
+                f"topic ratings ({', '.join(signals)})"
+            )
+
+    summary_lines: list[str] = []
+    for t_disp in sorted(lines_by_topic.keys()):
+        items = "; ".join(lines_by_topic[t_disp][:6])
+        summary_lines.append(f"- {t_disp}: {items}")
+
+    return {
+        "prompt_list": "\n".join(summary_lines[:16]),
+        "skipped_kinds": skipped_kinds,
+        "skipped_subjects": skipped_subjects,
+        "skipped_buckets": skipped_buckets,
+        "bucket_stats": bucket_stats,
+    }
+
+
+def _matched_skipped_bucket_keys(
+    *,
+    topic: str,
+    tags: Mapping[str, Any],
+    feedback_ctx: Mapping[str, Any],
+) -> list[tuple[str, str, str]]:
+    topic_low = str(topic or "").strip().lower()
+    kind_low = str(tags.get("archetype") or "").strip().lower()
+    subject_low = str(tags.get("subtopic") or "").strip().lower()
+    matched: list[tuple[str, str, str]] = []
+    if kind_low and (topic_low, kind_low) in (feedback_ctx.get("skipped_kinds") or ()):
+        matched.append((topic_low, "kind", kind_low))
+    if subject_low and (topic_low, subject_low) in (feedback_ctx.get("skipped_subjects") or ()):
+        matched.append((topic_low, "subject", subject_low))
+    return matched
+
+
+def _candidate_down_share_key(
+    *,
+    topic: str,
+    tags: Mapping[str, Any],
+    feedback_ctx: Mapping[str, Any],
+) -> tuple[float, float]:
+    """Return (max_bucket_down_share, combined_down_share) for least-disliked ordering."""
+    bucket_stats = feedback_ctx.get("bucket_stats") or {}
+    topic_low = str(topic or "").strip().lower()
+    shares: list[float] = []
+    sum_down = 0
+    sum_total = 0
+    for dim, raw_label in (
+        ("kind", tags.get("archetype")),
+        ("subject", tags.get("subtopic")),
+    ):
+        label_low = str(raw_label or "").strip().lower()
+        if not label_low:
+            continue
+        st = bucket_stats.get((topic_low, dim, label_low))
+        if st and int(st.get("total") or 0) > 0:
+            d = int(st["down"])
+            t = int(st["total"])
+            shares.append(d / t)
+            sum_down += d
+            sum_total += t
+    max_share = max(shares) if shares else 0.0
+    combined_share = (sum_down / sum_total) if sum_total > 0 else 0.0
+    return (max_share, combined_share)
+
+
+def _candidate_feedback_preference_key(
+    *,
+    topic: str,
+    tags: Mapping[str, Any],
+    feedback_ctx: Mapping[str, Any],
+) -> tuple[float, float, int]:
+    """Order least-disliked kinds/subjects ahead; when great exists, rank higher great counts first."""
+    max_share, combined_share = _candidate_down_share_key(
+        topic=topic, tags=tags, feedback_ctx=feedback_ctx
+    )
+    bucket_stats = feedback_ctx.get("bucket_stats") or {}
+    topic_low = str(topic or "").strip().lower()
+    sum_great = 0
+    for dim, raw_label in (
+        ("kind", tags.get("archetype")),
+        ("subject", tags.get("subtopic")),
+    ):
+        label_low = str(raw_label or "").strip().lower()
+        if not label_low:
+            continue
+        st = bucket_stats.get((topic_low, dim, label_low))
+        if st:
+            sum_great += int(st.get("great") or 0)
+    return (max_share, combined_share, -sum_great)
+
+
+def _is_passed_over_by_feedback(
+    *,
+    topic: str,
+    tags: Mapping[str, Any],
+    feedback_ctx: Mapping[str, Any],
+) -> bool:
+    return bool(
+        _matched_skipped_bucket_keys(
+            topic=topic,
+            tags=tags,
+            feedback_ctx=feedback_ctx,
+        )
+    )
 
 
 async def _upsert_proposed_card(
@@ -608,6 +1078,7 @@ def _build_writer_prompt(
     event: Optional[Event] = None,
     is_cum_ladder: bool = False,
     outcomes_count: Optional[int] = None,
+    feedback_summary: str = "",
 ) -> str:
     context = tags.get("subtopic") or topic
     market_kind = _describe_market_kind(
@@ -654,7 +1125,13 @@ def _build_writer_prompt(
         "- No question marks, no percentages or non-version decimals "
         "(keep a named model/software version like 'Opus 5.6' when in the market), no em/en dashes, no leading "
         "'Not:', no 'Name: label' colons, and no prediction-market/betting venue or jargon words.\n"
-        f"Today's date: {today_line}\n"
+        + (
+            "Recent player and owner feedback by topic and card kind (steer away from boring/unknown/confusing/too_hard; favor liked patterns):\n"
+            f"{feedback_summary}\n"
+            if feedback_summary.strip()
+            else ""
+        )
+        + f"Today's date: {today_line}\n"
         f"Market kind: {market_kind}\n"
         f"Resolution date: {res_line}\n"
         f"Game start: {game_start_line}\n"
@@ -667,13 +1144,13 @@ def _build_writer_prompt(
 
 
 def _is_owner_good_machine_row(row: GuessRodeoCard) -> bool:
-    """Return True when ``row`` is an owner-rated ``'good'`` machine card."""
+    """Return True when ``row`` is an owner-rated ``'good'`` or ``'great'`` machine card."""
     row_tags = row.tags or {}
     if row_tags.get("rejected_faults") or row_tags.get("skip_reason"):
         return False
     if _is_daily_stock_row(row):
         return False
-    return owner_card_rating_for_statement(row.prompt) == "good"
+    return is_owner_positive_verdict(owner_card_rating_for_statement(row.prompt))
 
 
 async def refresh_guess_rodeo_cards_bank(
@@ -682,6 +1159,8 @@ async def refresh_guess_rodeo_cards_bank(
     now_utc: Optional[datetime] = None,
     client: Any = None,
     max_per_topic: int = RODEO_MAX_PER_TOPIC,
+    min_per_topic: int = RODEO_MIN_PER_TOPIC,
+    min_live_cards: int = RODEO_MIN_LIVE_CARDS,
     max_new_cards: int = RODEO_MAX_NEW_CARDS_PER_RUN,
     market_scan_limit: int = 1500,
     wall_budget_s: float = RODEO_REFRESH_WALL_BUDGET_S,
@@ -691,6 +1170,7 @@ async def refresh_guess_rodeo_cards_bank(
     monotonic: Callable[[], float] = time.monotonic,
     stock_cards: Optional[Sequence[Mapping[str, Any]]] = None,
     schedule_path: Optional[Path] = None,
+    owner_ratings_path: Optional[Path] = None,
 ) -> dict[str, Any]:
     """Maintain ``guess_rodeo_cards`` and write up to ``max_new_cards`` via small LLM calls."""
     started_mono = monotonic()
@@ -822,6 +1302,7 @@ async def refresh_guess_rodeo_cards_bank(
     drop_reason_by_pair: dict[tuple[int, int], str] = {}
     stock_cards_synced = 0
     new_by_topic: dict[str, list[dict[str, Any]]] = {t: [] for t in RODEO_TOPICS}
+    feedback_fallback_by_topic: dict[str, list[dict[str, Any]]] = {t: [] for t in RODEO_TOPICS}
     unreached_kept_topics: dict[int, str] = {}
 
     def _kept_existing_count(target_topic: str) -> int:
@@ -964,12 +1445,49 @@ async def refresh_guess_rodeo_cards_bank(
     # Call 232: Settle owner-rated "good" machine rows BEFORE the market loop so no
     # sibling market, scan edge, quote/percent exit, or topic cap can switch one off;
     # only a market no longer in status "open" does.
+    thumbs_down_retired_ids = await _load_thumbs_down_retired_card_ids(db)
+    player_rating_rows = await _load_rodeo_player_rating_rows(db)
+    owner_rating_rows = load_owner_card_ratings_rows(
+        owner_ratings_path or OWNER_CARD_RATINGS_PATH
+    )
+    feedback_ctx = build_rodeo_feedback_context(
+        existing_rows,
+        player_rating_rows,
+        owner_rating_rows,
+    )
+    feedback_passed_over_count = 0
+    feedback_passed_over_by_topic: dict[str, int] = {t: 0 for t in RODEO_TOPICS}
+    feedback_taken_back_by_topic: dict[str, int] = {t: 0 for t in RODEO_TOPICS}
+    feedback_skipped_candidate_counts: dict[tuple[str, str, str], int] = {}
+    feedback_fallback_seq = 0
+
+    def _record_passed_over_candidate(cand: dict[str, Any]) -> None:
+        nonlocal feedback_passed_over_count, feedback_fallback_seq
+        c_topic = cand["topic"]
+        c_tags = cand["tags"]
+        feedback_passed_over_count += 1
+        feedback_passed_over_by_topic[c_topic] += 1
+        for bucket_key in _matched_skipped_bucket_keys(
+            topic=c_topic, tags=c_tags, feedback_ctx=feedback_ctx
+        ):
+            feedback_skipped_candidate_counts[bucket_key] = (
+                feedback_skipped_candidate_counts.get(bucket_key, 0) + 1
+            )
+        cand["_down_share_key"] = _candidate_feedback_preference_key(
+            topic=c_topic, tags=c_tags, feedback_ctx=feedback_ctx
+        )
+        cand["_fb_seq"] = feedback_fallback_seq
+        feedback_fallback_seq += 1
+        feedback_fallback_by_topic[c_topic].append(cand)
     for row in owner_good_rows:
         market = markets_by_id.get(int(row.market_id))
         if market is None:
             continue
         pair = (int(row.market_id), int(row.outcome_id))
         if pair in keep_pairs:
+            continue
+        if not _is_daily_stock_row(row) and int(row.id) in thumbs_down_retired_ids:
+            drop_reason_by_pair[pair] = "thumbs_down_outnumber_up"
             continue
         event = (
             events_by_id.get(int(market.event_id))
@@ -1008,11 +1526,81 @@ async def refresh_guess_rodeo_cards_bank(
         for row in existing_rows
         if not ((row.tags or {}).get("rejected_faults") or (row.tags or {}).get("skip_reason"))
     }
-    ordered_markets = [
+    existing_markets = [
         m for m in markets if int(m.id) in existing_card_market_ids
-    ] + [m for m in markets if int(m.id) not in existing_card_market_ids]
+    ]
+    uncarded_entries = [
+        (idx, m)
+        for idx, m in enumerate(markets)
+        if int(m.id) not in existing_card_market_ids
+    ]
+    has_great = any(
+        int(st.get("great") or 0) > 0
+        for st in (feedback_ctx.get("bucket_stats") or {}).values()
+    )
+    great_run_cap = (
+        0
+        if max_new_cards <= 0
+        else ((max_new_cards // 2) if max_new_cards >= 2 else 1)
+    )
+    uncarded_great_queue: list[tuple[tuple[float, float, int], int, FuturesMarket]] = []
+    if has_great and great_run_cap > 0:
+        def _uncarded_pref_key(m: FuturesMarket) -> tuple[float, float, int]:
+            m_outcomes = outcomes_by_market.get(int(m.id), ())
+            prof = get_discover_llm_view(
+                m.market_metadata, outcome_names=[o.name for o in m_outcomes]
+            )
+            m_topic = rodeo_topic(prof)
+            if not m_topic or not prof:
+                return (0.0, 0.0, 0)
+            return _candidate_feedback_preference_key(
+                topic=m_topic,
+                tags=_card_tags_from_profile(prof),
+                feedback_ctx=feedback_ctx,
+            )
 
-    for market in ordered_markets:
+        uncarded_great_queue = sorted(
+            (
+                (pref, idx, m)
+                for idx, m in uncarded_entries
+                if (pref := _uncarded_pref_key(m)) < (0.0, 0.0, 0)
+            ),
+            key=lambda item: (item[0], item[1]),
+        )
+
+    picker_state = {"great_promoted_new": 0}
+    great_mids = {int(m.id) for _, _, m in uncarded_great_queue}
+    non_great_entries = [
+        (idx, m) for idx, m in uncarded_entries if int(m.id) not in great_mids
+    ]
+    earliest_non_great_idx = non_great_entries[0][0] if non_great_entries else None
+
+    def _iter_ordered_markets():
+        for m in existing_markets:
+            yield m, False
+        if not uncarded_great_queue:
+            for _, m in uncarded_entries:
+                yield m, False
+            return
+        yielded_mids: set[int] = set()
+        for _pref, g_idx, g_m in uncarded_great_queue:
+            if picker_state["great_promoted_new"] >= great_run_cap:
+                break
+            g_mid = int(g_m.id)
+            if g_mid in yielded_mids:
+                continue
+            yielded_mids.add(g_mid)
+            promoted = (
+                earliest_non_great_idx is not None and g_idx > earliest_non_great_idx
+            )
+            yield g_m, promoted
+        for _, m in uncarded_entries:
+            m_mid = int(m.id)
+            if m_mid not in yielded_mids:
+                yielded_mids.add(m_mid)
+                yield m, False
+
+    for market, current_market_is_promoted in _iter_ordered_markets():
         mid = int(market.id)
         if mid in owner_good_kept_market_ids:
             continue
@@ -1089,6 +1677,9 @@ async def refresh_guess_rodeo_cards_bank(
                 continue
             has_proposer_mark = bool(existing_tags.get("proposer_version"))
             is_daily_stock = _is_daily_stock_row(existing)
+            if not is_daily_stock and int(existing.id) in thumbs_down_retired_ids:
+                drop_reason_by_pair[pair] = "thumbs_down_outnumber_up"
+                continue
             if is_daily_stock or has_proposer_mark:
                 if (
                     statement_faults(
@@ -1180,6 +1771,26 @@ async def refresh_guess_rodeo_cards_bank(
                     >= max_per_topic
                 ):
                     continue
+                matched_buckets = _matched_skipped_bucket_keys(
+                    topic=topic, tags=tags, feedback_ctx=feedback_ctx
+                )
+                if matched_buckets:
+                    _record_passed_over_candidate(
+                        {
+                            "existing_id": int(existing.id),
+                            "market": market,
+                            "event": event,
+                            "is_cum_ladder": is_cum_ladder,
+                            "market_id": mid,
+                            "outcome_id": int(selected.id),
+                            "market_name": str(market.name or ""),
+                            "outcome_name": str(selected.name or ""),
+                            "outcomes_count": len(outcomes),
+                            "topic": topic,
+                            "tags": tags,
+                        }
+                    )
+                    continue
                 if group_key:
                     seen_groups.add(group_key)
                 if canonical_key:
@@ -1206,10 +1817,30 @@ async def refresh_guess_rodeo_cards_bank(
             >= max_per_topic
         ):
             continue
+        if _is_passed_over_by_feedback(
+            topic=topic, tags=tags, feedback_ctx=feedback_ctx
+        ):
+            _record_passed_over_candidate(
+                {
+                    "market": market,
+                    "event": event,
+                    "is_cum_ladder": is_cum_ladder,
+                    "market_id": mid,
+                    "outcome_id": int(selected.id),
+                    "market_name": str(market.name or ""),
+                    "outcome_name": str(selected.name or ""),
+                    "outcomes_count": len(outcomes),
+                    "topic": topic,
+                    "tags": tags,
+                }
+            )
+            continue
         if group_key:
             seen_groups.add(group_key)
         if canonical_key:
             seen_canonical_keys.add(canonical_key)
+        if current_market_is_promoted:
+            picker_state["great_promoted_new"] += 1
         new_by_topic[topic].append(
             {
                 "market": market,
@@ -1224,6 +1855,74 @@ async def refresh_guess_rodeo_cards_bank(
                 "tags": tags,
             }
         )
+
+    def _try_take_back_fallback(cand: dict[str, Any], floor_reason: str) -> bool:
+        nonlocal feedback_passed_over_count
+        fb_topic = cand["topic"]
+        fb_group = (cand["market"].group_id or "").strip()
+        fb_canonical = (
+            getattr(cand["market"], "canonical_market_key", None) or ""
+        ).strip()
+        if (fb_group and fb_group in seen_groups) or (
+            fb_canonical and fb_canonical in seen_canonical_keys
+        ):
+            return False
+        if fb_group:
+            seen_groups.add(fb_group)
+        if fb_canonical:
+            seen_canonical_keys.add(fb_canonical)
+        new_by_topic[fb_topic].append(cand)
+        feedback_taken_back_by_topic[fb_topic] += 1
+        feedback_passed_over_count = max(0, feedback_passed_over_count - 1)
+        logger.warning(
+            "Rodeo picker feedback floor top-up (%s) for topic=%s market_id=%s down_share=%s",
+            floor_reason,
+            fb_topic,
+            cand["market_id"],
+            cand.get("_down_share_key"),
+        )
+        return True
+
+    topic_floor = min(min_per_topic, max_per_topic)
+    taken_fallback_ids: set[int] = set()
+    for fb_topic in RODEO_TOPICS:
+        sorted_cands = sorted(
+            feedback_fallback_by_topic[fb_topic],
+            key=lambda c: (c["_down_share_key"], c["_fb_seq"]),
+        )
+        for cand in sorted_cands:
+            if (
+                _kept_existing_count(fb_topic) + _new_slot_candidates_count(fb_topic)
+                >= topic_floor
+            ):
+                break
+            if _try_take_back_fallback(cand, f"topic_floor:{topic_floor}"):
+                taken_fallback_ids.add(id(cand))
+
+    deck_floor = min(min_live_cards, max_per_topic * len(RODEO_TOPICS))
+    planned_deck_total = sum(
+        _kept_existing_count(t) + _new_slot_candidates_count(t) for t in RODEO_TOPICS
+    )
+    if planned_deck_total < deck_floor:
+        remaining_fallbacks = [
+            cand
+            for t in RODEO_TOPICS
+            for cand in feedback_fallback_by_topic[t]
+            if id(cand) not in taken_fallback_ids
+        ]
+        remaining_fallbacks.sort(key=lambda c: (c["_down_share_key"], c["_fb_seq"]))
+        for cand in remaining_fallbacks:
+            if planned_deck_total >= deck_floor:
+                break
+            fb_topic = cand["topic"]
+            if (
+                _kept_existing_count(fb_topic) + _new_slot_candidates_count(fb_topic)
+                >= max_per_topic
+            ):
+                continue
+            if _try_take_back_fallback(cand, f"deck_floor:{deck_floor}"):
+                taken_fallback_ids.add(id(cand))
+                planned_deck_total += 1
 
     missing_deactivated_mids = sorted(
         {
@@ -1251,6 +1950,7 @@ async def refresh_guess_rodeo_cards_bank(
         }
 
     deactivated = 0
+    thumbs_down_retired_this_run: list[int] = []
     deactivated_by_reason: dict[str, int] = {
         "fault": 0,
         "group_or_key_taken": 0,
@@ -1259,6 +1959,7 @@ async def refresh_guess_rodeo_cards_bank(
         "live_or_settling_soon": 0,
         "topic_full": 0,
         "market_not_open": 0,
+        "thumbs_down_outnumber_up": 0,
     }
     for pair, row in existing_by_pair.items():
         if row.active and pair not in keep_pairs:
@@ -1270,13 +1971,17 @@ async def refresh_guess_rodeo_cards_bank(
                 mid
             )
             if drop_reason is None:
-                if mid in markets_by_id:
+                if not _is_daily_stock_row(row) and int(row.id) in thumbs_down_retired_ids:
+                    drop_reason = "thumbs_down_outnumber_up"
+                elif mid in markets_by_id:
                     drop_reason = "no_dealable_outcome"
                 elif mid in open_unscanned_mids:
                     drop_reason = "not_scanned"
                 else:
                     drop_reason = "market_not_open"
             deactivated_by_reason[drop_reason] += 1
+            if drop_reason == "thumbs_down_outnumber_up":
+                thumbs_down_retired_this_run.append(int(row.id))
 
     # Close the read/maintenance transaction BEFORE calling any LLM.
     await db.commit()
@@ -1343,6 +2048,7 @@ async def refresh_guess_rodeo_cards_bank(
                 event=cand["event"],
                 is_cum_ladder=cand["is_cum_ladder"],
                 outcomes_count=cand.get("outcomes_count"),
+                feedback_summary=feedback_ctx["prompt_list"],
             )
             try:
                 result = complete_chat_detailed(
@@ -1515,6 +2221,21 @@ async def refresh_guess_rodeo_cards_bank(
         terminal = "complete"
         reason = "ok"
 
+    feedback_skipped_buckets = [
+        {
+            **entry,
+            "candidates_passed_over": feedback_skipped_candidate_counts.get(
+                (
+                    entry["topic"].lower(),
+                    entry["dimension"],
+                    entry["label"].lower(),
+                ),
+                0,
+            ),
+        }
+        for entry in (feedback_ctx.get("skipped_buckets") or ())
+    ]
+
     return {
         "terminal": terminal,
         "reason": reason,
@@ -1528,6 +2249,11 @@ async def refresh_guess_rodeo_cards_bank(
         "stock_cards_synced": stock_cards_synced,
         "cards_deactivated": deactivated,
         "cards_deactivated_by_reason": deactivated_by_reason,
+        "thumbs_down_retired_ids": sorted(thumbs_down_retired_this_run),
+        "feedback_passed_over_count": feedback_passed_over_count,
+        "feedback_passed_over_by_topic": feedback_passed_over_by_topic,
+        "feedback_taken_back_by_topic": feedback_taken_back_by_topic,
+        "feedback_skipped_buckets": feedback_skipped_buckets,
         "llm_calls": llm_calls,
         "llm_rejected": llm_rejected,
         "llm_skipped": llm_skipped,
@@ -1614,6 +2340,11 @@ async def load_served_rodeo_cards(
         select(GuessDailyEdition).where(GuessDailyEdition.day_pt == today_pt)
     )
     blocked_daily_market_ids = _daily_edition_source_market_ids(daily_edition)
+    thumbs_down_retired_ids = (
+        await _load_thumbs_down_retired_card_ids(db, [int(card.id) for card, _ in rows])
+        if not include_all
+        else set()
+    )
     cards: list[dict[str, Any]] = []
     by_topic: dict[str, int] = {topic: 0 for topic in RODEO_TOPICS}
 
@@ -1628,6 +2359,8 @@ async def load_served_rodeo_cards(
             continue
         card_source = str((card.tags or {}).get("source") or DEFAULT_MACHINE_CARD_SOURCE)
         if not include_all:
+            if card_source != DAILY_STOCK_TAG_SOURCE and int(card.id) in thumbs_down_retired_ids:
+                continue
             # Call 189 (#14971): drop any card rated meh/bad; allow machine cards rated good even before global clearance.
             owner_verdict = owner_card_rating_for_statement(card.prompt)
             if owner_verdict in ("meh", "bad"):
@@ -1635,7 +2368,7 @@ async def load_served_rodeo_cards(
             if (
                 not RODEO_MACHINE_CARDS_CLEARED
                 and card_source != DAILY_STOCK_TAG_SOURCE
-                and owner_verdict != "good"
+                and not is_owner_positive_verdict(owner_verdict)
             ):
                 continue
         outcomes = outcomes_by_market.get(mid, [])

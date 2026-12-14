@@ -11,7 +11,7 @@ from typing import Any
 
 from app.utils.guess_card_quality import Answer, PassRate, QuestionAgreement, _rate
 from app.utils.guess_card_quality_reports import STATEMENT_DIGEST, statement_hash
-from app.utils.owner_card_ratings import OWNER_CARD_RATINGS_PATH
+from app.utils.owner_card_ratings import OWNER_CARD_RATINGS_PATH, OWNER_POSITIVE_VERDICTS
 
 TASTE_REASONS = {
     "familiar_subject": "subject",
@@ -59,6 +59,7 @@ def ratings_by_hash(rows: Iterable[Mapping[str, Any]]) -> dict[str, OwnerRating]
     for row in rows:
         digest, verdict, topic = row["h"], row["v"], row["topic"]
         if not STATEMENT_DIGEST.fullmatch(digest) or verdict not in (
+            "great",
             "good",
             "meh",
             "bad",
@@ -94,15 +95,38 @@ def owner_good(
         return None
     topics: dict[str, list[bool]] = defaultdict(list)
     for rating in matched:
-        topics[rating.topic].append(rating.verdict == "good")
+        topics[rating.topic].append(rating.verdict in OWNER_POSITIVE_VERDICTS)
     return OwnerGood(
-        overall=_rate(rating.verdict == "good" for rating in matched),
+        overall=_rate(rating.verdict in OWNER_POSITIVE_VERDICTS for rating in matched),
         by_topic={topic: _rate(topics[topic]) for topic in sorted(topics)},
     )
 
 
+def owner_great(
+    hashes: Iterable[str], ratings: Mapping[str, OwnerRating]
+) -> OwnerGood | None:
+    matched = [ratings[digest] for digest in hashes if digest in ratings]
+    if len(matched) < MIN_OWNER_RATINGS:
+        return None
+    topics: dict[str, list[bool]] = defaultdict(list)
+    for rating in matched:
+        topics[rating.topic].append(rating.verdict == "great")
+    return OwnerGood(
+        overall=_rate(rating.verdict == "great" for rating in matched),
+        by_topic={topic: _rate(topics[topic]) for topic in sorted(topics)},
+    )
+
+
+def ratings_have_great(ratings: Mapping[str, OwnerRating]) -> bool:
+    return any(rating.verdict == "great" for rating in ratings.values())
+
+
 def owner_rate_text(rate: PassRate) -> str:
     return f'{rate["percent"]:.1f}% ({rate["yes"]}/{rate["answered"]} rated good)'
+
+
+def owner_great_rate_text(rate: PassRate) -> str:
+    return f'{rate["percent"]:.1f}% ({rate["yes"]}/{rate["answered"]} rated great)'
 
 
 def agreement_with_owner(
@@ -120,11 +144,11 @@ def agreement_with_owner(
     report = {}
     for key, reason in TASTE_REASONS.items():
         compared = [
-            (rating.verdict == "good", answers[key].yes)
+            (rating.verdict in OWNER_POSITIVE_VERDICTS, answers[key].yes)
             for rating, answers in pairs
             if key in answers
             and answers[key].yes is not None
-            and (rating.verdict == "good" or reason in rating.reasons)
+            and (rating.verdict in OWNER_POSITIVE_VERDICTS or reason in rating.reasons)
         ]
         owner_yes = [actual for expected, actual in compared if expected]
         owner_no = [actual for expected, actual in compared if not expected]

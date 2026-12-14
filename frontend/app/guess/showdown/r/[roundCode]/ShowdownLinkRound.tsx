@@ -281,11 +281,18 @@ export default function ShowdownLinkRound({
   const playerSliderSeats: Seat[] = [{ name: friendBoardName, misses: [], isLuck: false }, { name: PURE_LUCK, misses: [], isLuck: true }];
 
   return (
-    <>
+    <div className="min-h-[580px]" data-testid="showdown-link-slot">
       {phase === "loading" && (
-        <p className={`${SHOWDOWN_PANEL} text-center text-base font-bold text-text-primary`} data-testid="guess-deck-opening" role="status">
-          Opening.
-        </p>
+        <div className={`${SHOWDOWN_PANEL} min-h-[540px] flex flex-col justify-between`}>
+          <p className="text-center text-base font-bold text-text-primary" data-testid="guess-deck-opening" role="status">
+            Opening.
+          </p>
+          <div className="space-y-3" aria-hidden="true">
+            <div className="h-5 w-2/3 rounded-full bg-surface-elevated" />
+            <div className="h-12 w-full rounded-2xl bg-surface-elevated" />
+            <div className="h-[52px] w-full rounded-2xl bg-surface-elevated" />
+          </div>
+        </div>
       )}
 
       {phase === "error" && (
@@ -463,6 +470,6 @@ export default function ShowdownLinkRound({
           onStartFresh={onBackToFresh}
         />
       )}
-    </>
+    </div>
   );
 }

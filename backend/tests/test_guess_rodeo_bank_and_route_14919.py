@@ -496,9 +496,13 @@ async def test_route_reads_fresh_live_probability_enforces_band_and_503s_when_em
         app.dependency_overrides[get_db] = _override_get_db
         try:
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
-                # Default route holds stock alone until machine cards are cleared.
+                # Decision 782 / Call 308: cleared machine cards are served by default.
                 resp_default = await http.get("/api/guess/rodeo/cards")
-                assert resp_default.status_code == 503
+                assert resp_default.status_code == 200
+                default_body = resp_default.json()
+                assert default_body["count"] == 1
+                assert default_body["cards"][0]["market_id"] == 11
+                assert default_body["cards"][0]["answer"] == 73
 
                 resp = await http.get("/api/guess/rodeo/cards?all=1")
                 assert resp.status_code == 200
@@ -1343,11 +1347,12 @@ async def test_daily_stock_cards_sync_without_llm_and_hide_on_pt_daily_edition()
         )
         sync_db.commit()
 
-        # Re-test machine card sharing the exact today-edition pair (7102, 71021) later too,
-        # and first check default deals ONLY stock 7102 (not high-volume machine 7105).
+        # Decision 782 / Call 308: default serves both stock 7102 and cleared machine card 7105.
         served_today = await load_served_rodeo_cards(db, now_utc=now)
-        assert [c["market_id"] for c in served_today["cards"]] == [7102]
-        assert [c["source"] for c in served_today["cards"]] == ["daily_stock"]
+        assert {c["market_id"]: c["source"] for c in served_today["cards"]} == {
+            7102: "daily_stock",
+            7105: "machine",
+        }
 
         served_all = await load_served_rodeo_cards(db, now_utc=now, include_all=True)
         assert {c["market_id"]: c["source"] for c in served_all["cards"]} == {
@@ -1470,8 +1475,10 @@ async def test_rodeo_route_default_stock_only_all_param_and_cleared_flag(monkeyp
                 r_default = await http.get("/api/guess/rodeo/cards")
                 assert r_default.status_code == 200
                 cards_default = r_default.json()["cards"]
-                assert [c["market_id"] for c in cards_default] == [7201]
-                assert cards_default[0]["source"] == "daily_stock"
+                assert {c["market_id"]: c["source"] for c in cards_default} == {
+                    7202: "machine",
+                    7201: "daily_stock",
+                }
 
                 r_all = await http.get("/api/guess/rodeo/cards?all=1")
                 assert r_all.status_code == 200
@@ -1481,14 +1488,12 @@ async def test_rodeo_route_default_stock_only_all_param_and_cleared_flag(monkeyp
                     7201: "daily_stock",
                 }
 
-                monkeypatch.setattr(bank_mod, "RODEO_MACHINE_CARDS_CLEARED", True)
-                r_cleared = await http.get("/api/guess/rodeo/cards")
-                assert r_cleared.status_code == 200
-                cards_cleared = r_cleared.json()["cards"]
-                assert {c["market_id"]: c["source"] for c in cards_cleared} == {
-                    7202: "machine",
-                    7201: "daily_stock",
-                }
+                monkeypatch.setattr(bank_mod, "RODEO_MACHINE_CARDS_CLEARED", False)
+                r_un_cleared = await http.get("/api/guess/rodeo/cards")
+                assert r_un_cleared.status_code == 200
+                cards_un_cleared = r_un_cleared.json()["cards"]
+                assert [c["market_id"] for c in cards_un_cleared] == [7201]
+                assert cards_un_cleared[0]["source"] == "daily_stock"
         finally:
             app.dependency_overrides.pop(get_db, None)
     finally:
@@ -1887,7 +1892,7 @@ async def test_stock_keeps_distinct_markets_sharing_coarse_canonical_key_15008()
         assert {c.market_id for c in active_rows} == {7501, 7502, 7511, 7512, 7521}
 
         served = await load_served_rodeo_cards(db, now_utc=now)
-        assert {c["market_id"] for c in served["cards"]} == {7501, 7502, 7511, 7512}
+        assert {c["market_id"] for c in served["cards"]} == {7501, 7502, 7511, 7512, 7521}
     finally:
         sync_db.close()
 

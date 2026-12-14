@@ -608,6 +608,8 @@ class TestBeatScheduleCompleteness:
         "sync-resolved-bug-reports-and-notify",
         # #15228 (725: D) — refresh 30-day bet_check_yes share into Redis off request path.
         "refresh-guess-bet-check-yes-pct",
+        # #14074 — bounded `/related-futures` pre-warmer for live and upcoming games.
+        "warm-related-futures",
     }
 
     def test_no_missing_entries(self):

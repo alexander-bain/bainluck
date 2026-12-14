@@ -462,6 +462,7 @@ def _reset_loaded_request_caches(retained=None):
         ("app.utils.theme_collection_ref", ("_reset_published_cache_for_tests",)),
         ("app.utils.principal_independent_cache", ("clear_shared_builds",)),
         ("app.utils.event_history_cache", ("_reset_for_tests",)),
+        ("app.utils.event_publications_cache", ("_reset_for_tests",)),
         ("app.utils.futures_page_cache", ("_reset_for_tests",)),
         ("app.utils.golf_tournament_cache", ("_reset_for_tests",)),
         ("app.utils.roundup_containers", ("_reset_roundup_swr_state_for_tests",)),

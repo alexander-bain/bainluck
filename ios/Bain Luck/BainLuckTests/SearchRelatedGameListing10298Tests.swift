@@ -68,12 +68,17 @@ final class SearchRelatedGameListing10298Tests: XCTestCase {
             .appendingPathComponent("Bain Luck/Views/SearchView.swift"), encoding: .utf8)
         func body(of signature: String) throws -> Substring {
             let start = try XCTUnwrap(source.range(of: signature))
-            return source[start.lowerBound...].prefix(2500)
+            return source[start.lowerBound...].prefix(5000)
         }
-        let family = try body(of: "private func searchFamilyRow(")
+        let family = try body(of: "private func searchFamilyRowTrailing(")
         let familyListing = try XCTUnwrap(family.range(of: "market.relatedGameListing"))
         let familyLeader = try XCTUnwrap(family.range(of: "SearchGrouping.leaderOutcome(market)"))
         XCTAssertLessThan(familyListing.lowerBound, familyLeader.lowerBound)
+
+        let pairDisplay = try String(contentsOf: URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Bain Luck/Utilities/TwoOutcomePairDisplay15205.swift"), encoding: .utf8)
+        XCTAssertTrue(pairDisplay.contains("guard market.relatedGameListing == nil"))
 
         let flat = try body(of: "private func searchFuturesRow(")
         let flatListing = try XCTUnwrap(flat.range(of: "market.relatedGameListing"))

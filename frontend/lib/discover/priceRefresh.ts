@@ -1,24 +1,41 @@
 import type { FeedBundleData, FeedEventData, FeedFuturesData, FeedItem } from '../types';
 import type { DiscoverGroupedItem } from '../../components/discover/types';
+import { ATLAS_STATE_COPY } from '../../components/atlas/atlasStateCopy';
 import { compareFoldRevision, parseFoldRevision } from '../foldRevision';
 import { isFinishedStatus } from '../eventState';
 
 export interface DiscoverPriceCards {
   items: FeedItem[];
-  dispositions: Record<string, 'updated' | 'withheld' | 'missing' | 'unresolved'>;
+  dispositions: Record<string, 'updated' | 'withheld' | 'missing' | 'unresolved' | 'refused'>;
   built_at: number;
 }
 type EventQuote = FeedEventData & { blend_fold_revision?: unknown; hero_probability_observed_at?: string | null;
-  hero_probability_source?: string | null; hero_probability_away?: number | null };
+  hero_probability_source?: string | null; hero_probability_away?: number | null;
+  away_rendered_percent?: number | null; home_rendered_percent?: number | null };
 type MarketQuote = Omit<FeedFuturesData, 'top_outcomes'> & {
   outcome_observed_at?: Record<string, string | null>;
   external_id?: string | null;
   group_type?: string | null;
+  discover_card?: unknown;
+  threshold_points?: unknown;
   top_outcomes: (FeedFuturesData['top_outcomes'][number] & { price_observed_at?: string | null })[];
 };
 interface MarketFence { clocks: Record<string, string | null>; withdrawn: string[] }
-export type PriceBook = Map<string, { item: FeedItem; builtAt: number; marketFence?: MarketFence }>;
+export type PriceBook = Map<string, {
+  item: FeedItem;
+  builtAt: number;
+  marketFence?: MarketFence;
+  baseItem?: FeedItem;
+  withheldByError?: boolean;
+}>;
 const heldCoverageNotice = Symbol('heldCoverageNotice');
+export const ABSENT_WITHHOLD_DISPOSITIONS = new Set<string>([
+  'withheld',
+  'refused',
+  'unresolved',
+  'missing',
+]);
+export const PRICE_WINDOW_AHEAD_LIMIT = 50;
 
 export function isHeldFieldCoverageNotice(item: FeedItem): boolean {
   return (item as FeedItem & { [heldCoverageNotice]?: boolean })[heldCoverageNotice] === true;
@@ -191,13 +208,19 @@ function withPriceBody(held: FeedItem, fresh: FeedItem, withdrawn = isHeldFieldC
     if (key in old) data[key] = old[key];
   }
   if (!fieldCopyIsPriceBound && 'hook_description' in old) data.hook_description = old.hook_description;
+  const keepsOpenFuturesCoverageNotice = Boolean(
+    withdrawn && fresh.type === 'futures' &&
+      data.status === 'open' && data.field_price_coverage_incomplete === true &&
+      Array.isArray(data.top_outcomes) && data.top_outcomes.length === 0,
+  );
+  const keepsOpenEventCoverageNotice = Boolean(
+    withdrawn && fresh.type === 'event' && !isFinishedStatus(String(data.status || '')) && !data.current_odds,
+  );
   const item = {
     ...held,
     data: data as unknown as FeedItem['data'],
-    // Only an accepted refresh can keep an empty field in its existing seat.
-    [heldCoverageNotice]: withdrawn && fresh.type === 'futures' &&
-      data.status === 'open' && data.field_price_coverage_incomplete === true &&
-      Array.isArray(data.top_outcomes) && data.top_outcomes.length === 0,
+    // Only an accepted refresh can keep an empty field or withheld event in its existing seat.
+    [heldCoverageNotice]: keepsOpenFuturesCoverageNotice || keepsOpenEventCoverageNotice,
   } as unknown as Record<string, unknown>;
   if (fresh.type === 'event' || fieldCopyIsPriceBound) {
     // Null or absent clears the held text: no fallback to the older claim.
@@ -206,7 +229,147 @@ function withPriceBody(held: FeedItem, fresh: FeedItem, withdrawn = isHeldFieldC
       else delete item[key];
     }
   }
+  if (keepsOpenEventCoverageNotice && !item.context_summary && !item.headline && !item.reason) {
+    item.context_summary = ATLAS_STATE_COPY.noRecentPrice;
+  }
   return item as unknown as FeedItem;
+}
+
+/**
+ * Call 328: build a settled/open-preserving withheld replacement for a held card
+ * whose fresh price read returned `withheld`, `refused`, `unresolved`, `missing`,
+ * timed out at 3s, or failed. Settled cards are never downgraded to withheld.
+ */
+export function createWithheldFeedItem(held: FeedItem): FeedItem | null {
+  if (held.type === 'futures') {
+    const data = held.data as MarketQuote;
+    if (marketResolved(data)) return null;
+    const nextData: MarketQuote = {
+      ...data,
+      status: 'open',
+      top_outcomes: [],
+      field_price_coverage_incomplete: true,
+      discover_card: null,
+      threshold_points: undefined,
+    };
+    const nextItem: FeedItem = {
+      ...held,
+      headline: null,
+      reason: '',
+      context_summary: ATLAS_STATE_COPY.noRecentPrice,
+      live_claim_percent: null,
+      data: nextData as unknown as FeedItem['data'],
+    };
+    (nextItem as FeedItem & { [heldCoverageNotice]?: boolean })[heldCoverageNotice] = true;
+    return nextItem;
+  }
+  if (held.type === 'event') {
+    const data = held.data as EventQuote;
+    if (isFinishedStatus(data.status)) return null;
+    const nextData: EventQuote = {
+      ...data,
+      current_odds: null as unknown as EventQuote['current_odds'],
+      hero_probability_observed_at: null,
+      hero_probability_away: null,
+      hero_probability_source: null,
+      away_rendered_percent: null,
+      home_rendered_percent: null,
+    };
+    const nextItem: FeedItem = {
+      ...held,
+      headline: null,
+      reason: '',
+      context_summary: ATLAS_STATE_COPY.noRecentPrice,
+      live_claim_percent: null,
+      data: nextData as unknown as FeedItem['data'],
+    };
+    (nextItem as FeedItem & { [heldCoverageNotice]?: boolean })[heldCoverageNotice] = true;
+    return nextItem;
+  }
+  return null;
+}
+
+/**
+ * Call 328: collect `event-id` / `futures-id` keys for cards held in `held`
+ * that `freshIncoming` stopped sending (works across `reconcilePage1` and
+ * 30-minute snapshot restore, including leaves inside bundle items).
+ */
+export function collectAbsentPriceKeys<T extends FeedItem>(
+  held: readonly T[],
+  freshIncoming: readonly T[],
+  getId?: (item: T) => string,
+): Set<string> {
+  const incomingTopIds = new Set(freshIncoming.map((item) => (getId ? getId(item) : priceKey(item) ?? '')));
+  const incomingLeafKeys = new Set(
+    priceLeaves(freshIncoming as unknown as FeedItem[])
+      .map(priceKey)
+      .filter((k): k is string => k !== null),
+  );
+  const absent = new Set<string>();
+  for (const item of held) {
+    const id = getId ? getId(item) : priceKey(item) ?? '';
+    if (incomingTopIds.has(id)) continue;
+    for (const leaf of priceLeaves([item])) {
+      const k = priceKey(leaf);
+      if (k && !incomingLeafKeys.has(k)) absent.add(k);
+    }
+  }
+  return absent;
+}
+
+/**
+ * Call 328 rule 4 & 6: poll only the cards currently on screen plus the next
+ * `aheadLimit` (50) cards in feed display order — including cards the server
+ * marked as lacking coverage (`field_price_coverage_incomplete`) so they keep
+ * recovering if fresh data returns.
+ */
+export function selectPriceWindow(
+  leaves: readonly FeedItem[],
+  visibleKeys: ReadonlySet<string>,
+  priorityKeys?: ReadonlySet<string>,
+  aheadLimit: number = PRICE_WINDOW_AHEAD_LIMIT,
+): FeedItem[] {
+  if (leaves.length === 0) return [];
+  const cap = Math.max(0, aheadLimit);
+  const selectedKeys = new Set<string>();
+  const priorityItems: FeedItem[] = [];
+  if (priorityKeys && priorityKeys.size > 0) {
+    for (const item of leaves) {
+      const k = priceKey(item);
+      if (!k || !priorityKeys.has(k) || selectedKeys.has(k)) continue;
+      selectedKeys.add(k);
+      priorityItems.push(item);
+    }
+  }
+  if (visibleKeys.size === 0) {
+    return priorityItems.slice(0, cap);
+  }
+
+  let lastVisibleIdx = -1;
+  const visibleItems: FeedItem[] = [];
+  for (let i = 0; i < leaves.length; i++) {
+    const key = priceKey(leaves[i]);
+    if (!key) continue;
+    if (visibleKeys.has(key)) {
+      lastVisibleIdx = i;
+      if (!selectedKeys.has(key)) {
+        selectedKeys.add(key);
+        visibleItems.push(leaves[i]);
+      }
+    }
+  }
+  if (lastVisibleIdx === -1 && priorityItems.length === 0) return [];
+
+  const aheadItems: FeedItem[] = [];
+  if (lastVisibleIdx !== -1) {
+    for (let i = lastVisibleIdx + 1; i < leaves.length && aheadItems.length < cap; i++) {
+      const key = priceKey(leaves[i]);
+      if (!key || selectedKeys.has(key)) continue;
+      selectedKeys.add(key);
+      aheadItems.push(leaves[i]);
+    }
+  }
+  return [...priorityItems, ...visibleItems, ...aheadItems];
 }
 
 export function projectPriceGroups(groups: DiscoverGroupedItem[], book: PriceBook): DiscoverGroupedItem[] {
@@ -235,18 +398,119 @@ export function reconcilePriceBook(groups: DiscoverGroupedItem[], book: PriceBoo
   return next;
 }
 
-export function adoptPriceCards(book: PriceBook, painted: FeedItem[], response: DiscoverPriceCards, allowed: Set<string>): PriceBook {
+export function adoptPriceCards(
+  book: PriceBook,
+  painted: FeedItem[],
+  response: DiscoverPriceCards,
+  allowed: Set<string>,
+  options: { absentKeys?: ReadonlySet<string> } = {},
+): PriceBook {
   if (!Number.isFinite(response.built_at) || !Array.isArray(response.items)) return book;
   const current = new Map(painted.map(item => [priceKey(item), item]));
+  const absentKeys = options.absentKeys;
+  const handled = new Set<string>();
   let next = book;
-  for (const item of response.items) {
-    const key = priceKey(item), old = key && current.get(key), disposition = key && response.dispositions[key];
-    if (!key || !old || !allowed.has(key) || !['updated', 'withheld'].includes(disposition || '') ||
-        response.built_at < (book.get(key)?.builtAt ?? -Infinity) || !canAdoptPrice(item, old, disposition === 'withheld',
-          { authoritative: true, fence: book.get(key)?.marketFence })) continue;
+
+  const ensureNext = () => {
     if (next === book) next = new Map(book);
-    next.set(key, { item: withPriceBody(old, item, disposition === 'withheld'), builtAt: response.built_at,
-      marketFence: retainedMarketFence(item, old, book.get(key)?.marketFence) });
+    return next;
+  };
+
+  for (const item of response.items) {
+    const key = priceKey(item), old = key && current.get(key), disposition = key ? response.dispositions?.[key] : undefined;
+    if (!key || !old || !allowed.has(key) || !disposition) continue;
+    const prevEntry = book.get(key);
+    const prevBuiltAt = prevEntry?.builtAt ?? -Infinity;
+    if (response.built_at < prevBuiltAt) continue;
+
+    const isAbsent = Boolean(absentKeys?.has(key));
+    if (disposition === 'updated' || disposition === 'withheld') {
+      const compareTarget = prevEntry?.withheldByError && prevEntry.baseItem ? prevEntry.baseItem : old;
+      if (!canAdoptPrice(item, compareTarget, disposition === 'withheld', { authoritative: true, fence: prevEntry?.marketFence })) {
+        continue;
+      }
+      handled.add(key);
+      ensureNext().set(key, {
+        item: withPriceBody(compareTarget, item, disposition === 'withheld'),
+        builtAt: response.built_at,
+        marketFence: retainedMarketFence(item, compareTarget, prevEntry?.marketFence),
+        baseItem: compareTarget,
+        withheldByError: false,
+      });
+    } else if (isAbsent && ABSENT_WITHHOLD_DISPOSITIONS.has(disposition)) {
+      const base = prevEntry?.baseItem ?? old;
+      const withheld = createWithheldFeedItem(base);
+      if (!withheld) continue;
+      handled.add(key);
+      ensureNext().set(key, {
+        item: withheld,
+        builtAt: response.built_at,
+        marketFence: prevEntry?.marketFence,
+        baseItem: base,
+        withheldByError: false,
+      });
+    }
+  }
+
+  // Call 328 rules 2 & 3: for absent held cards, backend returns `missing`,
+  // `unresolved`, `refused`, or `withheld` in `dispositions` even when `items`
+  // omits a body for that id. Do NOT drop/ignore those cards.
+  if (absentKeys && absentKeys.size > 0 && response.dispositions) {
+    for (const key of allowed) {
+      if (handled.has(key) || !absentKeys.has(key)) continue;
+      const disposition = response.dispositions[key];
+      if (!disposition || !ABSENT_WITHHOLD_DISPOSITIONS.has(disposition)) continue;
+      const old = current.get(key);
+      if (!old) continue;
+      const prevEntry = book.get(key);
+      if (response.built_at < (prevEntry?.builtAt ?? -Infinity)) continue;
+      const base = prevEntry?.baseItem ?? old;
+      const withheld = createWithheldFeedItem(base);
+      if (!withheld) continue;
+      handled.add(key);
+      ensureNext().set(key, {
+        item: withheld,
+        builtAt: response.built_at,
+        marketFence: prevEntry?.marketFence,
+        baseItem: base,
+        withheldByError: false,
+      });
+    }
+  }
+  return next;
+}
+
+/**
+ * Call 328 rule 3: when a price-cards fetch fails or hits the 3-second timeout,
+ * withhold held absent cards immediately (`builtAt: -Infinity`, `withheldByError: true`)
+ * so the next poll can recover cleanly without fighting a newer watermark.
+ */
+export function withholdFailedPriceCards(
+  book: PriceBook,
+  painted: readonly FeedItem[],
+  failedKeys: ReadonlySet<string>,
+  absentKeys: ReadonlySet<string>,
+): PriceBook {
+  if (failedKeys.size === 0 || absentKeys.size === 0) return book;
+  const current = new Map(painted.map(item => [priceKey(item), item]));
+  let next = book;
+  for (const key of failedKeys) {
+    if (!absentKeys.has(key)) continue;
+    const old = current.get(key);
+    if (!old) continue;
+    const prevEntry = book.get(key);
+    if (prevEntry?.withheldByError) continue;
+    const base = prevEntry?.baseItem ?? old;
+    const withheld = createWithheldFeedItem(base);
+    if (!withheld) continue;
+    if (next === book) next = new Map(book);
+    next.set(key, {
+      item: withheld,
+      builtAt: -Infinity,
+      marketFence: prevEntry?.marketFence,
+      baseItem: base,
+      withheldByError: true,
+    });
   }
   return next;
 }

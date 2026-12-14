@@ -466,7 +466,7 @@ final class DailyGamePublicBoard12619Tests: XCTestCase {
             let ocr = rendered.strings.joined(separator: " | ")
             let flat = ocr.replacingOccurrences(of: " | ", with: " ")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Oddly Fun"), "\(v.name): \(ocr)")
-            XCTAssertTrue(flat.localizedCaseInsensitiveContains("Everyone who played today"), "\(v.name): \(ocr)")
+            XCTAssertTrue(flat.localizedCaseInsensitiveContains("Everyone today"), "\(v.name): \(ocr)")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("You finished 5th of 28."), "\(v.name): \(ocr)")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Page 1 of 2"), "\(v.name): \(ocr)")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Previous"), "\(v.name): \(ocr)")
@@ -536,7 +536,7 @@ final class DailyGamePublicBoard12619Tests: XCTestCase {
         let prePlayOCR = prePlayRendered.strings.joined(separator: " | ")
         let prePlayFlat = prePlayOCR.replacingOccurrences(of: " | ", with: " ")
         XCTAssertTrue(prePlayFlat.localizedCaseInsensitiveContains("Hide today's board"), "preplay: \(prePlayOCR)")
-        XCTAssertTrue(prePlayFlat.localizedCaseInsensitiveContains("Everyone who played today"), "preplay: \(prePlayOCR)")
+        XCTAssertTrue(prePlayFlat.localizedCaseInsensitiveContains("Everyone today"), "preplay: \(prePlayOCR)")
         let prePlayEllipses = try DailyGameAXTreeCall227.drawnEllipsisLines(in: prePlayImg)
         XCTAssertTrue(prePlayEllipses.isEmpty, "preplay truncated: \(prePlayEllipses)")
         if let outDir {
@@ -576,8 +576,8 @@ final class DailyGamePublicBoard12619Tests: XCTestCase {
             contentSize: .large
         )
         let flat = rendered.strings.joined(separator: " ")
-        XCTAssertTrue(flat.contains("Quiet Heron"), "Assigned nickname should render on the public board: \(flat)")
-        XCTAssertTrue(flat.contains("You"), "You badge should still mark entryId 42: \(flat)")
+        XCTAssertFalse(flat.contains("Quiet Heron"), "Reader's own row must read 'You', not assigned nickname: \(flat)")
+        XCTAssertTrue(flat.contains("You"), "Reader's row must say 'You' on entryId 42: \(flat)")
     }
 
     private static func renderPhoneFittingView<V: View>(

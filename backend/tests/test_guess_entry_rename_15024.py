@@ -61,6 +61,7 @@ async def test_submit_returns_entry_key_only_on_201_and_patch_renames_without_st
     assert replay_res.status_code == 200
     replay_body = replay_res.json()
     assert replay_body["entry_id"] == entry_id
+    assert "entry_key" not in replay_res.text
     assert "entry_key" not in replay_body
 
     # GET group board and GET public board must NEVER expose entry_key.

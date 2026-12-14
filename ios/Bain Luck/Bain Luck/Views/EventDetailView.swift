@@ -413,6 +413,7 @@ struct EventDetailView: View {
                     #if os(iOS)
                     ToolbarItem(placement: .principal) {
                         navTitleView
+                            .frame(maxWidth: .infinity)
                             .accessibilityFocused($duringPageTitleFocused)
                     }
                     #endif
@@ -621,6 +622,7 @@ struct EventDetailView: View {
                             authorityPeriod: event.espn?.period,
                             now: displayNow(tick.date)
                         )
+                        let legendExpectation = Self.loadingChartLegendExpectation14341(for: event)
                         OddsChartView(eventId: event.id, teamColors: teamColors(event),
                                      commenceTime: event.commenceTime, status: event.status,
                                      // #6381 — so the empty state stops saying
@@ -714,8 +716,8 @@ struct EventDetailView: View {
                                      // ready; the chart keeps its own guard.
                                      publicationJourney: Self.chartPublicationJourney(
                                         vm.publicationJourney, key: publicationTaskKey),
-                                     expectsLegendWhileLoading: !WinProbSourceCatalog.entries(from: event.winProbabilitySources).isEmpty
-                                        && event.currentOdds?.drawProbability == nil)
+                                     expectsLegendWhileLoading: legendExpectation.blendSources,
+                                     expectsThreeLineLegendWhileLoading: legendExpectation.threeLineSoccer)
                     }
                     // Bookmaker table (collapsible Sources panel)
                     sourcesToggle(event)
@@ -3363,6 +3365,19 @@ struct EventDetailView: View {
     /// over time, and the two counts are rightly different (Packers: +5 traced
     /// histories, 3 inputs to the latest number), so two bare "Sources" read as
     /// one control disagreeing with itself.
+    /// #14341 — reserve the right legend slot while chart history loads so controls below
+    /// never drop when `SoccerThreeLineLegendView211A` or `+ N sources` appears.
+    static func loadingChartLegendExpectation14341(
+        for event: EventDetail
+    ) -> (blendSources: Bool, threeLineSoccer: Bool) {
+        let expectsThreeLine = DrawPricedWinner.sportPricesADraw(event.sport)
+            && (event.currentOdds?.drawProbability != nil
+                || event.prematchOdds?.drawProbability != nil)
+        let expectsBlendSources = !WinProbSourceCatalog.entries(from: event.winProbabilitySources).isEmpty
+            && !expectsThreeLine
+        return (blendSources: expectsBlendSources, threeLineSoccer: expectsThreeLine)
+    }
+
     static func sourcesToggleLabel(sourceCount: Int) -> String {
         sourceCount > 0 ? "Latest number's sources (\(sourceCount))" : "Individual Sportsbooks"
     }
