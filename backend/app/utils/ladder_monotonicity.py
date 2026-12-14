@@ -793,7 +793,7 @@ def ladder_report(
 # what the pattern admits, so the refusals are readable and testable on their
 # own. The safety argument of the section above is untouched: a leg that fails
 # here still disqualifies its whole market.
-_AFFIX = r"(?:\s*°[A-Za-z]|\s*[A-Za-z][A-Za-z.\-]*){0,3}"
+_AFFIX = r"(?:\s*°[A-Za-z]|\s*(?<![A-Za-z])[A-Za-z][A-Za-z.\-]*+){0,3}"
 
 #: What an affix may never contain. The direction words come from the SAME
 #: constants the grammar is built from, so widening those cannot silently widen
@@ -1305,6 +1305,42 @@ def _cumulative_leg_parts(
     return None
 
 
+@lru_cache(maxsize=8192)
+def _classify_outcome_ladder_names(
+    names: tuple[str | None, ...],
+    dates: bool,
+    question: str | None,
+) -> tuple[tuple[tuple[float, int], ...], str] | None:
+    """Cacheable pure core of :func:`cumulative_outcome_ladder` over outcome names."""
+    question_direction = question_ladder_direction(question)
+    question_date_word = question_ladder_date_word(question)
+    indexed: list[tuple[float, int]] = []
+    directions = set()
+    affixes: set[str] = set()
+    seen: set[float] = set()
+    for idx, name in enumerate(names):
+        parsed = _cumulative_leg_parts(
+            name,
+            dates=dates,
+            question_direction=question_direction,
+            question_date_word=question_date_word,
+        )
+        if parsed is None:
+            return None
+        value, direction, affix = parsed
+        rung = round(float(value), 6)
+        if rung in seen:
+            return None
+        seen.add(rung)
+        directions.add(direction)
+        affixes.add(affix)
+        indexed.append((rung, idx))
+    if len(directions) != 1 or len(affixes) != 1:
+        return None
+    indexed.sort(key=lambda pair: pair[0])
+    return tuple(indexed), directions.pop()
+
+
 def cumulative_outcome_ladder(
     outcomes: Sequence[Mapping[str, object]],
     *,
@@ -1353,37 +1389,15 @@ def cumulative_outcome_ladder(
     """
     if len(outcomes) < 2:
         return None
-    question_direction = question_ladder_direction(question)
-    question_date_word = question_ladder_date_word(question)
-    out: list[tuple[float, Mapping[str, object]]] = []
-    directions = set()
-    affixes: set[str] = set()
-    seen: set[float] = set()
-    for row in outcomes:
-        name = row.get(name_key)
-        parsed = _cumulative_leg_parts(
-            name if isinstance(name, str) else None, dates=dates,
-            question_direction=question_direction,
-            question_date_word=question_date_word)
-        if parsed is None:
-            return None
-        value, direction, affix = parsed
-        rung = round(float(value), 6)
-        if rung in seen:
-            return None
-        seen.add(rung)
-        directions.add(direction)
-        affixes.add(affix)
-        out.append((rung, row))
-    if len(directions) != 1:
+    names = tuple(
+        v if isinstance((v := row.get(name_key)), str) else None
+        for row in outcomes
+    )
+    classified = _classify_outcome_ladder_names(names, bool(dates), question)
+    if classified is None:
         return None
-    # #5777: rungs on ONE quantity carry ONE affix. See :func:`_affix_key` — the
-    # liberal affix grammar is what makes this check load-bearing rather than
-    # decorative, and without it two opposite-meaning legs that happen to share
-    # a direction would read as a ladder.
-    if len(affixes) != 1:
-        return None
-    return sorted(out), directions.pop()
+    indexed, direction = classified
+    return [(rung, outcomes[idx]) for rung, idx in indexed], direction
 
 
 def cumulative_ladder_is_dated(
