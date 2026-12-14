@@ -188,6 +188,7 @@ import {
   hasAnsweredBetCheck,
   hasAnsweredSendNameAsk,
   loadGame,
+  loadGuessLastSignedIn,
   loadLastPlayerName,
   loadOrCreateDeviceDefaultPlayerName,
   loadOwnBoardEntryIds,
@@ -197,6 +198,7 @@ import {
   pickAvailableDefaultBoardName,
   saveBetCheckAnswer,
   saveGame,
+  saveGuessLastSignedIn,
   saveLastPlayerName,
   saveOwnBoardEntryId,
   saveReportedBoardEntryId,
@@ -2038,6 +2040,16 @@ export default function ChanceGame({
   const latestAuthRef = useRef(auth);
   latestAuthRef.current = auth;
   const authUserKey = auth?.isAuthenticated ? (auth.user?.uid || "signed-in") : null;
+  const [rememberedSignedIn, setRememberedSignedIn] = useState<boolean>(false);
+  useIsomorphicLayoutEffect(() => {
+    setRememberedSignedIn(loadGuessLastSignedIn());
+  }, []);
+  useEffect(() => {
+    if (!auth || !auth.isAuthAvailable || auth.isLoading) return;
+    const signedIn = Boolean(auth.isAuthenticated);
+    saveGuessLastSignedIn(signedIn);
+    setRememberedSignedIn(signedIn);
+  }, [auth, auth?.isAuthAvailable, auth?.isLoading, auth?.isAuthenticated]);
   const [hydratedFromAccount, setHydratedFromAccount] = useState(false);
   const [accountHydrateDone, setAccountHydrateDone] = useState(false);
   const [accountStreak, setAccountStreak] = useState<number>(0);
@@ -5610,10 +5622,14 @@ export default function ChanceGame({
             {boardContextLine}
           </p>
         )}
-        {!isLegacyPack && auth?.isAuthenticated && accountStreak > 0 && (
-          <p className="px-1 text-xs font-bold text-text-secondary" data-testid="account-daily-streak">
-            {accountStreak === 1 ? "1-day streak on your account." : `${accountStreak}-day streak on your account.`}
-          </p>
+        {!isLegacyPack && (auth?.isLoading ? rememberedSignedIn : Boolean(auth?.isAuthenticated)) && (
+          <div className="flex h-[20px] items-center px-1" data-testid="account-streak-slot">
+            {auth?.isAuthenticated && accountStreak > 0 && (
+              <p className="text-xs font-bold text-text-secondary" data-testid="account-daily-streak">
+                {accountStreak === 1 ? "1-day streak on your account." : `${accountStreak}-day streak on your account.`}
+              </p>
+            )}
+          </div>
         )}
         {!isLegacyPack && auth?.isAuthenticated && dailyAccountSyncPending && (
           <button
@@ -5751,6 +5767,53 @@ export default function ChanceGame({
           }}
         />
 
+        {(() => {
+          const signedOutAskBlockedByReminder = Boolean(
+            !isLegacyPack &&
+              showDailyEmailReminder &&
+              effectiveReturnStage === "first_session" &&
+              returnSelfForecast === "yes",
+          );
+          return (
+            <div data-testid={isLegacyPack ? undefined : "you-over-time-slot"}>
+              <SignedInStatsPanel
+                isAuthenticated={Boolean(auth?.isAuthenticated)}
+                authLoading={Boolean(
+                  auth?.isAuthAvailable &&
+                    auth.isLoading &&
+                    !isLegacyPack &&
+                    !signedOutAskBlockedByReminder,
+                )}
+                rememberedSignedIn={rememberedSignedIn}
+                statsDisabled={isLegacyPack}
+                stats={myStats}
+                loading={myStatsLoading}
+                error={myStatsError}
+                onRetry={() => void refreshMyStats()}
+                signedOutAsk={{
+                  visible: Boolean(
+                    auth &&
+                      auth.isAuthAvailable &&
+                      !auth.isAuthenticated &&
+                      !signedOutAskBlockedByReminder &&
+                      (!auth.isLoading || (!rememberedSignedIn && !isLegacyPack)),
+                  ),
+                  dayPossessive: isLegacyPack ? "this game's" : isToday ? "today's" : dayPossessive,
+                  authError: auth?.authError ?? null,
+                  onApple: () => {
+                    acceptReturnAsk("account");
+                    void auth?.signInWithApple();
+                  },
+                  onGoogle: () => {
+                    acceptReturnAsk("account");
+                    void auth?.signInWithGoogle();
+                  },
+                }}
+              />
+            </div>
+          );
+        })()}
+
         {!isLegacyPack && SHOW_WEBSITE_GET_APP_ROW && (
           <ComeBackAskCard
             done={
@@ -5831,16 +5894,7 @@ export default function ChanceGame({
           />
         )}
 
-        <ResultsMoreWaysPanel
-          onBeforeSignIn={() => acceptReturnAsk("account")}
-          dayPossessive={isToday ? "today's" : isLegacyPack ? "this game's" : dayPossessive}
-          hideSignInAsk={
-            showDailyEmailReminder &&
-            !isLegacyPack &&
-            effectiveReturnStage === "first_session" &&
-            returnSelfForecast === "yes"
-          }
-        />
+        <ResultsMoreWaysPanel />
 
         <section className={PANEL} data-testid="what-bain-luck-is">
           <div className="text-sm font-black text-text-primary">Every card was a live number</div>
@@ -5943,16 +5997,6 @@ export default function ChanceGame({
           <button type="button" className={QUIET} onClick={playAgain} data-testid="again-button">
             {isDesktop ? "Someone else's turn" : "Someone else's turn on this phone"}
           </button>
-        )}
-
-        {!isLegacyPack && (
-          <SignedInStatsPanel
-            isAuthenticated={Boolean(auth?.isAuthenticated)}
-            stats={myStats}
-            loading={myStatsLoading}
-            error={myStatsError}
-            onRetry={() => void refreshMyStats()}
-          />
         )}
 
         <details
