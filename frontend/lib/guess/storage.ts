@@ -64,6 +64,7 @@ const PENDING_GROUP_PREFIX = "bainluck_guess_group_v1:";
 const REPORTED_ENTRIES_PREFIX = "bainluck_guess_reported_v1:";
 const OWN_ENTRIES_PREFIX = "bainluck_guess_own_entries_v1:";
 const SAVED_SUBMISSIONS_PREFIX = "bainluck_guess_saved_sub_v1:";
+const BLOCKED_BOARD_NAMES_SLOT = "bainluck_guess_blocked_names_v1";
 const LAST_AUTH_STATE_SLOT = "bainluck_guess_last_auth_v1";
 const PREVIOUSLY_SIGNED_IN_MARKER = "bainluck_previouslySignedIn";
 const BACKEND_SESSION_MARKER = "bainluck_backendAuth";
@@ -624,6 +625,95 @@ export function saveReportedBoardEntryId(day: string, entryId: number): number[]
 export function loadOwnBoardEntryIds(day: string): number[] {
   const cleanDay = day.trim();
   return cleanDay ? loadDayEntryIdList(ownEntriesSlotFor(cleanDay)) : [];
+}
+
+export function normalizeBlockedBoardName(raw: string): string {
+  return raw.trim().toLowerCase();
+}
+
+export function loadBlockedBoardNames(): string[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(BLOCKED_BOARD_NAMES_SLOT);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const names: string[] = [];
+    for (const item of parsed) {
+      if (typeof item !== "string") continue;
+      const trimmed = item.trim();
+      const key = normalizeBlockedBoardName(trimmed);
+      if (!key || key === "you" || key === "pure luck" || seen.has(key)) continue;
+      seen.add(key);
+      names.push(trimmed);
+    }
+    return names;
+  } catch {
+    return [];
+  }
+}
+
+function writeBlockedBoardNames(names: string[]): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (names.length === 0) {
+      window.localStorage.removeItem(BLOCKED_BOARD_NAMES_SLOT);
+    } else {
+      window.localStorage.setItem(BLOCKED_BOARD_NAMES_SLOT, JSON.stringify(names));
+    }
+  } catch {
+    // Storage is a convenience. The current screen keeps working without it.
+  }
+}
+
+export function addBlockedBoardName(raw: string): string[] {
+  const trimmed = raw.trim();
+  const key = normalizeBlockedBoardName(trimmed);
+  const existing = loadBlockedBoardNames();
+  if (!key || key === "you" || key === "pure luck") return existing;
+  if (existing.some((n) => normalizeBlockedBoardName(n) === key)) return existing;
+  const next = [...existing, trimmed];
+  writeBlockedBoardNames(next);
+  return next;
+}
+
+export function removeBlockedBoardName(raw: string): string[] {
+  const key = normalizeBlockedBoardName(raw);
+  const existing = loadBlockedBoardNames();
+  if (!key) return existing;
+  const next = existing.filter((n) => normalizeBlockedBoardName(n) !== key);
+  writeBlockedBoardNames(next);
+  return next;
+}
+
+export function clearBlockedBoardNames(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(BLOCKED_BOARD_NAMES_SLOT);
+  } catch {
+    // Browser storage is best-effort.
+  }
+}
+
+export function clearAllGuessDeviceData(): void {
+  if (typeof window === "undefined") return;
+  try {
+    const storage = window.localStorage;
+    const toRemove: string[] = [];
+    for (let i = 0; i < storage.length; i++) {
+      const k = storage.key(i);
+      if (k && k.startsWith("bainluck_guess_")) {
+        toRemove.push(k);
+      }
+    }
+    for (const k of toRemove) {
+      storage.removeItem(k);
+    }
+    storage.removeItem(SLOT);
+  } catch {
+    // Browser storage is best-effort.
+  }
 }
 
 export function saveOwnBoardEntryId(day: string, entryId: number): number[] {
