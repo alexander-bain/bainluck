@@ -47,30 +47,50 @@ nonisolated struct DailyGameGroupBoardEntry12619: Decodable, Sendable, Identifia
     }
 }
 
-/// Outer payload returned by `GET /api/guess/groups/{group_code}` and `POST /api/guess/groups/{group_code}/entries`.
+/// Outer payload returned by `GET /api/guess/groups/{group_code}`, `POST /api/guess/groups/{group_code}/entries`,
+/// and `PATCH /api/guess/groups/{group_code}/entries/{entry_id}`.
 nonisolated struct DailyGameGroupBoardResponse12619: Decodable, Sendable, Equatable {
     let day: String
     let editionCode: String
     let groupCode: String
     let entries: [DailyGameGroupBoardEntry12619]
+    let entryId: Int?
+    let entryKey: String?
 
     enum CodingKeys: String, CodingKey {
         case day
         case editionCode = "edition_code"
         case groupCode = "group_code"
         case entries
+        case entryId = "entry_id"
+        case entryKey = "entry_key"
     }
 
     init(
         day: String,
         editionCode: String,
         groupCode: String,
-        entries: [DailyGameGroupBoardEntry12619]
+        entries: [DailyGameGroupBoardEntry12619],
+        entryId: Int? = nil,
+        entryKey: String? = nil
     ) {
         self.day = day
         self.editionCode = editionCode
         self.groupCode = groupCode
         self.entries = entries
+        self.entryId = entryId
+        self.entryKey = entryKey
+    }
+}
+
+/// Request body for `PATCH /api/guess/groups/{group_code}/entries/{entry_id}` (`#15642` Slice 4).
+nonisolated struct DailyGameGroupEntryRename15642: Encodable, Sendable, Equatable {
+    let entryKey: String
+    let nickname: String
+
+    enum CodingKeys: String, CodingKey {
+        case entryKey = "entry_key"
+        case nickname
     }
 }
 

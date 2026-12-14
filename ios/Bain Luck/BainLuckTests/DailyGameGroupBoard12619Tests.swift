@@ -1131,7 +1131,8 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         XCTAssertTrue(submittedNicknames.first?.hasPrefix("Player ") == true)
         XCTAssertNil(store.boardName, "Default Player XXXX must leave explicit store.boardName unset until user renames")
 
-        // 2. Tap "Send challenge" -> opens share sheet immediately without blocking on a name sheet.
+        // 2. Tap "Send challenge" -> opens inline "What should we call you?" ask (#15642 Slice 4);
+        // tapping "Skip" remembers answered once without saving a name and opens the share sheet.
         var sendControl: NSObject?
         let foundSend = await pumpUntil {
             sendControl = self.accessibilityElement(namedOrPrefixed: "dailyGame12619.challenge.send", in: host.view)
@@ -1141,11 +1142,23 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         XCTAssertTrue(foundSend, "Send challenge button must render on finished view")
         XCTAssertTrue(try XCTUnwrap(sendControl).accessibilityActivate())
 
+        var skipControl: NSObject?
+        let openedSendNameAsk = await pumpUntil(timeout: 5) {
+            skipControl = self.accessibilityElement(namedOrPrefixed: "dailyGame15642.sendName.skip", in: host.view)
+                ?? self.accessibilityElement(namedOrPrefixed: DailyGameCopy12619.sendNameSkipCTA, in: host.view)
+            return skipControl != nil
+        }
+        XCTAssertTrue(openedSendNameAsk, "First Send challenge tap when unnamed must open inline What should we call you? ask")
+        XCTAssertNil(host.presentedViewController, "Share sheet must wait until Save and send or Skip is tapped")
+        XCTAssertTrue(try XCTUnwrap(skipControl).accessibilityActivate())
+
         let openedShareSheet = await pumpUntil(timeout: 6) {
             guard let presented = host.presentedViewController else { return false }
             return self.containsActivityViewController(in: presented)
         }
-        XCTAssertTrue(openedShareSheet, "Send challenge must present share sheet immediately")
+        XCTAssertTrue(openedShareSheet, "Tapping Skip must present share sheet cleanly")
+        XCTAssertNil(store.boardName, "Skipping the Send name ask must leave explicit store.boardName unset")
+        XCTAssertTrue(store.hasAnsweredSendNameAsk, "Skipping must remember the Send name ask was answered")
 
         // 3. Dismiss share sheet, then tap "Change name" on the board -> saves "River" without double-posting.
         host.dismiss(animated: true)

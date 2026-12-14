@@ -2151,6 +2151,43 @@ actor APIClient {
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw APIError.httpError(statusCode: http.statusCode, body: String(data: data, encoding: .utf8))
         }
+        return try await performGroupBoardRequest12619(request)
+    }
+
+    /// Renames a submitted daily game entry (`PATCH /api/guess/groups/{group_code}/entries/{entry_id}`).
+    func renameDailyGameGroupEntry15642(
+        groupCode: String,
+        entryId: Int,
+        entryKey: String,
+        nickname: String
+    ) async throws -> DailyGameGroupBoardResponse12619 {
+        let encodedCode = groupCode.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? groupCode
+        guard let url = URL(string: baseURL + "/api/guess/groups/\(encodedCode)/entries/\(entryId)") else {
+            throw APIError.invalidURL
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "PATCH"
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(
+            DailyGameGroupEntryRename15642(entryKey: entryKey, nickname: nickname)
+        )
+        return try await performGroupBoardRequest12619(request)
+    }
+
+    private func performGroupBoardRequest12619(
+        _ request: URLRequest
+    ) async throws -> DailyGameGroupBoardResponse12619 {
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await performReadWithSingleRateLimitRetry(request)
+        } catch {
+            throw APIError.networkError(underlying: error)
+        }
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw APIError.httpError(statusCode: http.statusCode, body: String(data: data, encoding: .utf8))
+        }
         do {
             return try JSONDecoder().decode(DailyGameGroupBoardResponse12619.self, from: data)
         } catch {
@@ -2172,22 +2209,7 @@ actor APIClient {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(submission)
-
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await performReadWithSingleRateLimitRetry(request)
-        } catch {
-            throw APIError.networkError(underlying: error)
-        }
-        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            throw APIError.httpError(statusCode: http.statusCode, body: String(data: data, encoding: .utf8))
-        }
-        do {
-            return try JSONDecoder().decode(DailyGameGroupBoardResponse12619.self, from: data)
-        } catch {
-            throw APIError.decodingError(underlying: error)
-        }
+        return try await performGroupBoardRequest12619(request)
     }
 
     nonisolated struct ReturnForecastSelectionResult15268: Equatable, Sendable {

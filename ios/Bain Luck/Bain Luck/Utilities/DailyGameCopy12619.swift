@@ -523,6 +523,14 @@ enum DailyGameCopy12619 {
     static let whatBainLuckIsBody = "Bain Luck shows what the world thinks will happen, as one clear percentage. Nothing to bet, nothing to buy."
     static let whatBainLuckIsExploreCTA = "See what is moving today"
 
+    // MARK: - Name Asked at Send (`#15642` Slice 4, Call 312 item 2)
+    static let sendNameHeading = "What should we call you?"
+    static let sendNameBody = "Your friend sees this on the invite and the group board."
+    static let sendNamePlaceholder = "Your name"
+    static let sendNameSaveCTA = "Save and send"
+    static let sendNameSkipCTA = "Skip"
+    static let sendNameInvalidError = "Letters, numbers, spaces, periods, apostrophes, and hyphens only."
+
     // MARK: - Board Name Report Control (`#15010`, Decision `666: A`)
     static let boardReportButton = "Report"
     static let boardReportConfirmPrompt = "Report this name?"
