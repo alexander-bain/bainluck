@@ -1452,7 +1452,8 @@ export default function EventPage({ params }: EventPageProps) {
     const timer = window.setTimeout(() => setGameMarketsFallbackReady(true), 8000);
     return () => window.clearTimeout(timer);
   }, [eventId, servedGameMarkets]);
-  const gameMarketsReady = servedGameMarkets !== undefined || gameMarketsFallbackReady;
+  const gameMarketsReady =
+    typeof window === "undefined" || servedGameMarkets !== undefined || gameMarketsFallbackReady;
 
   // #10294 — the event row's score as of the NEWER of the page's two reads of it.
   // Detail is re-read every 120 s while the stream is connected; game markets every
