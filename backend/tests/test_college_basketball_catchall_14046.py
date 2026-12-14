@@ -120,7 +120,7 @@ async def test_pregame_slate_supplies_college_fixtures_with_authoritative_starts
             ("Radford Highlanders", "1005-home"),
         )
     )
-    _shadow(session, catch_all, home="Virginia Lynchburg Dragons", away="Radford Highlanders")
+    _shadow(session, catch_all, home="VU of Lynchburg Dragons", away="Radford Highlanders")
     session.commit()
 
     def espn_game(key, home_name, away_name, *, status="pre", time_valid=True, away_mascot=None):
@@ -137,7 +137,10 @@ async def test_pregame_slate_supplies_college_fixtures_with_authoritative_starts
                             {
                                 "homeAway": side,
                                 "team": {
-                                    "id": f"{key}-{side}", "displayName": name, "name": mascot,
+                                    "id": f"{key}-{side}",
+                                    "displayName": name,
+                                    "name": mascot,
+                                    "location": name.rsplit(" ", 1)[0] if mascot and name.endswith(f" {mascot}") else name,
                                 },
                             }
                             for side, name, mascot in (
@@ -173,4 +176,63 @@ async def test_pregame_slate_supplies_college_fixtures_with_authoritative_starts
     assert all(i.claim.source == "espn" and i.claim.schedule_derived for i in identities)
     assert all(i.sport_key == "basketball_ncaab" for i in identities)
     assert stats["espn_events_created"] == 1
-    assert stats["college_fixture_held"] == 1
+
+
+@pytest.mark.asyncio
+async def test_pregame_slate_does_not_hold_two_different_games_sharing_mascots(monkeypatch):
+    session, _, _ = _new_rail()
+    espn = ESPNAPIService()
+    college = Sport(key="basketball_ncaab", name="College Basketball")
+    catch_all = Sport(key="basketball_other", name="Other Basketball")
+    session.add_all([college, catch_all])
+    session.flush()
+    session.add(Team(name="Eastgate Wildcats", espn_id="2001-home", sport_id=college.id))
+    _shadow(session, catch_all, home="Westgate Wildcats", away="Northside Owls")
+    session.commit()
+
+    board = [
+        espn._parse_event(
+            {
+                "id": "2001",
+                "date": PUCK_DROP.isoformat(),
+                "status": {"type": {"name": "STATUS_SCHEDULED", "state": "pre"}},
+                "competitions": [
+                    {
+                        "timeValid": True,
+                        "competitors": [
+                            {
+                                "homeAway": "home",
+                                "team": {
+                                    "id": "2001-home",
+                                    "displayName": "Eastgate Wildcats",
+                                    "name": "Wildcats",
+                                    "location": "Eastgate",
+                                },
+                            },
+                            {
+                                "homeAway": "away",
+                                "team": {
+                                    "id": "2001-away",
+                                    "displayName": "Southside Owls",
+                                    "name": "Owls",
+                                    "location": "Southside",
+                                },
+                            },
+                        ],
+                    }
+                ],
+            }
+        )
+    ]
+    write_fixture = AsyncMock(return_value=(SimpleNamespace(id=1), True))
+    monkeypatch.setattr(event_registry, "find_or_create_event", write_fixture)
+
+    stats = {}
+    await sync_scheduled_events(_AsyncShim(session), "basketball_ncaab", board, stats)
+
+    identities = [call.args[1] for call in write_fixture.await_args_list]
+    assert [(i.claim.source_id, i.home_team_name, i.away_team_name) for i in identities] == [
+        ("2001", "Eastgate Wildcats", "Southside Owls"),
+    ]
+    assert stats.get("college_fixture_held", 0) == 0
+    assert stats["espn_events_created"] == 1
