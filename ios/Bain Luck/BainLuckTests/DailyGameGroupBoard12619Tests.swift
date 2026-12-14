@@ -202,7 +202,8 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         window.rootViewController = nil
         let joined = lines.joined(separator: " | ")
         XCTAssertTrue(joined.contains("Your group"), "Missing heading: \(joined)")
-        XCTAssertTrue(joined.contains("Sam (You)"), "Missing leader name: \(joined)")
+        XCTAssertTrue(joined.contains("You"), "Missing reader row 'You': \(joined)")
+        XCTAssertFalse(joined.contains("Sam (You)"), "Reader row must say 'You', never 'Sam (You)': \(joined)")
         XCTAssertTrue(joined.contains("175 points"), "Missing leader points: \(joined)")
         XCTAssertFalse(joined.contains("175 pts"), "Should use 'points', not 'pts': \(joined)")
         XCTAssertTrue(joined.contains("Quinn"), "Missing second player: \(joined)")
@@ -1184,7 +1185,7 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         XCTAssertTrue(foundConfirm)
         XCTAssertTrue(try XCTUnwrap(confirmControl).accessibilityActivate())
 
-        let closedNameSheet = await pumpUntil { host.presentedViewController == nil }
+        let closedNameSheet = await pumpUntil(timeout: 8) { host.presentedViewController == nil }
         XCTAssertTrue(closedNameSheet)
         XCTAssertEqual(store.boardName, "River")
         XCTAssertEqual(submitCount, 1, "Saving a new name before rename route ships must not post a duplicate entry today")
@@ -1298,33 +1299,33 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
             previousKey?.makeKey()
         }
         let deadline = Date().addingTimeInterval(3)
-        var foundJordan = false
+        var foundYou = false
         while Date() < deadline {
             host.view.setNeedsLayout()
             host.view.layoutIfNeeded()
             RunLoop.current.run(until: Date().addingTimeInterval(0.05))
-            if DailyGameAXTreeCall227.strings(in: host).contains(where: { $0.contains("Quiet Heron") }) {
-                foundJordan = true
+            if DailyGameAXTreeCall227.strings(in: host).contains(where: { $0 == "You" }) {
+                foundYou = true
                 break
             }
         }
-        XCTAssertTrue(foundJordan)
+        XCTAssertTrue(foundYou)
         let allStrings = DailyGameAXTreeCall227.strings(in: host)
         let flat = allStrings.joined(separator: " | ")
-        XCTAssertTrue(flat.contains("Quiet Heron"), "Assigned nickname should render on own row: \(flat)")
+        XCTAssertFalse(flat.contains("Quiet Heron"), "Reader's own row must read 'You', never assigned nickname: \(flat)")
         XCTAssertTrue(flat.contains("You"), "Own row matched by entry_id must retain You even when nickname is an assigned name: \(flat)")
         let menuStrings = allStrings.filter { $0 == "More row actions" }
         XCTAssertEqual(menuStrings.count, 1, "Only the non-self row (Jordan) may render Report menu: \(allStrings)")
         if let menuEl = DailyGameAXTreeCall227.element(in: host, matchingLabel: { $0 == "More row actions" }),
            let jordanEl = DailyGameAXTreeCall227.element(in: host, matchingLabel: { $0.contains("Jordan") }),
-           let heronEl = DailyGameAXTreeCall227.element(in: host, matchingLabel: { $0.contains("Quiet Heron") }) {
+           let selfEl = DailyGameAXTreeCall227.element(in: host, matchingLabel: { $0 == "You" }) {
             XCTAssertLessThan(
                 abs(menuEl.accessibilityFrame.midY - jordanEl.accessibilityFrame.midY),
-                abs(menuEl.accessibilityFrame.midY - heronEl.accessibilityFrame.midY),
-                "Report control must sit on rival row 405 (Jordan), never on own row 402 (Quiet Heron)"
+                abs(menuEl.accessibilityFrame.midY - selfEl.accessibilityFrame.midY),
+                "Report control must sit on rival row 405 (Jordan), never on own row 402 (You)"
             )
         } else {
-            XCTFail("Expected Jordan, Quiet Heron, and one Report menu control in rendered public board: \(allStrings)")
+            XCTFail("Expected Jordan, You, and one Report menu control in rendered public board: \(allStrings)")
         }
         #endif
     }

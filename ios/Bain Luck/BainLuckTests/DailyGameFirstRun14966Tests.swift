@@ -632,7 +632,6 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                 expected: [
                     expectedFinishedLine,
                     "Your score is on today's board.",
-                    "Devon",
                     "You",
                     "More to play",
                     "The Rodeo",
@@ -714,7 +713,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                 expected: [
                     expectedFinishedLineIn,
                     "Your score is on today's board.",
-                    "Devon",
+                    "You",
                     "More to play",
                     "The Rodeo",
                     "Showdown",
@@ -789,7 +788,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                     "See how you and Maya did.",
                     "Maya",
                     "sent the link",
-                    "Devon (You)",
+                    "You",
                     "More to play",
                     "Every card was a live number",
                     "Add today's answers to your profile. Free.",

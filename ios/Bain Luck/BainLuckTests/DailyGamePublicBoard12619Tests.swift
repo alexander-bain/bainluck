@@ -576,8 +576,8 @@ final class DailyGamePublicBoard12619Tests: XCTestCase {
             contentSize: .large
         )
         let flat = rendered.strings.joined(separator: " ")
-        XCTAssertTrue(flat.contains("Quiet Heron"), "Assigned nickname should render on the public board: \(flat)")
-        XCTAssertTrue(flat.contains("You"), "You badge should still mark entryId 42: \(flat)")
+        XCTAssertFalse(flat.contains("Quiet Heron"), "Reader's own row must read 'You', not assigned nickname: \(flat)")
+        XCTAssertTrue(flat.contains("You"), "Reader's row must say 'You' on entryId 42: \(flat)")
     }
 
     private static func renderPhoneFittingView<V: View>(

@@ -570,8 +570,8 @@ final class DailyGameAccountSync15290Tests: XCTestCase {
 
             let strings = DailyGameAXTreeCall227.strings(in: host).joined(separator: " ")
             XCTAssertTrue(
-                strings.contains(DailyGameCopy12619.finishedTitle),
-                "Missing Today's Result heading: \(strings)"
+                strings.contains("You beat Pure Luck.") || strings.contains("Pure Luck wins. Ouch.") || strings.contains("You tied Pure Luck."),
+                "Missing solo result heading: \(strings)"
             )
             XCTAssertTrue(
                 strings.contains(DailyGameCopy12619.cardRatingNotSaved),
@@ -778,12 +778,13 @@ final class DailyGameAccountSync15290Tests: XCTestCase {
 
         let strings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host)
         let flat = strings.joined(separator: " ")
-        XCTAssertTrue(flat.contains("Mara (You)"), "Restored player's group row must show (You): \(flat)")
+        XCTAssertTrue(flat.contains("You"), "Restored player's group row must show 'You': \(flat)")
+        XCTAssertFalse(flat.contains("Mara (You)"), "Reader row must say 'You', never 'Mara (You)': \(flat)")
         XCTAssertFalse(flat.contains("See how you and Mara did."), "Must never say 'See how you and <own name> did.': \(flat)")
         XCTAssertTrue(flat.contains(DailyGameCopy12619.postResultBoardSoloContext), "Expected solo board context line when sender matches own row: \(flat)")
         XCTAssertFalse(flat.contains("sent the link"), "Restored player's own row must not carry sender badge: \(flat)")
         XCTAssertEqual(strings.filter { $0 == "More row actions" }.count, 3, "Row menu must appear only on rival rows (Devon on group; Amber Pier and Calm Beacon on Everyone today), never on own rows: \(strings)")
-        XCTAssertTrue(flat.contains("Quiet Harbor"), "Expected Public Board assigned name: \(flat)")
+        XCTAssertFalse(flat.contains("Quiet Harbor"), "Reader's own public board row must say 'You': \(flat)")
 
         window.isHidden = true
         window.rootViewController = nil
@@ -858,7 +859,8 @@ final class DailyGameAccountSync15290Tests: XCTestCase {
         }
         let strings2 = DailyGameAXTreeCall227.strings(in: host2)
         let flat2 = strings2.joined(separator: " ")
-        XCTAssertTrue(flat2.contains("Mara (You)"), "Recovered row without board_entry_id must still show (You): \(flat2)")
+        XCTAssertTrue(flat2.contains("You"), "Recovered row without board_entry_id must show 'You': \(flat2)")
+        XCTAssertFalse(flat2.contains("Mara (You)"), "Recovered row must say 'You', never 'Mara (You)': \(flat2)")
         XCTAssertFalse(flat2.contains("See how you and Mara did."), "Recovered row must not say 'See how you and Mara did.': \(flat2)")
         XCTAssertEqual(strings2.filter { $0 == "More row actions" }.count, 1, "Recovered row must suppress Report menu on Mara: \(strings2)")
     }
