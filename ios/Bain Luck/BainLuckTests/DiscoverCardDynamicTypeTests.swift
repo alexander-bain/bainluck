@@ -45,6 +45,7 @@ final class DiscoverCardDynamicTypeTests: XCTestCase {
         "size: 96",
         "size: heroNumeralSize",
         "size: resolvedHeroNumeralSize",
+        "size: min(resolvedHeroNumeralSize,",
         "size: min(heroUnitSizeAX,",
         "size: min(shareIconSizeAX,",
         "size: min(chipFontSizeAX,",
