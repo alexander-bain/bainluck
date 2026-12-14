@@ -19,6 +19,7 @@ from app.tasks.reconcile_unanchored_events import (
     DISPOSITION_AWAITING,
     DISPOSITION_DRAINABLE,
     DISPOSITION_NO_CHANNEL,
+    DISPOSITION_TAGGED_DUPLICATE,
     UNANCHORED_TAG,
     classify_row,
     reconcile,
@@ -304,3 +305,52 @@ class TestTheTagAgreesWithTheRegistry:
         from app.services.event_registry import _TAG_UNANCHORED
 
         assert UNANCHORED_TAG == _TAG_UNANCHORED
+
+
+class TestGameAnchorsTwinLookup:
+    def test_classify_row_treats_game_anchor_as_anchored(self):
+        row = _Row(
+            event_tags=[UNANCHORED_TAG, "provenance:source:polymarket"],
+            has_game_anchor=True,
+            twin_count=1,
+        )
+        assert classify_row(row) == DISPOSITION_DRAINABLE
+
+    def test_collision_duplicate_tag_never_counts_as_anchored_and_is_not_drained(self):
+        row = _Row(
+            id=11,
+            event_tags=[
+                UNANCHORED_TAG,
+                "provenance:source:polymarket",
+                "provenance:duplicate-of:99",
+            ],
+            has_game_anchor=True,
+            espn_id="401816407",
+            twin_count=1,
+        )
+        assert classify_row(row) == DISPOSITION_TAGGED_DUPLICATE
+
+    @pytest.mark.asyncio
+    async def test_reconcile_counts_collision_duplicate_separately_and_never_drains(self):
+        rows = [
+            _Row(
+                id=11,
+                event_tags=[
+                    UNANCHORED_TAG,
+                    "provenance:source:polymarket",
+                    "provenance:duplicate-of:99",
+                ],
+                has_game_anchor=True,
+                twin_count=0,
+                shadow_twin_count=0,
+            )
+        ]
+        session = _Session(rows)
+        out = await reconcile(session, apply=True)
+
+        assert out["reconciled"] == 0
+        assert out["census"][DISPOSITION_TAGGED_DUPLICATE] == 1
+        assert out["census"][DISPOSITION_ANCHORED_NO_DUPLICATE] == 0
+        assert out["census"][DISPOSITION_ANCHORED_TWIN_UNSEEN] == 0
+        assert out["drained"] == []
+        assert session.writes == []
