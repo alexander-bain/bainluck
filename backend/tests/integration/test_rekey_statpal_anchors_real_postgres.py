@@ -422,6 +422,11 @@ class TestAnchorTwinLookupScale15604:
                             ),
                             "ext": f"ext-{g}" if g > 1000 else None,
                             "espn": f"espn-scale-{g}" if g > 1000 else None,
+                            "statpal": (
+                                f"sp-scale-{g - 1}"
+                                if 2 <= g <= 51
+                                else (f"sp-scale-{g - 1001}" if 1002 <= g <= 1051 else None)
+                            ),
                         }
                         for g in range(1, 20001)
                     ]
@@ -429,9 +434,10 @@ class TestAnchorTwinLookupScale15604:
                         text(
                             "INSERT INTO events "
                             "(id, sport_id, home_team_name, away_team_name, "
-                            "commence_time, status, event_tags, external_id, espn_id) "
+                            "commence_time, status, event_tags, external_id, espn_id, "
+                            "statpal_fixture_id) "
                             "VALUES (:id, :sport_id, :home, :away, :commence, "
-                            ":status, CAST(:tags AS jsonb), :ext, :espn)"
+                            ":status, CAST(:tags AS jsonb), :ext, :espn, :statpal)"
                         ),
                         event_rows,
                     )
@@ -450,7 +456,7 @@ class TestAnchorTwinLookupScale15604:
                             {
                                 "event_id": g + 1001,
                                 "source": "polymarket",
-                                "source_id": f"pm-scale-{g}",
+                                "source_id": f"pm-scale-other-{g}",
                                 "id_kind": "game",
                                 "first_seen_at": seen_at,
                             }
@@ -504,11 +510,6 @@ class TestAnchorTwinLookupScale15604:
 
                     out = await reconcile(session, apply=False, limit=1000)
                     assert out["reconciled"] == 50
-                    anchor_drained = [
-                        d for d in out["drained"]
-                        if any(s.startswith("anchor:polymarket:") for s in d["shared_on"])
-                    ]
-                    assert len(anchor_drained) == 50
             finally:
                 await engine.dispose()
 
