@@ -310,6 +310,164 @@ def test_devigged_consensus_scalar_path_matches_reference_across_edge_cases():
         assert inc_actual == inc_ref
 
 
+def test_scale_consensus_point_fable_unknown_field_and_stripped_run_no_bid_classes():
+    """Explicitly guard Fable's two chart parity classes (#15768)."""
+    t0 = datetime(2025, 2, 1, 12, 0, tzinfo=timezone.utc)
+    t1 = datetime(2025, 2, 1, 13, 0, tzinfo=timezone.utc)
+
+    # 1. Unknown field type (mutually_exclusive=None) with omit_over_sum_cap=True
+    raw_me_none = {
+        t0: {"kalshi": {1: 0.9, 2: 0.9, 3: 0.8}},
+        t1: {"kalshi": {1: 0.5, 2: 0.4, 3: 0.3}},
+    }
+    names_3 = {1: "Alpha", 2: "Beta", 3: "Gamma"}
+    actual_none = fhb.devigged_consensus_by_time(
+        raw_me_none,
+        mutually_exclusive=None,
+        field_complete=True,
+        outcome_names=names_3,
+        omit_over_sum_cap=True,
+    )
+    ref_none = _reference_devigged_consensus_by_time(
+        raw_me_none,
+        mutually_exclusive=None,
+        field_complete=True,
+        outcome_names=names_3,
+        omit_over_sum_cap=True,
+    )
+    assert actual_none == ref_none
+    assert t0 not in actual_none
+    assert actual_none[t1] == {1: 0.5, 2: 0.4, 3: 0.3}
+
+    # 2. Kalshi >=10 legs at 0.5 + 0.01 leg among remaining + no-bid flags ONLY on stripped 0.5 legs
+    run_cols = {oid: 0.5 for oid in range(1, 12)}
+    t2 = datetime(2025, 2, 1, 14, 0, tzinfo=timezone.utc)
+    raw_run = {
+        t0: {"kalshi": {**run_cols, 12: 0.01, 13: 0.434, 14: 0.01}},
+        t1: {"kalshi": {**run_cols, 12: 0.01, 13: 0.01, 14: 0.0}},
+        t2: {"kalshi": {**run_cols, 12: 0.30, 13: 0.15, 14: 0.05}},
+    }
+    kb_only_in_run = {
+        ts: {"kalshi": {1: True, 2: False, 10: False}} for ts in (t0, t1, t2)
+    }
+    names_14 = {i: f"Contender {i}" for i in range(1, 15)}
+    actual_run = fhb.devigged_consensus_by_time(
+        raw_run,
+        mutually_exclusive=True,
+        field_complete=True,
+        outcome_names=names_14,
+        kalshi_no_bid_by_time=kb_only_in_run,
+    )
+    ref_run = _reference_devigged_consensus_by_time(
+        raw_run,
+        mutually_exclusive=True,
+        field_complete=True,
+        outcome_names=names_14,
+        kalshi_no_bid_by_time=kb_only_in_run,
+    )
+    assert actual_run == ref_run
+    assert actual_run[t0] == {12: 0.01, 13: 0.434, 14: 0.01}
+    assert actual_run[t1] == {12: 0.01, 13: 0.01, 14: 0.0}
+    assert actual_run[t2] == {12: 0.6, 13: 0.3, 14: 0.1}
+
+
+def test_devigged_consensus_scalar_fuzz_matches_reference():
+    """Fuzz all combinations of field type, partial no-bid flags, 0.5 runs, and floor legs."""
+    rng = random.Random(20261214)
+    base_t = datetime(2025, 3, 1, tzinfo=timezone.utc)
+    all_books = ["kalshi", "polymarket", "fanduel", "draftkings"]
+
+    for trial in range(250):
+        n = rng.randint(2, 16)
+        n_books = rng.randint(1, 4)
+        books = all_books[:n_books]
+        me = rng.choice([True, False, None])
+        fc = rng.choice([True, False])
+        omit = rng.choice([True, False])
+        div = rng.choice([None, 1.35])
+        ladder = rng.choice([False, False, False, True])
+        no_bid_oids = {
+            oid for oid in range(1, n + 1) if rng.random() < 0.08
+        }
+        graded_oids = {
+            oid for oid in range(1, n + 1) if oid not in no_bid_oids and rng.random() < 0.06
+        }
+        names = (
+            {i: f"{i * 10}+ points" for i in range(1, n + 1)}
+            if ladder
+            else {i: f"Contender {i}" for i in range(1, n + 1)}
+        )
+
+        raw = {}
+        kb = {}
+        inc_set = set()
+        n_ticks = rng.randint(3, 6)
+        run_size = rng.randint(10, max(10, n - 2)) if n >= 12 else 0
+        for tick in range(n_ticks):
+            ts = base_t + timedelta(hours=tick)
+            raw[ts] = {}
+            kb[ts] = {}
+            if rng.random() < 0.15:
+                inc_set.add(ts)
+            force_half_run = run_size >= 10 and rng.random() < 0.35
+            for book in books:
+                if tick > 0 and n_books > 1 and rng.random() < 0.2:
+                    continue
+                col = {}
+                kb_col = {}
+                for oid in range(1, n + 1):
+                    if rng.random() < 0.08:
+                        continue
+                    if force_half_run and oid <= run_size:
+                        col[oid] = 0.5
+                    elif rng.random() < 0.22:
+                        col[oid] = 0.01
+                    elif rng.random() < 0.15:
+                        col[oid] = 0.0
+                    else:
+                        col[oid] = round(rng.uniform(0.02, 0.92), 4)
+                    if book == "kalshi" and oid in col and rng.random() < 0.25:
+                        kb_col[oid] = rng.choice([True, False])
+                if col:
+                    raw[ts][book] = col
+                if book == "kalshi" and kb_col:
+                    kb[ts]["kalshi"] = kb_col
+
+        carried = fhb.carry_forward_quotes(raw)
+        carried_kb = fhb.carry_forward_quotes(kb) if any(kb.values()) else None
+        inc_actual = set(inc_set)
+        inc_ref = set(inc_set)
+
+        actual = fhb.devigged_consensus_by_time(
+            carried,
+            mutually_exclusive=me,
+            field_complete=fc,
+            incomplete_times=inc_actual,
+            graded_outcome_ids=graded_oids,
+            outcome_names=names,
+            question="Synthetic fuzz contest",
+            kalshi_no_bid_by_time=carried_kb,
+            no_bid_outcome_ids=no_bid_oids,
+            omit_over_sum_cap=omit,
+            incomplete_board_divisor=div,
+        )
+        ref = _reference_devigged_consensus_by_time(
+            carried,
+            mutually_exclusive=me,
+            field_complete=fc,
+            incomplete_times=inc_ref,
+            graded_outcome_ids=graded_oids,
+            outcome_names=names,
+            question="Synthetic fuzz contest",
+            kalshi_no_bid_by_time=carried_kb,
+            no_bid_outcome_ids=no_bid_oids,
+            omit_over_sum_cap=omit,
+            incomplete_board_divisor=div,
+        )
+        assert actual == ref, f"trial={trial} me={me} fc={fc} omit={omit} div={div}"
+        assert inc_actual == inc_ref
+
+
 def test_devig_consensus_single_book_fast_path_filters_invalid_values():
     """Single-book already_normalized fast path matches aggregate_probabilities([p]) semantics."""
     col = {1: 0.42, 2: None, 3: -0.1, 4: 1.5, 5: 0.58}

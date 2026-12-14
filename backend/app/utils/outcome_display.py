@@ -874,6 +874,28 @@ def scale_consensus_point(
 
     kb_map = kalshi_no_bid_map or {}
     if mutually_exclusive is not True:
+        if omit_over_sum_cap and mutually_exclusive is None and field_complete:
+            total_non_exclusive = len(consensus) + len(no_bid_only_keys)
+            if total_non_exclusive >= 2:
+                priced_vals: list[float] = []
+                valid_non_excl = True
+                for key, val in consensus.items():
+                    if kb_map.get(key):
+                        continue
+                    if val is None:
+                        valid_non_excl = False
+                        break
+                    fv = float(val)
+                    if not math.isfinite(fv) or not 0 <= fv <= 1:
+                        valid_non_excl = False
+                        break
+                    priced_vals.append(fv)
+                if valid_non_excl and len(priced_vals) >= 2:
+                    active_non_excl = list(consensus.keys())
+                    if no_bid_only_keys:
+                        active_non_excl.extend(no_bid_only_keys)
+                    if not is_ladder_fn(active_non_excl) and math.fsum(priced_vals) > _FIELD_SUM_MAX:
+                        return None
         scale_incomplete = (
             not field_complete
             and incomplete_board_divisor is not None
@@ -897,7 +919,10 @@ def scale_consensus_point(
             if kept:
                 items = kept
 
-    if kb_map or no_bid_only_keys:
+    # Decide book-backed AFTER stripping the 0.5 run so flags only inside
+    # the stripped run do not turn a non-book field book-backed (#15768).
+    remaining_has_kb = any(k in kb_map for k, _ in items) if kb_map else False
+    if remaining_has_kb or no_bid_only_keys:
         book_backed = True
         priced_items = [(k, v) for k, v in items if not kb_map.get(k)]
         active_keys = [k for k, _ in items]
