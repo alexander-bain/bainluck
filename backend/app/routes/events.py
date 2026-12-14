@@ -25,7 +25,7 @@ from typing import Annotated, Any, Optional, Sequence
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import select, and_, or_, union, union_all, func, case, cast, any_, literal, Date, Integer, String, literal_column, text, true, false, Interval, exists
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import contains_eager, selectinload, aliased, load_only, defer
+from sqlalchemy.orm import contains_eager, joinedload, selectinload, aliased, load_only, defer
 from sqlalchemy.orm.attributes import set_committed_value
 from sqlalchemy.sql.visitors import replacement_traverse
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
@@ -29314,7 +29314,7 @@ async def _build_game_markets(
     # 1. Load event with sport
     result = await db.execute(
         select(Event)
-        .options(selectinload(Event.sport))
+        .options(joinedload(Event.sport))
         .where(Event.id == event_id)
     )
     event = result.scalar_one_or_none()
@@ -29504,9 +29504,13 @@ async def _build_game_markets(
                     FuturesMarket.commence_time >= time_lower,
                     FuturesMarket.commence_time <= time_upper,
                 )
-                .limit(5)
             )
-            poly_group_ids = [r[0] for r in poly_parent_result.all() if r[0]]
+            # Slice [:5] in Python rather than SQL LIMIT 5 so PostgreSQL's planner
+            # never picks an early-termination Index Scan on ix_futures_markets_group_id
+            # across all grouped rows instead of ix_futures_markets_name_trgm.
+            poly_group_ids = list(
+                dict.fromkeys(r[0] for r in poly_parent_result.all() if r[0])
+            )[:5]
 
             if poly_group_ids:
                 existing_ids = {m.id for m in markets}
@@ -29687,13 +29691,111 @@ async def _build_game_markets(
         seen = _observed_at_by_outcome.get(outcome.id)
         return seen.isoformat() if seen is not None else None
 
-    # Build market_id → market lookup
+    # Build market_id → market lookup and group outcomes by market before
+    # finished-game ladder thinning / opening-quote validity so thinned or
+    # unrendered outcomes do not trigger snapshot lookups.
     market_map = {m.id: m for m in markets}
+
+    from collections import defaultdict
+    outcomes_by_market: dict[int, list] = defaultdict(list)
+    for o in outcomes:
+        outcomes_by_market[o.market_id].append(o)
+
+    # #6769: the sport band step 7a guards with, needed ~600 lines before 7a.
+    _gm_sport_prefix = sport_key.split("_")[0] if sport_key else None
+
+    # Queue #190 Item 3: build the settled player-prop grading context once.
+    # Only reads box_score_data for completed/closed events — None otherwise.
+    _prop_ctx = _build_prop_grade_context(event) if event_is_finished else None
+
+    # 🔴 #6169: WHICH MARKETS ACTUALLY SETTLED TO A WINNER. A voided market is
+    # graded on EVERY leg and won by none, so "this leg lost" proves nothing
+    # about the other side there — see `_verdict_is_provable`, which is the only
+    # reader of this set. Built from the UNFILTERED outcomes on purpose: whether
+    # a market produced a winner is a fact about the market, not about which of
+    # its legs survived the empty-book and player-prop filters below.
+    markets_with_a_winner = {
+        market_id
+        for market_id, outs in outcomes_by_market.items()
+        if any(o.is_winner is True for o in outs)
+    }
+
+    # #14022 / Ruling 487: A — on finished games only, thin one-step player-prop
+    # ladders in assembly BEFORE building, checking opening validity, or grading
+    # individual rungs. Live and upcoming games keep every step untouched.
+    if event_is_finished and outcomes_by_market:
+        from app.utils.finished_ladder_thinning import thin_finished_one_step_prop_outcomes
+        from app.utils.game_prop_sources import _PROTECTED_SERIES
+
+        def _is_protected_prop_market(mkt) -> bool:
+            raw_ext = getattr(mkt, "external_id", None)
+            ticker = raw_ext if isinstance(raw_ext, str) else ""
+            return (
+                getattr(mkt, "source", None) == "kalshi"
+                and ticker.split("-", 1)[0] in _PROTECTED_SERIES
+            )
+
+        outcomes_by_market = thin_finished_one_step_prop_outcomes(
+            markets,
+            outcomes_by_market,
+            classify_market=_classify_game_market,
+            is_team_stat_market=_is_team_stat_market,
+            is_team_stat_line=_is_team_stat_line,
+            player_prop_re=_PLAYER_PROP_RE,
+            player_outcome_re=_PLAYER_OUTCOME_RE,
+            is_scoring_race_market=_is_scoring_race_market,
+            is_kalshi_game_winner_series=_is_kalshi_game_winner_series,
+            is_extra_innings_market=_is_extra_innings_market,
+            leg_names_its_own_subject=_leg_names_its_own_subject,
+            placeholder_team_re=_PLACEHOLDER_TEAM_RE,
+            extract_threshold=_extract_threshold,
+            prop_player_and_stat=_prop_player_and_stat,
+            prop_side=_prop_side,
+            resolve_actual=lambda m, o: _resolve_prop_actual(_prop_ctx, m, o),
+            authority_tier=authority_tier,
+            is_protected_market=_is_protected_prop_market,
+            is_empty_book_midpoint=is_empty_book_midpoint,
+            leg_price_refuted_by_its_book=_leg_price_refuted_by_its_book,
+            has_no_real_price=has_no_real_price,
+        )
+
     if skip_opening_validity:
         _unsupported_opening_ids = set()
     else:
-        _unsupported_opening_ids = await load_unsupported_opening_ids(
-            db, outcomes, market_map
+        _opening_check_outcomes = []
+        for _mkt in markets:
+            _mkt_outs = outcomes_by_market.get(_mkt.id)
+            if not _mkt_outs:
+                continue
+            _mkt_name = _mkt.name or ""
+            if _PLACEHOLDER_TEAM_RE.search(_mkt_name):
+                continue
+            _mtype = _classify_game_market(_mkt_name, external_id=_mkt.external_id)
+            if _mtype in ("h2h", "3ball"):
+                continue
+            if _settled_market_prices_an_unstarted_game(event, _mkt, _mkt_outs, _gm_now):
+                continue
+            if _settled_book_belongs_to_another_fixture(event, _mkt, _mkt_outs, _gm_now):
+                continue
+            if _closed_book_cannot_price_a_live_game(
+                event, _mkt, _mkt_outs, _gm_now, _mkt.id in markets_with_a_winner
+            ):
+                continue
+            for _o in _mkt_outs:
+                if _o.opening_probability is None:
+                    continue
+                if not (event_is_finished and _mtype == "team_total") and (
+                    is_empty_book_midpoint(
+                        _o.current_probability, _o.current_yes_bid, _o.current_yes_ask
+                    )
+                    or _leg_price_refuted_by_its_book(_mkt, _o)
+                ):
+                    continue
+                _opening_check_outcomes.append(_o)
+        _unsupported_opening_ids = (
+            await load_unsupported_opening_ids(db, _opening_check_outcomes, market_map)
+            if _opening_check_outcomes
+            else set()
         )
 
     def _trusted_opening_prob(outcome) -> Optional[float]:
@@ -29721,19 +29823,6 @@ async def _build_game_markets(
     # Spread rungs the deep-OTM floor drops, held for the window carve-out
     # ~370 lines below (#4845) — never for a price bucket.
     _deep_otm_spreads: list[dict] = []
-
-    # Group outcomes by market
-    from collections import defaultdict
-    outcomes_by_market: dict[int, list] = defaultdict(list)
-    for o in outcomes:
-        outcomes_by_market[o.market_id].append(o)
-
-    # #6769: the sport band step 7a guards with, needed ~600 lines before 7a.
-    _gm_sport_prefix = sport_key.split("_")[0] if sport_key else None
-
-    # Queue #190 Item 3: build the settled player-prop grading context once.
-    # Only reads box_score_data for completed/closed events — None otherwise.
-    _prop_ctx = _build_prop_grade_context(event) if event_is_finished else None
 
     # #4189 / CERT-2335 / CERT-2340: a decomposed container parent is not served
     # beside its own children — but only once those children have reached THE
@@ -29771,57 +29860,6 @@ async def _build_game_markets(
     _parent_candidates = _decomposed_container_parent_candidates(markets) | set(
         _leg_copy_members
     )
-
-    # 🔴 #6169: WHICH MARKETS ACTUALLY SETTLED TO A WINNER. A voided market is
-    # graded on EVERY leg and won by none, so "this leg lost" proves nothing
-    # about the other side there — see `_verdict_is_provable`, which is the only
-    # reader of this set. Built from the UNFILTERED outcomes on purpose: whether
-    # a market produced a winner is a fact about the market, not about which of
-    # its legs survived the empty-book and player-prop filters below.
-    markets_with_a_winner = {
-        market_id
-        for market_id, outs in outcomes_by_market.items()
-        if any(o.is_winner is True for o in outs)
-    }
-
-    # #14022 / Ruling 487: A — on finished games only, thin one-step player-prop
-    # ladders in assembly BEFORE building or grading individual rungs. Live and
-    # upcoming games keep every step untouched.
-    if event_is_finished and outcomes_by_market:
-        from app.utils.finished_ladder_thinning import thin_finished_one_step_prop_outcomes
-        from app.utils.game_prop_sources import _PROTECTED_SERIES
-
-        def _is_protected_prop_market(mkt) -> bool:
-            raw_ext = getattr(mkt, "external_id", None)
-            ticker = raw_ext if isinstance(raw_ext, str) else ""
-            return (
-                getattr(mkt, "source", None) == "kalshi"
-                and ticker.split("-", 1)[0] in _PROTECTED_SERIES
-            )
-
-        outcomes_by_market = thin_finished_one_step_prop_outcomes(
-            markets,
-            outcomes_by_market,
-            classify_market=_classify_game_market,
-            is_team_stat_market=_is_team_stat_market,
-            is_team_stat_line=_is_team_stat_line,
-            player_prop_re=_PLAYER_PROP_RE,
-            player_outcome_re=_PLAYER_OUTCOME_RE,
-            is_scoring_race_market=_is_scoring_race_market,
-            is_kalshi_game_winner_series=_is_kalshi_game_winner_series,
-            is_extra_innings_market=_is_extra_innings_market,
-            leg_names_its_own_subject=_leg_names_its_own_subject,
-            placeholder_team_re=_PLACEHOLDER_TEAM_RE,
-            extract_threshold=_extract_threshold,
-            prop_player_and_stat=_prop_player_and_stat,
-            prop_side=_prop_side,
-            resolve_actual=lambda m, o: _resolve_prop_actual(_prop_ctx, m, o),
-            authority_tier=authority_tier,
-            is_protected_market=_is_protected_prop_market,
-            is_empty_book_midpoint=is_empty_book_midpoint,
-            leg_price_refuted_by_its_book=_leg_price_refuted_by_its_book,
-            has_no_real_price=has_no_real_price,
-        )
 
     # #10965: every leg below whose price was refused but whose result is served.
     _all_price_withheld_ids: set = set()
@@ -33218,7 +33256,7 @@ async def _build_related_futures(
     # 1. Load event with sport
     result = await db.execute(
         select(Event)
-        .options(selectinload(Event.sport))
+        .options(joinedload(Event.sport))
         .where(Event.id == event_id)
     )
     event = result.scalar_one_or_none()

@@ -51,7 +51,9 @@ logger = logging.getLogger(__name__)
 OPENING_VALIDITY_CACHE_ENABLED = True
 _OPENING_VALIDITY_CACHE_ENV = "OPENING_VALIDITY_CACHE_ENABLED"
 _OPENING_VALIDITY_L1_MAX = 8192
-_OPENING_VALIDITY_L2_TTL_SECONDS = 86400
+_OPENING_VALIDITY_L2_TTL_SECONDS = 7 * 86400
+_UNTIMED_OPENING_VALIDITY_L2_TTL_SECONDS = 3600
+_UNTIMED_CACHE_TAG = "earliest"
 _OPENING_VALIDITY_L2_PREFIX = "bainluck:opening_quote_valid:v1"
 
 _l1_lock = threading.Lock()
@@ -373,8 +375,11 @@ async def load_unsupported_opening_ids(
             # Explicit NULL (never captured timestamp): only untimed outcomes are
             # checked against earliest snapshot when provenance matches. MagicMock
             # attributes are neither datetime nor None and are intentionally skipped.
-            # Untimed lookups skip L1/L2 caching because an earliest snapshot may still arrive.
+            # Cached under a short TTL only once an earliest snapshot has arrived
+            # (or the market itself is settled/closed), so uncaptured live markets
+            # never cache empty misses while repeat rebuilds avoid rescanning history.
             opening_by_id[oid] = op
+            cache_meta_by_id[oid] = (_UNTIMED_CACHE_TAG, f"{op:.6f}")
             untimed_ids.append(oid)
 
     if not timed_ids and not untimed_ids:
@@ -481,9 +486,7 @@ async def load_unsupported_opening_ids(
         except StopAsyncIteration:
             rows = []
             untimed_ok = False
-        if untimed_ok:
-            for oid in miss_untimed_ids:
-                resolved_results[oid] = False
+        provenance_matched_untimed: set[int] = set()
         for row in rows:
             parsed = _unpack_snapshot_row(row)
             if parsed is None:
@@ -497,15 +500,29 @@ async def load_unsupported_opening_ids(
             # outcome if that snapshot actually carries the same opening price.
             if abs(sp - op) > _UNTIMED_PROVENANCE_TOLERANCE:
                 continue
+            provenance_matched_untimed.add(oid)
             if not opening_snapshot_supports_opening(op, yes_bid, yes_ask, last_price):
                 unsupported.add(oid)
                 if untimed_ok:
                     resolved_results[oid] = True
+            elif untimed_ok:
+                resolved_results[oid] = False
+        if untimed_ok:
+            # Resolved/closed markets will not receive new earliest snapshots even
+            # if provenance did not match; open uncaptured ones stay uncached.
+            for oid in miss_untimed_ids:
+                if oid in provenance_matched_untimed:
+                    continue
+                outcome = next((o for o in outcomes if getattr(o, "id", None) == oid), None)
+                mid = getattr(outcome, "market_id", None) if outcome is not None else None
+                mkt = market_map.get(mid) if not isinstance(mid, bool) and isinstance(mid, int) else None
+                if getattr(mkt, "status", None) in ("resolved", "closed"):
+                    resolved_results[oid] = False
 
     if bind_info is not None and resolved_results:
         bind_id, cache_dialect = bind_info
         to_l1: dict[tuple[int, int, str, str], bool] = {}
-        to_l2: list[tuple[str, bool]] = []
+        to_l2: list[tuple[str, bool, int]] = []
         for oid, is_unsup in resolved_results.items():
             meta = cache_meta_by_id.get(oid)
             if meta is None:
@@ -513,7 +530,12 @@ async def load_unsupported_opening_ids(
             cap_iso, prob_str = meta
             to_l1[(bind_id, oid, cap_iso, prob_str)] = is_unsup
             if cache_dialect == "postgresql":
-                to_l2.append((_l2_redis_key(oid, cap_iso, prob_str), is_unsup))
+                ttl = (
+                    _UNTIMED_OPENING_VALIDITY_L2_TTL_SECONDS
+                    if cap_iso == _UNTIMED_CACHE_TAG
+                    else _OPENING_VALIDITY_L2_TTL_SECONDS
+                )
+                to_l2.append((_l2_redis_key(oid, cap_iso, prob_str), is_unsup, ttl))
         _l1_set_many(to_l1)
         if to_l2:
             try:
@@ -523,8 +545,8 @@ async def load_unsupported_opening_ids(
                 if client is not None:
                     def _write_pipe():
                         pipe = client.pipeline()
-                        for key, val in to_l2:
-                            pipe.setex(key, _OPENING_VALIDITY_L2_TTL_SECONDS, "1" if val else "0")
+                        for key, val, ttl in to_l2:
+                            pipe.setex(key, ttl, "1" if val else "0")
                         return pipe.execute()
 
                     await bounded_redis_call(_write_pipe)
