@@ -41,6 +41,7 @@ struct DailyGameView12619: View {
     @ScaledMetric(relativeTo: .title2) private var revealVerdictMarkSize: CGFloat = 24
     @ScaledMetric(relativeTo: .subheadline) private var revealRowMarkSize: CGFloat = 18
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @State private var reminderSchedulingFailed: Bool
     @State private var isReminderBusy = false
     @State private var isSignInBusy = false
@@ -2407,7 +2408,7 @@ struct DailyGameView12619: View {
                         )
                         moreDetailsExpanded15642 = true
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                            withAnimation(.easeInOut(duration: 0.25)) {
+                            ReduceMotionSupport.withMotion(.easeInOut(duration: 0.25), reduceMotion: accessibilityReduceMotion) {
                                 scrollProxy.scrollTo("dailyGame12619.everyoneTodayAnchor", anchor: .top)
                             }
                         }
@@ -4405,6 +4406,7 @@ struct DailyGameView12619: View {
 
 private struct FirstReturnReceipt15395: View {
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     let day: String
     @State private var line: String?
 
@@ -4439,6 +4441,7 @@ struct DailyGameTabHost12619: View {
     @EnvironmentObject private var authManager: AuthManager
     @EnvironmentObject private var navCoordinator: NavigationCoordinator
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @State private var notificationAuthStatus15236: UNAuthorizationStatus
 
     @MainActor
