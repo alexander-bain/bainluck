@@ -24,7 +24,7 @@ from typing import Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import func, select, text, update as sa_update
+from sqlalchemy import and_, case, func, or_, select, update as sa_update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -113,10 +113,13 @@ _RATE_LIMIT = 60
 _RATE_DEDUP_WINDOW_S = 86400
 _SALT_TTL_S = 172800
 _PUBLIC_BOARD_CACHE_TTL_S = 60
-_PUBLIC_BOARD_CACHE_TTL_S = 60
 _PUBLIC_BOARD_CACHE_PREFIX = "guess_pub:board:v3:"
 _EXAMPLES_CACHE_TTL_S = 600
 _EXAMPLES_CACHE_PREFIX = "guess_pub:examples:v1:"
+_ALL_TOPIC_TOTALS_CACHE_TTL_S = 300
+_ALL_TOPIC_TOTALS_CACHE_PREFIX = "guess_pub:all_topic_totals:v2:"
+_ALL_TOPIC_TOTALS_WINDOW_DAYS = 30
+_LEADER_AND_FRIEND_WINDOW_DAYS = 90
 
 # Process-local cache of `(day_key, salt, from_redis)` plus bounded in-memory
 # fallbacks when Redis is unavailable (never logged or returned to clients).
@@ -126,6 +129,7 @@ _MEM_BUCKETS: dict[str, tuple[int, int]] = {}
 _DAILY_CEILING_LOGGED_DAYS: set[date] = set()
 _PUBLIC_BOARD_MEM_CACHE: dict[str, tuple[float, dict]] = {}
 _EXAMPLES_MEM_CACHE: dict[str, tuple[float, dict]] = {}
+_ALL_TOPIC_TOTALS_MEM_CACHE: dict[str, tuple[float, dict[str, dict[str, int]]]] = {}
 
 
 def _reset_rate_limits_for_tests() -> None:
@@ -137,6 +141,7 @@ def _reset_rate_limits_for_tests() -> None:
     _DAILY_CEILING_LOGGED_DAYS.clear()
     _PUBLIC_BOARD_MEM_CACHE.clear()
     _EXAMPLES_MEM_CACHE.clear()
+    _ALL_TOPIC_TOTALS_MEM_CACHE.clear()
 
 
 async def _get_cached_public_board(day_key: str) -> Optional[dict]:
@@ -934,6 +939,103 @@ async def submit_solo_guess_entry(
     }
 
 
+async def _load_all_topic_totals(
+    db: AsyncSession,
+    *,
+    today: date,
+) -> dict[str, dict[str, int]]:
+    """Return bounded (last 30 PT days) Daily community topic totals, cached for 5m."""
+    cutoff_day = today - timedelta(days=_ALL_TOPIC_TOTALS_WINDOW_DAYS - 1)
+    cache_key = f"{today.isoformat()}:{cutoff_day.isoformat()}"
+    redis_cli = _get_async_rl_redis()
+    if redis_cli is not None:
+        try:
+            raw = await asyncio.wait_for(
+                redis_cli.get(f"{_ALL_TOPIC_TOTALS_CACHE_PREFIX}{cache_key}"),
+                timeout=1.0,
+            )
+            decoded = _decode_redis_str(raw)
+            if decoded:
+                parsed = json.loads(decoded)
+                if isinstance(parsed, dict):
+                    return parsed
+        except Exception as exc:
+            logger.warning("guess_stats_all_topic_totals_cache_read_failed err=%s", type(exc).__name__)
+
+    bind = db.get_bind()
+    dialect_name = getattr(getattr(bind, "dialect", None), "name", "")
+    if dialect_name != "sqlite":
+        cached = _ALL_TOPIC_TOTALS_MEM_CACHE.get(cache_key)
+        if cached is not None:
+            exp_mono, snapshot = cached
+            if time.monotonic() < exp_mono:
+                return snapshot
+            _ALL_TOPIC_TOTALS_MEM_CACHE.pop(cache_key, None)
+
+    # #15642 Slice 5 ("each topic against everyone"): community-wide Daily topic
+    # totals over a bounded 30-day Pacific window (`all_accuracy` / `all_cards` in
+    # `/me/stats`). Also counts distinct users per topic so `/me/stats` can exclude
+    # the reader and require at least 5 other players before showing "all".
+    topic_rows = (
+        await db.execute(
+            select(
+                GuessUserAnswer.topic,
+                func.count(GuessUserAnswer.id),
+                func.sum(
+                    case(
+                        (
+                            or_(
+                                GuessUserAnswer.is_correct.is_(True),
+                                and_(
+                                    GuessUserAnswer.is_correct.is_(None),
+                                    GuessUserAnswer.points > 0,
+                                ),
+                            ),
+                            1,
+                        ),
+                        else_=0,
+                    )
+                ),
+                func.count(func.distinct(GuessUserAnswer.user_id)),
+            )
+            .where(
+                GuessUserAnswer.game_kind == "daily",
+                GuessUserAnswer.day_pt >= cutoff_day,
+            )
+            .group_by(GuessUserAnswer.topic)
+        )
+    ).all()
+
+    totals: dict[str, dict[str, int]] = {}
+    for raw_topic, total_cards, total_hits, player_count in topic_rows:
+        t_name = str(raw_topic or "Other").strip() or "Other"
+        bucket = totals.setdefault(t_name, {"cards": 0, "hits": 0, "players": 0})
+        bucket["cards"] += int(total_cards or 0)
+        bucket["hits"] += int(total_hits or 0)
+        bucket["players"] += int(player_count or 0)
+
+    if redis_cli is not None:
+        try:
+            await asyncio.wait_for(
+                redis_cli.set(
+                    f"{_ALL_TOPIC_TOTALS_CACHE_PREFIX}{cache_key}",
+                    json.dumps(totals, separators=(",", ":")),
+                    ex=_ALL_TOPIC_TOTALS_CACHE_TTL_S,
+                ),
+                timeout=1.0,
+            )
+        except Exception as exc:
+            logger.warning("guess_stats_all_topic_totals_cache_write_failed err=%s", type(exc).__name__)
+    if dialect_name != "sqlite":
+        if len(_ALL_TOPIC_TOTALS_MEM_CACHE) > 8:
+            _ALL_TOPIC_TOTALS_MEM_CACHE.clear()
+        _ALL_TOPIC_TOTALS_MEM_CACHE[cache_key] = (
+            time.monotonic() + _ALL_TOPIC_TOTALS_CACHE_TTL_S,
+            totals,
+        )
+    return totals
+
+
 @router.get("/me/stats", status_code=200)
 async def get_my_guess_stats(
     current_user: User = Depends(get_current_user),
@@ -941,6 +1043,7 @@ async def get_my_guess_stats(
 ):
     """Return signed-in player's Pacific-day streak, best/average score, and topic accuracy."""
     uid = int(current_user.id)
+    today = today_pt()
     try:
         daily_games = list(
             (
@@ -972,14 +1075,135 @@ async def get_my_guess_stats(
             return {
                 "available": False,
                 "error": "table_missing",
-                **summarize_user_game_stats([], [], today=today_pt()),
+                **summarize_user_game_stats([], [], today=today),
             }
         raise
+
+    editions_by_day: dict[date, dict] = {}
+    all_topic_totals: dict[str, dict[str, int]] = {}
+    friend_entries: list[dict] = []
+
+    if daily_games:
+        global_topic_totals = await _load_all_topic_totals(db, today=today)
+        totals_cutoff = today - timedelta(days=_ALL_TOPIC_TOTALS_WINDOW_DAYS - 1)
+        own_window_totals: dict[str, list[int]] = {}
+        for ans in answers:
+            if ans.day_pt is None or ans.day_pt < totals_cutoff:
+                continue
+            t_name = str(ans.topic or "Other").strip() or "Other"
+            own_bucket = own_window_totals.setdefault(t_name, [0, 0])
+            own_bucket[0] += 1
+            is_hit = (
+                bool(ans.is_correct)
+                if ans.is_correct is not None
+                else int(ans.points or 0) > 0
+            )
+            if is_hit:
+                own_bucket[1] += 1
+        for t_name, row in global_topic_totals.items():
+            own_c, own_h = own_window_totals.get(t_name, [0, 0])
+            other_c = max(0, int(row.get("cards") or 0) - own_c)
+            other_h = max(0, int(row.get("hits") or 0) - own_h)
+            other_p = max(0, int(row.get("players") or 0) - (1 if own_c > 0 else 0))
+            all_topic_totals[t_name] = {
+                "cards": other_c,
+                "hits": other_h,
+                "players": other_p,
+            }
+
+        recent_cutoff = today - timedelta(days=_LEADER_AND_FRIEND_WINDOW_DAYS - 1)
+        recent_games = [row for row in daily_games if row.day_pt >= recent_cutoff]
+        played_days = sorted({row.day_pt for row in recent_games})
+        editions = (
+            list(
+                (
+                    await db.scalars(
+                        select(GuessDailyEdition).where(
+                            GuessDailyEdition.day_pt.in_(played_days)
+                        )
+                    )
+                ).all()
+            )
+            if played_days
+            else []
+        )
+        for ed in editions:
+            if isinstance(ed.pack_json, dict):
+                editions_by_day[ed.day_pt] = ed.pack_json
+
+        entry_ids = [
+            int(row.board_entry_id)
+            for row in recent_games
+            if row.board_entry_id is not None
+        ]
+        if entry_ids:
+            my_entries = list(
+                (
+                    await db.scalars(
+                        select(GuessGroupEntry).where(
+                            GuessGroupEntry.id.in_(entry_ids),
+                            GuessGroupEntry.group_code != "",
+                        )
+                    )
+                ).all()
+            )
+            game_score_by_entry = {
+                int(row.board_entry_id): int(row.score or 0)
+                for row in daily_games
+                if row.board_entry_id is not None
+            }
+            group_context: dict[tuple[date, str], tuple[int, int]] = {}
+            for my_entry in my_entries:
+                group_context[(my_entry.day_pt, my_entry.group_code)] = (
+                    int(my_entry.id),
+                    game_score_by_entry.get(int(my_entry.id), 0),
+                )
+            if group_context:
+                ctx_days = sorted({k[0] for k in group_context})
+                ctx_codes = sorted({k[1] for k in group_context})
+                sibling_rows = list(
+                    (
+                        await db.scalars(
+                            select(GuessGroupEntry).where(
+                                GuessGroupEntry.day_pt.in_(ctx_days),
+                                GuessGroupEntry.group_code.in_(ctx_codes),
+                                GuessGroupEntry.hidden_at.is_(None),
+                            )
+                        )
+                    ).all()
+                )
+                for sib in sibling_rows:
+                    ctx = group_context.get((sib.day_pt, sib.group_code))
+                    if ctx is None or int(sib.id) == ctx[0]:
+                        continue
+                    pack = editions_by_day.get(sib.day_pt)
+                    if not pack:
+                        continue
+                    try:
+                        opp_scored = score_answers(pack, sib.answers, sib.step_times)
+                    except GuessInvalidSubmissionError:
+                        continue
+                    friend_entries.append(
+                        {
+                            "day_pt": sib.day_pt,
+                            "group_code": sib.group_code,
+                            "nickname": sib.nickname,
+                            "my_points": ctx[1],
+                            "opp_points": int(opp_scored["points"]),
+                        }
+                    )
 
     return {
         "available": True,
         "error": None,
-        **summarize_user_game_stats(daily_games, answers, today=today_pt()),
+        **summarize_user_game_stats(
+            daily_games,
+            answers,
+            today=today,
+            editions_by_day=editions_by_day,
+            all_topic_totals=all_topic_totals,
+            friend_entries=friend_entries,
+        ),
     }
 
 

@@ -8,6 +8,7 @@ import { createRoot, type Root } from "react-dom/client";
 import SignedInStatsPanel, {
   formatAverageScore,
   formatStatDayLabel,
+  formatTodayRankLabel,
   MAX_DISPLAYED_TOPICS,
   selectTopTopicRows,
   sortTopicAccuracy,
@@ -97,7 +98,7 @@ describe("#15594 — SignedInStatsPanel", () => {
     });
     const loadingCard = host.querySelector('[data-testid="signed-in-stats-loading"]') as HTMLElement;
     expect(loadingCard).not.toBeNull();
-    expect(loadingCard.className).toContain("h-[280px]");
+    expect(loadingCard.className).toContain("h-[292px]");
 
     await act(async () => {
       root.render(
@@ -112,17 +113,18 @@ describe("#15594 — SignedInStatsPanel", () => {
     await flush();
 
     const loadedCard = host.querySelector('[data-testid="signed-in-stats"]') as HTMLElement;
-    expect(loadedCard.className).toContain("h-[280px]");
+    expect(loadedCard.className).toContain("h-[292px]");
     expect(host.querySelector('[data-testid="stats-topics-section"]')?.className ?? "").not.toContain(
       "overflow-y-auto",
     );
     expect(host.querySelector('[data-testid="stats-finding"]')?.textContent).toBe(
       "Strongest on Stars at 90% (18 of 20).",
     );
-    expect(host.querySelector('[data-testid="stats-current-streak"]')?.textContent).toBe("4 days");
+    expect(host.querySelector('[data-testid="stats-current-streak"]')?.textContent).toBe("4-day streak");
     expect(host.querySelector('[data-testid="stats-best-score"]')?.textContent).toBe("215");
     expect(host.querySelector('[data-testid="stats-average-score"]')?.textContent).toBe("185");
-    expect(host.querySelector('[data-testid="stats-days-played"]')?.textContent).toBe("6 days played");
+    expect(host.querySelector('[data-testid="stats-today-rank"]')?.textContent).toBe("--");
+    expect(host.querySelector('[data-testid="stats-days-played"]')?.textContent).toBe("You, over 6 days");
     expect(host.querySelector('[data-testid="stats-sparse-note"]')).toBeNull();
 
     expect(host.querySelector('[data-testid="stats-topic-EmptyTopic"]')).toBeNull();
@@ -157,7 +159,7 @@ describe("#15594 — SignedInStatsPanel", () => {
     });
     const signInAsk = host.querySelector('[data-testid="results-sign-in-ask"]') as HTMLElement;
     expect(signInAsk.className).toContain("space-y-3");
-    expect(signInAsk.className).not.toContain("h-[280px]");
+    expect(signInAsk.className).not.toContain("h-[292px]");
     expect(signInAsk.textContent).toContain("You, over time");
     expect(host.querySelector('[data-testid="results-sign-in-profile-line"]')?.textContent).toBe(
       "Add today's answers to your profile. Free.",
@@ -184,7 +186,7 @@ describe("#15594 — SignedInStatsPanel", () => {
     });
     const rememberedLoading = host.querySelector('[data-testid="signed-in-stats-loading"]') as HTMLElement;
     expect(rememberedLoading).not.toBeNull();
-    expect(rememberedLoading.className).toContain("h-[280px]");
+    expect(rememberedLoading.className).toContain("h-[292px]");
   });
 
   it("explains single-day/sparse stats cleanly without hiding or fabricating numbers", async () => {
@@ -213,12 +215,76 @@ describe("#15594 — SignedInStatsPanel", () => {
       );
     });
 
-    expect(host.querySelector('[data-testid="stats-days-played"]')?.textContent).toBe("1 day played");
-    expect(host.querySelector('[data-testid="stats-current-streak"]')?.textContent).toBe("1 day");
+    expect(host.querySelector('[data-testid="stats-days-played"]')?.textContent).toBe("You, over 1 day");
+    expect(host.querySelector('[data-testid="stats-current-streak"]')?.textContent).toBe("1-day streak");
     expect(host.querySelector('[data-testid="stats-sparse-note"]')?.textContent).toContain(
       "Early read from 1 day played.",
     );
     expect(host.querySelector('[data-testid="stats-topic-Odd stuff"]')?.textContent).toContain("75% (3 of 4)");
+  });
+
+  it("renders Pure Luck topic lead, all-player comparisons, slider bias, friend record, and Today percentile (#15642 Slice 5)", async () => {
+    const todayRank = formatTodayRankLabel(
+      {
+        source: "players",
+        sample_count: 100,
+        player_count: 100,
+        player_threshold: 10,
+        random_games_count: 10000,
+        random_counts: {},
+        player_counts: { "50": 50, "80": 45, "131": 4, "140": 1 },
+      },
+      131,
+      null,
+    );
+    expect(todayRank).toBe("Top 5%");
+
+    const fullSlice5: GuessUserStatsResponse = {
+      available: true,
+      error: null,
+      days_played: 12,
+      current_streak: 5,
+      best_streak: 5,
+      best_score: 131,
+      average_score: 93,
+      accuracy_by_topic: {
+        Sports: { hits: 17, cards: 25, earned_points: 200, max_points: 500, accuracy: 0.68, all_accuracy: 0.51, all_cards: 500 },
+        "Odd stuff": { hits: 13, cards: 25, earned_points: 150, max_points: 500, accuracy: 0.52, all_accuracy: 0.49, all_cards: 400 },
+        Stars: { hits: 10, cards: 24, earned_points: 110, max_points: 480, accuracy: 0.41, all_accuracy: 0.5, all_cards: 420 },
+      },
+      recent_plays: [],
+      pure_luck_lead: { topic: "Sports", beat_days: 10, total_days: 12 },
+      slider_bias: { topic: "Stars", mean_points: 9.1, rounded_points: 9, direction: "high", cards: 12 },
+      friend_record: { nickname: "Sam", wins: 3, games: 4 },
+    };
+
+    await act(async () => {
+      root.render(
+        <SignedInStatsPanel
+          isAuthenticated
+          stats={fullSlice5}
+          loading={false}
+          error={null}
+          todayRankLabel={todayRank}
+        />,
+      );
+    });
+
+    expect(host.querySelector('[data-testid="stats-days-played"]')?.textContent).toBe("You, over 12 days");
+    expect(host.querySelector('[data-testid="stats-current-streak"]')?.textContent).toBe("5-day streak");
+    expect(host.querySelector('[data-testid="stats-finding"]')?.textContent).toBe(
+      "You have beaten Pure Luck on Sports 10 days out of 12.",
+    );
+    expect(host.querySelector('[data-testid="stats-topic-Sports"]')?.textContent).toContain("68% · all 51%");
+    expect(host.querySelector('[data-testid="stats-topic-Stars"]')?.textContent).toContain("41% · all 50%");
+    expect(host.querySelector('[data-testid="stats-insight-line"]')?.textContent).toBe(
+      "On Stars your sliders run 9 points high. You have beaten Sam 3 games out of 4.",
+    );
+    expect(host.querySelector('[data-testid="stats-best-score"]')?.textContent).toBe("131");
+    expect(host.querySelector('[data-testid="stats-average-score"]')?.textContent).toBe("93");
+    expect(host.querySelector('[data-testid="stats-today-rank"]')?.textContent).toBe("Top 5%");
+    const renderedText = host.textContent ?? "";
+    expect(findBannedCopy(renderedText, ALL_COPY_BANS)).toEqual([]);
   });
 
   it("handles zero-day, unavailable, and failed-fetch states gracefully", async () => {
@@ -379,5 +445,39 @@ describe("#15594 — SignedInStatsPanel", () => {
       el.getAttribute("data-testid"),
     );
     expect(rows).toEqual(["stats-topic-Sports", "stats-topic-Odd stuff"]);
+  });
+
+  it("clamps the longest insight line (12-letter nickname, two-word topic, two-digit counts) to two lines", async () => {
+    await act(async () => {
+      root.render(
+        <SignedInStatsPanel
+          isAuthenticated
+          stats={{
+            available: true,
+            error: null,
+            days_played: 24,
+            current_streak: 8,
+            best_streak: 12,
+            best_score: 245,
+            average_score: 192,
+            accuracy_by_topic: {
+              "World Leaders": { hits: 32, cards: 48, earned_points: 600, max_points: 960, accuracy: 0.6667 },
+            },
+            recent_plays: [],
+            pure_luck_lead: { topic: "World Leaders", beat_days: 15, total_days: 24 },
+            slider_bias: { topic: "World Leaders", mean_points: 14.0, rounded_points: 14, direction: "high", cards: 24 },
+            friend_record: { nickname: "ChristopherX", wins: 12, games: 24 },
+          }}
+          loading={false}
+          error={null}
+        />,
+      );
+    });
+    const insight = host.querySelector('[data-testid="stats-insight-line"]') as HTMLElement | null;
+    expect(insight).not.toBeNull();
+    expect(insight?.className).toContain("line-clamp-2");
+    expect(insight?.textContent).toBe(
+      "On World Leaders your sliders run 14 points high. You have beaten ChristopherX 12 games out of 24.",
+    );
   });
 });

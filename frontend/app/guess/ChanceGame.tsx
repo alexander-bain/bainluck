@@ -142,7 +142,7 @@ import CardRatingBar from "./CardRatingBar";
 import PureLuckFace, { type PureLuckPose } from "./PureLuckFace";
 import ResultsMoreWaysPanel from "./ResultsMoreWaysPanel";
 import ScoreCurveCard from "./ScoreCurveCard";
-import SignedInStatsPanel from "./SignedInStatsPanel";
+import SignedInStatsPanel, { formatTodayRankLabel } from "./SignedInStatsPanel";
 import YourCardsPanel from "./YourCardsPanel";
 import { APP_STORE_CAMPAIGNS, appStoreCampaignUrl } from "@/lib/brandCopy";
 import {
@@ -5793,6 +5793,11 @@ export default function ChanceGame({
                 stats={myStats}
                 loading={myStatsLoading}
                 error={myStatsError}
+                todayRankLabel={formatTodayRankLabel(
+                  publicBoard?.score_curve,
+                  challengeScore,
+                  publicBoard?.me?.points ?? null,
+                )}
                 onRetry={() => void refreshMyStats()}
                 signedOutAsk={{
                   visible: Boolean(
