@@ -194,6 +194,7 @@ struct DailyGameGroupBoardCard12619: View {
                         board: .group,
                         groupCode: groupCode,
                         entryId: entry.entryId,
+                        nickname: entry.nickname,
                         controller: reportController
                     )
                     : nil
@@ -237,6 +238,7 @@ struct DailyGameGroupBoardCard12619: View {
                 !reportController.isEntryHidden(
                     entryId: row.ranked.entry.entryId,
                     day: response.day,
+                    nickname: row.ranked.entry.nickname,
                     isCurrentPlayer: row.isSelf,
                     isHouseRow: false
                 )
@@ -252,6 +254,7 @@ struct DailyGameGroupBoardCard12619: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("dailyGame12619.groupBoard.reportConfirmed")
             }
+            DailyGameBoardBlockedBar15642(controller: reportController, board: .group)
             if rows.isEmpty {
                 Text("No scores on this group board yet.")
                     .font(.subheadline)
