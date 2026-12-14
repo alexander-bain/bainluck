@@ -9,8 +9,21 @@ import XCTest
 @MainActor
 final class OpenCardContextCall311Tests: XCTestCase {
 
+    nonisolated private static let realMedianPrompt70 = "Harbor City wins Saturday night conference road series opening battle."
+    nonisolated private static let realMedianContext96 = "Synthetic consensus line across five venues with final starting lineup details locked at tipoff."
+    nonisolated private static let realP90Prompt108 = "Harbor City finishes above fifty-four percent share across all five simulated Saturday evening venues today."
+    nonisolated private static let realP90Context149 = "Weighted synthetic market summary across all five simulated venues following late lineup confirmations and coastal weather shifts before game tipoff."
+
     func testDailyOpenAndRevealShowContextWithoutGrowingOffSmallPhone() async throws {
-        let edition = try Self.makeFixtureEdition()
+        XCTAssertEqual(Self.realMedianPrompt70.count, 70)
+        XCTAssertEqual(Self.realMedianContext96.count, 96)
+        XCTAssertEqual(Self.realP90Prompt108.count, 108)
+        XCTAssertEqual(Self.realP90Context149.count, 149)
+
+        let edition = try Self.makeFixtureEdition(
+            card2Prompt: Self.realMedianPrompt70,
+            card2Context: Self.realMedianContext96
+        )
         let suiteName = "Call311.Daily.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defaults.removePersistentDomain(forName: suiteName)
@@ -19,7 +32,7 @@ final class OpenCardContextCall311Tests: XCTestCase {
         let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
         let store = DailyGameGroupStore12619(defaults: defaults)
 
-        // Open card on a small phone (375x667, Card 2 without Card-1 intro banner, sliders & binary).
+        // Open card on a 390x844 phone inside a real TabView so we assert against height left above the tab bar.
         let openVM = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
         openVM.seedForTesting(
             edition,
@@ -32,7 +45,10 @@ final class OpenCardContextCall311Tests: XCTestCase {
 
         DailyGameAXTreeCall227.ensureAutomationEnabled()
         let openRender = try await Self.render(
-            NavigationStack { DailyGameView12619(vm: openVM, groupStore: store) },
+            TabView {
+                NavigationStack { DailyGameView12619(vm: openVM, groupStore: store) }
+                    .tabItem { Label("Play", systemImage: "gamecontroller") }
+            },
             size: CGSize(width: 390, height: 844),
             dynamicType: .large,
             fileName: "call311-daily-open-default-390.png"
@@ -40,12 +56,12 @@ final class OpenCardContextCall311Tests: XCTestCase {
         let axDump = DailyGameAXTreeCall227.strings(in: openRender.host)
         let promptFrame = try XCTUnwrap(
             Self.frame(ofIdentifier: "dailyGame12619.cardPrompt", in: openRender.host, window: openRender.window)
-                ?? Self.frame(matchingText: "Team B clears the second round", in: openRender.host, window: openRender.window),
+                ?? Self.frame(matchingText: Self.realMedianPrompt70, in: openRender.host, window: openRender.window),
             "Missing open Daily card prompt; axStrings=\(axDump.prefix(20))"
         )
         let openContext = try XCTUnwrap(
             DailyGameAXTreeCall227.element(identifiedBy: "dailyGame12619.cardContext", in: openRender.host)
-                ?? Self.element(matchingText: "Roster snapshot before kickoff.", in: openRender.host),
+                ?? Self.element(matchingText: Self.realMedianContext96, in: openRender.host),
             "Call 311: open Daily card must show card.context under the statement; axStrings=\(axDump.prefix(25))"
         )
         let contextFrame = openRender.window.convert(openContext.accessibilityFrame, from: nil)
@@ -54,35 +70,112 @@ final class OpenCardContextCall311Tests: XCTestCase {
                 ?? Self.frame(matchingText: "Lock in", in: openRender.host, window: openRender.window),
             "Missing dailyGame.lockIn frame; axStrings=\(axDump)"
         )
-        XCTAssertTrue((openContext.accessibilityLabel ?? "").contains("Roster snapshot before kickoff."))
+        let tabBar390 = try XCTUnwrap(Self.findTabBar(in: openRender.host.view), "Missing UITabBar on 390x844 TabView host")
+        let tabBar390MinY = openRender.window.convert(tabBar390.bounds, from: tabBar390).minY
+        print("[Call311 390x844 median 70/96] lockIn maxY=\(lockInFrame.maxY) tabBar minY=\(tabBar390MinY)")
+        XCTAssertTrue((openContext.accessibilityLabel ?? "").contains(Self.realMedianContext96))
         XCTAssertLessThan(promptFrame.maxY, contextFrame.minY, "Context must appear below the statement")
         XCTAssertLessThan(contextFrame.maxY, lockInFrame.minY, "Context must appear above the Lock in button")
-        XCTAssertLessThanOrEqual(lockInFrame.maxY, 844, "Lock in must stay on first screen (390x844)")
+        XCTAssertLessThanOrEqual(
+            lockInFrame.maxY,
+            tabBar390MinY,
+            "Lock in must stay on first screen above the tab bar on 390x844 (maxY=\(lockInFrame.maxY), tabBarMinY=\(tabBar390MinY))"
+        )
+        openRender.window.isHidden = true
+        openRender.window.rootViewController = nil
 
-        // Small phone height check (375x667) at default text size
+        // Small phone height check (375x667) at real card lengths: assert the page scrolls and Lock in can be reached.
         let smallOpen = try await Self.render(
-            NavigationStack { DailyGameView12619(vm: openVM, groupStore: store) },
+            TabView {
+                NavigationStack { DailyGameView12619(vm: openVM, groupStore: store) }
+                    .tabItem { Label("Play", systemImage: "gamecontroller") }
+            },
             size: CGSize(width: 375, height: 667),
             dynamicType: .large,
             fileName: nil
         )
-        let smallLockInFrame = try XCTUnwrap(
+        let smallTabBar = try XCTUnwrap(Self.findTabBar(in: smallOpen.host.view), "Missing UITabBar on 375x667 TabView host")
+        let smallTabBarMinY = smallOpen.window.convert(smallTabBar.bounds, from: smallTabBar).minY
+        let smallScrollView = try XCTUnwrap(Self.findScrollView(in: smallOpen.host.view), "375x667 Daily play view must mount a UIScrollView")
+        let visibleViewportHeight = smallScrollView.bounds.height - smallScrollView.adjustedContentInset.top - smallScrollView.adjustedContentInset.bottom
+        let initialSmallLockIn = try XCTUnwrap(
             Self.frame(ofIdentifier: "dailyGame.lockIn", in: smallOpen.host, window: smallOpen.window)
                 ?? Self.frame(matchingText: "Lock in", in: smallOpen.host, window: smallOpen.window)
         )
-        XCTAssertLessThanOrEqual(
-            smallLockInFrame.maxY,
-            667,
-            "Lock in must remain on the first screen on a 375x667 small phone (got maxY=\(smallLockInFrame.maxY))"
+        print("[Call311 375x667 median 70/96 BEFORE scroll] contentSize=\(smallScrollView.contentSize) bounds=\(smallScrollView.bounds) inset=\(smallScrollView.adjustedContentInset) visibleViewport=\(visibleViewportHeight) lockIn=\(initialSmallLockIn) tabBarMinY=\(smallTabBarMinY)")
+        let maxOffsetY = max(
+            -smallScrollView.adjustedContentInset.top,
+            smallScrollView.contentSize.height - smallScrollView.bounds.height + smallScrollView.adjustedContentInset.bottom
         )
+        XCTAssertGreaterThan(
+            smallScrollView.contentSize.height,
+            visibleViewportHeight,
+            "On 375x667 with a real 70/96 card inside TabView, content exceeds the visible viewport above the tab bar and scrolls (contentH=\(smallScrollView.contentSize.height), visibleH=\(visibleViewportHeight))"
+        )
+        XCTAssertGreaterThan(maxOffsetY, -smallScrollView.adjustedContentInset.top, "Scroll range must be positive on 375x667")
+        smallScrollView.setContentOffset(CGPoint(x: 0, y: maxOffsetY), animated: false)
+        smallOpen.host.view.setNeedsLayout()
+        smallOpen.host.view.layoutIfNeeded()
+        try? await Task.sleep(nanoseconds: 120_000_000)
+        let reachedSmallLockIn = try XCTUnwrap(
+            Self.frame(ofIdentifier: "dailyGame.lockIn", in: smallOpen.host, window: smallOpen.window)
+                ?? Self.frame(matchingText: "Lock in", in: smallOpen.host, window: smallOpen.window)
+        )
+        print("[Call311 375x667 median 70/96 AFTER scroll] offsetY=\(smallScrollView.contentOffset.y) lockIn=\(reachedSmallLockIn) tabBarMinY=\(smallTabBarMinY)")
+        XCTAssertGreaterThanOrEqual(reachedSmallLockIn.minY, 0, "Scrolled Lock in must stay inside viewport")
+        XCTAssertLessThanOrEqual(
+            reachedSmallLockIn.maxY,
+            smallTabBarMinY,
+            "Scrolling on 375x667 must bring Lock in above the tab bar (maxY=\(reachedSmallLockIn.maxY), tabBarMinY=\(smallTabBarMinY))"
+        )
+        smallOpen.window.isHidden = true
+        smallOpen.window.rootViewController = nil
+
+        // Long real card check (108-char statement, 149-char context) on 390x844 above tab bar & 375x667 scrollable reachability.
+        do {
+            let longEdition = try Self.makeFixtureEdition(
+                card2Prompt: Self.realP90Prompt108,
+                card2Context: Self.realP90Context149
+            )
+            let longVM = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
+            longVM.seedForTesting(
+                longEdition,
+                startAtIndex: 1,
+                answers: [0],
+                phase: .playingCard,
+                secondsRemaining: 12,
+                betCheckCompletedOnDevice: true
+            )
+            let long390 = try await Self.render(
+                TabView {
+                    NavigationStack { DailyGameView12619(vm: longVM, groupStore: store) }
+                        .tabItem { Label("Play", systemImage: "gamecontroller") }
+                },
+                size: CGSize(width: 390, height: 844),
+                dynamicType: .large,
+                fileName: nil
+            )
+            let longTabBar390 = try XCTUnwrap(Self.findTabBar(in: long390.host.view))
+            let longTabBar390MinY = long390.window.convert(longTabBar390.bounds, from: longTabBar390).minY
+            let longLockIn390 = try XCTUnwrap(
+                Self.frame(ofIdentifier: "dailyGame.lockIn", in: long390.host, window: long390.window)
+                    ?? Self.frame(matchingText: "Lock in", in: long390.host, window: long390.window)
+            )
+            print("[Call311 390x844 p90 108/149] lockIn maxY=\(longLockIn390.maxY) tabBar minY=\(longTabBar390MinY)")
+            XCTAssertLessThanOrEqual(longLockIn390.maxY, longTabBar390MinY, "Long real card (108/149) still leaves Lock in above tab bar on 390x844")
+            long390.window.isHidden = true
+            long390.window.rootViewController = nil
+        }
 
         // Largest text picture (390 wide, AX5)
-        _ = try await Self.render(
+        let ax5Render = try await Self.render(
             NavigationStack { DailyGameView12619(vm: openVM, groupStore: store) },
             size: CGSize(width: 390, height: 2400),
             dynamicType: .accessibility5,
             fileName: "call311-daily-open-ax5-390.png"
         )
+        ax5Render.window.isHidden = true
+        ax5Render.window.rootViewController = nil
 
         // Reveal card keeps card.context visible
         let revealVM = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
@@ -107,10 +200,12 @@ final class OpenCardContextCall311Tests: XCTestCase {
         )
         let revealContext = try XCTUnwrap(
             DailyGameAXTreeCall227.element(identifiedBy: "dailyGame12619.cardContext", in: revealRender.host)
-                ?? Self.element(matchingText: "Roster snapshot before kickoff.", in: revealRender.host),
+                ?? Self.element(matchingText: Self.realMedianContext96, in: revealRender.host),
             "Reveal Daily card must keep card.context"
         )
-        XCTAssertTrue((revealContext.accessibilityLabel ?? "").contains("Roster snapshot before kickoff."))
+        XCTAssertTrue((revealContext.accessibilityLabel ?? "").contains(Self.realMedianContext96))
+        revealRender.window.isHidden = true
+        revealRender.window.rootViewController = nil
     }
 
     func testRodeoAndShowdownShowContextUnderStatementOpenAndReveal() async throws {
@@ -319,7 +414,28 @@ final class OpenCardContextCall311Tests: XCTestCase {
         return (!r.isNull && !r.isEmpty) ? r : nil
     }
 
-    private static func makeFixtureEdition() throws -> DailyGameEdition12619 {
+    private static func findTabBar(in root: UIView) -> UITabBar? {
+        if let tb = root as? UITabBar { return tb }
+        for subview in root.subviews {
+            if let match = findTabBar(in: subview) { return match }
+        }
+        return nil
+    }
+
+    private static func findScrollView(in root: UIView) -> UIScrollView? {
+        if let sv = root as? UIScrollView {
+            return sv
+        }
+        for subview in root.subviews {
+            if let match = findScrollView(in: subview) { return match }
+        }
+        return nil
+    }
+
+    private static func makeFixtureEdition(
+        card2Prompt: String = realMedianPrompt70,
+        card2Context: String = realMedianContext96
+    ) throws -> DailyGameEdition12619 {
         let json = """
         {
           "day": "2026-12-10",
@@ -341,7 +457,7 @@ final class OpenCardContextCall311Tests: XCTestCase {
             "topics": ["Sports", "Stars", "Odd stuff"],
             "cards": [
               {"id":"e1","kind":"side","flavor":"side","ours":false,"topic":"Sports","emoji":"⚽","extras":["🥅"],"prompt":"Home side wins opening match","short":"Home opener","context":"Fixture line from three venues.","answer":24},
-              {"id":"e2","kind":"side","flavor":"side","ours":false,"topic":"Sports","emoji":"🏀","extras":["🏟️"],"prompt":"Team B clears the second round","short":"Round 2","context":"Roster snapshot before kickoff.","answer":62},
+              {"id":"e2","kind":"side","flavor":"side","ours":false,"topic":"Sports","emoji":"🏀","extras":["🏟️"],"prompt":"\(card2Prompt)","short":"Round 2","context":"\(card2Context)","answer":62},
               {"id":"e3","kind":"side","flavor":"side","ours":false,"topic":"Odd stuff","emoji":"🛰️","extras":["🚀"],"prompt":"Launch occurs before Friday","short":"Rocket launch","context":"Manifest.","answer":12},
               {"id":"e4","kind":"side","flavor":"side","ours":false,"topic":"Stars","emoji":"🎬","extras":["🏆"],"prompt":"Film opens above target","short":"Box office","context":"Box office.","answer":70},
               {"id":"e5","kind":"side","flavor":"side","ours":false,"topic":"Stars","emoji":"🎵","extras":["🎤"],"prompt":"Tour opens in June","short":"Summer tour","context":"Schedule.","answer":74},
