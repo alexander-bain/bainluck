@@ -41,7 +41,11 @@ const NO_EVENTS: SearchResponse["results"] = [];
 const EXAMPLE_QUERIES = ["Lakers", "Super Bowl", "2028 election"];
 
 function SearchLoading() {
-  return <LoadingState message="Loading search..." />;
+  return (
+    <div className="min-h-[680px]" data-testid="search-loading-slot">
+      <LoadingState message="Loading search..." />
+    </div>
+  );
 }
 
 function SuggestionChips({ suggestions }: { suggestions: SearchSuggestion[] }) {
@@ -50,7 +54,7 @@ function SuggestionChips({ suggestions }: { suggestions: SearchSuggestion[] }) {
   if (suggestions.length === 0) return null;
 
   return (
-    <div className="mt-6">
+    <div className="pt-6" data-testid="search-suggestions">
       <h2 className="text-sm font-medium text-text-secondary mb-3">Right now</h2>
       <div className="flex flex-wrap gap-2">
         {suggestions.map((s, i) => (
@@ -356,7 +360,7 @@ function SearchContent() {
   if (isZeroState) {
     if (!suggestionsSettled || categoriesLoading) {
       return (
-        <div className="max-w-3xl mx-auto">
+        <div key="search-zero-loading" className="max-w-3xl mx-auto min-h-[680px]" data-testid="search-zero-loading">
           <div className="text-center py-8">
             <p className="text-sm text-text-secondary">Loading suggestions...</p>
           </div>
@@ -364,7 +368,7 @@ function SearchContent() {
       );
     }
     return (
-      <div className="max-w-3xl mx-auto">
+      <div key="search-zero-loaded" className="max-w-3xl mx-auto min-h-[680px]" data-testid="search-zero-loaded">
         <SuggestionChips suggestions={suggestions} />
         <div className="mt-8">
           <CategoryBrowser />
@@ -374,7 +378,11 @@ function SearchContent() {
   }
 
   if (isLoading) {
-    return <LoadingState message={`Searching for "${query}"...`} />;
+    return (
+      <div className="min-h-[680px]" data-testid="search-results-loading">
+        <LoadingState message={`Searching for "${query}"...`} />
+      </div>
+    );
   }
 
   if (error) {

@@ -5,10 +5,10 @@ import type { DiscoverGroupedItem } from '@/components/discover/types';
 import type { FeedBundleData, FeedEventData, FeedFuturesData, FeedItem } from '@/lib/types';
 import { API_URL, fetchDiscoverPriceCards } from '@/lib/api';
 import { createLiveStreamController } from '@/lib/liveStreamController';
-import { createPriceDelivery } from '@/lib/discover/priceDelivery';
+import { createPriceDelivery, PRICE_CARDS_REQUEST_TIMEOUT_MS } from '@/lib/discover/priceDelivery';
 import {
   adoptPriceCards, groupedLeaves, marketResolved, priceKey, projectPriceGroups,
-  reconcilePriceBook, type PriceBook,
+  reconcilePriceBook, selectPriceWindow, withholdFailedPriceCards, type PriceBook,
 } from '@/lib/discover/priceRefresh';
 import {
   EMPTY_AUTHORITY_PREVIEW, authorityPreviewFloor, authorityPreviewFrame, authorityPreviewHandover,
@@ -95,7 +95,11 @@ function withoutStaleClaim(item: FeedItem, odds: NonNullable<FeedEventData['curr
 }
 
 /** Price bodies are projected AFTER editorial ranking/filtering/grouping. */
-export function useDiscoverPriceStream(groups: DiscoverGroupedItem[], principal: string) {
+export function useDiscoverPriceStream(
+  groups: DiscoverGroupedItem[],
+  principal: string,
+  absentKeys: ReadonlySet<string> = new Set(),
+) {
   const [stored, setStored] = useState<{ principal: string; book: PriceBook }>(() => ({ principal, book: new Map() }));
   const [owners, setOwners] = useState<Record<string, string[]>>({});
   let book = stored.principal === principal ? stored.book : new Map();
@@ -106,13 +110,20 @@ export function useDiscoverPriceStream(groups: DiscoverGroupedItem[], principal:
   // Stable while neither the groups nor the book moved, so consumers can memo on it.
   const projected = useMemo(() => projectPriceGroups(groups, book), [groups, book]);
   const visibleKeys = useMemo(() => new Set(Object.values(owners).flat()), [owners]);
-  const leaves = groupedLeaves(projected).filter(item => visibleKeys.has(priceKey(item)!));
+  const allLeaves = useMemo(() => groupedLeaves(projected), [projected]);
+  const leaves = useMemo(
+    () => selectPriceWindow(allLeaves, visibleKeys, absentKeys),
+    [allLeaves, visibleKeys, absentKeys],
+  );
   const leavesRef = useRef(leaves);
   leavesRef.current = leaves;
   const groupsRef = useRef(projected);
   groupsRef.current = projected;
+  const absentKeysRef = useRef(absentKeys);
+  absentKeysRef.current = absentKeys;
   const dispatcher = useRef<ReturnType<typeof createPriceDelivery> | null>(null);
   const invalidate = useCallback(() => dispatcher.current?.invalidate(), []);
+  const invalidatePriority = useCallback((priorityKeys: ReadonlySet<string>) => dispatcher.current?.invalidate(priorityKeys), []);
   // #10090: readers live in a ref so a committed frame that changes nothing on
   // screen renders nothing; only a change to the shown preview sets state.
   const readers = useRef<Record<number, PreviewView>>({});
@@ -149,7 +160,15 @@ export function useDiscoverPriceStream(groups: DiscoverGroupedItem[], principal:
       ),
       accept: (response, requested) => setStored(previous => {
         if (previous.principal !== principal) return previous;
-        const next = adoptPriceCards(previous.book, groupedLeaves(groupsRef.current), response, requested);
+        const next = adoptPriceCards(previous.book, groupedLeaves(groupsRef.current), response, requested, {
+          absentKeys: absentKeysRef.current,
+        });
+        return next === previous.book ? previous : { principal, book: next };
+      }),
+      requestTimeoutMs: PRICE_CARDS_REQUEST_TIMEOUT_MS,
+      onReject: (requested) => setStored(previous => {
+        if (previous.principal !== principal) return previous;
+        const next = withholdFailedPriceCards(previous.book, groupedLeaves(groupsRef.current), requested, absentKeysRef.current);
         return next === previous.book ? previous : { principal, book: next };
       }),
       now: () => Date.now(), setTimer: (callback, ms) => setTimeout(callback, ms), clearTimer: timer => clearTimeout(timer),
@@ -166,7 +185,13 @@ export function useDiscoverPriceStream(groups: DiscoverGroupedItem[], principal:
   }, [principal]);
 
   const visibleSignature = leaves.map(priceKey).sort().join(',');
-  useEffect(() => { invalidate(); }, [visibleSignature, invalidate, principal]);
+  const absentSignature = [...absentKeys].sort().join(',');
+  useEffect(() => {
+    invalidate();
+  }, [visibleSignature, invalidate, principal]);
+  useEffect(() => {
+    if (absentKeys.size > 0) invalidatePriority(absentKeys);
+  }, [absentSignature, absentKeys, invalidatePriority]);
   const streamedMarkets = leaves.filter(item => item.type === 'futures' && !marketResolved(item.data as FeedFuturesData))
     .map(item => (item.data as FeedFuturesData).id);
   // #10090: a futures card in view shows its venue's move at arrival.

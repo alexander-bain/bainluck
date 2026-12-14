@@ -1,5 +1,12 @@
 import * as React from "react";
-import { containerPath, fetchCollection, type CollectionHub } from "@/lib/collections";
+import {
+  containerPath,
+  fetchCollection,
+  fetchCollectionWeekNavigation,
+  isNflWeekCollectionSlug,
+  type CollectionHub,
+  type CollectionWeekNavigation,
+} from "@/lib/collections";
 
 type CacheFn = <T extends (...args: never[]) => unknown>(fn: T) => T;
 const reactCache = (React as unknown as { cache?: CacheFn }).cache;
@@ -14,6 +21,18 @@ export const loadServerCollection = withRequestCache(
     if (!containerPath(slug)) return null;
     try {
       return await fetchCollection(slug, AbortSignal.timeout(2500));
+    } catch {
+      return null;
+    }
+  },
+);
+
+/** #14341: prefetch week links on the server so first paint holds still instead of jumping after load. */
+export const loadServerWeekNavigation = withRequestCache(
+  async (slug: string): Promise<CollectionWeekNavigation | null> => {
+    if (!isNflWeekCollectionSlug(slug)) return null;
+    try {
+      return await fetchCollectionWeekNavigation(slug, AbortSignal.timeout(1500));
     } catch {
       return null;
     }

@@ -431,6 +431,8 @@ async def test_search_route_number_search_complete_empty_and_timeout_degraded(mo
                     body = res.json()
                     assert "degraded" not in body
                     assert body["number_search"]["pool_limit"] == NUMBER_SEARCH_POOL_LIMIT
+                    assert isinstance(body["debug_timing"]["pool_ms"], int)
+                    assert isinstance(body["debug_timing"]["withheld_ms"], int)
                     assert body["debug_timing"]["selector_counts"] == {
                         "0_pool": 1,
                         "1_category_match": 1,
@@ -540,6 +542,7 @@ async def test_number_search_pool_stmt_prefilters_fresh_and_shape(monkeypatch):
                 assert "last_updated >=" in around_sql and "nullif" in around_sql
                 assert "exists" in around_sql and "not (exists" not in around_sql
                 assert "lower(futures_outcomes.name) = :lower_" in around_sql
+                assert "current_probability between" in around_sql
                 assert "not (exists" in close_sql
                 assert "count(futures_outcomes.id)" in close_sql
                 assert "mutually_exclusive" in close_sql
@@ -690,3 +693,85 @@ def test_call325_ladder_regex_catches_full_months_percent_and_plus():
         now=now,
     )
     assert matches == []
+
+
+def test_polymarket_candidate_group_with_dates_kept_by_skeleton():
+    now = _now()
+    fresh = now - timedelta(hours=1)
+    c1 = _market(
+        950,
+        "Alice wins the election on November 3?",
+        [_outcome(9501, "Yes", 0.40, last_updated=fresh), _outcome(9502, "No", 0.60, last_updated=fresh)],
+        group_id="polymarket:election-nov3",
+    )
+    c2 = _market(
+        951,
+        "Bob wins the election on November 3?",
+        [_outcome(9511, "Yes", 0.39, last_updated=fresh), _outcome(9512, "No", 0.61, last_updated=fresh)],
+        group_id="polymarket:election-nov3",
+    )
+    matches = select_number_search_markets(
+        [c1, c2],
+        number_search_intent("around 40%"),
+        now=now,
+    )
+    assert [m.market.id for m in matches] == [950]
+
+
+def test_call335_excludes_h2h_venue_closed_book_refused_and_before_ladder_keeps_award():
+    from app.utils.futures_liveness import BOOK_REFUSED_KEY, VENUE_SETTLED_KEY
+
+    now = _now()
+    fresh = now - timedelta(hours=1)
+    # 1. Finished head-to-head match at 50 and 50 (h2h name + venue_settled)
+    m_h2h_50 = _market(
+        960,
+        "Player A vs Player B",
+        [_outcome(9601, "Player A", 0.50, last_updated=fresh), _outcome(9602, "Player B", 0.50, last_updated=fresh)],
+        market_metadata={VENUE_SETTLED_KEY: True},
+    )
+    # 2. Decided head-to-head match at 0.9995 (h2h name + venue_settled)
+    m_h2h_decided = _market(
+        961,
+        "Team X vs. Team Y",
+        [_outcome(9611, "Team X", 0.9995, last_updated=fresh), _outcome(9612, "Team Y", 0.0005, last_updated=fresh)],
+        market_metadata={VENUE_SETTLED_KEY: True},
+    )
+    # 3. Book-refused two-sided market
+    m_book_refused = _market(
+        962,
+        "Refused Book Market",
+        [_outcome(9621, "Alpha", 0.51, last_updated=fresh), _outcome(9622, "Beta", 0.49, last_updated=fresh)],
+        market_metadata={BOOK_REFUSED_KEY: True},
+    )
+    # 4. Two-row "before" ladder (nested outcomes, not rivals)
+    m_before_ladder = _market(
+        963,
+        "When will milestone happen?",
+        [_outcome(9631, "Before 2027", 0.165, last_updated=fresh), _outcome(9632, "Before 2028", 0.160, last_updated=fresh)],
+    )
+    # 5. Award category with a tight top two -> kept
+    m_award = _market(
+        964,
+        "Best Picture",
+        [
+            _outcome(9641, "Film Alpha", 0.22, last_updated=fresh),
+            _outcome(9642, "Film Beta", 0.21, last_updated=fresh),
+            _outcome(9643, "Film Gamma", 0.19, last_updated=fresh),
+        ],
+        market_metadata={"mutually_exclusive": True},
+    )
+
+    close_matches = select_number_search_markets(
+        [m_h2h_50, m_book_refused, m_before_ladder, m_award],
+        number_search_intent("close races"),
+        now=now,
+    )
+    assert [m.market.id for m in close_matches] == [964]
+
+    big_matches = select_number_search_markets(
+        [m_h2h_decided, m_book_refused, m_before_ladder],
+        number_search_intent("big leads"),
+        now=now,
+    )
+    assert big_matches == []

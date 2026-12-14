@@ -7,6 +7,8 @@ import type { TeamGameBrief } from "@/lib/api";
 import { getSportLabel } from "@/lib/sportCategories";
 import { espnTeamLogoByName } from "@/lib/images";
 import { isStoredOpeningChance, shouldWithholdProbability } from "@/lib/probabilityEvidence";
+import { ATLAS_STATE_COPY } from "@/components/atlas/atlasStateCopy";
+import { isHeldFieldCoverageNotice } from "@/lib/discover/priceRefresh";
 import { awayIsTheComplement, sportPricesADraw } from "@/lib/drawPricedWinner";
 import { extractThreeWaySample, SOCCER_DRAW_LINE_HEX } from "@/lib/chartScaleRule201";
 import { ABOVE_NINETY_NINE_PERCENT, BELOW_ONE_PERCENT } from "@/lib/probabilityDisplay";
@@ -1508,7 +1510,9 @@ export function buildUnifiedCardFromFeed(
     venue_settled: data.venue_settled ?? null,
     venue_settled_result: data.venue_settled_result ?? null,
     venue_closed_no_winner: data.venue_closed_no_winner ?? null,
-    reason_line: item.reason ?? data.highlight?.label ?? null,
+    reason_line: isHeldFieldCoverageNotice(item)
+      ? ATLAS_STATE_COPY.noRecentPrice
+      : (item.reason ?? data.highlight?.label ?? null),
     tennis_sets: tennisExtra.sets,
     tennis_game_points: tennisExtra.gamePoints ?? null,
     serving: tennisExtra.serving ?? null,
@@ -1889,6 +1893,14 @@ export default function EventCard183A({
   // Direction 199: during and after a game, print no sentence that repeats the card.
   // Before a game, keep the sentence when informative and name each team as its row does.
   const discoverReason = (() => {
+    if (
+      surface === "discover" &&
+      !isDone &&
+      !isSuspended &&
+      card.reason_line === ATLAS_STATE_COPY.noRecentPrice
+    ) {
+      return ATLAS_STATE_COPY.noRecentPrice;
+    }
     if (surface !== "discover" || isLive || isDone || isSuspended) return null;
     const cleaned = cleanDiscoverGameReason(card.reason_line, card.home_team, card.away_team);
     if (!cleaned) return null;
