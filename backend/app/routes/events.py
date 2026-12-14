@@ -39568,14 +39568,22 @@ async def get_event_odds_history(
             .where(FuturesMarket.event_id == event_id)
         )
         linked_markets = fm_result.scalars().all()
-        _prefetched_first_venue_market_at = min(
-            (
-                m.created_at
-                for m in linked_markets
-                if m.source in ("kalshi", "polymarket") and m.created_at is not None
-            ),
-            default=None,
-        )
+        _venue_markets = [
+            m
+            for m in linked_markets
+            if getattr(m, "source", None) in ("kalshi", "polymarket")
+        ]
+        _venue_created = [
+            ca
+            for m in _venue_markets
+            if isinstance((ca := getattr(m, "created_at", None)), datetime)
+        ]
+        if not _venue_markets:
+            _prefetched_first_venue_market_at = None
+        elif len(_venue_created) == len(_venue_markets):
+            _prefetched_first_venue_market_at = min(_venue_created)
+        else:
+            _prefetched_first_venue_market_at = _FIRST_VENUE_MARKET_UNSET
 
         # Separate spread vs total contracts by source
         spread_contracts_by_source: dict[str, list] = {}

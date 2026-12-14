@@ -1788,7 +1788,10 @@ async def _plan_on_demand_fill(
         # (gotcha #35). Enqueueing here spends a worker to learn nothing.
         return {"enqueue": False, "reason": "beyond_retention_floor"}
 
-    if prefetched_first_venue_market_at is not FIRST_VENUE_MARKET_UNSET:
+    if (
+        prefetched_first_venue_market_at is None
+        or isinstance(prefetched_first_venue_market_at, datetime)
+    ):
         first_seen = prefetched_first_venue_market_at
     else:
         first_seen = (
