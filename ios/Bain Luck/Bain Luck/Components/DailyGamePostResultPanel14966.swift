@@ -51,17 +51,11 @@ struct DailyGamePostResultPanel14966<RodeoContent: View, ShowdownContent: View>:
                     showdownLink
                 }
             } else {
-                LazyVGrid(
-                    columns: [
-                        GridItem(.flexible(), spacing: 8, alignment: .top),
-                        GridItem(.flexible(), spacing: 8, alignment: .top),
-                    ],
-                    alignment: .leading,
-                    spacing: 8
-                ) {
+                HStack(alignment: .top, spacing: 8) {
                     rodeoLink
                     showdownLink
                 }
+                .fixedSize(horizontal: false, vertical: true)
             }
 
             if !isSignedIn {

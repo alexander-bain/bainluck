@@ -3,7 +3,7 @@ import SwiftUI
 /// Persists `"No thanks"` dismissal of the Slice 3 come-back reminder card for 3 days.
 final class DailyGameComeBackDismissStore15642: @unchecked Sendable {
     static let shared = DailyGameComeBackDismissStore15642()
-    static let dismissedUntilKey = "bainluck_daily_reminder_ask_dismissed_until_v1"
+    static let dismissedUntilStorageName = "com.bainluck.daily.dismissedUntil"
     static let cooldownDurationSeconds: TimeInterval = 3 * 24 * 60 * 60
 
     private let defaults: UserDefaults
@@ -15,7 +15,7 @@ final class DailyGameComeBackDismissStore15642: @unchecked Sendable {
 
     func isDismissed(now: Date = Date()) -> Bool {
         lock.lock()
-        let until = defaults.double(forKey: Self.dismissedUntilKey)
+        let until = defaults.double(forKey: Self.dismissedUntilStorageName)
         lock.unlock()
         guard until > 0 else { return false }
         return now.timeIntervalSince1970 < until
@@ -24,13 +24,13 @@ final class DailyGameComeBackDismissStore15642: @unchecked Sendable {
     func dismissForThreeDays(now: Date = Date()) {
         let until = now.addingTimeInterval(Self.cooldownDurationSeconds).timeIntervalSince1970
         lock.lock()
-        defaults.set(until, forKey: Self.dismissedUntilKey)
+        defaults.set(until, forKey: Self.dismissedUntilStorageName)
         lock.unlock()
     }
 
     func clearDismissal() {
         lock.lock()
-        defaults.removeObject(forKey: Self.dismissedUntilKey)
+        defaults.removeObject(forKey: Self.dismissedUntilStorageName)
         lock.unlock()
     }
 }
