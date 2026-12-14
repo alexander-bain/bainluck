@@ -609,11 +609,17 @@ async def swapped_score_twin_ids(
             )
         )
     ).all()
-    return {
-        int(row[0])
-        for row in rows
-        if scores_are_swapped(c_home, c_away, row[1], row[2])
-    }
+    out: set[int] = set()
+    for row in rows:
+        if isinstance(row, (tuple, list)) or hasattr(row, "_mapping"):
+            rid, r_home, r_away = row[0], row[1], row[2]
+        else:
+            rid = getattr(row, "id", None)
+            r_home = getattr(row, "home_score", None)
+            r_away = getattr(row, "away_score", None)
+        if rid is not None and int(rid) != canonical_id and scores_are_swapped(c_home, c_away, r_home, r_away):
+            out.add(int(rid))
+    return out
 
 
 def read_orientation_agrees(
