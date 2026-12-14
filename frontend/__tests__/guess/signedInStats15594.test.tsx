@@ -140,7 +140,8 @@ describe("#15594 — SignedInStatsPanel", () => {
       root.render(
         <SignedInStatsPanel
           isAuthenticated={false}
-          authLoading={false}
+          authLoading={true}
+          rememberedSignedIn={false}
           stats={null}
           loading={false}
           error={null}
@@ -155,11 +156,35 @@ describe("#15594 — SignedInStatsPanel", () => {
       );
     });
     const signInAsk = host.querySelector('[data-testid="results-sign-in-ask"]') as HTMLElement;
-    expect(signInAsk.className).toContain("h-[280px]");
+    expect(signInAsk.className).toContain("space-y-3");
+    expect(signInAsk.className).not.toContain("h-[280px]");
     expect(signInAsk.textContent).toContain("You, over time");
     expect(host.querySelector('[data-testid="results-sign-in-profile-line"]')?.textContent).toBe(
       "Add today's answers to your profile. Free.",
     );
+
+    await act(async () => {
+      root.render(
+        <SignedInStatsPanel
+          isAuthenticated={false}
+          authLoading={true}
+          rememberedSignedIn={true}
+          stats={null}
+          loading={false}
+          error={null}
+          signedOutAsk={{
+            visible: true,
+            dayPossessive: "today's",
+            authError: null,
+            onApple: jest.fn(),
+            onGoogle: jest.fn(),
+          }}
+        />,
+      );
+    });
+    const rememberedLoading = host.querySelector('[data-testid="signed-in-stats-loading"]') as HTMLElement;
+    expect(rememberedLoading).not.toBeNull();
+    expect(rememberedLoading.className).toContain("h-[280px]");
   });
 
   it("explains single-day/sparse stats cleanly without hiding or fabricating numbers", async () => {
@@ -276,6 +301,7 @@ describe("#15594 — SignedInStatsPanel", () => {
         <SignedInStatsPanel
           isAuthenticated={false}
           authLoading
+          rememberedSignedIn
           stats={null}
           loading={false}
           error={null}

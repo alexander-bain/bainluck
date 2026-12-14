@@ -64,6 +64,9 @@ const PENDING_GROUP_PREFIX = "bainluck_guess_group_v1:";
 const REPORTED_ENTRIES_PREFIX = "bainluck_guess_reported_v1:";
 const OWN_ENTRIES_PREFIX = "bainluck_guess_own_entries_v1:";
 const SAVED_SUBMISSIONS_PREFIX = "bainluck_guess_saved_sub_v1:";
+const LAST_AUTH_STATE_SLOT = "bainluck_guess_last_auth_v1";
+const PREVIOUSLY_SIGNED_IN_MARKER = "bainluck_previouslySignedIn";
+const BACKEND_SESSION_MARKER = "bainluck_backendAuth";
 const slotFor = (packId: string) => `${SLOT}:${packId}`;
 const pendingGroupSlotFor = (day: string) => `${PENDING_GROUP_PREFIX}${day.trim()}`;
 const reportedEntriesSlotFor = (day: string) => `${REPORTED_ENTRIES_PREFIX}${day.trim()}`;
@@ -696,5 +699,29 @@ export function saveSavedDailySubmission(day: string, record: SavedDailySubmissi
     window.localStorage.setItem(key, JSON.stringify(next));
   } catch {
     // Browser storage is best-effort; never block the results screen.
+  }
+}
+
+export function loadGuessLastSignedIn(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    const raw = window.localStorage.getItem(LAST_AUTH_STATE_SLOT);
+    if (raw === "in") return true;
+    if (raw === "out") return false;
+    return (
+      window.localStorage.getItem(PREVIOUSLY_SIGNED_IN_MARKER) === "true" ||
+      Boolean(window.localStorage.getItem(BACKEND_SESSION_MARKER))
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function saveGuessLastSignedIn(signedIn: boolean): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(LAST_AUTH_STATE_SLOT, signedIn ? "in" : "out");
+  } catch {
+    // Browser storage is best-effort.
   }
 }

@@ -188,6 +188,7 @@ import {
   hasAnsweredBetCheck,
   hasAnsweredSendNameAsk,
   loadGame,
+  loadGuessLastSignedIn,
   loadLastPlayerName,
   loadOrCreateDeviceDefaultPlayerName,
   loadOwnBoardEntryIds,
@@ -197,6 +198,7 @@ import {
   pickAvailableDefaultBoardName,
   saveBetCheckAnswer,
   saveGame,
+  saveGuessLastSignedIn,
   saveLastPlayerName,
   saveOwnBoardEntryId,
   saveReportedBoardEntryId,
@@ -2038,6 +2040,16 @@ export default function ChanceGame({
   const latestAuthRef = useRef(auth);
   latestAuthRef.current = auth;
   const authUserKey = auth?.isAuthenticated ? (auth.user?.uid || "signed-in") : null;
+  const [rememberedSignedIn, setRememberedSignedIn] = useState<boolean>(false);
+  useIsomorphicLayoutEffect(() => {
+    setRememberedSignedIn(loadGuessLastSignedIn());
+  }, []);
+  useEffect(() => {
+    if (!auth || !auth.isAuthAvailable || auth.isLoading) return;
+    const signedIn = Boolean(auth.isAuthenticated);
+    saveGuessLastSignedIn(signedIn);
+    setRememberedSignedIn(signedIn);
+  }, [auth, auth?.isAuthAvailable, auth?.isLoading, auth?.isAuthenticated]);
   const [hydratedFromAccount, setHydratedFromAccount] = useState(false);
   const [accountHydrateDone, setAccountHydrateDone] = useState(false);
   const [accountStreak, setAccountStreak] = useState<number>(0);
@@ -5610,8 +5622,8 @@ export default function ChanceGame({
             {boardContextLine}
           </p>
         )}
-        {!isLegacyPack && (
-          <div className="flex h-[20px] items-center px-1">
+        {!isLegacyPack && (auth?.isLoading ? rememberedSignedIn : Boolean(auth?.isAuthenticated)) && (
+          <div className="flex h-[20px] items-center px-1" data-testid="account-streak-slot">
             {auth?.isAuthenticated && accountStreak > 0 && (
               <p className="text-xs font-bold text-text-secondary" data-testid="account-daily-streak">
                 {accountStreak === 1 ? "1-day streak on your account." : `${accountStreak}-day streak on your account.`}
@@ -5772,6 +5784,7 @@ export default function ChanceGame({
                     !isLegacyPack &&
                     !signedOutAskBlockedByReminder,
                 )}
+                rememberedSignedIn={rememberedSignedIn}
                 statsDisabled={isLegacyPack}
                 stats={myStats}
                 loading={myStatsLoading}
@@ -5781,9 +5794,9 @@ export default function ChanceGame({
                   visible: Boolean(
                     auth &&
                       auth.isAuthAvailable &&
-                      !auth.isLoading &&
                       !auth.isAuthenticated &&
-                      !signedOutAskBlockedByReminder,
+                      !signedOutAskBlockedByReminder &&
+                      (!auth.isLoading || (!rememberedSignedIn && !isLegacyPack)),
                   ),
                   dayPossessive: isLegacyPack ? "this game's" : isToday ? "today's" : dayPossessive,
                   authError: auth?.authError ?? null,
