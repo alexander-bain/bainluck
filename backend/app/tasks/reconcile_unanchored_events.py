@@ -147,10 +147,11 @@ DISPOSITION_ANCHORED_NO_DUPLICATE = "ANCHORED_NO_DUPLICATE"
 DISPOSITION_ANCHORED_TWIN_UNSEEN = "ANCHORED_TWIN_UNSEEN"
 DISPOSITION_NO_CHANNEL = "NO_ANCHOR_CHANNEL"
 DISPOSITION_AWAITING = "AWAITING_ANCHOR"
-#: A collision loser tagged ``provenance:duplicate-of:<kept_id>``; counted
-#: separately so it is never reported as ``ANCHORED_NO_DUPLICATE`` and never
-#: drained by this id-keyed pass.
-DISPOSITION_COLLISION_DUPLICATE = "COLLISION_DUPLICATE"
+#: A row carrying ``provenance:duplicate-of:<kept_id>``; counted separately so
+#: it is never reported as ``ANCHORED_NO_DUPLICATE`` and never drained by this
+#: id-keyed pass. The tag has two writers today (the collision channel and hand
+#: corrections), which the census cannot tell apart.
+DISPOSITION_TAGGED_DUPLICATE = "TAGGED_DUPLICATE"
 
 #: The two dispositions the old single bucket collapsed into. Kept as a named pair
 #: rather than left implicit, because the ONE thing a reader must not do with the
@@ -187,7 +188,7 @@ def classify_row(row: Any) -> str:
     ``shadow_twin_count`` (rows that look like the same game and share NO id).
     """
     if _has_duplicate_of_tag(getattr(row, "event_tags", None)):
-        return DISPOSITION_COLLISION_DUPLICATE
+        return DISPOSITION_TAGGED_DUPLICATE
 
     ids = {col: getattr(row, col, None) for col in PROVIDER_ID_COLUMNS}
     anchored = any(v is not None for v in ids.values()) or bool(
@@ -295,15 +296,6 @@ _CENSUS_SQL = text(
                   OR (e.statpal_fixture_id IS NOT NULL
                       AND s.statpal_fixture_id IS NOT NULL
                       AND s.statpal_fixture_id = e.statpal_fixture_id)
-                  OR EXISTS (
-                       SELECT 1 FROM event_provider_anchors a1
-                         JOIN event_provider_anchors a2
-                           ON a2.source = a1.source
-                          AND a2.source_id = a1.source_id
-                          AND a2.id_kind = a1.id_kind
-                          AND a2.id_kind = 'game'
-                        WHERE a1.event_id = e.id AND a2.event_id = s.id
-                  )
                 )
            ) ELSE 0 END AS shadow_twin_count
       FROM events e
@@ -379,7 +371,7 @@ async def reconcile(
         DISPOSITION_ANCHORED_TWIN_UNSEEN: 0,
         DISPOSITION_NO_CHANNEL: 0,
         DISPOSITION_AWAITING: 0,
-        DISPOSITION_COLLISION_DUPLICATE: 0,
+        DISPOSITION_TAGGED_DUPLICATE: 0,
     }
     drained: list[dict[str, Any]] = []
     refused: list[dict[str, Any]] = []
@@ -593,7 +585,7 @@ class _Row:
         "id", "sport_id", "commence_time", "status", "home_team_name",
         "away_team_name", "event_tags", "external_id", "espn_id",
         "statpal_fixture_id", "twin_count", "shadow_twin_count",
-        "has_game_anchor", "game_anchors",
+        "has_game_anchor",
     )
 
     def __init__(self, mapping):

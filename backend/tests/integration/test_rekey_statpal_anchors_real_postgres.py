@@ -592,7 +592,7 @@ class TestAnchorTwinLookupScale15604:
 
         from app.tasks.reconcile_unanchored_events import (
             DISPOSITION_ANCHORED_NO_DUPLICATE,
-            DISPOSITION_COLLISION_DUPLICATE,
+            DISPOSITION_TAGGED_DUPLICATE,
             UNANCHORED_TAG,
             reconcile,
         )
@@ -641,7 +641,7 @@ class TestAnchorTwinLookupScale15604:
                     out = await reconcile(session, apply=False, limit=100)
                     assert out["reconciled"] == 0
                     assert out["census"][DISPOSITION_ANCHORED_NO_DUPLICATE] == 0
-                    assert out["census"][DISPOSITION_COLLISION_DUPLICATE] == 1
+                    assert out["census"][DISPOSITION_TAGGED_DUPLICATE] == 1
             finally:
                 await engine.dispose()
 

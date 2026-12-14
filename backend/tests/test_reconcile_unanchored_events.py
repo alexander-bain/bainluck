@@ -17,9 +17,9 @@ from app.tasks.reconcile_unanchored_events import (
     DISPOSITION_ANCHORED_NO_DUPLICATE,
     DISPOSITION_ANCHORED_TWIN_UNSEEN,
     DISPOSITION_AWAITING,
-    DISPOSITION_COLLISION_DUPLICATE,
     DISPOSITION_DRAINABLE,
     DISPOSITION_NO_CHANNEL,
+    DISPOSITION_TAGGED_DUPLICATE,
     UNANCHORED_TAG,
     classify_row,
     reconcile,
@@ -328,7 +328,7 @@ class TestGameAnchorsTwinLookup:
             espn_id="401816407",
             twin_count=1,
         )
-        assert classify_row(row) == DISPOSITION_COLLISION_DUPLICATE
+        assert classify_row(row) == DISPOSITION_TAGGED_DUPLICATE
 
     @pytest.mark.asyncio
     async def test_reconcile_counts_collision_duplicate_separately_and_never_drains(self):
@@ -349,7 +349,7 @@ class TestGameAnchorsTwinLookup:
         out = await reconcile(session, apply=True)
 
         assert out["reconciled"] == 0
-        assert out["census"][DISPOSITION_COLLISION_DUPLICATE] == 1
+        assert out["census"][DISPOSITION_TAGGED_DUPLICATE] == 1
         assert out["census"][DISPOSITION_ANCHORED_NO_DUPLICATE] == 0
         assert out["census"][DISPOSITION_ANCHORED_TWIN_UNSEEN] == 0
         assert out["drained"] == []
