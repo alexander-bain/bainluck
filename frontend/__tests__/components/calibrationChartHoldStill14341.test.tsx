@@ -53,11 +53,11 @@ describe("#14341 — CalibrationChart re-authors synchronously before paint on p
       } as DOMRect;
     };
     // Simulate a browser frame before any async ResizeObserver delivery fires.
-    globalThis.ResizeObserver = class IdleResizeObserver {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    } as unknown as typeof ResizeObserver;
+    globalThis.ResizeObserver = jest.fn(() => ({
+      observe() {},
+      unobserve() {},
+      disconnect() {},
+    })) as unknown as typeof ResizeObserver;
   });
 
   afterEach(() => {
