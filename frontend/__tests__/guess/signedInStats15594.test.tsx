@@ -446,4 +446,38 @@ describe("#15594 — SignedInStatsPanel", () => {
     );
     expect(rows).toEqual(["stats-topic-Sports", "stats-topic-Odd stuff"]);
   });
+
+  it("clamps the longest insight line (12-letter nickname, two-word topic, two-digit counts) to two lines", async () => {
+    await act(async () => {
+      root.render(
+        <SignedInStatsPanel
+          isAuthenticated
+          stats={{
+            available: true,
+            error: null,
+            days_played: 24,
+            current_streak: 8,
+            best_streak: 12,
+            best_score: 245,
+            average_score: 192,
+            accuracy_by_topic: {
+              "World Leaders": { hits: 32, cards: 48, earned_points: 600, max_points: 960, accuracy: 0.6667 },
+            },
+            recent_plays: [],
+            pure_luck_lead: { topic: "World Leaders", beat_days: 15, total_days: 24 },
+            slider_bias: { topic: "World Leaders", mean_points: 14.0, rounded_points: 14, direction: "high", cards: 24 },
+            friend_record: { nickname: "ChristopherX", wins: 12, games: 24 },
+          }}
+          loading={false}
+          error={null}
+        />,
+      );
+    });
+    const insight = host.querySelector('[data-testid="stats-insight-line"]') as HTMLElement | null;
+    expect(insight).not.toBeNull();
+    expect(insight?.className).toContain("line-clamp-2");
+    expect(insight?.textContent).toBe(
+      "On World Leaders your sliders run 14 points high. You have beaten ChristopherX 12 games out of 24.",
+    );
+  });
 });

@@ -959,7 +959,8 @@ async def test_me_stats_returns_slice5_comparisons_pure_luck_bias_and_friend_rec
             assert body["available"] is True
             assert body["days_played"] == 3
             assert body["accuracy_by_topic"]["Sports"]["accuracy"] == 1.0
-            assert body["accuracy_by_topic"]["Sports"]["all_accuracy"] == 0.5
+            assert body["accuracy_by_topic"]["Sports"]["all_accuracy"] is None
+            assert body["accuracy_by_topic"]["Sports"]["all_cards"] is None
             assert body["pure_luck_lead"] is not None
             assert body["pure_luck_lead"]["total_days"] == 3
             assert body["pure_luck_lead"]["beat_days"] == 3
@@ -982,7 +983,7 @@ async def test_me_stats_returns_slice5_comparisons_pure_luck_bias_and_friend_rec
 
 @pytest.mark.asyncio
 async def test_me_stats_all_topic_totals_uses_bounded_window_and_redis_cache(monkeypatch):
-    """Community topic totals on /me/stats only scan the 30-day PT window and reuse the Redis cache."""
+    """Community topic totals exclude reader, require >=5 other players, bound 30 PT days, and cache in Redis."""
     from datetime import timedelta
 
     engine, session_factory = _setup_sqlite_db()
@@ -994,8 +995,15 @@ async def test_me_stats_all_topic_totals_uses_bounded_window_and_redis_cache(mon
 
     with session_factory() as session:
         maya = User(firebase_uid="uid-cache-maya", email="maya@example.com", display_name="Maya")
-        devon = User(firebase_uid="uid-cache-devon", email="devon@example.com", display_name="Devon")
-        session.add_all([maya, devon])
+        others = [
+            User(
+                firebase_uid=f"uid-cache-other-{idx}",
+                email=f"other{idx}@example.com",
+                display_name=f"Player{idx}",
+            )
+            for idx in range(5)
+        ]
+        session.add_all([maya, *others])
         session.add(
             GuessDailyEdition(
                 day_pt=in_window_day,
@@ -1007,7 +1015,7 @@ async def test_me_stats_all_topic_totals_uses_bounded_window_and_redis_cache(mon
         )
         session.commit()
         uid_maya = int(maya.id)
-        uid_devon = int(devon.id)
+        other_ids = [int(u.id) for u in others]
 
         game_maya = GuessUserGame(
             user_id=uid_maya,
@@ -1019,27 +1027,32 @@ async def test_me_stats_all_topic_totals_uses_bounded_window_and_redis_cache(mon
             correct_count=5,
             cards_count=5,
         )
-        game_devon_recent = GuessUserGame(
-            user_id=uid_devon,
-            game_kind="daily",
-            day_pt=in_window_day,
-            client_game_id="devon-win",
-            edition_code=pack_today["code"],
-            score=0,
-            correct_count=0,
-            cards_count=5,
-        )
-        game_devon_stale = GuessUserGame(
-            user_id=uid_devon,
+        session.add(game_maya)
+        other_games = []
+        for idx, uid_other in enumerate(other_ids):
+            g = GuessUserGame(
+                user_id=uid_other,
+                game_kind="daily",
+                day_pt=in_window_day,
+                client_game_id=f"other-{idx}-win",
+                edition_code=pack_today["code"],
+                score=0,
+                correct_count=1 if idx < 2 else 0,
+                cards_count=2,
+            )
+            other_games.append(g)
+            session.add(g)
+        game_other_stale = GuessUserGame(
+            user_id=other_ids[0],
             game_kind="daily",
             day_pt=stale_day,
-            client_game_id="devon-stale",
+            client_game_id="other-stale",
             edition_code=pack_stale["code"],
             score=0,
             correct_count=0,
             cards_count=20,
         )
-        session.add_all([game_maya, game_devon_recent, game_devon_stale])
+        session.add(game_other_stale)
         session.flush()
 
         for i in range(5):
@@ -1062,31 +1075,35 @@ async def test_me_stats_all_topic_totals_uses_bounded_window_and_redis_cache(mon
                     points=20,
                 )
             )
-            session.add(
-                GuessUserAnswer(
-                    game_id=int(game_devon_recent.id),
-                    user_id=uid_devon,
-                    game_kind="daily",
-                    day_pt=in_window_day,
-                    card_index=i,
-                    card_id=f"c_d_{i}",
-                    card_kind="side",
-                    topic="Sports",
-                    categories_snapshot=[],
-                    guess_value=0,
-                    answer_value=1,
-                    abs_error=1.0,
-                    signed_bias=None,
-                    is_correct=False,
-                    points=0,
+        # 5 other players * 2 cards = 10 other cards (4 hits -> 0.40 other accuracy).
+        for idx, g_other in enumerate(other_games):
+            for c_idx in range(2):
+                hit = idx < 2
+                session.add(
+                    GuessUserAnswer(
+                        game_id=int(g_other.id),
+                        user_id=other_ids[idx],
+                        game_kind="daily",
+                        day_pt=in_window_day,
+                        card_index=c_idx,
+                        card_id=f"c_o_{idx}_{c_idx}",
+                        card_kind="side",
+                        topic="Sports",
+                        categories_snapshot=[],
+                        guess_value=1 if hit else 0,
+                        answer_value=1,
+                        abs_error=0.0 if hit else 1.0,
+                        signed_bias=None,
+                        is_correct=hit,
+                        points=20 if hit else 0,
+                    )
                 )
-            )
         # Stale >30d answers must NOT inflate all_cards or shift all_accuracy.
         for i in range(20):
             session.add(
                 GuessUserAnswer(
-                    game_id=int(game_devon_stale.id),
-                    user_id=uid_devon,
+                    game_id=int(game_other_stale.id),
+                    user_id=other_ids[0],
                     game_kind="daily",
                     day_pt=stale_day,
                     card_index=i,
@@ -1134,14 +1151,14 @@ async def test_me_stats_all_topic_totals_uses_bounded_window_and_redis_cache(mon
             r1 = await client.get("/api/guess/me/stats", headers={"Authorization": "Bearer tok-cache-maya"})
             assert r1.status_code == 200
             sports = r1.json()["accuracy_by_topic"]["Sports"]
-            assert sports["all_cards"] == 10  # 5 Maya + 5 Devon recent; 20 stale excluded
-            assert sports["all_accuracy"] == 0.5
+            assert sports["all_cards"] == 10  # 5 other players * 2 cards; Maya (5 hits) + 20 stale excluded
+            assert sports["all_accuracy"] == 0.4
             assert len(set_calls) == 1
             assert set_calls[0][1] == guess_routes._ALL_TOPIC_TOTALS_CACHE_TTL_S
 
-            # Verify cached entry overrides any subsequent DB query without scanning again.
+            # Verify cached entry overrides any subsequent DB query (after subtracting Maya's 5 hits / 5 cards / 1 player).
             cached_key = set_calls[0][0]
-            redis_store[cached_key] = json.dumps({"Sports": {"cards": 12, "hits": 9}})
+            redis_store[cached_key] = json.dumps({"Sports": {"cards": 17, "hits": 14, "players": 6}})
             r2 = await client.get("/api/guess/me/stats", headers={"Authorization": "Bearer tok-cache-maya"})
             assert r2.status_code == 200
             assert r2.json()["accuracy_by_topic"]["Sports"]["all_cards"] == 12
@@ -1150,6 +1167,270 @@ async def test_me_stats_all_topic_totals_uses_bounded_window_and_redis_cache(mon
     finally:
         app.dependency_overrides.clear()
         engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_me_stats_all_accuracy_requires_five_other_players_and_excludes_self(monkeypatch):
+    """all_accuracy is withheld alone or with 4 other players, and shown at 5 others excluding self."""
+    engine, session_factory = _setup_sqlite_db()
+    day = date(2025, 11, 15)
+    pack = _sample_pack(day.isoformat(), "pmin5")
+
+    with session_factory() as session:
+        maya = User(firebase_uid="uid-5p-maya", email="maya5p@example.com", display_name="Maya")
+        others = [
+            User(firebase_uid=f"uid-5p-o{i}", email=f"o{i}@example.com", display_name=f"Other{i}")
+            for i in range(5)
+        ]
+        session.add_all([maya, *others])
+        session.commit()
+        uid_maya = int(maya.id)
+        other_ids = [int(u.id) for u in others]
+
+        game_maya = GuessUserGame(
+            user_id=uid_maya,
+            game_kind="daily",
+            day_pt=day,
+            client_game_id="maya-5p",
+            edition_code=pack["code"],
+            score=200,
+            correct_count=5,
+            cards_count=5,
+        )
+        session.add(game_maya)
+        session.flush()
+        for i in range(5):
+            session.add(
+                GuessUserAnswer(
+                    game_id=int(game_maya.id),
+                    user_id=uid_maya,
+                    game_kind="daily",
+                    day_pt=day,
+                    card_index=i,
+                    card_id=f"c_m_{i}",
+                    card_kind="side",
+                    topic="Tech",
+                    categories_snapshot=[],
+                    guess_value=1,
+                    answer_value=1,
+                    abs_error=0.0,
+                    signed_bias=None,
+                    is_correct=True,
+                    points=20,
+                )
+            )
+        session.commit()
+
+    def _add_other_player(idx: int, hits: int, cards: int):
+        with session_factory() as session:
+            g = GuessUserGame(
+                user_id=other_ids[idx],
+                game_kind="daily",
+                day_pt=day,
+                client_game_id=f"other-5p-{idx}",
+                edition_code=pack["code"],
+                score=hits * 20,
+                correct_count=hits,
+                cards_count=cards,
+            )
+            session.add(g)
+            session.flush()
+            for c_idx in range(cards):
+                hit = c_idx < hits
+                session.add(
+                    GuessUserAnswer(
+                        game_id=int(g.id),
+                        user_id=other_ids[idx],
+                        game_kind="daily",
+                        day_pt=day,
+                        card_index=c_idx,
+                        card_id=f"c_o{idx}_{c_idx}",
+                        card_kind="side",
+                        topic="Tech",
+                        categories_snapshot=[],
+                        guess_value=1 if hit else 0,
+                        answer_value=1,
+                        abs_error=0.0 if hit else 1.0,
+                        signed_bias=None,
+                        is_correct=hit,
+                        points=20 if hit else 0,
+                    )
+                )
+            session.commit()
+
+    monkeypatch.setattr(guess_routes, "_get_async_rl_redis", lambda: None)
+    monkeypatch.setattr(
+        auth_deps,
+        "verify_id_token",
+        lambda token: {"uid": "uid-5p-maya"} if token == "tok-5p-maya" else None,
+    )
+
+    async def _override_db():
+        with session_factory() as session:
+            yield _SyncAsyncSession(session)
+
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[get_db_rw] = _override_db
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            # 1. Reader alone: withheld
+            r_alone = await client.get("/api/guess/me/stats", headers={"Authorization": "Bearer tok-5p-maya"})
+            assert r_alone.status_code == 200
+            tech_alone = r_alone.json()["accuracy_by_topic"]["Tech"]
+            assert tech_alone["all_accuracy"] is None
+            assert tech_alone["all_cards"] is None
+
+            # 2. Reader + 4 other players (8 other cards >= 5 cards, but < 5 other players): withheld
+            for idx in range(4):
+                _add_other_player(idx, hits=0, cards=2)
+            r_four = await client.get("/api/guess/me/stats", headers={"Authorization": "Bearer tok-5p-maya"})
+            assert r_four.status_code == 200
+            tech_four = r_four.json()["accuracy_by_topic"]["Tech"]
+            assert tech_four["all_accuracy"] is None
+            assert tech_four["all_cards"] is None
+
+            # 3. 5th other player (2 hits / 2 cards -> total 2 hits / 10 other cards = 0.2): shown, Maya's 5/5 excluded
+            _add_other_player(4, hits=2, cards=2)
+            r_five = await client.get("/api/guess/me/stats", headers={"Authorization": "Bearer tok-5p-maya"})
+            assert r_five.status_code == 200
+            tech_five = r_five.json()["accuracy_by_topic"]["Tech"]
+            assert tech_five["cards"] == 5
+            assert tech_five["accuracy"] == 1.0
+            assert tech_five["all_cards"] == 10
+            assert tech_five["all_accuracy"] == 0.2
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_me_stats_bounds_pure_luck_lead_and_friend_record_to_90_days(monkeypatch):
+    """Pure Luck lead and friend record scan only _LEADER_AND_FRIEND_WINDOW_DAYS (90 PT days)."""
+    from datetime import timedelta
+
+    engine, session_factory = _setup_sqlite_db()
+    today = date(2025, 11, 15)
+    old_days = [today - timedelta(days=95 + i) for i in range(4)]
+
+    with session_factory() as session:
+        maya = User(firebase_uid="uid-90d-maya", email="maya90@example.com", display_name="Maya")
+        session.add(maya)
+        session.commit()
+        uid_maya = int(maya.id)
+
+        for d in old_days:
+            pack = _sample_pack(d.isoformat(), f"p{d.strftime('%m%d')}")
+            session.add(
+                GuessDailyEdition(
+                    day_pt=d,
+                    edition_code=pack["code"],
+                    frozen_at=datetime(d.year, d.month, d.day, 8, 5, tzinfo=timezone.utc),
+                    pack_json=pack,
+                    source_snapshot=[],
+                )
+            )
+            maya_answers = [full_guess(c) for c in pack["cards"]]
+            sam_answers = [0 for _ in pack["cards"]]
+            m_entry = GuessGroupEntry(
+                day_pt=d,
+                group_code="grp90d",
+                nickname="Maya",
+                nickname_lower="maya",
+                answers=maya_answers,
+                step_times=[10, 10, 10],
+            )
+            s_entry = GuessGroupEntry(
+                day_pt=d,
+                group_code="grp90d",
+                nickname="Sam",
+                nickname_lower="sam",
+                answers=sam_answers,
+                step_times=[10, 10, 10],
+            )
+            session.add_all([m_entry, s_entry])
+            session.flush()
+            scored = score_answers(pack, maya_answers, [10, 10, 10])
+            game = GuessUserGame(
+                user_id=uid_maya,
+                game_kind="daily",
+                day_pt=d,
+                client_game_id=f"maya-90d-{d.isoformat()}",
+                edition_code=pack["code"],
+                board_entry_id=int(m_entry.id),
+                score=scored["points"],
+                correct_count=15,
+                cards_count=15,
+            )
+            session.add(game)
+            session.flush()
+            for idx, card in enumerate(pack["cards"]):
+                session.add(
+                    GuessUserAnswer(
+                        game_id=int(game.id),
+                        user_id=uid_maya,
+                        game_kind="daily",
+                        day_pt=d,
+                        card_index=idx,
+                        card_id=card["id"],
+                        card_kind=card["kind"],
+                        topic=str(card["topic"]),
+                        categories_snapshot=[],
+                        guess_value=maya_answers[idx],
+                        answer_value=int(card["answer"]),
+                        abs_error=0.0,
+                        signed_bias=None,
+                        is_correct=True,
+                        points=scored["card_points"][idx],
+                    )
+                )
+        session.commit()
+
+    monkeypatch.setattr(guess_routes, "_get_async_rl_redis", lambda: None)
+    monkeypatch.setattr(
+        auth_deps,
+        "verify_id_token",
+        lambda token: {"uid": "uid-90d-maya"} if token == "tok-90d-maya" else None,
+    )
+
+    async def _override_db():
+        with session_factory() as session:
+            yield _SyncAsyncSession(session)
+
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[get_db_rw] = _override_db
+
+    try:
+        assert guess_routes._LEADER_AND_FRIEND_WINDOW_DAYS == 90
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.get("/api/guess/me/stats", headers={"Authorization": "Bearer tok-90d-maya"})
+            assert resp.status_code == 200
+            body = resp.json()
+            assert body["days_played"] == 4
+            assert body["best_score"] is not None
+            assert body["pure_luck_lead"] is None
+            assert body["friend_record"] is None
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()
+
+
+def test_friend_record_keys_by_board_and_nickname_separately():
+    """Two different boards reusing the same friend nickname never merge into one friend record."""
+    from app.utils.guess_daily import _summarize_friend_record
+
+    d1 = date(2025, 11, 14)
+    d2 = date(2025, 11, 15)
+    # 2 games vs Sam on board grpa (1 win), plus 2 games vs another Sam on grpb (0 wins).
+    rec = _summarize_friend_record(
+        [
+            {"day_pt": d1, "group_code": "grpa", "nickname": "Sam", "my_points": 200, "opp_points": 150},
+            {"day_pt": d2, "group_code": "grpa", "nickname": "Sam", "my_points": 120, "opp_points": 160},
+            {"day_pt": d1, "group_code": "grpb", "nickname": "Sam", "my_points": 100, "opp_points": 150},
+            {"day_pt": d2, "group_code": "grpb", "nickname": "Sam", "my_points": 110, "opp_points": 140},
+        ]
+    )
+    assert rec == {"nickname": "Sam", "wins": 1, "games": 2}
 
 
 @pytest.mark.asyncio

@@ -396,7 +396,7 @@ export default function SignedInStatsPanel({
         </div>
 
         {hasInsightLine && (
-          <p className="shrink-0 text-xs leading-snug text-text-secondary" data-testid="stats-insight-line">
+          <p className="line-clamp-2 shrink-0 text-xs leading-snug text-text-secondary" data-testid="stats-insight-line">
             {sliderBias ? (
               <>
                 On {sliderBias.topic} your sliders run{" "}

@@ -3034,6 +3034,7 @@ PURE_LUCK_LEAD_MIN_DAYS = 3
 SLIDER_BIAS_MIN_CARDS = 5
 SLIDER_BIAS_MIN_ABS_POINTS = 2
 ALL_TOPIC_MIN_CARDS = 5
+ALL_TOPIC_MIN_OTHER_PLAYERS = 5
 FRIEND_RECORD_MIN_GAMES = 2
 _PLACEHOLDER_OPPONENT_RE = re.compile(r"^player\s+\d+$", re.IGNORECASE)
 
@@ -3073,7 +3074,7 @@ def _summarize_friend_record(
     if not friend_entries:
         return None
     seen_matchups: set[tuple[date, str, str]] = set()
-    by_friend: dict[str, dict[str, Any]] = {}
+    by_friend: dict[tuple[str, str], dict[str, Any]] = {}
     for item in friend_entries:
         group_code = str(item.get("group_code") or "").strip()
         raw_name = str(item.get("nickname") or "").strip()
@@ -3081,14 +3082,15 @@ def _summarize_friend_record(
         if not group_code or not raw_name or not isinstance(day_val, date):
             continue
         key = raw_name.lower()
+        board_key = group_code.lower()
         if key in {"you", "pure luck"} or _PLACEHOLDER_OPPONENT_RE.match(raw_name):
             continue
-        matchup_key = (day_val, group_code, key)
+        matchup_key = (day_val, board_key, key)
         if matchup_key in seen_matchups:
             continue
         seen_matchups.add(matchup_key)
         entry = by_friend.setdefault(
-            key,
+            (board_key, key),
             {
                 "nickname": raw_name,
                 "wins": 0,
@@ -3231,7 +3233,13 @@ def summarize_user_game_stats(
             all_row = all_topic_totals[topic]
             all_cards = int(all_row.get("cards") or 0)
             all_hits = int(all_row.get("hits") or 0)
-            if all_cards >= ALL_TOPIC_MIN_CARDS and all_cards > cards:
+            all_players = all_row.get("players")
+            if (
+                all_players is not None
+                and int(all_players) >= ALL_TOPIC_MIN_OTHER_PLAYERS
+                and all_cards >= ALL_TOPIC_MIN_CARDS
+                and all_cards > 0
+            ):
                 bucket["all_accuracy"] = round(all_hits / all_cards, 4)
                 bucket["all_cards"] = all_cards
         if topic in bias_totals:

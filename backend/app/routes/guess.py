@@ -117,8 +117,9 @@ _PUBLIC_BOARD_CACHE_PREFIX = "guess_pub:board:v3:"
 _EXAMPLES_CACHE_TTL_S = 600
 _EXAMPLES_CACHE_PREFIX = "guess_pub:examples:v1:"
 _ALL_TOPIC_TOTALS_CACHE_TTL_S = 300
-_ALL_TOPIC_TOTALS_CACHE_PREFIX = "guess_pub:all_topic_totals:v1:"
+_ALL_TOPIC_TOTALS_CACHE_PREFIX = "guess_pub:all_topic_totals:v2:"
 _ALL_TOPIC_TOTALS_WINDOW_DAYS = 30
+_LEADER_AND_FRIEND_WINDOW_DAYS = 90
 
 # Process-local cache of `(day_key, salt, from_redis)` plus bounded in-memory
 # fallbacks when Redis is unavailable (never logged or returned to clients).
@@ -958,8 +959,8 @@ async def _load_all_topic_totals(
                 parsed = json.loads(decoded)
                 if isinstance(parsed, dict):
                     return parsed
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("guess_stats_all_topic_totals_cache_read_failed err=%s", type(exc).__name__)
 
     bind = db.get_bind()
     dialect_name = getattr(getattr(bind, "dialect", None), "name", "")
@@ -973,9 +974,8 @@ async def _load_all_topic_totals(
 
     # #15642 Slice 5 ("each topic against everyone"): community-wide Daily topic
     # totals over a bounded 30-day Pacific window (`all_accuracy` / `all_cards` in
-    # `/me/stats`). Intentionally omits `user_id` so the signed-in player's accuracy
-    # compares against everyone; `summarize_user_game_stats` omits `all_accuracy`
-    # unless `all_cards >= ALL_TOPIC_MIN_CARDS` and `all_cards > user_cards`.
+    # `/me/stats`). Also counts distinct users per topic so `/me/stats` can exclude
+    # the reader and require at least 5 other players before showing "all".
     topic_rows = (
         await db.execute(
             select(
@@ -996,6 +996,7 @@ async def _load_all_topic_totals(
                         else_=0,
                     )
                 ),
+                func.count(func.distinct(GuessUserAnswer.user_id)),
             )
             .where(
                 GuessUserAnswer.game_kind == "daily",
@@ -1006,11 +1007,12 @@ async def _load_all_topic_totals(
     ).all()
 
     totals: dict[str, dict[str, int]] = {}
-    for raw_topic, total_cards, total_hits in topic_rows:
+    for raw_topic, total_cards, total_hits, player_count in topic_rows:
         t_name = str(raw_topic or "Other").strip() or "Other"
-        bucket = totals.setdefault(t_name, {"cards": 0, "hits": 0})
+        bucket = totals.setdefault(t_name, {"cards": 0, "hits": 0, "players": 0})
         bucket["cards"] += int(total_cards or 0)
         bucket["hits"] += int(total_hits or 0)
+        bucket["players"] += int(player_count or 0)
 
     if redis_cli is not None:
         try:
@@ -1022,8 +1024,8 @@ async def _load_all_topic_totals(
                 ),
                 timeout=1.0,
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("guess_stats_all_topic_totals_cache_write_failed err=%s", type(exc).__name__)
     if dialect_name != "sqlite":
         if len(_ALL_TOPIC_TOTALS_MEM_CACHE) > 8:
             _ALL_TOPIC_TOTALS_MEM_CACHE.clear()
@@ -1082,15 +1084,48 @@ async def get_my_guess_stats(
     friend_entries: list[dict] = []
 
     if daily_games:
-        all_topic_totals = await _load_all_topic_totals(db, today=today)
+        global_topic_totals = await _load_all_topic_totals(db, today=today)
+        totals_cutoff = today - timedelta(days=_ALL_TOPIC_TOTALS_WINDOW_DAYS - 1)
+        own_window_totals: dict[str, list[int]] = {}
+        for ans in answers:
+            if ans.day_pt is None or ans.day_pt < totals_cutoff:
+                continue
+            t_name = str(ans.topic or "Other").strip() or "Other"
+            own_bucket = own_window_totals.setdefault(t_name, [0, 0])
+            own_bucket[0] += 1
+            is_hit = (
+                bool(ans.is_correct)
+                if ans.is_correct is not None
+                else int(ans.points or 0) > 0
+            )
+            if is_hit:
+                own_bucket[1] += 1
+        for t_name, row in global_topic_totals.items():
+            own_c, own_h = own_window_totals.get(t_name, [0, 0])
+            other_c = max(0, int(row.get("cards") or 0) - own_c)
+            other_h = max(0, int(row.get("hits") or 0) - own_h)
+            other_p = max(0, int(row.get("players") or 0) - (1 if own_c > 0 else 0))
+            all_topic_totals[t_name] = {
+                "cards": other_c,
+                "hits": other_h,
+                "players": other_p,
+            }
 
-        played_days = sorted({row.day_pt for row in daily_games})
-        editions = list(
-            (
-                await db.scalars(
-                    select(GuessDailyEdition).where(GuessDailyEdition.day_pt.in_(played_days))
-                )
-            ).all()
+        recent_cutoff = today - timedelta(days=_LEADER_AND_FRIEND_WINDOW_DAYS - 1)
+        recent_games = [row for row in daily_games if row.day_pt >= recent_cutoff]
+        played_days = sorted({row.day_pt for row in recent_games})
+        editions = (
+            list(
+                (
+                    await db.scalars(
+                        select(GuessDailyEdition).where(
+                            GuessDailyEdition.day_pt.in_(played_days)
+                        )
+                    )
+                ).all()
+            )
+            if played_days
+            else []
         )
         for ed in editions:
             if isinstance(ed.pack_json, dict):
@@ -1098,7 +1133,7 @@ async def get_my_guess_stats(
 
         entry_ids = [
             int(row.board_entry_id)
-            for row in daily_games
+            for row in recent_games
             if row.board_entry_id is not None
         ]
         if entry_ids:
