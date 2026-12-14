@@ -239,9 +239,16 @@ def draw_first_200_searches(
     return drawn_items, stats
 
 
-def load_catalog_snapshot_items(catalog_dir: Path) -> list[dict[str, Any]]:
-    """Load deduplicated market/event records from a local public catalog snapshot dir."""
+def load_catalog_snapshot_items(
+    catalog_dir: Path,
+) -> tuple[list[dict[str, Any]], int]:
+    """Load deduplicated market/event records from a local public catalog snapshot dir.
+
+    Returns ``(items, skipped_files)`` where ``skipped_files`` counts any ``*.json``
+    snapshot file that could not be read or parsed.
+    """
     items_by_key: dict[tuple[str, str], dict[str, Any]] = {}
+    skipped_files = 0
 
     def _add_record(
         kind: str,
@@ -274,6 +281,7 @@ def load_catalog_snapshot_items(catalog_dir: Path) -> list[dict[str, Any]]:
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
+            skipped_files += 1
             continue
         rows: list[Any] = []
         if isinstance(payload, dict):
@@ -323,50 +331,244 @@ def load_catalog_snapshot_items(catalog_dir: Path) -> list[dict[str, Any]]:
                     volume=float(row.get("volume") or 0.0),
                 )
 
-    return list(items_by_key.values())
+    return list(items_by_key.values()), skipped_files
 
 
 def _tokenize(text: str) -> list[str]:
     return _TOKEN_RE.findall((text or "").lower())
 
 
-def score_offline_candidates(
+def _snapshot_item_to_orm_row(item: Mapping[str, Any]) -> Any:
+    """Build a lightweight ORM-shaped Event or FuturesMarket from a snapshot item."""
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+
+    from app.models.models import Event, Sport
+
+    now = datetime.now(timezone.utc)
+    if item["kind"] == "event":
+        parts = [p.strip() for p in str(item.get("title") or "").split("@", 1)]
+        away = parts[0] if len(parts) == 2 else str(item.get("title") or "")
+        home = parts[1] if len(parts) == 2 else str(item.get("title") or "")
+        sport_key = str(item.get("category") or "sports")
+        sport = Sport(
+            id=1,
+            key=sport_key,
+            name=str(item.get("subtitle") or sport_key),
+            group="Sports",
+            active=True,
+        )
+        ev = Event(
+            id=int(item["id"]) if str(item["id"]).isdigit() else hash(item["id"]) & 0x7FFFFFFF,
+            sport_id=1,
+            away_team_name=away,
+            home_team_name=home,
+            commence_time=now + timedelta(days=1),
+            status="scheduled",
+        )
+        ev.sport = sport
+        return ev
+
+    mid = int(item["id"]) if str(item["id"]).isdigit() else hash(item["id"]) & 0x7FFFFFFF
+    outcomes = [
+        SimpleNamespace(
+            id=mid * 10 + idx + 1,
+            name=o,
+            probability=0.5,
+            current_probability=0.5,
+            opening_probability=0.5,
+            is_winner=None,
+            price=0.5,
+            probability_change_24h=None,
+            american_odds=None,
+            current_american_odds=None,
+            current_yes_ask=None,
+            current_yes_bid=None,
+            rank=None,
+            sort_order=idx + 1,
+            external_id=f"leg-{mid}-{idx + 1}",
+            last_updated=None,
+            calibration_probability=None,
+            volume=None,
+            price_changed_at=None,
+            resolution_source=None,
+        )
+        for idx, o in enumerate(item.get("outcomes") or ["Yes", "No"])
+    ]
+    return SimpleNamespace(
+        id=mid,
+        name=str(item.get("title") or ""),
+        external_id=f"snap-{mid}",
+        llm_sport_category=str(item.get("category") or "culture"),
+        category=str(item.get("category") or "culture"),
+        market_tier=5,
+        market_type="duel",
+        sport=None,
+        sport_id=None,
+        source=str(item.get("subtitle") or "snapshot"),
+        volume=float(item.get("volume") or 0.0),
+        status="open",
+        resolution_date=(now + timedelta(days=30)).date(),
+        updated_at=now,
+        canonical_market_key=None,
+        image_url=None,
+        hook_description=None,
+        group_id=None,
+        event_id=None,
+        mutually_exclusive=True,
+        outcomes=outcomes,
+    )
+
+
+async def run_served_search_on_snapshot(
     query: str,
     catalog_items: Sequence[Mapping[str, Any]],
     *,
-    limit: int = 6,
+    limit: int = 5,
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Run ``app.routes.events.search_events`` offline against the catalog snapshot.
+
+    Returns ``(served_cards[:limit], served_first_card_id)``.
+    """
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from app.routes import events as events_route
+
+    q_norm = normalize_search_key(query)
+    q_tokens = [t for t in _tokenize(q_norm) if len(t) >= 2]
+    if not q_tokens:
+        return [], None
+
+    matched_events = []
+    matched_futures = []
+    items_by_card_id: dict[str, Mapping[str, Any]] = {}
+    for item in catalog_items:
+        card_id = f"{item['kind']}:{item['id']}"
+        items_by_card_id[card_id] = item
+        hay = (
+            f"{item.get('title') or ''} {item.get('subtitle') or ''} "
+            f"{' '.join(str(o) for o in (item.get('outcomes') or []))}"
+        ).lower()
+        if any(tok in hay for tok in q_tokens):
+            orm_row = _snapshot_item_to_orm_row(item)
+            if item["kind"] == "event":
+                matched_events.append(orm_row)
+            else:
+                matched_futures.append(orm_row)
+
+    def _make_result(rows=None, scalars=None, grouped=None):
+        res = MagicMock()
+        vals = list(scalars if scalars is not None else (rows or []))
+        res.scalars.return_value.all.return_value = vals
+        res.scalars.return_value.unique.return_value.all.return_value = vals
+        res.scalars.return_value.first.return_value = None
+        res.fetchall.return_value = []
+        res.all.return_value = list(grouped or [])
+        res.scalar.return_value = len(matched_events)
+        res.scalar_one_or_none.return_value = None
+        res.first.return_value = None
+        res.mappings.return_value.all.return_value = []
+        return res
+
+    async def _execute(stmt, *a, **k):
+        low = str(stmt).lower()
+        if "count(" in low and "futures_markets" not in low:
+            if matched_events:
+                sp = matched_events[0].sport
+                return _make_result(grouped=[(sp.key, sp.name, len(matched_events))])
+            return _make_result()
+        if "futures_markets" in low and low.lstrip().startswith("select futures_markets.id,"):
+            return _make_result(scalars=matched_futures[:200])
+        if "futures_markets" in low or "odds_snapshots" in low or "teams" in low or "is_duplicate_of" in low:
+            return _make_result()
+        if "from events" in low:
+            return _make_result(rows=matched_events[:100])
+        return _make_result()
+
+    fake_db = AsyncMock()
+    fake_db.execute = AsyncMock(side_effect=_execute)
+    fake_db.begin_nested = AsyncMock(return_value=AsyncMock())
+    fake_db.scalar = AsyncMock(return_value=False)
+
+    rc = MagicMock()
+    rc.get.return_value = None
+
+    with (
+        patch("app.tasks.redis_state.get_redis_client", return_value=rc),
+        patch("app.routes.events._load_gei_percentiles", new=AsyncMock(return_value={})),
+        patch("app.routes.events._build_team_lookup", new=AsyncMock(return_value={})),
+        patch("app.routes.events.folded_probability_sources_batch", new=AsyncMock(return_value={})),
+        patch("app.utils.proven_duplicates.folded_card_numbers_batch", new=AsyncMock(return_value=({}, {}))),
+        patch("app.routes.events._record_trending", new=MagicMock()),
+    ):
+        try:
+            payload = await events_route.search_events(
+                request=MagicMock(),
+                response=MagicMock(),
+                q=query,
+                sport=None,
+                tags=None,
+                page=1,
+                per_page=25,
+                days_back=30,
+                include_upcoming=True,
+                debug_timing=False,
+                db=fake_db,
+                current_user=None,
+            )
+        except Exception:  # noqa: BLE001
+            payload = {}
+
+    served_cards: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for ev in (payload.get("results") or [])[:limit]:
+        cid = f"event:{ev.get('id')}"
+        if cid in items_by_card_id and cid not in seen_ids:
+            seen_ids.add(cid)
+            served_cards.append(dict(items_by_card_id[cid]))
+    for fut in payload.get("futures") or []:
+        if len(served_cards) >= limit:
+            break
+        cid = f"market:{fut.get('id')}"
+        if cid in items_by_card_id and cid not in seen_ids:
+            seen_ids.add(cid)
+            served_cards.append(dict(items_by_card_id[cid]))
+    for fam in payload.get("futures_families") or []:
+        if len(served_cards) >= limit:
+            break
+        headline = fam.get("headline")
+        if isinstance(headline, Mapping):
+            cid = f"market:{headline.get('id')}"
+            if cid in items_by_card_id and cid not in seen_ids:
+                seen_ids.add(cid)
+                served_cards.append(dict(items_by_card_id[cid]))
+
+    first_card_id = (
+        f"{served_cards[0]['kind']}:{served_cards[0]['id']}" if served_cards else None
+    )
+    return served_cards[:limit], first_card_id
+
+
+def wide_lookup_candidates(
+    query: str,
+    catalog_items: Sequence[Mapping[str, Any]],
+    *,
+    limit: int = 5,
 ) -> list[dict[str, Any]]:
-    """Build up to 6 unlabelled cards mixing served-style matches + wide catalog matches."""
+    """Wide catalog lookup (partial token overlap + prefix hits) for the 6-card mix."""
     q_norm = normalize_search_key(query)
     q_tokens = set(_tokenize(q_norm))
     if not q_tokens:
         return []
 
-    served_scored: list[tuple[float, Mapping[str, Any]]] = []
     wide_scored: list[tuple[float, Mapping[str, Any]]] = []
-
     for item in catalog_items:
         title = str(item.get("title") or "")
         title_l = title.lower()
         outcomes_l = " ".join(str(o) for o in (item.get("outcomes") or [])).lower()
         subtitle_l = str(item.get("subtitle") or "").lower()
+        all_tokens = set(_tokenize(f"{title_l} {outcomes_l} {subtitle_l}"))
 
-        title_tokens = set(_tokenize(title_l))
-        outcome_tokens = set(_tokenize(outcomes_l))
-        all_tokens = title_tokens | outcome_tokens | set(_tokenize(subtitle_l))
-
-        # Served-style: exact substring in title/outcomes or full token coverage in title
-        served_score = 0.0
-        if q_norm in title_l:
-            served_score += 10.0 + (2.0 if title_l.startswith(q_norm) else 0.0)
-        elif q_norm in outcomes_l:
-            served_score += 7.0
-        elif q_tokens <= title_tokens:
-            served_score += 5.0
-        if served_score > 0:
-            served_scored.append((served_score + min(float(item.get("volume") or 0.0), 1e7) * 1e-8, item))
-
-        # Wide catalog lookup: partial token overlap + substring/prefix hits across all fields
         overlap = len(q_tokens & all_tokens)
         prefix_hits = sum(
             1 for qt in q_tokens if len(qt) >= 3 and any(at.startswith(qt) for at in all_tokens)
@@ -377,16 +579,25 @@ def score_offline_candidates(
         if wide_score > 0:
             wide_scored.append((wide_score + min(float(item.get("volume") or 0.0), 1e7) * 1e-8, item))
 
-    served_scored.sort(key=lambda pair: -pair[0])
     wide_scored.sort(key=lambda pair: -pair[0])
+    return [dict(item) for _score, item in wide_scored[:limit]]
 
+
+def mix_served_and_wide_cards(
+    query: str,
+    served_cards: Sequence[Mapping[str, Any]],
+    wide_cards: Sequence[Mapping[str, Any]],
+    *,
+    limit: int = 6,
+) -> list[dict[str, Any]]:
+    """Mix first-5 served cards + first-5 wide-lookup cards into up to 6 unlabelled cards."""
+    q_norm = normalize_search_key(query)
     pool_by_key: dict[tuple[str, str], Mapping[str, Any]] = {}
-    for _score, item in served_scored[:5]:
+    for item in list(served_cards)[:5]:
         pool_by_key[(str(item["kind"]), str(item["id"]))] = item
-    for _score, item in wide_scored[:5]:
+    for item in list(wide_cards)[:5]:
         pool_by_key[(str(item["kind"]), str(item["id"]))] = item
 
-    # Mix deterministically without source labels
     mixed = sorted(
         pool_by_key.values(),
         key=lambda item: _order_digest(
@@ -413,9 +624,10 @@ def score_search_eval_grades(
     items: Sequence[Mapping[str, Any]],
     grades: Sequence[Mapping[str, Any]],
     *,
+    first_card_by_item: Mapping[str, str | None] | None = None,
     include_held_back: bool = True,
 ) -> dict[str, Any]:
-    """Call 363 Rule 10: per-group totals + count-weighted headline (no query text)."""
+    """Call 363 Rules 8 & 10: derive right_first/wrong_first/nothing_shown at score time."""
     grade_by_key = {str(g.get("item_key")): g for g in grades}
     per_group: dict[str, dict[str, int]] = {}
     weighted = {"right_first": 0, "wrong_first": 0, "nothing_shown": 0, "unclear": 0, "total_weight": 0}
@@ -432,13 +644,28 @@ def score_search_eval_grades(
             group_name,
             {"graded": 0, "right_first": 0, "wrong_first": 0, "nothing_shown": 0, "unclear": 0},
         )
-        verdict = str(g.get("verdict") or "")
+        answer = str(g.get("answer") or "")
+        chosen_card_id = g.get("chosen_card_id")
+        first_card_id = (
+            first_card_by_item.get(item_key)
+            if first_card_by_item is not None
+            else item.get("served_first_card_id")
+        )
+
+        if answer == "unclear":
+            verdict = "unclear"
+        elif first_card_id is None:
+            verdict = "nothing_shown"
+        elif answer == "pick" and chosen_card_id and first_card_id == chosen_card_id:
+            verdict = "right_first"
+        else:
+            verdict = "wrong_first"
+
         weight = max(1, int(item.get("count") or 1))
         bucket["graded"] += 1
+        bucket[verdict] += 1
         weighted["total_weight"] += weight
-        if verdict in ("right_first", "wrong_first", "nothing_shown", "unclear"):
-            bucket[verdict] += 1
-            weighted[verdict] += weight
+        weighted[verdict] += weight
 
     return {
         "per_group": per_group,

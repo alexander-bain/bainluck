@@ -23,9 +23,11 @@ from app.utils.search_eval_batch import (
     SEARCH_EVAL_SURFACE,
     draw_first_200_searches,
     load_catalog_snapshot_items,
+    mix_served_and_wide_cards,
     passes_search_pii_screen,
-    score_offline_candidates,
+    run_served_search_on_snapshot,
     score_search_eval_grades,
+    wide_lookup_candidates,
 )
 
 
@@ -115,7 +117,8 @@ def test_pii_screen_and_stratified_200_draw():
     assert set(stats["manifest"][0].keys()) == {"draw_index", "group", "holdout", "count_band"}
 
 
-def test_offline_catalog_and_unlabelled_six_card_mixer(tmp_path: Path):
+@pytest.mark.asyncio
+async def test_offline_catalog_served_search_and_unlabelled_six_card_mixer(tmp_path: Path):
     catalog_dir = tmp_path / "catalog"
     catalog_dir.mkdir()
     (catalog_dir / "events-faceted-page-0001.json").write_text(
@@ -151,17 +154,22 @@ def test_offline_catalog_and_unlabelled_six_card_mixer(tmp_path: Path):
         ),
         encoding="utf-8",
     )
-    items = load_catalog_snapshot_items(catalog_dir)
+    (catalog_dir / "corrupt-page.json").write_text("{bad json", encoding="utf-8")
+    items, skipped = load_catalog_snapshot_items(catalog_dir)
     assert len(items) == 9
+    assert skipped == 1
 
-    cards = score_offline_candidates("Alpha Hawks", items, limit=6)
-    assert len(cards) == 6
+    served_cards, first_id = await run_served_search_on_snapshot("Alpha Hawks", items, limit=5)
+    assert first_id is not None
+    wide_cards = wide_lookup_candidates("Alpha Hawks", items, limit=5)
+    cards = mix_served_and_wide_cards("Alpha Hawks", served_cards, wide_cards, limit=6)
+    assert 5 <= len(cards) <= 6
     for c in cards:
         assert "source_ranker" not in c
         assert set(c.keys()) == {"card_id", "kind", "id", "title", "subtitle", "category", "outcomes"}
 
 
-def test_loader_dry_run_never_prints_query_text(tmp_path: Path, capsys):
+def test_loader_dry_run_never_prints_query_text_and_refuses_apply_on_skipped(tmp_path: Path, capsys):
     log_path = tmp_path / "log.json"
     log_path.write_text(json.dumps({"queries": _synthetic_pool()}), encoding="utf-8")
     catalog_dir = tmp_path / "catalog"
@@ -170,6 +178,7 @@ def test_loader_dry_run_never_prints_query_text(tmp_path: Path, capsys):
         json.dumps({"futures": [{"market_id": 3001, "title": "Made up repeated hit 000", "outcomes": ["Yes"]}]}),
         encoding="utf-8",
     )
+    (catalog_dir / "broken.json").write_text("{not valid json", encoding="utf-8")
     manifest_out = tmp_path / "manifest.json"
     rc = loader_main(
         [
@@ -189,34 +198,59 @@ def test_loader_dry_run_never_prints_query_text(tmp_path: Path, capsys):
     assert parsed["mode"] == "dry_run"
     assert parsed["drawn_total"] == 200
     assert parsed["pii_skipped"] == 3
+    assert parsed["catalog_files_skipped"] == 1
     assert manifest_out.is_file()
 
+    # --apply must refuse when any snapshot file was skipped
+    rc_apply = loader_main(
+        [
+            "--search-log",
+            str(log_path),
+            "--catalog",
+            str(catalog_dir),
+            "--apply",
+        ]
+    )
+    assert rc_apply == 2
+
+    (catalog_dir / "broken.json").unlink()
     snapshot_payload, _ = build_search_eval_snapshot_payload(
         search_log_path=log_path, catalog_dir=catalog_dir
     )
     assert snapshot_payload["surface"] == SEARCH_EVAL_SURFACE
     assert snapshot_payload["slate_id"] == SEARCH_EVAL_SLATE_ID
+    assert snapshot_payload["summary"]["catalog_files_skipped"] == 0
 
 
-def test_scoring_outputs_per_group_and_weighted_headline():
+def test_scoring_derives_verdicts_from_owner_picks_for_any_search():
     items = [
-        {"item_key": "1", "group": "top_20", "holdout": False, "count": 100},
-        {"item_key": "2", "group": "zero_result_single", "holdout": True, "count": 1},
+        {"item_key": "1", "group": "top_20", "holdout": False, "count": 100, "served_first_card_id": "market:10"},
+        {"item_key": "2", "group": "repeated_hit", "holdout": False, "count": 5, "served_first_card_id": "market:99"},
+        {"item_key": "3", "group": "zero_result_single", "holdout": True, "count": 1, "served_first_card_id": None},
     ]
     grades = [
-        {"item_key": "1", "verdict": "right_first"},
-        {"item_key": "2", "verdict": "nothing_shown"},
+        {"item_key": "1", "answer": "pick", "chosen_card_id": "market:10"},
+        {"item_key": "2", "answer": "pick", "chosen_card_id": "market:20"},
+        {"item_key": "3", "answer": "nothing_fits", "chosen_card_id": None},
     ]
+    # Score today's served search
     res = score_search_eval_grades(items, grades, include_held_back=True)
     assert res["per_group"]["top_20"]["right_first"] == 1
+    assert res["per_group"]["repeated_hit"]["wrong_first"] == 1
     assert res["per_group"]["zero_result_single"]["nothing_shown"] == 1
     assert res["weighted_headline"]["right_first"] == 100
+    assert res["weighted_headline"]["wrong_first"] == 5
     assert res["weighted_headline"]["nothing_shown"] == 1
-    assert res["weighted_headline"]["total_weight"] == 101
+    assert res["weighted_headline"]["total_weight"] == 106
 
-    res_no_hold = score_search_eval_grades(items, grades, include_held_back=False)
-    assert "zero_result_single" not in res_no_hold["per_group"]
-    assert res_no_hold["weighted_headline"]["total_weight"] == 100
+    # Same 200 answers score a challenger search differently
+    challenger_first = {"1": "market:10", "2": "market:20", "3": "market:30"}
+    res_chal = score_search_eval_grades(
+        items, grades, first_card_by_item=challenger_first, include_held_back=False
+    )
+    assert res_chal["per_group"]["repeated_hit"]["right_first"] == 1
+    assert "zero_result_single" not in res_chal["per_group"]
+    assert res_chal["weighted_headline"]["right_first"] == 105
 
 
 @pytest.mark.asyncio
@@ -257,6 +291,18 @@ async def test_search_eval_routes_enforce_owner_only(monkeypatch):
                 batch_id=SEARCH_EVAL_SLATE_ID, request=req, db=fake_db
             )
         assert exc3.value.status_code == 403
+
+        with pytest.raises(HTTPException) as exc_deck:
+            await admin_ranking_eval.get_grade_deck(
+                request=req, surface=SEARCH_EVAL_SURFACE, db=fake_db
+            )
+        assert exc_deck.value.status_code == 403
+
+        with pytest.raises(HTTPException) as exc_pair:
+            await admin_ranking_eval.get_pair(
+                request=req, surface=SEARCH_EVAL_SURFACE, db=fake_db
+            )
+        assert exc_pair.value.status_code == 403
 
     # Labeler and admin accounts must also be rejected (403)
     for non_owner_role in ("labeler", "admin"):

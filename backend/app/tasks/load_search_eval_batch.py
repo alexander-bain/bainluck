@@ -26,11 +26,13 @@ from app.utils.search_eval_batch import (
     SEARCH_EVAL_SURFACE,
     draw_first_200_searches,
     load_catalog_snapshot_items,
-    score_offline_candidates,
+    mix_served_and_wide_cards,
+    run_served_search_on_snapshot,
+    wide_lookup_candidates,
 )
 
 
-def build_search_eval_snapshot_payload(
+async def _build_search_eval_snapshot_payload_async(
     *,
     search_log_path: Path,
     catalog_dir: Path,
@@ -39,7 +41,7 @@ def build_search_eval_snapshot_payload(
     raw_log = json.loads(search_log_path.read_text(encoding="utf-8"))
     rows = raw_log.get("queries") if isinstance(raw_log, dict) else raw_log
     drawn_items, stats = draw_first_200_searches(rows or [])
-    catalog_items = load_catalog_snapshot_items(catalog_dir)
+    catalog_items, skipped_files = load_catalog_snapshot_items(catalog_dir)
 
     candidates: list[dict[str, Any]] = []
     served_order: list[str] = []
@@ -47,7 +49,13 @@ def build_search_eval_snapshot_payload(
     zero_card_items = 0
 
     for item in drawn_items:
-        cards = score_offline_candidates(item["query"], catalog_items, limit=6)
+        served_cards, served_first_card_id = await run_served_search_on_snapshot(
+            item["query"], catalog_items, limit=5
+        )
+        wide_cards = wide_lookup_candidates(item["query"], catalog_items, limit=5)
+        cards = mix_served_and_wide_cards(
+            item["query"], served_cards, wide_cards, limit=6
+        )
         cards_total += len(cards)
         if not cards:
             zero_card_items += 1
@@ -61,6 +69,7 @@ def build_search_eval_snapshot_payload(
                 "count_band": item["count_band"],
                 "count": item["count"],
                 "query": item["query"],
+                "served_first_card_id": served_first_card_id,
                 "cards": cards,
             }
         )
@@ -75,6 +84,7 @@ def build_search_eval_snapshot_payload(
         "prefix_share": stats["prefix_share"],
         "group_counts": stats["group_counts"],
         "catalog_items_loaded": len(catalog_items),
+        "catalog_files_skipped": skipped_files,
         "cards_total": cards_total,
         "zero_card_items": zero_card_items,
         "served_count": len(served_order),
@@ -99,6 +109,20 @@ def build_search_eval_snapshot_payload(
         "manifest": stats["manifest"],
     }
     return snapshot_payload, manifest_payload
+
+
+def build_search_eval_snapshot_payload(
+    *,
+    search_log_path: Path,
+    catalog_dir: Path,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Synchronous wrapper building the RankingSlateSnapshot payload offline."""
+    return asyncio.run(
+        _build_search_eval_snapshot_payload_async(
+            search_log_path=search_log_path,
+            catalog_dir=catalog_dir,
+        )
+    )
 
 
 async def upsert_search_eval_snapshot(snapshot_payload: dict[str, Any]) -> str:
@@ -164,6 +188,10 @@ def main(argv: list[str] | None = None) -> int:
         **snapshot_payload["summary"],
     }
     if args.apply:
+        if snapshot_payload["summary"].get("catalog_files_skipped", 0) > 0:
+            output["error"] = "refusing --apply: unreadable/invalid catalog snapshot files"
+            print(json.dumps(output, indent=2))
+            return 2
         output["db_action"] = asyncio.run(upsert_search_eval_snapshot(snapshot_payload))
     print(json.dumps(output, indent=2))
     return 0

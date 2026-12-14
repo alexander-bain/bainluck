@@ -447,7 +447,10 @@ async def get_grade_deck(
     secret: str = Query(None),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    _check_admin_secret(secret, request=request)
+    if surface == "label_search":
+        _check_admin_secret(secret, request=request, min_level="owner")
+    else:
+        _check_admin_secret(secret, request=request)
     # Called directly (tests, other handlers), unset params arrive as Query objects.
     slate = slate if isinstance(slate, str) and slate.strip() else None
     size = size if isinstance(size, int) else SPREAD_DECK_SIZE
@@ -1670,7 +1673,10 @@ async def get_pair(
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     """#11937 (171-A): two first tens for one slate, unlabelled, sides random."""
-    _check_admin_secret(secret, request=request)
+    if surface == "label_search":
+        _check_admin_secret(secret, request=request, min_level="owner")
+    else:
+        _check_admin_secret(secret, request=request)
     # #13100 (Ruling 277: A): Candidate 2 ended after one morning; the default
     # morning link says nothing is open to grade until Candidate 3 is declared.
     if (
@@ -4355,7 +4361,7 @@ async def get_unified_label_results(
 
 class SearchEvalGradeRequest(BaseModel):
     item_key: str = Field(..., min_length=1, max_length=32)
-    verdict: str = Field(..., pattern="^(right_first|wrong_first|nothing_shown|unclear)$")
+    answer: str = Field(..., pattern="^(pick|nothing_fits|unclear)$")
     chosen_card_id: str | None = Field(None, max_length=120)
 
 
@@ -4436,22 +4442,26 @@ async def submit_owner_search_eval_grade(
     item_entry = candidate_by_key.get(body.item_key)
     if item_entry is None:
         raise HTTPException(status_code=404, detail="Unknown search eval item_key")
-    if body.chosen_card_id is not None:
+    if body.answer == "pick":
+        if not body.chosen_card_id:
+            raise HTTPException(status_code=400, detail="chosen_card_id required when answer is pick")
         valid_card_ids = {str(card.get("card_id")) for card in (item_entry.get("cards") or [])}
         if body.chosen_card_id not in valid_card_ids:
             raise HTTPException(status_code=400, detail="chosen_card_id not in item cards")
+        chosen_id: str | None = body.chosen_card_id
+    else:
+        chosen_id = None
 
     grader = _resolve_label_grader(request, None) or "owner"
     grade_map = {
-        "right_first": "shareable",
-        "wrong_first": "interesting",
-        "nothing_shown": "neither",
-        "unclear": "neither",
+        "pick": "shareable",
+        "nothing_fits": "neither",
+        "unclear": "interesting",
     }
     note_payload = json.dumps(
         {
-            "verdict": body.verdict,
-            "chosen_card_id": body.chosen_card_id,
+            "answer": body.answer,
+            "chosen_card_id": chosen_id,
         },
         sort_keys=True,
     )[:300]
@@ -4462,12 +4472,12 @@ async def submit_owner_search_eval_grade(
         expert=True,
         position=int(body.item_key) if body.item_key.isdigit() else 0,
         item_key=body.item_key,
-        grade=grade_map[body.verdict],
+        grade=grade_map[body.answer],
         note=note_payload,
     )
     db.add(row)
     await db.commit()
-    return {"ok": True, "item_key": body.item_key, "verdict": body.verdict}
+    return {"ok": True, "item_key": body.item_key, "answer": body.answer, "chosen_card_id": chosen_id}
 
 
 @router.get("/search-eval/scores")
@@ -4513,13 +4523,22 @@ async def get_owner_search_eval_scores(
         return {"slate_id": SEARCH_EVAL_SLATE_ID, "per_group": {}, "weighted_headline": {}}
     decoded_grades: list[dict[str, Any]] = []
     for r in sorted(graded_rows, key=lambda x: x.id):
-        verdict = "unclear"
+        answer = "unclear"
+        chosen_card_id = None
         if r.note:
             try:
-                verdict = str(json.loads(r.note).get("verdict") or "unclear")
+                note_obj = json.loads(r.note)
+                answer = str(note_obj.get("answer") or "unclear")
+                chosen_card_id = note_obj.get("chosen_card_id")
             except ValueError:
-                verdict = "unclear"
-        decoded_grades.append({"item_key": str(r.item_key), "verdict": verdict})
+                answer = "unclear"
+        decoded_grades.append(
+            {
+                "item_key": str(r.item_key),
+                "answer": answer,
+                "chosen_card_id": chosen_card_id,
+            }
+        )
 
     return {
         "slate_id": SEARCH_EVAL_SLATE_ID,
