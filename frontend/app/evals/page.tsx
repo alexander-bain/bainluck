@@ -5,6 +5,7 @@ import EvalsSection from "@/components/evals/EvalsSection";
 import ExamSection from "@/components/evals/ExamSection";
 import ForwardRecordSection from "@/components/evals/ForwardRecordSection";
 import GapList from "@/components/evals/GapList";
+import LadderSection from "@/components/evals/LadderSection";
 import NeedsListSection from "@/components/evals/NeedsListSection";
 import ReadingGuide from "@/components/evals/ReadingGuide";
 import RelationReportCard from "@/components/evals/RelationReportCard";
@@ -115,6 +116,8 @@ export default function EvalsPage() {
       <TopScreen forward={forward} study={REVIEWER_STUDY} results={REVIEWER_RESULTS} watchers={WATCHERS} board={SCOREBOARD} />
 
       <NeedsListSection exam={EXAM} siblingExam={SIBLING_EXAM} board={SCOREBOARD} />
+
+      <LadderSection />
 
       {/* The story, one chapter per step of the stack, in plain words with at
           most a picture each (Alex, Nov 6, 2:04 PM). Every record behind the

@@ -227,6 +227,42 @@ export const NEEDS_LIST_COPY = {
   },
 } as const;
 
+export const LADDER_COPY = {
+  heading: "The four-step ladder",
+  lead: "Every area goes through the same four steps. Each cell states whether the step is met, tested and not yet met, or not started, along with the total, its date, and what it waits on. Counts are totals only: never a single card, pick, or name.",
+  areaColumnLabel: "Area",
+  stepBadgeLabel: {
+    met: "Met",
+    tested_not_yet: "Tested, not yet",
+    not_started: "Not started",
+    not_applicable: "Does not apply",
+  },
+  waitsOnPrefix: "Waits on:",
+  ofWord: "of",
+  steps: {
+    strongModel: {
+      orderLabel: "Step one",
+      title: "A strong model can do it",
+      metWhen: "On forty blind picks, a person keeps at least as many from the strong model as from what readers see today.",
+    },
+    humanGrades: {
+      orderLabel: "Step two",
+      title: "A person's grades exist",
+      metWhen: "Two hundred graded items for the area, fifty of them held back.",
+    },
+    judgeAgreement: {
+      orderLabel: "Step three",
+      title: "A judge agrees with a person",
+      metWhen: "The judge agrees with a person on eight of ten held-back items.",
+    },
+    cheaperModel: {
+      orderLabel: "Step four",
+      title: "A cheaper model does it",
+      metWhen: "The cheaper model lands within five points of the strong one, and a person confirms on forty blind picks.",
+    },
+  },
+} as const;
+
 /**
  * The story below the top screen (Alex, Nov 6, 2:04 PM: "tell our ENTIRE story
  * to an interested party in approachable language"). The whole stack, one
