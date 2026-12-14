@@ -88,7 +88,7 @@ def test_rodeo_pair_batch_is_blind_has_no_writer_leaks_and_meets_size() -> None:
 
     payload = build_batch_payload("label-rodeo-pair-v1")
     items = payload["items"]
-    assert len(items) == 35
+    assert len(items) == 31
 
     meta_text = json.dumps(
         {
@@ -172,7 +172,7 @@ async def test_rodeo_pair_batch_grades_store_on_existing_ranking_grades(monkeypa
             r_list = await client.get("/api/admin/ranking/label/batches", headers=headers)
             assert r_list.status_code == 200
             by_id = {b["batch_id"]: b for b in r_list.json()["batches"]}
-            assert by_id["label-rodeo-pair-v1"]["total_items"] == 35
+            assert by_id["label-rodeo-pair-v1"]["total_items"] == 31
 
             r_batch = await client.get(
                 "/api/admin/ranking/label/batch/label-rodeo-pair-v1", headers=headers
@@ -207,7 +207,7 @@ async def test_rodeo_pair_batch_grades_store_on_existing_ranking_grades(monkeypa
         engine.dispose()
 
 
-def test_rodeo_head_to_head_score_subcommand_tallies_blind_grades(tmp_path) -> None:
+def test_rodeo_head_to_head_score_subcommand_counts_owner_only_and_separates_helpers(tmp_path) -> None:
     scripts_dir = Path(__file__).resolve().parents[1] / "scripts"
     if str(scripts_dir) not in sys.path:
         sys.path.insert(0, str(scripts_dir))
@@ -231,9 +231,10 @@ def test_rodeo_head_to_head_score_subcommand_tallies_blind_grades(tmp_path) -> N
         json.dumps(
             {
                 "grades": [
-                    {"slate_id": "label-rodeo-pair-v1", "item_key": "rh2h-001", "grade": "shareable"},
-                    {"slate_id": "label-rodeo-pair-v1", "item_key": "rh2h-002", "grade": "interesting"},
-                    {"slate_id": "label-rodeo-pair-v1", "item_key": "rh2h-003", "grade": "neither"},
+                    {"slate_id": "label-rodeo-pair-v1", "grader": "user:1", "item_key": "rh2h-001", "grade": "shareable"},
+                    {"slate_id": "label-rodeo-pair-v1", "grader": "user:1", "item_key": "rh2h-002", "grade": "interesting"},
+                    {"slate_id": "label-rodeo-pair-v1", "grader": "user:202", "item_key": "rh2h-003", "grade": "neither"},
+                    {"slate_id": "label-rodeo-pair-v1", "grader": "user:202", "item_key": "rh2h-001", "grade": "neither"},
                 ]
             }
         ),
@@ -243,7 +244,38 @@ def test_rodeo_head_to_head_score_subcommand_tallies_blind_grades(tmp_path) -> N
     class _Args:
         grades = str(grades_path)
         key_map = str(key_map_path)
+        owner_grader = "user:1"
         batch_id = "label-rodeo-pair-v1"
 
-    # Exercise score tallier cleanly without mutating repo files
-    h2h.cmd_score(_Args())
+    res = h2h.cmd_score(_Args())
+    assert res["owner"] == {
+        "current": {"keep": 1, "fix": 0, "drop": 0},
+        "challenger": {"keep": 0, "fix": 1, "drop": 0},
+    }
+    assert res["helpers"] == {
+        "current": {"keep": 0, "fix": 0, "drop": 1},
+        "challenger": {"keep": 0, "fix": 0, "drop": 1},
+    }
+
+
+def test_rodeo_head_to_head_schedule_series_and_random_seed_guards() -> None:
+    scripts_dir = Path(__file__).resolve().parents[1] / "scripts"
+    if str(scripts_dir) not in sys.path:
+        sys.path.insert(0, str(scripts_dir))
+    import rodeo_head_to_head_800 as h2h  # noqa: E402
+
+    script_src = (scripts_dir / "rodeo_head_to_head_800.py").read_text(encoding="utf-8")
+    assert ".env" not in script_src
+    assert "/Users/" not in script_src
+
+    cands = [
+        {"market_id": 101, "source": "kalshi", "venue_id": "KXTEST-A"},
+        {"market_id": 102, "source": "kalshi", "venue_id": "KXTEST-B"},
+        {"market_id": 103, "source": "kalshi", "venue_id": "KXOTHER-A"},
+    ]
+    kept = h2h._filter_candidates_against_schedule(
+        cands,
+        exclude_market_ids={101},
+        exclude_series=set(),
+    )
+    assert [c["market_id"] for c in kept] == [103]

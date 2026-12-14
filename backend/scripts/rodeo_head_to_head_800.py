@@ -19,6 +19,7 @@ import json
 import os
 from pathlib import Path
 import random
+import secrets
 import sys
 import threading
 import time
@@ -52,8 +53,6 @@ from app.utils.guess_rodeo_rules import (  # noqa: E402
 )
 from app.utils.owner_card_ratings import is_owner_rated_statement  # noqa: E402
 
-DEFAULT_CANDIDATES_PATH = Path("/Users/bain/bainluck-dev/rodeo-h2h/candidates_verified_live.json")
-DEFAULT_OUT_DIR = Path("/Users/bain/bainluck-dev/rodeo-h2h")
 DEFAULT_PUBLIC_BATCH_PATH = BACKEND_ROOT / "data" / "guess" / "rodeo_h2h_eval_batch.json"
 
 CHALLENGER_MODEL = "gpt-6.3-astra"
@@ -75,17 +74,6 @@ CHALLENGER_SYSTEM_PROMPT = (
 )
 
 WHAT_TO_CHECK = "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
-
-
-def _load_env_file(env_path: Path) -> None:
-    if not env_path.exists():
-        return
-    for raw in env_path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, val = line.split("=", 1)
-        os.environ.setdefault(key.strip(), val.strip().strip('"').strip("'"))
 
 
 def _parse_iso_dt(raw: Any) -> datetime | None:
@@ -234,11 +222,157 @@ def _run_challenger(
     return content, dt, in_tok, out_tok, float(cost)
 
 
-def cmd_run(args: argparse.Namespace) -> None:
-    _load_env_file(Path("/Users/bain/bainluck/backend/.env"))
-    _load_env_file(REPO_ROOT / "backend" / ".env")
+def _series_key_from_venue_id(source: str, venue_id: str) -> str | None:
+    raw = str(venue_id or "").strip().upper()
+    if not raw:
+        return None
+    if source == "kalshi" or raw.startswith("KX"):
+        return raw.split("-", 1)[0]
+    return raw
 
+
+def _scheduled_market_ids_from(schedule_path: Path, *, from_day: str) -> set[int]:
+    if not schedule_path.exists():
+        return set()
+    data = json.loads(schedule_path.read_text(encoding="utf-8"))
+    days = data.get("days") or {}
+    mids: set[int] = set()
+    for day_key, day_obj in days.items():
+        if str(day_key) < from_day or not isinstance(day_obj, dict):
+            continue
+        for step_list in (day_obj.get("step_cards") or {}).values():
+            for card in step_list or ():
+                if isinstance(card.get("source"), dict) and card["source"].get("market_id"):
+                    mids.add(int(card["source"]["market_id"]))
+                for opt in card.get("options") or ():
+                    if isinstance(opt, dict) and opt.get("market_id"):
+                        mids.add(int(opt["market_id"]))
+        for spare in day_obj.get("spares") or ():
+            if isinstance(spare.get("source"), dict) and spare["source"].get("market_id"):
+                mids.add(int(spare["source"]["market_id"]))
+            for opt in spare.get("options") or ():
+                if isinstance(opt, dict) and opt.get("market_id"):
+                    mids.add(int(opt["market_id"]))
+    return mids
+
+
+def _filter_candidates_against_schedule(
+    candidates: list[dict[str, Any]],
+    *,
+    exclude_market_ids: set[int],
+    exclude_series: set[str],
+    schedule_path: Path | None = None,
+    from_day: str = "",
+) -> list[dict[str, Any]]:
+    blocked_ids = set(exclude_market_ids)
+    if schedule_path is not None and from_day:
+        blocked_ids |= _scheduled_market_ids_from(schedule_path, from_day=from_day)
+    blocked_series = {s.strip().upper() for s in exclude_series if s.strip()}
+    for c in candidates:
+        if int(c["market_id"]) in blocked_ids:
+            skey = _series_key_from_venue_id(str(c.get("source") or ""), str(c.get("venue_id") or ""))
+            if skey:
+                blocked_series.add(skey)
+    out: list[dict[str, Any]] = []
+    for c in candidates:
+        mid = int(c["market_id"])
+        skey = _series_key_from_venue_id(str(c.get("source") or ""), str(c.get("venue_id") or ""))
+        if mid in blocked_ids or (skey and skey in blocked_series):
+            continue
+        out.append(c)
+    return out
+
+
+def _build_blind_batch_from_results(
+    results: list[dict[str, Any]],
+    *,
+    seed: int | None = None,
+    exclude_market_ids: set[int] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], int]:
+    """Shuffle valid written cards into opaque rh2h-* items and return (public_items, key_map, seed)."""
+    used_seed = int(seed) if seed is not None else secrets.randbelow(2**31)
+    rng = random.Random(used_seed)
+    excluded = exclude_market_ids or set()
+    blind_cards: list[dict[str, Any]] = []
+    for r in sorted(results, key=lambda row: int(row["candidate"]["market_id"])):
+        cand = r["candidate"]
+        mid = int(cand["market_id"])
+        if mid in excluded:
+            continue
+        pct = int(cand["rendered_percent"])
+        oid = int(cand["outcome_id"])
+        mname = str(cand["name"])
+        oname = str(cand["outcome_name"])
+        topic = str(cand["topic"])
+        res_iso = str(cand.get("resolution_date") or "")[:10]
+        for writer_key in ("current", "challenger"):
+            w = r["writers"].get(writer_key) or {}
+            if w.get("status") != "written":
+                continue
+            card_prompt = str(w["prompt"]).strip()
+            card_sub = str(w["sub"]).strip()
+            footer_text = mname
+            for forbidden in ("polymarket", "kalshi", "container", "house rule", "ranking_slate_"):
+                if forbidden in footer_text.lower():
+                    footer_text = topic
+                    break
+            blind_cards.append(
+                {
+                    "_writer": writer_key,
+                    "_market_id": mid,
+                    "_outcome_id": oid,
+                    "_topic": topic,
+                    "kind": "keep_fix_drop",
+                    "prompt": "Keep, fix, or drop this game card?",
+                    "card": {
+                        "title": card_sub if card_sub else card_prompt,
+                        "headline": card_prompt if card_sub else None,
+                        "source": "",
+                        "category": f"Rodeo · {topic}",
+                        "date_line": res_iso or "Rodeo",
+                        "layout": "rows",
+                        "preview_rows": [
+                            {"label": "The answer", "percent": pct, "display_value": None},
+                            {"label": "Outcome", "percent": None, "display_value": oname},
+                        ],
+                        "footer_note": footer_text,
+                        "probability_text": None,
+                        "outcomes": ["The answer", "Outcome"],
+                        "issue_context": "",
+                        "what_to_check": [WHAT_TO_CHECK],
+                    },
+                }
+            )
+
+    rng.shuffle(blind_cards)
+    public_items: list[dict[str, Any]] = []
+    key_map: dict[str, dict[str, Any]] = {}
+    for idx, entry in enumerate(blind_cards, start=1):
+        ikey = f"rh2h-{idx:03d}"
+        key_map[ikey] = {
+            "writer": entry.pop("_writer"),
+            "market_id": entry.pop("_market_id"),
+            "outcome_id": entry.pop("_outcome_id"),
+            "topic": entry.pop("_topic"),
+            "prompt": entry["card"].get("headline") or entry["card"]["title"],
+        }
+        public_items.append({"item_key": ikey, **entry})
+    return public_items, key_map, used_seed
+
+
+def cmd_run(args: argparse.Namespace) -> None:
     candidates = json.loads(Path(args.candidates).read_text(encoding="utf-8"))
+    excluded = {int(x) for x in (args.exclude_market_ids or "").split(",") if x.strip()}
+    excluded_series = {s for s in (args.exclude_series or "").split(",") if s.strip()}
+    sched_path = Path(args.schedule_path) if args.schedule_path else None
+    from_day = str(args.from_day or datetime.now(timezone.utc).date().isoformat())
+    candidates = _filter_candidates_against_schedule(
+        candidates,
+        exclude_market_ids=excluded,
+        exclude_series=excluded_series,
+        schedule_path=sched_path,
+        from_day=from_day,
+    )
     if args.limit:
         candidates = candidates[: args.limit]
     if len(candidates) < 60:
@@ -379,77 +513,14 @@ def cmd_run(args: argparse.Namespace) -> None:
         }
 
     # Build one shuffled blind keep/fix/drop batch from both writers' valid written cards
-    rng = random.Random(int(args.seed))
-    blind_cards: list[dict[str, Any]] = []
-    for r in results:
-        cand = r["candidate"]
-        pct = int(cand["rendered_percent"])
-        mid = int(cand["market_id"])
-        oid = int(cand["outcome_id"])
-        mname = str(cand["name"])
-        oname = str(cand["outcome_name"])
-        topic = str(cand["topic"])
-        res_iso = str(cand.get("resolution_date") or "")[:10]
-        for writer_key in ("current", "challenger"):
-            w = r["writers"].get(writer_key) or {}
-            if w.get("status") != "written":
-                continue
-            card_prompt = str(w["prompt"]).strip()
-            card_sub = str(w["sub"]).strip()
-            # Ensure no newcomer-forbidden or venue terms leak into visible batch fields
-            footer_text = mname
-            for forbidden in ("polymarket", "kalshi", "container", "house rule", "ranking_slate_"):
-                if forbidden in footer_text.lower():
-                    footer_text = topic
-                    break
-            blind_cards.append(
-                {
-                    "_writer": writer_key,
-                    "_market_id": mid,
-                    "_outcome_id": oid,
-                    "_topic": topic,
-                    "kind": "keep_fix_drop",
-                    "prompt": "Keep, fix, or drop this game card?",
-                    "card": {
-                        "title": card_sub if card_sub else card_prompt,
-                        "headline": card_prompt if card_sub else None,
-                        "source": "",
-                        "category": f"Rodeo · {topic}",
-                        "date_line": res_iso or "Rodeo",
-                        "layout": "rows",
-                        "preview_rows": [
-                            {"label": "The answer", "percent": pct, "display_value": None},
-                            {"label": "Outcome", "percent": None, "display_value": oname},
-                        ],
-                        "footer_note": footer_text,
-                        "probability_text": None,
-                        "outcomes": ["The answer", "Outcome"],
-                        "issue_context": "",
-                        "what_to_check": [WHAT_TO_CHECK],
-                    },
-                }
-            )
-
-    rng.shuffle(blind_cards)
-    public_items: list[dict[str, Any]] = []
-    key_map: dict[str, dict[str, Any]] = {}
-    for idx, entry in enumerate(blind_cards, start=1):
-        ikey = f"rh2h-{idx:03d}"
-        key_map[ikey] = {
-            "writer": entry.pop("_writer"),
-            "market_id": entry.pop("_market_id"),
-            "outcome_id": entry.pop("_outcome_id"),
-            "topic": entry.pop("_topic"),
-            "prompt": entry["card"].get("headline") or entry["card"]["title"],
-        }
-        public_items.append({"item_key": ikey, **entry})
+    public_items, key_map, used_seed = _build_blind_batch_from_results(results, seed=args.seed)
 
     (out_dir / "run_results.json").write_text(
         json.dumps({"generated_at": now.isoformat(), "stats": stats, "results": results}, indent=2),
         encoding="utf-8",
     )
     (out_dir / "blind_key_map.json").write_text(
-        json.dumps({"generated_at": now.isoformat(), "items": key_map}, indent=2),
+        json.dumps({"generated_at": now.isoformat(), "shuffle_seed": used_seed, "items": key_map}, indent=2),
         encoding="utf-8",
     )
     Path(args.public_batch).parent.mkdir(parents=True, exist_ok=True)
@@ -464,11 +535,51 @@ def cmd_run(args: argparse.Namespace) -> None:
     print(f"shuffled_batch_items={len(public_items)} saved_to={args.public_batch}", flush=True)
 
 
+def cmd_rekey(args: argparse.Namespace) -> None:
+    """Rebuild and re-shuffle the blind batch from local run_results.json with an unpushed seed."""
+    raw_results = json.loads(Path(args.results).read_text(encoding="utf-8"))
+    results = raw_results.get("results") or []
+    excluded = {int(x) for x in (args.exclude_market_ids or "").split(",") if x.strip()}
+    public_items, key_map, used_seed = _build_blind_batch_from_results(
+        results,
+        seed=args.seed,
+        exclude_market_ids=excluded,
+    )
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "blind_key_map.json").write_text(
+        json.dumps(
+            {
+                "generated_at": datetime.now(timezone.utc).isoformat(),
+                "shuffle_seed": used_seed,
+                "excluded_market_ids": sorted(excluded),
+                "items": key_map,
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    Path(args.public_batch).parent.mkdir(parents=True, exist_ok=True)
+    Path(args.public_batch).write_text(
+        json.dumps({"batch_id": "label-rodeo-pair-v1", "items": public_items}, indent=2),
+        encoding="utf-8",
+    )
+    print(f"rekeyed_batch_items={len(public_items)} saved_to={args.public_batch}", flush=True)
+
+
 def cmd_score(args: argparse.Namespace) -> None:
     key_map = json.loads(Path(args.key_map).read_text(encoding="utf-8"))["items"]
     grades_payload = json.loads(Path(args.grades).read_text(encoding="utf-8"))
     rows = grades_payload.get("grades") if isinstance(grades_payload, dict) else grades_payload
-    tally: dict[str, dict[str, int]] = {
+    owner_grader = str(args.owner_grader or "").strip()
+    if not owner_grader:
+        raise SystemExit("--owner-grader is required so helper grades never count toward the owner tally")
+
+    owner_tally: dict[str, dict[str, int]] = {
+        "current": {"keep": 0, "fix": 0, "drop": 0},
+        "challenger": {"keep": 0, "fix": 0, "drop": 0},
+    }
+    helper_tally: dict[str, dict[str, int]] = {
         "current": {"keep": 0, "fix": 0, "drop": 0},
         "challenger": {"keep": 0, "fix": 0, "drop": 0},
     }
@@ -480,9 +591,14 @@ def cmd_score(args: argparse.Namespace) -> None:
         if not meta:
             continue
         g = grade_norm.get(str(row.get("grade") or row.get("answer") or "").lower())
-        if g:
-            tally[meta["writer"]][g] += 1
-    print(json.dumps(tally, indent=2))
+        if not g:
+            continue
+        grader = str(row.get("grader") or "").strip()
+        target = owner_tally if grader == owner_grader else helper_tally
+        target[meta["writer"]][g] += 1
+    out = {"owner_grader": owner_grader, "owner": owner_tally, "helpers": helper_tally}
+    print(json.dumps(out, indent=2))
+    return out
 
 
 def main() -> None:
@@ -490,23 +606,37 @@ def main() -> None:
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_run = sub.add_parser("run")
-    p_run.add_argument("--candidates", default=str(DEFAULT_CANDIDATES_PATH))
-    p_run.add_argument("--out-dir", default=str(DEFAULT_OUT_DIR))
+    p_run.add_argument("--candidates", required=True)
+    p_run.add_argument("--out-dir", required=True)
     p_run.add_argument("--public-batch", default=str(DEFAULT_PUBLIC_BATCH_PATH))
     p_run.add_argument("--workers", type=int, default=4)
-    p_run.add_argument("--seed", type=int, default=800)
+    p_run.add_argument("--seed", type=int, default=None)
     p_run.add_argument("--limit", type=int, default=0)
     p_run.add_argument("--max-usd", type=float, default=60.0)
     p_run.add_argument("--reuse-challenger", default="")
+    p_run.add_argument("--exclude-market-ids", default="")
+    p_run.add_argument("--exclude-series", default="")
+    p_run.add_argument("--schedule-path", default="")
+    p_run.add_argument("--from-day", default="")
+
+    p_rekey = sub.add_parser("rekey")
+    p_rekey.add_argument("--results", required=True)
+    p_rekey.add_argument("--out-dir", required=True)
+    p_rekey.add_argument("--public-batch", default=str(DEFAULT_PUBLIC_BATCH_PATH))
+    p_rekey.add_argument("--seed", type=int, default=None)
+    p_rekey.add_argument("--exclude-market-ids", default="")
 
     p_score = sub.add_parser("score")
     p_score.add_argument("--grades", required=True)
-    p_score.add_argument("--key-map", default=str(DEFAULT_OUT_DIR / "blind_key_map.json"))
+    p_score.add_argument("--key-map", required=True)
+    p_score.add_argument("--owner-grader", required=True)
     p_score.add_argument("--batch-id", default="label-rodeo-pair-v1")
 
     args = parser.parse_args()
     if args.cmd == "run":
         cmd_run(args)
+    elif args.cmd == "rekey":
+        cmd_rekey(args)
     else:
         cmd_score(args)
 
