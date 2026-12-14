@@ -331,24 +331,26 @@ export function selectPriceWindow(
 ): FeedItem[] {
   if (leaves.length === 0) return [];
   const cap = Math.max(0, aheadLimit);
-  if (visibleKeys.size === 0) {
-    if (!priorityKeys || priorityKeys.size === 0) return [];
-    const prioritized = leaves.filter((item) => {
+  const selectedKeys = new Set<string>();
+  const priorityItems: FeedItem[] = [];
+  if (priorityKeys && priorityKeys.size > 0) {
+    for (const item of leaves) {
       const k = priceKey(item);
-      return k !== null && priorityKeys.has(k);
-    });
-    return prioritized.slice(0, cap);
+      if (!k || !priorityKeys.has(k) || selectedKeys.has(k)) continue;
+      selectedKeys.add(k);
+      priorityItems.push(item);
+    }
+  }
+  if (visibleKeys.size === 0) {
+    return priorityItems.slice(0, cap);
   }
 
-  let firstVisibleIdx = -1;
   let lastVisibleIdx = -1;
   const visibleItems: FeedItem[] = [];
-  const selectedKeys = new Set<string>();
   for (let i = 0; i < leaves.length; i++) {
     const key = priceKey(leaves[i]);
     if (!key) continue;
     if (visibleKeys.has(key)) {
-      if (firstVisibleIdx === -1) firstVisibleIdx = i;
       lastVisibleIdx = i;
       if (!selectedKeys.has(key)) {
         selectedKeys.add(key);
@@ -356,16 +358,18 @@ export function selectPriceWindow(
       }
     }
   }
-  if (firstVisibleIdx === -1) return [];
+  if (lastVisibleIdx === -1 && priorityItems.length === 0) return [];
 
   const aheadItems: FeedItem[] = [];
-  for (let i = lastVisibleIdx + 1; i < leaves.length && aheadItems.length < cap; i++) {
-    const key = priceKey(leaves[i]);
-    if (!key || selectedKeys.has(key)) continue;
-    selectedKeys.add(key);
-    aheadItems.push(leaves[i]);
+  if (lastVisibleIdx !== -1) {
+    for (let i = lastVisibleIdx + 1; i < leaves.length && aheadItems.length < cap; i++) {
+      const key = priceKey(leaves[i]);
+      if (!key || selectedKeys.has(key)) continue;
+      selectedKeys.add(key);
+      aheadItems.push(leaves[i]);
+    }
   }
-  return [...visibleItems, ...aheadItems];
+  return [...priorityItems, ...visibleItems, ...aheadItems];
 }
 
 export function projectPriceGroups(groups: DiscoverGroupedItem[], book: PriceBook): DiscoverGroupedItem[] {

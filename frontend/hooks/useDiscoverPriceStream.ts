@@ -123,6 +123,7 @@ export function useDiscoverPriceStream(
   absentKeysRef.current = absentKeys;
   const dispatcher = useRef<ReturnType<typeof createPriceDelivery> | null>(null);
   const invalidate = useCallback(() => dispatcher.current?.invalidate(), []);
+  const invalidatePriority = useCallback((priorityKeys: ReadonlySet<string>) => dispatcher.current?.invalidate(priorityKeys), []);
   // #10090: readers live in a ref so a committed frame that changes nothing on
   // screen renders nothing; only a change to the shown preview sets state.
   const readers = useRef<Record<number, PreviewView>>({});
@@ -189,8 +190,8 @@ export function useDiscoverPriceStream(
     invalidate();
   }, [visibleSignature, invalidate, principal]);
   useEffect(() => {
-    if (absentKeys.size > 0) invalidate();
-  }, [absentSignature, absentKeys.size, invalidate]);
+    if (absentKeys.size > 0) invalidatePriority(absentKeys);
+  }, [absentSignature, absentKeys, invalidatePriority]);
   const streamedMarkets = leaves.filter(item => item.type === 'futures' && !marketResolved(item.data as FeedFuturesData))
     .map(item => (item.data as FeedFuturesData).id);
   // #10090: a futures card in view shows its venue's move at arrival.

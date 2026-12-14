@@ -603,7 +603,9 @@ export default function DiscoverPage() {
   page1ItemsRef.current = page1Items;
   const [absentPriceKeys, setAbsentPriceKeys] = useState<Set<string>>(() => new Set());
   const markAbsentFromFreshPage = useCallback((incoming: readonly FeedItem[]) => {
-    const held = [...page1ItemsRef.current, ...allItemsRef.current];
+    // Compare only against held page-1 seats: load-more pages (allItems) are
+    // outside a page-zero response and must never be marked absent by it.
+    const held = page1ItemsRef.current;
     if (held.length === 0) return;
     const incomingKeys = new Set(
       priceLeaves(incoming as FeedItem[])

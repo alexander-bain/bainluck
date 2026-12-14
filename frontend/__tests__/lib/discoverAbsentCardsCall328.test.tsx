@@ -292,16 +292,39 @@ describe("Call 328 — absent feed cards reconcile, timeout/error withhold, view
     delivery.stop();
   });
 
-  it("Rule 4: polls only on-screen cards plus the next 50 ahead in display order", () => {
+  it("Rule 4: places absent priorityKeys first ahead of visible cards and 50 ahead in display order", () => {
     const all = Array.from({ length: 80 }, (_, idx) => madeUpFutures(300 + idx, 0.5));
-    const windowItems = selectPriceWindow(all, new Set(["futures-301", "futures-302"]), new Set(["futures-370"]), 50);
-    // 2 visible (301, 302) + 50 ahead starting at 303..352 -> 52 total; 353..379 excluded
+    const windowItems = selectPriceWindow(all, new Set(["futures-305", "futures-306"]), new Set(["futures-300", "futures-370"]), 50);
+    // Absent priorityKeys (300, 370) come first, then visible (305, 306), then up to 50 ahead (307..356)
     expect(windowItems.map((i) => (i.data as { id: number }).id)).toEqual([
-      301,
-      302,
-      ...Array.from({ length: 50 }, (_, i) => 303 + i),
+      300,
+      370,
+      305,
+      306,
+      ...Array.from({ length: 50 }, (_, i) => 307 + i),
     ]);
-    expect(windowItems.some((i) => (i.data as { id: number }).id === 370)).toBe(false);
+  });
+
+  it("Rule 4b: load-more page-2 cards are never flagged absent by a page-0 refresh and keep prices on timeout/error", () => {
+    const page1 = [madeUpFutures(601, 0.61), madeUpFutures(602, 0.44)];
+    const page2 = [madeUpFutures(603, 0.73)];
+    const freshPage0 = [page1[0]];
+
+    // Compare only page1 against freshPage0 (never pass page2 cards to collectAbsentPriceKeys)
+    const absentKeys = collectAbsentPriceKeys(page1, freshPage0);
+    expect(absentKeys).toEqual(new Set(["futures-602"]));
+    expect(absentKeys.has("futures-603")).toBe(false);
+
+    const allHeld = [...page1, ...page2];
+    const afterFailure = withholdFailedPriceCards(
+      new Map(),
+      allHeld,
+      new Set(["futures-602", "futures-603"]),
+      absentKeys,
+    );
+    expect(isHeldFieldCoverageNotice(afterFailure.get("futures-602")!.item)).toBe(true);
+    expect(afterFailure.has("futures-603")).toBe(false);
+    expect((page2[0].data as FeedFuturesData).top_outcomes[0].probability).toBe(0.73);
   });
 
   it("Rule 5: restored 30-minute snapshot cards missing from first fresh page are asked via price-cards at once", async () => {
