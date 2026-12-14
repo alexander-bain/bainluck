@@ -433,8 +433,8 @@ final class DailyGameBoards15024Tests: XCTestCase {
         }
 
         let scenarios: [(slug: String, response: DailyGameGroupBoardResponse12619, sender: String?, requiredText: [String], forbiddenText: [String])] = [
-            ("solo", soloResponse, nil, ["Your group", "Player 4821 (You)", "Challenge a friend", "Same 15 cards. Bragging rights.", "Send", "On today's board as Player 4821", "Join a friend's board"], []),
-            ("friend", friendResponse, "Maya", ["Your group", "Maya", "sent the link", "Player 4821 (You)"], []),
+            ("solo", soloResponse, nil, ["Your group", "You", "Challenge a friend", "Same 15 cards. Bragging rights.", "Send", "On today's board as Player 4821", "Join a friend's board"], ["Player 4821 (You)"]),
+            ("friend", friendResponse, "Maya", ["Your group", "Maya", "sent the link", "You"], ["Player 4821 (You)"]),
         ]
 
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
