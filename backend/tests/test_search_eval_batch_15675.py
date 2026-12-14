@@ -218,7 +218,14 @@ def test_offline_catalog_served_pass_retry_and_unlabelled_six_card_mixer(tmp_pat
     assert is_incomplete_served_response({"debug_timing": {"futures_outcome_arm": "shed"}}) is True
 
     wide_cards = wide_lookup_candidates("Alpha Hawks", items, limit=5)
-    cards = mix_served_and_wide_cards("Alpha Hawks", served_map["1"]["cards"], wide_cards, limit=6)
+    # Wide-lookup game card carries Rule 4 fields and no raw sport key
+    wide_event = next(c for c in wide_cards if c["kind"] == "event")
+    assert "synthetic_league" not in wide_event["subtitle"]
+    assert wide_event["outcomes"] == []
+
+    cards = mix_served_and_wide_cards(
+        "Alpha Hawks", served_map["1"]["cards"], wide_cards, served_first_card_id="event:1001", limit=6
+    )
     assert 5 <= len(cards) <= 6
     for c in cards:
         assert "source_ranker" not in c
@@ -357,7 +364,7 @@ def test_scoring_derives_verdicts_from_owner_picks_for_any_search():
     assert res_chal["weighted_headline"]["right_first"] == 100
 
 
-def test_mix_always_keeps_served_first_card_across_5_plus_5_pool():
+def test_mix_always_keeps_served_first_card_and_positions_unbiased():
     served = [
         {"kind": "market", "id": f"s{i}", "title": f"Served {i}"}
         for i in range(5)
@@ -366,34 +373,42 @@ def test_mix_always_keeps_served_first_card_across_5_plus_5_pool():
         {"kind": "market", "id": f"w{i}", "title": f"Wide {i}"}
         for i in range(5)
     ]
-    # Pick a query whose digest puts served[0] last among the 10, and prove it still survives.
-    for i in range(25):
+    pos_counts = [0] * 6
+    for i in range(200):
         q = f"synthetic probe {i}"
         cards = mix_served_and_wide_cards(
             q, served, wide, served_first_card_id="market:s0", limit=6
         )
         assert len(cards) == 6
-        assert any(c["card_id"] == "market:s0" for c in cards)
+        idx = next(j for j, c in enumerate(cards) if c["card_id"] == "market:s0")
+        pos_counts[idx] += 1
+    # Separate display salt keeps slot 5 near ~1/6 (not ~50% as with shared salt)
+    assert pos_counts[5] < 60 and pos_counts[0] > 15
 
 
 def test_ordered_served_cards_matches_web_search_page_section_order():
     payload_team_query = {
+        "sports": [
+            {"key": "soccer_epl", "name": "Premier League"},
+            {"key": "basketball_nba", "name": "NBA"},
+        ],
         "teams": [
             {
                 "id": 10,
                 "name": "Alpha Hawks",
-                "sport_key": "basketball_nba",
+                "sport_key": "soccer_epl",
+                "league": "Eng.1",
                 "query_names_team": True,
             }
         ],
-        "collections": [{"slug": "nba-awards", "title": "NBA Awards", "game_count": 2, "market_count": 4}],
+        "collections": [{"slug": "nba-awards", "title": "NBA Awards", "game_count": 0, "question_count": 4}],
         "event_concepts": [{"key": "nba-playoffs-2027", "name": "NBA Playoffs", "domain": "sports"}],
         "results": [
             {
                 "id": 1001,
                 "title": "Beta Wolves @ Alpha Hawks",
                 "sport_key": "basketball_nba",
-                "status": "scheduled",
+                "status": "postponed",
                 "commence_time": f"{date.today().isoformat()}T23:00:00Z",
             }
         ],
@@ -407,7 +422,7 @@ def test_ordered_served_cards_matches_web_search_page_section_order():
         ],
         "futures": [
             {"id": 2001, "title": "MVP Winner"},
-            {"id": 2003, "title": "Sixth Man Winner", "status": "settled"},
+            {"id": 2003, "title": "Sixth Man Winner", "status": "withdrawn"},
         ],
     }
     ordered = ordered_served_cards(payload_team_query)
@@ -419,14 +434,14 @@ def test_ordered_served_cards_matches_web_search_page_section_order():
         "market:2001",
         "market:2003",
     ]
-    # Rule 4: display fields (no raw sport_key, no repeated game chips, group label on headline)
-    assert ordered[0]["subtitle"] == "NBA"
-    assert ordered[1]["subtitle"] == "2 games · 4 markets"
+    # Rule 4 + Fable items 5-7: sports list overrides Eng.1, 0 games omitted, non-standard states preserved
+    assert ordered[0]["subtitle"] == "Premier League"
+    assert ordered[1]["subtitle"] == "4 markets"
     assert ordered[3]["outcomes"] == []
-    assert "scheduled" in ordered[3]["subtitle"] and "NBA" in ordered[3]["subtitle"]
+    assert "postponed" in ordered[3]["subtitle"] and "NBA" in ordered[3]["subtitle"]
     assert "PT" in ordered[3]["subtitle"]
     assert ordered[4]["subtitle"] == "MVP · open"
-    assert ordered[5]["subtitle"] == "settled"
+    assert ordered[5]["subtitle"] == "withdrawn"
 
     # Rule 3: wide lookup returning market 2001 deduplicates to one card
     wide_dup = [{"kind": "market", "id": "2001", "title": "MVP Winner", "subtitle": "open"}]
@@ -592,3 +607,31 @@ async def test_search_eval_scores_refuses_when_grades_exist_without_snapshot(mon
     with pytest.raises(HTTPException) as exc:
         await admin_ranking_eval.get_owner_search_eval_scores(request=req, db=fake_db)
     assert exc.value.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_apply_refuses_when_grades_already_exist(monkeypatch):
+    from app.tasks import load_search_eval_batch
+
+    class _FakeSess:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def execute(self, stmt):
+            return SimpleNamespace(scalar_one_or_none=lambda: 123)
+
+    monkeypatch.setattr(load_search_eval_batch, "get_task_session", lambda: _FakeSess())
+    with pytest.raises(RuntimeError, match="grades already exist"):
+        await load_search_eval_batch.upsert_search_eval_snapshot(
+            {
+                "surface": SEARCH_EVAL_SURFACE,
+                "slate_id": SEARCH_EVAL_SLATE_ID,
+                "ranker_version": SEARCH_EVAL_SEED,
+                "served_order": [],
+                "candidates": [],
+                "summary": {},
+            }
+        )

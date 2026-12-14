@@ -18,7 +18,7 @@ from typing import Any
 
 from sqlalchemy import select
 
-from app.models.models import RankingSlateSnapshot
+from app.models.models import RankingGrade, RankingSlateSnapshot
 from app.tasks.base import get_task_session
 from app.utils.search_eval_batch import (
     DEFAULT_SEARCH_BASE_URL,
@@ -38,12 +38,19 @@ def build_search_eval_snapshot_payload(
     search_log_path: Path,
     catalog_dir: Path,
     served_by_key: dict[str, dict[str, Any]] | None = None,
+    pass_day_pt: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Build the RankingSlateSnapshot payload + non-sensitive summary."""
     raw_log = json.loads(search_log_path.read_text(encoding="utf-8"))
     rows = raw_log.get("queries") if isinstance(raw_log, dict) else raw_log
     drawn_items, stats = draw_first_200_searches(rows or [])
     catalog_items, skipped_files = load_catalog_snapshot_items(catalog_dir)
+
+    effective_served = served_by_key or {}
+    effective_pass_day = pass_day_pt
+    if isinstance(effective_served, dict) and "items" in effective_served and isinstance(effective_served["items"], dict):
+        effective_pass_day = effective_pass_day or effective_served.get("pass_day_pt")
+        effective_served = effective_served["items"]
 
     candidates: list[dict[str, Any]] = []
     served_order: list[str] = []
@@ -52,7 +59,7 @@ def build_search_eval_snapshot_payload(
     served_incomplete_count = 0
 
     for item in drawn_items:
-        served_entry = (served_by_key or {}).get(item["item_key"]) or {}
+        served_entry = effective_served.get(item["item_key"]) or {}
         served_cards = list(served_entry.get("cards") or [])
         served_first_card_id = served_entry.get("served_first_card_id")
         served_incomplete = bool(served_entry.get("served_incomplete", False))
@@ -85,12 +92,9 @@ def build_search_eval_snapshot_payload(
             }
         )
 
-    from zoneinfo import ZoneInfo
-
-    pass_day_pt = datetime.now(ZoneInfo("America/Los_Angeles")).date().isoformat()
     summary = {
         "seed": SEARCH_EVAL_SEED,
-        "pass_day_pt": pass_day_pt,
+        "pass_day_pt": effective_pass_day,
         "owner_only": True,
         "drawn_total": stats["drawn_total"],
         "holdout_count": stats["holdout_count"],
@@ -100,7 +104,7 @@ def build_search_eval_snapshot_payload(
         "group_counts": stats["group_counts"],
         "catalog_items_loaded": len(catalog_items),
         "catalog_files_skipped": skipped_files,
-        "served_loaded": len(served_by_key or {}),
+        "served_loaded": len(effective_served),
         "served_incomplete_count": served_incomplete_count,
         "cards_total": cards_total,
         "zero_card_items": zero_card_items,
@@ -132,6 +136,20 @@ async def upsert_search_eval_snapshot(snapshot_payload: dict[str, Any]) -> str:
     """Upsert the owner-only search eval snapshot into ranking_slate_snapshots."""
     now = datetime.now(timezone.utc)
     async with get_task_session() as db:
+        existing_grade = (
+            await db.execute(
+                select(RankingGrade.id)
+                .where(
+                    RankingGrade.surface == snapshot_payload["surface"],
+                    RankingGrade.slate_id == snapshot_payload["slate_id"],
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if existing_grade is not None:
+            raise RuntimeError(
+                "refusing --apply: grades already exist for this eval set"
+            )
         existing = (
             await db.execute(
                 select(RankingSlateSnapshot).where(
@@ -180,23 +198,34 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     served_by_key: dict[str, dict[str, Any]] | None = None
+    pass_day_pt: str | None = None
     if args.served_cache is not None and args.served_cache.is_file() and not args.fetch_served:
-        served_by_key = json.loads(args.served_cache.read_text(encoding="utf-8"))
+        cached = json.loads(args.served_cache.read_text(encoding="utf-8"))
+        if isinstance(cached, dict) and "items" in cached and isinstance(cached["items"], dict):
+            pass_day_pt = cached.get("pass_day_pt")
+            served_by_key = cached["items"]
+        else:
+            served_by_key = cached
     elif args.fetch_served:
+        from zoneinfo import ZoneInfo
+
         raw_log = json.loads(args.search_log.read_text(encoding="utf-8"))
         rows = raw_log.get("queries") if isinstance(raw_log, dict) else raw_log
         drawn_items, _stats = draw_first_200_searches(rows or [])
+        pass_day_pt = datetime.now(ZoneInfo("America/Los_Angeles")).date().isoformat()
         served_by_key = fetch_served_search_pass(drawn_items, base_url=args.base_url)
         if args.served_cache is not None:
             args.served_cache.parent.mkdir(parents=True, exist_ok=True)
             args.served_cache.write_text(
-                json.dumps(served_by_key, indent=2) + "\n", encoding="utf-8"
+                json.dumps({"pass_day_pt": pass_day_pt, "items": served_by_key}, indent=2) + "\n",
+                encoding="utf-8",
             )
 
     snapshot_payload, manifest_payload = build_search_eval_snapshot_payload(
         search_log_path=args.search_log,
         catalog_dir=args.catalog,
         served_by_key=served_by_key,
+        pass_day_pt=pass_day_pt,
     )
     if args.manifest_out is not None:
         args.manifest_out.parent.mkdir(parents=True, exist_ok=True)
@@ -211,6 +240,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.apply:
         if snapshot_payload["summary"].get("catalog_files_skipped", 0) > 0:
             output["error"] = "refusing --apply: unreadable/invalid catalog snapshot files"
+            print(json.dumps(output, indent=2))
+            return 2
+        if not snapshot_payload["summary"].get("pass_day_pt"):
+            output["error"] = "refusing --apply: pass_day_pt missing from served pass"
             print(json.dumps(output, indent=2))
             return 2
         if snapshot_payload["summary"].get("served_loaded", 0) < snapshot_payload["summary"].get("drawn_total", 0):

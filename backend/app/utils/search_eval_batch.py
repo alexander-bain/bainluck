@@ -259,6 +259,7 @@ def load_catalog_snapshot_items(
         category: str = "",
         outcomes: Sequence[str] = (),
         volume: float = 0.0,
+        search_text: str = "",
     ) -> None:
         if raw_id is None or not title:
             return
@@ -273,6 +274,7 @@ def load_catalog_snapshot_items(
             "category": category.strip(),
             "outcomes": [str(o).strip() for o in outcomes if str(o).strip()][:6],
             "volume": float(volume or 0.0),
+            "search_text": search_text.strip(),
         }
 
     for path in sorted(catalog_dir.glob("*.json")):
@@ -302,14 +304,22 @@ def load_catalog_snapshot_items(
                 title = str(row.get("title") or row.get("name") or "").strip()
                 if not title and (home or away):
                     title = f"{away} @ {home}" if away and home else (home or away)
+                league = _sport_display_name(
+                    str(row.get("sport_key") or ""),
+                    str(row.get("sport_name") or row.get("league") or ""),
+                )
+                status_label = _format_game_status(row.get("status"))
+                pt_time = _format_pt_time(row.get("commence_time"))
+                sub_parts = [p for p in (pt_time, status_label, league) if p]
                 _add_record(
                     "event",
                     eid,
                     title,
-                    subtitle=str(row.get("league") or row.get("sport_key") or ""),
-                    category=str(row.get("sport_key") or "sports"),
-                    outcomes=[x for x in (home, away) if x],
+                    subtitle=" · ".join(sub_parts),
+                    category=league or "Sports",
+                    outcomes=[],
                     volume=float(row.get("volume") or 0.0),
+                    search_text=f"{away} {home} {league}",
                 )
             else:
                 mid = row.get("market_id") or row.get("id")
@@ -321,14 +331,18 @@ def load_catalog_snapshot_items(
                         outcome_names.append(str(o.get("name") or o.get("outcome_name") or ""))
                     else:
                         outcome_names.append(str(o))
+                state_label = _format_market_status(row.get("status"))
+                group_title = str(row.get("group_title") or "").strip()
+                sub_parts = [p for p in (group_title, state_label) if p]
                 _add_record(
                     "market",
                     mid,
                     title,
-                    subtitle=str(row.get("group_title") or row.get("source") or ""),
-                    category=str(row.get("category") or row.get("llm_sport_category") or ""),
+                    subtitle=" · ".join(sub_parts),
+                    category=str(row.get("category") or row.get("llm_sport_category") or "").strip(),
                     outcomes=outcome_names,
                     volume=float(row.get("volume") or 0.0),
+                    search_text=f"{group_title} {' '.join(outcome_names)}",
                 )
 
     return list(items_by_key.values()), skipped_files
@@ -369,11 +383,17 @@ def is_incomplete_served_response(
     return False
 
 
-def _sport_display_name(raw_key: str, fallback: str = "") -> str:
-    """Map a raw sport_key to its display name via app.utils.sport_keys."""
+def _sport_display_name(
+    raw_key: str,
+    fallback: str = "",
+    sports_by_key: Mapping[str, str] | None = None,
+) -> str:
+    """Map a sport_key to its display name: response ``sports`` map -> fallback -> SPORT_LEAGUE_MAP."""
     from app.utils.sport_keys import SPORT_LEAGUE_MAP
 
     key = (raw_key or "").strip()
+    if sports_by_key and key and sports_by_key.get(key):
+        return str(sports_by_key[key]).strip()
     if fallback and fallback.strip() and fallback.strip() != key:
         return fallback.strip()
     if key in SPORT_LEAGUE_MAP:
@@ -381,7 +401,30 @@ def _sport_display_name(raw_key: str, fallback: str = "") -> str:
         raw_league = str(val[1] if len(val) > 1 else val[0]) if isinstance(val, tuple) else str(val)
         clean = raw_league.replace("_", " ").strip()
         return clean.upper() if len(clean) <= 4 else clean.title()
+    if "_" in key:
+        tail = key.split("_", 1)[1].replace("_", " ").strip()
+        return tail.upper() if len(tail) <= 4 else tail.title()
     return fallback.strip() or key
+
+
+def _format_game_status(raw_status: Any) -> str:
+    s = str(raw_status or "scheduled").strip().lower()
+    if s in ("completed", "final", "closed"):
+        return "final"
+    if s in ("live", "in_progress"):
+        return "live"
+    if s in ("scheduled", ""):
+        return "scheduled"
+    return s
+
+
+def _format_market_status(raw_status: Any) -> str:
+    s = str(raw_status or "open").strip().lower()
+    if s in ("settled", "closed", "resolved", "final"):
+        return "settled"
+    if s in ("open", ""):
+        return "open"
+    return s
 
 
 def _format_pt_time(raw_dt: Any) -> str:
@@ -406,7 +449,9 @@ def _format_pt_time(raw_dt: Any) -> str:
         return ""
 
 
-def _card_from_served_team(team: Mapping[str, Any]) -> dict[str, Any] | None:
+def _card_from_served_team(
+    team: Mapping[str, Any], *, sports_by_key: Mapping[str, str] | None = None
+) -> dict[str, Any] | None:
     tid = team.get("id") or team.get("slug") or team.get("team_key")
     name = str(team.get("name") or team.get("display_name") or "").strip()
     if tid is None or not name:
@@ -414,6 +459,7 @@ def _card_from_served_team(team: Mapping[str, Any]) -> dict[str, Any] | None:
     league = _sport_display_name(
         str(team.get("sport_key") or ""),
         str(team.get("league") or team.get("sport_name") or team.get("sport") or ""),
+        sports_by_key=sports_by_key,
     )
     return {
         "kind": "team",
@@ -433,10 +479,15 @@ def _card_from_served_collection(col: Mapping[str, Any]) -> dict[str, Any] | Non
     parts = []
     if col.get("game_count") is not None:
         g = int(col["game_count"])
-        parts.append(f"{g} game{'s' if g != 1 else ''}")
-    if col.get("market_count") is not None:
-        m = int(col["market_count"])
-        parts.append(f"{m} market{'s' if m != 1 else ''}")
+        if g > 0:
+            parts.append(f"{g} game{'s' if g != 1 else ''}")
+    q_raw = col.get("question_count")
+    if q_raw is None:
+        q_raw = col.get("market_count")
+    if q_raw is not None:
+        m = int(q_raw)
+        if m > 0:
+            parts.append(f"{m} market{'s' if m != 1 else ''}")
     subtitle = " · ".join(parts) if parts else str(col.get("subtitle") or col.get("kicker") or "Collection").strip()
     return {
         "kind": "collection",
@@ -464,7 +515,9 @@ def _card_from_served_event_concept(ec: Mapping[str, Any]) -> dict[str, Any] | N
     }
 
 
-def _card_from_served_event(ev: Mapping[str, Any]) -> dict[str, Any] | None:
+def _card_from_served_event(
+    ev: Mapping[str, Any], *, sports_by_key: Mapping[str, str] | None = None
+) -> dict[str, Any] | None:
     eid = ev.get("id")
     if eid is None:
         return None
@@ -478,14 +531,9 @@ def _card_from_served_event(ev: Mapping[str, Any]) -> dict[str, Any] | None:
     league = _sport_display_name(
         str(ev.get("sport_key") or ""),
         str(ev.get("sport_name") or ev.get("league") or ev.get("sport") or ""),
+        sports_by_key=sports_by_key,
     )
-    raw_status = str(ev.get("status") or "scheduled").strip().lower()
-    if raw_status in ("completed", "final", "closed"):
-        status_label = "final"
-    elif raw_status in ("live", "in_progress"):
-        status_label = "live"
-    else:
-        status_label = "scheduled"
+    status_label = _format_game_status(ev.get("status"))
     pt_time = _format_pt_time(ev.get("commence_time"))
     sub_parts = [p for p in (pt_time, status_label, league) if p]
     return {
@@ -514,10 +562,7 @@ def _card_from_served_future(
             name = str(o).strip()
         if name:
             outcomes.append(name)
-    raw_status = str(fut.get("status") or "open").strip().lower()
-    state_label = (
-        "settled" if raw_status in ("settled", "closed", "resolved", "final") else "open"
-    )
+    state_label = _format_market_status(fut.get("status"))
     sub_parts = [p for p in (label.strip(), state_label) if p]
     return {
         "kind": "market",
@@ -542,6 +587,11 @@ def ordered_served_cards(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
     """
     cards: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
+    sports_by_key = {
+        str(s.get("key") or "").strip(): str(s.get("name") or "").strip()
+        for s in (payload.get("sports") or [])
+        if isinstance(s, Mapping) and s.get("key") and s.get("name")
+    }
 
     def _append(card: dict[str, Any] | None) -> None:
         if card is None:
@@ -557,7 +607,7 @@ def ordered_served_cards(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
     # 1. Teams (when search names a team)
     if team_query:
         for t in teams:
-            _append(_card_from_served_team(t))
+            _append(_card_from_served_team(t, sports_by_key=sports_by_key))
 
     # 2. Collections
     for col in payload.get("collections") or []:
@@ -572,12 +622,12 @@ def ordered_served_cards(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
     # 4. Teams (when search does not name a team)
     if not team_query:
         for t in teams:
-            _append(_card_from_served_team(t))
+            _append(_card_from_served_team(t, sports_by_key=sports_by_key))
 
     # 5. Games
     for ev in payload.get("results") or []:
         if isinstance(ev, Mapping):
-            _append(_card_from_served_event(ev))
+            _append(_card_from_served_event(ev, sports_by_key=sports_by_key))
 
     # 6. Answers (composed family headlines; same market:<id> identity per Rule 3)
     family_market_ids: set[str] = set()
@@ -739,7 +789,7 @@ def wide_lookup_candidates(
         title = str(item.get("title") or "")
         title_l = title.lower()
         outcomes_l = " ".join(str(o) for o in (item.get("outcomes") or [])).lower()
-        subtitle_l = str(item.get("subtitle") or "").lower()
+        subtitle_l = str(item.get("search_text") or item.get("subtitle") or "").lower()
         all_tokens = set(_tokenize(f"{title_l} {outcomes_l} {subtitle_l}"))
 
         overlap = len(q_tokens & all_tokens)
@@ -796,7 +846,7 @@ def mix_served_and_wide_cards(
         selected,
         key=lambda item: _order_digest(
             f"{item['kind']}:{item['id']}",
-            salt=f"{SEARCH_EVAL_SEED}:cards:{q_norm}",
+            salt=f"{SEARCH_EVAL_SEED}:display:{q_norm}",
         ),
     )[:limit]
 
