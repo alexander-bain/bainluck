@@ -601,29 +601,21 @@ async def test_since_start_pushdown_does_not_false_trigger_on_demand_backfill(
 async def test_snapshots_with_split_budget_pg_matches_range_all_oracle(
     pg_seeded, monkeypatch
 ):
-    engine, _, _ = pg_seeded
+    engine, kickoff, completed = pg_seeded
+    end_cap = completed + timedelta(minutes=30)
     maker = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
     pushed_all = await _fetch_history_payload(maker, 1360601, "all")
-    monkeypatch.setattr(events_route, "_is_postgresql_session", lambda db: False)
-    oracle_all = await _fetch_history_payload(maker, 1360601, "all")
+    with monkeypatch.context() as mp:
+        mp.setattr(events_route, "_is_postgresql_session", lambda db: False)
+        oracle_all = await _fetch_history_payload(maker, 1360601, "all")
 
     assert pushed_all["pre_window_omitted"] is False
     assert pushed_all["snapshot_count"] == oracle_all["snapshot_count"]
     for key in _EQUIVALENCE_KEYS:
         assert pushed_all[key] == oracle_all[key], f"range=all mismatch on {key}"
 
-
-async def test_combined_pg_queries_preserve_global_snapshot_caps_across_multiple_bookmakers(
-    pg_seeded, monkeypatch
-):
-    engine, kickoff, completed = pg_seeded
-    end_cap = completed + timedelta(minutes=30)
-    maker = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
-
-    # Event 1360601 has 5 bookmakers with 30 pre-window and 36 in-window rows each.
-    # Tightening caps to 5 / 7 must keep total rows bounded globally (never cap * 5)
-    # and match the standalone pre-PR queries row-for-row.
+    # Global multi-bookmaker cap check (must keep exact pre/in caps across 5 bookmakers).
     async with maker() as db:
         bd_rows = (
             await db.execute(
