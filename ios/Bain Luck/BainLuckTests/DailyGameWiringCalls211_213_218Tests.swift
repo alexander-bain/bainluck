@@ -353,7 +353,7 @@ final class DailyGameWiringCalls211_213_218Tests: XCTestCase {
         XCTAssertTrue(ocr.contains("Random"), "Missing Random pill: \(ocr)")
         XCTAssertTrue(ocr.contains("124 points"), "Missing Pure Luck points: \(ocr)")
         XCTAssertFalse(ocr.contains("House"), "Unexpected House pill: \(ocr)")
-        XCTAssertTrue(ocr.contains("1. Maya") && ocr.contains("2. Devon"), "Human rows keep rank numbers: \(ocr)")
+        XCTAssertTrue(ocr.contains("Maya") && ocr.contains("#1") && ocr.contains("You") && ocr.contains("#2"), "Human rows keep rank numbers: \(ocr)")
         #endif
     }
 
@@ -459,7 +459,8 @@ final class DailyGameWiringCalls211_213_218Tests: XCTestCase {
                 playerName: "Taylor",
                 groupBoardVM: groupVM,
                 groupStore: store,
-                publicBoardVM: pubVM
+                publicBoardVM: pubVM,
+                initialMoreDetailsExpanded15642: true
             )
         }
 
