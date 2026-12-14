@@ -504,8 +504,141 @@ final class DailyResultsRebuild15642Slice1Tests: XCTestCase {
             let rendered = try await Self.render(view, size: CGSize(width: 390, height: 1300), fileName: "slice1-tie-for-first-390.png")
             let joined = DailyGameAXTreeCall227.collectScrollAwareStrings(in: rendered.host).joined(separator: " | ")
             XCTAssertTrue(joined.contains("You and Devon tied for first in your group."), "Expected tie headline: \(joined)")
+
+            let beatFrame = try XCTUnwrap(Self.frame(matchingIdentifier: "dailyGame12619.pureLuckBeatSentence", in: rendered.host, window: rendered.window)
+                ?? Self.frame(matchingText: "Pure Luck beats", in: rendered.host, window: rendered.window))
+            let hoursFrame = try XCTUnwrap(Self.frame(matchingIdentifier: "dailyGame12619.nextCardsHoursLine", in: rendered.host, window: rendered.window)
+                ?? Self.frame(matchingText: "New cards in ", in: rendered.host, window: rendered.window))
+            let sendCardFrame = try XCTUnwrap(Self.frame(matchingIdentifier: "dailyGame12619.sendHeroCard", in: rendered.host, window: rendered.window)
+                ?? Self.frame(matchingText: "Which friend could beat", in: rendered.host, window: rendered.window))
+            XCTAssertLessThan(hoursFrame.minY - beatFrame.maxY, 12, "Hours line must sit directly under Pure Luck sentence without blank line gap")
+            XCTAssertLessThan(sendCardFrame.minY - hoursFrame.maxY, 44, "Loaded group top card must not hold extra blank height at bottom")
+
             rendered.window.isHidden = true
             rendered.window.rootViewController = nil
+        }
+
+        // Guard: tie broken by time gives crowns to every top-points human in the table, while
+        // Pure Luck never gets isSelf highlight and Home Screen crown rule keeps rank == 1.
+        do {
+            let entries = [
+                DailyGameGroupBoardEntry12619(entryId: 501, nickname: "Maya", points: mine.total, stepPoints: mine.points, stepLabels: mine.labels, totalTimeSeconds: 25),
+                DailyGameGroupBoardEntry12619(entryId: 502, nickname: "Devon", points: mine.total, stepPoints: mine.points, stepLabels: mine.labels, totalTimeSeconds: 48),
+            ]
+            let annotated = DailyGameGroupBoardLogic12619.annotatedRows(
+                from: entries,
+                currentPlayerEntryId: 501,
+                currentPlayerNickname: "Maya",
+                senderNickname: nil
+            )
+            let tableRows = DailyGameGroupBoardCard12619.tableRows15642(
+                rows: annotated,
+                day: edition.day,
+                groupCode: "crew15642d",
+                reportController: DailyGameBoardReportController15010(
+                    store: DailyGameBoardReportedStore15010(
+                        defaults: UserDefaults(suiteName: "bl.15642.tie.\(UUID().uuidString)")!
+                    )
+                ),
+                pureLuckRow: DailyGameStepBoardRowModel15642.pureLuck(from: pack)
+            )
+            XCTAssertEqual(tableRows.filter { $0.showCrown }.map { $0.displayName }, ["You", "Devon"])
+            XCTAssertEqual(tableRows.filter { $0.isSelf }.map { $0.displayName }, ["You"])
+            XCTAssertFalse(
+                DailyGameGroupBoardLogic12619.isCurrentPlayerDayWinner(
+                    entries: entries,
+                    currentPlayerEntryId: 502,
+                    playerNickname: "Devon",
+                    hasSubmittedOnThisDevice: true
+                ),
+                "Home Screen crown offer must still break ties by time"
+            )
+        }
+
+        // Guard: cold group load without stored sender holds Send challenge still (<=0.5pt) when
+        // the group board answers with 2 players, and still has zero blank line between hero lines.
+        do {
+            let suite = "bl.test.15642.coldhold.\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suite)!
+            defaults.removePersistentDomain(forName: suite)
+            defer { defaults.removePersistentDomain(forName: suite) }
+
+            let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+            let store = DailyGameGroupStore12619(defaults: defaults)
+            store.saveBoardName("Maya")
+            store.saveKeptGroupCode("crew15642h")
+            store.recordSubmitted(groupCode: "crew15642h", dayPT: edition.day, nickname: "Maya", entryId: 601)
+
+            let samAnswers: [Int?] = answers.enumerated().map { idx, a in idx == 0 ? ((a ?? 0) == 0 ? 1 : 0) : a }
+            let sam = Self.stepBreakdown(pack: pack, answers: samAnswers)
+            let delayedBoard = DailyGameGroupBoardResponse12619(
+                day: edition.day,
+                editionCode: edition.editionCode,
+                groupCode: "crew15642h",
+                entries: [
+                    DailyGameGroupBoardEntry12619(entryId: 601, nickname: "Maya", points: mine.total, stepPoints: mine.points, stepLabels: mine.labels, totalTimeSeconds: 25),
+                    DailyGameGroupBoardEntry12619(entryId: 602, nickname: "Sam", points: sam.total, stepPoints: sam.points, stepLabels: sam.labels, totalTimeSeconds: 31),
+                ]
+            )
+            let continuation = AsyncStream<DailyGameGroupBoardResponse12619>.makeStream()
+            let groupVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in
+                for await resp in continuation.stream {
+                    return resp
+                }
+                return delayedBoard
+            })
+            let pubVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in
+                DailyGamePublicBoardResponse12619(
+                    day: edition.day,
+                    editionCode: edition.editionCode,
+                    totalCount: 12,
+                    page: 1,
+                    pageSize: 20,
+                    totalPages: 1,
+                    entries: [],
+                    me: nil
+                )
+            })
+            let vm = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
+            vm.seedForTesting(edition, startAtIndex: 14, answers: answers, phase: .finished)
+
+            let view = NavigationStack {
+                DailyGameView12619(
+                    vm: vm,
+                    isSignedIn: false,
+                    playerName: "Maya",
+                    groupCode: "crew15642h",
+                    groupBoardVM: groupVM,
+                    groupStore: store,
+                    publicBoardVM: pubVM
+                )
+            }
+            let before = try await Self.render(view, size: CGSize(width: 390, height: 1100), fileName: nil)
+            let sendBefore = try XCTUnwrap(Self.frame(matchingIdentifier: "dailyGame12619.sendChallengeCta", in: before.host, window: before.window)
+                ?? Self.frame(matchingText: "Send challenge", in: before.host, window: before.window))
+            let beatBefore = try XCTUnwrap(Self.frame(matchingIdentifier: "dailyGame12619.pureLuckBeatSentence", in: before.host, window: before.window)
+                ?? Self.frame(matchingText: "Pure Luck beats", in: before.host, window: before.window))
+            let hoursBefore = try XCTUnwrap(Self.frame(matchingIdentifier: "dailyGame12619.nextCardsHoursLine", in: before.host, window: before.window)
+                ?? Self.frame(matchingText: "New cards in ", in: before.host, window: before.window))
+            XCTAssertLessThan(hoursBefore.minY - beatBefore.maxY, 12)
+
+            continuation.continuation.yield(delayedBoard)
+            continuation.continuation.finish()
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            before.host.view.setNeedsLayout()
+            before.host.view.layoutIfNeeded()
+
+            let sendAfter = try XCTUnwrap(Self.frame(matchingIdentifier: "dailyGame12619.sendChallengeCta", in: before.host, window: before.window)
+                ?? Self.frame(matchingText: "Send challenge", in: before.host, window: before.window))
+            let beatAfter = try XCTUnwrap(Self.frame(matchingIdentifier: "dailyGame12619.pureLuckBeatSentence", in: before.host, window: before.window)
+                ?? Self.frame(matchingText: "Pure Luck beats", in: before.host, window: before.window))
+            let hoursAfter = try XCTUnwrap(Self.frame(matchingIdentifier: "dailyGame12619.nextCardsHoursLine", in: before.host, window: before.window)
+                ?? Self.frame(matchingText: "New cards in ", in: before.host, window: before.window))
+            XCTAssertLessThan(hoursAfter.minY - beatAfter.maxY, 12, "Zero blank line between Pure Luck sentence and hours line after group load")
+            XCTAssertEqual(sendAfter.minY, sendBefore.minY, accuracy: 0.5, "Send challenge must not move when group board answers")
+
+            before.window.isHidden = true
+            before.window.rootViewController = nil
         }
     }
 

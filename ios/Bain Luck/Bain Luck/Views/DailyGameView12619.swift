@@ -95,6 +95,7 @@ struct DailyGameView12619: View {
     @State private var gameOnScreen = false
     @State private var showPrePlayBoardSheet = false
     @State private var showInPlayGraphsCall218 = false
+    @State private var heldGroupSlotKey: String? = nil
 
     private enum SendNameAskOrigin15642: Equatable {
         case hero
@@ -1766,6 +1767,23 @@ struct DailyGameView12619: View {
         let isInMultiPlayerGroup = groupRows.count >= 2
         let hasSenderInGroup = groupRows.contains { $0.isSender }
         let humanMaxPts = groupRows.map(\.ranked.entry.points).max() ?? Int.min
+        let activeGroupDayKey = effectiveGroupDay ?? currentBoardDayPT ?? ""
+        let hasKnownMultiPlayerToday = activeGroupBoardCode.map {
+            groupStore.hasKnownMultiPlayerGroup(groupCode: $0, dayPT: activeGroupDayKey)
+        } ?? false
+        let hasStoredSenderForActiveGroup = activeGroupBoardCode.flatMap {
+            groupStore.senderNickname(forGroupCode: $0)
+        } != nil
+        let boardAlreadyLoaded = {
+            if case .loaded = groupBoardVM.state { return true }
+            return false
+        }()
+        let startsAsKnownMultiPlayerGroup = isInMultiPlayerGroup
+            || hasKnownMultiPlayerToday
+            || (!boardAlreadyLoaded && hasStoredSenderForActiveGroup)
+        let summaryHoldSlotKey = "\(pack.id)|\(activeGroupBoardCode ?? "")"
+        let keepBottomHoldSlot = isInMultiPlayerGroup
+            && heldGroupSlotKey == summaryHoldSlotKey
 
         return VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
@@ -1776,29 +1794,31 @@ struct DailyGameView12619: View {
                     .frame(minHeight: dynamicTypeSize.isAccessibilitySize ? nil : 56, alignment: .topLeading)
                     .accessibilityIdentifier("dailyGame12619.finishedHeadline")
 
+                let totalsSummaryRow = HStack(alignment: .center, spacing: 8) {
+                    let finishedLuckPose: PureLuckPose716A? = {
+                        if vm.pureLuckTotalPoints > vm.totalPoints { return .right }
+                        if vm.totalPoints == vm.pureLuckTotalPoints { return .idle }
+                        return nil
+                    }()
+                    if let finishedLuckPose {
+                        PureLuckFaceView716A(pose: finishedLuckPose, size: 24)
+                    }
+                    Text(
+                        DailyGameCopy12619.finishedTotalsSummaryLine(
+                            yourTotal: vm.totalPoints,
+                            pureLuckTotal: vm.pureLuckTotalPoints,
+                            maxPoints: vm.maxPossiblePoints
+                        )
+                    )
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(DS.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("dailyGame12619.finishedTotalsLine")
+                }
+
                 VStack(alignment: .leading, spacing: 4) {
-                    if !isInMultiPlayerGroup {
-                        let finishedLuckPose: PureLuckPose716A? = {
-                            if vm.pureLuckTotalPoints > vm.totalPoints { return .right }
-                            if vm.totalPoints == vm.pureLuckTotalPoints { return .idle }
-                            return nil
-                        }()
-                        HStack(alignment: .center, spacing: 8) {
-                            if let finishedLuckPose {
-                                PureLuckFaceView716A(pose: finishedLuckPose, size: 24)
-                            }
-                            Text(
-                                DailyGameCopy12619.finishedTotalsSummaryLine(
-                                    yourTotal: vm.totalPoints,
-                                    pureLuckTotal: vm.pureLuckTotalPoints,
-                                    maxPoints: vm.maxPossiblePoints
-                                )
-                            )
-                                .font(.subheadline.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(DS.textPrimary)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .accessibilityIdentifier("dailyGame12619.finishedTotalsLine")
-                        }
+                    if !startsAsKnownMultiPlayerGroup {
+                        totalsSummaryRow
                         Text(DailyGameCopy12619.pureLuckBeatSentence(pack: pack, targetScore: vm.totalPoints))
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(DS.textPrimary)
@@ -1806,7 +1826,11 @@ struct DailyGameView12619: View {
                             .accessibilityIdentifier("dailyGame12619.pureLuckBeatSentence")
                     } else {
                         let groupLuckPose: PureLuckPose716A? = {
-                            guard !hasSenderInGroup, vm.pureLuckTotalPoints >= humanMaxPts else { return nil }
+                            guard !groupRows.isEmpty,
+                                  !hasSenderInGroup,
+                                  vm.pureLuckTotalPoints >= humanMaxPts else {
+                                return nil
+                            }
                             return vm.pureLuckTotalPoints > humanMaxPts ? .right : .idle
                         }()
                         HStack(alignment: .center, spacing: 8) {
@@ -1820,15 +1844,25 @@ struct DailyGameView12619: View {
                                 .accessibilityIdentifier("dailyGame12619.pureLuckBeatSentence")
                         }
                     }
-                }
-                .frame(minHeight: dynamicTypeSize.isAccessibilitySize ? nil : 62, alignment: .topLeading)
 
-                if vm.isShowingTodaysDaily {
-                    Text(DailyGameCopy12619.hoursUntilNextDailyCards())
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(DS.textPrimary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("dailyGame12619.nextCardsHoursLine")
+                    if vm.isShowingTodaysDaily {
+                        Text(DailyGameCopy12619.hoursUntilNextDailyCards())
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(DS.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("dailyGame12619.nextCardsHoursLine")
+                    }
+
+                    if keepBottomHoldSlot {
+                        totalsSummaryRow
+                            .hidden()
+                            .accessibilityHidden(true)
+                    }
+                }
+                .onAppear {
+                    if activeGroupBoardCode != nil && !startsAsKnownMultiPlayerGroup {
+                        heldGroupSlotKey = summaryHoldSlotKey
+                    }
                 }
                 if isSignedIn && accountSyncController.state == .failed {
                     Button {
@@ -2819,6 +2853,11 @@ struct DailyGameView12619: View {
 
     private func syncWinnerCrownFromLoadedBoard() {
         guard case .loaded(let board) = groupBoardVM.state else { return }
+        groupStore.recordMultiPlayerGroup(
+            groupCode: board.groupCode,
+            dayPT: board.day,
+            entryCount: board.entries.count
+        )
         _ = crownSwitch.recordGroupStanding(
             dayPT: board.day,
             isDayGroupWinner: isCurrentBoardWinner
@@ -4465,9 +4504,8 @@ struct DailyGameTabHost12619: View {
         }
         .task {
             vm.refreshPlayedTodayFromTracker()
-            async let authRefresh: Void = refreshNotificationAuthStatus15236()
+            await refreshNotificationAuthStatus15236()
             await reloadIfPacificDayChanged()
-            _ = await authRefresh
         }
         .task {
             await PlayDoorExamplesStore14966.shared.prefetch()

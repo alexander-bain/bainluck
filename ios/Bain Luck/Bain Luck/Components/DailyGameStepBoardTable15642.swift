@@ -1,5 +1,15 @@
 import SwiftUI
 
+private struct HighlightedRowAnchorsKey15642: PreferenceKey {
+    static let defaultValue: [String: [Anchor<CGRect>]] = [:]
+
+    static func reduce(value: inout [String: [Anchor<CGRect>]], nextValue: () -> [String: [Anchor<CGRect>]]) {
+        for (key, anchors) in nextValue() {
+            value[key, default: []].append(contentsOf: anchors)
+        }
+    }
+}
+
 /// One row in a 5-column Daily results standings table (`Your group` or `Everyone today`).
 struct DailyGameStepBoardRowModel15642: Identifiable {
     struct ReportConfig {
@@ -96,6 +106,7 @@ struct DailyGameStepBoardTable15642: View {
                         .foregroundStyle(DS.textSecondaryReadable)
                         .lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.leading, 8)
                     ForEach(Array(stepNames.enumerated()), id: \.offset) { _, name in
                         Text(name)
                             .font(.caption2.weight(.bold))
@@ -107,6 +118,7 @@ struct DailyGameStepBoardTable15642: View {
                         .font(.caption2.weight(.bold))
                         .foregroundStyle(DS.textSecondaryReadable)
                         .fixedSize(horizontal: true, vertical: false)
+                        .padding(.trailing, 8)
                         .gridColumnAlignment(.trailing)
                 }
                 .accessibilityIdentifier("\(columnTitle).headerRow")
@@ -122,6 +134,21 @@ struct DailyGameStepBoardTable15642: View {
                     tableRow(row)
                 }
             }
+            .backgroundPreferenceValue(HighlightedRowAnchorsKey15642.self) { anchorsByRow in
+                GeometryReader { proxy in
+                    ForEach(Array(anchorsByRow.keys.sorted()), id: \.self) { rowId in
+                        if let cellAnchors = anchorsByRow[rowId], !cellAnchors.isEmpty {
+                            let rects = cellAnchors.map { proxy[$0] }
+                            let minY = rects.map(\.minY).min() ?? 0
+                            let maxY = rects.map(\.maxY).max() ?? 0
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(DS.surface)
+                                .frame(width: proxy.size.width, height: max(0, maxY - minY))
+                                .offset(x: 0, y: minY)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -135,14 +162,23 @@ struct DailyGameStepBoardTable15642: View {
             guard let state = reportState else { return false }
             return isMenuOpen || state != .idle
         }()
-        let rowBg: Color = row.isSelf || row.isHouse ? DS.surface : Color.clear
+        let verticalCellPad: CGFloat = row.isSelf ? 6 : 2
 
         GridRow(alignment: .firstTextBaseline) {
             playerColumnCell(row, isMenuOpen: isMenuOpen, reportState: reportState)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, 8)
+                .padding(.vertical, verticalCellPad)
+                .anchorPreference(key: HighlightedRowAnchorsKey15642.self, value: .bounds) {
+                    row.isSelf ? [row.id: [$0]] : [:]
+                }
 
             ForEach(0..<stepNames.count, id: \.self) { stepIndex in
                 stepNumericCell(row: row, stepIndex: stepIndex)
+                    .padding(.vertical, verticalCellPad)
+                    .anchorPreference(key: HighlightedRowAnchorsKey15642.self, value: .bounds) {
+                        row.isSelf ? [row.id: [$0]] : [:]
+                    }
                     .gridColumnAlignment(.trailing)
             }
 
@@ -150,16 +186,15 @@ struct DailyGameStepBoardTable15642: View {
                 .font(.subheadline.weight(.bold).monospacedDigit())
                 .foregroundStyle(row.isSelf ? DS.textPrimary : (row.showCrown ? DS.greenReadable : DS.textPrimary))
                 .fixedSize(horizontal: true, vertical: false)
+                .padding(.trailing, 8)
+                .padding(.vertical, verticalCellPad)
+                .anchorPreference(key: HighlightedRowAnchorsKey15642.self, value: .bounds) {
+                    row.isSelf ? [row.id: [$0]] : [:]
+                }
                 .accessibilityLabel("\(row.totalPoints) points")
                 .accessibilityIdentifier("\(row.accessibilityId).total")
                 .gridColumnAlignment(.trailing)
         }
-        .padding(.vertical, (row.isSelf || row.isHouse) ? 4 : 2)
-        .padding(.horizontal, 4)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(rowBg)
-        )
 
         if showExpandedActionRow, let cfg = row.reportConfig, let state = reportState {
             HStack(spacing: 8) {
@@ -364,10 +399,10 @@ struct DailyGameStepBoardTable15642: View {
                 )
             }
         }
-        .padding(.vertical, (row.isSelf || row.isHouse) ? 6 : 2)
-        .padding(.horizontal, (row.isSelf || row.isHouse) ? 8 : 0)
+        .padding(.vertical, row.isSelf ? 6 : 2)
+        .padding(.horizontal, row.isSelf ? 8 : 0)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background((row.isSelf || row.isHouse) ? DS.surface : Color.clear)
+        .background(row.isSelf ? DS.surface : Color.clear)
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(row.accessibilityId)
