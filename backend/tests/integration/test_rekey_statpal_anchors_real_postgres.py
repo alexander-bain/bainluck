@@ -387,7 +387,7 @@ class TestAnchorTwinLookupScale15604:
         from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
         from app.tasks.reconcile_unanchored_events import (
-            DEFAULT_STALE_DAYS,
+            MAX_ABSORPTION_SEPARATION_SECONDS,
             UNANCHORED_TAG,
             _CENSUS_SQL,
             _TWIN_SQL,
@@ -484,8 +484,8 @@ class TestAnchorTwinLookupScale15604:
                     census_res = await session.execute(
                         _CENSUS_SQL,
                         {
-                            "tag_json": f'["{UNANCHORED_TAG}"]',
-                            "stale_days": DEFAULT_STALE_DAYS,
+                            "tag": f'["{UNANCHORED_TAG}"]',
+                            "sep": float(MAX_ABSORPTION_SEPARATION_SECONDS),
                             "lim": 1000,
                         },
                     )
