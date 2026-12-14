@@ -29759,6 +29759,15 @@ async def _build_game_markets(
             has_no_real_price=has_no_real_price,
         )
 
+    _empty_book_outcome_objs = {
+        id(_o)
+        for _mkt in markets
+        for _o in outcomes_by_market.get(_mkt.id, ())
+        if is_empty_book_midpoint(
+            _o.current_probability, _o.current_yes_bid, _o.current_yes_ask
+        )
+    }
+
     if skip_opening_validity:
         _unsupported_opening_ids = set()
     else:
@@ -29785,9 +29794,7 @@ async def _build_game_markets(
                 if _o.opening_probability is None:
                     continue
                 if not (event_is_finished and _mtype == "team_total") and (
-                    is_empty_book_midpoint(
-                        _o.current_probability, _o.current_yes_bid, _o.current_yes_ask
-                    )
+                    id(_o) in _empty_book_outcome_objs
                     or _leg_price_refuted_by_its_book(_mkt, _o)
                 ):
                     continue
@@ -29932,16 +29939,7 @@ async def _build_game_markets(
         _price_withheld_ids: set = set()
         _price_refused = [
             o for o in market_outcomes
-            if is_empty_book_midpoint(
-                o.current_probability, o.current_yes_bid, o.current_yes_ask
-            )
-            # #8753 — and a price its own live book prices out (#6532's arm,
-            # the one `/futures/{id}` already refuses on these same rows).
-            # `/events/15315945` served Indiana "scores first TD" 0.96 above its
-            # own 0.95 ask in `other[]`, so the card's three exclusive legs
-            # summed to 139% while the board's detail page withheld that leg.
-            # Same placement as #5247 so every section is covered by one rule;
-            # the predicate owns the graded-winner exemption and the Kalshi scope.
+            if id(o) in _empty_book_outcome_objs
             or _leg_price_refuted_by_its_book(market, o)
         ]
         if (
