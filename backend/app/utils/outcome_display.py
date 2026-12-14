@@ -27,6 +27,45 @@ from app.utils.ladder_monotonicity import DEC, cumulative_outcome_ladder
 
 _T = TypeVar("_T")
 _DIVISOR_UNSET = object()
+_DEFAULT_CUMULATIVE_OUTCOME_LADDER = cumulative_outcome_ladder
+
+
+@lru_cache(maxsize=4096)
+def _cached_cumulative_ladder_truthy(
+    names: tuple[str, ...],
+    question: str | None,
+) -> bool:
+    return (
+        cumulative_outcome_ladder(
+            [{"name": name} for name in names],
+            dates=True,
+            question=question,
+        )
+        is not None
+    )
+
+
+def _is_cumulative_ladder_outcomes(
+    outcomes: Sequence[Mapping[str, Any]],
+    question: str | None = None,
+) -> bool:
+    """Return True when ``outcomes`` form a cumulative date/value ladder (cached)."""
+    names = tuple(
+        o.get("name", o.get("outcome_name", o.get("label", ""))) for o in outcomes
+    )
+    if cumulative_outcome_ladder is _DEFAULT_CUMULATIVE_OUTCOME_LADDER:
+        try:
+            return _cached_cumulative_ladder_truthy(names, question)
+        except TypeError:
+            pass
+    return (
+        cumulative_outcome_ladder(
+            [{"name": name} for name in names],
+            dates=True,
+            question=question,
+        )
+        is not None
+    )
 
 # Anonymized reserved-slot outcomes. "Team X" only at SINGLE letter — "Team GB"/
 # "Team USA" (2+ letters) are real Olympic entrants.
@@ -478,10 +517,7 @@ def _eligible_field_values(
         return None  # a declared result is no longer an uncertain distribution
     if mutually_exclusive is False or not field_complete or len(outcomes) < 2:
         return None
-    if cumulative_outcome_ladder(
-        [{"name": o.get("name", o.get("outcome_name", o.get("label", "")))} for o in outcomes],
-        dates=True, question=question,
-    ):
+    if _is_cumulative_ladder_outcomes(outcomes, question=question):
         return None
     values = [o.get(key) for o in outcomes if not o.get("kalshi_no_bid")]
     if len(values) < 2:
@@ -599,6 +635,38 @@ def _finite_priced_rows(outcomes: list[dict], key: str = "probability") -> list[
     ]
 
 
+def _divisor_from_values(
+    values: Sequence[Any],
+    *,
+    total_count: int,
+    raw_mass: float,
+    mutually_exclusive: bool | None,
+    book_backed: bool,
+    floor_mass: float | None = None,
+    any_floor: bool | None = None,
+) -> float | None:
+    """Compute normalization divisor from already-validated priced field values."""
+    if mutually_exclusive and book_backed:
+        has_no_bid = len(values) < total_count
+        if raw_mass > _FIELD_SUM_MAX or (has_no_bid and raw_mass < 1):
+            return None
+        return raw_mass or None
+    mass = (
+        raw_mass
+        if mutually_exclusive is None
+        else (floor_mass if floor_mass is not None else display_divisor_mass(values))
+    )
+    if mutually_exclusive and raw_mass > _FIELD_SUM_MAX:
+        return None
+    has_floor = any_floor if any_floor is not None else any(is_venue_floor_price(p) for p in values)
+    if mutually_exclusive and mass < 1 and has_floor:
+        return None
+    threshold = 1.01 if sum(bool(p) for p in values[:3]) == 2 else 1.05
+    if mutually_exclusive is None and not threshold < mass <= 2:
+        return None
+    return mass or None
+
+
 def display_probability_divisor(
     outcomes: list[dict],
     key: str = "probability",
@@ -632,14 +700,7 @@ def display_probability_divisor(
             cap_over_100
             and mutually_exclusive is True
             and not _field_has_result(outcomes)
-            and not cumulative_outcome_ladder(
-                [
-                    {"name": o.get("name", o.get("outcome_name", o.get("label", "")))}
-                    for o in outcomes
-                ],
-                dates=True,
-                question=question,
-            )
+            and not _is_cumulative_ladder_outcomes(outcomes, question=question)
         ):
             over_rows = _finite_priced_rows(outcomes, key)
             if len(over_rows) >= 2:
@@ -649,24 +710,13 @@ def display_probability_divisor(
         return None
     values, raw_mass = eligible
     book_backed = any("kalshi_no_bid" in row for row in outcomes)
-    if mutually_exclusive and book_backed:
-        has_no_bid = len(values) < len(outcomes)
-        if raw_mass > _FIELD_SUM_MAX or (has_no_bid and raw_mass < 1):
-            return None
-        return raw_mass or None
-    # Historical and other readers that do not carry the Kalshi book keep the
-    # existing scale. A legacy one-cent value is not evidence of a current bid.
-    mass = raw_mass if mutually_exclusive is None else display_divisor_mass(values)
-    if mutually_exclusive and raw_mass > _FIELD_SUM_MAX:
-        return None
-    if mutually_exclusive and mass < 1 and any(is_venue_floor_price(p) for p in values):
-        return None
-    # Compatibility for callers that have not supplied semantics. Explicit
-    # non-exclusive sets always refused above; unknown semantics keep their band.
-    threshold = 1.01 if sum(bool(p) for p in values[:3]) == 2 else 1.05
-    if mutually_exclusive is None and not threshold < mass <= 2:
-        return None
-    return mass or None
+    return _divisor_from_values(
+        values,
+        total_count=len(outcomes),
+        raw_mass=raw_mass,
+        mutually_exclusive=mutually_exclusive,
+        book_backed=book_backed,
+    )
 
 
 def _allocate_whole_percents(
@@ -759,11 +809,7 @@ def normalize_display_probs(
             or not book_backed
             or not has_no_bid
             or len(priced_rows) < 2
-            or cumulative_outcome_ladder(
-                [{"name": o.get("name", o.get("outcome_name", o.get("label", "")))} for o in outcomes],
-                dates=True,
-                question=question,
-            )
+            or _is_cumulative_ladder_outcomes(outcomes, question=question)
             or any(
                 p is None or not math.isfinite(float(p)) or not 0 <= float(p) <= 1
                 for p in before
@@ -809,6 +855,166 @@ def normalize_display_probs(
         o[key] = min(value, math.nextafter(_VENUE_FLOOR_PRICE, 0.0)) if floor else value
         o["rendered_percent"] = percent
     return scaled
+
+
+def scale_consensus_point(
+    consensus: Mapping[int, float],
+    *,
+    no_bid_only_keys: Sequence[int] = (),
+    kalshi_no_bid_map: Mapping[int, bool] | None = None,
+    mutually_exclusive: bool = True,
+    field_complete: bool = True,
+    is_ladder_fn: Callable[[Sequence[int]], bool],
+    omit_over_sum_cap: bool = False,
+    incomplete_board_divisor: float | None = None,
+) -> dict[int, float] | None:
+    """Fast scalar equivalent of ``normalize_display_probs`` + ``is_over_field_sum_cap`` for history ticks.
+
+    Returns ``None`` when ``omit_over_sum_cap`` refuses the tick.
+    """
+    import math
+
+    kb_map = kalshi_no_bid_map or {}
+    if mutually_exclusive is not True:
+        if omit_over_sum_cap and mutually_exclusive is None and field_complete:
+            total_non_exclusive = len(consensus) + len(no_bid_only_keys)
+            if total_non_exclusive >= 2:
+                priced_vals: list[float] = []
+                valid_non_excl = True
+                for key, val in consensus.items():
+                    if kb_map.get(key):
+                        continue
+                    if val is None:
+                        valid_non_excl = False
+                        break
+                    fv = float(val)
+                    if not math.isfinite(fv) or not 0 <= fv <= 1:
+                        valid_non_excl = False
+                        break
+                    priced_vals.append(fv)
+                if valid_non_excl and len(priced_vals) >= 2:
+                    active_non_excl = list(consensus.keys())
+                    if no_bid_only_keys:
+                        active_non_excl.extend(no_bid_only_keys)
+                    if not is_ladder_fn(active_non_excl) and math.fsum(priced_vals) > _FIELD_SUM_MAX:
+                        return None
+        scale_incomplete = (
+            not field_complete
+            and incomplete_board_divisor is not None
+            and incomplete_board_divisor > 1.0
+        )
+        return {
+            key: (
+                round(val / incomplete_board_divisor, 8)
+                if scale_incomplete
+                else val
+            )
+            for key, val in consensus.items()
+            if val is not None and not kb_map.get(key)
+        }
+
+    items: list[tuple[int, float]] = list(consensus.items())
+    if len(items) >= 10:
+        halves = sum(v == 0.5 for _, v in items)
+        if halves >= 10 and sum(v or 0 for _, v in items) > 3:
+            kept = [(k, v) for k, v in items if v != 0.5]
+            has_unpriced_other = bool(
+                no_bid_only_keys and any(k not in consensus for k in no_bid_only_keys)
+            )
+            if kept or has_unpriced_other:
+                items = kept
+
+    # Decide book-backed AFTER stripping the 0.5 run so flags only inside
+    # the stripped run do not turn a non-book field book-backed (#15768).
+    remaining_has_kb = any(k in kb_map for k, _ in items) if kb_map else False
+    if remaining_has_kb or no_bid_only_keys:
+        book_backed = True
+        priced_items = [(k, v) for k, v in items if not kb_map.get(k)]
+        active_keys = [k for k, _ in items]
+        if no_bid_only_keys:
+            active_keys.extend(no_bid_only_keys)
+        total_count = len(items) + len(no_bid_only_keys)
+    else:
+        book_backed = False
+        priced_items = items
+        active_keys = [k for k, _ in items]
+        total_count = len(items)
+
+    divisor: float | None = None
+    if field_complete and total_count >= 2 and len(priced_items) >= 2:
+        fvals: list[float] = []
+        floor_sum = 0.0
+        any_floor = False
+        valid_vals = True
+        for _, val in priced_items:
+            if val is None:
+                valid_vals = False
+                break
+            fv = float(val)
+            if not math.isfinite(fv) or not 0 <= fv <= 1:
+                valid_vals = False
+                break
+            fvals.append(fv)
+            if not book_backed:
+                if is_venue_floor_price(val):
+                    any_floor = True
+                else:
+                    floor_sum += fv
+        if valid_vals and not is_ladder_fn(active_keys):
+            raw_mass = math.fsum(fvals)
+            if omit_over_sum_cap and raw_mass > _FIELD_SUM_MAX:
+                return None
+            if book_backed:
+                divisor = _divisor_from_values(
+                    fvals,
+                    total_count=total_count,
+                    raw_mass=raw_mass,
+                    mutually_exclusive=True,
+                    book_backed=True,
+                )
+            else:
+                divisor = _divisor_from_values(
+                    fvals,
+                    total_count=total_count,
+                    raw_mass=raw_mass,
+                    mutually_exclusive=True,
+                    book_backed=False,
+                    floor_mass=floor_sum,
+                    any_floor=any_floor,
+                )
+
+    scale_incomplete = (
+        not field_complete
+        and incomplete_board_divisor is not None
+        and incomplete_board_divisor > 1.0
+    )
+    out: dict[int, float] = {}
+    if divisor is not None:
+        floor_cap = nextafter(_VENUE_FLOOR_PRICE, 0.0)
+        for key, val in priced_items:
+            if val is None:
+                continue
+            fv = float(val)
+            if not math.isfinite(fv) or not 0 <= fv <= 1:
+                continue
+            scaled_val = round(fv / divisor, 8)
+            if not book_backed and is_venue_floor_price(val):
+                scaled_val = min(scaled_val, floor_cap)
+            out[key] = (
+                round(scaled_val / incomplete_board_divisor, 8)
+                if scale_incomplete
+                else scaled_val
+            )
+    else:
+        for key, val in priced_items:
+            if val is None:
+                continue
+            out[key] = (
+                round(val / incomplete_board_divisor, 8)
+                if scale_incomplete
+                else val
+            )
+    return out
 
 
 def leader_pick_order(

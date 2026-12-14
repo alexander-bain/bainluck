@@ -8995,6 +8995,7 @@ async def _serve_or_prepare_off_path_chart_response(
     fresh: bool,
     page_cache_key: tuple,
     fallback_build_for_hours,
+    market_out: Optional[list[FuturesMarket]] = None,
 ) -> Optional[Response]:
     """Serve kept pre-built large/long-range chart JSON or Call 121 shorter fallback.
 
@@ -9061,6 +9062,8 @@ async def _serve_or_prepare_off_path_chart_response(
         )
         if market is None:
             return None
+        if market_out is not None:
+            market_out.append(market)
 
         resp_scope = resolve_response_scope_key(
             route_kind,
@@ -10748,6 +10751,19 @@ async def get_futures_history_cached(
         champion,
         history_range,
     )
+    prefetched_market_holder: list[FuturesMarket] = []
+
+    async def _run_history_with_prefetch(**hist_kwargs):
+        if prefetched_market_holder:
+            token = _PREFETCHED_FUTURES_MARKET.set(
+                (int(market_id), prefetched_market_holder[0])
+            )
+            try:
+                return await get_futures_history(**hist_kwargs)
+            finally:
+                _PREFETCHED_FUTURES_MARKET.reset(token)
+        return await get_futures_history(**hist_kwargs)
+
     if outcome_id is None and not (isinstance(champion, str) and champion.strip()):
         off_path_resp = await _serve_or_prepare_off_path_chart_response(
             db=db,
@@ -10767,6 +10783,7 @@ async def get_futures_history_cached(
                 db=db,
                 history_range=None,
             ),
+            market_out=prefetched_market_holder,
         )
         if off_path_resp is not None:
             return off_path_resp
@@ -10789,7 +10806,7 @@ async def get_futures_history_cached(
         return await _futures_page_cache.serve_cached_or_build(
             key=hist_key,
             fresh=fresh,
-            build=lambda: get_futures_history(
+            build=lambda: _run_history_with_prefetch(
                 market_id=market_id,
                 outcome_id=outcome_id,
                 hours=hours,
@@ -11115,6 +11132,11 @@ def _with_single_outcome_timing_log(fn):
     return _wrapped
 
 
+_PREFETCHED_FUTURES_MARKET: ContextVar[Optional[tuple[int, FuturesMarket]]] = ContextVar(
+    "_PREFETCHED_FUTURES_MARKET", default=None
+)
+
+
 @_with_single_outcome_timing_log
 @_with_chart_deadline("history")
 async def get_futures_history(
@@ -11154,16 +11176,29 @@ async def get_futures_history(
         _so_state["market_id"] = market_id
     _so_req_t0 = _so_state["req_t0"] if _so_state is not None else perf_counter()
 
-    # Verify market exists
-    result = await _chart_db_stage(
-        db,
-        lambda: db.execute(
-            select(FuturesMarket)
-            .options(selectinload(FuturesMarket.outcomes))
-            .where(FuturesMarket.id == market_id)
-        ),
-    )
-    market = result.scalar_one_or_none()
+    # Verify market exists (reuse preloaded market from off-path candidate probe only
+    # when it is still live and un-expired on the same session; never after a rollback).
+    _prefetched_pair = _PREFETCHED_FUTURES_MARKET.get()
+    _prefetched_usable = False
+    if _prefetched_pair is not None and _prefetched_pair[0] == int(market_id):
+        from sqlalchemy import inspect as _sa_inspect
+
+        _pstate = _sa_inspect(_prefetched_pair[1], raiseerr=False)
+        _prefetched_usable = _pstate is None or (
+            not _pstate.expired and not _pstate.detached
+        )
+    if _prefetched_usable:
+        market = _prefetched_pair[1]
+    else:
+        result = await _chart_db_stage(
+            db,
+            lambda: db.execute(
+                select(FuturesMarket)
+                .options(selectinload(FuturesMarket.outcomes))
+                .where(FuturesMarket.id == market_id)
+            ),
+        )
+        market = result.scalar_one_or_none()
 
     if not market:
         raise HTTPException(status_code=404, detail="Market not found")
@@ -12022,11 +12057,15 @@ async def get_futures_history(
         graded_outcome_ids=_settled_grades,
         outcome_names={o.id: o.name for o in charted_outcomes},
         question=market.name,
-        kalshi_no_bid_by_time=carry_forward_quotes(
-            raw_kalshi_no_bid_by_time,
-            do_not_carry=_never_carried,
-            carry_until=_cleared_until,
-            deadline=_chart_deadline,
+        kalshi_no_bid_by_time=(
+            carry_forward_quotes(
+                raw_kalshi_no_bid_by_time,
+                do_not_carry=_never_carried,
+                carry_until=_cleared_until,
+                deadline=_chart_deadline,
+            )
+            if raw_kalshi_no_bid_by_time
+            else None
         ),
         no_bid_outcome_ids=_no_bid_ids,
         omit_over_sum_cap=_board_uses_scaled,
