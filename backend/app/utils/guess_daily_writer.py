@@ -4191,7 +4191,8 @@ async def write_guess_daily_day(
                 built_day_entry = day_entry
                 break
         spare_only_pass = (
-            all(len(validated_by_step[s]) >= 5 for s in step_cycle)
+            built_day_entry is not None
+            and all(len(validated_by_step[s]) >= 5 for s in step_cycle)
             and builder_retry_step is None
         )
         if spare_only_pass and spare_write_call_used:
@@ -4237,9 +4238,9 @@ async def write_guess_daily_day(
         if needed[target_step] == 0 and builder_retry_step != target_step:
             target_step = min(step_cycle, key=lambda s: len(validated_by_step[s]))
 
-        # Adjust primary-vs-spare block list after `target_step` is known:
-        # only slots < 5 (main cards) avoid `avoid_main_set`; spares (>= 5) may use them.
-        if len(validated_by_step[target_step]) >= 5:
+        # Adjust primary-vs-spare block list once a valid 15-card day has been built
+        # (`built_day_entry is not None`); while no day exists, every card obeys `avoid_main_set` (Call 321).
+        if built_day_entry is not None:
             blocked_for_call = refused_market_ids if spare_only_pass else twice_refused_market_ids
         step_candidates, step_plan_entries = _planned_candidates_for_step(
             plan_by_step[target_step],
@@ -4510,9 +4511,10 @@ async def write_guess_daily_day(
             tmpl_fp = template_content_fingerprint(card)
             card["id"] = f"w_{step_key[0]}_{tmpl_fp}"
             reasons: list[str] = []
-            is_main_slot = batch_step_counts[step_key] < 5
+            # Call 321: while no day has been built, every card obeys `avoid_main_set`;
+            # once a day is built, extra spares may draw from it.
             if (
-                is_main_slot
+                built_day_entry is None
                 and avoid_main_set
                 and any(mid in avoid_main_set for mid in _referenced_market_ids(card))
             ):
