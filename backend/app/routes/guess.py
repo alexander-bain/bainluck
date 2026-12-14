@@ -24,7 +24,7 @@ from typing import Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import and_, case, func, or_, select, text, update as sa_update
+from sqlalchemy import and_, case, func, or_, select, update as sa_update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -982,6 +982,11 @@ async def get_my_guess_stats(
 
     if daily_games:
         try:
+            # #15642 Slice 5 ("each topic against everyone"): community-wide Daily topic
+            # totals across all players (`all_accuracy` / `all_cards` in `/me/stats`).
+            # Deliberately NOT filtered by `user_id` so the signed-in player's accuracy
+            # compares against everyone; `summarize_user_game_stats` omits `all_accuracy`
+            # unless `all_cards >= ALL_TOPIC_MIN_CARDS` and `all_cards > user_cards`.
             topic_rows = (
                 await db.execute(
                     select(
@@ -1086,8 +1091,19 @@ async def get_my_guess_stats(
                                 "opp_points": int(opp_scored["points"]),
                             }
                         )
-        except (OperationalError, ProgrammingError):
-            pass
+        except (OperationalError, ProgrammingError) as exc:
+            # Partial test schemas may omit optional enrichment tables (`guess_daily_editions`,
+            # `guess_group_entries`); log and fall back to core stats, but re-raise real errors.
+            err_text = str(exc)
+            if (
+                "guess_daily_editions" in err_text
+                or "guess_group_entries" in err_text
+                or "guess_user_answers" in err_text
+                or "no such table" in err_text.lower()
+            ):
+                logger.warning("me/stats enrichment query skipped (missing table): %s", exc)
+            else:
+                raise
 
     return {
         "available": True,
