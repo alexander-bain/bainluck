@@ -86,6 +86,8 @@ describe("#14341 server-prefetched week navigation holds collection top still", 
       root.render(<CollectionHub slug={slug} initialHub={initialHub} initialNavigation={initialNavigation} />);
     });
 
+    const hub = element.querySelector(`[data-collection-hub="${slug}"]`);
+    expect(hub?.className).toContain("min-h-[85vh]");
     const nav = element.querySelector('nav[aria-label="Available NFL weeks"]');
     expect(nav).not.toBeNull();
     expect(nav?.textContent).toContain("NFL 2026 · Week 14");
@@ -97,5 +99,29 @@ describe("#14341 server-prefetched week navigation holds collection top still", 
       window.dispatchEvent(new Event("focus"));
     });
     expect(fetchMock).toHaveBeenCalled();
+  });
+
+  it("reserves viewport height on CollectionHub even for short loaded collections (#14341)", async () => {
+    const slug = "nfl-2026-week-15";
+    const initialHub = parseCollection(
+      {
+        ...nflHub(),
+        slug,
+        members: [],
+        sections: [],
+        container: { ...nflHub().container, slug, members: [], sections: [] },
+        edition: { kind: "nfl_week", league: "nfl", season: 2026, stage: "Regular Season", week: 15 },
+      },
+      slug,
+    );
+    global.fetch = jest.fn(async () => ({ ok: true, status: 200, json: async () => ({}) })) as unknown as typeof fetch;
+
+    await act(async () => {
+      root.render(<CollectionHub slug={slug} initialHub={initialHub} initialNavigation={null} />);
+    });
+
+    const hub = element.querySelector(`[data-collection-hub="${slug}"]`);
+    expect(hub).not.toBeNull();
+    expect(hub?.className).toContain("min-h-[85vh]");
   });
 });
