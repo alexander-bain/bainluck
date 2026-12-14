@@ -76,39 +76,26 @@ export function createPriceDelivery(deps: PriceDeliveryDependencies) {
     const controller = new AbortController();
     flight = controller;
     notBefore = Math.max(notBefore, deps.now() + 2_000);
-    let timedOut = false;
     const timeoutMs = deps.requestTimeoutMs;
     clearRequestTimer();
     if (typeof timeoutMs === 'number' && timeoutMs > 0) {
       requestTimer = deps.setTimer(() => {
         requestTimer = null;
-        timedOut = true;
-        controller.abort();
+        if (!active || epoch !== generation || controller.signal.aborted) return;
+        const stillVisible = new Set(deps.visible().map(priceKey));
+        deps.onReject?.(new Set(keys.filter(key => stillVisible.has(key))), 'timeout');
       }, timeoutMs);
     }
     try {
-      const fetchPromise = deps.fetch(selected, controller.signal);
-      const response =
-        typeof timeoutMs === 'number' && timeoutMs > 0
-          ? await Promise.race([
-              fetchPromise,
-              new Promise<never>((_resolve, reject) => {
-                controller.signal.addEventListener(
-                  'abort',
-                  () => reject(new Error(timedOut ? 'Card update request timed out' : 'Aborted')),
-                  { once: true },
-                );
-              }),
-            ])
-          : await fetchPromise;
+      const response = await deps.fetch(selected, controller.signal);
+      clearRequestTimer();
       if (!active || epoch !== generation || controller.signal.aborted) return;
       const stillVisible = new Set(deps.visible().map(priceKey));
       deps.accept(response, new Set(keys.filter(key => stillVisible.has(key))));
     } catch (error) {
-      if (!active || epoch !== generation) return;
-      if (controller.signal.aborted && !timedOut) return;
+      if (!active || epoch !== generation || controller.signal.aborted) return;
       const failure = error as { status?: number; retryAfterMs?: number };
-      const supplied = !timedOut && failure.status === 429 && Number.isFinite(failure.retryAfterMs) && failure.retryAfterMs! > 0
+      const supplied = failure.status === 429 && Number.isFinite(failure.retryAfterMs) && failure.retryAfterMs! > 0
         ? failure.retryAfterMs! : 60_000;
       notBefore = Math.max(notBefore, deps.now() + supplied);
       // Queue failed members behind untouched batches, so one refused read
@@ -117,7 +104,7 @@ export function createPriceDelivery(deps: PriceDeliveryDependencies) {
       const stillVisible = new Set(deps.visible().map(priceKey));
       deps.onReject?.(
         new Set(keys.filter(key => stillVisible.has(key))),
-        timedOut ? 'timeout' : 'error',
+        'error',
       );
     } finally {
       clearRequestTimer();

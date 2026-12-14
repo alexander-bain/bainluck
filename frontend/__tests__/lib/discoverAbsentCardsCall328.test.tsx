@@ -64,6 +64,7 @@ import { fetchDiscoverPriceCards } from "@/lib/api";
 
 const T1 = "2026-09-29T00:00:01.000001+00:00";
 const T2 = "2026-09-29T00:00:02.000001+00:00";
+const T3 = "2026-09-29T00:00:03.000001+00:00";
 
 function madeUpFutures(id: number, prob = 0.64, extra: Record<string, unknown> = {}): FeedItem {
   return {
@@ -228,19 +229,79 @@ describe("Call 328 — absent feed cards reconcile, timeout/error withhold, view
     expect((book.get("futures-105")!.item.data as FeedFuturesData).top_outcomes[0].probability).toBe(0.78);
   });
 
-  it("Rule 3: an error or 3-second timeout withholds absent cards immediately and retries on the next poll", async () => {
+  it("Rule 3: at 3.0s timeout withholds absent cards without aborting; a 3.5s response still updates absent and fed cards and keeps normal cadence", async () => {
     jest.useFakeTimers();
     jest.setSystemTime(0);
 
-    const held = madeUpFutures(106, 0.58);
+    const absentCard = madeUpFutures(106, 0.58);
+    const liveCard = madeUpFutures(107, 0.41);
     const absentKeys = new Set(["futures-106"]);
     let book: PriceBook = new Map();
+    let resolveFirst!: (value: DiscoverPriceCards) => void;
+    let firstSignal: AbortSignal | undefined;
     const fetchMock = jest
       .fn<Promise<DiscoverPriceCards>, [FeedItem[], AbortSignal]>()
-      // 1st attempt hangs -> hits 3,000ms timeout
-      .mockImplementationOnce(() => new Promise(() => {}))
-      // 2nd attempt resolves with updated price
+      // 1st attempt settles slowly at 3,500ms (past the 3,000ms mark)
+      .mockImplementationOnce(
+        (_items, signal) =>
+          new Promise((resolve) => {
+            firstSignal = signal;
+            resolveFirst = resolve;
+          }),
+      )
+      // 2nd attempt resolves on usual 2s cadence (not delayed 60s)
       .mockResolvedValueOnce({
+        built_at: 500,
+        items: [
+          madeUpFutures(106, 0.75, {
+            outcome_observed_at: { "1060": T3, "1061": T3 },
+            top_outcomes: [
+              { id: 1060, name: "Yes", probability: 0.75, price_observed_at: T3 },
+              { id: 1061, name: "No", probability: 0.25, price_observed_at: T3 },
+            ],
+          }),
+        ],
+        dispositions: { "futures-106": "updated" },
+      });
+
+    const rejectedReasons: string[] = [];
+    const delivery = createPriceDelivery({
+      visible: () => [absentCard, liveCard],
+      fetch: fetchMock,
+      requestTimeoutMs: PRICE_CARDS_REQUEST_TIMEOUT_MS,
+      accept: (res, requested) => {
+        book = adoptPriceCards(book, [absentCard, liveCard], res, requested, { absentKeys });
+      },
+      onReject: (requested, reason) => {
+        rejectedReasons.push(reason);
+        book = withholdFailedPriceCards(book, [absentCard, liveCard], requested, absentKeys);
+      },
+      now: () => Date.now(),
+      setTimer: setTimeout,
+      clearTimer: clearTimeout,
+    });
+
+    delivery.start();
+    await jest.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(book.size).toBe(0);
+
+    // At 3,000ms the absent card becomes withheld ("No recent probability"),
+    // live card is kept untouched, and the request is NOT aborted.
+    await jest.advanceTimersByTimeAsync(PRICE_CARDS_REQUEST_TIMEOUT_MS);
+    expect(rejectedReasons).toEqual(["timeout"]);
+    expect(firstSignal?.aborted).toBe(false);
+    const htmlAt3s = await renderHtml(
+      <DiscoverCard groupedItem={{ type: "single", item: book.get("futures-106")!.item }} positionIndex={0} onDismiss={() => {}} />,
+    );
+    expect(htmlAt3s).toContain("No recent probability");
+    expect(htmlAt3s).not.toContain("58%");
+    expect(book.has("futures-107")).toBe(false);
+
+    // At 3,500ms the in-flight response lands and updates BOTH the absent card and the live card.
+    await jest.advanceTimersByTimeAsync(500);
+    await act(async () => {
+      resolveFirst({
         built_at: 400,
         items: [
           madeUpFutures(106, 0.72, {
@@ -250,8 +311,55 @@ describe("Call 328 — absent feed cards reconcile, timeout/error withhold, view
               { id: 1061, name: "No", probability: 0.28, price_observed_at: T2 },
             ],
           }),
+          madeUpFutures(107, 0.66, {
+            outcome_observed_at: { "1070": T2, "1071": T2 },
+            top_outcomes: [
+              { id: 1070, name: "Yes", probability: 0.66, price_observed_at: T2 },
+              { id: 1071, name: "No", probability: 0.34, price_observed_at: T2 },
+            ],
+          }),
         ],
-        dispositions: { "futures-106": "updated" },
+        dispositions: { "futures-106": "updated", "futures-107": "updated" },
+      });
+    });
+    const htmlAt35s = await renderHtml(
+      <DiscoverCard groupedItem={{ type: "single", item: book.get("futures-106")!.item }} positionIndex={0} onDismiss={() => {}} />,
+    );
+    expect(htmlAt35s).not.toContain("No recent probability");
+    expect(htmlAt35s).toContain("72%");
+    expect((book.get("futures-106")!.item.data as FeedFuturesData).top_outcomes[0].probability).toBe(0.72);
+    expect((book.get("futures-107")!.item.data as FeedFuturesData).top_outcomes[0].probability).toBe(0.66);
+
+    // Usual 2s cadence (not 60s backoff) still fires the next ask cleanly.
+    delivery.invalidate();
+    await jest.advanceTimersByTimeAsync(2_000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect((book.get("futures-106")!.item.data as FeedFuturesData).top_outcomes[0].probability).toBe(0.75);
+    delivery.stop();
+  });
+
+  it("Rule 3b: a real request error still backs off 60s and withholds absent cards", async () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(0);
+
+    const held = madeUpFutures(108, 0.52);
+    const absentKeys = new Set(["futures-108"]);
+    let book: PriceBook = new Map();
+    const fetchMock = jest
+      .fn<Promise<DiscoverPriceCards>, [FeedItem[], AbortSignal]>()
+      .mockRejectedValueOnce(new Error("network down"))
+      .mockResolvedValueOnce({
+        built_at: 600,
+        items: [
+          madeUpFutures(108, 0.64, {
+            outcome_observed_at: { "1080": T2, "1081": T2 },
+            top_outcomes: [
+              { id: 1080, name: "Yes", probability: 0.64, price_observed_at: T2 },
+              { id: 1081, name: "No", probability: 0.36, price_observed_at: T2 },
+            ],
+          }),
+        ],
+        dispositions: { "futures-108": "updated" },
       });
 
     const rejectedReasons: string[] = [];
@@ -273,22 +381,16 @@ describe("Call 328 — absent feed cards reconcile, timeout/error withhold, view
 
     delivery.start();
     await jest.advanceTimersByTimeAsync(0);
+    expect(rejectedReasons).toEqual(["error"]);
+    expect((book.get("futures-108")!.item.data as FeedFuturesData).top_outcomes).toEqual([]);
+
+    // Does not retry at 5s because 60s error cooldown applies; retries at 60s.
+    delivery.invalidate();
+    await jest.advanceTimersByTimeAsync(5_000);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(book.size).toBe(0);
-
-    // At 3,000ms the timeout fires, aborts, withholds stale 58% -> "No recent probability"
-    await jest.advanceTimersByTimeAsync(PRICE_CARDS_REQUEST_TIMEOUT_MS);
-    expect(rejectedReasons).toEqual(["timeout"]);
-    const htmlAfterTimeout = await renderHtml(
-      <DiscoverCard groupedItem={{ type: "single", item: book.get("futures-106")!.item }} positionIndex={0} onDismiss={() => {}} />,
-    );
-    expect(htmlAfterTimeout).toContain("No recent probability");
-    expect(htmlAfterTimeout).not.toContain("58%");
-
-    // Next poll (60s fallback window) asks again and recovers cleanly
-    await jest.advanceTimersByTimeAsync(60_000);
+    await jest.advanceTimersByTimeAsync(55_000);
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect((book.get("futures-106")!.item.data as FeedFuturesData).top_outcomes[0].probability).toBe(0.72);
+    expect((book.get("futures-108")!.item.data as FeedFuturesData).top_outcomes[0].probability).toBe(0.64);
     delivery.stop();
   });
 
