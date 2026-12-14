@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -279,10 +280,42 @@ def test_loader_dry_run_never_prints_query_text_and_refuses_apply_on_skipped(tmp
 
 def test_scoring_derives_verdicts_from_owner_picks_for_any_search():
     items = [
-        {"item_key": "1", "group": "top_20", "holdout": False, "count": 100, "served_first_card_id": "market:10", "served_incomplete": False},
-        {"item_key": "2", "group": "repeated_hit", "holdout": False, "count": 5, "served_first_card_id": "market:99", "served_incomplete": False},
-        {"item_key": "3", "group": "zero_result_single", "holdout": True, "count": 1, "served_first_card_id": None, "served_incomplete": False},
-        {"item_key": "4", "group": "single_hit", "holdout": False, "count": 1, "served_first_card_id": None, "served_incomplete": True},
+        {
+            "item_key": "1",
+            "group": "top_20",
+            "holdout": False,
+            "count": 100,
+            "served_first_card_id": "market:10",
+            "served_incomplete": False,
+            "cards": [{"card_id": "market:10"}],
+        },
+        {
+            "item_key": "2",
+            "group": "repeated_hit",
+            "holdout": False,
+            "count": 5,
+            "served_first_card_id": "market:99",
+            "served_incomplete": False,
+            "cards": [{"card_id": "market:99"}, {"card_id": "market:20"}],
+        },
+        {
+            "item_key": "3",
+            "group": "zero_result_single",
+            "holdout": True,
+            "count": 1,
+            "served_first_card_id": None,
+            "served_incomplete": False,
+            "cards": [],
+        },
+        {
+            "item_key": "4",
+            "group": "single_hit",
+            "holdout": False,
+            "count": 1,
+            "served_first_card_id": None,
+            "served_incomplete": True,
+            "cards": [],
+        },
     ]
     grades = [
         {"item_key": "1", "answer": "pick", "chosen_card_id": "market:10"},
@@ -290,44 +323,91 @@ def test_scoring_derives_verdicts_from_owner_picks_for_any_search():
         {"item_key": "3", "answer": "nothing_fits", "chosen_card_id": None},
         {"item_key": "4", "answer": "pick", "chosen_card_id": "market:40"},
     ]
-    # Score today's served search (item 4 skipped because served_incomplete=True)
+    # Score today's served search (item 4 skipped because served_incomplete=True;
+    # item 3 is held-back so excluded by default under Call 368 Rule 8)
+    res_default = score_search_eval_grades(items, grades)
+    assert res_default["per_group"]["top_20"]["right_first"] == 1
+    assert res_default["per_group"]["repeated_hit"]["wrong_first"] == 1
+    assert "zero_result_single" not in res_default["per_group"]
+    assert res_default["weighted_headline"]["right_first"] == 100
+    assert res_default["weighted_headline"]["wrong_first"] == 5
+    assert res_default["weighted_headline"]["total_weight"] == 105
+
+    # Including held-back splits nothing_shown_nothing_fit
     res = score_search_eval_grades(items, grades, include_held_back=True)
-    assert res["per_group"]["top_20"]["right_first"] == 1
-    assert res["per_group"]["repeated_hit"]["wrong_first"] == 1
-    assert res["per_group"]["zero_result_single"]["nothing_shown"] == 1
+    assert res["per_group"]["zero_result_single"]["nothing_shown_nothing_fit"] == 1
     assert "single_hit" not in res["per_group"]
-    assert res["weighted_headline"]["right_first"] == 100
-    assert res["weighted_headline"]["wrong_first"] == 5
-    assert res["weighted_headline"]["nothing_shown"] == 1
+    assert res["weighted_headline"]["nothing_shown_nothing_fit"] == 1
     assert res["weighted_headline"]["total_weight"] == 106
 
-    # Same 200 answers score a challenger search differently
-    challenger_first = {"1": "market:10", "2": "market:20", "3": "market:30"}
+    # Same 200 answers score a challenger search differently, and an unseen card scores not_judged
+    challenger_first = {"1": "market:10", "2": "market:unseen-999", "3": "market:30"}
+    items_with_cards = [
+        {**items[0], "cards": [{"card_id": "market:10"}]},
+        {**items[1], "cards": [{"card_id": "market:20"}]},
+        items[2],
+    ]
     res_chal = score_search_eval_grades(
-        items, grades, first_card_by_item=challenger_first, include_held_back=False
+        items_with_cards, grades, first_card_by_item=challenger_first, include_held_back=False
     )
-    assert res_chal["per_group"]["repeated_hit"]["right_first"] == 1
-    assert "zero_result_single" not in res_chal["per_group"]
-    assert res_chal["weighted_headline"]["right_first"] == 105
+    assert res_chal["per_group"]["top_20"]["right_first"] == 1
+    assert res_chal["per_group"]["repeated_hit"]["not_judged"] == 1
+    assert res_chal["per_group"]["repeated_hit"]["wrong_first"] == 0
+    assert res_chal["weighted_headline"]["not_judged"] == 5
+    assert res_chal["weighted_headline"]["right_first"] == 100
+
+
+def test_mix_always_keeps_served_first_card_across_5_plus_5_pool():
+    served = [
+        {"kind": "market", "id": f"s{i}", "title": f"Served {i}"}
+        for i in range(5)
+    ]
+    wide = [
+        {"kind": "market", "id": f"w{i}", "title": f"Wide {i}"}
+        for i in range(5)
+    ]
+    # Pick a query whose digest puts served[0] last among the 10, and prove it still survives.
+    for i in range(25):
+        q = f"synthetic probe {i}"
+        cards = mix_served_and_wide_cards(
+            q, served, wide, served_first_card_id="market:s0", limit=6
+        )
+        assert len(cards) == 6
+        assert any(c["card_id"] == "market:s0" for c in cards)
 
 
 def test_ordered_served_cards_matches_web_search_page_section_order():
     payload_team_query = {
-        "teams": [{"id": 10, "name": "Alpha Hawks", "league": "NBA", "query_names_team": True}],
-        "collections": [{"slug": "nba-awards", "title": "NBA Awards"}],
+        "teams": [
+            {
+                "id": 10,
+                "name": "Alpha Hawks",
+                "sport_key": "basketball_nba",
+                "query_names_team": True,
+            }
+        ],
+        "collections": [{"slug": "nba-awards", "title": "NBA Awards", "game_count": 2, "market_count": 4}],
         "event_concepts": [{"key": "nba-playoffs-2027", "name": "NBA Playoffs", "domain": "sports"}],
-        "results": [{"id": 1001, "title": "Beta Wolves @ Alpha Hawks"}],
+        "results": [
+            {
+                "id": 1001,
+                "title": "Beta Wolves @ Alpha Hawks",
+                "sport_key": "basketball_nba",
+                "status": "scheduled",
+                "commence_time": f"{date.today().isoformat()}T23:00:00Z",
+            }
+        ],
         "futures_families": [
             {
                 "family_key": "mvp",
                 "label": "MVP",
-                "headline": {"id": 2001, "title": "MVP Winner"},
+                "headline": {"id": 2001, "title": "MVP Winner", "status": "open"},
                 "members": [{"id": 2002, "title": "MVP Runner-Up"}],
             }
         ],
         "futures": [
             {"id": 2001, "title": "MVP Winner"},
-            {"id": 2003, "title": "Sixth Man Winner"},
+            {"id": 2003, "title": "Sixth Man Winner", "status": "settled"},
         ],
     }
     ordered = ordered_served_cards(payload_team_query)
@@ -336,9 +416,25 @@ def test_ordered_served_cards_matches_web_search_page_section_order():
         "collection:nba-awards",
         "event_concept:nba-playoffs-2027",
         "event:1001",
-        "family_headline:2001",
+        "market:2001",
         "market:2003",
     ]
+    # Rule 4: display fields (no raw sport_key, no repeated game chips, group label on headline)
+    assert ordered[0]["subtitle"] == "NBA"
+    assert ordered[1]["subtitle"] == "2 games · 4 markets"
+    assert ordered[3]["outcomes"] == []
+    assert "scheduled" in ordered[3]["subtitle"] and "NBA" in ordered[3]["subtitle"]
+    assert "PT" in ordered[3]["subtitle"]
+    assert ordered[4]["subtitle"] == "MVP · open"
+    assert ordered[5]["subtitle"] == "settled"
+
+    # Rule 3: wide lookup returning market 2001 deduplicates to one card
+    wide_dup = [{"kind": "market", "id": "2001", "title": "MVP Winner", "subtitle": "open"}]
+    mixed = mix_served_and_wide_cards(
+        "alpha hawks", ordered[:5], wide_dup, served_first_card_id="team:10", limit=6
+    )
+    assert sum(1 for c in mixed if c["card_id"] == "market:2001") == 1
+
     top5, first_id = extract_served_cards(payload_team_query, limit=5)
     assert len(top5) == 5
     assert first_id == "team:10"
@@ -352,7 +448,7 @@ def test_ordered_served_cards_matches_web_search_page_section_order():
         "event_concept:nba-playoffs-2027",
         "team:10",
         "event:1001",
-        "family_headline:2001",
+        "market:2001",
         "market:2003",
     ]
     _top5_non, first_non = extract_served_cards(payload_non_team, limit=5)
@@ -420,7 +516,9 @@ async def test_search_eval_routes_enforce_owner_only(monkeypatch):
         assert exc4.value.status_code == 403
 
     # Owner session succeeds and GET /search-eval strips served_first_card_id & served_incomplete
+    expected_day = date.today().isoformat()
     snap_with_items = SimpleNamespace(
+        summary={"pass_day_pt": expected_day},
         candidates=[
             {
                 "item_key": "1",
@@ -429,7 +527,7 @@ async def test_search_eval_routes_enforce_owner_only(monkeypatch):
                 "served_incomplete": False,
                 "cards": [],
             }
-        ]
+        ],
     )
     fake_db_with_snap = MagicMock()
     fake_db_with_snap.execute = AsyncMock(
@@ -443,6 +541,7 @@ async def test_search_eval_routes_enforce_owner_only(monkeypatch):
         request=_make_request("owner-jwt"), db=fake_db_with_snap
     )
     assert res["slate_id"] == SEARCH_EVAL_SLATE_ID
+    assert res["pass_day_pt"] == expected_day
     assert res["total"] == 1
     assert "served_first_card_id" not in res["items"][0]
     assert "served_incomplete" not in res["items"][0]

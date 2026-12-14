@@ -4411,6 +4411,7 @@ async def get_owner_search_eval_batch(
     ]
     return {
         "slate_id": SEARCH_EVAL_SLATE_ID,
+        "pass_day_pt": (snap.summary or {}).get("pass_day_pt"),
         "total": len(candidates),
         "graded": len(completed_keys),
         "items": items,
@@ -4487,7 +4488,7 @@ async def submit_owner_search_eval_grade(
 @router.get("/search-eval/scores")
 async def get_owner_search_eval_scores(
     request: Request,
-    include_held_back: bool = Query(True),
+    include_held_back: bool = Query(False),
     secret: str = Query(None),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:

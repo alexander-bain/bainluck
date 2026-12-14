@@ -369,17 +369,58 @@ def is_incomplete_served_response(
     return False
 
 
+def _sport_display_name(raw_key: str, fallback: str = "") -> str:
+    """Map a raw sport_key to its display name via app.utils.sport_keys."""
+    from app.utils.sport_keys import SPORT_LEAGUE_MAP
+
+    key = (raw_key or "").strip()
+    if fallback and fallback.strip() and fallback.strip() != key:
+        return fallback.strip()
+    if key in SPORT_LEAGUE_MAP:
+        val = SPORT_LEAGUE_MAP[key]
+        raw_league = str(val[1] if len(val) > 1 else val[0]) if isinstance(val, tuple) else str(val)
+        clean = raw_league.replace("_", " ").strip()
+        return clean.upper() if len(clean) <= 4 else clean.title()
+    return fallback.strip() or key
+
+
+def _format_pt_time(raw_dt: Any) -> str:
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    if not raw_dt:
+        return ""
+    try:
+        dt = (
+            raw_dt
+            if isinstance(raw_dt, datetime)
+            else datetime.fromisoformat(str(raw_dt).replace("Z", "+00:00"))
+        )
+        if dt.tzinfo is None:
+            from datetime import timezone
+
+            dt = dt.replace(tzinfo=timezone.utc)
+        pt = dt.astimezone(ZoneInfo("America/Los_Angeles"))
+        return pt.strftime("%b %-d, %-I:%M %p PT")
+    except (ValueError, TypeError):
+        return ""
+
+
 def _card_from_served_team(team: Mapping[str, Any]) -> dict[str, Any] | None:
     tid = team.get("id") or team.get("slug") or team.get("team_key")
     name = str(team.get("name") or team.get("display_name") or "").strip()
     if tid is None or not name:
         return None
+    league = _sport_display_name(
+        str(team.get("sport_key") or ""),
+        str(team.get("league") or team.get("sport_name") or team.get("sport") or ""),
+    )
     return {
         "kind": "team",
         "id": str(tid),
         "title": name,
-        "subtitle": str(team.get("league") or team.get("sport") or "").strip(),
-        "category": str(team.get("sport_key") or "sports").strip(),
+        "subtitle": league,
+        "category": league,
         "outcomes": [],
     }
 
@@ -389,12 +430,20 @@ def _card_from_served_collection(col: Mapping[str, Any]) -> dict[str, Any] | Non
     title = str(col.get("title") or col.get("name") or "").strip()
     if not slug or not title:
         return None
+    parts = []
+    if col.get("game_count") is not None:
+        g = int(col["game_count"])
+        parts.append(f"{g} game{'s' if g != 1 else ''}")
+    if col.get("market_count") is not None:
+        m = int(col["market_count"])
+        parts.append(f"{m} market{'s' if m != 1 else ''}")
+    subtitle = " · ".join(parts) if parts else str(col.get("subtitle") or col.get("kicker") or "Collection").strip()
     return {
         "kind": "collection",
         "id": slug,
         "title": title,
-        "subtitle": str(col.get("kicker") or "Collection").strip(),
-        "category": str(col.get("category") or "").strip(),
+        "subtitle": subtitle,
+        "category": "Collection",
         "outcomes": [],
     }
 
@@ -404,12 +453,13 @@ def _card_from_served_event_concept(ec: Mapping[str, Any]) -> dict[str, Any] | N
     name = str(ec.get("name") or "").strip()
     if not key or not name:
         return None
+    domain = str(ec.get("domain") or "Event").strip()
     return {
         "kind": "event_concept",
         "id": key,
         "title": name,
-        "subtitle": str(ec.get("domain") or "Event").strip(),
-        "category": str(ec.get("domain") or "").strip(),
+        "subtitle": domain,
+        "category": domain,
         "outcomes": [],
     }
 
@@ -425,19 +475,31 @@ def _card_from_served_event(ev: Mapping[str, Any]) -> dict[str, Any] | None:
         title = f"{away} @ {home}" if away and home else (home or away)
     if not title:
         return None
-    outcomes = [x for x in (away, home) if x]
+    league = _sport_display_name(
+        str(ev.get("sport_key") or ""),
+        str(ev.get("sport_name") or ev.get("league") or ev.get("sport") or ""),
+    )
+    raw_status = str(ev.get("status") or "scheduled").strip().lower()
+    if raw_status in ("completed", "final", "closed"):
+        status_label = "final"
+    elif raw_status in ("live", "in_progress"):
+        status_label = "live"
+    else:
+        status_label = "scheduled"
+    pt_time = _format_pt_time(ev.get("commence_time"))
+    sub_parts = [p for p in (pt_time, status_label, league) if p]
     return {
         "kind": "event",
         "id": str(eid),
         "title": title,
-        "subtitle": str(ev.get("league") or ev.get("sport") or ev.get("sport_key") or "").strip(),
-        "category": str(ev.get("sport_key") or "sports").strip(),
-        "outcomes": outcomes,
+        "subtitle": " · ".join(sub_parts),
+        "category": league or "Sports",
+        "outcomes": [],
     }
 
 
 def _card_from_served_future(
-    fut: Mapping[str, Any], *, kind: str = "market", label: str = ""
+    fut: Mapping[str, Any], *, label: str = ""
 ) -> dict[str, Any] | None:
     mid = fut.get("id") or fut.get("market_id")
     title = str(fut.get("title") or fut.get("name") or "").strip()
@@ -452,11 +514,16 @@ def _card_from_served_future(
             name = str(o).strip()
         if name:
             outcomes.append(name)
+    raw_status = str(fut.get("status") or "open").strip().lower()
+    state_label = (
+        "settled" if raw_status in ("settled", "closed", "resolved", "final") else "open"
+    )
+    sub_parts = [p for p in (label.strip(), state_label) if p]
     return {
-        "kind": kind,
+        "kind": "market",
         "id": str(mid),
         "title": title,
-        "subtitle": str(label or fut.get("group_title") or fut.get("source") or "").strip(),
+        "subtitle": " · ".join(sub_parts),
         "category": str(fut.get("category") or fut.get("llm_sport_category") or "").strip(),
         "outcomes": outcomes[:4],
     }
@@ -470,8 +537,8 @@ def ordered_served_cards(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
     3. Events (``event_concepts`` tournament/ceremony pages)
     4. Teams (when ``query_names_team`` is False)
     5. Games (``results``)
-    6. Answers (``futures_families`` headlines)
-    7. Markets (flat ``futures``, excluding market IDs already in family headlines)
+    6. Answers (``futures_families`` headlines, as ``kind="market"`` with group label)
+    7. Markets (flat ``futures``, excluding market IDs already in family headlines/members)
     """
     cards: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
@@ -512,7 +579,7 @@ def ordered_served_cards(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
         if isinstance(ev, Mapping):
             _append(_card_from_served_event(ev))
 
-    # 6. Answers (composed family headlines)
+    # 6. Answers (composed family headlines; same market:<id> identity per Rule 3)
     family_market_ids: set[str] = set()
     for fam in payload.get("futures_families") or []:
         if not isinstance(fam, Mapping):
@@ -525,7 +592,6 @@ def ordered_served_cards(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
             _append(
                 _card_from_served_future(
                     headline,
-                    kind="family_headline",
                     label=str(fam.get("label") or ""),
                 )
             )
@@ -542,7 +608,7 @@ def ordered_served_cards(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
         fid = fut.get("id") or fut.get("market_id")
         if fid is not None and str(fid) in family_market_ids:
             continue
-        _append(_card_from_served_future(fut, kind="market"))
+        _append(_card_from_served_future(fut))
 
     return cards
 
@@ -695,18 +761,39 @@ def mix_served_and_wide_cards(
     served_cards: Sequence[Mapping[str, Any]],
     wide_cards: Sequence[Mapping[str, Any]],
     *,
+    served_first_card_id: str | None = None,
     limit: int = 6,
 ) -> list[dict[str, Any]]:
-    """Mix first-5 served cards + first-5 wide-lookup cards into up to 6 unlabelled cards."""
+    """Mix first-5 served + first-5 wide-lookup cards into <= 6 unlabelled cards.
+
+    Call 368 Rule 2: when ``served_first_card_id`` is present, it is ALWAYS kept
+    among the six, and the other ``limit - 1`` slots are filled from the rest.
+    """
     q_norm = normalize_search_key(query)
     pool_by_key: dict[tuple[str, str], Mapping[str, Any]] = {}
     for item in list(served_cards)[:5]:
         pool_by_key[(str(item["kind"]), str(item["id"]))] = item
     for item in list(wide_cards)[:5]:
-        pool_by_key[(str(item["kind"]), str(item["id"]))] = item
+        pool_by_key.setdefault((str(item["kind"]), str(item["id"])), item)
 
+    reserved: list[Mapping[str, Any]] = []
+    rest: list[Mapping[str, Any]] = []
+    for (k, i), item in pool_by_key.items():
+        if served_first_card_id and f"{k}:{i}" == served_first_card_id:
+            reserved.append(item)
+        else:
+            rest.append(item)
+
+    rest_sorted = sorted(
+        rest,
+        key=lambda item: _order_digest(
+            f"{item['kind']}:{item['id']}",
+            salt=f"{SEARCH_EVAL_SEED}:cards:{q_norm}",
+        ),
+    )
+    selected = reserved + rest_sorted[: max(0, limit - len(reserved))]
     mixed = sorted(
-        pool_by_key.values(),
+        selected,
         key=lambda item: _order_digest(
             f"{item['kind']}:{item['id']}",
             salt=f"{SEARCH_EVAL_SEED}:cards:{q_norm}",
@@ -732,12 +819,20 @@ def score_search_eval_grades(
     grades: Sequence[Mapping[str, Any]],
     *,
     first_card_by_item: Mapping[str, str | None] | None = None,
-    include_held_back: bool = True,
+    include_held_back: bool = False,
 ) -> dict[str, Any]:
-    """Call 363 Rules 8 & 10: derive right_first/wrong_first/nothing_shown at score time."""
+    """Call 368 Rules 6 & 8: derive verdicts at score time; default excludes held-back."""
     grade_by_key = {str(g.get("item_key")): g for g in grades}
     per_group: dict[str, dict[str, int]] = {}
-    weighted = {"right_first": 0, "wrong_first": 0, "nothing_shown": 0, "unclear": 0, "total_weight": 0}
+    weighted = {
+        "right_first": 0,
+        "wrong_first": 0,
+        "nothing_shown_something_fit": 0,
+        "nothing_shown_nothing_fit": 0,
+        "not_judged": 0,
+        "unclear": 0,
+        "total_weight": 0,
+    }
 
     for item in items:
         if not include_held_back and item.get("holdout"):
@@ -751,7 +846,15 @@ def score_search_eval_grades(
         group_name = str(item.get("group") or "unknown")
         bucket = per_group.setdefault(
             group_name,
-            {"graded": 0, "right_first": 0, "wrong_first": 0, "nothing_shown": 0, "unclear": 0},
+            {
+                "graded": 0,
+                "right_first": 0,
+                "wrong_first": 0,
+                "nothing_shown_something_fit": 0,
+                "nothing_shown_nothing_fit": 0,
+                "not_judged": 0,
+                "unclear": 0,
+            },
         )
         answer = str(g.get("answer") or "")
         chosen_card_id = g.get("chosen_card_id")
@@ -760,11 +863,22 @@ def score_search_eval_grades(
             if first_card_by_item is not None
             else item.get("served_first_card_id")
         )
+        shown_ids = {
+            str(c.get("card_id"))
+            for c in (item.get("cards") or [])
+            if isinstance(c, Mapping) and c.get("card_id") is not None
+        }
 
         if answer == "unclear":
             verdict = "unclear"
         elif first_card_id is None:
-            verdict = "nothing_shown"
+            verdict = (
+                "nothing_shown_something_fit"
+                if answer == "pick"
+                else "nothing_shown_nothing_fit"
+            )
+        elif first_card_id not in shown_ids:
+            verdict = "not_judged"
         elif answer == "pick" and chosen_card_id and first_card_id == chosen_card_id:
             verdict = "right_first"
         else:

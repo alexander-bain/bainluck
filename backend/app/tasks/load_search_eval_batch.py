@@ -60,7 +60,11 @@ def build_search_eval_snapshot_payload(
             served_incomplete_count += 1
         wide_cards = wide_lookup_candidates(item["query"], catalog_items, limit=5)
         cards = mix_served_and_wide_cards(
-            item["query"], served_cards, wide_cards, limit=6
+            item["query"],
+            served_cards,
+            wide_cards,
+            served_first_card_id=served_first_card_id,
+            limit=6,
         )
         cards_total += len(cards)
         if not cards:
@@ -81,8 +85,12 @@ def build_search_eval_snapshot_payload(
             }
         )
 
+    from zoneinfo import ZoneInfo
+
+    pass_day_pt = datetime.now(ZoneInfo("America/Los_Angeles")).date().isoformat()
     summary = {
         "seed": SEARCH_EVAL_SEED,
+        "pass_day_pt": pass_day_pt,
         "owner_only": True,
         "drawn_total": stats["drawn_total"],
         "holdout_count": stats["holdout_count"],
