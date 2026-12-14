@@ -5,7 +5,7 @@ All names and data in this file are strictly made-up.
 
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import patch
 
 import pytest
@@ -32,7 +32,7 @@ def _compile_array_sqlite(_type, _compiler, **_kw):
     return "TEXT"
 
 
-def _build_synthetic_pack() -> dict:
+def _build_synthetic_pack(day: date) -> dict:
     cards: list[dict] = []
     for i in range(1, 6):
         cards.append({"id": f"e{i}", "kind": "side", "topic": "Sports", "answer": 65})
@@ -42,7 +42,7 @@ def _build_synthetic_pack() -> dict:
         cards.append({"id": f"h{i}", "kind": "chance", "topic": "Odd stuff", "answer": 42})
     return {
         "edition_code": "test-code",
-        "day_pt": "2026-11-28",
+        "day_pt": day.isoformat(),
         "steps": [
             {"name": "Easy", "how": "Above or below 50%?"},
             {"name": "Medium", "how": "Pick one of four."},
@@ -107,8 +107,8 @@ def board_report_env(monkeypatch):
     sync_db = Session()
     fake_async_db = _FakeAsyncSession(sync_db)
 
-    pack = _build_synthetic_pack()
-    day = date(2026, 11, 28)
+    day = date.today() - timedelta(days=2)
+    pack = _build_synthetic_pack(day)
     sync_db.add(
         GuessDailyEdition(
             day_pt=day,
@@ -174,19 +174,20 @@ def board_report_env(monkeypatch):
 async def test_report_hides_on_public_and_group_board_idempotent_and_owner_restores(board_report_env):
     sync_db, _async_db, reported_entry, _other_entry, cache_store = board_report_env
     eid = int(reported_entry.id)
+    day_str = reported_entry.day_pt.isoformat()
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         # Warm public board cache before report
-        pub_before = await client.get("/api/guess/board?day=2026-11-28&page=1&page_size=25")
+        pub_before = await client.get(f"/api/guess/board?day={day_str}&page=1&page_size=25")
         assert pub_before.status_code == 200
         assert any(e["entry_id"] == eid for e in pub_before.json()["entries"])
-        assert "2026-11-28" in cache_store
+        assert day_str in cache_store
 
         # Signed-out report works and invalidates cache
         rep1 = await client.post(f"/api/guess/entries/{eid}/report")
         assert rep1.status_code == 200
         assert rep1.json()["status"] == "reported"
-        assert "2026-11-28" not in cache_store
+        assert day_str not in cache_store
 
         # Same person reporting twice does not error
         rep2 = await client.post(f"/api/guess/entries/{eid}/report")
@@ -194,17 +195,17 @@ async def test_report_hides_on_public_and_group_board_idempotent_and_owner_resto
         assert rep2.json()["status"] == "reported"
 
         # Gone from BOTH public board and group board on the very next read
-        pub_after = await client.get("/api/guess/board?day=2026-11-28&page=1&page_size=25")
+        pub_after = await client.get(f"/api/guess/board?day={day_str}&page=1&page_size=25")
         assert pub_after.status_code == 200
         assert all(e["entry_id"] != eid for e in pub_after.json()["entries"])
 
-        grp_after = await client.get("/api/guess/groups/alpha1111?day=2026-11-28")
+        grp_after = await client.get(f"/api/guess/groups/alpha1111?day={day_str}")
         assert grp_after.status_code == 200
         assert all(e["entry_id"] != eid for e in grp_after.json()["entries"])
 
         # Appears on owner's hidden list and owner's restore brings it back
         hidden_res = await client.get(
-            "/api/guess/admin/hidden?day=2026-11-28",
+            f"/api/guess/admin/hidden?day={day_str}",
             headers={"Authorization": "Bearer test-admin-secret-15642"},
         )
         assert hidden_res.status_code == 200
@@ -217,9 +218,9 @@ async def test_report_hides_on_public_and_group_board_idempotent_and_owner_resto
         assert restore_res.status_code == 200
         assert restore_res.json()["status"] == "visible"
 
-        pub_restored = await client.get("/api/guess/board?day=2026-11-28&page=1&page_size=25")
+        pub_restored = await client.get(f"/api/guess/board?day={day_str}&page=1&page_size=25")
         assert any(e["entry_id"] == eid for e in pub_restored.json()["entries"])
-        grp_restored = await client.get("/api/guess/groups/alpha1111?day=2026-11-28")
+        grp_restored = await client.get(f"/api/guess/groups/alpha1111?day={day_str}")
         assert any(e["entry_id"] == eid for e in grp_restored.json()["entries"])
 
 
@@ -233,7 +234,7 @@ async def test_deleted_account_hides_typed_board_rows_and_deletes_games(board_re
     game = GuessUserGame(
         user_id=user.id,
         game_kind="daily",
-        day_pt=date(2026, 11, 28),
+        day_pt=reported_entry.day_pt,
         edition_code="test-code",
         score=100,
         board_entry_id=reported_entry.id,
