@@ -2446,87 +2446,91 @@ struct FuturesAtlasFullFieldSheetView11666: View {
         let listed = matches.filter { !$0.displayValue.hasNoRecentProbability }
         let foldedNames = inPlayUnpriced.map(\.name)
         NavigationStack {
-            List {
-                Section {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(marketTitle)
-                            .font(.title3.weight(.bold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(nil)
-                            .fixedSize(horizontal: false, vertical: true)
-                        if let badge = subtitleBadge {
-                            Text(badge)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+            VStack(spacing: 0) {
+                sheetSearchBar
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                List {
+                    Section {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(marketTitle)
+                                .font(.title3.weight(.bold))
+                                .foregroundStyle(.primary)
                                 .lineLimit(nil)
                                 .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 4))
-                }
-                if leadsWithUnpricedInPlay {
-                    Section(EventAtlasStates11666.noRecentPrice) {
-                        ForEach(inPlayUnpriced) { row in
-                            Button {
-                                onSelectOutcome(row.id)
-                            } label: {
-                                Text(row.name)
-                                    .font(.subheadline.weight(row.id == selectedOutcomeId ? .semibold : .regular))
-                                    .foregroundStyle(.primary)
+                            if let badge = subtitleBadge {
+                                Text(badge)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(nil)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
-                            .buttonStyle(.plain)
                         }
-                        OutOutcomesDisclosure15378(names: outUnpriced.map(\.name))
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 4))
                     }
-                } else {
-                    Section("Outcomes · \(listed.count)") {
-                        ForEach(listed) { row in
-                            Button {
-                                onSelectOutcome(row.id)
-                            } label: {
-                                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                    if showsRank && row.displayValue != .out {
-                                        Text("#\(row.rank)")
-                                            .font(.caption.weight(.semibold).monospacedDigit())
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
-                                            .fixedSize(horizontal: true, vertical: false)
-                                            .frame(minWidth: 28, alignment: .leading)
-                                    }
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(row.name)
-                                            .font(.subheadline.weight(row.id == selectedOutcomeId ? .semibold : .regular))
-                                            .foregroundStyle(.primary)
-                                        if let opening = row.openingText {
-                                            Text(opening)
-                                                .font(.caption2.monospacedDigit())
+                    if leadsWithUnpricedInPlay {
+                        Section(EventAtlasStates11666.noRecentPrice) {
+                            ForEach(inPlayUnpriced) { row in
+                                Button {
+                                    onSelectOutcome(row.id)
+                                } label: {
+                                    Text(row.name)
+                                        .font(.subheadline.weight(row.id == selectedOutcomeId ? .semibold : .regular))
+                                        .foregroundStyle(.primary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            OutOutcomesDisclosure15378(names: outUnpriced.map(\.name))
+                        }
+                    } else {
+                        Section("Outcomes · \(listed.count)") {
+                            ForEach(listed) { row in
+                                Button {
+                                    onSelectOutcome(row.id)
+                                } label: {
+                                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                        if showsRank && row.displayValue != .out {
+                                            Text("#\(row.rank)")
+                                                .font(.caption.weight(.semibold).monospacedDigit())
                                                 .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                                .fixedSize(horizontal: true, vertical: false)
+                                                .frame(minWidth: 28, alignment: .leading)
                                         }
-                                    }
-                                    Spacer()
-                                    VStack(alignment: .trailing, spacing: 2) {
-                                        Text(row.displayValue.primaryLabel)
-                                            .font(.subheadline.weight(.bold).monospacedDigit())
-                                            .foregroundStyle(row.displayValue.isWon ? DS.emerald : Color.primary)
-                                        if let asOfText = row.displayValue.asOfText {
-                                            Text(asOfText)
-                                                .font(.caption2.monospacedDigit())
-                                                .foregroundStyle(.secondary)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(row.name)
+                                                .font(.subheadline.weight(row.id == selectedOutcomeId ? .semibold : .regular))
+                                                .foregroundStyle(.primary)
+                                            if let opening = row.openingText {
+                                                Text(opening)
+                                                    .font(.caption2.monospacedDigit())
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                        }
+                                        Spacer()
+                                        VStack(alignment: .trailing, spacing: 2) {
+                                            Text(row.displayValue.primaryLabel)
+                                                .font(.subheadline.weight(.bold).monospacedDigit())
+                                                .foregroundStyle(row.displayValue.isWon ? DS.emerald : Color.primary)
+                                            if let asOfText = row.displayValue.asOfText {
+                                                Text(asOfText)
+                                                    .font(.caption2.monospacedDigit())
+                                                    .foregroundStyle(.secondary)
+                                            }
                                         }
                                     }
                                 }
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
+                            NoRecentProbabilityOutcomes(names: foldedNames, hasListedOutcomes: !listed.isEmpty)
                         }
-                        NoRecentProbabilityOutcomes(names: foldedNames, hasListedOutcomes: !listed.isEmpty)
                     }
                 }
             }
-            .searchable(
-                text: $searchText,
-                prompt: dynamicTypeSize.isAccessibilitySize ? "Search" : "Search outcomes"
-            )
+            #if os(iOS)
+            .background(Color(.systemGroupedBackground))
+            #endif
             .navigationTitle("")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -2537,6 +2541,49 @@ struct FuturesAtlasFullFieldSheetView11666: View {
                 }
             }
         }
+    }
+
+    private var sheetSearchBar: some View {
+        let placeholder = dynamicTypeSize.isAccessibilitySize ? "Search" : "Search outcomes"
+        return HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            TextField(
+                "",
+                text: $searchText,
+                prompt: Text(placeholder).foregroundStyle(.secondary)
+            )
+            .textFieldStyle(.plain)
+            .autocorrectionDisabled()
+            #if os(iOS)
+            .textInputAutocapitalization(.never)
+            .submitLabel(.search)
+            #endif
+            .accessibilityLabel(placeholder)
+            .accessibilityIdentifier("futures-full-field-search")
+            if !searchText.isEmpty {
+                Button {
+                    searchText = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear search")
+            }
+        }
+        .font(.subheadline)
+        .padding(.leading, 12)
+        .padding(.trailing, searchText.isEmpty ? 12 : 0)
+        .frame(minHeight: 44)
+        #if os(iOS)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+        #else
+        .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
+        #endif
     }
 }
 

@@ -92,6 +92,10 @@ final class FullFieldSheetTitle13127Tests: XCTestCase {
     }
 
     private func recognizeLines(in image: UIImage) throws -> [String] {
+        try recognizeObservations(in: image).map(\.text)
+    }
+
+    private func recognizeObservations(in image: UIImage) throws -> [(text: String, rect: CGRect)] {
         let upscaledSize = CGSize(width: image.size.width * 2, height: image.size.height * 2)
         let fmt = UIGraphicsImageRendererFormat()
         fmt.scale = 1.0
@@ -103,7 +107,17 @@ final class FullFieldSheetTitle13127Tests: XCTestCase {
         req.recognitionLevel = .accurate
         req.usesLanguageCorrection = false
         try VNImageRequestHandler(cgImage: cgImage, options: [:]).perform([req])
-        return (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+        return (req.results ?? []).compactMap { obs in
+            guard let top = obs.topCandidates(1).first?.string else { return nil }
+            let b = obs.boundingBox
+            let rect = CGRect(
+                x: b.minX * image.size.width,
+                y: (1.0 - b.maxY) * image.size.height,
+                width: b.width * image.size.width,
+                height: b.height * image.size.height
+            )
+            return (top, rect)
+        }
     }
 
     func testGrammysVenueLossShowsOutAfterTheContenders() async throws {
@@ -207,13 +221,33 @@ final class FullFieldSheetTitle13127Tests: XCTestCase {
             width: 390,
             height: 840
         )
-        let ax5Joined = try recognizeLines(in: ax5).joined(separator: " | ")
+        let ax5Observations = try recognizeObservations(in: ax5)
+        let ax5Joined = ax5Observations.map(\.text).joined(separator: " | ")
         XCTAssertTrue(ax5Joined.contains("Search"), "[ax5] Expected whole 'Search' placeholder; OCR: \(ax5Joined)")
         XCTAssertFalse(
             ax5Joined.localizedCaseInsensitiveContains("Search outcomes") || ax5Joined.localizedCaseInsensitiveContains("Search outco"),
             "[ax5] Expected shortened placeholder ('Search') without 'Search outcomes'/'Search outco'; OCR: \(ax5Joined)"
         )
         XCTAssertFalse(ax5Joined.contains("…") || ax5Joined.contains("..."), "[ax5] Unexpected ellipsis at AX5: \(ax5Joined)")
+        let searchBox = try XCTUnwrap(
+            ax5Observations.first(where: { $0.text.localizedCaseInsensitiveContains("Search") })?.rect,
+            "[ax5] Expected bounding box for Search field"
+        )
+        for obs in ax5Observations where obs.text.count > 1 && !obs.text.localizedCaseInsensitiveContains("Search") {
+            XCTAssertFalse(
+                searchBox.intersects(obs.rect),
+                "[ax5] Search field (\(searchBox)) overlaps '\(obs.text)' (\(obs.rect))"
+            )
+        }
+        let grammysBox = try XCTUnwrap(
+            ax5Observations.first(where: { $0.text.localizedCaseInsensitiveContains("Grammys") })?.rect,
+            "[ax5] Expected bounding box for market title"
+        )
+        XCTAssertLessThan(
+            searchBox.maxY,
+            grammysBox.minY,
+            "[ax5] Expected search field (\(searchBox.maxY)) cleanly above market title (\(grammysBox.minY))"
+        )
         if let outDir = ProcessInfo.processInfo.environment["RENDER_13127_DIR"], !outDir.isEmpty {
             try FileManager.default.createDirectory(atPath: outDir, withIntermediateDirectories: true)
             try XCTUnwrap(ax5.pngData()).write(to: URL(fileURLWithPath: "\(outDir)/13127-grammys-sheet-title-ax5-390.png"))
