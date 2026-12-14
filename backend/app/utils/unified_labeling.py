@@ -1265,25 +1265,41 @@ UNIFIED_LABEL_BATCHES: dict[str, dict[str, Any]] = {
 _RODEO_H2H_BATCH_PATH = (
     Path(__file__).resolve().parents[2] / "data" / "guess" / "rodeo_h2h_eval_batch.json"
 )
+_RODEO_H2H_PART2_BATCH_PATH = (
+    Path(__file__).resolve().parents[2] / "data" / "guess" / "rodeo_h2h_eval_part2_batch.json"
+)
 
 
-def _load_rodeo_h2h_eval_items() -> list[dict[str, Any]]:
-    """Load the shuffled blind keep/fix/drop Rodeo comparison batch (#800)."""
-    if not _RODEO_H2H_BATCH_PATH.exists():
+def _load_rodeo_h2h_items(path: Path) -> list[dict[str, Any]]:
+    """Load a shuffled blind keep/fix/drop Rodeo comparison batch (#800 / Call 364)."""
+    if not path.exists():
         return []
-    payload = json.loads(_RODEO_H2H_BATCH_PATH.read_text(encoding="utf-8"))
+    payload = json.loads(path.read_text(encoding="utf-8"))
     items = payload.get("items") if isinstance(payload, Mapping) else None
     return [dict(it) for it in (items or ()) if isinstance(it, Mapping)]
 
 
-_RODEO_H2H_ITEMS = _load_rodeo_h2h_eval_items()
-if _RODEO_H2H_ITEMS:
-    UNIFIED_LABEL_BATCHES["label-rodeo-pair-v1"] = {
-        "batch_id": "label-rodeo-pair-v1",
+def _load_rodeo_h2h_eval_items() -> list[dict[str, Any]]:
+    """Load Part 1 of the shuffled blind keep/fix/drop Rodeo comparison batch (#800)."""
+    return _load_rodeo_h2h_items(_RODEO_H2H_BATCH_PATH)
+
+
+def _register_rodeo_h2h_batch(
+    *,
+    batch_id: str,
+    title: str,
+    short_label: str,
+    items: list[dict[str, Any]],
+) -> None:
+    """Register one owner-graded Rodeo keep/fix/drop batch without practice cards."""
+    if not items:
+        return
+    UNIFIED_LABEL_BATCHES[batch_id] = {
+        "batch_id": batch_id,
         "surface": SURFACE_LABEL_TRIAGE,
         "question_kind": "keep_fix_drop",
-        "title": "Rodeo card check",
-        "short_label": "Rodeo cards",
+        "title": title,
+        "short_label": short_label,
         "intro": "Decide if each Rodeo card is clear, accurate, and fun for players as-is, needs a wording fix, or should be dropped.",
         "instructions": [
             "Keep: Good as it is.",
@@ -1299,10 +1315,27 @@ if _RODEO_H2H_ITEMS:
         "skip_category_filter": True,
         # Call 369: owner-graded Rodeo batches carry no practice step.
         "examples": [],
-        "real_items": _RODEO_H2H_ITEMS,
+        "real_items": items,
         "planted_items": [],
         "known_clean_items": [],
     }
+
+
+_RODEO_H2H_ITEMS = _load_rodeo_h2h_eval_items()
+_register_rodeo_h2h_batch(
+    batch_id="label-rodeo-pair-v1",
+    title="Rodeo card check",
+    short_label="Rodeo cards",
+    items=_RODEO_H2H_ITEMS,
+)
+
+_RODEO_H2H_PART2_ITEMS = _load_rodeo_h2h_items(_RODEO_H2H_PART2_BATCH_PATH)
+_register_rodeo_h2h_batch(
+    batch_id="label-rodeo-pair-v2",
+    title="Rodeo card check (Part 2)",
+    short_label="Rodeo Part 2",
+    items=_RODEO_H2H_PART2_ITEMS,
+)
 
 
 def get_batch_spec(batch_id: str) -> dict[str, Any] | None:

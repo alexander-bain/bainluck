@@ -71,6 +71,17 @@
       "surface": "label_triage",
       "title": "Rodeo card check",
       "total_items": 31
+    },
+    {
+      "batch_id": "label-rodeo-pair-v2",
+      "completed_count": 0,
+      "example_count": 0,
+      "intro": "Decide if each Rodeo card is clear, accurate, and fun for players as-is, needs a wording fix, or should be dropped.",
+      "question_kind": "keep_fix_drop",
+      "short_label": "Rodeo Part 2",
+      "surface": "label_triage",
+      "title": "Rodeo card check (Part 2)",
+      "total_items": 64
     }
   ],
   "daily_status_message": null,

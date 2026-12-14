@@ -300,22 +300,22 @@ def test_rodeo_card_batches_carry_no_discover_practice_examples() -> None:
             assert payload["examples"] == [], f"{batch_id} leaked practice examples"
             assert batches_by_id[batch_id]["example_count"] == 0
 
-    # Part two (or any Rodeo-card batch without an explicit examples list) must
-    # not fall back to the Discover triage practice examples by surface.
-    part2_spec = {
-        "batch_id": "label-rodeo-pair-v2",
+    # Part two / synthetic Rodeo-card batch without an explicit examples list
+    # must not fall back to the Discover triage practice examples by surface.
+    part3_spec = {
+        "batch_id": "label-rodeo-pair-v3",
         "surface": SURFACE_LABEL_TRIAGE,
         "question_kind": "keep_fix_drop",
         "title": "Rodeo card check",
         "short_label": "Rodeo cards",
-        "intro": "Part two blind check",
+        "intro": "Part three blind check",
         "instructions": ["Keep", "Fix", "Drop"],
         "choices": UNIFIED_LABEL_BATCHES["label-rodeo-pair-v1"]["choices"],
         "custom_mixer": "sequential",
         "skip_category_filter": True,
         "real_items": [
             {
-                "item_key": "rh2h-part2-001",
+                "item_key": "rh2h-part3-001",
                 "prompt": "Sample Rodeo item",
                 "card": {
                     "category": "Rodeo · Sports",
@@ -329,11 +329,64 @@ def test_rodeo_card_batches_carry_no_discover_practice_examples() -> None:
             }
         ],
     }
-    part2_payload = build_batch_payload("label-rodeo-pair-v2", spec_override=part2_spec)
-    assert part2_payload["examples"] == []
-    part2_summary = list_batches_payload(extra_specs=[part2_spec])
-    part2_meta = next(b for b in part2_summary if b["batch_id"] == "label-rodeo-pair-v2")
-    assert part2_meta["example_count"] == 0
+    part3_payload = build_batch_payload("label-rodeo-pair-v3", spec_override=part3_spec)
+    assert part3_payload["examples"] == []
+    part3_summary = list_batches_payload(extra_specs=[part3_spec])
+    part3_meta = next(b for b in part3_summary if b["batch_id"] == "label-rodeo-pair-v3")
+    assert part3_meta["example_count"] == 0
 
     # Discover batch still keeps its 5 practice examples.
     assert len(build_batch_payload("label-triage-v1")["examples"]) == len(_TRIAGE_EXAMPLES) == 5
+
+
+def test_rodeo_pair_part2_batch_is_blind_non_overlapping_and_script_flags_work(tmp_path) -> None:
+    """Call 364 Part 2 batch is blind, non-overlapping on item keys/schedule, and script handles dict spares."""
+    import sys
+
+    assert "label-rodeo-pair-v2" in UNIFIED_LABEL_BATCHES
+    spec = UNIFIED_LABEL_BATCHES["label-rodeo-pair-v2"]
+    assert spec["examples"] == []
+    payload = build_batch_payload("label-rodeo-pair-v2")
+    assert payload["examples"] == []
+    items = payload["items"]
+    assert len(items) == 64
+
+    serialized_items = json.dumps(items).lower()
+    for term in _CARD_MODEL_LEAK_TERMS:
+        assert term not in serialized_items, f"writer/model hint leaked in part 2 items: {term!r}"
+
+    p1_keys = {it["item_key"] for it in build_batch_payload("label-rodeo-pair-v1")["items"]}
+    seen_keys = set()
+    for idx, it in enumerate(items, start=1):
+        assert it["position"] == idx
+        assert it["item_key"].startswith("rh2h2-")
+        assert it["item_key"] not in seen_keys
+        assert it["item_key"] not in p1_keys
+        seen_keys.add(it["item_key"])
+        card = it["card"]
+        assert card["source"] == ""
+        assert card["issue_context"] == ""
+        assert card["headline"]
+        assert card["title"]
+        assert card["preview_rows"]
+
+    scripts_dir = Path(__file__).resolve().parents[1] / "scripts"
+    if str(scripts_dir) not in sys.path:
+        sys.path.insert(0, str(scripts_dir))
+    import rodeo_head_to_head_800 as h2h  # noqa: E402
+
+    sched_file = tmp_path / "sched.json"
+    sched_file.write_text(
+        json.dumps(
+            {
+                "days": {
+                    "2026-12-14": {
+                        "step_cards": {"easy": [{"source": {"market_id": 111}}]},
+                        "spares": {"easy": [{"source": {"market_id": 222}}]},
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert h2h._scheduled_market_ids_from(sched_file, from_day="2026-12-14") == {111, 222}

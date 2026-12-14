@@ -175,11 +175,12 @@ def _run_current_writer(
     anth_client: anthropic.Anthropic,
     prompt_text: str,
     now: datetime,
+    max_output_tokens: int = RODEO_WRITER_MAX_OUTPUT_TOKENS,
 ) -> tuple[str, float, int, int, float]:
     t0 = time.monotonic()
     req = chat_request_kwargs(
         "guess_rodeo_writer",
-        max_output_tokens=RODEO_WRITER_MAX_OUTPUT_TOKENS,
+        max_output_tokens=int(max_output_tokens),
         temperature=0.1,
         today=now.date(),
     )
@@ -247,12 +248,17 @@ def _scheduled_market_ids_from(schedule_path: Path, *, from_day: str) -> set[int
                 for opt in card.get("options") or ():
                     if isinstance(opt, dict) and opt.get("market_id"):
                         mids.add(int(opt["market_id"]))
-        for spare in day_obj.get("spares") or ():
-            if isinstance(spare.get("source"), dict) and spare["source"].get("market_id"):
-                mids.add(int(spare["source"]["market_id"]))
-            for opt in spare.get("options") or ():
-                if isinstance(opt, dict) and opt.get("market_id"):
-                    mids.add(int(opt["market_id"]))
+        spares_raw = day_obj.get("spares")
+        spare_lists = spares_raw.values() if isinstance(spares_raw, dict) else [spares_raw]
+        for spare_list in spare_lists:
+            for spare in spare_list or ():
+                if not isinstance(spare, dict):
+                    continue
+                if isinstance(spare.get("source"), dict) and spare["source"].get("market_id"):
+                    mids.add(int(spare["source"]["market_id"]))
+                for opt in spare.get("options") or ():
+                    if isinstance(opt, dict) and opt.get("market_id"):
+                        mids.add(int(opt["market_id"]))
     return mids
 
 
@@ -375,20 +381,27 @@ def cmd_run(args: argparse.Namespace) -> None:
     )
     if args.limit:
         candidates = candidates[: args.limit]
-    if len(candidates) < 60:
+    if not getattr(args, "allow_small_batch", False) and len(candidates) < 60:
         raise SystemExit(f"Need >=60 fresh candidates (Call 359); got {len(candidates)}")
 
     anth_key = (os.getenv("ANTHROPIC_API_KEY") or "").strip()
     oai_key = (os.getenv("OPENAI_API_KEY") or "").strip()
-    if not anth_key or not oai_key:
+    skip_challenger = bool(getattr(args, "skip_challenger", False))
+    if not anth_key or (not skip_challenger and not oai_key):
         raise SystemExit("Missing ANTHROPIC_API_KEY or OPENAI_API_KEY")
 
+    call_timeout = float(getattr(args, "timeout_s", 0.0) or 0.0) or float(RODEO_WRITER_CALL_TIMEOUT_S)
+    current_max_tokens = int(getattr(args, "current_max_output_tokens", 0) or 0) or int(RODEO_WRITER_MAX_OUTPUT_TOKENS)
     anth_client = anthropic.Anthropic(
         api_key=anth_key,
-        timeout=float(RODEO_WRITER_CALL_TIMEOUT_S),
+        timeout=call_timeout,
         max_retries=0,
     )
-    oai_client = OpenAI(api_key=oai_key, timeout=float(RODEO_WRITER_CALL_TIMEOUT_S))
+    oai_client = (
+        OpenAI(api_key=oai_key, timeout=call_timeout)
+        if not skip_challenger
+        else None
+    )
     now = datetime.now(timezone.utc)
 
     reuse_challenger: dict[int, dict[str, Any]] = {}
@@ -429,14 +442,17 @@ def cmd_run(args: argparse.Namespace) -> None:
 
         writers_out: dict[str, Any] = {}
         mid_key = int(cand["market_id"])
-        for writer_key in ("current", "challenger"):
+        for writer_key in (("current",) if skip_challenger else ("current", "challenger")):
             if writer_key == "challenger" and mid_key in reuse_challenger:
                 writers_out["challenger"] = reuse_challenger[mid_key]
                 continue
             try:
                 if writer_key == "current":
                     txt, dt, in_tok, out_tok, cost = _run_current_writer(
-                        anth_client=anth_client, prompt_text=prompt_text, now=now
+                        anth_client=anth_client,
+                        prompt_text=prompt_text,
+                        now=now,
+                        max_output_tokens=current_max_tokens,
                     )
                 else:
                     txt, dt, in_tok, out_tok, cost = _run_challenger(
@@ -618,6 +634,10 @@ def main() -> None:
     p_run.add_argument("--exclude-series", default="")
     p_run.add_argument("--schedule-path", default="")
     p_run.add_argument("--from-day", default="")
+    p_run.add_argument("--current-max-output-tokens", type=int, default=0)
+    p_run.add_argument("--timeout-s", type=float, default=0.0)
+    p_run.add_argument("--skip-challenger", action="store_true")
+    p_run.add_argument("--allow-small-batch", action="store_true")
 
     p_rekey = sub.add_parser("rekey")
     p_rekey.add_argument("--results", required=True)

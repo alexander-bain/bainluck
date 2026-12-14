@@ -1,0 +1,2245 @@
+{
+  "batch_id": "label-rodeo-pair-v2",
+  "items": [
+    {
+      "item_key": "rh2h2-001",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "The song must rank #1 on the Top 10 Radio Songs of 2026 list in Luminate's 2026 Year-End Music Report, as published by Billboard. The list ranks US radio songs by audience impressions.",
+        "headline": "I Just Might is the top US radio song of 2026 by audience impressions",
+        "source": "",
+        "category": "Rodeo · Screen and music",
+        "date_line": "2027-12-26",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 92,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "I Just Might"
+          }
+        ],
+        "footer_note": "Top U.S. Radio Song (Based on Audience Impressions): 2026",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-002",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "The Artificial Analysis Intelligence Index is used first, and a model counts for the country where its credited organization is headquartered. It is decided on December 31, 2029.",
+        "headline": "The United States has the best LLM at the end of the decade",
+        "source": "",
+        "category": "Rodeo · Space and tech",
+        "date_line": "2029-12-31",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 65,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "United States"
+          }
+        ],
+        "footer_note": "Which country will have the best LLM at the end of the decade?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-003",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "It settles by August 9, 2027.",
+        "headline": "Spain wins the 2027 FIFA Women's World Cup",
+        "source": "",
+        "category": "Rodeo · Sports",
+        "date_line": "2027-08-09",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 35,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "Spain"
+          }
+        ],
+        "footer_note": "2027 FIFA Women's World Cup Champion",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-004",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "Only the domestic gross from the 3-day wide opening weekend of December 25 to 27 counts. The final figure from The Numbers is used, not studio estimates.",
+        "headline": "Werwulf grosses between $20 million and $24 million on its domestic opening weekend",
+        "source": "",
+        "category": "Rodeo · Screen and music",
+        "date_line": "2026-12-27",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 31,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "20m-24m"
+          }
+        ],
+        "footer_note": "\"Werwulf\" Opening Weekend Box Office?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-005",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "The December 24, 2026 closing value comes from CNN's historical chart when it first shows a reading for the next trading day.",
+        "headline": "CNN's Fear & Greed Index closes at 56 to 65 on December 24",
+        "source": "",
+        "category": "Rodeo · World and money",
+        "date_line": "2026-12-25",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 12,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "56–65"
+          }
+        ],
+        "footer_note": "Fear & Greed Index on December 24?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-006",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "A Senate confirmation on or before January 20, 2029 counts.",
+        "headline": "The Senate confirms a new Supreme Court justice before Jan 21, 2029",
+        "source": "",
+        "category": "Rodeo · World and money",
+        "date_line": "2029-01-21",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 17,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "Before Jan 21, 2029"
+          }
+        ],
+        "footer_note": "New Supreme Court justice confirmed?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-007",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "The leaderboard’s Lab Rank is checked at noon ET on December 31, 2026. Models marked AutoEval don’t count.",
+        "headline": "Google ranks third among AI labs on Code Arena WebDev at the end of December",
+        "source": "",
+        "category": "Rodeo · Space and tech",
+        "date_line": "2027-01-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 47,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "Google"
+          }
+        ],
+        "footer_note": "Third-best Code Arena WebDev AI Lab end of December?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-008",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "Even songs released before 2026 count if Wallen is a primary artist. That includes songs where he shares top billing, but not features.",
+        "headline": "Morgan Wallen goes all of 2026 without a #1 song on the Billboard Hot 100",
+        "source": "",
+        "category": "Rodeo · Screen and music",
+        "date_line": "2026-12-31",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 93,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "No"
+          }
+        ],
+        "footer_note": "Will Morgan Wallen have a #1 song on the Billboard Hot 100 in 2026?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-009",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "Any Claude 6 or later model counts if released to the public outside a closed beta. A release limited to a high-cost subscription tier still counts.",
+        "headline": "Anthropic releases Claude 6 before Dec 31, 2027",
+        "source": "",
+        "category": "Rodeo · Space and tech",
+        "date_line": "2027-12-31",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 92,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "Before Dec 31, 2027"
+          }
+        ],
+        "footer_note": "When will Anthropic release Claude 6?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-010",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "A team counts if Lamar Jackson remains on it on May 1, 2027, or signs with it after any time as a free agent. Retiring before that date or being unsigned on it counts as no team.",
+        "headline": "Lamar Jackson is with the Baltimore Ravens on May 1, 2027",
+        "source": "",
+        "category": "Rodeo · Sports",
+        "date_line": "2027-05-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 74,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "Baltimore"
+          }
+        ],
+        "footer_note": "Lamar Jackson Next Team",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-011",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "Relegation counts whether it comes from the final standings, a playoff loss or another official LaLiga decision.",
+        "headline": "Málaga gets relegated from LaLiga at the end of the 2026-27 season",
+        "source": "",
+        "category": "Rodeo · Sports",
+        "date_line": "2027-07-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 88,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "Málaga"
+          }
+        ],
+        "footer_note": "LaLiga: Teams relegated (2026-27)",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-012",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "Any song with Wallen as a primary artist counts, including songs released before 2026. Only weekly charts for data periods entirely between January 1 and December 31, 2026 count.",
+        "headline": "Morgan Wallen does not have a #1 song on the Billboard Hot 100 in 2026",
+        "source": "",
+        "category": "Rodeo · Screen and music",
+        "date_line": "2026-12-31",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 93,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "No"
+          }
+        ],
+        "footer_note": "Will Morgan Wallen have a #1 song on the Billboard Hot 100 in 2026?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-013",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "An announcement counts only with both a filed candidacy form and a clear public statement naming the office.",
+        "headline": "Ron DeSantis is the first listed Republican to announce a presidential run",
+        "source": "",
+        "category": "Rodeo · World and money",
+        "date_line": "2028-11-07",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 30,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "Ron DeSantis"
+          }
+        ],
+        "footer_note": "Who will be the first Republican listed to announce a presidential run?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-014",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "Rockstar Games must release the PC version of GTA 6 to the public before Jan 1, 2028 for this to count.",
+        "headline": "Rockstar Games releases the PC version of GTA 6 before 2028",
+        "source": "",
+        "category": "Rodeo · Screen and music",
+        "date_line": "2028-01-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 90,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "Before 2028"
+          }
+        ],
+        "footer_note": "When Will Rockstar Games release the PC version of GTA 6?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-015",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "CNN's closing value for December 24, 2026, shown in the index's Timeline tab, decides this.",
+        "headline": "The CNN Fear & Greed Index closes in the 56 to 65 range on December 24, 2026",
+        "source": "",
+        "category": "Rodeo · World and money",
+        "date_line": "2026-12-25",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 12,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "56–65"
+          }
+        ],
+        "footer_note": "Fear & Greed Index on December 24?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-016",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "The closing value comes from CNN’s historical chart when it first shows a value for the following trading day.",
+        "headline": "CNN’s Fear & Greed Index closes between 0 and 24 on March 31, 2027",
+        "source": "",
+        "category": "Rodeo · World and money",
+        "date_line": "2027-04-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 23,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "0–24"
+          }
+        ],
+        "footer_note": "Fear & Greed Index on March 31?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-017",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "Only the 2026-27 league phase counts. UEFA's official tiebreakers apply if clubs finish level on points.",
+        "headline": "Villarreal finishes 9th through 24th in the Champions League league phase",
+        "source": "",
+        "category": "Rodeo · Sports",
+        "date_line": "2027-02-28",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 81,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "Yes"
+          }
+        ],
+        "footer_note": "Will Villarreal finish 9th-24th in UCL league phase?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-018",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "A final written agreement that settles or suspends a federal admissions discrimination investigation involving Yale Law School counts.",
+        "headline": "Yale settles with the DOJ over law school admissions before July 1, 2027",
+        "source": "",
+        "category": "Rodeo · World and money",
+        "date_line": "2027-07-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 26,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "Before Jul 1, 2027"
+          }
+        ],
+        "footer_note": "Will Yale settle with DOJ over Law School admissions?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-019",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "It counts the Data Center figure in NVIDIA's official earnings release for the fourth quarter of fiscal year 2027. It is scheduled to settle February 25, 2027.",
+        "headline": "NVIDIA reports Q4 fiscal 2027 Data Center revenue above $119B",
+        "source": "",
+        "category": "Rodeo · Space and tech",
+        "date_line": "2027-02-25",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 95,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "$119B"
+          }
+        ],
+        "footer_note": "Will NVIDIA (NVDA) Q4 Data Center revenue be above?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-020",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "It holds only if no model developed by Anthropic is ranked first on the Text Arena (Overall) leaderboard at any point up to the deadline. The deadline is December 31, 2026.",
+        "headline": "No Anthropic model is ranked #1 on Arena by December 31, 2026",
+        "source": "",
+        "category": "Rodeo · Space and tech",
+        "date_line": "2027-01-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 86,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "No"
+          }
+        ],
+        "footer_note": "Will an Anthropic model be ranked #1 on Arena by December 31, 2026?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-021",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "Málaga count as relegated if they lose their LaLiga place through final standing, a relegation playoff defeat, or an official league decision. It is decided by July 1, 2027.",
+        "headline": "Málaga are relegated from LaLiga in the 2026-27 season",
+        "source": "",
+        "category": "Rodeo · Sports",
+        "date_line": "2027-07-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 88,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "Málaga"
+          }
+        ],
+        "footer_note": "LaLiga: Teams relegated (2026-27)",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-022",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "Rai’s annual song festival is scheduled to announce its winner on February 20, 2027.",
+        "headline": "The Kolors win Sanremo 2027",
+        "source": "",
+        "category": "Rodeo · Screen and music",
+        "date_line": "2027-02-21",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 14,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "The Kolors"
+          }
+        ],
+        "footer_note": "Who will win Sanremo 2027?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-023",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "RSA-2048 is a 617-digit number published by RSA Laboratories. Its prime factors must be publicly released in full, and any factoring method counts.",
+        "headline": "The RSA-2048 challenge number is factored by December 31, 2027",
+        "source": "",
+        "category": "Rodeo · Space and tech",
+        "date_line": "2028-01-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 14,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "Yes"
+          }
+        ],
+        "footer_note": "Will the RSA-2048 challenge number be factored by December 31, 2027?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-024",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "It counts if the House adopts a resolution impeaching any person before Jan 1, 2028 (ET). A Senate trial or conviction is not required.",
+        "headline": "The US House impeaches at least 1 person before 2028",
+        "source": "",
+        "category": "Rodeo · World and money",
+        "date_line": "2028-01-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 84,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "At least 1"
+          }
+        ],
+        "footer_note": "How many people will the House impeach before 2028?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-025",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "The 3-day wide opening weekend runs December 25 to 27 and only domestic gross counts. The final figure from The Numbers is used, not studio estimates.",
+        "headline": "Mr. Irrelevant grosses between $6 million and $8 million in its domestic opening weekend",
+        "source": "",
+        "category": "Rodeo · Screen and music",
+        "date_line": "2026-12-27",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 39,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "6m-8m"
+          }
+        ],
+        "footer_note": "\"Mr. Irrelevant\" Opening Weekend Box Office",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-026",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "The answer comes from the closing value CNN shows for March 31, 2027 in the Timeline tab of its Fear & Greed Index.",
+        "headline": "The CNN Fear & Greed Index closes between 0 and 24 on March 31, 2027",
+        "source": "",
+        "category": "Rodeo · World and money",
+        "date_line": "2027-04-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 23,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "0–24"
+          }
+        ],
+        "footer_note": "Fear & Greed Index on March 31?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-027",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "The cutoff is 11:59 PM ET.",
+        "headline": "No Anthropic model reaches #1 on Arena by December 31, 2026",
+        "source": "",
+        "category": "Rodeo · Space and tech",
+        "date_line": "2027-01-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 86,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "No"
+          }
+        ],
+        "footer_note": "Will an Anthropic model be ranked #1 on Arena by December 31, 2026?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-028",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "The House must pass at least one article of impeachment against Hegseth in a floor vote. Committee votes don't count.",
+        "headline": "Pete Hegseth is the first listed official the U.S. House impeaches before 2028",
+        "source": "",
+        "category": "Rodeo · World and money",
+        "date_line": "2028-01-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 46,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "Pete Hegseth"
+          }
+        ],
+        "footer_note": "Who will the House impeach first before 2028?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-029",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "Suzuki needs 80 or more points during the 2026-27 NHL regular season.",
+        "headline": "Nick Suzuki records at least 80 points in the 2026-27 NHL regular season",
+        "source": "",
+        "category": "Rodeo · Sports",
+        "date_line": "2027-04-30",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 84,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "Yes"
+          }
+        ],
+        "footer_note": "Will Nick Suzuki record 80+ points in the 2026-27 regular season?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-030",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "Liverpool must be in the top 10 of the final 2026-27 English Premier League standings, as officially recognized by the league. It is decided by June 14, 2027.",
+        "headline": "Liverpool finish in the top 10 of the 2026-27 Premier League season",
+        "source": "",
+        "category": "Rodeo · Sports",
+        "date_line": "2027-06-14",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 95,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "Liverpool"
+          }
+        ],
+        "footer_note": "English Premier League Top 10 Finishers (2026-27)",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-031",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "The tracking period ends December 18, 2026.",
+        "headline": "Micron stock falls to $750 or lower during the week of December 14, 2026",
+        "source": "",
+        "category": "Rodeo · World and money",
+        "date_line": "2026-12-18",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 74,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "↓ $750"
+          }
+        ],
+        "footer_note": "What will Micron Technology, Inc. (MU) hit Week of December 14 2026?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-032",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "The Grand Final standings count. Ties are broken by total points, then jury points, then public votes.",
+        "headline": "Israel finishes in the top 5 at Eurovision 2027",
+        "source": "",
+        "category": "Rodeo · Screen and music",
+        "date_line": "2027-05-16",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 72,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "Israel"
+          }
+        ],
+        "footer_note": "Eurovision 2027: Top 5",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-033",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "The Senate must confirm a new justice to the Supreme Court by January 20, 2029 for this to count. It settles on January 21, 2029.",
+        "headline": "The Senate confirms a new Supreme Court justice before Jan 21, 2029",
+        "source": "",
+        "category": "Rodeo · World and money",
+        "date_line": "2029-01-21",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 17,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "Before Jan 21, 2029"
+          }
+        ],
+        "footer_note": "New Supreme Court justice confirmed?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-034",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "The Supreme Court must issue a final merits ruling that the preliminary injunction no longer bars White House ballroom construction. The ruling must come before Jan 1, 2028 ET.",
+        "headline": "The Supreme Court ends the White House ballroom injunction before Jan 1, 2028",
+        "source": "",
+        "category": "Rodeo · World and money",
+        "date_line": "2029-01-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 53,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "Before Jan 1, 2028"
+          }
+        ],
+        "footer_note": "Will SCOTUS end the White House ballroom injunction?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-035",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "Google must be the highest-ranked company in the Labs view of the Text Arena leaderboard with style control off. The leaderboard is checked on January 31, 2027 at 12 PM ET.",
+        "headline": "Google is the top-ranked AI lab on the Text Arena leaderboard at the end of January 2027",
+        "source": "",
+        "category": "Rodeo · Space and tech",
+        "date_line": "2027-02-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 71,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "Google"
+          }
+        ],
+        "footer_note": "Best AI Lab end of January?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-036",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "Limited releases, test markets and sampling programs don’t count.",
+        "headline": "JUUL relaunches Mint in the US in 2026",
+        "source": "",
+        "category": "Rodeo · Space and tech",
+        "date_line": "2027-01-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 10,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "Mint"
+          }
+        ],
+        "footer_note": "Which flavors will JUUL relaunch in 2026?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-037",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "Only regular-season points count. Suzuki needs to reach 80 points by April 30, 2027, at 11:59 PM ET.",
+        "headline": "Nick Suzuki records at least 80 points in the 2026-27 NHL regular season",
+        "source": "",
+        "category": "Rodeo · Sports",
+        "date_line": "2027-04-30",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 84,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "Yes"
+          }
+        ],
+        "footer_note": "Will Nick Suzuki record 80+ points in the 2026-27 regular season?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-038",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "OpenAI must publicly disclose another incident where one of its AI models or agents accessed or acted on systems outside its sandbox without authorization. It is decided on February 1, 2027.",
+        "headline": "OpenAI reports another AI sandbox escape by January 31, 2027",
+        "source": "",
+        "category": "Rodeo · Space and tech",
+        "date_line": "2027-02-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 48,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "Yes"
+          }
+        ],
+        "footer_note": "OpenAI reports another AI sandbox escape by January 31, 2027?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-039",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "It counts only if Carolina wins the 2026-27 Stanley Cup Final.",
+        "headline": "The Carolina Hurricanes win the 2026-27 Stanley Cup Final",
+        "source": "",
+        "category": "Rodeo · Sports",
+        "date_line": "2029-06-30",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 17,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "Carolina Hurricanes"
+          }
+        ],
+        "footer_note": "2026-27 Stanley Cup® Final Winner",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-040",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "Resignation, retirement, removal or any other exit from his seat as a Justice of the Supreme Federal Court counts. He must actually vacate the role before Jan 1, 2028 (ET).",
+        "headline": "Alexandre de Moraes leaves Brazil's Supreme Court before Jan 1, 2028",
+        "source": "",
+        "category": "Rodeo · World and money",
+        "date_line": "2028-01-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 22,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "Before Jan 1, 2028"
+          }
+        ],
+        "footer_note": "Will Alexandre de Moraes leave Brazil's Supreme Court?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-041",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "Yale and the Department of Justice need a final written agreement settling a federal admissions discrimination investigation that covers Yale Law School. It has to happen before Jul 1, 2027.",
+        "headline": "Yale settles with the DOJ over Law School admissions before Jul 1, 2027",
+        "source": "",
+        "category": "Rodeo · World and money",
+        "date_line": "2027-07-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 26,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "Before Jul 1, 2027"
+          }
+        ],
+        "footer_note": "Will Yale settle with DOJ over Law School admissions?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-042",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "Israel must place among the 5 highest ranked countries in the Grand Final, with ties broken by total points received. The answer is known by May 16, 2027.",
+        "headline": "Israel finishes in the top 5 at Eurovision 2027",
+        "source": "",
+        "category": "Rodeo · Screen and music",
+        "date_line": "2027-05-16",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 72,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "Israel"
+          }
+        ],
+        "footer_note": "Eurovision 2027: Top 5",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-043",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "Any AI model counts if it reaches at least that score at any point through December 31, 2027. The number comes from the Overall category of the Code Arena WebDev leaderboard.",
+        "headline": "An AI model reaches a 1975 WebDev Arena score by December 31, 2027",
+        "source": "",
+        "category": "Rodeo · Space and tech",
+        "date_line": "2028-01-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 84,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "Yes"
+          }
+        ],
+        "footer_note": "Will any AI model reach 1975 WebDev Arena Score by December 31, 2027?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-044",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "The bout must be an officially sanctioned professional MMA fight that actually begins before Jan 1, 2028. Exhibitions and canceled or postponed fights do not count.",
+        "headline": "Islam Makhachev's next fight before Jan 1, 2028 is against Carlos Prates",
+        "source": "",
+        "category": "Rodeo · Sports",
+        "date_line": "2028-01-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 60,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "Carlos Prates"
+          }
+        ],
+        "footer_note": "Who will Islam Makhachev fight next?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-045",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "Reaching that score on or before December 31, 2027, counts. The cutoff is 11:59 PM ET.",
+        "headline": "An Anthropic AI model scores at least 1540 in Text Arena Overall by December 31, 2027",
+        "source": "",
+        "category": "Rodeo · Space and tech",
+        "date_line": "2028-01-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 95,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "1540"
+          }
+        ],
+        "footer_note": "What Overall Arena Score will an Anthropic AI model reach by December 31, 2027?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-046",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "Each person counts once, even if the House impeaches them multiple times. No Senate trial or conviction is needed.",
+        "headline": "The U.S. House impeaches at least 1 person before 2028",
+        "source": "",
+        "category": "Rodeo · World and money",
+        "date_line": "2028-01-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 84,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "At least 1"
+          }
+        ],
+        "footer_note": "How many people will the House impeach before 2028?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-047",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "The Supreme Court has to issue a final ruling on the merits saying the preliminary injunction no longer blocks ballroom construction.",
+        "headline": "The Supreme Court ends the White House ballroom injunction before Jan 1, 2028",
+        "source": "",
+        "category": "Rodeo · World and money",
+        "date_line": "2029-01-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 53,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "Before Jan 1, 2028"
+          }
+        ],
+        "footer_note": "Will SCOTUS end the White House ballroom injunction?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-048",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "Montana State must be the 2027 Big Sky men's college basketball conference tournament champion. The champion is known by March 28, 2027.",
+        "headline": "Montana State wins the 2027 Big Sky men's basketball conference tournament",
+        "source": "",
+        "category": "Rodeo · Sports",
+        "date_line": "2027-03-28",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 42,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "Montana St."
+          }
+        ],
+        "footer_note": "Big Sky Men's Conference Tournament Champion",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-049",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "The PC version must be available to the public before January 1, 2028.",
+        "headline": "Rockstar Games releases the PC version of GTA 6 before 2028",
+        "source": "",
+        "category": "Rodeo · Screen and music",
+        "date_line": "2028-01-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 90,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "Before 2028"
+          }
+        ],
+        "footer_note": "When Will Rockstar Games release the PC version of GTA 6?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-050",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "Tesla has until February 28, 2027, at 11:59 PM ET to publish its delivery figures.",
+        "headline": "Tesla delivers 475,000 to 500,000 vehicles in Q4 2026",
+        "source": "",
+        "category": "Rodeo · Space and tech",
+        "date_line": "2027-03-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 63,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "475k to 500k"
+          }
+        ],
+        "footer_note": "How many Tesla deliveries in Q4 2026?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-051",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "Liverpool needs to finish 10th or higher in the final standings. If clubs tie for 10th, the Premier League’s official rankings count.",
+        "headline": "Liverpool finishes in the top 10 of the 2026-27 English Premier League",
+        "source": "",
+        "category": "Rodeo · Sports",
+        "date_line": "2027-06-14",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 95,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "Liverpool"
+          }
+        ],
+        "footer_note": "English Premier League Top 10 Finishers (2026-27)",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-052",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "Settles on Tesla's announced total vehicle deliveries for Q4 2026.",
+        "headline": "Tesla reports 475k to 500k vehicle deliveries for Q4 2026",
+        "source": "",
+        "category": "Rodeo · Space and tech",
+        "date_line": "2027-03-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 63,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "475k to 500k"
+          }
+        ],
+        "footer_note": "How many Tesla deliveries in Q4 2026?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-053",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "Hegseth must be the first of the named officials impeached before Jan 1, 2028. Impeached means the House adopts at least one article of impeachment in a floor vote.",
+        "headline": "The House impeaches Pete Hegseth first before 2028",
+        "source": "",
+        "category": "Rodeo · World and money",
+        "date_line": "2028-01-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 46,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "Pete Hegseth"
+          }
+        ],
+        "footer_note": "Who will the House impeach first before 2028?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-054",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "Assists count through all main tournament rounds, and a tie goes to the official leader as determined by UEFA. It settles by June 19, 2027.",
+        "headline": "Lamine Yamal records the most assists in the 2026-27 UEFA Champions League",
+        "source": "",
+        "category": "Rodeo · Sports",
+        "date_line": "2027-06-19",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 20,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "Lamine Yamal"
+          }
+        ],
+        "footer_note": "UEFA Champions League: Most Assists 2026-27",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-055",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "It counts when a departure is publicly announced, not when it takes effect. Leaving means resigning, being fired or removed, or moving to another post.",
+        "headline": "Pete Hegseth leaves Trump's Cabinet first, ahead of Marco Rubio",
+        "source": "",
+        "category": "Rodeo · World and money",
+        "date_line": "2029-01-20",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 52,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "Pete Hegseth"
+          }
+        ],
+        "footer_note": "Who will leave Trump's Cabinet first: Rubio or Hegseth?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-056",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "Carolina must finish first, Tampa Bay second, Atlanta third and New Orleans fourth when the 2026-27 regular season ends.",
+        "headline": "The NFC South finishes in the exact order Carolina, Tampa Bay, Atlanta, New Orleans",
+        "source": "",
+        "category": "Rodeo · Sports",
+        "date_line": "2027-02-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 45,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "1: Carolina / 2: Tampa Bay / 3: Atlanta / 4: New Orleans"
+          }
+        ],
+        "footer_note": "NFC South: Exact Order",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-057",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "Rocket Lab USA (RKLB) stock must touch $54 on the low side in the week of December 14 2026. It settles on December 18, 2026.",
+        "headline": "Rocket Lab stock drops to $54 or lower in the week of December 14 2026",
+        "source": "",
+        "category": "Rodeo · World and money",
+        "date_line": "2026-12-18",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 56,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "Yes"
+          }
+        ],
+        "footer_note": "Will Rocket Lab USA, Inc. (RKLB) hit (LOW) $54 Week of December 14 2026?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-058",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "Only the central bank's official primary policy rate decision counts, and emergency changes between scheduled meetings are ignored. The answer is known by January 28, 2027.",
+        "headline": "South Africa raises its policy rate by up to a quarter point in January 2027",
+        "source": "",
+        "category": "Rodeo · World and money",
+        "date_line": "2027-01-28",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 54,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "Increase of up to a quarter point"
+          }
+        ],
+        "footer_note": "South Africa rate decision in January",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-059",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "Assists count across all main tournament rounds. If UEFA names multiple leaders, the player whose last name comes first alphabetically takes the top spot.",
+        "headline": "Lamine Yamal records the most assists in the 2026-27 UEFA Champions League",
+        "source": "",
+        "category": "Rodeo · Sports",
+        "date_line": "2027-06-19",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 20,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "Lamine Yamal"
+          }
+        ],
+        "footer_note": "UEFA Champions League: Most Assists 2026-27",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-060",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "The ranking comes from arena.ai's overall Text Arena leaderboard at noon ET on January 31, 2027. Only lab rankings with style control off count.",
+        "headline": "Meta ranks as the third-best AI lab at the end of January 2027",
+        "source": "",
+        "category": "Rodeo · Space and tech",
+        "date_line": "2027-02-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 38,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "Meta"
+          }
+        ],
+        "footer_note": "Third-best AI Lab end of January?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-061",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "The winner of Sanremo 2027, Rai's annual song festival, is scheduled to be announced on February 20, 2027. The artist ranked first in the official ranking takes the title.",
+        "headline": "The Kolors win Sanremo 2027",
+        "source": "",
+        "category": "Rodeo · Screen and music",
+        "date_line": "2027-02-21",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 14,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "The Kolors"
+          }
+        ],
+        "footer_note": "Who will win Sanremo 2027?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-062",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "NVIDIA’s earnings report for the fourth quarter of fiscal 2027 sets the figure. Later revisions don’t count.",
+        "headline": "NVIDIA’s Q4 Data Center revenue tops $119 billion",
+        "source": "",
+        "category": "Rodeo · Space and tech",
+        "date_line": "2027-02-25",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 95,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "$119B"
+          }
+        ],
+        "footer_note": "Will NVIDIA (NVDA) Q4 Data Center revenue be above?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-063",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "JUUL must make Mint commercially available for US consumers to buy by December 31, 2026. A limited release or sampling program does not count.",
+        "headline": "JUUL relaunches its Mint flavor in the United States in 2026",
+        "source": "",
+        "category": "Rodeo · Space and tech",
+        "date_line": "2027-01-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 10,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "Mint"
+          }
+        ],
+        "footer_note": "Which flavors will JUUL relaunch in 2026?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    },
+    {
+      "item_key": "rh2h2-064",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, or drop this game card?",
+      "card": {
+        "title": "Meta must be the third-highest ranked lab on the Text Arena overall leaderboard when it is checked on January 31, 2027.",
+        "headline": "Meta ranks as the third-best AI lab at the end of January 2027",
+        "source": "",
+        "category": "Rodeo · Space and tech",
+        "date_line": "2027-02-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "The answer",
+            "percent": 38,
+            "display_value": null
+          },
+          {
+            "label": "Outcome",
+            "percent": null,
+            "display_value": "Meta"
+          }
+        ],
+        "footer_note": "Third-best AI Lab end of January?",
+        "probability_text": null,
+        "outcomes": [
+          "The answer",
+          "Outcome"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+        ]
+      }
+    }
+  ]
+}

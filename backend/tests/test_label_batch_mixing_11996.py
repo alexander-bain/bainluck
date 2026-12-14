@@ -182,7 +182,7 @@ def test_unified_batches_satisfy_506a_five_examples_three_question_kinds_and_cle
         # Exactly 3 answer choices; Discover batches have 5 worked examples,
         # while owner-graded Rodeo batches carry no practice examples (Call 369).
         assert len(spec["choices"]) == 3
-        if batch_id == "label-rodeo-pair-v1":
+        if batch_id.startswith("label-rodeo-pair-"):
             assert spec["examples"] == []
         else:
             assert len(spec["examples"]) == 5
@@ -407,6 +407,7 @@ async def test_unified_label_http_routes_auth_isolation_and_empty_peer_rate(
                 "label-triage-v1",
                 "label-outside-test-100-v1",
                 "label-rodeo-pair-v1",
+                "label-rodeo-pair-v2",
             ]
             forbidden = {
                 "check_kind",
@@ -531,6 +532,7 @@ async def test_unified_label_http_routes_auth_isolation_and_empty_peer_rate(
                 "label-triage-v1": 0,
                 "label-outside-test-100-v1": 0,
                 "label-rodeo-pair-v1": 0,
+                "label-rodeo-pair-v2": 0,
             }
 
             r_rem = await client.get(
