@@ -20,8 +20,9 @@ import UIKit
 ///   Collection, Team, League, Sign-in card, First run.
 /// - **Sizes (`5d`):** `390pt .large`, `390pt .accessibility5` (AX5), `834pt .regular` (iPad).
 ///
-/// By default (`BL_14341_ASSERT_ALL_PASS != "1"`) reports the full empirical table to stdout and
-/// `/tmp/walk_14341/stress-table.md` without failing baseline discovery.
+/// Asserts by default that all empirical walk cells hold still (`<= 1.0 pt`), while still emitting
+/// the full table to stdout and `/tmp/walk_14341/stress-table.md` (`BL_14341_SKIP_ASSERT=1` disables
+/// the assertion for exploratory diagnosis).
 @MainActor
 final class WalkRoundTwoStress14341Tests: XCTestCase {
 
@@ -1290,7 +1291,8 @@ final class WalkRoundTwoStress14341Tests: XCTestCase {
         try? FileManager.default.createDirectory(atPath: "/tmp/walk_14341", withIntermediateDirectories: true)
         try? table.write(toFile: "/tmp/walk_14341/stress-table.md", atomically: true, encoding: .utf8)
 
-        if ProcessInfo.processInfo.environment["BL_14341_ASSERT_ALL_PASS"] == "1" {
+        if ProcessInfo.processInfo.environment["BL_14341_SKIP_ASSERT"] != "1" {
+            XCTAssertGreaterThan(rows.count, 0, "Expected non-empty walk stress table")
             let fails = rows.filter { !$0.pass }.map { "\($0.screen) [\($0.condition), \($0.widthLabel)]: \($0.notes)" }
             XCTAssertEqual(fails.count, 0, fails.joined(separator: "\n"))
         }
