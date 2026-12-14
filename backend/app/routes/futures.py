@@ -10774,7 +10774,7 @@ async def get_futures_history_cached(
             history_range=history_range,
             fresh=fresh,
             page_cache_key=hist_key,
-            fallback_build_for_hours=lambda short_h: _run_history_with_prefetch(
+            fallback_build_for_hours=lambda short_h: get_futures_history(
                 market_id=market_id,
                 outcome_id=outcome_id,
                 hours=short_h,
@@ -10838,7 +10838,7 @@ async def get_futures_history_cached(
                 outcome_id is None
                 and not (isinstance(champion, str) and champion.strip())
             ),
-            fallback_build_for_hours=lambda short_h: _run_history_with_prefetch(
+            fallback_build_for_hours=lambda short_h: get_futures_history(
                 market_id=market_id,
                 outcome_id=outcome_id,
                 hours=short_h,
@@ -11176,9 +11176,18 @@ async def get_futures_history(
         _so_state["market_id"] = market_id
     _so_req_t0 = _so_state["req_t0"] if _so_state is not None else perf_counter()
 
-    # Verify market exists (reuse preloaded market from off-path candidate probe when on the same session)
+    # Verify market exists (reuse preloaded market from off-path candidate probe only
+    # when it is still live and un-expired on the same session; never after a rollback).
     _prefetched_pair = _PREFETCHED_FUTURES_MARKET.get()
+    _prefetched_usable = False
     if _prefetched_pair is not None and _prefetched_pair[0] == int(market_id):
+        from sqlalchemy import inspect as _sa_inspect
+
+        _pstate = _sa_inspect(_prefetched_pair[1], raiseerr=False)
+        _prefetched_usable = _pstate is None or (
+            not _pstate.expired and not _pstate.detached
+        )
+    if _prefetched_usable:
         market = _prefetched_pair[1]
     else:
         result = await _chart_db_stage(

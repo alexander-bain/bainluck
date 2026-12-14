@@ -604,3 +604,295 @@ async def test_serve_off_path_forwards_prefetched_market_on_small_miss(monkeypat
         # No new SELECT FROM futures_markets was issued in get_futures_history
         new_queries = async_db.queries[queries_before:]
         assert not any("FROM futures_markets" in q and "WHERE futures_markets.id" in q for q in new_queries), new_queries
+
+
+def test_scale_consensus_point_ten_plus_half_run_with_no_bid_only_outcome_matches_master():
+    """#15768 parity: >=10 legs at 0.5 with an unpriced no-bid-only leg strips the 0.5 run cleanly."""
+    from app.utils.outcome_display import normalize_display_probs, scale_consensus_point
+
+    def _ref(consensus, no_bid_only_keys):
+        rows = [{"id": k, "p": v} for k, v in consensus.items()]
+        for k in sorted(no_bid_only_keys):
+            rows.append({"id": k, "p": None, "kalshi_no_bid": True})
+        normalize_display_probs(rows, key="p", mutually_exclusive=True)
+        return {
+            int(r["id"]): float(r["p"])
+            for r in rows
+            if r.get("p") is not None
+        }
+
+    halves = {i: 0.5 for i in range(1, 13)}
+    # Case 1: 12 legs at 0.5, no no-bid-only outcome -> keeps all 12
+    got1 = scale_consensus_point(halves, mutually_exclusive=True, is_ladder_fn=lambda _: False)
+    assert got1 == _ref(halves, ())
+    assert len(got1) == 12
+
+    # Case 2: 12 legs at 0.5, 1 no-bid-only outcome -> strips 0.5 run -> no point
+    got2 = scale_consensus_point(
+        halves,
+        mutually_exclusive=True,
+        no_bid_only_keys={999},
+        is_ladder_fn=lambda _: False,
+    )
+    assert got2 == _ref(halves, {999})
+    assert got2 == {}
+
+    # Case 3: 12 legs at 0.5 + one at 0.2, 1 no-bid-only outcome -> keeps only 0.2 leg
+    with_point2 = {**halves, 13: 0.2}
+    got3 = scale_consensus_point(
+        with_point2,
+        mutually_exclusive=True,
+        no_bid_only_keys={999},
+        is_ladder_fn=lambda _: False,
+    )
+    assert got3 == _ref(with_point2, {999})
+    assert got3 == {13: 0.2}
+
+
+@pytest.mark.asyncio
+async def test_futures_history_shorter_fallback_after_rollback_never_touches_expired_prefetched_market(
+    monkeypatch,
+):
+    """#15768: rollback expires Session ORM rows even with expire_on_commit=False; shorter fallback re-reads cleanly."""
+    import json
+    from sqlalchemy import create_engine, event, inspect as sa_inspect
+    from sqlalchemy.dialects.postgresql import JSONB
+    from sqlalchemy.exc import MissingGreenlet
+    from sqlalchemy.ext.compiler import compiles
+    from sqlalchemy.orm import Session
+
+    from app.models.models import (
+        Base,
+        FuturesChartCache,
+        FuturesMarket,
+        FuturesOddsSnapshot,
+        FuturesOutcome,
+    )
+    from app.routes import futures as rf
+    from app.services import futures_chart_cache as fcc
+
+    @compiles(JSONB, "sqlite")
+    def _compile_jsonb_sqlite(_type, compiler, **_kw):
+        return "JSON"
+
+    sync_engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(
+        sync_engine,
+        tables=[
+            FuturesMarket.__table__,
+            FuturesOutcome.__table__,
+            FuturesOddsSnapshot.__table__,
+            FuturesChartCache.__table__,
+        ],
+    )
+
+    with Session(bind=sync_engine) as seed:
+        m = FuturesMarket(
+            id=99002,
+            source="polymarket",
+            external_id="poly-99002",
+            name="Rollback expiry guard market",
+            status="open",
+        )
+        seed.add(m)
+        seed.flush()
+        seed.add_all(
+            [
+                FuturesOutcome(
+                    market_id=m.id,
+                    external_id="poly-99002-1",
+                    name="Option One",
+                    current_probability=0.55,
+                ),
+                FuturesOutcome(
+                    market_id=m.id,
+                    external_id="poly-99002-2",
+                    name="Option Two",
+                    current_probability=0.45,
+                ),
+            ]
+        )
+        seed.commit()
+
+    state_guard = {"in_execute": 0}
+
+    def _forbid_sync_refresh(target, context, attrs):
+        if state_guard["in_execute"] == 0:
+            raise MissingGreenlet(
+                "Simulated AsyncSession MissingGreenlet on expired prefetched FuturesMarket",
+                None,
+                None,
+            )
+
+    event.listen(FuturesMarket, "refresh", _forbid_sync_refresh)
+    try:
+        with Session(bind=sync_engine, expire_on_commit=False) as s:
+            class _GuardedResult:
+                def __init__(self, res):
+                    self._res = res
+
+                def scalar_one_or_none(self):
+                    state_guard["in_execute"] += 1
+                    try:
+                        return self._res.scalar_one_or_none()
+                    finally:
+                        state_guard["in_execute"] -= 1
+
+                def scalar_one(self):
+                    state_guard["in_execute"] += 1
+                    try:
+                        return self._res.scalar_one()
+                    finally:
+                        state_guard["in_execute"] -= 1
+
+                def scalar(self):
+                    state_guard["in_execute"] += 1
+                    try:
+                        return self._res.scalar()
+                    finally:
+                        state_guard["in_execute"] -= 1
+
+                def scalars(self):
+                    state_guard["in_execute"] += 1
+                    try:
+                        return _GuardedResult(self._res.scalars())
+                    finally:
+                        state_guard["in_execute"] -= 1
+
+                def all(self):
+                    state_guard["in_execute"] += 1
+                    try:
+                        return self._res.all()
+                    finally:
+                        state_guard["in_execute"] -= 1
+
+                def first(self):
+                    state_guard["in_execute"] += 1
+                    try:
+                        return self._res.first()
+                    finally:
+                        state_guard["in_execute"] -= 1
+
+            class _RollbackExpiringAsyncDB:
+                def __init__(self, session):
+                    self._s = session
+                    self.rollbacks = 0
+
+                async def execute(self, stmt, params=None):
+                    state_guard["in_execute"] += 1
+                    try:
+                        return _GuardedResult(self._s.execute(stmt, params or {}))
+                    finally:
+                        state_guard["in_execute"] -= 1
+
+                async def rollback(self):
+                    self.rollbacks += 1
+                    self._s.rollback()
+
+                async def commit(self):
+                    self._s.commit()
+
+                async def scalar(self, stmt):
+                    return self._s.scalar(stmt)
+
+                async def scalars(self, stmt):
+                    return self._s.scalars(stmt)
+
+                def begin_nested(self):
+                    class _Noop:
+                        async def __aenter__(self_inner):
+                            return None
+
+                        async def __aexit__(self_inner, *args):
+                            return False
+
+                    return _Noop()
+
+            async_db = _RollbackExpiringAsyncDB(s)
+            rf._futures_page_cache._reset_for_tests()
+            monkeypatch.setattr(fcc, "is_chart_cache_enabled", lambda: False)
+            monkeypatch.setattr(rf, "enqueue_futures_chart_cache_fill", lambda *a, **k: True)
+
+            async def _async_val(val):
+                return val
+
+            monkeypatch.setattr(rf, "_trade_supported_market_prices", lambda db, mkt: _async_val(set()))
+            monkeypatch.setattr(rf, "grammy_nominee_fields", lambda db, mkts: _async_val({}))
+            monkeypatch.setattr(
+                rf, "_load_generic_venue_history", lambda *a, **k: _async_val(rf._GenericVenueHistory())
+            )
+            monkeypatch.setattr(rf, "_game_container_leg_sides", lambda *a, **k: _async_val({}))
+            monkeypatch.setattr(rf, "add_history_steps", lambda *a, **k: _async_val(None))
+
+            orig_hist = rf.get_futures_history
+            build_calls: list[dict] = []
+
+            async def _wrapped_hist(**kwargs):
+                call_idx = len(build_calls)
+                build_calls.append({"hours": kwargs.get("hours"), "bound": rf._PREFETCHED_FUTURES_MARKET.get() is not None})
+                if call_idx == 0:
+                    raise rf.ChartBudgetExceeded("initial build timed out")
+                return await orig_hist(**kwargs)
+
+            monkeypatch.setattr(rf, "get_futures_history", _wrapped_hist)
+
+            # Force off-path check to load FuturesMarket(99002) onto `s` before the timeout.
+            async def _fake_candidate(db, *, market_id, hours, history_range, deadline):
+                row = (
+                    await db.execute(
+                        rf.select(FuturesMarket)
+                        .options(rf.selectinload(FuturesMarket.outcomes))
+                        .where(FuturesMarket.id == market_id)
+                    )
+                ).scalar_one_or_none()
+                return False, row, "fp-test"
+
+            monkeypatch.setattr(rf, "_is_large_chart_off_path_candidate", _fake_candidate)
+
+            resp = await rf.get_futures_history_cached(
+                market_id=99002,
+                outcome_id=None,
+                hours=720,
+                top_n=10,
+                champion=None,
+                db=async_db,
+                history_range=None,
+                fresh=False,
+            )
+            assert resp.status_code == 200
+            assert resp.headers.get("X-Feed-Cache") == "shorter-fallback"
+            body = json.loads(resp.body)
+            assert body["actual_hours"] == rf._SHORTER_FALLBACK_HOURS
+            assert async_db.rollbacks >= 1
+            assert len(build_calls) == 2
+            assert build_calls[0]["bound"] is True
+            # Shorter fallback closure does not bind the pre-rollback prefetched row.
+            assert build_calls[1]["bound"] is False
+
+            # Verify the strawman: direct access on an expired FuturesMarket raises MissingGreenlet.
+            expired_row = (
+                await async_db.execute(
+                    rf.select(FuturesMarket).where(FuturesMarket.id == 99002)
+                )
+            ).scalar_one()
+            await async_db.rollback()
+            assert sa_inspect(expired_row).expired is True
+            with pytest.raises(MissingGreenlet):
+                _ = expired_row.name
+            tok = rf._PREFETCHED_FUTURES_MARKET.set((99002, expired_row))
+            try:
+                res2 = await orig_hist(
+                    market_id=99002,
+                    outcome_id=None,
+                    hours=168,
+                    top_n=10,
+                    champion=None,
+                    db=async_db,
+                )
+            finally:
+                rf._PREFETCHED_FUTURES_MARKET.reset(tok)
+            assert res2["market_id"] == 99002
+            rf._futures_page_cache._reset_for_tests()
+    finally:
+        event.remove(FuturesMarket, "refresh", _forbid_sync_refresh)
+        sync_engine.dispose()

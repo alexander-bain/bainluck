@@ -916,7 +916,10 @@ def scale_consensus_point(
         halves = sum(v == 0.5 for _, v in items)
         if halves >= 10 and sum(v or 0 for _, v in items) > 3:
             kept = [(k, v) for k, v in items if v != 0.5]
-            if kept:
+            has_unpriced_other = bool(
+                no_bid_only_keys and any(k not in consensus for k in no_bid_only_keys)
+            )
+            if kept or has_unpriced_other:
                 items = kept
 
     # Decide book-backed AFTER stripping the 0.5 run so flags only inside
