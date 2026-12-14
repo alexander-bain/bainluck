@@ -12127,7 +12127,7 @@ async def search_events(
     2. Upcoming scheduled games (soonest first)
     3. Completed games (most recent first)
     """
-    from app.utils.search_checked_market import checked_market
+    from app.utils.search_checked_market import checked_market, unique_open_market
 
     # ---- LAT-P090/#2211: the response cache. Read BEFORE any work. ----
     #
@@ -12157,6 +12157,8 @@ async def search_events(
         if page == 1 and _number_intent is None and not _explicit_search
         else None
     )
+    if _checked:
+        _checked = await unique_open_market(db, q, _checked)
     _search_cache_key = search_response_cache_key(
         q=q,
         sport=sport,

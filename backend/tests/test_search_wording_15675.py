@@ -58,6 +58,24 @@ def test_wording_dates_aliases_and_uncovered_words():
         assert lookup(q) == ()
 
 
+def test_long_input_abstains_before_parsing_even_with_a_valid_prefix(monkeypatch):
+    lookup = wording.WordingIndex(_sample())
+    query = "moonleaf cup win 2042".ljust(256)
+    assert lookup(query) == (CheckedMarket(11, "Orchard Moonleaf"),)
+    monkeypatch.setattr(wording, "fold", lambda _: pytest.fail("parsed overlong text"))
+    assert lookup(query + "x") == ()
+    assert lookup("4" * 4096) == ()
+
+
+def test_a_stronger_contrast_cannot_turn_an_ambiguous_word_into_a_winner():
+    header, first, second = map(json.loads, gzip.decompress(_sample()).splitlines())
+    # A single-word request is covered by both. Only the first has an
+    # equally short conflicting meaning. Neither may lead.
+    first[4] = [[1, 0]]
+    data = gzip.compress("\n".join(map(json.dumps, [header, first, second])).encode())
+    assert wording.WordingIndex(data)("moonleaf") == ()
+
+
 def test_a_stronger_alternative_meaning_prevents_a_match():
     lookup = wording.WordingIndex(_sample())
     assert lookup("orchard host moonleaf cup 2042") == ()

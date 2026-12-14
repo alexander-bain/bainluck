@@ -10,7 +10,7 @@ import json
 from pathlib import Path
 import re
 
-from app.utils.search_checked_market import CheckedMarket
+from app.utils.search_checked_market import MAX_CHECKED_CHARS, CheckedMarket
 
 from .normalize import compatible, normal
 from .scope import Calendar, Cut, Scope, fold
@@ -90,6 +90,8 @@ class WordingIndex:
         )
 
     def __call__(self, text: str) -> tuple[CheckedMarket, ...]:
+        if len(text) > MAX_CHECKED_CHARS:
+            return ()
         value = fold(text)
         if self._matcher:
             value = self._matcher.sub(lambda m: self._aliases[m[0]], value)
@@ -108,8 +110,8 @@ class WordingIndex:
             return ()
 
         # A passing market must cover every requested word somewhere in its
-        # positive forms. This intersection includes every possible winner and
-        # every competitor, even those outside a literal search's first page.
+        # positive forms. The route checks open titles outside this file
+        # separately, before reading the promoted response cache.
         requested = set(sequence)
         lists = sorted((self._postings[w] for w in requested), key=len)
         candidates = set(lists[0]).intersection(*lists[1:])
@@ -125,7 +127,8 @@ class WordingIndex:
                 continue
             no = _distance(other, requested, edges, matches, query, self._scopes)
             if no is not None and no < yes:
-                continue
+                # It cannot win, but its positive coverage still vetoes a rival.
+                return ()
             # Ambiguity vetoes both. A market supported only by combining
             # fragments can veto a rival, but can never win on its own.
             if winner is not None or yes[0]:
