@@ -340,6 +340,10 @@ def build_scout_nightly_artifact(
     verified_singles = list(result.get("verified_singles") or [])
     rejected_sets = list(result.get("rejected_sets") or [])
     carried_grades = list(result.get("carried_grades") or [])
+    validated_sets = list(result.get("validated_sets") or [])
+    proposed_count = result.get("proposed_set_count")
+    if proposed_count is None:
+        proposed_count = len(validated_sets) + len(rejected_sets)
     return {
         "run_date": run_now.strftime("%Y-%m-%d"),
         "run_at": run_now.isoformat(),
@@ -347,6 +351,9 @@ def build_scout_nightly_artifact(
         "actual_total_cost_usd": float(result.get("actual_total_cost_usd") or 0.0),
         "set_model": set_model,
         "tagged_count": int(result.get("tagged_count") or 0),
+        "proposed_set_count": int(proposed_count),
+        "validated_set_count": len(validated_sets),
+        "rejected_set_count": len(rejected_sets),
         "max_new_sets_per_day": cap,
         "auto_promote_to_public": SCOUT_AUTO_PROMOTE_TO_PUBLIC,
         "public_promotion_gate": SCOUT_PUBLIC_PROMOTION_GATE,
@@ -425,6 +432,18 @@ def format_scout_nightly_comment_markdown(
     run_date = str(artifact.get("run_date") or "")
     day_key = f"{_RUN_ARTIFACT_REDIS_PREFIX}:{run_date}"
 
+    staged = artifact.get("staged_sets") or []
+    rejected = artifact.get("rejected_sets") or []
+    rejected_count = int(
+        artifact["rejected_set_count"]
+        if artifact.get("rejected_set_count") is not None
+        else len(rejected)
+    )
+    proposed_count = int(
+        artifact["proposed_set_count"]
+        if artifact.get("proposed_set_count") is not None
+        else len(staged) + rejected_count
+    )
     header_lines: list[str] = [
         f"## Nightly Fun Scout Report — {_md_code_span(run_date)}",
         "",
@@ -432,6 +451,7 @@ def format_scout_nightly_comment_markdown(
         f"- **Model:** {_md_code_span(artifact.get('set_model'))}",
         f"- **Spend:** {_md_code_span(artifact.get('spend_line'))} "
         f"(actual: `${float(artifact.get('actual_total_cost_usd') or 0.0):.4f}`)",
+        f"- **Sets:** proposed `{proposed_count}` · refused `{rejected_count}` · staged `{len(staged)}`",
         f"- **Licence:** {_md_code_span(json.dumps(artifact.get('licence_state') or {}, sort_keys=True))}",
     ]
     if not artifact.get("monthly_ledger_recorded", True):
@@ -441,7 +461,6 @@ def format_scout_nightly_comment_markdown(
             "(month marked unknown / fail-closed for next run)"
         )
 
-    staged = artifact.get("staged_sets") or []
     sets_lines: list[str] = ["", f"### Staged Sets ({len(staged)})"]
     if not staged:
         sets_lines.append("_None tonight._")

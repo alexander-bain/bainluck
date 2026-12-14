@@ -2405,3 +2405,46 @@ def test_ruling_385a_cap_is_ten_and_staged_sets_cannot_auto_publish(tmp_path):
     assert all(s["rule_definition"]["stage"] == "preview" for s in artifact["staged_sets"])
 
 
+def test_scout_report_always_prints_proposed_refused_and_staged_counts():
+    from app.tasks import discover_fun_scout as scout_task
+
+    lic = ScoutLicenceState()
+    empty_artifact = scout_task.build_scout_nightly_artifact(
+        {
+            "spend_line": "test",
+            "actual_total_cost_usd": 0.27,
+            "set_model": CLAUDE_SONNET_MODEL,
+            "tagged_count": 34,
+            "proposed_set_count": 0,
+            "validated_sets": [],
+            "rejected_sets": [],
+            "verified_singles": [],
+            "licence_state": lic.to_dict(),
+        },
+        run_now=FROZEN_NOW,
+    )
+    assert empty_artifact["proposed_set_count"] == 0
+    assert empty_artifact["rejected_set_count"] == 0
+    report_zero = scout_task.format_scout_nightly_comment_markdown(empty_artifact)
+    assert "- **Sets:** proposed `0` · refused `0` · staged `0`" in report_zero
+
+    refused_artifact = scout_task.build_scout_nightly_artifact(
+        {
+            "spend_line": "test",
+            "actual_total_cost_usd": 0.27,
+            "set_model": CLAUDE_SONNET_MODEL,
+            "tagged_count": 34,
+            "proposed_set_count": 3,
+            "validated_sets": [],
+            "rejected_sets": [{"slug": "s1", "name": "S1", "reason": "split_set"}],
+            "verified_singles": [],
+            "licence_state": lic.to_dict(),
+        },
+        run_now=FROZEN_NOW,
+    )
+    assert refused_artifact["proposed_set_count"] == 3
+    assert refused_artifact["rejected_set_count"] == 1
+    report_refused = scout_task.format_scout_nightly_comment_markdown(refused_artifact)
+    assert "- **Sets:** proposed `3` · refused `1` · staged `0`" in report_refused
+
+

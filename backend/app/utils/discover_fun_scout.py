@@ -3411,7 +3411,14 @@ def _tag_chunk_recursive(
         )
         return left_tagged + right_tagged, cost + left_cost + right_cost
 
-    payload = _parse_json_object(_extract_response_text(result.response))
+    raw_text = _extract_response_text(result.response)
+    payload = _parse_json_object(raw_text)
+    if not payload and (raw_text or "").strip():
+        logger.warning(
+            "[discover-fun-scout] set-writing pass returned unparseable JSON on model %s (%d chars)",
+            result.model,
+            len(raw_text),
+        )
     items_out: list[ScoutTaggedMarket] = []
     for item in payload.get("tagged") or []:
         if not isinstance(item, Mapping):
@@ -3648,7 +3655,14 @@ def run_scout_set_writing_pass(
             _DEFAULT_SET_OUTPUT_TOKENS,
             result.model,
         )
-    payload = _parse_json_object(_extract_response_text(result.response))
+    raw_text = _extract_response_text(result.response)
+    payload = _parse_json_object(raw_text)
+    if not payload and (raw_text or "").strip():
+        logger.warning(
+            "[discover-fun-scout] set-writing pass returned unparseable JSON on model %s (%d chars)",
+            result.model,
+            len(raw_text),
+        )
     proposals: list[ScoutProposedSet] = []
     for raw_set in payload.get("sets") or []:
         if not isinstance(raw_set, Mapping):
