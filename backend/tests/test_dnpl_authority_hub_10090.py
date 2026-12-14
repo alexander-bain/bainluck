@@ -9,7 +9,12 @@ import pytest
 
 from app.utils.dnpl_authority_fanout import AuthorityFanout
 from app.utils.dnpl_authority_transport import encode_preview
-from app.utils.dnpl_redis_authority import namespace_keys, validate_namespace
+from app.utils.dnpl_redis_authority import (
+    VALIDATE_NAMESPACE_SCRIPT,
+    guard_token,
+    namespace_keys,
+    validate_namespace,
+)
 from app.utils.live_fanout import CLOSED, LiveFanout, Subscription, mailbox_age_ms
 from app.utils.live_push import event_channel, parse_frame
 from tests.test_dnpl_authority_fanout_10090 import authority
@@ -69,6 +74,36 @@ async def test_real_redis_validated_hub_keeps_legacy_readers_isolated(
         before = monotonic()
         hub._dispatch({"channel": event_channel(42), "data": wire})
         received = await new.next(5)
+        if not isinstance(received, str):
+            validator = hub._authority_validator
+            keys = namespace_keys(ready)
+            key_state = {}
+            for key in keys:
+                ktype = await client.type(key)
+                if ktype == "hash":
+                    key_state[key] = ("hash", await client.hgetall(key))
+                elif ktype == "string":
+                    key_state[key] = ("string", await client.get(key))
+                else:
+                    key_state[key] = (ktype, None)
+            raw_validate = await client.eval(
+                VALIDATE_NAMESPACE_SCRIPT,
+                6,
+                *keys,
+                guard_token(ready),
+                ready.redis_run_id,
+                ready.redis_master_replid,
+                ready.policy_fingerprint,
+            )
+            stats = dict(validator.stats) if validator is not None else None
+            timeouts_in_row = validator._timeouts_in_row if validator is not None else None
+            qlen = len(validator._queue) if validator is not None else None
+            pytest.fail(
+                f"preview frame not delivered in 5s: received={received!r} "
+                f"reads={len(reads)} validator_stats={stats} "
+                f"timeouts_in_row={timeouts_in_row} validator_qlen={qlen} "
+                f"raw_validate={raw_validate!r} key_state={key_state!r}"
+            )
         assert json.loads(received) == frame()
         assert received.authority == ready
         assert before <= received.received_at <= monotonic()
