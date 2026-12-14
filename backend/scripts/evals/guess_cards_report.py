@@ -19,7 +19,10 @@ from scripts.evals.owner_card_ratings import (
     OwnerRating,
     load_owner_ratings,
     owner_good,
+    owner_great,
+    owner_great_rate_text,
     owner_rate_text,
+    ratings_have_great,
 )
 
 SET_LABELS = dict(
@@ -74,6 +77,14 @@ def render_dimensions(
                 f"- owner good · {topic} · {owner_rate_text(rate)}"
                 for topic, rate in owner.by_topic.items()
             )
+            if ratings_have_great(ratings):
+                great = owner_great(report.statement_hashes, ratings)
+                if great:
+                    lines.append(f"- owner great · {owner_great_rate_text(great.overall)}")
+                    lines.extend(
+                        f"- owner great · {topic} · {owner_great_rate_text(rate)}"
+                        for topic, rate in great.by_topic.items()
+                    )
         for key, reading in report.pass_rates.items():
             percent, count = reading["percent"], reading["answered"]
             rate = f"{percent:.1f}%" if percent is not None else "No score"
@@ -127,6 +138,29 @@ def render_table(
                     ),
                 ]
             )
+        if ratings_have_great(ratings):
+            great_rows = [owner_great(report.statement_hashes, ratings) for report in reports]
+            if any(great_rows):
+                rows.append(
+                    [
+                        "owner great",
+                        *(owner_great_rate_text(row.overall) if row else "—" for row in great_rows),
+                    ]
+                )
+                for topic in topics:
+                    rows.append(
+                        [
+                            f"owner great · {topic}",
+                            *(
+                                (
+                                    owner_great_rate_text(row.by_topic[topic])
+                                    if row and topic in row.by_topic
+                                    else "—"
+                                )
+                                for row in great_rows
+                            ),
+                        ]
+                    )
     rows.extend(_dimension_rows([[report] for report in reports]))
     return f"{reports[0].rubric_version} · PT days\n\n{_markdown(rows)}"
 
