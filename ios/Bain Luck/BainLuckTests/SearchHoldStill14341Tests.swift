@@ -165,6 +165,57 @@ final class SearchHoldStill14341Tests: XCTestCase {
         observations.first { $0.text.localizedCaseInsensitiveContains(needle) }?.topPt
     }
 
+    private func changedPixelsCount(
+        between beforeImg: UIImage,
+        and afterImg: UIImage,
+        maxYPoints: CGFloat,
+        canvasHeight: CGFloat
+    ) throws -> Int {
+        let beforeCG = try XCTUnwrap(beforeImg.cgImage)
+        let afterCG = try XCTUnwrap(afterImg.cgImage)
+        XCTAssertEqual(beforeCG.width, afterCG.width)
+        XCTAssertEqual(beforeCG.height, afterCG.height)
+        let width = beforeCG.width
+        let height = beforeCG.height
+        let scale = CGFloat(height) / canvasHeight
+        let bandHeight = max(0, min(height, Int(ceil(maxYPoints * scale))))
+        guard bandHeight > 0 else { return 0 }
+        let cropRect = CGRect(x: 0, y: 0, width: width, height: bandHeight)
+        let beforeCrop = try XCTUnwrap(beforeCG.cropping(to: cropRect))
+        let afterCrop = try XCTUnwrap(afterCG.cropping(to: cropRect))
+
+        func rgbaBytes(_ cg: CGImage) throws -> [UInt8] {
+            var bytes = [UInt8](repeating: 0, count: width * bandHeight * 4)
+            let space = CGColorSpaceCreateDeviceRGB()
+            let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+            let ctx = try XCTUnwrap(
+                CGContext(
+                    data: &bytes,
+                    width: width,
+                    height: bandHeight,
+                    bitsPerComponent: 8,
+                    bytesPerRow: width * 4,
+                    space: space,
+                    bitmapInfo: bitmapInfo
+                )
+            )
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: bandHeight))
+            return bytes
+        }
+
+        let a = try rgbaBytes(beforeCrop)
+        let b = try rgbaBytes(afterCrop)
+        var diffPixels = 0
+        var idx = 0
+        while idx < a.count {
+            if a[idx] != b[idx] || a[idx + 1] != b[idx + 1] || a[idx + 2] != b[idx + 2] || a[idx + 3] != b[idx + 3] {
+                diffPixels += 1
+            }
+            idx += 4
+        }
+        return diffPixels
+    }
+
     // MARK: - Tests
 
     func testColdUncachedEmptyStateHoldsCategoriesSportAndHintStillAtDefaultAndLargeText() async throws {
@@ -184,6 +235,7 @@ final class SearchHoldStill14341Tests: XCTestCase {
             TrendingQuery(query: "fed rate cut", count: 9),
         ]
 
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
         for (size, tag, height) in [
             (DynamicTypeSize.large, "default", CGFloat(1120)),
             (DynamicTypeSize.xxxLarge, "xxxl", CGFloat(1650)),
@@ -209,25 +261,67 @@ final class SearchHoldStill14341Tests: XCTestCase {
             let flat0 = obs0.map(\.text).joined(separator: " ")
 
             XCTAssertFalse(flat0.localizedCaseInsensitiveContains("EXPLORE"), "Explore fallback must not flash while loading [\(tag)]: \(flat0)")
-            let catY0 = try XCTUnwrap(topY(containing: "CATEGORIES", in: obs0), "Missing CATEGORIES at t=0 [\(tag)]: \(flat0)")
-            let polY0 = try XCTUnwrap(topY(containing: "Politics", in: obs0), "Missing Politics at t=0 [\(tag)]: \(flat0)")
-            let sportY0 = try XCTUnwrap(topY(containing: "BROWSE BY SPORT", in: obs0), "Missing BROWSE BY SPORT at t=0 [\(tag)]: \(flat0)")
-            let hintY0 = try XCTUnwrap(topY(containing: "Try searching for a team name", in: obs0), "Missing hint at t=0 [\(tag)]: \(flat0)")
+            _ = try XCTUnwrap(topY(containing: "CATEGORIES", in: obs0), "Missing CATEGORIES at t=0 [\(tag)]: \(flat0)")
+            _ = try XCTUnwrap(topY(containing: "Politics", in: obs0), "Missing Politics at t=0 [\(tag)]: \(flat0)")
+            _ = try XCTUnwrap(topY(containing: "BROWSE BY SPORT", in: obs0), "Missing BROWSE BY SPORT at t=0 [\(tag)]: \(flat0)")
+            _ = try XCTUnwrap(topY(containing: "Try searching for a team name", in: obs0), "Missing hint at t=0 [\(tag)]: \(flat0)")
+
+            let catAX0 = try XCTUnwrap(
+                DailyGameAXTreeCall227.element(in: container, matchingLabel: { $0.localizedCaseInsensitiveContains("CATEGORIES") }),
+                "Missing CATEGORIES AX at t=0 [\(tag)]"
+            ).accessibilityFrame
+            let polAX0 = try XCTUnwrap(
+                DailyGameAXTreeCall227.element(in: container, matchingLabel: { $0 == "Politics" }),
+                "Missing Politics AX at t=0 [\(tag)]"
+            ).accessibilityFrame
+            let sportAX0 = try XCTUnwrap(
+                DailyGameAXTreeCall227.element(in: container, matchingLabel: { $0.localizedCaseInsensitiveContains("BROWSE BY SPORT") }),
+                "Missing BROWSE BY SPORT AX at t=0 [\(tag)]"
+            ).accessibilityFrame
+            let hintAX0 = try XCTUnwrap(
+                DailyGameAXTreeCall227.element(in: container, matchingLabel: { $0.localizedCaseInsensitiveContains("Try searching for a team name") }),
+                "Missing hint AX at t=0 [\(tag)]"
+            ).accessibilityFrame
 
             try? await Task.sleep(for: .milliseconds(900))
             let img1 = snapshot(container, height: height)
             let obs1 = try ocrObservations(img1, heightPt: height)
             let flat1 = obs1.map(\.text).joined(separator: " ")
 
-            let catY1 = try XCTUnwrap(topY(containing: "CATEGORIES", in: obs1), "Missing CATEGORIES at t=1 [\(tag)]")
-            let polY1 = try XCTUnwrap(topY(containing: "Politics", in: obs1), "Missing Politics at t=1 [\(tag)]")
-            let sportY1 = try XCTUnwrap(topY(containing: "BROWSE BY SPORT", in: obs1), "Missing BROWSE BY SPORT at t=1 [\(tag)]")
-            let hintY1 = try XCTUnwrap(topY(containing: "Try searching for a team name", in: obs1), "Missing hint at t=1 [\(tag)]")
+            _ = try XCTUnwrap(topY(containing: "CATEGORIES", in: obs1), "Missing CATEGORIES at t=1 [\(tag)]")
+            _ = try XCTUnwrap(topY(containing: "Politics", in: obs1), "Missing Politics at t=1 [\(tag)]")
+            _ = try XCTUnwrap(topY(containing: "BROWSE BY SPORT", in: obs1), "Missing BROWSE BY SPORT at t=1 [\(tag)]")
+            _ = try XCTUnwrap(topY(containing: "Try searching for a team name", in: obs1), "Missing hint at t=1 [\(tag)]")
 
-            XCTAssertLessThanOrEqual(abs(catY1 - catY0), 1.0, "CATEGORIES shifted [\(tag)]: \(catY0) -> \(catY1)")
-            XCTAssertLessThanOrEqual(abs(polY1 - polY0), 1.0, "Politics shifted [\(tag)]: \(polY0) -> \(polY1)")
-            XCTAssertLessThanOrEqual(abs(sportY1 - sportY0), 1.0, "BROWSE BY SPORT shifted [\(tag)]: \(sportY0) -> \(sportY1)")
-            XCTAssertLessThanOrEqual(abs(hintY1 - hintY0), 1.0, "Hint shifted [\(tag)]: \(hintY0) -> \(hintY1)")
+            let catAX1 = try XCTUnwrap(
+                DailyGameAXTreeCall227.element(in: container, matchingLabel: { $0.localizedCaseInsensitiveContains("CATEGORIES") }),
+                "Missing CATEGORIES AX at t=1 [\(tag)]"
+            ).accessibilityFrame
+            let polAX1 = try XCTUnwrap(
+                DailyGameAXTreeCall227.element(in: container, matchingLabel: { $0 == "Politics" }),
+                "Missing Politics AX at t=1 [\(tag)]"
+            ).accessibilityFrame
+            let sportAX1 = try XCTUnwrap(
+                DailyGameAXTreeCall227.element(in: container, matchingLabel: { $0.localizedCaseInsensitiveContains("BROWSE BY SPORT") }),
+                "Missing BROWSE BY SPORT AX at t=1 [\(tag)]"
+            ).accessibilityFrame
+            let hintAX1 = try XCTUnwrap(
+                DailyGameAXTreeCall227.element(in: container, matchingLabel: { $0.localizedCaseInsensitiveContains("Try searching for a team name") }),
+                "Missing hint AX at t=1 [\(tag)]"
+            ).accessibilityFrame
+
+            XCTAssertLessThanOrEqual(abs(catAX1.minY - catAX0.minY), 1.0, "CATEGORIES shifted [\(tag)]: \(catAX0.minY) -> \(catAX1.minY)")
+            XCTAssertLessThanOrEqual(abs(polAX1.minY - polAX0.minY), 1.0, "Politics shifted [\(tag)]: \(polAX0.minY) -> \(polAX1.minY)")
+            XCTAssertLessThanOrEqual(abs(sportAX1.minY - sportAX0.minY), 1.0, "BROWSE BY SPORT shifted [\(tag)]: \(sportAX0.minY) -> \(sportAX1.minY)")
+            XCTAssertLessThanOrEqual(abs(hintAX1.minY - hintAX0.minY), 1.0, "Hint shifted [\(tag)]: \(hintAX0.minY) -> \(hintAX1.minY)")
+
+            let staticBottomPt = ceil(hintAX0.maxY)
+            let changedAboveHint = try changedPixelsCount(between: img0, and: img1, maxYPoints: staticBottomPt, canvasHeight: height)
+            XCTAssertEqual(
+                changedAboveHint,
+                0,
+                "Pixels above Hint bottom (\(staticBottomPt)pt) changed [\(tag)]: \(changedAboveHint)"
+            )
 
             XCTAssertTrue(flat1.contains("SETS"), "Missing SETS at t=1 [\(tag)]: \(flat1)")
             XCTAssertTrue(flat1.contains("World Chess & Grandmaster"), "Missing set pill at t=1 [\(tag)]: \(flat1)")
