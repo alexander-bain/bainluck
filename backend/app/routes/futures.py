@@ -8995,6 +8995,7 @@ async def _serve_or_prepare_off_path_chart_response(
     fresh: bool,
     page_cache_key: tuple,
     fallback_build_for_hours,
+    market_out: Optional[list[FuturesMarket]] = None,
 ) -> Optional[Response]:
     """Serve kept pre-built large/long-range chart JSON or Call 121 shorter fallback.
 
@@ -9061,6 +9062,8 @@ async def _serve_or_prepare_off_path_chart_response(
         )
         if market is None:
             return None
+        if market_out is not None:
+            market_out.append(market)
 
         resp_scope = resolve_response_scope_key(
             route_kind,
@@ -10748,6 +10751,7 @@ async def get_futures_history_cached(
         champion,
         history_range,
     )
+    prefetched_market_holder: list[FuturesMarket] = []
     if outcome_id is None and not (isinstance(champion, str) and champion.strip()):
         off_path_resp = await _serve_or_prepare_off_path_chart_response(
             db=db,
@@ -10766,7 +10770,9 @@ async def get_futures_history_cached(
                 champion=champion,
                 db=db,
                 history_range=None,
+                prefetched_market=prefetched_market_holder[0] if prefetched_market_holder else None,
             ),
+            market_out=prefetched_market_holder,
         )
         if off_path_resp is not None:
             return off_path_resp
@@ -10797,6 +10803,7 @@ async def get_futures_history_cached(
                 champion=champion,
                 db=db,
                 history_range=history_range,
+                prefetched_market=prefetched_market_holder[0] if prefetched_market_holder else None,
             ),
             ttl_for=_futures_page_cache.history_ttl,
             market_lock_key=("history_market", int(market_id)) if long_range else None,
@@ -10829,6 +10836,7 @@ async def get_futures_history_cached(
                 champion=champion,
                 db=db,
                 history_range=None,
+                prefetched_market=prefetched_market_holder[0] if prefetched_market_holder else None,
             ),
         )
 
@@ -11132,6 +11140,7 @@ async def get_futures_history(
     history_range: Optional[str] = None,
     *,
     selected_outcome_ids: set[int] | None = None,
+    prefetched_market: Optional[FuturesMarket] = None,
 ):
     """
     Get historical odds movement for a futures market.
@@ -11154,16 +11163,19 @@ async def get_futures_history(
         _so_state["market_id"] = market_id
     _so_req_t0 = _so_state["req_t0"] if _so_state is not None else perf_counter()
 
-    # Verify market exists
-    result = await _chart_db_stage(
-        db,
-        lambda: db.execute(
-            select(FuturesMarket)
-            .options(selectinload(FuturesMarket.outcomes))
-            .where(FuturesMarket.id == market_id)
-        ),
-    )
-    market = result.scalar_one_or_none()
+    # Verify market exists (reuse preloaded market from off-path candidate probe when on the same session)
+    if prefetched_market is not None:
+        market = prefetched_market
+    else:
+        result = await _chart_db_stage(
+            db,
+            lambda: db.execute(
+                select(FuturesMarket)
+                .options(selectinload(FuturesMarket.outcomes))
+                .where(FuturesMarket.id == market_id)
+            ),
+        )
+        market = result.scalar_one_or_none()
 
     if not market:
         raise HTTPException(status_code=404, detail="Market not found")
@@ -12022,11 +12034,15 @@ async def get_futures_history(
         graded_outcome_ids=_settled_grades,
         outcome_names={o.id: o.name for o in charted_outcomes},
         question=market.name,
-        kalshi_no_bid_by_time=carry_forward_quotes(
-            raw_kalshi_no_bid_by_time,
-            do_not_carry=_never_carried,
-            carry_until=_cleared_until,
-            deadline=_chart_deadline,
+        kalshi_no_bid_by_time=(
+            carry_forward_quotes(
+                raw_kalshi_no_bid_by_time,
+                do_not_carry=_never_carried,
+                carry_until=_cleared_until,
+                deadline=_chart_deadline,
+            )
+            if raw_kalshi_no_bid_by_time
+            else None
         ),
         no_bid_outcome_ids=_no_bid_ids,
         omit_over_sum_cap=_board_uses_scaled,

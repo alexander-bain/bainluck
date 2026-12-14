@@ -78,7 +78,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime
-from typing import Any, Collection, Mapping
+from typing import Any, Collection, Mapping, Sequence
 
 logger = logging.getLogger(__name__)
 
@@ -276,7 +276,10 @@ def devigged_consensus_by_time(
         _DEVIGGED_AT_INGEST_SOURCES,
     )
     from app.utils.odds_math import devig_consensus, remove_vig_nway
-    from app.utils.outcome_display import is_over_field_sum_cap, normalize_display_probs
+    from app.utils.outcome_display import (
+        _is_cumulative_ladder_outcomes,
+        scale_consensus_point,
+    )
     from app.utils.ladder_monotonicity import cumulative_outcome_ladder
 
     nonexclusive = mutually_exclusive is not True or bool(
@@ -322,6 +325,23 @@ def devigged_consensus_by_time(
     from app.utils.futures_chart_budget import remaining_budget_ms
 
     _sentinel = object()
+    _empty_incomplete: set[datetime] = set()
+    _incomplete_set = incomplete_times if incomplete_times is not None else _empty_incomplete
+    _names_map = outcome_names or {}
+    _ladder_cache: dict[tuple[int, ...], bool] = {}
+
+    def _keys_are_ladder(keys: Sequence[int]) -> bool:
+        cache_key = tuple(keys)
+        cached = _ladder_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        res = _is_cumulative_ladder_outcomes(
+            [{"name": _names_map.get(k, "")} for k in cache_key],
+            question=question,
+        )
+        _ladder_cache[cache_key] = res
+        return res
+
     prev_book_columns: Any = _sentinel
     prev_complete_instant: bool | None = None
     prev_no_bid: Any = None
@@ -331,22 +351,42 @@ def devigged_consensus_by_time(
         if deadline is not None and (idx & 63) == 0:
             remaining_budget_ms(deadline)
         # Keys are outcome ids; `devig_consensus` is key-agnostic.
-        book_columns = {
-            bookmaker: dict(column) for bookmaker, column in books.items() if column
-        }
+        if all(books.values()):
+            book_columns = books
+        else:
+            book_columns = {
+                bookmaker: column for bookmaker, column in books.items() if column
+            }
         if not book_columns:
             continue
 
-        present_ids = {
-            oid
-            for column in book_columns.values()
-            for oid, value in column.items()
-            if value is not None
-        }
-        complete_instant = (
-            captured_at not in (incomplete_times or set())
-            and expected_ids <= (present_ids | no_bid_ids)
-        )
+        if (
+            not no_bid_ids
+            and len(book_columns) == 1
+            and expected_ids <= next(iter(book_columns.values())).keys()
+        ):
+            only_col = next(iter(book_columns.values()))
+            if all(value is not None for value in only_col.values()):
+                complete_instant = captured_at not in _incomplete_set
+            else:
+                present_ids = {
+                    oid for oid, value in only_col.items() if value is not None
+                }
+                complete_instant = (
+                    captured_at not in _incomplete_set
+                    and expected_ids <= present_ids
+                )
+        else:
+            present_ids = {
+                oid
+                for column in book_columns.values()
+                for oid, value in column.items()
+                if value is not None
+            }
+            complete_instant = (
+                captured_at not in _incomplete_set
+                and expected_ids <= (present_ids | no_bid_ids)
+            )
         if not complete_instant and incomplete_times is not None:
             incomplete_times.add(captured_at)
         instant_kalshi_no_bid = (
@@ -376,11 +416,6 @@ def devigged_consensus_by_time(
         consensus = devig_consensus(
             eval_columns,
             method="mean",
-            # An absent field member stays raw at BOTH normalization stages.
-            # Carry-forward supplies unchanged quotes before this call; a leg
-            # still absent across every book is unknown mass, never zero.
-            # Books may quote different subsets of a complete combined field;
-            # keep the existing live per-book de-vig before their mean (#4992).
             already_normalized=(
                 eval_columns
                 if nonexclusive or not complete_instant
@@ -394,73 +429,37 @@ def devigged_consensus_by_time(
             prev_point = None
             continue
 
-        # The #23 squeeze, run by the helper that owns its thresholds, over the
-        # whole field — the same list shape and now ALL of the arguments the
-        # detail route passes (#7747: the missing one was `field_complete`, and
-        # this comment claimed a parity it did not have). Carries `_key` because
-        # the helper may SHORTEN the list in place (#1201 strips a run of
-        # exact-0.5 untraded midpoints), so position cannot be trusted to
-        # survive the call.
-        entries = []
-        for key, value in consensus.items():
-            row: dict[str, Any] = {
-                "_key": key,
-                "name": (outcome_names or {}).get(key, ""),
-                "probability": value,
-            }
-            if key in instant_kalshi_no_bid and all(
-                bookmaker == "kalshi"
-                for bookmaker, col in eval_columns.items()
-                if key in col
-            ):
-                row["kalshi_no_bid"] = bool(instant_kalshi_no_bid[key])
-            entries.append(row)
-        for key in sorted(no_bid_ids - set(consensus)):
-            entries.append(
-                {
-                    "_key": key,
-                    "name": (outcome_names or {}).get(key, ""),
-                    "probability": None,
-                    "kalshi_no_bid": True,
-                }
-            )
+        # #7747 / #11995 / #7548 / #1201 / #14043: run the #23 squeeze over the
+        # whole field via the shared `outcome_display` scalar path using the
+        # instant's own completeness and over-sum cap (`omit_over_sum_cap`).
+        tick_kb_map: dict[int, bool] = {}
+        if instant_kalshi_no_bid:
+            for key in consensus:
+                if key in instant_kalshi_no_bid and all(
+                    bookmaker == "kalshi"
+                    for bookmaker, col in eval_columns.items()
+                    if key in col
+                ):
+                    tick_kb_map[key] = bool(instant_kalshi_no_bid[key])
+        no_bid_missing = sorted(no_bid_ids - set(consensus)) if no_bid_ids else ()
         instant_field_complete = field_complete and complete_instant
-        normalize_display_probs(
-            entries,
+        point = scale_consensus_point(
+            consensus,
+            no_bid_only_keys=no_bid_missing,
+            kalshi_no_bid_map=tick_kb_map,
             mutually_exclusive=mutually_exclusive,
-            # A refused historical tick is unknown mass at THIS instant, even
-            # when the board's current quotes are complete (#11995 / #7548).
             field_complete=instant_field_complete,
-            question=question,
-            allocate_whole=False,
-            cap_over_100=False,
+            is_ladder_fn=_keys_are_ladder,
+            omit_over_sum_cap=omit_over_sum_cap,
+            incomplete_board_divisor=incomplete_board_divisor,
         )
-        if omit_over_sum_cap and is_over_field_sum_cap(
-            entries,
-            mutually_exclusive=mutually_exclusive,
-            field_complete=instant_field_complete,
-            question=question,
-        ):
+        if point is None:
             prev_book_columns = book_columns
             prev_complete_instant = complete_instant
             prev_no_bid = instant_kalshi_no_bid
             prev_point = None
             continue
 
-        scale_incomplete = (
-            not instant_field_complete
-            and incomplete_board_divisor is not None
-            and incomplete_board_divisor > 1.0
-        )
-        point = {
-            entry["_key"]: (
-                round(entry["probability"] / incomplete_board_divisor, 8)
-                if scale_incomplete
-                else entry["probability"]
-            )
-            for entry in entries
-            if entry["probability"] is not None and not entry.get("kalshi_no_bid")
-        }
         prev_book_columns = book_columns
         prev_complete_instant = complete_instant
         prev_no_bid = instant_kalshi_no_bid
