@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 
 UPCOMING_HORIZON_HOURS = 12
 RECENT_LIVE_LOOKBACK_HOURS = 1
+RECENT_COMPLETED_LOOKBACK_HOURS = 12
 MAX_CANDIDATE_EVENTS = 60
 MAX_WARMS_PER_RUN = 20
 DEADLINE_SECONDS = 35.0
@@ -64,19 +65,33 @@ async def _warm_related_futures(
                 await db.execute(
                     select(Event.id, Event.status, Event.commence_time)
                     .where(
-                        Event.status.in_(("live", "scheduled")),
                         or_(
+                            Event.status == "live",
                             and_(
+                                Event.status == "scheduled",
                                 Event.commence_time
                                 >= now - timedelta(hours=RECENT_LIVE_LOOKBACK_HOURS),
                                 Event.commence_time
                                 <= now + timedelta(hours=UPCOMING_HORIZON_HOURS),
                             ),
-                            Event.status == "live",
-                        ),
+                            and_(
+                                Event.status == "completed",
+                                Event.commence_time
+                                >= now - timedelta(hours=RECENT_COMPLETED_LOOKBACK_HOURS),
+                                Event.commence_time <= now,
+                            ),
+                        )
                     )
                     .order_by(
-                        case((Event.status == "live", 0), else_=1),
+                        case(
+                            (Event.status == "live", 0),
+                            (Event.status == "scheduled", 1),
+                            else_=2,
+                        ),
+                        case(
+                            (Event.status == "completed", Event.commence_time),
+                            else_=None,
+                        ).desc().nullslast(),
                         Event.commence_time.asc(),
                     )
                     .limit(MAX_CANDIDATE_EVENTS)

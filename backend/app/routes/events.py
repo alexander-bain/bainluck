@@ -32261,38 +32261,74 @@ async def _sport_has_open_series_markets(
     series_detection: list[Any],
     competition_filters: list[Any],
     recency_cutoff: datetime | None = None,
+    *,
+    debug: bool = False,
 ) -> bool:
     """True when this sport currently has at least one matching series-like future in DB (#14811)."""
     if not series_detection or not sport_filters:
         return False
     if bind_token == 0:
         return True
+    compat_tuple = tuple(sorted(compatible_sport_ids))
     cache_key = (
         bind_token,
         sport_key,
         bool(event_is_finished),
-        tuple(sorted(compatible_sport_ids)),
+        compat_tuple,
     )
     mono_now = time.monotonic()
-    cached = _rf_cache_get(_SERIES_SPORTS_CACHE, cache_key, mono_now)
-    if cached is not None:
-        return bool(cached)
+    if not debug:
+        cached = _rf_cache_get(_SERIES_SPORTS_CACHE, cache_key, mono_now)
+        if cached is not None:
+            return bool(cached)
 
-    probe_filters = [
-        rf_status_filter,
-        FuturesMarket.event_id.is_(None),
-        or_(*sport_filters),
-        or_(*series_detection),
-        *competition_filters,
-    ]
-    if event_is_finished and recency_cutoff is not None:
-        probe_filters.append(FuturesMarket.updated_at >= recency_cutoff)
-    probe_result = await db.execute(
-        select(FuturesMarket.id).where(*probe_filters).limit(1)
-    )
-    has_series = bool(probe_result.all())
-    _rf_cache_set(_SERIES_SPORTS_CACHE, cache_key, has_series, mono_now)
-    return has_series
+        from app.utils import season_market_discovery as _smd
+
+        shared_cached = await asyncio.to_thread(
+            _smd.read_series, sport_key, event_is_finished, compat_tuple
+        )
+        if shared_cached is not None:
+            _rf_cache_set(_SERIES_SPORTS_CACHE, cache_key, bool(shared_cached), mono_now)
+            return bool(shared_cached)
+    else:
+        _smd = None
+
+    lease = None
+    if not debug and _smd is not None:
+        leased_val, lease = await _smd.claim_or_await_series(
+            sport_key,
+            event_is_finished,
+            compat_tuple,
+            max_wait_seconds=_SEASON_DISCOVERY_LEASE_WAIT_SECONDS,
+        )
+        if leased_val is not None:
+            _rf_cache_set(_SERIES_SPORTS_CACHE, cache_key, bool(leased_val), time.monotonic())
+            return bool(leased_val)
+
+    try:
+        probe_filters = [
+            rf_status_filter,
+            FuturesMarket.event_id.is_(None),
+            or_(*sport_filters),
+            or_(*series_detection),
+            *competition_filters,
+        ]
+        if event_is_finished and recency_cutoff is not None:
+            probe_filters.append(FuturesMarket.updated_at >= recency_cutoff)
+        probe_result = await db.execute(
+            select(FuturesMarket.id).where(*probe_filters).limit(1)
+        )
+        has_series = bool(probe_result.all())
+        if not debug:
+            _rf_cache_set(_SERIES_SPORTS_CACHE, cache_key, has_series, mono_now)
+            if _smd is not None:
+                await asyncio.to_thread(
+                    _smd.write_series, sport_key, event_is_finished, has_series, compat_tuple
+                )
+        return has_series
+    finally:
+        if lease is not None and _smd is not None:
+            await asyncio.to_thread(_smd.release_build, lease)
 
 
 def _rf_cache_get(cache: dict, key: tuple, now_mono: float):
@@ -33542,6 +33578,7 @@ async def _build_related_futures(
             _series_detection,
             _competition_filters,
             recency_cutoff=_series_recency_cutoff,
+            debug=debug,
         ):
             _series_home_patterns = _team_name_patterns(event.home_team_name)
             _series_away_patterns = _team_name_patterns(event.away_team_name)

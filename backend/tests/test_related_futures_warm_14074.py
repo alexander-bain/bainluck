@@ -157,3 +157,67 @@ async def test_warm_related_futures_partial_and_logs_warning_when_any_rebuild_fa
     assert summary["failed"] == 1
     assert summary["terminal"] == "partial"
     assert any("warm_related_futures: failed for event 302" in rec.message for rec in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_warm_related_futures_orders_live_scheduled_then_recent_completed(monkeypatch):
+    """Completed events within the recent lookback fill remaining budget after live & upcoming."""
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.orm import Session
+
+    eng = create_engine("sqlite:///:memory:")
+    fixed_now = datetime(2025, 1, 15, 18, 0, 0, tzinfo=timezone.utc)
+    with eng.begin() as conn:
+        conn.execute(text("CREATE TABLE events (id INTEGER PRIMARY KEY, status TEXT, commence_time TIMESTAMP)"))
+        conn.execute(
+            text("INSERT INTO events (id, status, commence_time) VALUES (:id, :status, :commence_time)"),
+            [
+                {"id": 401, "status": "completed", "commence_time": fixed_now - timedelta(hours=3)},
+                {"id": 402, "status": "scheduled", "commence_time": fixed_now + timedelta(hours=2)},
+                {"id": 403, "status": "live", "commence_time": fixed_now - timedelta(minutes=20)},
+                {"id": 404, "status": "completed", "commence_time": fixed_now - timedelta(hours=36)},
+            ],
+        )
+
+    class _SyncAsAsyncSession:
+        def __init__(self, s: Session):
+            self._s = s
+
+        async def execute(self, stmt, *args, **kwargs):
+            return self._s.execute(stmt, *args, **kwargs)
+
+    @asynccontextmanager
+    async def _db_ctx():
+        with Session(eng) as s:
+            yield _SyncAsAsyncSession(s)
+
+    class _FrozenDT(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fixed_now.astimezone(tz) if tz is not None else fixed_now.replace(tzinfo=None)
+
+    built_ids: list[int] = []
+
+    async def _fake_build(eid, _db):
+        built_ids.append(eid)
+        return {"event_id": eid, "home_team_futures": [{"market_id": 1}], "away_team_futures": []}, "completed", [1], True
+
+    monkeypatch.setattr(warmer, "datetime", _FrozenDT)
+    monkeypatch.setattr("app.tasks.base.get_task_session", _db_ctx)
+    monkeypatch.setattr(events_route, "_build_related_futures", _fake_build)
+    monkeypatch.setattr(events_route, "_publish_related_futures", AsyncMock(return_value={}))
+    events_route._RELATED_FUTURES_INFLIGHT.clear()
+
+    reads = {
+        403: ({"event_id": 403}, "live"),
+        402: (None, "miss"),
+        401: (None, "miss"),
+    }
+    with patch.object(rfc, "read", side_effect=lambda eid, rc=None: reads[eid]):
+        summary = await warmer._warm_related_futures(rc=object())
+
+    eng.dispose()
+    assert summary["candidates"] == 3
+    assert summary["skipped_fresh"] == 1
+    assert summary["warmed"] == 2
+    assert built_ids == [402, 401]
