@@ -90,7 +90,7 @@ import {
 } from "@/lib/discoverFirstRun";
 import { CHALLENGE_SURFACES_ENABLED } from "@/lib/launchSurfaces";
 import { useDiscoverPriceStream } from "@/hooks/useDiscoverPriceStream";
-import { groupedLeaves, priceKey } from "@/lib/discover/priceRefresh";
+import { collectAbsentPriceKeys, groupedLeaves, isHeldFieldCoverageNotice, priceKey, priceLeaves } from "@/lib/discover/priceRefresh";
 import { admitCollection, isCollectionItem, placeCollections, splitCollections } from "@/lib/discover/collectionFeed";
 import { DISCOVER_OPENING_EDITION_ENABLED } from "@/lib/discover/openingEditionOption";
 import {
@@ -601,6 +601,28 @@ export default function DiscoverPage() {
   const [page1Items, setPage1Items] = useState<FeedItem[]>([]);
   const page1ItemsRef = useRef<FeedItem[]>(page1Items);
   page1ItemsRef.current = page1Items;
+  const [absentPriceKeys, setAbsentPriceKeys] = useState<Set<string>>(() => new Set());
+  const markAbsentFromFreshPage = useCallback((incoming: readonly FeedItem[]) => {
+    const held = [...page1ItemsRef.current, ...allItemsRef.current];
+    if (held.length === 0) return;
+    const incomingKeys = new Set(
+      priceLeaves(incoming as FeedItem[])
+        .map(priceKey)
+        .filter((k): k is string => k !== null),
+    );
+    const newlyAbsent = collectAbsentPriceKeys(held, incoming, getItemId);
+    setAbsentPriceKeys((prev) => {
+      const next = new Set<string>();
+      for (const k of prev) {
+        if (!incomingKeys.has(k)) next.add(k);
+      }
+      for (const k of newlyAbsent) next.add(k);
+      if (next.size === prev.size && [...next].every((k) => prev.has(k))) return prev;
+      return next;
+    });
+  }, []);
+  const markAbsentFromFreshPageRef = useRef(markAbsentFromFreshPage);
+  markAbsentFromFreshPageRef.current = markAbsentFromFreshPage;
   const [savedDeckPreview, setSavedDeckPreview] = useState(false);
   const previewOwnerRef = useRef<string | null>(null);
   const replacePreviewRef = useRef(false);
@@ -959,6 +981,7 @@ export default function DiscoverPage() {
     setNewerCardsAvailable(false);
     retiredTailRef.current = null;
     setAgedHeldIds(new Set());
+    setAbsentPriceKeys(new Set());
     lastFailureKindRef.current = "page-zero";
     restorePendingRef.current = false;
     setPendingScrollY(null);
@@ -1015,7 +1038,7 @@ export default function DiscoverPage() {
    * `deck.bodies` holds the new ones.
    */
   const canRefreshBody = useCallback(
-    (item: FeedItem) => feedItemHasRenderableContent(item) && !isStale(item),
+    (item: FeedItem) => (feedItemHasRenderableContent(item) || isHeldFieldCoverageNotice(item)) && !isStale(item),
     [],
   );
 
@@ -1120,6 +1143,8 @@ export default function DiscoverPage() {
         return;
       }
       if (source === "background-page-zero" && hadAcceptedDeck) {
+        const restartItems = (payload as { items?: FeedItem[] } | null)?.items;
+        if (Array.isArray(restartItems)) markAbsentFromFreshPageRef.current(restartItems);
         setNewerCardsAvailable(true);
         return;
       }
@@ -1129,6 +1154,7 @@ export default function DiscoverPage() {
     if (transition.kind === "replace") {
       if (source === "background-page-zero" && hadAcceptedDeck) {
         applyHeldBodyReconcile(transition.items);
+        markAbsentFromFreshPageRef.current(transition.items);
         const heldDeck = editionDeckRef.current;
         if (
           transition.items.length > 0 &&
@@ -1169,7 +1195,9 @@ export default function DiscoverPage() {
           setPage1Items((prev) => reconcilePage1(prev, items, getItemId));
         }
         applyHeldBodyReconcile(items);
+        markAbsentFromFreshPageRef.current(items);
       } else {
+        markAbsentFromFreshPageRef.current(items);
         setPage1Items((prev) => reconcilePage1(prev, items, getItemId));
         setAllItems((prev) => reconcileHeldBodies(prev, items, getItemId, canRefreshBody).items);
         writeFirstDeck({ items, hasMore: transition.deck.hasMore }, firstDeckOwner(user?.uid, false));
@@ -1238,10 +1266,12 @@ export default function DiscoverPage() {
         editionScoresRef.current = new Map();
         setPage1Items(incoming);
         setAllItems([]);
+        setAbsentPriceKeys(new Set());
         setSavedDeckPreview(false);
         setVisibleCount(PAGE_SIZE);
         setInitialVisibleCount(PAGE_SIZE);
       } else {
+        markAbsentFromFreshPageRef.current(incoming);
         setPage1Items((prev) => reconcilePage1(prev, incoming, getItemId));
       }
       writeFirstDeck({ items: incoming, hasMore: decision.hasMore }, firstDeckOwner(user?.uid, false));
@@ -1937,7 +1967,7 @@ export default function DiscoverPage() {
   const editionAwaitingOwnReply = editionEnabled && !editionLegacySessionRef.current && editionDeck === null &&
     !!data && data.openingRequest?.owner !== editionOwner;
 
-  const streamedPrices = useDiscoverPriceStream(processedItems, user?.uid ?? 'anonymous');
+  const streamedPrices = useDiscoverPriceStream(processedItems, user?.uid ?? 'anonymous', absentPriceKeys);
   const visibleItems = streamedPrices.items.slice(0, visibleCount);
   // #5105 — how much of the visible window is opening; null = one flat list.
   const visibleOpeningCount = openingCount === null ? null : Math.min(openingCount, visibleItems.length);
