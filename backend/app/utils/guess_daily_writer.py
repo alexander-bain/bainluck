@@ -1867,22 +1867,43 @@ def _fallback_decided_by_context(
     return f"Decided by {calendar.month_name[end_d.month]} {end_d.day}, {end_d.year}."
 
 
+_DATE_ONLY_FALLBACK_CONTEXT_RE = re.compile(
+    r"^decided\s+by\s+[a-z]+\s+\d{1,2},\s+\d{4}\.?$", re.IGNORECASE
+)
+
+
+def _ungrounded_context_clauses(
+    template: Mapping[str, Any],
+    *,
+    market_details: Mapping[int, Mapping[str, Any]],
+) -> list[str]:
+    """Return ungrounded factual clauses in `template['context']`."""
+    corpus = _card_supplied_fact_corpus(template, market_details)
+    context_raw = str(template.get("context") or "").strip()
+    if not context_raw:
+        return []
+    return [
+        clause.strip()
+        for clause in re.split(r"(?<=[.!?])\s+|\n+", context_raw)
+        if clause.strip()
+        and not _is_factual_clause_grounded(clause.strip(), corpus=corpus, is_roast=False)
+    ]
+
+
 def ground_ancillary_copy(
     template: Mapping[str, Any],
     *,
     market_details: Mapping[int, Mapping[str, Any]],
+    allow_date_fallback: bool = False,
 ) -> Optional[dict[str, Any]]:
-    """Return a copy where ungrounded context falls back to supplied date (or None if unavailable) and ungrounded roasts use nonfactual copy."""
+    """Return a copy with nonfactual fallback for ungrounded roasts; reject ungrounded context by default."""
     updated = dict(template)
     corpus = _card_supplied_fact_corpus(updated, market_details)
     kind = str(updated.get("kind") or "").strip()
 
-    context_raw = str(updated.get("context") or "").strip()
-    if context_raw and any(
-        clause.strip()
-        and not _is_factual_clause_grounded(clause.strip(), corpus=corpus, is_roast=False)
-        for clause in re.split(r"(?<=[.!?])\s+|\n+", context_raw)
-    ):
+    if _ungrounded_context_clauses(updated, market_details=market_details):
+        if not allow_date_fallback:
+            return None
         fallback_context = _fallback_decided_by_context(updated, market_details)
         if fallback_context is None:
             return None
@@ -1968,6 +1989,8 @@ def validate_written_card(
             return _reject("banned_reader_language")
 
     for line in _context_lines(template):
+        if _DATE_ONLY_FALLBACK_CONTEXT_RE.match(line.strip()):
+            return _reject("context_date_only_fallback")
         if has_context_lean_language(line):
             return _reject("context_gives_away_lean")
         if _context_names_partial_options(template, line):
@@ -4490,8 +4513,25 @@ async def write_guess_daily_day(
             if not passed and reasons and set(reasons).issubset(
                 {"context_ungrounded_fact", "roast_ungrounded_fact"}
             ):
+                if "context_ungrounded_fact" in reasons:
+                    bad_clauses = _ungrounded_context_clauses(
+                        card, market_details=market_details
+                    )
+                    logger.info(
+                        "guess_daily_writer_grounding_refused day=%s step=%s id=%s market_ids=%s reason=context_ungrounded_fact context=%r ungrounded=%r",
+                        target_day.isoformat(),
+                        step_key,
+                        card.get("id"),
+                        _referenced_market_ids(card),
+                        str(card.get("context") or ""),
+                        bad_clauses,
+                    )
+                else:
+                    bad_clauses = []
                 sanitized_card = ground_ancillary_copy(
-                    card, market_details=market_details
+                    card,
+                    market_details=market_details,
+                    allow_date_fallback=False,
                 )
                 if sanitized_card is not None:
                     claim_fp = card_claim_fingerprint(sanitized_card)
@@ -4527,7 +4567,18 @@ async def write_guess_daily_day(
                     cutoff_reported_this_call = True
                 rejection_counts[r] = rejection_counts.get(r, 0) + 1
                 if r != "avoid_main_market":
-                    _record_refused_card(step_key, card, r)
+                    fb_reason = r
+                    if r == "context_ungrounded_fact":
+                        bad_clauses = _ungrounded_context_clauses(
+                            card, market_details=market_details
+                        )
+                        clause_note = (
+                            f": {bad_clauses[0][:80]}" if bad_clauses else ""
+                        )
+                        fb_reason = (
+                            f"context_ungrounded_fact{clause_note} — rewrite 1 crisp sentence strictly from supplied title/desc/rules, never bare date"
+                        )
+                    _record_refused_card(step_key, card, fb_reason)
                 _log_writer_card(
                     target_day,
                     status="refused",
