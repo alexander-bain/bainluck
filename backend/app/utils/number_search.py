@@ -60,9 +60,10 @@ _LADDER_TOKEN_RE = re.compile(
 
 _HEAD_TO_HEAD_RE = re.compile(r"\s+vs\.?\s+", re.IGNORECASE)
 _NESTED_OUTCOME_RE = re.compile(
-    r"^(?:(?:before|by)\s+(?:.*\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|q[1-4])\b)|"
+    r"^(?:(?:before|by)\s+(?:.*\d|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|"
+    r"may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|q[1-4])\b)|"
     r"(?:at\s+least|at\s+most|more\s+than|less\s+than|greater\s+than|fewer\s+than|"
-    r"above|below|over|under)\b|[<>≥≤])|"
+    r"above|below|over|under)\s+[$€£]?\d|[<>≥≤])|"
     r"(?:\bor\s+(?:more|fewer|less|higher|lower|above|below)|\+)$",
     re.IGNORECASE,
 )
