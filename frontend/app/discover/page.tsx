@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useCallback, useEffect, useLayoutEffect, useRef, useMemo, type ReactNode } from "react";
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 import ErrorBoundary from "@/components/ErrorBoundary";
 import Link from "next/link";
 import useSWR from "swr";
@@ -732,7 +733,7 @@ export default function DiscoverPage() {
   const lastActionWasDismissRef = useRef(false);
   const exitSnapshotRef = useRef({ itemCount: 0, hasError: false, isLoading: true });
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     setDismissed(getDismissed());
     setDismissedOwner(learningAuthRef.current.uid);
     const profile = readDiscoverInteractionProfile();

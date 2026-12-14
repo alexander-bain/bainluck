@@ -26,4 +26,13 @@ describe("#14341: /discover holds still on initial load", () => {
     );
     expect(sentinelGuard).not.toBeNull();
   });
+
+  it("reads first-run storage before first paint so cached return visits never jump", () => {
+    const fnDecl = PAGE_SOURCE.indexOf("useIsomorphicLayoutEffect(() => {");
+    const callSite = PAGE_SOURCE.indexOf("setFirstRunStorage(readFirstRunStorage())");
+    expect(fnDecl).toBeGreaterThan(-1);
+    expect(callSite).toBeGreaterThan(fnDecl);
+    const slice = PAGE_SOURCE.slice(fnDecl, callSite + 60);
+    expect(slice).toContain("useIsomorphicLayoutEffect");
+  });
 });
