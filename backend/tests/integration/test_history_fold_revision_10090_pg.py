@@ -82,8 +82,11 @@ def is_prefix_or_pin(sql: str) -> bool:
 
 
 def is_series_fold(sql: str) -> bool:
-    return sql.startswith(
-        "SELECT events.id, events.home_team_name, events.away_team_name FROM events"
+    return (
+        sql.startswith(
+            "SELECT events.id, events.home_team_name, events.away_team_name"
+        )
+        and " FROM events" in sql
     )
 
 
