@@ -5617,7 +5617,7 @@ export default function ChanceGame({
           />
         </section>
 
-        {!isLegacyPack && (
+        {(!isLegacyPack || boardContextLine) && (
           <div className="flex min-h-[20px] items-center px-1" data-testid="board-context-slot">
             {boardContextLine && (
               <p className="text-sm font-black text-text-primary" data-testid="results-board-context">
