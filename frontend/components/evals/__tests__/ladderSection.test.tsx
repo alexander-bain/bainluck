@@ -12,7 +12,7 @@ describe("LadderSection (Call 362)", () => {
     jest.useRealTimers();
   });
 
-  it("renders all nine area rows, four step cells per row, Under way badges, and Figure provenance", () => {
+  it("renders six rows (five active + one grouped not-started row), four step cells per row, Under way badges, and Figure provenance", () => {
     const html = renderToStaticMarkup(React.createElement(LadderSection));
 
     expect(html).toContain('data-testid="evals-ladder-section"');

@@ -28,8 +28,10 @@ function allLadderStrings(): string[] {
 }
 
 describe("Call 362 /evals four-step ladder record", () => {
-  it("lists all nine areas, each with all four steps", () => {
-    expect(LADDER_AREAS).toHaveLength(9);
+  it("lists five active area rows plus one combined row for the four not-started areas, each with all four steps", () => {
+    expect(LADDER_AREAS).toHaveLength(6);
+    const byKey = Object.fromEntries(LADDER_AREAS.map((a) => [a.key, a]));
+    expect(byKey["not-started-areas"].name).toBe("Collections, visual forms, screens, feed order");
     for (const area of LADDER_AREAS) {
       for (const stepKey of LADDER_STEP_ORDER) {
         expect(area.steps[stepKey]).toBeDefined();

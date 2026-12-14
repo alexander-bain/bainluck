@@ -286,86 +286,8 @@ export const LADDER_AREAS: readonly LadderAreaRow[] = [
     },
   },
   {
-    key: "collections",
-    name: "Collections",
-    steps: {
-      strongModel: {
-        status: "not_started",
-        summary: "Not measured.",
-        waitsOn: "Forty blind picks",
-      },
-      humanGrades: {
-        status: "not_started",
-        summary: "Not counted yet.",
-        waitsOn: "Two hundred person grades",
-      },
-      judgeAgreement: {
-        status: "not_started",
-        summary: "Not started.",
-        waitsOn: "Two hundred person grades",
-      },
-      cheaperModel: {
-        status: "not_started",
-        summary: "Not started.",
-        waitsOn: "Earlier steps",
-      },
-    },
-  },
-  {
-    key: "visual-forms",
-    name: "Visual forms",
-    steps: {
-      strongModel: {
-        status: "not_started",
-        summary: "Not measured.",
-        waitsOn: "Forty blind picks",
-      },
-      humanGrades: {
-        status: "not_started",
-        summary: "Not counted yet.",
-        waitsOn: "Two hundred person grades",
-      },
-      judgeAgreement: {
-        status: "not_started",
-        summary: "Not started.",
-        waitsOn: "Two hundred person grades",
-      },
-      cheaperModel: {
-        status: "not_started",
-        summary: "Not started.",
-        waitsOn: "Earlier steps",
-      },
-    },
-  },
-  {
-    key: "screens",
-    name: "Screens",
-    steps: {
-      strongModel: {
-        status: "not_started",
-        summary: "Not measured.",
-        waitsOn: "Forty blind picks",
-      },
-      humanGrades: {
-        status: "not_started",
-        summary: "Not counted yet.",
-        waitsOn: "Two hundred person grades",
-      },
-      judgeAgreement: {
-        status: "not_started",
-        summary: "Not started.",
-        waitsOn: "Two hundred person grades",
-      },
-      cheaperModel: {
-        status: "not_started",
-        summary: "Not started.",
-        waitsOn: "Earlier steps",
-      },
-    },
-  },
-  {
-    key: "feed-order",
-    name: "Feed order",
+    key: "not-started-areas",
+    name: "Collections, visual forms, screens, feed order",
     steps: {
       strongModel: {
         status: "not_started",
