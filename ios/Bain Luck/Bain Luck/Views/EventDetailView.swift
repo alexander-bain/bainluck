@@ -424,8 +424,12 @@ struct EventDetailView: View {
                             Button { Task { await loadPage() } } label: {
                                 Image(systemName: "arrow.clockwise")
                                     .font(.system(size: 13, weight: .medium))
-                                    .frame(width: 22, height: 22)
+                                    .foregroundStyle(.primary)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
+                            .animation(nil, value: isLive)
                             .accessibilityLabel("Refresh now")
                         }
                     }
