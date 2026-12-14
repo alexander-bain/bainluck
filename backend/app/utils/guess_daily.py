@@ -3211,7 +3211,7 @@ def summarize_user_game_stats(
         bucket["max_points"] += max_pts
 
         kind = str(ans.card_kind or "").strip().lower()
-        if ans.signed_bias is not None and kind not in {"tap", "pick", "side", "versus", "four", "leader"}:
+        if ans.signed_bias is not None and kind not in _TAP_KINDS and kind != "tap":
             bt = bias_totals.setdefault(topic, [0.0, 0])
             bt[0] = float(bt[0]) + float(ans.signed_bias)
             bt[1] = int(bt[1]) + 1
