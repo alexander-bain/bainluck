@@ -171,7 +171,6 @@ export const NEEDS_LIST_COPY = {
   speedLeadBefore: "Over twenty-four hours, reads taking over two seconds:",
   speedDiscoverLabel: "Discover and feed reads",
   speedSearchLabel: "Search",
-  speedSportsLabel: "Sports list",
   speedRelatedMarketsLabel: "Game page related markets",
   speedOf: "of",
   items: {
