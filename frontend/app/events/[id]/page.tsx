@@ -94,32 +94,28 @@ import {
 import EventPageHeadline199 from "@/components/event/EventPageHeadline199";
 import { isEndedWithoutReportedResult, resolveEventPageHeadline199 } from "@/lib/eventPageHeadline199";
 import FinalGameWinnerQuote from "@/components/event/FinalGameWinnerQuote";
-const ChartSkeleton = () => <div className="animate-pulse h-48 bg-surface-card rounded-xl" />;
-const OddsChart = dynamic(() => import("@/components/OddsChart"), { ssr: false, loading: ChartSkeleton });
-const ScoreDifferentialChart = dynamic(() => import("@/components/ScoreDifferentialChart"), { ssr: false, loading: ChartSkeleton });
-// #10539: mounted only on the page's own admission decision, so a skeleton holds its place while it loads.
-const ProjectedFinalPointsModule = dynamic(() => import("@/components/event/ProjectedFinalPointsModule"), { ssr: false, loading: ChartSkeleton });
-const BookmakerTable = dynamic(() => import("@/components/BookmakerTable"), { ssr: false });
-const RelatedFutures = dynamic(() => import("@/components/RelatedFutures"), { ssr: false });
-const GamePlayCard = dynamic(() => import("@/components/GamePlayCard"), { ssr: false });
-const SeriesProbability = dynamic(() => import("@/components/SeriesProbability"), { ssr: false });
-const TotalPointsSpectrum = dynamic(() => import("@/components/TotalPointsSpectrum"), { ssr: false });
-const DuringPlayerPropsMatrix = dynamic(() => import("@/components/DuringPlayerPropsMatrix"), { ssr: false, loading: ChartSkeleton });
-const PlayerPropsDashboard = dynamic(() => import("@/components/PlayerPropsDashboard"), { ssr: false, loading: ChartSkeleton });
-// UX-P098: the rail LEADS the props body, so it is a static import — a dynamic
-// one would paint a skeleton in the one slot the page is supposed to answer first.
+import ScoreDifferentialChart from "@/components/ScoreDifferentialChart";
+import ProjectedFinalPointsModule from "@/components/event/ProjectedFinalPointsModule";
+import BookmakerTable from "@/components/BookmakerTable";
+import RelatedFutures from "@/components/RelatedFutures";
+import GamePlayCard from "@/components/GamePlayCard";
+import SeriesProbability from "@/components/SeriesProbability";
+import TotalPointsSpectrum from "@/components/TotalPointsSpectrum";
+import DuringPlayerPropsMatrix from "@/components/DuringPlayerPropsMatrix";
+import PlayerPropsDashboard from "@/components/PlayerPropsDashboard";
 import PropDivergenceRail from "@/components/PropDivergenceRail";
 import OriginBackControl from "@/components/OriginBackControl";
 import ReminderStoryAnswerCard from "@/components/ReminderStoryAnswerCard";
 import { gameOrigin } from "@/lib/futuresReturnOrigin";
-const SpecialEventMarkets = dynamic(() => import("@/components/SpecialEventMarkets"), { ssr: false });
-const MarketBrowser = dynamic(() => import("@/components/event/MarketBrowser"), { ssr: false });
-const GameLineBrowser = dynamic(() => import("@/components/event/GameLineBrowser"), { ssr: false });
-const QuestionCatalog = dynamic(() => import("@/components/event/QuestionCatalog"), { ssr: false });
-// #10346 pilot: three supported takeaways, only with ?highlights=preview on an event we hold evidence for.
-const EventHighlightsPreview = dynamic(() => import("@/components/event/EventHighlightsPreview"), { ssr: false });
+import SpecialEventMarkets from "@/components/SpecialEventMarkets";
+import MarketBrowser from "@/components/event/MarketBrowser";
+import GameLineBrowser from "@/components/event/GameLineBrowser";
+import QuestionCatalog from "@/components/event/QuestionCatalog";
+import EventHighlightsPreview from "@/components/event/EventHighlightsPreview";
 import { ALL_MARKETS_ANCHOR_ID, HIGHLIGHTS_PREVIEW_PARAM, highlightsPreviewFor } from "@/lib/eventHighlightsPreview";
-const MarketMapSection = dynamic(() => import("@/components/MarketMapSection"), { ssr: false, loading: ChartSkeleton });
+import MarketMapSection from "@/components/MarketMapSection";
+const ChartSkeleton = () => <div className="animate-pulse min-h-[412px] bg-surface-card rounded-xl" />;
+const OddsChart = dynamic(() => import("@/components/OddsChart"), { ssr: false, loading: ChartSkeleton });
 // UX-P152: the tournament's sections OF this page. Dynamic and below the fold —
 // 94 events on the whole site render it and none of them should pay for it in
 // the initial bundle.
@@ -131,8 +127,7 @@ const TournamentBackLink = dynamic(
   { ssr: false }
 );
 // L2-118 Phase 1: the archetype-agnostic props body (SCRIPT / DIVERGENCE / WHAT HIT).
-const PropsSection = dynamic(() => import("@/components/event/PropsSection"), { ssr: false });
-import type { PropMark } from "@/components/event/PropsSection";
+import PropsSection, { type PropMark } from "@/components/event/PropsSection";
 import { indexPropRowsByScriptKey, verifyScriptGrade } from "@/lib/propGrade";
 import { isChildTitleMark } from "@/lib/propFamily";
 import { countDrawnPlayerProps, groupPlayerPropsWithCoverage, type BoxScorePlayer } from "@/lib/playerPropsGrouping";
@@ -1427,7 +1422,8 @@ export default function EventPage({ params }: EventPageProps) {
   };
 
   // Game-level markets (totals spectrum, player props)
-  const { data: servedGameMarkets } = useGameMarketsStream(eventId, event?.id ?? eventId, isFinished);
+  const { data: servedGameMarkets, settled: gameMarketsSettled } = useGameMarketsStream(eventId, event?.id ?? eventId, isFinished);
+  const gameMarketsReady = gameMarketsSettled ?? servedGameMarkets !== undefined;
 
   // #10294 — the event row's score as of the NEWER of the page's two reads of it.
   // Detail is re-read every 120 s while the stream is connected; game markets every
@@ -1494,6 +1490,17 @@ export default function EventPage({ params }: EventPageProps) {
     () => fetchTeamProgression(eventId),
     { revalidateOnFocus: false, dedupingInterval: 300000 }
   );
+
+  // #14341: warm RelatedFutures and OddsChart chunk at page boot so neither
+  // arrives after event paint and shifts sections below it.
+  useSWR<RelatedFuturesResponse>(
+    Number.isSafeInteger(eventId) && eventId > 0 ? ["related-futures", eventId] : null,
+    () => fetchRelatedFutures(eventId),
+    { revalidateOnFocus: false, dedupingInterval: 300000 }
+  );
+  useEffect(() => {
+    void import("@/components/OddsChart");
+  }, []);
 
   // Ranked nuggets strip + map (owner-only preview behind /api/admin/whoami switch)
   const {
@@ -2201,7 +2208,7 @@ export default function EventPage({ params }: EventPageProps) {
     // claim is the `!event` branch below, which reads the real failure.
     const loadingView = eventLoadingView(pastSlowLoadMark);
     return (
-      <div className="py-12 flex flex-col items-center gap-4">
+      <div className="min-h-[85vh] py-12 flex flex-col items-center justify-center gap-4">
         <LoadingSpinner
           text={atlasOptIn && !pastSlowLoadMark ? ATLAS_STATE_COPY.loading : loadingView.text}
         />
@@ -3315,7 +3322,7 @@ export default function EventPage({ params }: EventPageProps) {
       <div className="bg-surface-card rounded-card shadow-card overflow-hidden" data-testid="win-probability-card">
         {/* Chart Header — v2: title + freshness. `relative`: the status's tap
             details hang from this row (#10200). */}
-        <div className="relative px-4 sm:px-5 py-3 flex items-center justify-between">
+        <div className="relative px-4 sm:px-5 py-3 min-h-[60px] flex items-center justify-between">
           <div className="flex min-w-0 items-center gap-3">
             <h2 className="shrink-0 text-[13px] font-semibold text-text-primary">Win Probability</h2>
             {/* #10200 — the page's one freshness answer now lives here, beside
@@ -3346,7 +3353,7 @@ export default function EventPage({ params }: EventPageProps) {
         {/* Chart Content */}
         <div className="p-4 sm:p-5">
           {historyLoading ? (
-            <div className="h-48 flex items-center justify-center">
+            <div className="min-h-[412px] flex items-center justify-center">
               <LoadingSpinner size="sm" />
             </div>
           ) : showHistoryError ? (
@@ -4038,7 +4045,7 @@ export default function EventPage({ params }: EventPageProps) {
       </div>
 
       {/* League page link */}
-      {event.sport && (() => {
+      {gameMarketsReady && event.sport && (() => {
         const league = SPORT_KEY_TO_LEAGUE_PATH[event.sport!];
         if (!league) return null;
         return (
@@ -4078,7 +4085,7 @@ export default function EventPage({ params }: EventPageProps) {
           #9799: the one filter it does apply — a card naming only the other
           league (AL awards beside Cubs @ Padres) — keys on both sides'
           conferences, so an interleague game keeps every card. */}
-      {(() => {
+      {gameMarketsReady && (() => {
         const rail = relatedRailQuery(event.sport, event.event_tags);
         return rail ? (
           <SectionErrorBoundary label="Related content" resetKey={event.id}>
