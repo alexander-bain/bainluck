@@ -7,8 +7,9 @@ individual player's score.
 
 from __future__ import annotations
 
+import json
 import statistics
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Mapping, Optional, Sequence
 
 from app.utils.guess_daily import (
@@ -561,4 +562,257 @@ def build_guess_quality_table(
             "rejections": dict(sorted(agg_rejections.items(), key=lambda kv: (-kv[1], kv[0]))),
         },
         "rows": rows,
+    }
+
+
+def _parse_rodeo_tags(raw: Any) -> dict[str, Any]:
+    """Decode GuessRodeoCard.tags from either Mapping or raw JSON string."""
+    if isinstance(raw, Mapping):
+        return dict(raw)
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, Mapping):
+                return dict(parsed)
+        except ValueError:
+            return {}
+    return {}
+
+
+def _coerce_rodeo_card_id(raw_id: Any) -> Optional[int]:
+    """Extract integer card id from either int or 'srv-<id>' string."""
+    if isinstance(raw_id, int) and not isinstance(raw_id, bool):
+        return int(raw_id) if raw_id > 0 else None
+    text_val = str(raw_id or "").strip()
+    if text_val.startswith("srv-"):
+        text_val = text_val[4:]
+    if text_val.isdigit():
+        parsed = int(text_val)
+        return parsed if parsed > 0 else None
+    return None
+
+
+def _coerce_rating_day(raw_day: Any) -> Optional[date]:
+    if isinstance(raw_day, datetime):
+        return raw_day.date()
+    if isinstance(raw_day, date):
+        return raw_day
+    if isinstance(raw_day, str) and raw_day.strip():
+        try:
+            return date.fromisoformat(raw_day.strip()[:10])
+        except ValueError:
+            return None
+    return None
+
+
+def build_rodeo_bank_quality_summary(
+    cards: Sequence[Any],
+    rodeo_ratings: Sequence[Any],
+) -> dict[str, Any]:
+    """Summarize Rodeo bank cards by source, thumbs-up/down, retired ids, and weekly machine share.
+
+    Call 308 (#14919) & Call 309 (#15141): returns counts, topics, archetypes,
+    sources, weekly buckets, and retired srv-<id> identifiers only — never card wording.
+    """
+    cards_by_id: dict[int, dict[str, Any]] = {}
+    active_by_source: dict[str, int] = {}
+    active_by_topic: dict[str, int] = {}
+    active_by_topic_and_source: dict[str, dict[str, int]] = {}
+    active_total = 0
+
+    for row in cards:
+        cid = _coerce_rodeo_card_id(_row_field(row, "id", None))
+        if cid is None:
+            continue
+        tags = _parse_rodeo_tags(_row_field(row, "tags", None))
+        source = str(tags.get("source") or "").strip() or "machine"
+        topic = str(_row_field(row, "topic", "") or "").strip() or "unknown"
+        archetype = str(tags.get("archetype") or "").strip() or "unspecified"
+        active = bool(_row_field(row, "active", False))
+        cards_by_id[cid] = {
+            "id": cid,
+            "card_id": f"srv-{cid}",
+            "source": source,
+            "topic": topic,
+            "archetype": archetype,
+            "active": active,
+        }
+        if active:
+            active_total += 1
+            active_by_source[source] = active_by_source.get(source, 0) + 1
+            active_by_topic[topic] = active_by_topic.get(topic, 0) + 1
+            t_sources = active_by_topic_and_source.setdefault(topic, {})
+            t_sources[source] = t_sources.get(source, 0) + 1
+
+    totals_by_cid: dict[int, dict[str, int]] = {}
+    ratings_by_source_acc: dict[str, dict[str, Any]] = {}
+    machine_weekly_acc: dict[date, dict[str, int]] = {}
+    topic_archetype_acc: dict[tuple[str, str], dict[str, int]] = {}
+
+    def _empty_rating_acc() -> dict[str, Any]:
+        return {
+            "card_ids": set(),
+            "card_up": 0,
+            "card_down": 0,
+            "down_unknown_subject": 0,
+            "down_too_hard": 0,
+            "down_too_obvious": 0,
+            "down_confusing": 0,
+            "down_not_interesting": 0,
+        }
+
+    for r_row in rodeo_ratings:
+        cid = _coerce_rodeo_card_id(_row_field(r_row, "card_id", None))
+        if cid is None:
+            continue
+        meta = cards_by_id.get(cid)
+        source = meta["source"] if meta is not None else "unknown"
+        topic = meta["topic"] if meta is not None else "unknown"
+        archetype = meta["archetype"] if meta is not None else "unspecified"
+
+        c_up = max(0, int(_row_field(r_row, "card_up", 0) or 0))
+        c_down = max(0, int(_row_field(r_row, "card_down", 0) or 0))
+        d_unknown = max(0, int(_row_field(r_row, "down_unknown_subject", 0) or 0))
+        d_hard = max(0, int(_row_field(r_row, "down_too_hard", 0) or 0))
+        d_obvious = max(0, int(_row_field(r_row, "down_too_obvious", 0) or 0))
+        d_confusing = max(0, int(_row_field(r_row, "down_confusing", 0) or 0))
+        d_boring = max(0, int(_row_field(r_row, "down_not_interesting", 0) or 0))
+
+        c_tot = totals_by_cid.setdefault(cid, {"card_up": 0, "card_down": 0})
+        c_tot["card_up"] += c_up
+        c_tot["card_down"] += c_down
+
+        s_acc = ratings_by_source_acc.setdefault(source, _empty_rating_acc())
+        if c_up > 0 or c_down > 0:
+            s_acc["card_ids"].add(cid)
+        s_acc["card_up"] += c_up
+        s_acc["card_down"] += c_down
+        s_acc["down_unknown_subject"] += d_unknown
+        s_acc["down_too_hard"] += d_hard
+        s_acc["down_too_obvious"] += d_obvious
+        s_acc["down_confusing"] += d_confusing
+        s_acc["down_not_interesting"] += d_boring
+
+        if meta is not None and (c_up > 0 or c_down > 0):
+            ta_acc = topic_archetype_acc.setdefault(
+                (topic, archetype),
+                {
+                    "card_up": 0,
+                    "card_down": 0,
+                    "down_unknown_subject": 0,
+                    "down_too_hard": 0,
+                    "down_too_obvious": 0,
+                    "down_confusing": 0,
+                    "down_not_interesting": 0,
+                },
+            )
+            ta_acc["card_up"] += c_up
+            ta_acc["card_down"] += c_down
+            ta_acc["down_unknown_subject"] += d_unknown
+            ta_acc["down_too_hard"] += d_hard
+            ta_acc["down_too_obvious"] += d_obvious
+            ta_acc["down_confusing"] += d_confusing
+            ta_acc["down_not_interesting"] += d_boring
+
+        if source not in ("daily_stock", "unknown") and (c_up > 0 or c_down > 0):
+            r_day = _coerce_rating_day(_row_field(r_row, "day_pt", None))
+            if r_day is not None:
+                week_start = r_day - timedelta(days=r_day.weekday())
+                w_acc = machine_weekly_acc.setdefault(week_start, {"card_up": 0, "card_down": 0})
+                w_acc["card_up"] += c_up
+                w_acc["card_down"] += c_down
+
+    ratings_by_source: dict[str, dict[str, Any]] = {}
+    for source in sorted(set(active_by_source.keys()) | set(ratings_by_source_acc.keys())):
+        acc = ratings_by_source_acc.get(source, _empty_rating_acc())
+        total_votes = acc["card_up"] + acc["card_down"]
+        ratings_by_source[source] = {
+            "active_cards": active_by_source.get(source, 0),
+            "rated_cards": len(acc["card_ids"]),
+            "card_up": acc["card_up"],
+            "card_down": acc["card_down"],
+            "ratings": total_votes,
+            "card_up_share": _share(acc["card_up"], total_votes),
+            "down_unknown_subject": acc["down_unknown_subject"],
+            "down_too_hard": acc["down_too_hard"],
+            "down_too_obvious": acc["down_too_obvious"],
+            "down_confusing": acc["down_confusing"],
+            "down_not_interesting": acc["down_not_interesting"],
+        }
+
+    retired_cards: list[dict[str, Any]] = []
+    for cid in sorted(totals_by_cid.keys()):
+        meta = cards_by_id.get(cid)
+        if meta is None or meta["source"] == "daily_stock":
+            continue
+        tot = totals_by_cid[cid]
+        if tot["card_down"] > tot["card_up"]:
+            retired_cards.append(
+                {
+                    "card_id": meta["card_id"],
+                    "source": meta["source"],
+                    "topic": meta["topic"],
+                    "active": meta["active"],
+                    "card_up": tot["card_up"],
+                    "card_down": tot["card_down"],
+                }
+            )
+
+    machine_weekly_rows: list[dict[str, Any]] = []
+    machine_up_total = 0
+    machine_down_total = 0
+    for week_start in sorted(machine_weekly_acc.keys(), reverse=True):
+        w_acc = machine_weekly_acc[week_start]
+        w_up = w_acc["card_up"]
+        w_down = w_acc["card_down"]
+        w_total = w_up + w_down
+        machine_up_total += w_up
+        machine_down_total += w_down
+        share = _share(w_up, w_total)
+        machine_weekly_rows.append(
+            {
+                "week_start": week_start.isoformat(),
+                "card_up": w_up,
+                "card_down": w_down,
+                "ratings": w_total,
+                "thumbs_up_share": share,
+                "meets_90pct_bar": (share >= 0.9) if share is not None else None,
+            }
+        )
+
+    machine_total_votes = machine_up_total + machine_down_total
+    ratings_by_topic_and_archetype = [
+        {
+            "topic": topic,
+            "archetype": archetype,
+            **counts,
+            "ratings": counts["card_up"] + counts["card_down"],
+            "card_up_share": _share(counts["card_up"], counts["card_up"] + counts["card_down"]),
+        }
+        for (topic, archetype), counts in sorted(
+            topic_archetype_acc.items(),
+            key=lambda kv: (kv[0][0], -(kv[1]["card_down"] - kv[1]["card_up"]), kv[0][1]),
+        )
+    ]
+
+    return {
+        "active_total": active_total,
+        "active_by_source": dict(sorted(active_by_source.items())),
+        "active_by_topic": dict(sorted(active_by_topic.items())),
+        "active_by_topic_and_source": {
+            topic: dict(sorted(src_counts.items()))
+            for topic, src_counts in sorted(active_by_topic_and_source.items())
+        },
+        "ratings_by_source": ratings_by_source,
+        "retired_cards_count": len(retired_cards),
+        "retired_card_ids": [c["card_id"] for c in retired_cards],
+        "retired_cards": retired_cards,
+        "machine_all_time": {
+            "card_up": machine_up_total,
+            "card_down": machine_down_total,
+            "ratings": machine_total_votes,
+            "thumbs_up_share": _share(machine_up_total, machine_total_votes),
+        },
+        "machine_weekly_thumbs_up": machine_weekly_rows,
+        "ratings_by_topic_and_archetype": ratings_by_topic_and_archetype,
     }
