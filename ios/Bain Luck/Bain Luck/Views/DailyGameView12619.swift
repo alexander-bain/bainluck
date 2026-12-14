@@ -340,6 +340,19 @@ struct DailyGameView12619: View {
                 }
             }
         }
+        .safeAreaInset(edge: .bottom) {
+            if case .playingCard = vm.phase, vm.pack != nil, vm.currentCard != nil {
+                VStack(spacing: 0) {
+                    Divider()
+                    lockInButton12619
+                        .padding(.horizontal, DailyChallengeLayout.pagePadding)
+                        .padding(.vertical, 10)
+                        .frame(maxWidth: DailyChallengeLayout.maxContentWidth, alignment: .leading)
+                        .frame(maxWidth: .infinity)
+                }
+                .background(DS.surface)
+            }
+        }
         .confirmationDialog("Leave this unfinished game?", isPresented: $confirmLeaveOlderDaily) {
             Button("Leave and play today", role: .destructive) { Task { await vm.load() } }
             Button("Keep playing", role: .cancel) {}
@@ -1034,25 +1047,6 @@ struct DailyGameView12619: View {
             }
 
             answerControls(card: card)
-
-            Button {
-                vm.lockInCurrentAnswer()
-            } label: {
-                Text(DailyGameCopy12619.lockInButton)
-                    .font(.headline)
-                    .foregroundStyle(vm.canLockInDraft ? DS.textOnAccent : DS.textSecondaryReadable)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 13)
-                    .background(vm.canLockInDraft ? DS.blueReadable : DS.trackBg)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .stroke(vm.canLockInDraft ? DS.blueReadable : DS.border, lineWidth: 1.2)
-                    )
-            }
-            .buttonStyle(DailyGameLockInButtonStyle())
-            .disabled(!vm.canLockInDraft)
-            .accessibilityIdentifier("dailyGame.lockIn")
         }
         .padding(dynamicTypeSize.isAccessibilitySize ? 14 : 12)
         .background(DS.cardBg)
@@ -1061,6 +1055,27 @@ struct DailyGameView12619: View {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .stroke(DS.border, lineWidth: 1.5)
         )
+    }
+
+    private var lockInButton12619: some View {
+        Button {
+            vm.lockInCurrentAnswer()
+        } label: {
+            Text(DailyGameCopy12619.lockInButton)
+                .font(.headline)
+                .foregroundStyle(vm.canLockInDraft ? DS.textOnAccent : DS.textSecondaryReadable)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 13)
+                .background(vm.canLockInDraft ? DS.blueReadable : DS.trackBg)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(vm.canLockInDraft ? DS.blueReadable : DS.border, lineWidth: 1.2)
+                )
+        }
+        .buttonStyle(DailyGameLockInButtonStyle())
+        .disabled(!vm.canLockInDraft)
+        .accessibilityIdentifier("dailyGame.lockIn")
     }
 
     private func emojiStage(card: DailyGameCard12619) -> some View {
