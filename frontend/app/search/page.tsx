@@ -50,7 +50,7 @@ const EXAMPLE_QUERIES = ["Lakers", "Super Bowl", "2028 election"];
 
 function SearchLoading() {
   return (
-    <div className="min-h-[680px]" data-testid="search-loading-slot">
+    <div data-testid="search-loading-slot">
       <LoadingState message="Loading search..." />
     </div>
   );
@@ -481,7 +481,7 @@ function SearchContent() {
   if (isZeroState) {
     if (!suggestionsSettled || categoriesLoading) {
       return (
-        <div key="search-zero-loading" className="max-w-3xl mx-auto min-h-[680px]" data-testid="search-zero-loading">
+        <div key="search-zero-loading" className="max-w-3xl mx-auto" data-testid="search-zero-loading">
           <div className="text-center py-8">
             <p className="text-sm text-text-secondary">Loading suggestions...</p>
           </div>
@@ -489,7 +489,7 @@ function SearchContent() {
       );
     }
     return (
-      <div key="search-zero-loaded" className="max-w-3xl mx-auto min-h-[680px]" data-testid="search-zero-loaded">
+      <div key="search-zero-loaded" className="max-w-3xl mx-auto" data-testid="search-zero-loaded">
         <NumberSearchShortcuts />
         <SuggestionChips suggestions={suggestions} />
         <div className="mt-8">
@@ -501,7 +501,7 @@ function SearchContent() {
 
   if (isLoading) {
     return (
-      <div className="min-h-[680px]" data-testid="search-results-loading">
+      <div data-testid="search-results-loading">
         <LoadingState message={`Searching for "${query}"...`} />
       </div>
     );
@@ -915,8 +915,10 @@ function SearchContent() {
 
 export default function SearchPage() {
   return (
-    <Suspense fallback={<SearchLoading />}>
-      <SearchContent />
-    </Suspense>
+    <div className="min-h-screen flow-root" data-testid="search-page-shell">
+      <Suspense fallback={<SearchLoading />}>
+        <SearchContent />
+      </Suspense>
+    </div>
   );
 }
