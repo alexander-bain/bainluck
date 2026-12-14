@@ -9729,7 +9729,6 @@ async def faceted_search(
     db: AsyncSession = Depends(get_db),
 ):
     """Faceted search over events using GIN-indexed taxonomy tags."""
-    import asyncio
     import json as _json
 
     from app.utils.events_faceted_cache import (
