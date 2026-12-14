@@ -30,6 +30,7 @@ def _outcome(
     *,
     last_updated: datetime | None,
     external_id: str | None = None,
+    price_changed_at: datetime | None | object = ...,
 ):
     return SimpleNamespace(
         id=oid,
@@ -44,6 +45,7 @@ def _outcome(
         opening_american_odds=None,
         opening_captured_at=None,
         opening_source=None,
+        price_changed_at=last_updated if price_changed_at is ... else price_changed_at,
         calibration_probability=None,
         probability_change_24h=0.0,
         rank=None,
@@ -891,3 +893,144 @@ def test_call335_nested_outcome_edges_full_months_and_over_under_titles():
         now=now,
     )
     assert [m.market.id for m in matches] == [971]
+
+
+def test_call340_excludes_intraday_up_or_down_from_every_number_search_keeps_real_race():
+    now = _now()
+    fresh = now - timedelta(hours=1)
+    m_intraday_close = _market(
+        980,
+        "Gold Up or Down - December 14, 11:00AM-11:15AM ET",
+        [
+            _outcome(9801, "Up", 0.50, last_updated=fresh),
+            _outcome(9802, "Down", 0.50, last_updated=fresh),
+        ],
+        market_metadata={"mutually_exclusive": True},
+    )
+    setattr(m_intraday_close.outcomes[0], "price_changed_at", fresh)
+    m_intraday_yesno = _market(
+        981,
+        "Bitcoin Up or Down - December 14, 11:00AM-11:15AM ET",
+        [
+            _outcome(9811, "Yes", 0.40, last_updated=fresh),
+            _outcome(9812, "No", 0.60, last_updated=fresh),
+        ],
+    )
+    m_real_race = _market(
+        982,
+        "City Mayor Election",
+        [
+            _outcome(9821, "Alice Chen", 0.51, last_updated=fresh),
+            _outcome(9822, "Bob Diaz", 0.49, last_updated=fresh),
+        ],
+        market_metadata={"mutually_exclusive": True},
+    )
+    setattr(m_real_race.outcomes[0], "price_changed_at", fresh)
+
+    assert [
+        m.market.id
+        for m in select_number_search_markets(
+            [m_intraday_close, m_real_race],
+            number_search_intent("close races"),
+            now=now,
+        )
+    ] == [982]
+    assert (
+        select_number_search_markets(
+            [m_intraday_yesno],
+            number_search_intent("around 40%"),
+            now=now,
+        )
+        == []
+    )
+    assert (
+        select_number_search_markets(
+            [m_intraday_close],
+            number_search_intent("big leads"),
+            now=now,
+        )
+        == []
+    )
+    assert (
+        select_number_search_markets(
+            [m_intraday_yesno],
+            number_search_intent("long shots"),
+            now=now,
+        )
+        == []
+    )
+
+
+def test_call340_close_races_excludes_untraded_at_opening_keeps_traded_and_other_kinds():
+    now = _now()
+    fresh = now - timedelta(hours=1)
+    # 1. Every outcome sits at opening_probability with price_changed_at=None -> excluded from close_races
+    m_untraded = _market(
+        990,
+        "Untraded Two-Way Race",
+        [
+            _outcome(9901, "Alpha", 0.50, last_updated=fresh),
+            _outcome(9902, "Beta", 0.50, last_updated=fresh),
+        ],
+        market_metadata={"mutually_exclusive": True},
+    )
+    for o in m_untraded.outcomes:
+        o.opening_probability = 0.50
+        o.price_changed_at = None
+
+    # 2. Same 50/50 current prices, but price_changed_at is recorded -> kept
+    m_recorded_move = _market(
+        991,
+        "Traded Two-Way Race",
+        [
+            _outcome(9911, "Alpha", 0.50, last_updated=fresh),
+            _outcome(9912, "Beta", 0.50, last_updated=fresh),
+        ],
+        market_metadata={"mutually_exclusive": True},
+    )
+    for o in m_recorded_move.outcomes:
+        o.opening_probability = 0.50
+        o.price_changed_at = fresh
+
+    # 3. Current price differs from opening_probability even if price_changed_at=None -> kept
+    m_moved_from_open = _market(
+        992,
+        "Moved From Open Race",
+        [
+            _outcome(9921, "Alpha", 0.51, last_updated=fresh),
+            _outcome(9922, "Beta", 0.49, last_updated=fresh),
+        ],
+        market_metadata={"mutually_exclusive": True},
+    )
+    m_moved_from_open.outcomes[0].opening_probability = 0.45
+    m_moved_from_open.outcomes[0].price_changed_at = None
+    m_moved_from_open.outcomes[1].opening_probability = 0.55
+    m_moved_from_open.outcomes[1].price_changed_at = None
+
+    close_matches = select_number_search_markets(
+        [m_untraded, m_recorded_move, m_moved_from_open],
+        number_search_intent("close races"),
+        now=now,
+    )
+    assert [m.market.id for m in close_matches] == [991, 992]
+
+    # Other number searches (e.g. around 40%) do NOT apply the close_races-only untraded rule
+    m_around_untraded = _market(
+        993,
+        "Will X happen before 2028?",
+        [
+            _outcome(9931, "Yes", 0.40, last_updated=fresh),
+            _outcome(9932, "No", 0.60, last_updated=fresh),
+        ],
+    )
+    m_around_untraded.outcomes[0].opening_probability = 0.40
+    m_around_untraded.outcomes[0].price_changed_at = None
+    m_around_untraded.outcomes[1].opening_probability = 0.60
+    m_around_untraded.outcomes[1].price_changed_at = None
+
+    around_matches = select_number_search_markets(
+        [m_around_untraded],
+        number_search_intent("around 40%"),
+        now=now,
+    )
+    assert [m.market.id for m in around_matches] == [993]
