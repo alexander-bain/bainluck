@@ -16,6 +16,7 @@ import { issueRef, pacificDayLabel, type FigureTruth } from "@/lib/evals/truth";
 
 const STATUS_TONE: Record<LadderStatus, string> = {
   met: RESULT_TONE.pass,
+  under_way: "bg-accent-brand/10 text-accent-brand border-accent-brand/25",
   tested_not_yet: RESULT_TONE.held,
   not_started: RESULT_TONE.not_run,
   not_applicable: RESULT_TONE.unknown,
@@ -33,6 +34,30 @@ function CountLine({ count, truth }: { count: LadderCount; truth: FigureTruth })
           className="font-semibold text-text-primary"
         >
           {count.value.toLocaleString("en-US")}
+        </Figure>
+        {sep}
+        {count.after}
+      </span>
+    );
+  }
+  if (count.kind === "pair") {
+    return (
+      <span>
+        {count.before}{" "}
+        <Figure
+          truth={truth}
+          value={String(count.first)}
+          className="font-semibold text-text-primary"
+        >
+          {count.first.toLocaleString("en-US")}
+        </Figure>{" "}
+        {count.middle}{" "}
+        <Figure
+          truth={truth}
+          value={String(count.second)}
+          className="font-semibold text-text-primary"
+        >
+          {count.second.toLocaleString("en-US")}
         </Figure>
         {sep}
         {count.after}

@@ -229,10 +229,11 @@ export const NEEDS_LIST_COPY = {
 
 export const LADDER_COPY = {
   heading: "The four-step ladder",
-  lead: "Every area goes through the same four steps. Each cell states whether the step is met, tested and not yet met, or not started, along with the total, its date, and what it waits on. Counts are totals only: never a single card, pick, or name.",
+  lead: "Every area goes through the same four steps. Each cell states whether the step is met, under way, tested and not yet met, or not started, along with the total, its date, and what it waits on. Counts are totals only: never a single card, pick, or name.",
   areaColumnLabel: "Area",
   stepBadgeLabel: {
     met: "Met",
+    under_way: "Under way",
     tested_not_yet: "Tested, not yet",
     not_started: "Not started",
     not_applicable: "Does not apply",

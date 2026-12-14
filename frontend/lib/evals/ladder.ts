@@ -8,6 +8,7 @@ export type LadderStepKey =
 
 export type LadderStatus =
   | "met"
+  | "under_way"
   | "tested_not_yet"
   | "not_started"
   | "not_applicable";
@@ -24,6 +25,14 @@ export type LadderCount =
       numerator: number;
       denominator: number;
       before?: string;
+      after: string;
+    }
+  | {
+      kind: "pair";
+      before: string;
+      first: number;
+      middle: string;
+      second: number;
       after: string;
     };
 
@@ -69,21 +78,21 @@ const CALL_362_DEC_07: FigureTruth = {
   },
 };
 
-const SEARCH_ROUND_8_DEC_14: FigureTruth = {
+const SEARCH_BLIND_DEC_14: FigureTruth = {
   kind: "last_run",
   asOf: "2026-12-14",
   source: {
     label: "Search blind comparison",
-    href: "https://github.com/alexander-bain/bainluck/issues/15675",
+    href: "https://github.com/alexander-bain/bainluck/issues/15675#issuecomment-7704243068",
   },
 };
 
-const CU_RERUN_DEC_14: FigureTruth = {
+const CU_RERUN_NOV_27: FigureTruth = {
   kind: "last_run",
-  asOf: "2026-12-14",
+  asOf: "2026-11-27",
   source: {
     label: "Market re-run check",
-    href: "https://github.com/alexander-bain/bainluck/issues/11042",
+    href: "https://github.com/alexander-bain/bainluck/issues/13897#issuecomment-7240781956",
   },
 };
 
@@ -104,17 +113,17 @@ export const LADDER_AREAS: readonly LadderAreaRow[] = [
     name: "Daily cards",
     steps: {
       strongModel: {
-        status: "tested_not_yet",
-        summary: "Machine nights are graded against written ones.",
-        truth: CALL_362_DEC_14,
-        waitsOn: "Comparison result across machine and written nights",
+        status: "under_way",
+        summary: "A night of cards the model wrote is graded against a night written by hand.",
+        waitsOn: "A person's grades on two such nights",
       },
       humanGrades: {
-        status: "tested_not_yet",
-        summary: "More arriving.",
+        status: "under_way",
+        summary: "Graded cards.",
         count: {
-          kind: "single",
-          value: 60,
+          kind: "ratio",
+          numerator: 60,
+          denominator: 200,
           after: "graded, more arriving.",
         },
         truth: CALL_362_DEC_07,
@@ -136,7 +145,7 @@ export const LADDER_AREAS: readonly LadderAreaRow[] = [
       cheaperModel: {
         status: "not_started",
         summary: "No test run.",
-        waitsOn: "Steps one through three",
+        waitsOn: "Earlier steps",
       },
     },
   },
@@ -145,17 +154,17 @@ export const LADDER_AREAS: readonly LadderAreaRow[] = [
     name: "Rodeo cards",
     steps: {
       strongModel: {
-        status: "tested_not_yet",
-        summary: "Head-to-head batch under way.",
-        truth: CALL_362_DEC_14,
-        waitsOn: "First blind batch decision",
+        status: "under_way",
+        summary: "Two writers wrote cards for the same markets. A person grades them without knowing which wrote which.",
+        waitsOn: "About forty graded cards from each",
       },
       humanGrades: {
-        status: "tested_not_yet",
+        status: "under_way",
         summary: "Halfway to two hundred.",
         count: {
-          kind: "single",
-          value: 100,
+          kind: "ratio",
+          numerator: 100,
+          denominator: 200,
           after: "graded.",
         },
         truth: CALL_362_DEC_07,
@@ -163,13 +172,13 @@ export const LADDER_AREAS: readonly LadderAreaRow[] = [
       },
       judgeAgreement: {
         status: "not_started",
-        summary: "Not tested.",
-        waitsOn: "Step two total",
+        summary: "Not tested yet.",
+        waitsOn: "Two hundred person grades",
       },
       cheaperModel: {
         status: "not_started",
         summary: "No test run.",
-        waitsOn: "Steps one through three",
+        waitsOn: "Earlier steps",
       },
     },
   },
@@ -181,12 +190,13 @@ export const LADDER_AREAS: readonly LadderAreaRow[] = [
         status: "tested_not_yet",
         summary: "Ties what readers get.",
         count: {
-          kind: "single",
-          value: 8,
-          before: "Ties what readers get · round",
-          after: ".",
+          kind: "ratio",
+          numerator: 16,
+          denominator: 84,
+          before: "The new search put the right result first on",
+          after: "searches. Today's search did the same.",
         },
-        truth: SEARCH_ROUND_8_DEC_14,
+        truth: SEARCH_BLIND_DEC_14,
         issueNumber: 15675,
         waitsOn: "A build that beats what readers see today",
       },
@@ -197,8 +207,8 @@ export const LADDER_AREAS: readonly LadderAreaRow[] = [
       },
       judgeAgreement: {
         status: "not_started",
-        summary: "Not tested.",
-        waitsOn: "Step two total",
+        summary: "Not tested yet.",
+        waitsOn: "Two hundred person grades",
       },
       cheaperModel: {
         status: "not_applicable",
@@ -212,31 +222,33 @@ export const LADDER_AREAS: readonly LadderAreaRow[] = [
     steps: {
       strongModel: {
         status: "tested_not_yet",
-        summary: "Second run changed fields.",
+        summary: "Second run changed answers.",
         count: {
-          kind: "ratio",
-          numerator: 70,
-          denominator: 200,
-          after: "markets changed a core field on a second run.",
+          kind: "pair",
+          before: "Asked twice about the same",
+          first: 200,
+          middle: "markets, it changed at least one of its answers on",
+          second: 70,
+          after: ".",
         },
-        truth: CU_RERUN_DEC_14,
-        issueNumber: 11042,
+        truth: CU_RERUN_NOV_27,
+        issueNumber: 13897,
         waitsOn: "Replacement model check",
       },
       humanGrades: {
         status: "not_started",
         summary: "Not counted yet.",
-        waitsOn: "Person grades",
+        waitsOn: "Two hundred person grades",
       },
       judgeAgreement: {
         status: "not_started",
         summary: "Not started.",
-        waitsOn: "Step two total",
+        waitsOn: "Two hundred person grades",
       },
       cheaperModel: {
         status: "not_started",
         summary: "Not started.",
-        waitsOn: "Steps one through three",
+        waitsOn: "Earlier steps",
       },
     },
   },
@@ -247,14 +259,15 @@ export const LADDER_AREAS: readonly LadderAreaRow[] = [
       strongModel: {
         status: "not_started",
         summary: "Not measured.",
-        waitsOn: "Forty-pair comparison",
+        waitsOn: "Forty blind picks",
       },
       humanGrades: {
-        status: "tested_not_yet",
+        status: "under_way",
         summary: "Started.",
         count: {
-          kind: "single",
-          value: 47,
+          kind: "ratio",
+          numerator: 47,
+          denominator: 200,
           after: "graded.",
         },
         truth: CALL_362_DEC_09,
@@ -263,12 +276,12 @@ export const LADDER_AREAS: readonly LadderAreaRow[] = [
       judgeAgreement: {
         status: "not_started",
         summary: "Not started.",
-        waitsOn: "Step two total",
+        waitsOn: "Two hundred person grades",
       },
       cheaperModel: {
         status: "not_started",
         summary: "Not started.",
-        waitsOn: "Steps one through three",
+        waitsOn: "Earlier steps",
       },
     },
   },
@@ -289,12 +302,12 @@ export const LADDER_AREAS: readonly LadderAreaRow[] = [
       judgeAgreement: {
         status: "not_started",
         summary: "Not started.",
-        waitsOn: "Step two total",
+        waitsOn: "Two hundred person grades",
       },
       cheaperModel: {
         status: "not_started",
         summary: "Not started.",
-        waitsOn: "Steps one through three",
+        waitsOn: "Earlier steps",
       },
     },
   },
@@ -315,12 +328,12 @@ export const LADDER_AREAS: readonly LadderAreaRow[] = [
       judgeAgreement: {
         status: "not_started",
         summary: "Not started.",
-        waitsOn: "Step two total",
+        waitsOn: "Two hundred person grades",
       },
       cheaperModel: {
         status: "not_started",
         summary: "Not started.",
-        waitsOn: "Steps one through three",
+        waitsOn: "Earlier steps",
       },
     },
   },
@@ -341,12 +354,12 @@ export const LADDER_AREAS: readonly LadderAreaRow[] = [
       judgeAgreement: {
         status: "not_started",
         summary: "Not started.",
-        waitsOn: "Step two total",
+        waitsOn: "Two hundred person grades",
       },
       cheaperModel: {
         status: "not_started",
         summary: "Not started.",
-        waitsOn: "Steps one through three",
+        waitsOn: "Earlier steps",
       },
     },
   },
@@ -367,12 +380,12 @@ export const LADDER_AREAS: readonly LadderAreaRow[] = [
       judgeAgreement: {
         status: "not_started",
         summary: "Not started.",
-        waitsOn: "Step two total",
+        waitsOn: "Two hundred person grades",
       },
       cheaperModel: {
         status: "not_started",
         summary: "Not started.",
-        waitsOn: "Steps one through three",
+        waitsOn: "Earlier steps",
       },
     },
   },

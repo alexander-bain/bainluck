@@ -13,8 +13,12 @@ function allLadderStrings(): string[] {
       const cell = area.steps[key];
       out.push(cell.summary);
       if (cell.count) {
-        if (cell.count.before) out.push(cell.count.before);
-        out.push(cell.count.after);
+        if (cell.count.kind === "pair") {
+          out.push(cell.count.before, cell.count.middle, cell.count.after);
+        } else {
+          if (cell.count.before) out.push(cell.count.before);
+          out.push(cell.count.after);
+        }
       }
       if (cell.waitsOn) out.push(cell.waitsOn);
       if (cell.truth) out.push(cell.truth.source.label);
@@ -33,14 +37,23 @@ describe("Call 362 /evals four-step ladder record", () => {
     }
   });
 
-  it("dates and sources every count and every tested cell, never marking any step met prematurely", () => {
+  it("dates and sources only cells that hold a figure, marks ungraded work under_way, and never marks a step met", () => {
+    const byKey = Object.fromEntries(LADDER_AREAS.map((a) => [a.key, a]));
+    expect(byKey["daily-cards"].steps.strongModel.status).toBe("under_way");
+    expect(byKey["rodeo-cards"].steps.strongModel.status).toBe("under_way");
+    expect(byKey["daily-cards"].steps.humanGrades.status).toBe("under_way");
+    expect(byKey["rodeo-cards"].steps.humanGrades.status).toBe("under_way");
+    expect(byKey["groupings"].steps.humanGrades.status).toBe("under_way");
+
     for (const area of LADDER_AREAS) {
       for (const stepKey of LADDER_STEP_ORDER) {
         const cell = area.steps[stepKey];
-        if (cell.count || cell.status === "tested_not_yet" || cell.status === "met") {
+        if (cell.count) {
           expect(cell.truth).toBeDefined();
           expect(cell.truth?.asOf).toMatch(/^\d{4}-\d{2}-\d{2}$/);
           expect(cell.truth?.source.href).toMatch(/^https:\/\/github\.com\//);
+        } else {
+          expect(cell.truth).toBeUndefined();
         }
         // Step reads "met" only after Fable posts the figure that meets it.
         expect(cell.status).not.toBe("met");
@@ -48,26 +61,44 @@ describe("Call 362 /evals four-step ladder record", () => {
     }
   });
 
-  it("carries the exact first-data totals from Call 362", () => {
+  it("carries the exact totals and sources from Call 362 and Fable's #15781 review", () => {
     const byKey = Object.fromEntries(LADDER_AREAS.map((a) => [a.key, a]));
-    expect(byKey["daily-cards"].steps.humanGrades.count).toMatchObject({ kind: "single", value: 60 });
+    expect(byKey["daily-cards"].steps.humanGrades.count).toMatchObject({
+      kind: "ratio",
+      numerator: 60,
+      denominator: 200,
+    });
     expect(byKey["daily-cards"].steps.judgeAgreement.count).toMatchObject({
       kind: "ratio",
       numerator: 22,
       denominator: 60,
     });
-    expect(byKey["rodeo-cards"].steps.humanGrades.count).toMatchObject({ kind: "single", value: 100 });
-    expect(byKey["search"].steps.strongModel.count).toMatchObject({ kind: "single", value: 8 });
-    expect(byKey["search"].steps.cheaperModel.status).toBe("not_applicable");
-    expect(byKey["content-understanding"].steps.strongModel.count).toMatchObject({
+    expect(byKey["rodeo-cards"].steps.humanGrades.count).toMatchObject({
       kind: "ratio",
-      numerator: 70,
+      numerator: 100,
       denominator: 200,
     });
-    expect(byKey["groupings"].steps.humanGrades.count).toMatchObject({ kind: "single", value: 47 });
+    expect(byKey["search"].steps.strongModel.count).toMatchObject({
+      kind: "ratio",
+      numerator: 16,
+      denominator: 84,
+    });
+    expect(byKey["search"].steps.cheaperModel.status).toBe("not_applicable");
+    expect(byKey["content-understanding"].steps.strongModel.count).toMatchObject({
+      kind: "pair",
+      first: 200,
+      second: 70,
+    });
+    expect(byKey["content-understanding"].steps.strongModel.issueNumber).toBe(13897);
+    expect(byKey["content-understanding"].steps.strongModel.truth?.source.href).toContain("7240781956");
+    expect(byKey["groupings"].steps.humanGrades.count).toMatchObject({
+      kind: "ratio",
+      numerator: 47,
+      denominator: 200,
+    });
   });
 
-  it("passes all site-wide and /evals copy bans, uses no long dashes, and follows totals-only wording (804: A)", () => {
+  it("passes all site-wide and /evals copy bans, uses no bare digits or long dashes, and keeps totals-only wording (804: A)", () => {
     const strings = [...allLadderStrings(), LADDER_COPY.lead, LADDER_COPY.heading];
     const hits = strings.flatMap((text) =>
       findBannedCopy(text, BANS).map((h) => `${h.ban.id}: "${h.matched}" in "${h.context}"`),

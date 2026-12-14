@@ -12,10 +12,11 @@ describe("LadderSection (Call 362)", () => {
     jest.useRealTimers();
   });
 
-  it("renders all nine area rows and four step cells per row with Figure provenance", () => {
+  it("renders all nine area rows, four step cells per row, Under way badges, and Figure provenance", () => {
     const html = renderToStaticMarkup(React.createElement(LadderSection));
 
     expect(html).toContain('data-testid="evals-ladder-section"');
+    expect(html).toContain("Under way");
     for (const area of LADDER_AREAS) {
       expect(html).toContain(`data-testid="evals-ladder-row-${area.key}"`);
       expect(html).toContain(area.name);
@@ -27,14 +28,17 @@ describe("LadderSection (Call 362)", () => {
       }
     }
 
-    // Key Call 362 totals are rendered inside data-evals-figure elements
+    // Key totals are rendered inside data-evals-figure elements
     expect(html).toContain('data-evals-figure=""');
     expect(html).toContain('data-value="22"');
     expect(html).toContain('data-value="60"');
     expect(html).toContain('data-value="100"');
-    expect(html).toContain('data-value="8"');
+    expect(html).toContain('data-value="16"');
+    expect(html).toContain('data-value="84"');
     expect(html).toContain('data-value="70"');
     expect(html).toContain('data-value="200"');
     expect(html).toContain('data-value="47"');
+    expect(html).toContain("#13897");
+    expect(html).toContain("#15675");
   });
 });
