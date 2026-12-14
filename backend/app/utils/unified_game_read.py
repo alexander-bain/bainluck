@@ -1017,33 +1017,36 @@ async def _fetch_external_candidates_batch(
         return [], True
 
     batch_cap = _serve_fold_mod.CANDIDATE_CAP * 4
-    base_preds = (
-        Event.id.notin_(sorted(page_ids)),
+    shared_preds = (
         Event.status.notin_(list(RETIRED_STATUSES)),
         _pd_mod.not_a_proven_duplicate(),
         _serve_fold_mod._has_priced_signal_predicate(),
     )
+    page_exclusion = Event.id.notin_(sorted(page_ids))
     if _is_postgres_session(db) and len(group_clauses) > 1:
         # Execute each (sport_id, time-band) group as its own UNION arm so PG
         # uses narrow index/bitmap scans per arm instead of collapsing OR() into
-        # a multi-week scan (#13573).
+        # a multi-week scan (#13573), while keeping large page_ids NOT IN once
+        # on the outer join rather than repeated per UNION arm (#14074).
         sub_queries = [
-            select(Event.id.label("id")).where(*base_preds, clause)
+            select(Event.id.label("id")).where(*shared_preds, clause)
             for clause in group_clauses
         ]
-        cand_cte = union(*sub_queries).limit(batch_cap).cte("ugr_ext_cand")
+        cand_cte = union(*sub_queries).cte("ugr_ext_cand")
         stmt = (
             select(Event)
             .join(cand_cte, Event.id == cand_cte.c.id)
             .join(Sport, Event.sport_id == Sport.id)
             .options(contains_eager(Event.sport))
+            .where(page_exclusion)
+            .limit(batch_cap)
         )
     else:
         stmt = (
             select(Event)
             .join(Sport, Event.sport_id == Sport.id)
             .options(contains_eager(Event.sport))
-            .where(*base_preds, or_(*group_clauses))
+            .where(page_exclusion, *shared_preds, or_(*group_clauses))
             .limit(batch_cap)
         )
     rows = list((await db.execute(stmt)).scalars().all())
