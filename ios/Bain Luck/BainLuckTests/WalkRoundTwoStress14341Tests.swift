@@ -102,14 +102,15 @@ final class WalkRoundTwoStress14341Tests: XCTestCase {
         private let lock = NSLock()
         private var mains: [FeedResponse]
         private var backfills: [FeedResponse]
+        private var backfillCallCount = 0
         private let onMainDelay: TimeInterval
-        private let onBackfillGate: (@Sendable () async -> Void)?
+        private let onBackfillGate: (@Sendable (Int) async -> Void)?
 
         init(
             mains: [FeedResponse],
             backfills: [FeedResponse] = [],
             mainDelay: TimeInterval = 0,
-            backfillGate: (@Sendable () async -> Void)? = nil
+            backfillGate: (@Sendable (Int) async -> Void)? = nil
         ) {
             self.mains = mains
             self.backfills = backfills
@@ -127,8 +128,12 @@ final class WalkRoundTwoStress14341Tests: XCTestCase {
         }
 
         nonisolated func fetchSportsEventBackfill(limit: Int) async throws -> FeedResponse {
+            let callIndex = lock.withLock { () -> Int in
+                backfillCallCount += 1
+                return backfillCallCount
+            }
             if let onBackfillGate {
-                await onBackfillGate()
+                await onBackfillGate(callIndex)
             }
             return lock.withLock {
                 if backfills.count > 1 { return backfills.removeFirst() }
@@ -150,7 +155,7 @@ final class WalkRoundTwoStress14341Tests: XCTestCase {
 
     private nonisolated final class AsyncGate: @unchecked Sendable {
         private let lock = NSLock()
-        private var cont: CheckedContinuation<Void, Never>?
+        private var continuations: [CheckedContinuation<Void, Never>] = []
         private var opened = false
 
         func wait() async {
@@ -158,7 +163,7 @@ final class WalkRoundTwoStress14341Tests: XCTestCase {
             await withCheckedContinuation { c in
                 let now = lock.withLock { () -> Bool in
                     if opened { return true }
-                    cont = c
+                    continuations.append(c)
                     return false
                 }
                 if now { c.resume() }
@@ -166,13 +171,15 @@ final class WalkRoundTwoStress14341Tests: XCTestCase {
         }
 
         func release() {
-            let c: CheckedContinuation<Void, Never>? = lock.withLock {
+            let pending: [CheckedContinuation<Void, Never>] = lock.withLock {
                 opened = true
-                let out = cont
-                cont = nil
+                let out = continuations
+                continuations.removeAll()
                 return out
             }
-            c?.resume()
+            for c in pending {
+                c.resume()
+            }
         }
     }
 
@@ -417,13 +424,14 @@ final class WalkRoundTwoStress14341Tests: XCTestCase {
             ("iPad 834", 834, .large),
         ]
 
-        // 1. Sports (3 follows + 2 pins): 8s wave-2 backfill + 5-minute background return
+        // 1. Sports (3 follows + 2 pins): 8s wave-2 backfill + 5-minute background return (with 3s delayed return backfill)
         do {
             let mainNoNFLToday = try makeSportsFeed(includeNFLToday: false)
             let backfillWithNFLToday = try makeSportsFeed(includeNFLToday: true)
 
             for w in widths {
-                let gate = AsyncGate()
+                let wave1BackfillGate = AsyncGate()
+                let returnBackfillGate = AsyncGate()
                 let clockLock = NSLock()
                 var simClock = baseNow
                 let defaults = makeDefaults()
@@ -435,7 +443,13 @@ final class WalkRoundTwoStress14341Tests: XCTestCase {
                 let provider = StubSportsProvider(
                     mains: [mainNoNFLToday, mainNoNFLToday],
                     backfills: [backfillWithNFLToday, backfillWithNFLToday],
-                    backfillGate: { await gate.wait() }
+                    backfillGate: { callIndex in
+                        if callIndex == 1 {
+                            await wave1BackfillGate.wait()
+                        } else {
+                            await returnBackfillGate.wait()
+                        }
+                    }
                 )
                 let vm = FeedViewModel(
                     client: provider,
@@ -461,7 +475,7 @@ final class WalkRoundTwoStress14341Tests: XCTestCase {
                 let wave1Nodes = snapshotNodes(in: hosted.host.view)
 
                 // Release wave 2 backfill
-                gate.release()
+                wave1BackfillGate.release()
                 try? await Task.sleep(for: .milliseconds(150))
                 await hosted.layout()
                 let wave2Nodes = snapshotNodes(in: hosted.host.view)
@@ -475,7 +489,7 @@ final class WalkRoundTwoStress14341Tests: XCTestCase {
                     notes: wave2Diff.note
                 ))
 
-                // Simulate 5-minute background return
+                // Simulate 5-minute background return while return backfill is delayed 3 seconds
                 sceneCtrl.phase = .background
                 await hosted.layout(loops: 2)
                 clockLock.withLock { simClock = baseNow.addingTimeInterval(300) }
@@ -484,16 +498,31 @@ final class WalkRoundTwoStress14341Tests: XCTestCase {
                 await hosted.layout()
                 let bgNodes = snapshotNodes(in: hosted.host.view)
                 let bgDiff = maxDiff(before: wave2Nodes, after: bgNodes)
-                await hosted.layout(loops: 6)
-                let postBgNodes = snapshotNodes(in: hosted.host.view)
-                let postBgDiff = maxDiff(before: bgNodes, after: postBgNodes)
+                try? await Task.sleep(for: .seconds(3.0))
+                await hosted.layout()
+                let bgHeldNodes = snapshotNodes(in: hosted.host.view)
+                let bgHeldDiff = maxDiff(before: bgNodes, after: bgHeldNodes)
+                returnBackfillGate.release()
+                try? await Task.sleep(for: .milliseconds(250))
+                await hosted.layout()
+                let postBackfillNodes = snapshotNodes(in: hosted.host.view)
+                let postBackfillDiff = maxDiff(before: bgHeldNodes, after: postBackfillNodes)
+                let combinedBgShift = max(bgDiff.shift, bgHeldDiff.shift)
                 rows.append(StressRow(
                     screen: "Sports (follows+pins)",
                     condition: "Background return (+5m)",
                     widthLabel: w.label,
-                    pass: bgDiff.shift <= 1.0 && postBgDiff.shift <= 1.0,
-                    maxShiftPt: max(bgDiff.shift, postBgDiff.shift),
-                    notes: postBgDiff.shift > 1.0 ? "Post-return shift: \(postBgDiff.note)" : bgDiff.note
+                    pass: combinedBgShift <= 1.0,
+                    maxShiftPt: combinedBgShift,
+                    notes: bgHeldDiff.shift > 1.0 ? "Post-return shift: \(bgHeldDiff.note)" : bgDiff.note
+                ))
+                rows.append(StressRow(
+                    screen: "Sports (follows+pins)",
+                    condition: "Return backfill (3s delayed)",
+                    widthLabel: w.label,
+                    pass: postBackfillDiff.shift <= 1.0,
+                    maxShiftPt: postBackfillDiff.shift,
+                    notes: postBackfillDiff.note
                 ))
                 hosted.tearDown()
             }
@@ -1128,11 +1157,37 @@ final class WalkRoundTwoStress14341Tests: XCTestCase {
                 let signDiff = maxDiff(before: si1, after: si2)
                 rows.append(StressRow(screen: "Sign-in sheet", condition: "Rendered settle", widthLabel: w.label, pass: signDiff.shift <= 1.0, maxShiftPt: signDiff.shift, notes: signDiff.note))
 
+                // Real First Run flow (in presentation order on a brand-new install):
+                // 1) TelemetryConsentPrompt ("Help us find what's broken?")
+                let hConsent = mount(
+                    TelemetryConsentPrompt { _ in },
+                    width: w.width,
+                    height: 900,
+                    size: w.size
+                )
+                await hConsent.layout()
+                let c1 = snapshotNodes(in: hConsent.host.view)
+                try? await Task.sleep(for: .seconds(3.0))
+                await hConsent.layout()
+                let c2 = snapshotNodes(in: hConsent.host.view)
+                hConsent.tearDown()
+                let consentDiff = maxDiff(before: c1, after: c2)
+                rows.append(StressRow(screen: "First run · TelemetryConsentPrompt", condition: "3s settle", widthLabel: w.label, pass: consentDiff.shift <= 1.0, maxShiftPt: consentDiff.shift, notes: consentDiff.note))
+
+                // 2) FirstRunChecklistRootView364A launch sheet with 3s delayed discover/sports loaders
+                let firstRunFeedItems = (try? makeSportsFeed(includeNFLToday: true).items) ?? []
                 let dLaunch = makeDefaults()
+                let launchGate = AsyncGate()
                 let launchCoord = FirstRunChecklistCoordinatorVM364A(
                     defaults: dLaunch,
-                    discoverLoader: { [] },
-                    sportsLoader: { [] }
+                    discoverLoader: {
+                        await launchGate.wait()
+                        return firstRunFeedItems
+                    },
+                    sportsLoader: {
+                        await launchGate.wait()
+                        return firstRunFeedItems
+                    }
                 )
                 let hFirstLaunch = mount(
                     FirstRunChecklistRootView364A(
@@ -1149,36 +1204,73 @@ final class WalkRoundTwoStress14341Tests: XCTestCase {
                 )
                 await hFirstLaunch.layout()
                 let f1 = snapshotNodes(in: hFirstLaunch.host.view)
-                for _ in 0..<20 {
-                    try? await Task.sleep(for: .milliseconds(500))
-                    await hFirstLaunch.layout(loops: 1)
-                }
+                try? await Task.sleep(for: .seconds(3.0))
+                launchGate.release()
+                try? await Task.sleep(for: .milliseconds(250))
+                await hFirstLaunch.layout()
                 let f2 = snapshotNodes(in: hFirstLaunch.host.view)
                 hFirstLaunch.tearDown()
                 let firstDiff = maxDiff(before: f1, after: f2)
-                rows.append(StressRow(screen: "First run · launch sheet", condition: "10s no touch", widthLabel: w.label, pass: firstDiff.shift <= 1.0, maxShiftPt: firstDiff.shift, notes: firstDiff.note))
+                rows.append(StressRow(screen: "First run · Checklist launch sheet", condition: "3s delayed load", widthLabel: w.label, pass: firstDiff.shift <= 1.0, maxShiftPt: firstDiff.shift, notes: firstDiff.note))
 
-                let dOnboard = makeDefaults()
-                let hOnboarding = mount(
-                    OnboardingView(entryPoint: "my_stuff")
-                        .environment(\.followManager295A, FollowManager295A(defaults: dOnboard))
-                        .environment(\.firstRunChecklistStore364A, FirstRunChecklistStore364A(defaults: dOnboard))
+                // 3) Five pushed real checklist step views inside FirstRunChecklistRootView364A
+                let stepCases: [(id: FirstRunChecklistRowID364A, title: String, delayLoad: Bool)] = [
+                    (.lookUp, "First run · Step 1 Look up", false),
+                    (.follow, "First run · Step 2 Follow", false),
+                    (.exploreSets, "First run · Step 3 Explore sets", true),
+                    (.syncDevices, "First run · Step 4 Sign in", false),
+                    (.alerts, "First run · Step 5 Alerts", false),
+                ]
+                for stepCase in stepCases {
+                    let dStep = makeDefaults()
+                    let stepGate = AsyncGate()
+                    let stepCoord = FirstRunChecklistCoordinatorVM364A(
+                        defaults: dStep,
+                        discoverLoader: {
+                            if stepCase.delayLoad { await stepGate.wait() }
+                            return firstRunFeedItems
+                        },
+                        sportsLoader: {
+                            if stepCase.delayLoad { await stepGate.wait() }
+                            return firstRunFeedItems
+                        }
+                    )
+                    let hStep = mount(
+                        FirstRunChecklistRootView364A(
+                            initialStep: stepCase.id,
+                            standaloneStep: true,
+                            entryPoint: "first_launch",
+                            coordinatorVM: stepCoord
+                        )
+                        .environment(\.followManager295A, FollowManager295A(defaults: dStep))
+                        .environment(\.firstRunChecklistStore364A, FirstRunChecklistStore364A(defaults: dStep))
                         .environmentObject(AuthManager(restoreOnInit: false))
-                        .environmentObject(PinManager(defaults: dOnboard, allowLegacyGuestPins: false)),
-                    width: w.width,
-                    height: 900,
-                    size: w.size
-                )
-                await hOnboarding.layout()
-                let o1 = snapshotNodes(in: hOnboarding.host.view)
-                for _ in 0..<20 {
-                    try? await Task.sleep(for: .milliseconds(500))
-                    await hOnboarding.layout(loops: 1)
+                        .environmentObject(PinManager(defaults: dStep, allowLegacyGuestPins: false)),
+                        width: w.width,
+                        height: 900,
+                        size: w.size
+                    )
+                    await hStep.layout()
+                    let st1 = snapshotNodes(in: hStep.host.view)
+                    if stepCase.delayLoad {
+                        try? await Task.sleep(for: .seconds(3.0))
+                        stepGate.release()
+                    } else {
+                        try? await Task.sleep(for: .milliseconds(250))
+                    }
+                    await hStep.layout()
+                    let st2 = snapshotNodes(in: hStep.host.view)
+                    hStep.tearDown()
+                    let stDiff = maxDiff(before: st1, after: st2)
+                    rows.append(StressRow(
+                        screen: stepCase.title,
+                        condition: stepCase.delayLoad ? "3s delayed sets" : "Rendered settle",
+                        widthLabel: w.label,
+                        pass: stDiff.shift <= 1.0,
+                        maxShiftPt: stDiff.shift,
+                        notes: stDiff.note
+                    ))
                 }
-                let o2 = snapshotNodes(in: hOnboarding.host.view)
-                hOnboarding.tearDown()
-                let onboardDiff = maxDiff(before: o1, after: o2)
-                rows.append(StressRow(screen: "First run · OnboardingView", condition: "10s no touch", widthLabel: w.label, pass: onboardDiff.shift <= 1.0, maxShiftPt: onboardDiff.shift, notes: onboardDiff.note))
             }
         }
 
@@ -1201,6 +1293,91 @@ final class WalkRoundTwoStress14341Tests: XCTestCase {
         if ProcessInfo.processInfo.environment["BL_14341_ASSERT_ALL_PASS"] == "1" {
             let fails = rows.filter { !$0.pass }.map { "\($0.screen) [\($0.condition), \($0.widthLabel)]: \($0.notes)" }
             XCTAssertEqual(fails.count, 0, fails.joined(separator: "\n"))
+        }
+    }
+
+    func testSportsReturnWithThreeSecondDelayedBackfillHoldsStill14341() async throws {
+        let mainNoNFLToday = try makeSportsFeed(includeNFLToday: false)
+        let backfillWithNFLToday = try makeSportsFeed(includeNFLToday: true)
+        let widths: [(label: String, width: CGFloat, size: DynamicTypeSize)] = [
+            ("iPhone 390", 390, .large),
+            ("AX5 390", 390, .accessibility5),
+            ("iPad 834", 834, .large),
+        ]
+
+        for w in widths {
+            let wave1Gate = AsyncGate()
+            let returnGate = AsyncGate()
+            let clockLock = NSLock()
+            var simClock = baseNow
+            let defaults = makeDefaults()
+            let follow = FollowManager295A(defaults: defaults)
+            _ = follow.toggle(.team(slug: "harbor-hawks", teamId: 2, name: "Harbor Hawks", sportKey: "basketball_nba"))
+            let pin = PinManager(defaults: defaults, allowLegacyGuestPins: false)
+            pin.togglePin(type: "event", id: 9901)
+
+            let provider = StubSportsProvider(
+                mains: [mainNoNFLToday, mainNoNFLToday],
+                backfills: [backfillWithNFLToday, backfillWithNFLToday],
+                backfillGate: { callIndex in
+                    if callIndex == 1 {
+                        await wave1Gate.wait()
+                    } else {
+                        await returnGate.wait()
+                    }
+                }
+            )
+            let vm = FeedViewModel(
+                client: provider,
+                telemetry: nil,
+                clock: { clockLock.withLock { simClock } },
+                autoRefreshEnabled: false
+            )
+            let sceneCtrl = ScenePhaseController()
+            let view = SceneClockPhaseHost(state: sceneCtrl) {
+                FeedView(
+                    viewModel: vm,
+                    leagueExpansionDefaults: defaults,
+                    sportAffinitiesOverride: [:],
+                    dayRowNowOverride: self.baseNow
+                )
+                .environment(\.followManager295A, follow)
+                .environmentObject(pin)
+                .environmentObject(NavigationCoordinator())
+            }
+            let hosted = mount(view, width: w.width, height: 900, size: w.size)
+            await vm.startLoad()
+            await hosted.layout()
+            wave1Gate.release()
+            try? await Task.sleep(for: .milliseconds(150))
+            await hosted.layout()
+            let beforeReturn = snapshotNodes(in: hosted.host.view)
+
+            sceneCtrl.phase = .background
+            await hosted.layout(loops: 2)
+            clockLock.withLock { simClock = baseNow.addingTimeInterval(300) }
+            sceneCtrl.phase = .active
+            try? await Task.sleep(for: .seconds(3.0))
+            await hosted.layout()
+            let beforeReturnBackfill = snapshotNodes(in: hosted.host.view)
+            returnGate.release()
+            try? await Task.sleep(for: .milliseconds(250))
+            await hosted.layout()
+            let afterReturnBackfill = snapshotNodes(in: hosted.host.view)
+            hosted.tearDown()
+
+            let immediateDiff = maxDiff(before: beforeReturn, after: beforeReturnBackfill)
+            let backfillDiff = maxDiff(before: beforeReturnBackfill, after: afterReturnBackfill)
+            XCTAssertLessThanOrEqual(
+                immediateDiff.shift,
+                1.0,
+                "Sports background return (+5m, 3s pending backfill) shifted on \(w.label): \(immediateDiff.note)"
+            )
+            XCTAssertLessThanOrEqual(
+                backfillDiff.shift,
+                1.0,
+                "Sports 3s-delayed return backfill shifted on \(w.label): \(backfillDiff.note)"
+            )
         }
     }
 }
