@@ -8568,6 +8568,511 @@
         ]
       }
     },
+    "2026-12-17": {
+      "steps": [
+        {
+          "name": "Easy",
+          "how": "Above or below 50%? Which is more likely? One tap each."
+        },
+        {
+          "name": "Medium",
+          "how": "Pick one of four."
+        },
+        {
+          "name": "Hard",
+          "how": "Slide to the number. Closest wins."
+        }
+      ],
+      "topics": [
+        "Sports",
+        "Stars",
+        "Odd stuff"
+      ],
+      "step_cards": {
+        "easy": [
+          {
+            "id": "e1",
+            "kind": "side",
+            "topic": "Stars",
+            "emoji": "🎙️",
+            "prompt": "Ryan Gosling is announced as a host for season 52 of Saturday Night Live",
+            "short": "Gosling named as Saturday Night Live host",
+            "context": "He has to be named as host of an episode before December 31, 2027. A guest spot in a sketch won’t do.",
+            "extras": [
+              "🎬",
+              "🎭"
+            ],
+            "source": {
+              "market_id": 62368061,
+              "outcome_name": "Ryan Gosling"
+            }
+          },
+          {
+            "id": "e2",
+            "kind": "versus",
+            "topic": "Sports",
+            "emoji": "🎾",
+            "prompt": "Which is more likely?",
+            "short": "Alcaraz or Zverev in Australia",
+            "context": "A player who pulls out loses his shot at the title, even on the day of the final.",
+            "options": [
+              {
+                "outcome_name": "Carlos Alcaraz",
+                "label": "Carlos Alcaraz wins the 2027 Australian Open men’s singles title",
+                "short": "Alcaraz",
+                "emoji": "🎾",
+                "market_id": 61003885
+              },
+              {
+                "outcome_name": "Alexander Zverev",
+                "label": "Alexander Zverev wins the 2027 Australian Open men’s singles title",
+                "short": "Zverev",
+                "emoji": "🎾",
+                "market_id": 61003885
+              }
+            ]
+          },
+          {
+            "id": "e3",
+            "kind": "side",
+            "topic": "Odd stuff",
+            "emoji": "📱",
+            "prompt": "Apple releases the iPhone 18 before March 1, 2027",
+            "short": "iPhone 18 before March",
+            "context": "The phone has to be out for the public. Showing it off on stage isn’t enough.",
+            "extras": [
+              "📦",
+              "📅"
+            ],
+            "source": {
+              "market_id": 109349,
+              "outcome_name": "Before March 2027"
+            }
+          },
+          {
+            "id": "e4",
+            "kind": "side",
+            "topic": "Sports",
+            "emoji": "🏀",
+            "prompt": "The NBA crowns a ninth different champion in a row in 2026-27",
+            "short": "NBA title streak",
+            "context": "The champion can’t be a title winner from 2018-19 through 2025-26. A division title doesn’t count.",
+            "extras": [
+              "🏆",
+              "🗓️"
+            ],
+            "source": {
+              "market_id": 52755662,
+              "outcome_name": "Yes"
+            }
+          },
+          {
+            "id": "e5",
+            "kind": "side",
+            "topic": "Stars",
+            "emoji": "🎧",
+            "prompt": "Frank Ocean releases a new album in 2027",
+            "short": "New Frank Ocean album",
+            "context": "A single won’t do. Announcing an album in 2027 and putting it out in 2028 misses too.",
+            "extras": [
+              "🎤",
+              "💿"
+            ],
+            "source": {
+              "market_id": 112760,
+              "outcome_name": "2027"
+            }
+          }
+        ],
+        "medium": [
+          {
+            "id": "m1",
+            "kind": "four",
+            "topic": "Sports",
+            "emoji": "🏈",
+            "prompt": "Jeremiah Smith goes first in the 2027 NFL draft",
+            "short": "Smith at No. 1 in the NFL draft",
+            "context": "Smith is a wide receiver at Ohio State. The team picking first might need a quarterback instead.",
+            "extras": [
+              "🧢",
+              "📋"
+            ],
+            "source": {
+              "market_id": 12925050,
+              "outcome_name": "Jeremiah Smith"
+            },
+            "answer_slot": 1
+          },
+          {
+            "id": "m2",
+            "kind": "leader",
+            "topic": "Odd stuff",
+            "emoji": "📣",
+            "prompt": "Which of these brands is most likely to advertise during the 2027 Super Bowl?",
+            "short": "Super Bowl ads on national TV",
+            "context": "Only the official national TV broadcast counts after kickoff and before the game ends, even in overtime. An ad, sponsor spot or featured brand counts, not a stadium sign alone.",
+            "market_id": 52755798,
+            "independent": true,
+            "options": [
+              {
+                "outcome_name": "Nike",
+                "label": "Nike",
+                "short": "Nike",
+                "emoji": "👟"
+              },
+              {
+                "outcome_name": "Jeep",
+                "label": "Jeep",
+                "short": "Jeep",
+                "emoji": "🚙"
+              },
+              {
+                "outcome_name": "Disney+",
+                "label": "Disney+",
+                "short": "Disney+",
+                "emoji": "🎬"
+              },
+              {
+                "outcome_name": "Spotify",
+                "label": "Spotify",
+                "short": "Spotify",
+                "emoji": "🎧"
+              }
+            ]
+          },
+          {
+            "id": "m3",
+            "kind": "four",
+            "topic": "Odd stuff",
+            "emoji": "✏️",
+            "prompt": "Before 2030, the Clay Mathematics Institute announces a Millennium Prize winner",
+            "short": "Millennium Prize winner announced",
+            "context": "It takes a full proof of an unsolved Millennium Prize Problem. Proving it false won’t do.",
+            "extras": [
+              "📝",
+              "🏅"
+            ],
+            "source": {
+              "market_id": 112792,
+              "outcome_name": "Before 2030"
+            },
+            "answer_slot": 2
+          },
+          {
+            "id": "m4",
+            "kind": "four",
+            "topic": "Stars",
+            "emoji": "🎬",
+            "prompt": "John Malkovich wins the 2027 Golden Globe for best comedy or musical actor outright",
+            "short": "Malkovich for best film actor",
+            "context": "The role has to be in a movie, not a TV show. A shared win counts as a tie.",
+            "extras": [
+              "🎭",
+              "🏆"
+            ],
+            "source": {
+              "market_id": 70160314,
+              "outcome_name": "John Malkovich"
+            },
+            "answer_slot": 3
+          },
+          {
+            "id": "m5",
+            "kind": "leader",
+            "topic": "Sports",
+            "emoji": "🏀",
+            "prompt": "Which of these teams is most likely to reach the 2027 men’s college basketball title game?",
+            "short": "The men’s college basketball final",
+            "context": "Both finalists count. Even a team that has to pull out after it qualifies still counts.",
+            "market_id": 13785914,
+            "independent": true,
+            "options": [
+              {
+                "outcome_name": "Kansas",
+                "label": "Kansas",
+                "short": "Kansas",
+                "emoji": "🏀"
+              },
+              {
+                "outcome_name": "Illinois",
+                "label": "Illinois",
+                "short": "Illinois",
+                "emoji": "🏀"
+              },
+              {
+                "outcome_name": "Texas",
+                "label": "Texas",
+                "short": "Texas",
+                "emoji": "🏀"
+              },
+              {
+                "outcome_name": "Vanderbilt",
+                "label": "Vanderbilt",
+                "short": "Vanderbilt",
+                "emoji": "🏀"
+              }
+            ]
+          }
+        ],
+        "hard": [
+          {
+            "id": "h1",
+            "kind": "chance",
+            "topic": "Stars",
+            "emoji": "🎤",
+            "prompt": "“Taylor Swift (Taylor’s Version)” is announced before January 1, 2027",
+            "short": "Taylor’s Version announcement",
+            "context": "A 2026 announcement counts even if the album comes out in 2027.",
+            "extras": [
+              "📣",
+              "🎶"
+            ],
+            "source": {
+              "market_id": 109309,
+              "outcome_name": "Yes"
+            },
+            "roastHigh": "{n} said {g}%. The announcement party already has a playlist.",
+            "roastLow": "{n} said {g}%. One post announcing the album could beat the clock."
+          },
+          {
+            "id": "h2",
+            "kind": "chance",
+            "topic": "Sports",
+            "emoji": "🎾",
+            "prompt": "Iga Swiatek wins the 2027 French Open women’s singles title",
+            "short": "Swiatek wins the French Open",
+            "context": "She could win doubles with a partner and still miss out on this title.",
+            "extras": [
+              "🏆",
+              "👟"
+            ],
+            "source": {
+              "market_id": 61064199,
+              "outcome_name": "Iga Swiatek"
+            },
+            "roastHigh": "{n} said {g}%. Someone already put her name on the trophy.",
+            "roastLow": "{n} said {g}%. One clean winner on match point could seal the French Open title."
+          },
+          {
+            "id": "h3",
+            "kind": "chance",
+            "topic": "Odd stuff",
+            "emoji": "🚀",
+            "prompt": "Blue Origin’s New Glenn rocket lifts off before March 1, 2027",
+            "short": "New Glenn before March",
+            "context": "Even a flight that falls short of orbit counts if the rocket leaves the launch pad.",
+            "extras": [
+              "🔥",
+              "☁️"
+            ],
+            "source": {
+              "market_id": 25925970,
+              "outcome_name": "Before Mar 2027"
+            },
+            "roastHigh": "{n} said {g}%. The launch pad already has a vacant sign.",
+            "roastLow": "{n} said {g}%. One clean liftoff could settle it before the rocket reaches the clouds."
+          },
+          {
+            "id": "h4",
+            "kind": "chance",
+            "topic": "Stars",
+            "emoji": "🎵",
+            "prompt": "Sienna Spiro wins best new artist outright at the 69th Grammy Awards",
+            "short": "Spiro for best new artist",
+            "context": "It’s a prize for the artist, not a song. Two winners would count as a tie.",
+            "extras": [
+              "🎤",
+              "🏆"
+            ],
+            "source": {
+              "market_id": 56775571,
+              "outcome_name": "SIENNA SPIRO"
+            },
+            "roastHigh": "{n} said {g}%. The thank-you speech already has a second draft.",
+            "roastLow": "{n} said {g}%. One last vote could give Spiro the prize to herself."
+          },
+          {
+            "id": "h5",
+            "kind": "chance",
+            "topic": "Odd stuff",
+            "emoji": "🏙️",
+            "prompt": "New York City’s median asking rent tops $4,000 in December 2026",
+            "short": "New York rent over $4,000",
+            "context": "StreetEasy uses the middle asking rent in its listings, not the rent on signed leases.",
+            "extras": [
+              "🏠",
+              "🔑"
+            ],
+            "source": {
+              "market_id": 59165001,
+              "outcome_name": "Above $4,000"
+            },
+            "roastHigh": "{n} said {g}%. Even the broom closet already has a doorman.",
+            "roastLow": "{n} said {g}%. A few fancy listings could nudge the middle rent up."
+          }
+        ]
+      },
+      "spares": {
+        "easy": [
+          {
+            "id": "se1",
+            "kind": "side",
+            "topic": "Odd stuff",
+            "emoji": "🏗️",
+            "prompt": "The Rock & Roll Hall of Fame finishes its museum expansion before March 1, 2027",
+            "short": "The Rock Hall expansion",
+            "context": "The full 50,000-square-foot addition in Cleveland has to be done. One new room won’t do.",
+            "extras": [
+              "🎸",
+              "🧱"
+            ],
+            "source": {
+              "market_id": 59693602,
+              "outcome_name": "Before Mar 1, 2027"
+            }
+          },
+          {
+            "id": "se2",
+            "kind": "side",
+            "topic": "Stars",
+            "emoji": "🎥",
+            "prompt": "Andrew Scott wins best actor outright at the 2027 Oscars",
+            "short": "Scott for best actor",
+            "context": "It has to be a leading role. If two actors share the award, that counts as a tie.",
+            "extras": [
+              "🎭",
+              "🏆"
+            ],
+            "source": {
+              "market_id": 5869749,
+              "outcome_name": "Andrew Scott"
+            }
+          },
+          {
+            "id": "se3",
+            "kind": "versus",
+            "topic": "Sports",
+            "emoji": "🏈",
+            "prompt": "Which is more likely?",
+            "short": "Georgia or Notre Dame in the final",
+            "context": "Both teams could make it. Even the team that loses the title game counts.",
+            "options": [
+              {
+                "outcome_name": "Georgia",
+                "label": "Georgia reaches the 2027 College Football Playoff title game",
+                "short": "Georgia",
+                "emoji": "🏈",
+                "market_id": 182
+              },
+              {
+                "outcome_name": "Notre Dame",
+                "label": "Notre Dame reaches the 2027 College Football Playoff title game",
+                "short": "Notre Dame",
+                "emoji": "🏈",
+                "market_id": 182
+              }
+            ]
+          }
+        ],
+        "medium": [
+          {
+            "id": "sm1",
+            "kind": "four",
+            "topic": "Odd stuff",
+            "emoji": "🌙",
+            "prompt": "China is the next country to launch a crew toward the moon before 2031",
+            "short": "China launches the next moon crew",
+            "context": "The race ends at liftoff, not landing. A launch by an American company counts for the U.S.",
+            "extras": [
+              "🚀",
+              "🧑‍🚀"
+            ],
+            "source": {
+              "market_id": 108247,
+              "outcome_name": "China"
+            },
+            "answer_slot": 0
+          },
+          {
+            "id": "sm2",
+            "kind": "leader",
+            "topic": "Stars",
+            "emoji": "🎶",
+            "prompt": "Which of these acts is most likely to perform at the Las Vegas Sphere in 2027?",
+            "short": "Live at the Las Vegas Sphere",
+            "context": "A live guest spot in the show counts, even on the official broadcast. A video call from another city misses.",
+            "market_id": 108472,
+            "independent": true,
+            "options": [
+              {
+                "outcome_name": "U2",
+                "label": "U2",
+                "short": "U2",
+                "emoji": "🎤"
+              },
+              {
+                "outcome_name": "Bad Bunny",
+                "label": "Bad Bunny",
+                "short": "Bad Bunny",
+                "emoji": "🎤"
+              },
+              {
+                "outcome_name": "The Weeknd",
+                "label": "The Weeknd",
+                "short": "The Weeknd",
+                "emoji": "🎤"
+              },
+              {
+                "outcome_name": "Coldplay",
+                "label": "Coldplay",
+                "short": "Coldplay",
+                "emoji": "🎤"
+              }
+            ]
+          }
+        ],
+        "hard": [
+          {
+            "id": "sh1",
+            "kind": "chance",
+            "topic": "Odd stuff",
+            "emoji": "🤝",
+            "prompt": "A binding deal to unite Tesla with SpaceX is announced before April 1, 2027",
+            "short": "Tesla and SpaceX deal news",
+            "context": "One of the two companies must announce it. Either can take over the other, or both can come under one owner.",
+            "extras": [
+              "📢",
+              "📝"
+            ],
+            "source": {
+              "market_id": 7266228,
+              "outcome_name": "Before Apr 1, 2027"
+            },
+            "roastHigh": "{n} said {g}%. The two companies already share a mailbox.",
+            "roastLow": "{n} said {g}%. One company announcement could make the deal official."
+          },
+          {
+            "id": "sh2",
+            "kind": "chance",
+            "topic": "Sports",
+            "emoji": "🏀",
+            "prompt": "The NBA announces a new expansion team for the Las Vegas area before February 1, 2027",
+            "short": "NBA announces a Las Vegas team",
+            "context": "The NBA board must give final approval before February 1 starts in Eastern time. A conditional offer won’t do.",
+            "extras": [
+              "📢",
+              "🎟️"
+            ],
+            "source": {
+              "market_id": 65521661,
+              "outcome_name": "Before Feb 1, 2027"
+            },
+            "roastHigh": "{n} said {g}%. The new team already has a mascot in a sequined suit.",
+            "roastLow": "{n} said {g}%. One board vote could clear the way for the big news."
+          }
+        ]
+      }
+    },
     "2026-12-18": {
       "steps": [
         {
