@@ -2523,10 +2523,18 @@ struct FuturesAtlasFullFieldSheetView11666: View {
                     }
                 }
             }
+            #if os(iOS)
+            .searchable(
+                text: $searchText,
+                placement: .navigationBarDrawer(displayMode: .always),
+                prompt: dynamicTypeSize.isAccessibilitySize ? "Search" : "Search outcomes"
+            )
+            #else
             .searchable(
                 text: $searchText,
                 prompt: dynamicTypeSize.isAccessibilitySize ? "Search" : "Search outcomes"
             )
+            #endif
             .navigationTitle("")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
