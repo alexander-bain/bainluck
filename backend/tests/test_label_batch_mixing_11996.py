@@ -402,6 +402,7 @@ async def test_unified_label_http_routes_auth_isolation_and_empty_peer_rate(
                 "label-compare-v1",
                 "label-triage-v1",
                 "label-outside-test-100-v1",
+                "label-rodeo-pair-v1",
             ]
             forbidden = {
                 "check_kind",
@@ -525,6 +526,7 @@ async def test_unified_label_http_routes_auth_isolation_and_empty_peer_rate(
                 "label-compare-v1": 0,
                 "label-triage-v1": 0,
                 "label-outside-test-100-v1": 0,
+                "label-rodeo-pair-v1": 0,
             }
 
             r_rem = await client.get(
