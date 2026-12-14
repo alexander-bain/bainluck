@@ -2140,17 +2140,6 @@ actor APIClient {
         guard let url = components?.url else { throw APIError.invalidURL }
         var request = URLRequest(url: url)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await performReadWithSingleRateLimitRetry(request)
-        } catch {
-            throw APIError.networkError(underlying: error)
-        }
-        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            throw APIError.httpError(statusCode: http.statusCode, body: String(data: data, encoding: .utf8))
-        }
         return try await performGroupBoardRequest12619(request)
     }
 
