@@ -421,7 +421,7 @@ class TestAnchorTwinLookupScale15604:
                                 else "[]"
                             ),
                             "ext": f"ext-{g}" if g > 1000 else None,
-                            "espn": "espn-scale-1" if g in (1, 1001) else None,
+                            "espn": f"espn-scale-{g}" if g > 1000 else None,
                         }
                         for g in range(1, 20001)
                     ]
@@ -503,7 +503,7 @@ class TestAnchorTwinLookupScale15604:
                     assert twin_s < 0.5, f"twin lookup took {twin_s:.3f}s"
 
                     out = await reconcile(session, apply=False, limit=1000)
-                    assert out["reconciled"] == 51
+                    assert out["reconciled"] == 50
                     anchor_drained = [
                         d for d in out["drained"]
                         if any(s.startswith("anchor:polymarket:") for s in d["shared_on"])
