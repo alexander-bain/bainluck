@@ -487,8 +487,8 @@ function ProgramTopSection({
           className="rounded-lg border border-surface-border bg-surface-card px-3 py-2 space-y-1 min-h-[168px] md:min-h-[96px]"
         >
           <div
-            className={`flex flex-wrap items-center justify-between gap-2${
-              forward.status === "loading" ? " min-h-[44px] md:min-h-0" : ""
+            className={`flex flex-wrap items-start md:items-center justify-between gap-2${
+              forward.status === "loading" ? " min-h-[81px] md:min-h-0" : ""
             }`}
           >
             <span className="text-body-strong text-text-primary">
