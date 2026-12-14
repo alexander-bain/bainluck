@@ -563,10 +563,12 @@ def read_orientation_agrees(
     """Read-side orientation check: team IDs before team names (Call 316).
 
     When all four team IDs are present and the canonical's two sides have
-    distinct IDs, the IDs alone decide: matching slots accept even when two
-    sources spell a team differently (e.g. ``App State`` vs ``Appalachian St``),
-    and swapped or mismatched slots refuse. Falls back to
-    :func:`orientation_agrees` (names) when any team ID is missing.
+    distinct IDs:
+    - same slots (home==home and away==away): fold (``True``), even when two
+      sources spell a team differently (e.g. ``App State`` vs ``Appalachian St``);
+    - crossed (home==away and away==home): refuse (``False``);
+    - anything else (e.g. a duplicated team record where one or both IDs differ
+      without crossing): fall back to :func:`orientation_agrees` (names).
     """
     if (
         canonical_home_id is not None
@@ -575,10 +577,16 @@ def read_orientation_agrees(
         and other_away_id is not None
         and canonical_home_id != canonical_away_id
     ):
-        return (
+        if (
             canonical_home_id == other_home_id
             and canonical_away_id == other_away_id
-        )
+        ):
+            return True
+        if (
+            canonical_home_id == other_away_id
+            and canonical_away_id == other_home_id
+        ):
+            return False
     return orientation_agrees(canonical_home, canonical_away, other_home, other_away)
 
 

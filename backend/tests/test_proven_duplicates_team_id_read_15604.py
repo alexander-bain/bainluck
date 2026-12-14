@@ -64,7 +64,8 @@ class TestReadOrientationAgrees:
             other_away_id=101,
         ) is False
 
-    def test_mismatched_team_id_refuses_even_when_names_match(self):
+    def test_mismatched_team_id_falls_back_to_names(self):
+        # Same names, one id differs (not crossed): falls back to names and folds
         assert read_orientation_agrees(
             "Team A",
             "Team B",
@@ -74,6 +75,28 @@ class TestReadOrientationAgrees:
             canonical_away_id=202,
             other_home_id=101,
             other_away_id=999,
+        ) is True
+        # Same names, both ids differ (not crossed): falls back to names and folds
+        assert read_orientation_agrees(
+            "Team A",
+            "Team B",
+            "Team A",
+            "Team B",
+            canonical_home_id=101,
+            canonical_away_id=202,
+            other_home_id=888,
+            other_away_id=999,
+        ) is True
+        # Different spelling, one id differs: falls back to names and refuses
+        assert read_orientation_agrees(
+            "App State",
+            "Virginia Tech",
+            "Appalachian St",
+            "Virginia Tech",
+            canonical_home_id=101,
+            canonical_away_id=202,
+            other_home_id=888,
+            other_away_id=202,
         ) is False
 
     def test_missing_any_team_id_falls_back_to_names(self):
@@ -153,3 +176,49 @@ class TestReadSideFoldsUseTeamIds:
         assert "polymarket" in out[10]
         assert "betting" in out[10]
         assert "espn" not in out[10]
+
+    @pytest.mark.asyncio
+    async def test_tagging_differently_spelled_absorbed_twin_preserves_all_sources(self):
+        """Page-level guard (Call 316 item 3): tagging a runtime-absorbed twin
+        whose team names differ in spelling but share team IDs keeps every source
+        that the page held before the tag."""
+        canonical = SimpleNamespace(
+            id=15349762,
+            home_team_name="Mount St. Mary's Mountaineers",
+            away_team_name="Sacred Heart Pioneers",
+            home_team_id=501,
+            away_team_id=502,
+            win_probability_sources={"polymarket": {"value": 0.55}},
+            status="completed",
+        )
+        absorbed_twin = SimpleNamespace(
+            id=15356657,
+            home_team_name="Mt. St. Mary's Mountaineers",
+            away_team_name="Sacred Heart Pioneers",
+            home_team_id=501,
+            away_team_id=502,
+            win_probability_sources={
+                "betting": {"value": 0.57},
+                "stat_model": {"value": 0.54},
+            },
+        )
+        before_rows = [
+            (15349762, "Mount St. Mary's Mountaineers", "Sacred Heart Pioneers", {"polymarket": {"value": 0.55}}, 1, False, 501, 502),
+            (15356657, "Mt. St. Mary's Mountaineers", "Sacred Heart Pioneers", absorbed_twin.win_probability_sources, 1, False, 501, 502),
+        ]
+        before, _ = await folded_probability_sources_with_revision(
+            _Session(before_rows), canonical, absorbed=[absorbed_twin]
+        )
+
+        # After tagging: runtime fold excludes tagged rows (`absorbed=[]`),
+        # so the tagged fold alone must carry everything `before` held.
+        after_rows = [
+            (15349762, "Mount St. Mary's Mountaineers", "Sacred Heart Pioneers", {"polymarket": {"value": 0.55}}, 1, False, 501, 502),
+            (15356657, "Mt. St. Mary's Mountaineers", "Sacred Heart Pioneers", absorbed_twin.win_probability_sources, 1, True, 501, 502),
+        ]
+        after, _ = await folded_probability_sources_with_revision(
+            _Session(after_rows), canonical, absorbed=[]
+        )
+
+        assert set(before.keys()) <= set(after.keys())
+        assert after == before
