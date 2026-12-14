@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import re
 from decimal import Decimal
+from functools import lru_cache
 from math import nextafter
 from typing import Any, Callable, Collection, Mapping, Sequence, TypeVar
 
@@ -224,6 +225,7 @@ def encode_one_cent_kalshi_bounds(
 _FIELD_DOMINANT_MIN = 0.9
 
 
+@lru_cache(maxsize=8192)
 def is_placeholder_outcome_name(name: str | None) -> bool:
     """True for anonymized reserved-slot outcomes that must not display."""
     n = (name or "").strip()
@@ -236,6 +238,7 @@ def is_placeholder_outcome_name(name: str | None) -> bool:
     )
 
 
+@lru_cache(maxsize=8192)
 def is_field_outcome(name: str | None) -> bool:
     """True for generic catch-all outcomes ("Other", "The Field", "None of the
     above") that shouldn't headline an answer even at plurality."""

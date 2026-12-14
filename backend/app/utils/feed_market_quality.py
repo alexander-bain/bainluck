@@ -3303,6 +3303,7 @@ def _has_named_salient_entity(name: str, *, ignore_office_nouns: bool = False) -
     )
 
 
+@lru_cache(maxsize=8192)
 def _story_key(name: str, category: str) -> str | None:
     lower = name.lower()
 
@@ -3489,18 +3490,16 @@ def _story_key(name: str, category: str) -> str | None:
     return None
 
 
-def classify_market_quality(
-    market_name: str | None,
-    sport_category: str | None = None,
-    outcome_names: list[str] | None = None,
-    external_id: str | None = None,
-    persisted_story_key: str | None = None,
-    status: str | None = None,
+@lru_cache(maxsize=8192)
+def _classify_market_quality_cached(
+    name: str,
+    category: str,
+    outcome_names: tuple[str, ...],
+    external_id: str | None,
+    persisted_story_key: str | None,
+    status: str | None,
 ) -> MarketQuality:
-    """Classify whether a futures market is good generic Discover material."""
-    name = market_name or ""
-    category = (sport_category or "").lower()
-    outcome_names = outcome_names or []
+    """Memoised pure core of :func:`classify_market_quality`."""
     reasons: list[str] = []
     ticker = (external_id or "").upper()
 
@@ -3841,6 +3840,38 @@ def classify_market_quality(
         is_narrow_range=is_narrow,
         has_named_salient_entity=has_salient,
         explanation_required=quality in ("compelling", "normal"),
+    )
+
+
+def classify_market_quality(
+    market_name: str | None,
+    sport_category: str | None = None,
+    outcome_names: list[str] | None = None,
+    external_id: str | None = None,
+    persisted_story_key: str | None = None,
+    status: str | None = None,
+) -> MarketQuality:
+    """Classify whether a futures market is good generic Discover material."""
+    name = market_name or ""
+    category = (sport_category or "").lower()
+    outcome_key = tuple(outcome_names) if outcome_names else ()
+    cached = _classify_market_quality_cached(
+        name,
+        category,
+        outcome_key,
+        external_id,
+        persisted_story_key,
+        status,
+    )
+    return MarketQuality(
+        quality_class=cached.quality_class,
+        family_key=cached.family_key,
+        story_key=cached.story_key,
+        reasons=list(cached.reasons),
+        is_ladder_or_bucket=cached.is_ladder_or_bucket,
+        is_narrow_range=cached.is_narrow_range,
+        has_named_salient_entity=cached.has_named_salient_entity,
+        explanation_required=cached.explanation_required,
     )
 
 

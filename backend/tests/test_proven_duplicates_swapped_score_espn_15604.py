@@ -504,3 +504,29 @@ class TestScoresAreSwappedFold:
         assert len(written) == 1
         assert written[0]["fingerprint"]["swapped_score_twins"] == [1002]
         assert "espn" not in written[0]["payload"]["win_prob_history"]
+
+    async def test_folded_twins_batch_postgres_and_portable_select_same_columns(self):
+        events = [
+            SimpleNamespace(id=100, home_team_name="A", away_team_name="B", win_probability_sources={}),
+            SimpleNamespace(id=101, home_team_name="C", away_team_name="D", win_probability_sources={}),
+        ]
+
+        class _CaptureSession:
+            def __init__(self, dialect_name):
+                self.bind = SimpleNamespace(dialect=SimpleNamespace(name=dialect_name))
+                self.stmts = []
+
+            async def execute(self, stmt):
+                self.stmts.append(stmt)
+                return _Result([])
+
+        pg_sess = _CaptureSession("postgresql")
+        portable_sess = _CaptureSession("sqlite")
+        await folded_probability_sources_batch(pg_sess, events)
+        await folded_probability_sources_batch(portable_sess, events)
+
+        assert len(pg_sess.stmts) == 1 and len(portable_sess.stmts) == 1
+        pg_cols = [c.name for c in pg_sess.stmts[0].selected_columns]
+        portable_cols = [c.name for c in portable_sess.stmts[0].selected_columns]
+        assert pg_cols == portable_cols
+        assert "home_score" in pg_cols and "away_score" in pg_cols

@@ -572,14 +572,13 @@ function SearchContent() {
     if (numberSearchSummary) {
       return (
         <div>
-          <div className="mb-6">
+          <div className="mb-4">
             <Link
               href="/search"
-              className="text-sm text-text-secondary hover:text-text-primary mb-2 inline-block"
+              className="text-sm text-text-secondary hover:text-text-primary inline-block"
             >
               ← Back to search
             </Link>
-            <h1 className="text-title-1 text-text-primary">{numberSearchSummary.title}</h1>
           </div>
 
           <div
@@ -587,8 +586,8 @@ function SearchContent() {
             data-testid="number-search-banner"
           >
             <div className="min-w-0">
-              <div className="text-sm font-semibold text-text-primary">{numberSearchSummary.title}</div>
-              <p className="text-xs text-text-secondary mt-0.5">{numberSearchSummary.rule}</p>
+              <h1 className="text-title-2 font-semibold text-text-primary">{numberSearchSummary.title}</h1>
+              <p className="text-xs text-text-secondary mt-1">{numberSearchSummary.rule}</p>
             </div>
             <button
               type="button"

@@ -482,7 +482,7 @@ describe("#14966 first run, Start-first, and results panel (678, 679: A, 680: A,
     });
     await flushUi();
 
-    expect(mockTrackGateShown).toHaveBeenCalledWith({ game: "rodeo" });
+    expect(mockTrackGateShown).toHaveBeenCalledWith({ game: "daily" });
     const appleBtn = container!.querySelector<HTMLButtonElement>('[data-testid="results-sign-in-apple"]');
     const googleBtn = container!.querySelector<HTMLButtonElement>('[data-testid="results-sign-in-google"]');
     expect(appleBtn?.textContent).toBe("Continue with Apple");
@@ -491,7 +491,7 @@ describe("#14966 first run, Start-first, and results panel (678, 679: A, 680: A,
     await act(async () => {
       googleBtn!.click();
     });
-    expect(mockTrackGateTap).toHaveBeenCalledWith({ game: "rodeo", action: "google" });
+    expect(mockTrackGateTap).toHaveBeenCalledWith({ game: "daily", action: "google" });
     expect(mockAuth!.signInWithGoogle).toHaveBeenCalledTimes(1);
   });
 

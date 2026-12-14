@@ -98,7 +98,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional, Sequence
 
-from sqlalchemy import Boolean, Integer, String, and_, func, literal, or_, select
+from sqlalchemy import Boolean, Integer, String, Text, and_, cast, func, literal, or_, select
+from sqlalchemy.dialects.postgresql import ARRAY as PG_ARRAY
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.expression import ColumnElement
 from sqlalchemy.sql.visitors import InternalTraversal
@@ -1551,6 +1552,21 @@ def _tag_elements(tags: object) -> list[str]:
 _FOLD_BATCH_ARMS = 100
 
 
+def _is_postgres_bind(db: Any) -> bool:
+    """Return True when ``db`` wraps an active PostgreSQL engine or connection."""
+    for candidate in (
+        db,
+        getattr(db, "_session", None),
+        getattr(db, "base", None),
+        getattr(db, "sync_session", None),
+    ):
+        bind = getattr(candidate, "bind", None) if candidate is not None else None
+        dialect = getattr(bind, "dialect", None)
+        if getattr(dialect, "name", None) == "postgresql":
+            return True
+    return False
+
+
 async def _folded_twins_batch(db, events) -> tuple[dict, dict]:
     """``(canonicals, twins-by-canonical)`` for a page, in ONE lookup (#3937).
 
@@ -1574,32 +1590,51 @@ async def _folded_twins_batch(db, events) -> tuple[dict, dict]:
     by_tag = {duplicate_tag(cid): cid for cid in canonicals}
 
     ordered = sorted(canonicals)
+    batch_columns = (
+        Event.id,
+        Event.home_team_name,
+        Event.away_team_name,
+        Event.win_probability_sources,
+        Event.event_tags,
+        Event.opening_home_probability,
+        Event.opening_away_probability,
+        Event.home_team_id,
+        Event.away_team_id,
+        Event.home_score,
+        Event.away_score,
+    )
     rows: list[tuple] = []
-    for start in range(0, len(ordered), _FOLD_BATCH_ARMS):
-        chunk = ordered[start : start + _FOLD_BATCH_ARMS]
-        rows.extend(
-            (
-                await db.execute(
-                    select(
-                        Event.id,
-                        Event.home_team_name,
-                        Event.away_team_name,
-                        Event.win_probability_sources,
-                        Event.event_tags,
-                        Event.opening_home_probability,
-                        Event.opening_away_probability,
-                        Event.home_team_id,
-                        Event.away_team_id,
-                        Event.home_score,
-                        Event.away_score,
-                    ).where(or_(*(tagged_duplicate_of(cid) for cid in chunk)))
-                )
-            ).all()
+    if _is_postgres_bind(db) and len(ordered) > 1:
+        # Join against unnested needle strings so Postgres probes ix_events_event_tags
+        # via Nested Loop + Bitmap Index Scan in 1 round trip instead of N/100 sequential queries.
+        tags = [duplicate_tag(cid) for cid in ordered]
+        needles_sub = select(func.unnest(cast(tags, PG_ARRAY(Text))).label("tag")).subquery("needles")
+        stmt = select(*batch_columns).join(
+            needles_sub,
+            Event.event_tags.contains(func.jsonb_build_array(needles_sub.c.tag)),
         )
+        rows = list((await db.execute(stmt)).all())
+    else:
+        for start in range(0, len(ordered), _FOLD_BATCH_ARMS):
+            chunk = ordered[start : start + _FOLD_BATCH_ARMS]
+            rows.extend(
+                (
+                    await db.execute(
+                        select(*batch_columns).where(
+                            or_(*(tagged_duplicate_of(cid) for cid in chunk))
+                        )
+                    )
+                ).all()
+            )
 
     folded: dict[int, list[tuple]] = {}
+    seen_twin_ids: set[int] = set()
     for row in rows:
         twin_id, home, away, sources, tags, open_home, open_away = row[:7]
+        twin_int = int(twin_id)
+        if twin_int in seen_twin_ids:
+            continue
+        seen_twin_ids.add(twin_int)
         other_home_id = row[7] if len(row) > 7 else None
         other_away_id = row[8] if len(row) > 8 else None
         other_home_score = row[9] if len(row) > 9 else None

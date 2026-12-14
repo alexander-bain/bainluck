@@ -14,6 +14,7 @@ import SignedInStatsPanel, {
   sortTopicAccuracy,
   STATS_PANEL_HEIGHT_CLASS,
 } from "@/app/guess/SignedInStatsPanel";
+import * as guessAnalytics from "@/lib/guess/analytics";
 import { ALL_COPY_BANS, findBannedCopy } from "@/lib/copyBans";
 import type { GuessUserStatsResponse } from "@/lib/guess/api";
 
@@ -479,5 +480,45 @@ describe("#15594 — SignedInStatsPanel", () => {
     expect(insight?.textContent).toBe(
       "On World Leaders your sliders run 14 points high. You have beaten ChristopherX 12 games out of 24.",
     );
+  });
+
+  it("reports game: 'daily' when a signed-out Daily player opens Sign in and chooses a provider", async () => {
+    const shownSpy = jest.spyOn(guessAnalytics, "trackGuessSignInGateShown").mockImplementation(() => {});
+    const tapSpy = jest.spyOn(guessAnalytics, "trackGuessSignInGateTap").mockImplementation(() => {});
+    const onApple = jest.fn();
+    const onGoogle = jest.fn();
+    try {
+      await act(async () => {
+        root.render(
+          <SignedInStatsPanel
+            isAuthenticated={false}
+            stats={null}
+            loading={false}
+            error={null}
+            signedOutAsk={{ visible: true, dayPossessive: "today's", onApple, onGoogle, authError: null }}
+          />,
+        );
+      });
+
+      const signInBtn = host.querySelector('[data-testid="results-sign-in-button"]') as HTMLButtonElement;
+      await act(async () => {
+        signInBtn.click();
+      });
+      expect(shownSpy).toHaveBeenCalledWith({ game: "daily" });
+
+      const appleBtn = host.querySelector('[data-testid="results-sign-in-apple"]') as HTMLButtonElement;
+      const googleBtn = host.querySelector('[data-testid="results-sign-in-google"]') as HTMLButtonElement;
+      await act(async () => {
+        appleBtn.click();
+        googleBtn.click();
+      });
+      expect(tapSpy).toHaveBeenNthCalledWith(1, { game: "daily", action: "apple" });
+      expect(tapSpy).toHaveBeenNthCalledWith(2, { game: "daily", action: "google" });
+      expect(onApple).toHaveBeenCalledTimes(1);
+      expect(onGoogle).toHaveBeenCalledTimes(1);
+    } finally {
+      shownSpy.mockRestore();
+      tapSpy.mockRestore();
+    }
   });
 });

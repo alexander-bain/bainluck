@@ -10945,8 +10945,8 @@ celery_app.conf.beat_schedule = {
         "kwargs": {"limit": 90},
         "options": {"queue": "background"},
     },
-    # #13606 Part 1 (Condition 3): bounded 5-event/run materializer for complete
-    # finished-game charts; reads `FINISHED_EVENT_HISTORY_BATCH_SIZE` (default 5).
+    # #13606 Part 1 (Condition 3): bounded 25-event/run materializer for complete
+    # finished-game charts; reads `FINISHED_EVENT_HISTORY_BATCH_SIZE` (default 25).
     "materialize-finished-event-charts": {
         "task": "app.tasks.materialize_finished_event_charts",
         "schedule": crontab(minute="*/10"),

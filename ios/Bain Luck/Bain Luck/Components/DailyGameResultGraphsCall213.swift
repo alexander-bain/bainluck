@@ -104,6 +104,11 @@ nonisolated struct DailyGameResultGraphsModelCall213: Equatable, Sendable {
         return DailyGameWinChanceA9.coinGuess(pack: pack, index: index)
     }
 
+    private static let generatedPlayerNameRegex = try! NSRegularExpression(
+        pattern: #"^Player\s+\d+$"#,
+        options: [.caseInsensitive]
+    )
+
     static func build(
         pack: DailyGamePack12619,
         playerAnswers: [Int?],
@@ -113,7 +118,9 @@ nonisolated struct DailyGameResultGraphsModelCall213: Equatable, Sendable {
     ) -> DailyGameResultGraphsModelCall213 {
         let trimmedName = playerName.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedName: String = {
-            if trimmedName.isEmpty || trimmedName.range(of: #"^Player\s+\d+$"#, options: [.regularExpression, .caseInsensitive]) != nil {
+            let fullRange = NSRange(trimmedName.startIndex..<trimmedName.endIndex, in: trimmedName)
+            let isGenerated = Self.generatedPlayerNameRegex.firstMatch(in: trimmedName, options: [], range: fullRange) != nil
+            if trimmedName.isEmpty || isGenerated {
                 return "You"
             }
             return trimmedName
