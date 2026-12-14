@@ -22,10 +22,12 @@ from app.utils.search_eval_batch import (
     SEARCH_EVAL_SLATE_ID,
     SEARCH_EVAL_SURFACE,
     draw_first_200_searches,
+    extract_served_cards,
     fetch_served_search_pass,
     is_incomplete_served_response,
     load_catalog_snapshot_items,
     mix_served_and_wide_cards,
+    ordered_served_cards,
     passes_search_pii_screen,
     score_search_eval_grades,
     wide_lookup_candidates,
@@ -307,6 +309,54 @@ def test_scoring_derives_verdicts_from_owner_picks_for_any_search():
     assert res_chal["per_group"]["repeated_hit"]["right_first"] == 1
     assert "zero_result_single" not in res_chal["per_group"]
     assert res_chal["weighted_headline"]["right_first"] == 105
+
+
+def test_ordered_served_cards_matches_web_search_page_section_order():
+    payload_team_query = {
+        "teams": [{"id": 10, "name": "Alpha Hawks", "league": "NBA", "query_names_team": True}],
+        "collections": [{"slug": "nba-awards", "title": "NBA Awards"}],
+        "event_concepts": [{"key": "nba-playoffs-2027", "name": "NBA Playoffs", "domain": "sports"}],
+        "results": [{"id": 1001, "title": "Beta Wolves @ Alpha Hawks"}],
+        "futures_families": [
+            {
+                "family_key": "mvp",
+                "label": "MVP",
+                "headline": {"id": 2001, "title": "MVP Winner"},
+                "members": [{"id": 2002, "title": "MVP Runner-Up"}],
+            }
+        ],
+        "futures": [
+            {"id": 2001, "title": "MVP Winner"},
+            {"id": 2003, "title": "Sixth Man Winner"},
+        ],
+    }
+    ordered = ordered_served_cards(payload_team_query)
+    assert [f"{c['kind']}:{c['id']}" for c in ordered] == [
+        "team:10",
+        "collection:nba-awards",
+        "event_concept:nba-playoffs-2027",
+        "event:1001",
+        "family_headline:2001",
+        "market:2003",
+    ]
+    top5, first_id = extract_served_cards(payload_team_query, limit=5)
+    assert len(top5) == 5
+    assert first_id == "team:10"
+
+    # When query_names_team is False, Teams drops below Collections and Event Concepts
+    payload_non_team = dict(payload_team_query)
+    payload_non_team["teams"] = [{"id": 10, "name": "Alpha Hawks", "league": "NBA", "query_names_team": False}]
+    ordered_non = ordered_served_cards(payload_non_team)
+    assert [f"{c['kind']}:{c['id']}" for c in ordered_non] == [
+        "collection:nba-awards",
+        "event_concept:nba-playoffs-2027",
+        "team:10",
+        "event:1001",
+        "family_headline:2001",
+        "market:2003",
+    ]
+    _top5_non, first_non = extract_served_cards(payload_non_team, limit=5)
+    assert first_non == "collection:nba-awards"
 
 
 @pytest.mark.asyncio

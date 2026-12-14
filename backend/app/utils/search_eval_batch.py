@@ -369,6 +369,51 @@ def is_incomplete_served_response(
     return False
 
 
+def _card_from_served_team(team: Mapping[str, Any]) -> dict[str, Any] | None:
+    tid = team.get("id") or team.get("slug") or team.get("team_key")
+    name = str(team.get("name") or team.get("display_name") or "").strip()
+    if tid is None or not name:
+        return None
+    return {
+        "kind": "team",
+        "id": str(tid),
+        "title": name,
+        "subtitle": str(team.get("league") or team.get("sport") or "").strip(),
+        "category": str(team.get("sport_key") or "sports").strip(),
+        "outcomes": [],
+    }
+
+
+def _card_from_served_collection(col: Mapping[str, Any]) -> dict[str, Any] | None:
+    slug = str(col.get("slug") or "").strip()
+    title = str(col.get("title") or col.get("name") or "").strip()
+    if not slug or not title:
+        return None
+    return {
+        "kind": "collection",
+        "id": slug,
+        "title": title,
+        "subtitle": str(col.get("kicker") or "Collection").strip(),
+        "category": str(col.get("category") or "").strip(),
+        "outcomes": [],
+    }
+
+
+def _card_from_served_event_concept(ec: Mapping[str, Any]) -> dict[str, Any] | None:
+    key = str(ec.get("key") or ec.get("id") or "").strip()
+    name = str(ec.get("name") or "").strip()
+    if not key or not name:
+        return None
+    return {
+        "kind": "event_concept",
+        "id": key,
+        "title": name,
+        "subtitle": str(ec.get("domain") or "Event").strip(),
+        "category": str(ec.get("domain") or "").strip(),
+        "outcomes": [],
+    }
+
+
 def _card_from_served_event(ev: Mapping[str, Any]) -> dict[str, Any] | None:
     eid = ev.get("id")
     if eid is None:
@@ -391,12 +436,14 @@ def _card_from_served_event(ev: Mapping[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def _card_from_served_future(fut: Mapping[str, Any]) -> dict[str, Any] | None:
+def _card_from_served_future(
+    fut: Mapping[str, Any], *, kind: str = "market", label: str = ""
+) -> dict[str, Any] | None:
     mid = fut.get("id") or fut.get("market_id")
     title = str(fut.get("title") or fut.get("name") or "").strip()
     if mid is None or not title:
         return None
-    raw_outcomes = fut.get("outcomes") or []
+    raw_outcomes = fut.get("outcomes") or fut.get("top_outcomes") or []
     outcomes: list[str] = []
     for o in raw_outcomes:
         if isinstance(o, Mapping):
@@ -406,13 +453,98 @@ def _card_from_served_future(fut: Mapping[str, Any]) -> dict[str, Any] | None:
         if name:
             outcomes.append(name)
     return {
-        "kind": "market",
+        "kind": kind,
         "id": str(mid),
         "title": title,
-        "subtitle": str(fut.get("group_title") or fut.get("source") or "").strip(),
+        "subtitle": str(label or fut.get("group_title") or fut.get("source") or "").strip(),
         "category": str(fut.get("category") or fut.get("llm_sport_category") or "").strip(),
         "outcomes": outcomes[:4],
     }
+
+
+def ordered_served_cards(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Return served cards in the exact section order of ``frontend/app/search/page.tsx``:
+
+    1. Teams (when ``query_names_team`` is True on any team)
+    2. Collections
+    3. Events (``event_concepts`` tournament/ceremony pages)
+    4. Teams (when ``query_names_team`` is False)
+    5. Games (``results``)
+    6. Answers (``futures_families`` headlines)
+    7. Markets (flat ``futures``, excluding market IDs already in family headlines)
+    """
+    cards: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+
+    def _append(card: dict[str, Any] | None) -> None:
+        if card is None:
+            return
+        cid = f"{card['kind']}:{card['id']}"
+        if cid not in seen_ids:
+            seen_ids.add(cid)
+            cards.append(card)
+
+    teams = [t for t in (payload.get("teams") or []) if isinstance(t, Mapping)]
+    team_query = any(t.get("query_names_team") is True for t in teams)
+
+    # 1. Teams (when search names a team)
+    if team_query:
+        for t in teams:
+            _append(_card_from_served_team(t))
+
+    # 2. Collections
+    for col in payload.get("collections") or []:
+        if isinstance(col, Mapping):
+            _append(_card_from_served_collection(col))
+
+    # 3. Events (tournament/concept pages)
+    for ec in payload.get("event_concepts") or []:
+        if isinstance(ec, Mapping):
+            _append(_card_from_served_event_concept(ec))
+
+    # 4. Teams (when search does not name a team)
+    if not team_query:
+        for t in teams:
+            _append(_card_from_served_team(t))
+
+    # 5. Games
+    for ev in payload.get("results") or []:
+        if isinstance(ev, Mapping):
+            _append(_card_from_served_event(ev))
+
+    # 6. Answers (composed family headlines)
+    family_market_ids: set[str] = set()
+    for fam in payload.get("futures_families") or []:
+        if not isinstance(fam, Mapping):
+            continue
+        headline = fam.get("headline")
+        if isinstance(headline, Mapping):
+            hid = headline.get("id") or headline.get("market_id")
+            if hid is not None:
+                family_market_ids.add(str(hid))
+            _append(
+                _card_from_served_future(
+                    headline,
+                    kind="family_headline",
+                    label=str(fam.get("label") or ""),
+                )
+            )
+        for mem in fam.get("members") or []:
+            if isinstance(mem, Mapping):
+                mid = mem.get("id") or mem.get("market_id")
+                if mid is not None:
+                    family_market_ids.add(str(mid))
+
+    # 7. Flat futures / markets
+    for fut in payload.get("futures") or []:
+        if not isinstance(fut, Mapping):
+            continue
+        fid = fut.get("id") or fut.get("market_id")
+        if fid is not None and str(fid) in family_market_ids:
+            continue
+        _append(_card_from_served_future(fut, kind="market"))
+
+    return cards
 
 
 def extract_served_cards(
@@ -420,56 +552,12 @@ def extract_served_cards(
     *,
     limit: int = 5,
 ) -> tuple[list[dict[str, Any]], str | None]:
-    """Extract up to ``limit`` (5) served cards + ``first_card_id`` from ``/api/events/search``."""
-    served_cards: list[dict[str, Any]] = []
-    seen_ids: set[str] = set()
-
-    for ev in payload.get("results") or []:
-        if len(served_cards) >= limit:
-            break
-        if not isinstance(ev, Mapping):
-            continue
-        card = _card_from_served_event(ev)
-        if card is None:
-            continue
-        cid = f"{card['kind']}:{card['id']}"
-        if cid not in seen_ids:
-            seen_ids.add(cid)
-            served_cards.append(card)
-
-    for fut in payload.get("futures") or []:
-        if len(served_cards) >= limit:
-            break
-        if not isinstance(fut, Mapping):
-            continue
-        card = _card_from_served_future(fut)
-        if card is None:
-            continue
-        cid = f"{card['kind']}:{card['id']}"
-        if cid not in seen_ids:
-            seen_ids.add(cid)
-            served_cards.append(card)
-
-    for fam in payload.get("futures_families") or []:
-        if len(served_cards) >= limit:
-            break
-        if not isinstance(fam, Mapping):
-            continue
-        headline = fam.get("headline")
-        if not isinstance(headline, Mapping):
-            continue
-        card = _card_from_served_future(headline)
-        if card is None:
-            continue
-        cid = f"{card['kind']}:{card['id']}"
-        if cid not in seen_ids:
-            seen_ids.add(cid)
-            served_cards.append(card)
-
+    """Extract up to ``limit`` (5) served cards + ``first_card_id`` in display order."""
+    ordered = ordered_served_cards(payload)
     first_card_id = (
-        f"{served_cards[0]['kind']}:{served_cards[0]['id']}" if served_cards else None
+        f"{ordered[0]['kind']}:{ordered[0]['id']}" if ordered else None
     )
-    return served_cards[:limit], first_card_id
+    return ordered[:limit], first_card_id
 
 
 def fetch_served_search_for_query(
