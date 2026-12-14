@@ -701,9 +701,10 @@ async def test_snapshots_with_split_budget_pg_matches_range_all_oracle(
         )
     assert len(e2e_since) == len(bd_rows) + 5
     assert {r.id for r in e2e_since} == {r.id for r in bd_rows + win_rows}
+    await _assert_live_scheduled_pushdown_matches_oracle(pg_seeded, monkeypatch)
 
 
-async def test_live_scheduled_pushdown_matches_oracle_on_upcoming_game(
+async def _assert_live_scheduled_pushdown_matches_oracle(
     pg_seeded, monkeypatch
 ):
     """Scheduled/live history pushdown matches non-PG oracle with valid_until carry-forward."""
