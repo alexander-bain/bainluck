@@ -173,9 +173,13 @@ def board_report_env(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_report_hides_on_public_and_group_board_idempotent_and_owner_restores(board_report_env):
-    sync_db, _async_db, reported_entry, _other_entry, cache_store = board_report_env
+    from app.utils.bug_report_privacy import is_private_only_bug_report
+
+    sync_db, _async_db, reported_entry, other_entry, cache_store = board_report_env
     eid = int(reported_entry.id)
+    other_id = int(other_entry.id)
     day_str = reported_entry.day_pt.isoformat()
+    wrong_day_str = (reported_entry.day_pt - timedelta(days=1)).isoformat()
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         # Warm public board cache before report
@@ -184,38 +188,49 @@ async def test_report_hides_on_public_and_group_board_idempotent_and_owner_resto
         assert any(e["entry_id"] == eid for e in pub_before.json()["entries"])
         assert day_str in cache_store
 
+        # Wrong board (wrong day or wrong group_code) is refused and hides nothing
+        wrong_day = await client.post(
+            f"/api/guess/entries/{eid}/report",
+            json={"day": wrong_day_str},
+        )
+        assert wrong_day.status_code == 404
+        wrong_group = await client.post(
+            f"/api/guess/entries/{eid}/report",
+            json={"day": day_str, "group_code": "wrong9999"},
+        )
+        assert wrong_group.status_code == 404
+        assert sync_db.scalar(select(GuessGroupEntry).where(GuessGroupEntry.id == eid)).hidden_at is None
+
         # Signed-out report works and invalidates cache
         rep1 = await client.post(
             f"/api/guess/entries/{eid}/report",
-            json={"reason": "synthetic spam"},
+            json={"day": day_str, "group_code": "alpha1111", "reason": "synthetic spam"},
         )
         assert rep1.status_code == 200
         assert rep1.json()["status"] == "reported"
         assert day_str not in cache_store
 
-        # Same person reporting twice does not error (and records already_hidden=True)
-        rep2 = await client.post(f"/api/guess/entries/{eid}/report")
+        # Same person reporting twice does not error and adds NO second BugReport row
+        rep2 = await client.post(
+            f"/api/guess/entries/{eid}/report",
+            json={"day": day_str, "group_code": "alpha1111"},
+        )
         assert rep2.status_code == 200
         assert rep2.json()["status"] == "reported"
 
-        # Existing BugReport table stores copy of reported name, reason, and already_hidden
+        # Existing BugReport table stores copy of reported name, reason, already_hidden, and private mark
         reports = sync_db.scalars(
             select(BugReport).where(BugReport.category == "guess_board_report").order_by(BugReport.id.asc())
         ).all()
-        assert len(reports) == 2
+        assert len(reports) == 1
+        assert is_private_only_bug_report(reports[0].app_state) is True
         assert reports[0].app_state == {
+            "kind": "guess_board_name_report",
             "entry_id": eid,
             "day_pt": day_str,
             "reported_name": "Rowdy Guest",
             "reason": "synthetic spam",
             "already_hidden": False,
-        }
-        assert reports[1].app_state == {
-            "entry_id": eid,
-            "day_pt": day_str,
-            "reported_name": "Rowdy Guest",
-            "reason": None,
-            "already_hidden": True,
         }
 
         # Gone from BOTH public board and group board on the very next read
@@ -246,6 +261,16 @@ async def test_report_hides_on_public_and_group_board_idempotent_and_owner_resto
         assert any(e["entry_id"] == eid for e in pub_restored.json()["entries"])
         grp_restored = await client.get(f"/api/guess/groups/alpha1111?day={day_str}")
         assert any(e["entry_id"] == eid for e in grp_restored.json()["entries"])
+
+        # Rate limit refuses with 429 and hides nothing
+        with patch.object(guess_routes, "_hit_window", return_value=guess_routes._REPORT_LIMIT + 1):
+            limited = await client.post(
+                f"/api/guess/entries/{other_id}/report",
+                json={"day": day_str},
+            )
+        assert limited.status_code == 429
+        sync_db.expire_all()
+        assert sync_db.scalar(select(GuessGroupEntry).where(GuessGroupEntry.id == other_id)).hidden_at is None
 
 
 @pytest.mark.asyncio

@@ -924,19 +924,19 @@ async def erase_account_rows(user: User, db: AsyncSession) -> dict[str, str]:
     board_entry_ids = [
         int(eid)
         for eid in (
-            await db.scalars(
+            await db.execute(
                 select(GuessUserGame.board_entry_id).where(
                     GuessUserGame.user_id == user_id,
                     GuessUserGame.board_entry_id.is_not(None),
                 )
             )
-        ).all()
+        ).scalars().all()
     ]
     if board_entry_ids:
         hidden_days = [
             d.isoformat()
             for d in (
-                await db.scalars(
+                await db.execute(
                     select(GuessGroupEntry.day_pt)
                     .where(
                         GuessGroupEntry.id.in_(board_entry_ids),
@@ -944,7 +944,7 @@ async def erase_account_rows(user: User, db: AsyncSession) -> dict[str, str]:
                     )
                     .distinct()
                 )
-            ).all()
+            ).scalars().all()
             if d is not None
         ]
         await db.execute(
