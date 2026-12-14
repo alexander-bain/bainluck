@@ -1,7 +1,10 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { plotDims, scaleX, scaleY } from "@/lib/chartScale";
+
+const useIsomorphicLayoutEffect =
+  typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 /** #4394: below this fraction of the authored width the browser's own scaling makes the TYPE
  *  illegible (a 700-unit viewBox in a 324px card renders `fontSize="11"` at 5.1 CSS px), so the
@@ -485,12 +488,21 @@ export default function CalibrationChart({
   // authored geometry unchanged and #4330's guard still reads what it was written to read.
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [containerW, setContainerW] = useState<number | null>(null);
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     const el = hostRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
+    if (!el) return;
+    // #14341: read initial container width synchronously before paint so wide
+    // charts (e.g. By Category 700x340 at phone width) commit already re-authored
+    // instead of painting at 154px and jumping when ResizeObserver fires later.
+    const updateWidth = (w: number | undefined) => {
+      if (!w || w <= 0) return;
+      const rounded = Math.round(w);
+      setContainerW(prev => (prev === rounded ? prev : rounded));
+    };
+    updateWidth(el.getBoundingClientRect().width);
+    if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(entries => {
-      const w = entries[entries.length - 1]?.contentRect.width;
-      if (w && w > 0) setContainerW(Math.round(w));
+      updateWidth(entries[entries.length - 1]?.contentRect.width);
     });
     ro.observe(el);
     return () => ro.disconnect();
