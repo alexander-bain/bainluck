@@ -119,11 +119,11 @@ final class OpenCardContextCall311Tests: XCTestCase {
         long390.window.rootViewController = nil
 
         // 375x812 (mini) and 375x667 (small phone) at both real card lengths (70/96 and 108/149).
-        let compactPhoneCases: [(width: CGFloat, height: CGFloat, label: String, vm: DailyGameViewModel12619, expectFirstScreenFail: Bool)] = [
-            (375, 812, "375x812 median 70/96", openVM, false),
-            (375, 812, "375x812 p90 108/149", longVM, true),
-            (375, 667, "375x667 median 70/96", openVM, true),
-            (375, 667, "375x667 p90 108/149", longVM, true),
+        let compactPhoneCases: [(width: CGFloat, height: CGFloat, label: String, vm: DailyGameViewModel12619, fileName: String?)] = [
+            (375, 812, "375x812 median 70/96", openVM, "call311-daily-open-375x812.png"),
+            (375, 812, "375x812 p90 108/149", longVM, nil),
+            (375, 667, "375x667 median 70/96", openVM, "call311-daily-open-375x667.png"),
+            (375, 667, "375x667 p90 108/149", longVM, "call311-daily-open-p90-375x667.png"),
         ]
         for phoneCase in compactPhoneCases {
             let rendered = try await Self.render(
@@ -133,7 +133,7 @@ final class OpenCardContextCall311Tests: XCTestCase {
                 },
                 size: CGSize(width: phoneCase.width, height: phoneCase.height),
                 dynamicType: .large,
-                fileName: nil
+                fileName: phoneCase.fileName
             )
             defer {
                 rendered.window.isHidden = true
@@ -151,16 +151,11 @@ final class OpenCardContextCall311Tests: XCTestCase {
             let visibleViewportHeight = scrollView.map { $0.bounds.height - $0.adjustedContentInset.top - $0.adjustedContentInset.bottom } ?? 0
             print("[Call311 \(phoneCase.label) first-screen] lockIn=\(lockInFrameInitial) maxY=\(lockInFrameInitial.maxY) tabBarMinY=\(tabBarMinY) contentH=\(contentHeight) visibleH=\(visibleViewportHeight)")
 
-            let firstScreenFailureReason = "Refs #15725: Lock in must stay above the tab bar without scrolling on \(phoneCase.label) (maxY=\(lockInFrameInitial.maxY), tabBarMinY=\(tabBarMinY))"
-            if phoneCase.expectFirstScreenFail {
-                let strictOptions = XCTExpectedFailure.Options()
-                strictOptions.isStrict = true
-                XCTExpectFailure(firstScreenFailureReason, options: strictOptions) {
-                    XCTAssertLessThanOrEqual(lockInFrameInitial.maxY, tabBarMinY, firstScreenFailureReason)
-                }
-            } else {
-                XCTAssertLessThanOrEqual(lockInFrameInitial.maxY, tabBarMinY, firstScreenFailureReason)
-            }
+            XCTAssertLessThanOrEqual(
+                lockInFrameInitial.maxY,
+                tabBarMinY,
+                "Refs #15725: Lock in must stay above the tab bar without scrolling on \(phoneCase.label) (maxY=\(lockInFrameInitial.maxY), tabBarMinY=\(tabBarMinY))"
+            )
         }
 
         // Largest text picture (390 wide, AX5)
