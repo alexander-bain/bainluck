@@ -492,3 +492,72 @@ async def test_a_dead_cache_leaves_the_route_working():
         await _build(b)
         assert a.discovery_calls == 1
         assert b.discovery_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_series_presence_cache_shares_across_workers_and_respects_debug():
+    """_sport_has_open_series_markets uses Redis L2 across cleared L1 workers unless debug=True."""
+    from sqlalchemy import literal
+
+    rc = _FakeRedis()
+    calls = 0
+
+    class _SeriesSession:
+        async def execute(self, stmt):
+            nonlocal calls
+            calls += 1
+            return _Result(rows=[])
+
+    events_route._SERIES_SPORTS_CACHE.clear()
+    with patch.object(smd, "_client", lambda: rc):
+        res1 = await events_route._sport_has_open_series_markets(
+            _SeriesSession(),
+            123,
+            "soccer_epl",
+            [7],
+            True,
+            literal(True),
+            [literal(True)],
+            [literal(True)],
+            [],
+        )
+        assert res1 is False
+        assert calls == 1
+        key = smd.series_cache_key("soccer_epl", True, (7,))
+        assert rc.ttls[key] == smd.TTL_SERIES_EMPTY
+
+        # Simulate a second worker whose in-process L1 is empty: hits Redis, 0 DB calls.
+        events_route._SERIES_SPORTS_CACHE.clear()
+        res2 = await events_route._sport_has_open_series_markets(
+            _SeriesSession(),
+            456,
+            "soccer_epl",
+            [7],
+            True,
+            literal(True),
+            [literal(True)],
+            [literal(True)],
+            [],
+        )
+        assert res2 is False
+        assert calls == 1
+
+        # debug=True bypasses both L1 and Redis and runs the DB probe.
+        res_dbg = await events_route._sport_has_open_series_markets(
+            _SeriesSession(),
+            456,
+            "soccer_epl",
+            [7],
+            True,
+            literal(True),
+            [literal(True)],
+            [literal(True)],
+            [],
+            debug=True,
+        )
+        assert res_dbg is False
+        assert calls == 2
+
+    assert smd.write_series("basketball_nba", False, True, (1,), rc=rc) is True
+    assert rc.ttls[smd.series_cache_key("basketball_nba", False, (1,))] == smd.TTL_SERIES_FOUND
+    assert smd.read_series("basketball_nba", False, (1,), rc=rc) is True
