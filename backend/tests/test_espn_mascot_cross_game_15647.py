@@ -3,7 +3,12 @@
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
-from app.tasks.espn_sync import espn_names_match, espn_team_matches, get_espn_name_variants
+from app.tasks.espn_sync import (
+    espn_names_match,
+    espn_team_matches,
+    espn_team_matches_distinctly,
+    get_espn_name_variants,
+)
 from app.utils.espn_helpers import match_event_to_espn
 
 
@@ -73,3 +78,31 @@ def test_real_kentucky_vs_sdsu_still_matches():
     )
     assert matched is real_espn
     assert method == "name"
+
+
+def test_bare_mascot_excluded_when_location_is_missing():
+    eastgate = _espn_team("Eastgate Owls", "Eastgate", "Owls", None)
+    assert "Owls" not in get_espn_name_variants(eastgate)
+    assert espn_team_matches_distinctly(["Westgate Owls"], eastgate) is False
+
+
+def test_our_bare_mascot_alone_does_not_match_school_but_matches_pro_team():
+    abilene = _espn_team("Abilene Christian Wildcats", "Abilene Christian", "Wildcats", "Abilene Christian")
+    assert espn_team_matches(["Wildcats"], abilene) is False
+    assert espn_names_match(["Wildcats"], abilene) is False
+    assert espn_team_matches_distinctly(["Wildcats"], abilene) is False
+    # School still matches by full name or place name
+    assert espn_team_matches(["Abilene Christian Wildcats"], abilene) is True
+    assert espn_team_matches(["Abilene Christian"], abilene) is True
+
+    # Pro team still matches by mascot alone, city alone, or full name
+    celtics = _espn_team("Boston Celtics", "BOS", "Celtics", "Boston")
+    assert espn_team_matches(["Celtics"], celtics) is True
+    assert espn_team_matches(["Boston"], celtics) is True
+    assert espn_team_matches(["Boston Celtics"], celtics) is True
+
+    # Single-name or place-name club still matches
+    arsenal = _espn_team("Arsenal", "Arsenal", "Arsenal", None)
+    assert espn_team_matches(["Arsenal"], arsenal) is True
+    san_luis = _espn_team("Atlético de San Luis", "Atlético de San Luis", "Atlético de San Luis", None)
+    assert espn_team_matches(["San Luis"], san_luis) is True

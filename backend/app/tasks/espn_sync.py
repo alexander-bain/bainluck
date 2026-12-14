@@ -39,10 +39,24 @@ from app.utils.score_observation import (
     stamp_score_observation,
 )
 from app.utils.name_normalization import (
+    expand_city_abbreviations as _expand_city_abbreviations,
     token_overlap_score as _team_name_match_score,
     names_match as _canonical_names_match,
     normalize_name as _normalize_name_canonical,
     shared_token_rivals as _shared_token_rivals,
+)
+from app.utils.nfl_team_matching import (
+    NFL_TEAM_NAMES as _NFL_TEAM_NAMES,
+    normalize_team as _normalize_nfl_team,
+)
+from app.utils.statpal_league_rosters import (
+    MLB_TEAM_NAMES as _MLB_TEAM_NAMES,
+    NBA_TEAM_NAMES as _NBA_TEAM_NAMES,
+    NHL_TEAM_NAMES as _NHL_TEAM_NAMES,
+)
+
+_PRO_TEAM_NAMES: frozenset[str] = (
+    _NFL_TEAM_NAMES | _NBA_TEAM_NAMES | _NHL_TEAM_NAMES | _MLB_TEAM_NAMES
 )
 
 logger = logging.getLogger(__name__)
@@ -168,6 +182,54 @@ async def _enrich_events_metadata(limit: int = 50):
     return stats
 
 
+def _is_bare_mascot_suffix(candidate: Optional[str], full_name: Optional[str]) -> bool:
+    """True when ``candidate`` is a strict trailing word-boundary suffix of ``full_name``."""
+    if not candidate or not full_name:
+        return False
+    c_words = _normalize_name_canonical(candidate).split()
+    f_words = _normalize_name_canonical(full_name).split()
+    return bool(c_words) and len(c_words) < len(f_words) and f_words[-len(c_words):] == c_words
+
+
+def _is_pro_espn_team(espn_team) -> bool:
+    """True when the ESPN team is a known major-pro franchise whose mascot is unique."""
+    for field in ("display_name", "short_name"):
+        val = getattr(espn_team, field, None)
+        if not val:
+            continue
+        if _normalize_nfl_team(val) in _PRO_TEAM_NAMES:
+            return True
+        expanded = _expand_city_abbreviations(_normalize_name_canonical(val))
+        if expanded in _PRO_TEAM_NAMES:
+            return True
+    return False
+
+
+def _is_bare_mascot_hit(our_name: str, espn_name: str, espn_team) -> bool:
+    """True when ``our_name`` matches ``espn_name`` only as a bare mascot (#15647)."""
+    if not _is_bare_mascot_suffix(our_name, espn_name):
+        return False
+    espn_mascot = getattr(espn_team, "name", None)
+    espn_display = getattr(espn_team, "display_name", None)
+    norm_ours = _normalize_name_canonical(our_name)
+    if (
+        espn_mascot
+        and espn_display
+        and _normalize_name_canonical(espn_mascot) != _normalize_name_canonical(espn_display)
+    ):
+        return norm_ours == _normalize_name_canonical(espn_mascot)
+    return len(norm_ours.split()) == 1
+
+
+def _espn_name_pair_matches(our_name: str, espn_name: str, espn_team) -> bool:
+    """Match one of our team names against one ESPN variant, refusing bare-mascot-only hits on non-pro teams (#15647)."""
+    if not _canonical_names_match(our_name, espn_name):
+        return False
+    if _is_bare_mascot_hit(our_name, espn_name, espn_team) and not _is_pro_espn_team(espn_team):
+        return False
+    return True
+
+
 def _espn_names_match_any(our_names: list, espn_name: str) -> bool:
     """Check if any of our name variations match an ESPN name."""
     if not espn_name:
@@ -197,11 +259,19 @@ def get_espn_name_variants(espn_team) -> list[str]:
     name = getattr(espn_team, "name", None)
     location = getattr(espn_team, "location", None)
     # Bare mascot (`espn_team.name` when `display_name` and `location` both
-    # exist and differ from `name`, e.g. display_name="Abilene Christian Wildcats",
-    # location="Abilene Christian", name="Wildcats") must not match another
+    # exist and differ from `name`, or when `name` is a strict trailing suffix
+    # of `display_name` even with no `location`) must not match another
     # school sharing the same mascot via suffix containment (#15647).
+    is_bare_mascot = (
+        bool(display and location and name and name != display and name != location)
+        or (
+            bool(display and name)
+            and (not location or name != location)
+            and _is_bare_mascot_suffix(name, display)
+        )
+    )
     candidates = [display, short]
-    if not (display and location and name and name != display and name != location):
+    if not is_bare_mascot:
         candidates.append(name)
     candidates.append(location)
     variants = []
@@ -214,7 +284,11 @@ def get_espn_name_variants(espn_team) -> list[str]:
 def espn_team_matches(our_names: list, espn_team) -> bool:
     """Check if any of our name variations match any ESPN name variant."""
     for espn_name in get_espn_name_variants(espn_team):
-        if _espn_names_match_any(our_names, espn_name):
+        if any(
+            _espn_name_pair_matches(name, espn_name, espn_team)
+            for name in our_names
+            if name
+        ):
             return True
     return False
 
@@ -233,7 +307,7 @@ def espn_team_matches_distinctly(our_names: list, espn_team) -> bool:
             if (
                 isinstance(name, str)
                 and name
-                and _canonical_names_match(name, espn_name)
+                and _espn_name_pair_matches(name, espn_name, espn_team)
                 and not _shared_token_rivals(name, espn_name)
             ):
                 return True
