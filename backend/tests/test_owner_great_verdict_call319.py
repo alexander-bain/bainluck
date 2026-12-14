@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -436,3 +437,190 @@ def test_nightly_reading_prints_share_great_by_game_and_author():
     assert "owner great 20.0% (2/10 rated great)" in render_score(score, owner_ratings=eval_ratings)
     assert "| owner great | 20.0% (2/10 rated great) |" in render_table(reports, owner_ratings=eval_ratings)
     assert "- owner great · 20.0% (2/10 rated great)" in render_dimensions(reports, owner_ratings=eval_ratings)
+
+
+@pytest.mark.asyncio
+async def test_three_value_file_preserves_exact_master_most_traded_picker_order(tmp_path):
+    """With no 'great', liked/unrated/mixed-below-skip kinds keep exact most-traded order."""
+    p_a = "Mapleton Falcons claim district banner"
+    p_c = "Cedar Pines capture autumn trophy"
+    owner_rows = [
+        *({"h": ocr.owner_statement_hash(p_a), "topic": "Sports", "v": "good", "why": []} for _ in range(3)),
+        {"h": ocr.owner_statement_hash(p_c), "topic": "Sports", "v": "good", "why": []},
+        {"h": ocr.owner_statement_hash(p_c), "topic": "Sports", "v": "meh", "why": ["boring"]},
+    ]
+    owner_file = tmp_path / "owner_three_val.json"
+    owner_file.write_text(json.dumps({"version": "owner-card-ratings/v1", "rows": owner_rows}), encoding="utf-8")
+
+    engine, db, s = _setup_rodeo_db()
+    res_date = NOW + timedelta(days=45)
+    s.add(Sport(id=1, key="basketball_nba", name="NBA"))
+    markets = [
+        FuturesMarket(
+            id=101, source="kalshi", external_id="KX-101", name="Existing Liked", status="open",
+            market_tier=1, llm_sport_category="Sports", resolution_date=res_date, volume_24h=100.0,
+            mutually_exclusive=True,
+            market_metadata={"discover_llm": {"schema_version": 1, "topic": "Sports", "subtopic": "s_a", "archetype": "a_kind", "salience_score": 4, "entities": ["Falcons"]}},
+        ),
+        FuturesMarket(
+            id=102, source="kalshi", external_id="KX-102", name="Existing Mixed", status="open",
+            market_tier=1, llm_sport_category="Sports", resolution_date=res_date, volume_24h=90.0,
+            mutually_exclusive=True,
+            market_metadata={"discover_llm": {"schema_version": 1, "topic": "Sports", "subtopic": "s_c", "archetype": "c_kind", "salience_score": 4, "entities": ["Pines"]}},
+        ),
+    ]
+    uncarded_spec = [
+        (201, "b_kind", "s_b1", 9000.0),
+        (202, "c_kind", "s_c2", 8000.0),
+        (203, "a_kind", "s_a2", 7000.0),
+        (204, "b_kind", "s_b2", 6000.0),
+        (205, "c_kind", "s_c3", 5000.0),
+        (206, "a_kind", "s_a3", 4000.0),
+    ]
+    for mid, arch, sub, vol in uncarded_spec:
+        markets.append(
+            FuturesMarket(
+                id=mid, source="kalshi", external_id=f"KX-{mid}", name=f"Market {mid}", status="open",
+                market_tier=1, llm_sport_category="Sports", resolution_date=res_date, volume_24h=vol,
+                mutually_exclusive=True,
+                market_metadata={"discover_llm": {"schema_version": 1, "topic": "Sports", "subtopic": sub, "archetype": arch, "salience_score": 4, "entities": [f"Team{mid}"]}},
+            )
+        )
+    s.add_all(markets)
+    for mid in (101, 102, *(m for m, *_ in uncarded_spec)):
+        oid = mid * 10
+        s.add_all(
+            [
+                FuturesOutcome(id=oid, market_id=mid, external_id=f"OUT-{oid}-Y", name="Yes", current_probability=0.4, last_updated=NOW),
+                FuturesOutcome(id=oid + 1, market_id=mid, external_id=f"OUT-{oid}-N", name="No", current_probability=0.6, last_updated=NOW),
+            ]
+        )
+    s.add_all(
+        [
+            GuessRodeoCard(id=1, market_id=101, outcome_id=1010, prompt=p_a, sub="Sub.", topic="Sports", tags={"source": "machine", "archetype": "a_kind", "subtopic": "s_a", "proposer_version": 1}, active=True, version=1, created_at=NOW, updated_at=NOW),
+            GuessRodeoCard(id=2, market_id=102, outcome_id=1020, prompt=p_c, sub="Sub.", topic="Sports", tags={"source": "machine", "archetype": "c_kind", "subtopic": "s_c", "proposer_version": 1}, active=True, version=1, created_at=NOW, updated_at=NOW),
+        ]
+    )
+    s.commit()
+
+    picked_order: list[int] = []
+
+    def _fake_chat(_tag, _client, *, messages, **_kw):
+        m = re.search(r"Market (\d+)", messages[0]["content"])
+        assert m is not None, messages[0]["content"]
+        picked_order.append(int(m.group(1)))
+        payload = json.dumps(
+            {
+                "prompt": f"Fictional club {len(picked_order)} wins division",
+                "sub": "Settles next month.",
+                "sub_sources": [{"sentence": 1, "input": "resolution_date"}],
+            }
+        )
+        return SimpleNamespace(response=SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=payload))]))
+
+    with (
+        patch.object(bank_mod, "withheld_price_outcome_ids_for_markets", return_value={m: set() for m in (101, 102, *(mm for mm, *_ in uncarded_spec))}),
+        patch.object(bank_mod, "complete_chat_detailed", side_effect=_fake_chat),
+    ):
+        await bank_mod.refresh_guess_rodeo_cards_bank(
+            db,
+            now_utc=NOW,
+            client=object(),
+            max_new_cards=6,
+            min_per_topic=1,
+            min_live_cards=1,
+            stock_cards=(),
+            owner_ratings_path=owner_file,
+        )
+    assert picked_order == [201, 202, 203, 204, 205, 206]
+    engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_great_promotion_is_bounded_to_half_the_run_so_more_traded_other_kind_gets_slots(tmp_path):
+    """With 'great' present, at most 3 of 6 new cards leave most-traded order; top-traded other kinds keep slots."""
+    p_great = "Willowbrook Foxes win silver bracket"
+    owner_rows = [
+        *({"h": ocr.owner_statement_hash(p_great), "topic": "Sports", "v": "great", "why": []} for _ in range(3)),
+    ]
+    owner_file = tmp_path / "owner_with_great.json"
+    owner_file.write_text(json.dumps({"version": "owner-card-ratings/v1", "rows": owner_rows}), encoding="utf-8")
+
+    engine, db, s = _setup_rodeo_db()
+    res_date = NOW + timedelta(days=45)
+    s.add(Sport(id=1, key="basketball_nba", name="NBA"))
+    markets = [
+        FuturesMarket(
+            id=101, source="kalshi", external_id="KX-101", name="Existing Great", status="open",
+            market_tier=1, llm_sport_category="Sports", resolution_date=res_date, volume_24h=100.0,
+            mutually_exclusive=True,
+            market_metadata={"discover_llm": {"schema_version": 1, "topic": "Sports", "subtopic": "s_great", "archetype": "z_great", "salience_score": 4, "entities": ["Foxes"]}},
+        ),
+    ]
+    uncarded_spec = [
+        (301, "b_other", "s_o1", 9000.0),
+        (302, "b_other", "s_o2", 8000.0),
+        (303, "b_other", "s_o3", 7000.0),
+        (304, "b_other", "s_o4", 6000.0),
+        (401, "z_great", "s_great", 500.0),
+        (402, "z_great", "s_great", 400.0),
+        (403, "z_great", "s_great", 300.0),
+        (404, "z_great", "s_great", 200.0),
+        (405, "z_great", "s_great", 100.0),
+        (406, "z_great", "s_great", 50.0),
+    ]
+    for mid, arch, sub, vol in uncarded_spec:
+        markets.append(
+            FuturesMarket(
+                id=mid, source="kalshi", external_id=f"KX-{mid}", name=f"Market {mid}", status="open",
+                market_tier=1, llm_sport_category="Sports", resolution_date=res_date, volume_24h=vol,
+                mutually_exclusive=True,
+                market_metadata={"discover_llm": {"schema_version": 1, "topic": "Sports", "subtopic": sub, "archetype": arch, "salience_score": 4, "entities": [f"Club{mid}"]}},
+            )
+        )
+    s.add_all(markets)
+    for mid in (101, *(m for m, *_ in uncarded_spec)):
+        oid = mid * 10
+        s.add_all(
+            [
+                FuturesOutcome(id=oid, market_id=mid, external_id=f"OUT-{oid}-Y", name="Yes", current_probability=0.4, last_updated=NOW),
+                FuturesOutcome(id=oid + 1, market_id=mid, external_id=f"OUT-{oid}-N", name="No", current_probability=0.6, last_updated=NOW),
+            ]
+        )
+    s.add(
+        GuessRodeoCard(id=1, market_id=101, outcome_id=1010, prompt=p_great, sub="Sub.", topic="Sports", tags={"source": "machine", "archetype": "z_great", "subtopic": "s_great", "proposer_version": 1}, active=True, version=1, created_at=NOW, updated_at=NOW),
+    )
+    s.commit()
+
+    picked_order: list[int] = []
+
+    def _fake_chat(_tag, _client, *, messages, **_kw):
+        m = re.search(r"Market (\d+)", messages[0]["content"])
+        assert m is not None, messages[0]["content"]
+        picked_order.append(int(m.group(1)))
+        payload = json.dumps(
+            {
+                "prompt": f"Riverbend Club {len(picked_order)} takes cup",
+                "sub": "Settles next month.",
+                "sub_sources": [{"sentence": 1, "input": "resolution_date"}],
+            }
+        )
+        return SimpleNamespace(response=SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=payload))]))
+
+    with (
+        patch.object(bank_mod, "withheld_price_outcome_ids_for_markets", return_value={m: set() for m in (101, *(mm for mm, *_ in uncarded_spec))}),
+        patch.object(bank_mod, "complete_chat_detailed", side_effect=_fake_chat),
+    ):
+        await bank_mod.refresh_guess_rodeo_cards_bank(
+            db,
+            now_utc=NOW,
+            client=object(),
+            max_new_cards=6,
+            min_per_topic=1,
+            min_live_cards=1,
+            stock_cards=(),
+            owner_ratings_path=owner_file,
+        )
+    assert picked_order[:3] == [401, 402, 403]
+    assert picked_order[3:] == [301, 302, 303]
+    engine.dispose()

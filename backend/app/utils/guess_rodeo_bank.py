@@ -531,15 +531,14 @@ def _candidate_feedback_preference_key(
     topic: str,
     tags: Mapping[str, Any],
     feedback_ctx: Mapping[str, Any],
-) -> tuple[float, float, int, int]:
-    """Order liked kinds/subjects ahead of neutral/disliked ones; great outranks good."""
+) -> tuple[float, float, int]:
+    """Order least-disliked kinds/subjects ahead; when great exists, rank higher great counts first."""
     max_share, combined_share = _candidate_down_share_key(
         topic=topic, tags=tags, feedback_ctx=feedback_ctx
     )
     bucket_stats = feedback_ctx.get("bucket_stats") or {}
     topic_low = str(topic or "").strip().lower()
     sum_great = 0
-    sum_net = 0
     for dim, raw_label in (
         ("kind", tags.get("archetype")),
         ("subject", tags.get("subtopic")),
@@ -550,8 +549,7 @@ def _candidate_feedback_preference_key(
         st = bucket_stats.get((topic_low, dim, label_low))
         if st:
             sum_great += int(st.get("great") or 0)
-            sum_net += int(st.get("up") or 0) - int(st.get("down") or 0)
-    return (max_share, combined_share, -sum_great, -sum_net)
+    return (max_share, combined_share, -sum_great)
 
 
 def _is_passed_over_by_feedback(
@@ -1528,34 +1526,81 @@ async def refresh_guess_rodeo_cards_bank(
         for row in existing_rows
         if not ((row.tags or {}).get("rejected_faults") or (row.tags or {}).get("skip_reason"))
     }
-    uncarded_markets = [
-        m for m in markets if int(m.id) not in existing_card_market_ids
+    existing_markets = [
+        m for m in markets if int(m.id) in existing_card_market_ids
     ]
-    if any(
-        int(st.get("rating_count") or st.get("total") or 0) > 0
+    uncarded_entries = [
+        (idx, m)
+        for idx, m in enumerate(markets)
+        if int(m.id) not in existing_card_market_ids
+    ]
+    has_great = any(
+        int(st.get("great") or 0) > 0
         for st in (feedback_ctx.get("bucket_stats") or {}).values()
-    ):
-        def _uncarded_pref_key(m: FuturesMarket) -> tuple[float, float, int, int]:
+    )
+    great_run_cap = (
+        0
+        if max_new_cards <= 0
+        else ((max_new_cards // 2) if max_new_cards >= 2 else 1)
+    )
+    uncarded_great_queue: list[tuple[tuple[float, float, int], int, FuturesMarket]] = []
+    if has_great and great_run_cap > 0:
+        def _uncarded_pref_key(m: FuturesMarket) -> tuple[float, float, int]:
             m_outcomes = outcomes_by_market.get(int(m.id), ())
             prof = get_discover_llm_view(
                 m.market_metadata, outcome_names=[o.name for o in m_outcomes]
             )
             m_topic = rodeo_topic(prof)
             if not m_topic or not prof:
-                return (0.0, 0.0, 0, 0)
+                return (0.0, 0.0, 0)
             return _candidate_feedback_preference_key(
                 topic=m_topic,
                 tags=_card_tags_from_profile(prof),
                 feedback_ctx=feedback_ctx,
             )
 
-        uncarded_markets.sort(key=_uncarded_pref_key)
+        uncarded_great_queue = sorted(
+            (
+                (pref, idx, m)
+                for idx, m in uncarded_entries
+                if (pref := _uncarded_pref_key(m)) < (0.0, 0.0, 0)
+            ),
+            key=lambda item: (item[0], item[1]),
+        )
 
-    ordered_markets = [
-        m for m in markets if int(m.id) in existing_card_market_ids
-    ] + uncarded_markets
+    picker_state = {"great_promoted_new": 0}
+    great_mids = {int(m.id) for _, _, m in uncarded_great_queue}
+    non_great_entries = [
+        (idx, m) for idx, m in uncarded_entries if int(m.id) not in great_mids
+    ]
+    earliest_non_great_idx = non_great_entries[0][0] if non_great_entries else None
 
-    for market in ordered_markets:
+    def _iter_ordered_markets():
+        for m in existing_markets:
+            yield m, False
+        if not uncarded_great_queue:
+            for _, m in uncarded_entries:
+                yield m, False
+            return
+        yielded_mids: set[int] = set()
+        for _pref, g_idx, g_m in uncarded_great_queue:
+            if picker_state["great_promoted_new"] >= great_run_cap:
+                break
+            g_mid = int(g_m.id)
+            if g_mid in yielded_mids:
+                continue
+            yielded_mids.add(g_mid)
+            promoted = (
+                earliest_non_great_idx is not None and g_idx > earliest_non_great_idx
+            )
+            yield g_m, promoted
+        for _, m in uncarded_entries:
+            m_mid = int(m.id)
+            if m_mid not in yielded_mids:
+                yielded_mids.add(m_mid)
+                yield m, False
+
+    for market, current_market_is_promoted in _iter_ordered_markets():
         mid = int(market.id)
         if mid in owner_good_kept_market_ids:
             continue
@@ -1794,6 +1839,8 @@ async def refresh_guess_rodeo_cards_bank(
             seen_groups.add(group_key)
         if canonical_key:
             seen_canonical_keys.add(canonical_key)
+        if current_market_is_promoted:
+            picker_state["great_promoted_new"] += 1
         new_by_topic[topic].append(
             {
                 "market": market,
