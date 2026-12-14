@@ -23015,6 +23015,76 @@ async def _cached_live_detail_is_stale(
     return True, "rebuilt"
 
 
+async def _check_event_has_price_history(
+    db: AsyncSession,
+    series_event_ids: Sequence[int],
+    *,
+    latest_raw_snapshots: Sequence[Any] = (),
+) -> bool:
+    """Return True iff the event (or its folded twins) has any non-null price or win-prob point."""
+    for snap in latest_raw_snapshots:
+        if (
+            getattr(snap, "home_win_probability", None) is not None
+            or getattr(snap, "away_win_probability", None) is not None
+            or getattr(snap, "home_moneyline", None) is not None
+            or getattr(snap, "away_moneyline", None) is not None
+            or getattr(snap, "home_spread", None) is not None
+            or getattr(snap, "over_under", None) is not None
+        ):
+            return True
+
+    ids: list[int] = []
+    seen: set[int] = set()
+    for raw_id in series_event_ids:
+        if raw_id is None:
+            continue
+        eid = int(raw_id)
+        if eid not in seen:
+            seen.add(eid)
+            ids.append(eid)
+    if not ids:
+        return False
+
+    from app.models.models import WinProbSnapshot
+
+    odds_cond = or_(
+        *(
+            exists().where(
+                OddsSnapshot.event_id == eid,
+                or_(
+                    OddsSnapshot.home_win_probability.isnot(None),
+                    OddsSnapshot.away_win_probability.isnot(None),
+                    OddsSnapshot.home_moneyline.isnot(None),
+                    OddsSnapshot.away_moneyline.isnot(None),
+                    OddsSnapshot.home_spread.isnot(None),
+                    OddsSnapshot.over_under.isnot(None),
+                ),
+            )
+            for eid in ids
+        )
+    )
+    wp_cond = or_(
+        *(
+            exists().where(
+                WinProbSnapshot.event_id == eid,
+                or_(
+                    WinProbSnapshot.home_win_probability.isnot(None),
+                    WinProbSnapshot.away_win_probability.isnot(None),
+                ),
+            )
+            for eid in ids
+        )
+    )
+    try:
+        res = await db.execute(select(or_(odds_cond, wp_cond)))
+    except StopAsyncIteration:
+        return False
+    scalars = getattr(res, "scalars", None)
+    if callable(scalars):
+        return bool(scalars().first())
+    return bool(res.scalar_one_or_none())
+
+
 @router.get("/{event_id}")
 async def get_event(
     event_id: int,
@@ -23897,6 +23967,11 @@ async def get_event(
         )
     )
     response.update(_state_read_window)
+    response["has_price_history"] = await _check_event_has_price_history(
+        db,
+        (event.id, *(_unified_ev.absorbed_ids or ())),
+        latest_raw_snapshots=_latest_rows,
+    )
 
     # Q050: cache under the id the caller ASKED FOR as well as the one we
     # served. `event_id` is rebound above when a duplicate resolves, so caching
