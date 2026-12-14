@@ -101,6 +101,8 @@ def test_our_bare_mascot_alone_does_not_match_school_but_matches_pro_team():
     assert espn_team_matches(["Boston"], celtics) is True
     assert espn_team_matches(["Boston Celtics"], celtics) is True
 
-    # Single-name club still matches
+    # Single-name or place-name club still matches
     arsenal = _espn_team("Arsenal", "Arsenal", "Arsenal", None)
     assert espn_team_matches(["Arsenal"], arsenal) is True
+    san_luis = _espn_team("Atlético de San Luis", "Atlético de San Luis", "Atlético de San Luis", None)
+    assert espn_team_matches(["San Luis"], san_luis) is True

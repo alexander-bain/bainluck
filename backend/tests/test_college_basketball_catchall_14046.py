@@ -120,7 +120,7 @@ async def test_pregame_slate_supplies_college_fixtures_with_authoritative_starts
             ("Radford Highlanders", "1005-home"),
         )
     )
-    _shadow(session, catch_all, home="VU of Lynchburg Dragons", away="Radford Highlanders")
+    _shadow(session, catch_all, home="Virginia Lynchburg Dragons", away="Radford Highlanders")
     session.commit()
 
     def espn_game(key, home_name, away_name, *, status="pre", time_valid=True, away_mascot=None):

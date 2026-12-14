@@ -205,11 +205,27 @@ def _is_pro_espn_team(espn_team) -> bool:
     return False
 
 
+def _is_bare_mascot_hit(our_name: str, espn_name: str, espn_team) -> bool:
+    """True when ``our_name`` matches ``espn_name`` only as a bare mascot (#15647)."""
+    if not _is_bare_mascot_suffix(our_name, espn_name):
+        return False
+    espn_mascot = getattr(espn_team, "name", None)
+    espn_display = getattr(espn_team, "display_name", None)
+    norm_ours = _normalize_name_canonical(our_name)
+    if (
+        espn_mascot
+        and espn_display
+        and _normalize_name_canonical(espn_mascot) != _normalize_name_canonical(espn_display)
+    ):
+        return norm_ours == _normalize_name_canonical(espn_mascot)
+    return len(norm_ours.split()) == 1
+
+
 def _espn_name_pair_matches(our_name: str, espn_name: str, espn_team) -> bool:
     """Match one of our team names against one ESPN variant, refusing bare-mascot-only hits on non-pro teams (#15647)."""
     if not _canonical_names_match(our_name, espn_name):
         return False
-    if _is_bare_mascot_suffix(our_name, espn_name) and not _is_pro_espn_team(espn_team):
+    if _is_bare_mascot_hit(our_name, espn_name, espn_team) and not _is_pro_espn_team(espn_team):
         return False
     return True
 
