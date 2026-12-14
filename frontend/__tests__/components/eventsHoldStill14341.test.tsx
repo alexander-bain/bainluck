@@ -50,4 +50,11 @@ describe("#14341: /events/[id] holds still on load", () => {
     expect(PAGE_SOURCE).toContain("belowHeroChunksReady && gameMarketsReady");
     expect(PAGE_SOURCE).toContain("gameMarketsReady && event.sport");
   });
+
+  it("shows a quiet below-hero placeholder while sections wait to mount", () => {
+    expect(PAGE_SOURCE).toContain('data-testid="event-below-hero-placeholder"');
+    expect(PAGE_SOURCE).toContain('aria-label="Loading more details"');
+    expect(PAGE_SOURCE).toContain("bg-surface-card");
+    expect(PAGE_SOURCE).toContain("bg-surface-elevated");
+  });
 });

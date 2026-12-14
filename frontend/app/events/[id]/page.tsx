@@ -3602,7 +3602,7 @@ export default function EventPage({ params }: EventPageProps) {
       </div>
 
       <div className="empty:hidden max-lg:order-2 space-y-3 min-w-0" data-testid="event-featured-projection">
-      {belowHeroReady && (
+      {belowHeroReady ? (
       <>
       {/* #10539: projected final points replaces the Score Differential card when — and only when —
           the page's one decision admits it. Every refusal keeps the differential, and a projection
@@ -3625,6 +3625,17 @@ export default function EventPage({ params }: EventPageProps) {
       <FinalGameWinnerQuote quote={servedGameMarkets?.open_winner_quote}
         eventId={event.id} finished={isFinished} closedIds={servedGameMarkets?.closed_winner_market_ids} />
       </>
+      ) : (
+        <div
+          className="animate-pulse rounded-xl border border-surface-border bg-surface-card p-4 space-y-2.5"
+          data-testid="event-below-hero-placeholder"
+          aria-busy="true"
+          aria-label="Loading more details"
+        >
+          <div className="h-4 w-36 rounded bg-surface-elevated" />
+          <div className="h-3 w-52 rounded bg-surface-elevated" />
+          <div className="h-16 w-full rounded-lg bg-surface-elevated" />
+        </div>
       )}
       </div>
       </div>
