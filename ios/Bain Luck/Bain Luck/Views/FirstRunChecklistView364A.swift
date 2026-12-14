@@ -371,13 +371,11 @@ struct FirstRunChecklistView364A: View {
                             .multilineTextAlignment(.leading)
                             .fixedSize(horizontal: false, vertical: true)
 
-                        if let note = mutedNote ?? preview?.subtitle, !note.isEmpty {
-                            Text(note)
-                                .font(.caption)
-                                .foregroundStyle(isRowLit && row == .syncDevices ? DS.blueReadable : DS.textSecondaryReadable)
-                                .multilineTextAlignment(.leading)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
+                        reservedSubtitleView(
+                            row: row,
+                            note: mutedNote ?? preview?.subtitle,
+                            noteColor: isRowLit && row == .syncDevices ? DS.blueReadable : DS.textSecondaryReadable
+                        )
 
                         if let badgePillText {
                             Text(badgePillText)
@@ -408,6 +406,7 @@ struct FirstRunChecklistView364A: View {
                                 .layoutPriority(1)
 
                             rowSubtitleAndBadge(
+                                row: row,
                                 note: mutedNote ?? preview?.subtitle,
                                 badgePillText: badgePillText,
                                 isSyncHighlighted: isRowLit && row == .syncDevices
@@ -432,6 +431,7 @@ struct FirstRunChecklistView364A: View {
 
     @ViewBuilder
     private func rowSubtitleAndBadge(
+        row: FirstRunChecklistRowID364A,
         note: String?,
         badgePillText: String?,
         isSyncHighlighted: Bool
@@ -468,12 +468,53 @@ struct FirstRunChecklistView364A: View {
             } else {
                 badgePill
             }
-        } else if let note, !note.isEmpty {
-            Text(note)
-                .font(.caption)
-                .foregroundStyle(noteColor)
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            reservedSubtitleView(row: row, note: note, noteColor: noteColor)
+        }
+    }
+
+    /// Reserves the loaded subtitle line height from frame 1 so delayed `rowPreviews` arrival
+    /// never shifts checklist rows at default or accessibility sizes (#14341).
+    @ViewBuilder
+    private func reservedSubtitleView(
+        row: FirstRunChecklistRowID364A,
+        note: String?,
+        noteColor: Color
+    ) -> some View {
+        let hasNote = note.map { !$0.isEmpty } ?? false
+        if row != .syncDevices || hasNote {
+            ZStack(alignment: .topLeading) {
+                if row != .syncDevices {
+                    Text(reservedSubtitleSample(for: row))
+                        .font(.caption)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .hidden()
+                        .accessibilityHidden(true)
+                }
+                if let note, !note.isEmpty {
+                    Text(note)
+                        .font(.caption)
+                        .foregroundStyle(noteColor)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    private func reservedSubtitleSample(for row: FirstRunChecklistRowID364A) -> String {
+        switch row {
+        case .lookUp:
+            return "No account needed \u{00B7} games, awards & elections"
+        case .follow:
+            return "Boston Celtics tonight 68% \u{00B7} teams & topics"
+        case .exploreSets:
+            return "Harbor League Finals 44% to win"
+        case .syncDevices:
+            return "Follow something first"
+        case .alerts:
+            return "Detroit Lions tonight 71% \u{00B7} alerts"
         }
     }
 
