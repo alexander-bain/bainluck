@@ -84,9 +84,10 @@ def test_rodeo_pair_batch_is_blind_has_no_writer_leaks_and_meets_size() -> None:
     spec = UNIFIED_LABEL_BATCHES["label-rodeo-pair-v1"]
     assert spec["surface"] == SURFACE_LABEL_TRIAGE
     assert spec["question_kind"] == "keep_fix_drop"
-    assert len(spec["examples"]) == 5
+    assert spec["examples"] == []
 
     payload = build_batch_payload("label-rodeo-pair-v1")
+    assert payload["examples"] == []
     items = payload["items"]
     assert len(items) == 31
 
@@ -173,11 +174,13 @@ async def test_rodeo_pair_batch_grades_store_on_existing_ranking_grades(monkeypa
             assert r_list.status_code == 200
             by_id = {b["batch_id"]: b for b in r_list.json()["batches"]}
             assert by_id["label-rodeo-pair-v1"]["total_items"] == 31
+            assert by_id["label-rodeo-pair-v1"]["example_count"] == 0
 
             r_batch = await client.get(
                 "/api/admin/ranking/label/batch/label-rodeo-pair-v1", headers=headers
             )
             assert r_batch.status_code == 200
+            assert r_batch.json()["examples"] == []
             first_item = r_batch.json()["items"][0]
 
             r_ans = await client.post(
@@ -279,3 +282,58 @@ def test_rodeo_head_to_head_schedule_series_and_random_seed_guards() -> None:
         exclude_series=set(),
     )
     assert [c["market_id"] for c in kept] == [103]
+
+
+def test_rodeo_card_batches_carry_no_discover_practice_examples() -> None:
+    """Call 369: owner-graded Rodeo batches carry no Discover practice set."""
+    from app.utils.unified_labeling import (
+        _TRIAGE_EXAMPLES,
+        _is_rodeo_card_batch,
+        list_batches_payload,
+    )
+
+    batches_by_id = {b["batch_id"]: b for b in list_batches_payload()}
+    for batch_id, spec in UNIFIED_LABEL_BATCHES.items():
+        if _is_rodeo_card_batch(spec):
+            assert spec.get("examples") == [], f"{batch_id} must define empty examples"
+            payload = build_batch_payload(batch_id)
+            assert payload["examples"] == [], f"{batch_id} leaked practice examples"
+            assert batches_by_id[batch_id]["example_count"] == 0
+
+    # Part two (or any Rodeo-card batch without an explicit examples list) must
+    # not fall back to the Discover triage practice examples by surface.
+    part2_spec = {
+        "batch_id": "label-rodeo-pair-v2",
+        "surface": SURFACE_LABEL_TRIAGE,
+        "question_kind": "keep_fix_drop",
+        "title": "Rodeo card check",
+        "short_label": "Rodeo cards",
+        "intro": "Part two blind check",
+        "instructions": ["Keep", "Fix", "Drop"],
+        "choices": UNIFIED_LABEL_BATCHES["label-rodeo-pair-v1"]["choices"],
+        "custom_mixer": "sequential",
+        "skip_category_filter": True,
+        "real_items": [
+            {
+                "item_key": "rh2h-part2-001",
+                "prompt": "Sample Rodeo item",
+                "card": {
+                    "category": "Rodeo · Sports",
+                    "headline": "Synthetic headline",
+                    "title": "Synthetic prompt",
+                    "source": "",
+                    "issue_context": "",
+                    "what_to_check": "Check wording.",
+                    "preview_rows": [{"label": "Yes", "value": "50%"}],
+                },
+            }
+        ],
+    }
+    part2_payload = build_batch_payload("label-rodeo-pair-v2", spec_override=part2_spec)
+    assert part2_payload["examples"] == []
+    part2_summary = list_batches_payload(extra_specs=[part2_spec])
+    part2_meta = next(b for b in part2_summary if b["batch_id"] == "label-rodeo-pair-v2")
+    assert part2_meta["example_count"] == 0
+
+    # Discover batch still keeps its 5 practice examples.
+    assert len(build_batch_payload("label-triage-v1")["examples"]) == len(_TRIAGE_EXAMPLES) == 5

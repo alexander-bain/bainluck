@@ -64,7 +64,7 @@
     {
       "batch_id": "label-rodeo-pair-v1",
       "completed_count": 0,
-      "example_count": 5,
+      "example_count": 0,
       "intro": "Decide if each Rodeo card is clear, accurate, and fun for players as-is, needs a wording fix, or should be dropped.",
       "question_kind": "keep_fix_drop",
       "short_label": "Rodeo cards",
