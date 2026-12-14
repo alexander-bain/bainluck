@@ -68,7 +68,12 @@ final class SearchViewModel: ObservableObject {
 
     init(
         searchFetch: @escaping SearchFetching = { query, sport in
-            try await APIClient.shared.fetchSearch(query: query, sport: sport)
+            let forceFresh = NumberSearchShortcuts15578.isNumberSearchQuery(query)
+            return try await APIClient.shared.fetchSearch(
+                query: query,
+                sport: sport,
+                requiresNetwork: forceFresh
+            )
         },
         trendingFetch: @escaping TrendingFetching = {
             try await APIClient.shared.fetchTrendingSearches()

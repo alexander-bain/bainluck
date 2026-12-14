@@ -313,6 +313,9 @@ describe("#15594 — ChanceGame signed-in stats & public board badge integration
     expect(funVoteIndexBefore).toBeGreaterThan(-1);
     expect(checkInIndexBefore).toBeGreaterThan(funVoteIndexBefore);
     expect(host.querySelector('[data-testid="signed-in-stats"]')).toBeNull();
+    const loadingStatsEl = host.querySelector('[data-testid="signed-in-stats-loading"]') as HTMLElement;
+    expect(loadingStatsEl).not.toBeNull();
+    expect(loadingStatsEl.className).toContain("h-[280px]");
 
     await act(async () => {
       resolveStats(
@@ -335,8 +338,9 @@ describe("#15594 — ChanceGame signed-in stats & public board badge integration
 
     const childrenAfter = Array.from(resultsEl.children);
     const funVoteEl = host.querySelector('[data-testid="fun-vote"]') as HTMLElement;
-    const checkInEl = host.querySelector('[data-testid="daily-check-in"]') as HTMLElement;
     const statsEl = host.querySelector('[data-testid="signed-in-stats"]') as HTMLElement;
+    const yourCardsEl = host.querySelector('[data-testid="your-cards-panel"]') as HTMLElement;
+    const comeBackEl = host.querySelector('[data-testid="come-back-ask-card"]') as HTMLElement;
     const funVoteIndexAfter = childrenAfter.findIndex((el) =>
       el.querySelector('[data-testid="fun-vote"]') || el.getAttribute("data-testid") === "fun-vote",
     );
@@ -351,11 +355,236 @@ describe("#15594 — ChanceGame signed-in stats & public board badge integration
     expect(siblingsAfterFunVote).toEqual(siblingsBeforeFunVote);
     expect(funVoteIndexAfter).toBe(funVoteIndexBefore);
     expect(checkInIndexAfter).toBe(checkInIndexBefore);
+    expect(statsEl.className).toContain("h-[280px]");
     expect(
-      Boolean(checkInEl.compareDocumentPosition(statsEl) & Node.DOCUMENT_POSITION_FOLLOWING),
+      Boolean(yourCardsEl.compareDocumentPosition(statsEl) & Node.DOCUMENT_POSITION_FOLLOWING),
     ).toBe(true);
     expect(
-      Boolean(funVoteEl.compareDocumentPosition(statsEl) & Node.DOCUMENT_POSITION_FOLLOWING),
+      Boolean(statsEl.compareDocumentPosition(comeBackEl) & Node.DOCUMENT_POSITION_FOLLOWING),
     ).toBe(true);
+    expect(
+      Boolean(statsEl.compareDocumentPosition(funVoteEl) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+  });
+
+  it("chooses first paint from remembered sign-in state and corrects wrong guesses once for subsequent loads", async () => {
+    seedFinishedLocalDaily(DAY_TEST.id);
+    window.localStorage.removeItem("bainluck_guess_last_auth_v1");
+
+    const fetchMock = jest.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/guess/me/stats")) {
+        return mockJsonResponse(200, {
+          available: true,
+          error: null,
+          days_played: 3,
+          current_streak: 3,
+          best_streak: 3,
+          best_score: 210,
+          average_score: 190,
+          accuracy_by_topic: {
+            Sports: { hits: 9, cards: 10, earned_points: 180, max_points: 200, accuracy: 0.9 },
+          },
+          recent_plays: [{ day: "2025-11-15", score: 210, correct_count: 11 }],
+        });
+      }
+      if (url.includes("/api/guess/board")) {
+        return mockJsonResponse(200, {
+          day: DAY_TEST.id,
+          total_count: 1,
+          page: 1,
+          page_size: 25,
+          entries: [],
+          pure_luck: null,
+        });
+      }
+      return mockJsonResponse(200, {});
+    });
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    // 1. Signed out, nothing remembered, auth loading -> draws compact ask right away, no 280px hole or 20px streak row.
+    mockAuthState = {
+      ...mockAuthState,
+      isLoading: true,
+      isAuthenticated: false,
+    };
+    await act(async () => {
+      root.render(<ChanceGame pack={DAY_TEST} isToday={false} />);
+    });
+    await waitForCondition(() => host.querySelector('[data-testid="fun-vote"]') !== null);
+    const askLoading = host.querySelector('[data-testid="results-sign-in-ask"]') as HTMLElement;
+    expect(askLoading).not.toBeNull();
+    expect(askLoading.className).toContain("space-y-3");
+    expect(askLoading.className).not.toContain("h-[280px]");
+    expect(host.querySelector('[data-testid="account-streak-slot"]')).toBeNull();
+
+    // Settling signed out keeps the exact compact ask & writes "out".
+    mockAuthState = { ...mockAuthState, isLoading: false, isAuthenticated: false };
+    await act(async () => {
+      root.render(<ChanceGame pack={DAY_TEST} isToday={false} />);
+    });
+    const askSettled = host.querySelector('[data-testid="results-sign-in-ask"]') as HTMLElement;
+    expect(askSettled.className).not.toContain("h-[280px]");
+    expect(host.querySelector('[data-testid="account-streak-slot"]')).toBeNull();
+    expect(window.localStorage.getItem("bainluck_guess_last_auth_v1")).toBe("out");
+
+    // 2. Wrong guess (out -> settles signed in) updates once and writes "in" for the next load.
+    mockAuthState = {
+      ...mockAuthState,
+      isLoading: false,
+      isAuthenticated: true,
+      user: { uid: "uid-maya", displayName: "Maya" },
+      getToken: jest.fn(async () => "tok-maya"),
+    };
+    await act(async () => {
+      root.render(<ChanceGame pack={DAY_TEST} isToday={false} />);
+    });
+    await waitForCondition(() => host.querySelector('[data-testid="signed-in-stats"]') !== null);
+    expect(host.querySelector('[data-testid="signed-in-stats"]')?.className).toContain("h-[280px]");
+    expect(host.querySelector('[data-testid="account-streak-slot"]')).not.toBeNull();
+    expect(window.localStorage.getItem("bainluck_guess_last_auth_v1")).toBe("in");
+
+    // 3. Second load while signed-in is remembered + auth delayed -> holds 280px + 20px streak row before auth resolves.
+    await act(async () => {
+      root.unmount();
+    });
+    root = createRoot(host);
+    mockAuthState = { ...mockAuthState, isLoading: true, isAuthenticated: false, user: null };
+    await act(async () => {
+      root.render(<ChanceGame pack={DAY_TEST} isToday={false} />);
+    });
+    await waitForCondition(() => host.querySelector('[data-testid="signed-in-stats-loading"]') !== null);
+    expect(host.querySelector('[data-testid="signed-in-stats-loading"]')?.className).toContain("h-[280px]");
+    expect(host.querySelector('[data-testid="account-streak-slot"]')).not.toBeNull();
+
+    // Settling signed in holds the same 280px + 20px slots.
+    mockAuthState = {
+      ...mockAuthState,
+      isLoading: false,
+      isAuthenticated: true,
+      user: { uid: "uid-maya", displayName: "Maya" },
+      getToken: jest.fn(async () => "tok-maya"),
+    };
+    await act(async () => {
+      root.render(<ChanceGame pack={DAY_TEST} isToday={false} />);
+    });
+    await waitForCondition(() => host.querySelector('[data-testid="signed-in-stats"]') !== null);
+    expect(host.querySelector('[data-testid="signed-in-stats"]')?.className).toContain("h-[280px]");
+    expect(host.querySelector('[data-testid="account-streak-slot"]')).not.toBeNull();
+
+    // 4. Wrong guess the other way (in -> settles signed out) flips back to "out", and next load holds compact ask with 0 hole.
+    await act(async () => {
+      root.unmount();
+    });
+    root = createRoot(host);
+    mockAuthState = { ...mockAuthState, isLoading: false, isAuthenticated: false, user: null };
+    await act(async () => {
+      root.render(<ChanceGame pack={DAY_TEST} isToday={false} />);
+    });
+    await waitForCondition(() => host.querySelector('[data-testid="results-sign-in-ask"]') !== null);
+    expect(window.localStorage.getItem("bainluck_guess_last_auth_v1")).toBe("out");
+    expect(host.querySelector('[data-testid="account-streak-slot"]')).toBeNull();
+
+    await act(async () => {
+      root.unmount();
+    });
+    root = createRoot(host);
+    mockAuthState = { ...mockAuthState, isLoading: true, isAuthenticated: false };
+    await act(async () => {
+      root.render(<ChanceGame pack={DAY_TEST} isToday={false} />);
+    });
+    await waitForCondition(() => host.querySelector('[data-testid="results-sign-in-ask"]') !== null);
+    expect(host.querySelector('[data-testid="results-sign-in-ask"]')?.className).not.toContain("h-[280px]");
+    expect(host.querySelector('[data-testid="account-streak-slot"]')).toBeNull();
+  });
+
+  it("keeps the sign-in ask with 'this game's' on legacy packs when signed out and skips stats", async () => {
+    const legacyTiny: GamePack = {
+      ...DAY_TEST,
+      id: "legacy-s5-test",
+      perRound: 1,
+      steps: [DAY_TEST.steps[0]],
+      cards: [DAY_TEST.cards[0]],
+    };
+    saveBetCheckAnswer("no");
+    mockAuthState = {
+      ...mockAuthState,
+      isLoading: false,
+      isAuthenticated: false,
+    };
+    const fetchMock = jest.fn(async () => mockJsonResponse(200, {}));
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    await act(async () => {
+      root.render(<ChanceGame pack={legacyTiny} isLegacyPack={true} isToday={false} autoStartFromDoor />);
+    });
+    await waitForCondition(() => host.querySelector('[data-testid="lock-button"]') !== null);
+    const tapZero = host.querySelector('[data-testid="tap-0"]') as HTMLButtonElement | null;
+    if (tapZero) {
+      await act(async () => {
+        tapZero.click();
+      });
+    }
+    await act(async () => {
+      (host.querySelector('[data-testid="lock-button"]') as HTMLButtonElement).click();
+    });
+    const nextBtn = host.querySelector('[data-testid="next-button"]') as HTMLButtonElement | null;
+    if (nextBtn) {
+      await act(async () => {
+        nextBtn.click();
+      });
+    }
+    const roundBtn = host.querySelector('[data-testid="round-button"]') as HTMLButtonElement | null;
+    if (roundBtn) {
+      await act(async () => {
+        roundBtn.click();
+      });
+    }
+    await waitForCondition(() => host.querySelector('[data-testid="results"]') !== null);
+
+    expect(host.querySelector('[data-testid="results-sign-in-profile-line"]')?.textContent).toBe(
+      "Add this game's answers to your profile. Free.",
+    );
+    expect(host.querySelector('[data-testid="signed-in-stats-loading"]')).toBeNull();
+  });
+
+  it("renders nothing for legacy packs while auth loads or when signed in so no stats or empty slot shifts", async () => {
+    const legacyTiny: GamePack = {
+      ...DAY_TEST,
+      id: "legacy-s5-auth",
+      perRound: 1,
+      steps: [DAY_TEST.steps[0]],
+      cards: [DAY_TEST.cards[0]],
+    };
+    saveBetCheckAnswer("no");
+    mockAuthState = {
+      ...mockAuthState,
+      isLoading: true,
+      isAuthenticated: false,
+    };
+    global.fetch = jest.fn(async () => mockJsonResponse(200, {})) as unknown as typeof fetch;
+
+    await act(async () => {
+      root.render(<ChanceGame pack={legacyTiny} isLegacyPack={true} isToday={false} autoStartFromDoor />);
+    });
+    await waitForCondition(() => host.querySelector('[data-testid="lock-button"]') !== null);
+    const tapZero = host.querySelector('[data-testid="tap-0"]') as HTMLButtonElement | null;
+    if (tapZero) {
+      await act(async () => {
+        tapZero.click();
+      });
+    }
+    await act(async () => {
+      (host.querySelector('[data-testid="lock-button"]') as HTMLButtonElement).click();
+    });
+    const nextBtn = host.querySelector('[data-testid="next-button"]') as HTMLButtonElement | null;
+    if (nextBtn) {
+      await act(async () => {
+        nextBtn.click();
+      });
+    }
+    await waitForCondition(() => host.querySelector('[data-testid="results"]') !== null);
+    expect(host.querySelector('[data-testid="signed-in-stats-loading"]')).toBeNull();
+    expect(host.querySelector('[data-testid="results-sign-in-ask"]')).toBeNull();
   });
 });

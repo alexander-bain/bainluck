@@ -163,6 +163,26 @@ struct NativeFuturesDiscoverCard: View {
         sportCategoryDisplayName(data.sportName ?? data.llmSportCategory).uppercased()
     }
 
+    private var isSettledMarket: Bool {
+        DiscoverPriceRefresh.marketIsResolved(data)
+    }
+
+    private var isWithheldMarket: Bool {
+        !isSettledMarket && data.isProbabilityWithheld
+    }
+
+    private var settledWinnerName: String? {
+        if let winner = data.winner?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !winner.isEmpty {
+            return winner
+        }
+        if let winningRow = data.topOutcomes?.first(where: { $0.isWinner == true }) {
+            let trimmed = winningRow.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return nil
+    }
+
     private var leader: FeedFuturesOutcome? {
         data.topOutcomes?.first
     }
@@ -195,6 +215,9 @@ struct NativeFuturesDiscoverCard: View {
     /// `hookDescription` is still the last rung; it is applied there, not here.
     /// Kept as a trim-and-nil so a whitespace-only caption cannot reserve a line.
     private var contextText: String? {
+        if isWithheldMarket || isSettledMarket {
+            return nil
+        }
         let caption = DiscoverCaption.firstMeaningful(
             [data.withdrawnProbabilityNotice, feedContext, data.hookDescription]
         )
@@ -292,17 +315,29 @@ struct NativeFuturesDiscoverCard: View {
                     .padding(.vertical, 4)
                     .background(.black.opacity(0.24), in: Capsule())
 
-                if dynamicTypeSize.isAccessibilitySize && isTrending(data) {
+                let showTrendingBadge = isTrending(data) && !isSettledMarket && !isWithheldMarket
+                if dynamicTypeSize.isAccessibilitySize && (showTrendingBadge || isSettledMarket) {
                     VStack(alignment: .leading, spacing: 6) {
                         categoryChip
-                        Label("Trending", systemImage: "flame.fill")
-                            .font(.system(size: min(chipFontSizeAX, 17), weight: .heavy))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.7)
-                            .foregroundStyle(.orange)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(.black.opacity(0.24), in: Capsule())
+                        if isSettledMarket {
+                            Text("Settled")
+                                .font(.system(size: min(chipFontSizeAX, 17), weight: .heavy))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(.black.opacity(0.28), in: Capsule())
+                        } else if showTrendingBadge {
+                            Label("Trending", systemImage: "flame.fill")
+                                .font(.system(size: min(chipFontSizeAX, 17), weight: .heavy))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                                .foregroundStyle(.orange)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(.black.opacity(0.24), in: Capsule())
+                        }
                     }
                 } else {
                     HStack {
@@ -310,7 +345,20 @@ struct NativeFuturesDiscoverCard: View {
 
                         Spacer()
 
-                        if isTrending(data) {
+                        if isSettledMarket {
+                            Text("Settled")
+                                .font(
+                                    dynamicTypeSize.isAccessibilitySize
+                                        ? .system(size: min(chipFontSizeAX, 17), weight: .heavy)
+                                        : .caption2.weight(.heavy)
+                                )
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(.black.opacity(0.28), in: Capsule())
+                        } else if showTrendingBadge {
                             Label("Trending", systemImage: "flame.fill")
                                 .font(
                                     dynamicTypeSize.isAccessibilitySize
@@ -329,7 +377,55 @@ struct NativeFuturesDiscoverCard: View {
 
                 Spacer(minLength: 16)
 
-                if let leader {
+                if isWithheldMarket {
+                    Text(EventAtlasStates11666.noRecentPrice)
+                        .font(
+                            dynamicTypeSize.isAccessibilitySize
+                                ? .system(size: min(heroUnitSizeAX, 24), weight: .bold)
+                                : .title3.weight(.bold)
+                        )
+                        .foregroundStyle(.white)
+                        .shadow(color: .black.opacity(0.25), radius: 8, x: 0, y: 3)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if isSettledMarket {
+                    if let winnerName = settledWinnerName {
+                        Text(OutcomeVerdict.won.label)
+                            .font(.system(size: min(resolvedHeroNumeralSize, 40), weight: .black))
+                            .foregroundStyle(.white)
+                            .shadow(color: .black.opacity(0.25), radius: 8, x: 0, y: 3)
+                        Text(winnerName)
+                            .font(.headline.weight(.bold))
+                            .foregroundStyle(.white.opacity(0.92))
+                            .lineLimit((dynamicTypeSize.isAccessibilitySize || isNarrowTwoColumn) ? nil : 3)
+                            .minimumScaleFactor(0.92)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if let leader {
+                        let heroVerdict = FuturesRungDisplay.verdict(
+                            isWinner: leader.isWinner,
+                            resolutionSource: leader.resolutionSource,
+                            marketResolved: true
+                        )
+                        Text(heroVerdict?.label ?? "Settled")
+                            .font(.system(size: min(resolvedHeroNumeralSize, 40), weight: .black))
+                            .foregroundStyle(.white)
+                            .shadow(color: .black.opacity(0.25), radius: 8, x: 0, y: 3)
+                        Text(leader.name)
+                            .font(.headline.weight(.bold))
+                            .foregroundStyle(.white.opacity(0.92))
+                            .lineLimit((dynamicTypeSize.isAccessibilitySize || isNarrowTwoColumn) ? nil : 3)
+                            .minimumScaleFactor(0.92)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        Text("Settled")
+                            .font(.system(size: min(resolvedHeroNumeralSize, 40), weight: .black))
+                            .foregroundStyle(.white)
+                            .shadow(color: .black.opacity(0.25), radius: 8, x: 0, y: 3)
+                        Text(EventAtlasStates11666.resultNotConfirmed)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.9))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                } else if let leader {
                     let isResolved = data.status == "resolved"
                     let heroVerdict = FuturesRungDisplay.verdict(
                         isWinner: leader.isWinner,
@@ -463,7 +559,16 @@ struct NativeFuturesDiscoverCard: View {
                     )
                 }
 
-                if let outcomes = data.topOutcomes, outcomes.count > 1 {
+                if !isWithheldMarket,
+                   let outcomes = data.topOutcomes,
+                   outcomes.count > 1,
+                   (!isSettledMarket || outcomes.contains(where: {
+                       FuturesRungDisplay.verdict(
+                           isWinner: $0.isWinner,
+                           resolutionSource: $0.resolutionSource,
+                           marketResolved: true
+                       ) != nil
+                   })) {
                     let percents = renderedPercents
                     let orderedRows: [(originalIndex: Int, outcome: FeedFuturesOutcome, isLeader: Bool)] = {
                         if let numerical = NumericalMarketScaleOrder228.orderedSlice(
@@ -506,7 +611,7 @@ struct NativeFuturesDiscoverCard: View {
                     }.count
                     let showsColumnHeading = MarketChanceLabel14518.showsOutcomeColumnHeading(
                         pricedOutcomeCount: pricedRowCount,
-                        isResolved: data.status == "resolved"
+                        isResolved: isSettledMarket
                     )
                     VStack(spacing: 7) {
                         if showsColumnHeading {
@@ -734,12 +839,17 @@ struct NativeFuturesDiscoverCard: View {
         }
         .frame(height: 7)
         .accessibilityHidden(true)
+        let isSettledRow = DiscoverPriceRefresh.marketIsResolved(data)
         let graded = FuturesRungDisplay.verdict(
             isWinner: outcome.isWinner,
             resolutionSource: outcome.resolutionSource,
-            marketResolved: data.status == "resolved"
+            marketResolved: isSettledRow
         )
-        let printedValue = graded?.label ?? discoverFuturesCardPercentLabel(percent, probability: outcome.probability)
+        let printedValue: String = {
+            if let graded { return graded.label }
+            if isSettledRow { return EventAtlasStates11666.resultNotConfirmed }
+            return discoverFuturesCardPercentLabel(percent, probability: outcome.probability)
+        }()
         let percentLabel = Text(printedValue)
             .font(.caption.weight(.bold).monospacedDigit())
             .foregroundStyle(graded == .won ? DS.emerald : (graded == .lost ? Color.secondary : .primary))

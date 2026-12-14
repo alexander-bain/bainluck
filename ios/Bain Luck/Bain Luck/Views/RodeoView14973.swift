@@ -225,12 +225,14 @@ struct RodeoView14973: View {
                 .font(.title2.weight(.black))
                 .foregroundStyle(DS.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("rodeo14973.cardPrompt")
 
             if !card.sub.isEmpty {
                 Text(card.sub)
                     .font(.subheadline)
                     .foregroundStyle(DS.textSecondaryReadable)
                     .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("rodeo14973.cardSub")
             }
 
             if vm.phase == .reveal, let play = vm.lastPlay, let miss = vm.lastMiss {

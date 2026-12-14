@@ -214,6 +214,50 @@ final class DailyGameYourCardsSlice2_15642Tests: XCTestCase {
             let errRendered = try Self.renderAndCheck(errPanel, width: 390, height: 844, dynamicType: .large, fileName: nil)
             XCTAssertTrue(errRendered.strings.joined(separator: " ").contains(DailyGameCopy12619.cardRatingNotSaved))
         }
+
+        // Guard (Fable note on #15686): equal crowned totals share the exact same ink colour
+        // whether the row is "You" (isSelf) or another tied leader.
+        do {
+            let tiedSelfRow = DailyGameStepBoardRowModel15642(
+                id: "tie-self",
+                displayName: DailyGameCopy12619.selfRowLabel,
+                subtitle: nil,
+                pillBadge: nil,
+                dotColor: nil,
+                isSelf: true,
+                isHouse: false,
+                showCrown: true,
+                stepPoints: [30, 45, 100],
+                stepLabels: ["3 of 5", "3 of 5", "100"],
+                totalPoints: 175,
+                accessibilityId: "dailyGame12619.groupBoard.row.me",
+                reportConfig: nil
+            )
+            let tiedPeerRow = DailyGameStepBoardRowModel15642(
+                id: "tie-peer",
+                displayName: "Devon",
+                subtitle: nil,
+                pillBadge: nil,
+                dotColor: nil,
+                isSelf: false,
+                isHouse: false,
+                showCrown: true,
+                stepPoints: [30, 45, 100],
+                stepLabels: ["3 of 5", "3 of 5", "100"],
+                totalPoints: 175,
+                accessibilityId: "dailyGame12619.groupBoard.row.2",
+                reportConfig: nil
+            )
+            XCTAssertEqual(
+                DailyGameStepBoardTable15642.totalTextColor(tiedSelfRow),
+                DS.greenReadable,
+                "Crowned reader total must use greenReadable, matching other crowned leaders"
+            )
+            XCTAssertEqual(
+                DailyGameStepBoardTable15642.totalTextColor(tiedSelfRow),
+                DailyGameStepBoardTable15642.totalTextColor(tiedPeerRow)
+            )
+        }
     }
 
     // MARK: - Helpers
