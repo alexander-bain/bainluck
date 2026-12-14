@@ -770,4 +770,15 @@ nonisolated struct DailyGameMyStats15594: Decodable, Equatable, Sendable {
         guard let averageScore, averageScore.isFinite else { return "--" }
         return String(Int(averageScore.rounded()))
     }
+
+    var statsLeadFinding15642: String {
+        let topics = rankedTopics
+        guard daysPlayed > 0, let best = topics.first else {
+            return DailyGameCopy12619.statsSlotTopicsEmptyBody
+        }
+        if isSparseTopicSample || best.cards < Self.minimumTopicCardsForPrimaryRank {
+            return "Early lead on \(best.topic) at \(best.percent)% (\(best.hits) of \(best.cards))."
+        }
+        return "Strongest on \(best.topic) at \(best.percent)% (\(best.hits) of \(best.cards))."
+    }
 }
