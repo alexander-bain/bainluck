@@ -95,23 +95,8 @@ import {
 import EventPageHeadline199 from "@/components/event/EventPageHeadline199";
 import { isEndedWithoutReportedResult, resolveEventPageHeadline199 } from "@/lib/eventPageHeadline199";
 import FinalGameWinnerQuote from "@/components/event/FinalGameWinnerQuote";
+import GamePlayCardPlaceholder from "@/components/event/GamePlayCardPlaceholder";
 const ChartSkeleton = () => <div className="animate-pulse min-h-[412px] bg-surface-card rounded-xl" />;
-const GamePlayCardPlaceholder = () => (
-  <div
-    className="mt-3 border-t border-surface-border pt-3 min-h-[74px] animate-pulse flex items-start gap-3"
-    data-testid="game-play-card-placeholder"
-    aria-hidden="true"
-  >
-    <div className="shrink-0 flex flex-col gap-1">
-      <div className="h-6 w-16 rounded bg-surface-elevated" />
-      <div className="h-2.5 w-12 rounded bg-surface-elevated" />
-    </div>
-    <div className="h-5 w-14 rounded bg-surface-elevated" />
-    <div className="flex-1 min-w-0 space-y-1.5 pt-0.5">
-      <div className="h-3.5 w-40 rounded bg-surface-elevated" />
-    </div>
-  </div>
-);
 const OddsChart = preloadableDynamic(() => import("@/components/OddsChart"), { loading: ChartSkeleton });
 const ScoreDifferentialChart = preloadableDynamic(() => import("@/components/ScoreDifferentialChart"), { loading: ChartSkeleton });
 // #10539: mounted only on the page's own admission decision, so a skeleton holds its place while it loads.

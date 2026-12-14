@@ -2,6 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import GamePlayCard from "@/components/GamePlayCard";
+import GamePlayCardPlaceholder from "@/components/event/GamePlayCardPlaceholder";
+import { GAME_PLAY_CARD_SLOT_CLASS } from "@/lib/gamePlayCardLayout";
 import { preloadableDynamic } from "@/lib/preloadDynamic";
 
 const PAGE_SOURCE = fs.readFileSync(
@@ -91,11 +94,60 @@ describe("#14341: /events/[id] holds still on load", () => {
     expect(PAGE_SOURCE).toContain("gameMarketsReady && event.sport");
   });
 
-  it("reserves the GamePlayCard slot on live, finished, and started games while history loads", () => {
-    expect(PAGE_SOURCE).toContain('data-testid="game-play-card-placeholder"');
-    expect(PAGE_SOURCE).toContain("min-h-[74px]");
+  it("reserves the GamePlayCard slot on live, finished, and started games while history loads, and card + placeholder render the same floor", () => {
     expect(PAGE_SOURCE).toContain("{ loading: GamePlayCardPlaceholder }");
     expect(PAGE_SOURCE).toContain("historyLoading ? (\n              <GamePlayCardPlaceholder />");
+
+    const placeholderHtml = renderToStaticMarkup(React.createElement(GamePlayCardPlaceholder));
+    expect(placeholderHtml).toContain(GAME_PLAY_CARD_SLOT_CLASS);
+    expect(placeholderHtml).toContain('data-testid="game-play-card-placeholder"');
+
+    const basePoint = {
+      timestamp: "2026-12-14T18:00:00Z",
+      homeProb: 0.62,
+      awayProb: 0.38,
+      homeScore: 21,
+      awayScore: 17,
+      period: "3",
+      clock: "4:12",
+      scoringPlay: null,
+      probKnown: true,
+    };
+
+    const shortStates = [
+      // Score only / away withheld (soccer draw / single side)
+      renderToStaticMarkup(
+        React.createElement(GamePlayCard, {
+          activePoint: null,
+          lastPoint: basePoint,
+          homeTeam: "Meadowlark Owls",
+          awayTeam: "Redwood Stags",
+          awayWithheld: true,
+        })
+      ),
+      // No probability known yet
+      renderToStaticMarkup(
+        React.createElement(GamePlayCard, {
+          activePoint: null,
+          lastPoint: { ...basePoint, probKnown: false },
+          homeTeam: "Meadowlark Owls",
+          awayTeam: "Redwood Stags",
+        })
+      ),
+      // Live, no score yet
+      renderToStaticMarkup(
+        React.createElement(GamePlayCard, {
+          activePoint: null,
+          lastPoint: { ...basePoint, homeScore: null, awayScore: null, period: null, clock: null },
+          homeTeam: "Meadowlark Owls",
+          awayTeam: "Redwood Stags",
+        })
+      ),
+    ];
+
+    for (const html of shortStates) {
+      expect(html).toContain(GAME_PLAY_CARD_SLOT_CLASS);
+    }
   });
 
   it("shows a quiet below-hero placeholder while sections wait to mount", () => {
