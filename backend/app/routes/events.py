@@ -38235,6 +38235,13 @@ async def get_event_odds_history(
         )
 
     oriented_series_ids = oriented_series_event_ids(series_event_ids, absorbed)
+    swapped_twin_ids: set[int] = set()
+    if len(oriented_series_ids) > 1:
+        from app.utils.proven_duplicates import swapped_score_twin_ids
+
+        swapped_twin_ids = await swapped_score_twin_ids(
+            db, event, oriented_series_ids
+        )
 
     # Get snapshots within time range
     # For completed/closed events, return ALL snapshots (no time window)
@@ -38765,11 +38772,18 @@ async def get_event_odds_history(
 
         if len(oriented_series_ids) > 1:
             score_series_row = series_row_for_each_source(
-                Counter((_SCORE_SERIES_KEY, s.event_id) for s in score_snapshots),
+                Counter(
+                    (_SCORE_SERIES_KEY, s.event_id)
+                    for s in score_snapshots
+                    if s.event_id not in swapped_twin_ids
+                ),
                 event_id,
             ).get(_SCORE_SERIES_KEY)
             score_snapshots = [
-                s for s in score_snapshots if s.event_id == score_series_row
+                s
+                for s in score_snapshots
+                if s.event_id == score_series_row
+                and s.event_id not in swapped_twin_ids
             ]
             score_rows_event_id = score_series_row
 
@@ -38881,10 +38895,19 @@ async def get_event_odds_history(
         # same price history; concatenating them interleaves a stray point into
         # a clean line. See `series_row_for_each_source` for why the richest row
         # wins rather than the canonical.
+        from app.utils.proven_duplicates import is_espn_source
+
         series_row = series_row_for_each_source(
-            Counter((s.source, s.event_id) for s in wp_snapshots), event_id
+            Counter(
+                (s.source, s.event_id)
+                for s in wp_snapshots
+                if not (s.event_id in swapped_twin_ids and is_espn_source(s.source))
+            ),
+            event_id,
         )
         for snap in wp_snapshots:
+            if snap.event_id in swapped_twin_ids and is_espn_source(snap.source):
+                continue
             if series_row.get(snap.source) != snap.event_id:
                 continue
             source = snap.source

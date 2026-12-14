@@ -233,6 +233,8 @@ class TestThePrefixReadsNoPriceBags:
             away_team_name="Chelsea",
             home_team_id=None,
             away_team_id=None,
+            home_score=None,
+            away_score=None,
             win_probability_sources=bag,
         )
         return [
