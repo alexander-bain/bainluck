@@ -380,7 +380,7 @@ def test_rodeo_pair_part2_batch_is_blind_non_overlapping_and_script_flags_work(t
         json.dumps(
             {
                 "days": {
-                    "2026-12-14": {
+                    "2025-02-01": {
                         "step_cards": {"easy": [{"source": {"market_id": 111}}]},
                         "spares": {"easy": [{"source": {"market_id": 222}}]},
                     }
@@ -389,4 +389,4 @@ def test_rodeo_pair_part2_batch_is_blind_non_overlapping_and_script_flags_work(t
         ),
         encoding="utf-8",
     )
-    assert h2h._scheduled_market_ids_from(sched_file, from_day="2026-12-14") == {111, 222}
+    assert h2h._scheduled_market_ids_from(sched_file, from_day="2025-02-01") == {111, 222}
