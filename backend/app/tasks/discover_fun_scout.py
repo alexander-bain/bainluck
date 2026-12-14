@@ -354,6 +354,8 @@ def build_scout_nightly_artifact(
         "proposed_set_count": int(proposed_count),
         "validated_set_count": len(validated_sets),
         "rejected_set_count": len(rejected_sets),
+        "set_writing_parse_failed": bool(result.get("set_writing_parse_failed", False)),
+        "set_writing_stop_reason": result.get("set_writing_stop_reason"),
         "max_new_sets_per_day": cap,
         "auto_promote_to_public": SCOUT_AUTO_PROMOTE_TO_PUBLIC,
         "public_promotion_gate": SCOUT_PUBLIC_PROMOTION_GATE,
@@ -444,6 +446,21 @@ def format_scout_nightly_comment_markdown(
         if artifact.get("proposed_set_count") is not None
         else len(staged) + rejected_count
     )
+    validated_count = int(
+        artifact["validated_set_count"]
+        if artifact.get("validated_set_count") is not None
+        else len(staged)
+    )
+    if artifact.get("set_writing_parse_failed"):
+        sets_line = (
+            f"- **Sets:** answer unreadable (parse failed) · "
+            f"passed `{validated_count}` · refused `{rejected_count}` · staged `{len(staged)}`"
+        )
+    else:
+        sets_line = (
+            f"- **Sets:** proposed `{proposed_count}` · "
+            f"passed `{validated_count}` · refused `{rejected_count}` · staged `{len(staged)}`"
+        )
     header_lines: list[str] = [
         f"## Nightly Fun Scout Report — {_md_code_span(run_date)}",
         "",
@@ -451,7 +468,7 @@ def format_scout_nightly_comment_markdown(
         f"- **Model:** {_md_code_span(artifact.get('set_model'))}",
         f"- **Spend:** {_md_code_span(artifact.get('spend_line'))} "
         f"(actual: `${float(artifact.get('actual_total_cost_usd') or 0.0):.4f}`)",
-        f"- **Sets:** proposed `{proposed_count}` · refused `{rejected_count}` · staged `{len(staged)}`",
+        sets_line,
         f"- **Licence:** {_md_code_span(json.dumps(artifact.get('licence_state') or {}, sort_keys=True))}",
     ]
     if not artifact.get("monthly_ledger_recorded", True):
