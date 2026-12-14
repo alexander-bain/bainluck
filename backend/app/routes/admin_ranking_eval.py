@@ -4401,7 +4401,11 @@ async def get_owner_search_eval_batch(
     completed_keys = {str(r.item_key) for r in graded_rows}
     candidates = list(snap.candidates or [])
     items = [
-        c
+        {
+            k: v
+            for k, v in c.items()
+            if k not in ("served_first_card_id", "served_incomplete")
+        }
         for c in candidates
         if include_completed or str(c.get("item_key")) not in completed_keys
     ]

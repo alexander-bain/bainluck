@@ -22,10 +22,11 @@ from app.utils.search_eval_batch import (
     SEARCH_EVAL_SLATE_ID,
     SEARCH_EVAL_SURFACE,
     draw_first_200_searches,
+    fetch_served_search_pass,
+    is_incomplete_served_response,
     load_catalog_snapshot_items,
     mix_served_and_wide_cards,
     passes_search_pii_screen,
-    run_served_search_on_snapshot,
     score_search_eval_grades,
     wide_lookup_candidates,
 )
@@ -117,8 +118,7 @@ def test_pii_screen_and_stratified_200_draw():
     assert set(stats["manifest"][0].keys()) == {"draw_index", "group", "holdout", "count_band"}
 
 
-@pytest.mark.asyncio
-async def test_offline_catalog_served_search_and_unlabelled_six_card_mixer(tmp_path: Path):
+def test_offline_catalog_served_pass_retry_and_unlabelled_six_card_mixer(tmp_path: Path):
     catalog_dir = tmp_path / "catalog"
     catalog_dir.mkdir()
     (catalog_dir / "events-faceted-page-0001.json").write_text(
@@ -159,10 +159,63 @@ async def test_offline_catalog_served_search_and_unlabelled_six_card_mixer(tmp_p
     assert len(items) == 9
     assert skipped == 1
 
-    served_cards, first_id = await run_served_search_on_snapshot("Alpha Hawks", items, limit=5)
-    assert first_id is not None
+    # Mock HTTP opener: item "1" succeeds; item "2" is degraded first then succeeds on retry;
+    # item "3" is stale-fallback twice and stays served_incomplete=True.
+    seen_requests = []
+    calls_by_q = {}
+
+    class _FakeResp:
+        def __init__(self, body, headers=None):
+            self._body = json.dumps(body).encode("utf-8")
+            self.headers = headers or {}
+
+        def read(self):
+            return self._body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def _fake_opener(req, timeout=25.0):
+        seen_requests.append((req.full_url, dict(req.header_items())))
+        q_val = req.full_url.split("q=")[1].split("&")[0]
+        calls_by_q[q_val] = calls_by_q.get(q_val, 0) + 1
+        if q_val == "q1":
+            return _FakeResp({"results": [{"id": 1001, "title": "Beta Wolves @ Alpha Hawks"}], "futures": []})
+        if q_val == "q2":
+            if calls_by_q[q_val] == 1:
+                return _FakeResp({"degraded": ["futures"], "results": []})
+            return _FakeResp({"results": [], "futures": [{"id": 2001, "title": "Alpha Hawks win synthetic trophy 0"}]})
+        return _FakeResp({"results": []}, headers={"X-Search-Cache": "stale-fallback"})
+
+    sleeps = []
+    served_map = fetch_served_search_pass(
+        [
+            {"item_key": "1", "query": "q1"},
+            {"item_key": "2", "query": "q2"},
+            {"item_key": "3", "query": "q3"},
+        ],
+        min_interval_seconds=6.0,
+        sleep_fn=sleeps.append,
+        opener=_fake_opener,
+    )
+    # 3 initial + 2 retries = 5 requests, paced at 6.0s
+    assert len(seen_requests) == 5
+    assert all("debug_timing=true" in u for u, _h in seen_requests)
+    assert all(h.get("X-bainluck-origin") == "eval" for _u, h in seen_requests)
+    assert len(sleeps) == 4 and all(s == 6.0 for s in sleeps)
+
+    assert served_map["1"]["served_first_card_id"] == "event:1001"
+    assert served_map["1"]["served_incomplete"] is False
+    assert served_map["2"]["served_first_card_id"] == "market:2001"
+    assert served_map["2"]["served_incomplete"] is False
+    assert served_map["3"]["served_incomplete"] is True
+    assert is_incomplete_served_response({"debug_timing": {"futures_outcome_arm": "shed"}}) is True
+
     wide_cards = wide_lookup_candidates("Alpha Hawks", items, limit=5)
-    cards = mix_served_and_wide_cards("Alpha Hawks", served_cards, wide_cards, limit=6)
+    cards = mix_served_and_wide_cards("Alpha Hawks", served_map["1"]["cards"], wide_cards, limit=6)
     assert 5 <= len(cards) <= 6
     for c in cards:
         assert "source_ranker" not in c
@@ -224,20 +277,23 @@ def test_loader_dry_run_never_prints_query_text_and_refuses_apply_on_skipped(tmp
 
 def test_scoring_derives_verdicts_from_owner_picks_for_any_search():
     items = [
-        {"item_key": "1", "group": "top_20", "holdout": False, "count": 100, "served_first_card_id": "market:10"},
-        {"item_key": "2", "group": "repeated_hit", "holdout": False, "count": 5, "served_first_card_id": "market:99"},
-        {"item_key": "3", "group": "zero_result_single", "holdout": True, "count": 1, "served_first_card_id": None},
+        {"item_key": "1", "group": "top_20", "holdout": False, "count": 100, "served_first_card_id": "market:10", "served_incomplete": False},
+        {"item_key": "2", "group": "repeated_hit", "holdout": False, "count": 5, "served_first_card_id": "market:99", "served_incomplete": False},
+        {"item_key": "3", "group": "zero_result_single", "holdout": True, "count": 1, "served_first_card_id": None, "served_incomplete": False},
+        {"item_key": "4", "group": "single_hit", "holdout": False, "count": 1, "served_first_card_id": None, "served_incomplete": True},
     ]
     grades = [
         {"item_key": "1", "answer": "pick", "chosen_card_id": "market:10"},
         {"item_key": "2", "answer": "pick", "chosen_card_id": "market:20"},
         {"item_key": "3", "answer": "nothing_fits", "chosen_card_id": None},
+        {"item_key": "4", "answer": "pick", "chosen_card_id": "market:40"},
     ]
-    # Score today's served search
+    # Score today's served search (item 4 skipped because served_incomplete=True)
     res = score_search_eval_grades(items, grades, include_held_back=True)
     assert res["per_group"]["top_20"]["right_first"] == 1
     assert res["per_group"]["repeated_hit"]["wrong_first"] == 1
     assert res["per_group"]["zero_result_single"]["nothing_shown"] == 1
+    assert "single_hit" not in res["per_group"]
     assert res["weighted_headline"]["right_first"] == 100
     assert res["weighted_headline"]["wrong_first"] == 5
     assert res["weighted_headline"]["nothing_shown"] == 1
@@ -313,13 +369,33 @@ async def test_search_eval_routes_enforce_owner_only(monkeypatch):
             )
         assert exc4.value.status_code == 403
 
-    # Owner session succeeds
+    # Owner session succeeds and GET /search-eval strips served_first_card_id & served_incomplete
+    snap_with_items = SimpleNamespace(
+        candidates=[
+            {
+                "item_key": "1",
+                "query": "synthetic query",
+                "served_first_card_id": "market:10",
+                "served_incomplete": False,
+                "cards": [],
+            }
+        ]
+    )
+    fake_db_with_snap = MagicMock()
+    fake_db_with_snap.execute = AsyncMock(
+        side_effect=[
+            SimpleNamespace(scalar_one_or_none=lambda: snap_with_items),
+            SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [])),
+        ]
+    )
     monkeypatch.setattr(admin_utils, "account_access_level", lambda req: "owner")
     res = await admin_ranking_eval.get_owner_search_eval_batch(
-        request=_make_request("owner-jwt"), db=fake_db
+        request=_make_request("owner-jwt"), db=fake_db_with_snap
     )
     assert res["slate_id"] == SEARCH_EVAL_SLATE_ID
-    assert res["total"] == 0
+    assert res["total"] == 1
+    assert "served_first_card_id" not in res["items"][0]
+    assert "served_incomplete" not in res["items"][0]
 
     # Legacy POST /grades refuses label_search
     with pytest.raises(HTTPException) as exc_legacy:

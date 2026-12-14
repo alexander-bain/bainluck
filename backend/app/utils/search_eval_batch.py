@@ -338,215 +338,234 @@ def _tokenize(text: str) -> list[str]:
     return _TOKEN_RE.findall((text or "").lower())
 
 
-def _snapshot_item_to_orm_row(item: Mapping[str, Any]) -> Any:
-    """Build a lightweight ORM-shaped Event or FuturesMarket from a snapshot item."""
-    from datetime import datetime, timedelta, timezone
-    from types import SimpleNamespace
-
-    from app.models.models import Event, Sport
-
-    now = datetime.now(timezone.utc)
-    if item["kind"] == "event":
-        parts = [p.strip() for p in str(item.get("title") or "").split("@", 1)]
-        away = parts[0] if len(parts) == 2 else str(item.get("title") or "")
-        home = parts[1] if len(parts) == 2 else str(item.get("title") or "")
-        sport_key = str(item.get("category") or "sports")
-        sport = Sport(
-            id=1,
-            key=sport_key,
-            name=str(item.get("subtitle") or sport_key),
-            group="Sports",
-            active=True,
-        )
-        ev = Event(
-            id=int(item["id"]) if str(item["id"]).isdigit() else hash(item["id"]) & 0x7FFFFFFF,
-            sport_id=1,
-            away_team_name=away,
-            home_team_name=home,
-            commence_time=now + timedelta(days=1),
-            status="scheduled",
-        )
-        ev.sport = sport
-        return ev
-
-    mid = int(item["id"]) if str(item["id"]).isdigit() else hash(item["id"]) & 0x7FFFFFFF
-    outcomes = [
-        SimpleNamespace(
-            id=mid * 10 + idx + 1,
-            name=o,
-            probability=0.5,
-            current_probability=0.5,
-            opening_probability=0.5,
-            is_winner=None,
-            price=0.5,
-            probability_change_24h=None,
-            american_odds=None,
-            current_american_odds=None,
-            current_yes_ask=None,
-            current_yes_bid=None,
-            rank=None,
-            sort_order=idx + 1,
-            external_id=f"leg-{mid}-{idx + 1}",
-            last_updated=None,
-            calibration_probability=None,
-            volume=None,
-            price_changed_at=None,
-            resolution_source=None,
-        )
-        for idx, o in enumerate(item.get("outcomes") or ["Yes", "No"])
-    ]
-    return SimpleNamespace(
-        id=mid,
-        name=str(item.get("title") or ""),
-        external_id=f"snap-{mid}",
-        llm_sport_category=str(item.get("category") or "culture"),
-        category=str(item.get("category") or "culture"),
-        market_tier=5,
-        market_type="duel",
-        sport=None,
-        sport_id=None,
-        source=str(item.get("subtitle") or "snapshot"),
-        volume=float(item.get("volume") or 0.0),
-        status="open",
-        resolution_date=(now + timedelta(days=30)).date(),
-        updated_at=now,
-        canonical_market_key=None,
-        image_url=None,
-        hook_description=None,
-        group_id=None,
-        event_id=None,
-        mutually_exclusive=True,
-        outcomes=outcomes,
-    )
+DEFAULT_SEARCH_BASE_URL = "https://api.bainluck.com"
+DEFAULT_SEARCH_MIN_INTERVAL_SECONDS = 6.0  # <= 10 requests/minute (Call 367 Rule 7)
 
 
-async def run_served_search_on_snapshot(
-    query: str,
-    catalog_items: Sequence[Mapping[str, Any]],
+def is_incomplete_served_response(
+    payload: Mapping[str, Any],
+    headers: Mapping[str, str] | None = None,
+) -> bool:
+    """Return True if a /api/events/search response was degraded or stale-fallback."""
+    if not isinstance(payload, Mapping) or not payload:
+        return True
+    if payload.get("degraded"):
+        return True
+    if headers:
+        lower_headers = {str(k).lower(): str(v).lower() for k, v in headers.items()}
+        if lower_headers.get("x-search-cache") == "stale-fallback":
+            return True
+    dt = payload.get("debug_timing")
+    if isinstance(dt, Mapping):
+        for key in (
+            "futures_outcome_arm",
+            "futures_split_arm",
+            "futures_sunk_slot_arm",
+            "super_bowl_arm",
+        ):
+            val = str(dt.get(key) or "").lower()
+            if val in ("shed", "degraded", "timeout", "budget_exceeded", "error"):
+                return True
+    return False
+
+
+def _card_from_served_event(ev: Mapping[str, Any]) -> dict[str, Any] | None:
+    eid = ev.get("id")
+    if eid is None:
+        return None
+    away = str(ev.get("away_team") or ev.get("away_team_name") or "").strip()
+    home = str(ev.get("home_team") or ev.get("home_team_name") or "").strip()
+    title = str(ev.get("title") or "").strip()
+    if not title and (away or home):
+        title = f"{away} @ {home}" if away and home else (home or away)
+    if not title:
+        return None
+    outcomes = [x for x in (away, home) if x]
+    return {
+        "kind": "event",
+        "id": str(eid),
+        "title": title,
+        "subtitle": str(ev.get("league") or ev.get("sport") or ev.get("sport_key") or "").strip(),
+        "category": str(ev.get("sport_key") or "sports").strip(),
+        "outcomes": outcomes,
+    }
+
+
+def _card_from_served_future(fut: Mapping[str, Any]) -> dict[str, Any] | None:
+    mid = fut.get("id") or fut.get("market_id")
+    title = str(fut.get("title") or fut.get("name") or "").strip()
+    if mid is None or not title:
+        return None
+    raw_outcomes = fut.get("outcomes") or []
+    outcomes: list[str] = []
+    for o in raw_outcomes:
+        if isinstance(o, Mapping):
+            name = str(o.get("name") or o.get("outcome_name") or "").strip()
+        else:
+            name = str(o).strip()
+        if name:
+            outcomes.append(name)
+    return {
+        "kind": "market",
+        "id": str(mid),
+        "title": title,
+        "subtitle": str(fut.get("group_title") or fut.get("source") or "").strip(),
+        "category": str(fut.get("category") or fut.get("llm_sport_category") or "").strip(),
+        "outcomes": outcomes[:4],
+    }
+
+
+def extract_served_cards(
+    payload: Mapping[str, Any],
     *,
     limit: int = 5,
 ) -> tuple[list[dict[str, Any]], str | None]:
-    """Run ``app.routes.events.search_events`` offline against the catalog snapshot.
-
-    Returns ``(served_cards[:limit], served_first_card_id)``.
-    """
-    from unittest.mock import AsyncMock, MagicMock, patch
-
-    from app.routes import events as events_route
-
-    q_norm = normalize_search_key(query)
-    q_tokens = [t for t in _tokenize(q_norm) if len(t) >= 2]
-    if not q_tokens:
-        return [], None
-
-    matched_events = []
-    matched_futures = []
-    items_by_card_id: dict[str, Mapping[str, Any]] = {}
-    for item in catalog_items:
-        card_id = f"{item['kind']}:{item['id']}"
-        items_by_card_id[card_id] = item
-        hay = (
-            f"{item.get('title') or ''} {item.get('subtitle') or ''} "
-            f"{' '.join(str(o) for o in (item.get('outcomes') or []))}"
-        ).lower()
-        if any(tok in hay for tok in q_tokens):
-            orm_row = _snapshot_item_to_orm_row(item)
-            if item["kind"] == "event":
-                matched_events.append(orm_row)
-            else:
-                matched_futures.append(orm_row)
-
-    def _make_result(rows=None, scalars=None, grouped=None):
-        res = MagicMock()
-        vals = list(scalars if scalars is not None else (rows or []))
-        res.scalars.return_value.all.return_value = vals
-        res.scalars.return_value.unique.return_value.all.return_value = vals
-        res.scalars.return_value.first.return_value = None
-        res.fetchall.return_value = []
-        res.all.return_value = list(grouped or [])
-        res.scalar.return_value = len(matched_events)
-        res.scalar_one_or_none.return_value = None
-        res.first.return_value = None
-        res.mappings.return_value.all.return_value = []
-        return res
-
-    async def _execute(stmt, *a, **k):
-        low = str(stmt).lower()
-        if "count(" in low and "futures_markets" not in low:
-            if matched_events:
-                sp = matched_events[0].sport
-                return _make_result(grouped=[(sp.key, sp.name, len(matched_events))])
-            return _make_result()
-        if "futures_markets" in low and low.lstrip().startswith("select futures_markets.id,"):
-            return _make_result(scalars=matched_futures[:200])
-        if "futures_markets" in low or "odds_snapshots" in low or "teams" in low or "is_duplicate_of" in low:
-            return _make_result()
-        if "from events" in low:
-            return _make_result(rows=matched_events[:100])
-        return _make_result()
-
-    fake_db = AsyncMock()
-    fake_db.execute = AsyncMock(side_effect=_execute)
-    fake_db.begin_nested = AsyncMock(return_value=AsyncMock())
-    fake_db.scalar = AsyncMock(return_value=False)
-
-    rc = MagicMock()
-    rc.get.return_value = None
-
-    with (
-        patch("app.tasks.redis_state.get_redis_client", return_value=rc),
-        patch("app.routes.events._load_gei_percentiles", new=AsyncMock(return_value={})),
-        patch("app.routes.events._build_team_lookup", new=AsyncMock(return_value={})),
-        patch("app.routes.events.folded_probability_sources_batch", new=AsyncMock(return_value={})),
-        patch("app.utils.proven_duplicates.folded_card_numbers_batch", new=AsyncMock(return_value=({}, {}))),
-        patch("app.routes.events._record_trending", new=MagicMock()),
-    ):
-        try:
-            payload = await events_route.search_events(
-                request=MagicMock(),
-                response=MagicMock(),
-                q=query,
-                sport=None,
-                tags=None,
-                page=1,
-                per_page=25,
-                days_back=30,
-                include_upcoming=True,
-                debug_timing=False,
-                db=fake_db,
-                current_user=None,
-            )
-        except Exception:  # noqa: BLE001
-            payload = {}
-
+    """Extract up to ``limit`` (5) served cards + ``first_card_id`` from ``/api/events/search``."""
     served_cards: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
-    for ev in (payload.get("results") or [])[:limit]:
-        cid = f"event:{ev.get('id')}"
-        if cid in items_by_card_id and cid not in seen_ids:
+
+    for ev in payload.get("results") or []:
+        if len(served_cards) >= limit:
+            break
+        if not isinstance(ev, Mapping):
+            continue
+        card = _card_from_served_event(ev)
+        if card is None:
+            continue
+        cid = f"{card['kind']}:{card['id']}"
+        if cid not in seen_ids:
             seen_ids.add(cid)
-            served_cards.append(dict(items_by_card_id[cid]))
+            served_cards.append(card)
+
     for fut in payload.get("futures") or []:
         if len(served_cards) >= limit:
             break
-        cid = f"market:{fut.get('id')}"
-        if cid in items_by_card_id and cid not in seen_ids:
+        if not isinstance(fut, Mapping):
+            continue
+        card = _card_from_served_future(fut)
+        if card is None:
+            continue
+        cid = f"{card['kind']}:{card['id']}"
+        if cid not in seen_ids:
             seen_ids.add(cid)
-            served_cards.append(dict(items_by_card_id[cid]))
+            served_cards.append(card)
+
     for fam in payload.get("futures_families") or []:
         if len(served_cards) >= limit:
             break
+        if not isinstance(fam, Mapping):
+            continue
         headline = fam.get("headline")
-        if isinstance(headline, Mapping):
-            cid = f"market:{headline.get('id')}"
-            if cid in items_by_card_id and cid not in seen_ids:
-                seen_ids.add(cid)
-                served_cards.append(dict(items_by_card_id[cid]))
+        if not isinstance(headline, Mapping):
+            continue
+        card = _card_from_served_future(headline)
+        if card is None:
+            continue
+        cid = f"{card['kind']}:{card['id']}"
+        if cid not in seen_ids:
+            seen_ids.add(cid)
+            served_cards.append(card)
 
     first_card_id = (
         f"{served_cards[0]['kind']}:{served_cards[0]['id']}" if served_cards else None
     )
     return served_cards[:limit], first_card_id
+
+
+def fetch_served_search_for_query(
+    query: str,
+    *,
+    base_url: str = DEFAULT_SEARCH_BASE_URL,
+    limit: int = 5,
+    timeout: float = 25.0,
+    opener: Any | None = None,
+) -> tuple[list[dict[str, Any]], str | None, bool]:
+    """Call production ``GET /api/events/search`` with ``x-bainluck-origin: eval`` and ``debug_timing=true``."""
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+
+    params = urllib.parse.urlencode({"q": query, "debug_timing": "true", "per_page": "25"})
+    url = f"{base_url.rstrip('/')}/api/events/search?{params}"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "x-bainluck-origin": "eval",
+            "Accept": "application/json",
+        },
+        method="GET",
+    )
+    open_fn = opener or urllib.request.urlopen
+    try:
+        with open_fn(req, timeout=timeout) as resp:
+            raw_body = resp.read().decode("utf-8")
+            headers = dict(getattr(resp, "headers", {}) or {})
+        payload = json.loads(raw_body)
+    except (OSError, urllib.error.URLError, ValueError, json.JSONDecodeError):
+        return [], None, True
+
+    incomplete = is_incomplete_served_response(payload, headers)
+    cards, first_id = extract_served_cards(payload, limit=limit)
+    return cards, first_id, incomplete
+
+
+def fetch_served_search_pass(
+    items: Sequence[Mapping[str, Any]],
+    *,
+    base_url: str = DEFAULT_SEARCH_BASE_URL,
+    limit: int = 5,
+    min_interval_seconds: float = DEFAULT_SEARCH_MIN_INTERVAL_SECONDS,
+    sleep_fn: Any | None = None,
+    opener: Any | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Run one <=10 req/min pass over ``items``, retrying degraded answers once later."""
+    import time
+
+    sleeper = sleep_fn or time.sleep
+    results_by_key: dict[str, dict[str, Any]] = {}
+    retry_keys: list[str] = []
+
+    def _pace(idx: int) -> None:
+        if idx > 0 and min_interval_seconds > 0:
+            sleeper(min_interval_seconds)
+
+    for idx, item in enumerate(items):
+        _pace(idx)
+        key = str(item.get("item_key") or item.get("draw_index") or "")
+        cards, first_id, incomplete = fetch_served_search_for_query(
+            str(item.get("query") or ""),
+            base_url=base_url,
+            limit=limit,
+            opener=opener,
+        )
+        results_by_key[key] = {
+            "cards": cards,
+            "served_first_card_id": first_id,
+            "served_incomplete": incomplete,
+        }
+        if incomplete:
+            retry_keys.append(key)
+
+    item_by_key = {
+        str(it.get("item_key") or it.get("draw_index") or ""): it for it in items
+    }
+    for r_idx, key in enumerate(retry_keys):
+        if min_interval_seconds > 0 and (len(items) > 0 or r_idx > 0):
+            sleeper(min_interval_seconds)
+        it = item_by_key[key]
+        cards, first_id, incomplete = fetch_served_search_for_query(
+            str(it.get("query") or ""),
+            base_url=base_url,
+            limit=limit,
+            opener=opener,
+        )
+        results_by_key[key] = {
+            "cards": cards,
+            "served_first_card_id": first_id,
+            "served_incomplete": incomplete,
+        }
+
+    return results_by_key
 
 
 def wide_lookup_candidates(
@@ -634,6 +653,8 @@ def score_search_eval_grades(
 
     for item in items:
         if not include_held_back and item.get("holdout"):
+            continue
+        if first_card_by_item is None and item.get("served_incomplete"):
             continue
         item_key = str(item.get("item_key") or item.get("draw_index") or "")
         g = grade_by_key.get(item_key)
