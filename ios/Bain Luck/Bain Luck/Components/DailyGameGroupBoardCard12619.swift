@@ -228,21 +228,13 @@ struct DailyGameGroupBoardCard12619: View {
             }
 
         case .loaded(let response):
-            let allRows = DailyGameGroupBoardLogic12619.annotatedRows(
+            let rows = reportController.visibleGroupRows(
                 from: response.entries,
+                day: response.day,
                 currentPlayerEntryId: currentPlayerEntryId,
                 currentPlayerNickname: currentPlayerNickname,
                 senderNickname: senderNickname
             )
-            let rows = allRows.filter { row in
-                !reportController.isEntryHidden(
-                    entryId: row.ranked.entry.entryId,
-                    day: response.day,
-                    nickname: row.ranked.entry.nickname,
-                    isCurrentPlayer: row.isSelf,
-                    isHouseRow: false
-                )
-            }
             if reportController.hasConfirmedReport(
                 board: .group,
                 groupCode: response.groupCode,
@@ -277,7 +269,7 @@ struct DailyGameGroupBoardCard12619: View {
                         rows: builtRows
                     )
 
-                    if allRows.count == 1 {
+                    if rows.count == 1 {
                         if isChecklistOpen {
                             Text(DailyGameCopy12619.soloBoardWaitingLine)
                                 .font(.subheadline)

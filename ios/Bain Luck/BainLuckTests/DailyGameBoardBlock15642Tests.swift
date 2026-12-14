@@ -294,5 +294,276 @@ final class DailyGameBoardBlock15642Tests: XCTestCase {
             }
         }
     }
+
+    private func collectRenderedStrings(from rootView: some View) -> [String] {
+        let host = hostForMeasurement(rootView, at: .large)
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let previous = scenes.first?.windows.first { $0.isKeyWindow }
+        let window: UIWindow = scenes.first.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        host.view.frame = window.frame
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        for _ in 0..<4 {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+        }
+
+        var collected = DailyGameAXTreeCall227.strings(in: host)
+        if let sv = DailyGameAXTreeCall227.firstScrollView(in: host.view),
+           sv.contentSize.height > sv.bounds.height {
+            var y: CGFloat = 0
+            var steps = 0
+            while steps < 40 {
+                steps += 1
+                let maxOffset = max(0, sv.contentSize.height + sv.adjustedContentInset.bottom - sv.bounds.height)
+                let targetY = min(y, maxOffset)
+                sv.setContentOffset(CGPoint(x: 0, y: targetY), animated: false)
+                for _ in 0..<3 {
+                    host.view.setNeedsLayout()
+                    host.view.layoutIfNeeded()
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+                }
+                for s in DailyGameAXTreeCall227.strings(in: host) where !collected.contains(s) {
+                    collected.append(s)
+                }
+                let refreshedMax = max(0, sv.contentSize.height + sv.adjustedContentInset.bottom - sv.bounds.height)
+                if targetY >= refreshedMax - 1.0 { break }
+                y = targetY + max(220, sv.bounds.height * 0.72)
+            }
+        }
+        window.isHidden = true
+        previous?.makeKeyAndVisible()
+        return collected
+    }
+
+    func testCall370BlockedSenderAndPlayerAppearNowhereAcrossDailyScreensAndGroupRecomputes() async throws {
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let day = "2026-12-07"
+        let groupCode = "grp370test"
+        let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+        let groupStore = DailyGameGroupStore12619(defaults: defaults)
+        groupStore.saveKeptGroupCode(groupCode)
+        groupStore.saveBoardName("Sam")
+        groupStore.recordSubmitted(groupCode: groupCode, dayPT: day, nickname: "Sam", entryId: 102)
+        groupStore.saveSenderNickname("Taylor", forGroupCode: groupCode)
+
+        let cards: [DailyGameCard12619] = (1...15).map { idx in
+            let topic = idx <= 5 ? "Sports" : (idx <= 10 ? "Politics" : "Weather")
+            return DailyGameCard12619(
+                id: "card-370-\(idx)",
+                kind: .chance,
+                topic: topic,
+                emoji: "🎯",
+                prompt: "Made-up prompt \(idx)",
+                short: "Prompt \(idx)",
+                context: "Context for prompt \(idx).",
+                answer: 25,
+                roastHigh: "Way too high on \(idx).",
+                roastLow: "Too low on \(idx)."
+            )
+        }
+        let pack = DailyGamePack12619(
+            id: day,
+            code: "ED-370",
+            asOf: "Dec 7",
+            perRound: 5,
+            steps: [
+                DailyGameStepInfo12619(name: "Easy", how: "Pick one."),
+                DailyGameStepInfo12619(name: "Medium", how: "Pick one."),
+                DailyGameStepInfo12619(name: "Hard", how: "Pick one."),
+            ],
+            coinTaps: [Int?](repeating: nil, count: 15),
+            coinSliders: [Int?](repeating: 50, count: 15),
+            topics: ["Sports", "Politics", "Weather"],
+            cards: cards
+        )
+        let edition = DailyGameEdition12619(
+            day: day,
+            todayDay: day,
+            isToday: true,
+            editionCode: "ED-370",
+            frozenAt: nil,
+            pack: pack
+        )
+
+        let playerAnswers = [Int?](repeating: 25, count: 15)
+        let taylorAnswers = [Int?](repeating: 95, count: 15)
+        let taylor = DailyGameGroupBoardEntry12619(entryId: 101, nickname: "Taylor", answers: taylorAnswers, points: 290, totalTimeSeconds: 70)
+        let sam = DailyGameGroupBoardEntry12619(entryId: 102, nickname: "Sam", answers: playerAnswers, points: 240, totalTimeSeconds: 82)
+        let jordan = DailyGameGroupBoardEntry12619(entryId: 103, nickname: "Jordan", answers: playerAnswers, points: 210, totalTimeSeconds: 95)
+        let groupBoard = DailyGameGroupBoardResponse12619(
+            day: day,
+            editionCode: "ED-370",
+            groupCode: groupCode,
+            entries: [taylor, sam, jordan]
+        )
+        let groupVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in groupBoard }, submitter: { _, _ in groupBoard })
+        await groupVM.load(groupCode: groupCode, day: day)
+
+        let pubBoard = DailyGamePublicBoardResponse12619(
+            day: day,
+            editionCode: "ED-370",
+            totalCount: 4,
+            page: 1,
+            pageSize: 20,
+            totalPages: 1,
+            entries: [
+                DailyGamePublicBoardEntry12619(entryId: 101, rank: 1, nickname: "Taylor", points: 290),
+                DailyGamePublicBoardEntry12619(entryId: 103, rank: 2, nickname: "Jordan", points: 210),
+                DailyGamePublicBoardEntry12619(entryId: 102, rank: 3, nickname: "Sam", points: 240),
+                DailyGamePublicBoardEntry12619(entryId: 104, rank: 4, nickname: "Devon", points: 180),
+            ],
+            me: DailyGamePublicBoardEntry12619(entryId: 102, rank: 3, nickname: "Sam", points: 240)
+        )
+        let pubVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in pubBoard })
+        await pubVM.load(day: day, page: 1, entryId: 102)
+
+        // Control check BEFORE blocking: verify Taylor actually appears on finished & mid-play screens when unblocked.
+        let (unblockedDefaults, unblockedSuite) = makeDefaults()
+        defer { unblockedDefaults.removePersistentDomain(forName: unblockedSuite) }
+        let unblockedController = DailyGameBoardReportController15010(
+            store: DailyGameBoardReportedStore15010(defaults: unblockedDefaults),
+            blockedStore: DailyGameBoardBlockedNamesStore15642(defaults: unblockedDefaults)
+        )
+        let finishedVM = DailyGameViewModel12619(tracker: tracker, runClockLoop: false, todayDayPT: day)
+        finishedVM.seedForTesting(edition, startAtIndex: 14, answers: playerAnswers, phase: .finished)
+        let unblockedFinishedTexts = collectRenderedStrings(from: DailyGameView12619(
+            vm: finishedVM,
+            playerName: "Sam",
+            groupCode: groupCode,
+            groupBoardVM: groupVM,
+            groupStore: groupStore,
+            publicBoardVM: pubVM,
+            boardReportController: unblockedController
+        ))
+        XCTAssertTrue(unblockedFinishedTexts.contains(where: { $0.contains("Taylor") }))
+
+        // Persist block on device (`lastBlockedEntry == nil` as on next visit / across days).
+        let setupController = DailyGameBoardReportController15010(
+            store: DailyGameBoardReportedStore15010(defaults: defaults),
+            blockedStore: DailyGameBoardBlockedNamesStore15642(defaults: defaults)
+        )
+        setupController.blockName("Taylor")
+        let reportController = DailyGameBoardReportController15010(
+            store: DailyGameBoardReportedStore15010(defaults: defaults),
+            blockedStore: DailyGameBoardBlockedNamesStore15642(defaults: defaults)
+        )
+
+        // Screen 1: Finished game (default view)
+        let finishedView = DailyGameView12619(
+            vm: finishedVM,
+            playerName: "Sam",
+            groupCode: groupCode,
+            groupBoardVM: groupVM,
+            groupStore: groupStore,
+            publicBoardVM: pubVM,
+            boardReportController: reportController
+        )
+        let finishedTexts = collectRenderedStrings(from: finishedView)
+        XCTAssertTrue(finishedTexts.contains(where: { $0.contains("Jordan") }), "Expected unblocked player Jordan in finished view: \(finishedTexts)")
+        XCTAssertTrue(finishedTexts.contains(where: { $0.contains(DailyGameCopy12619.postResultBoardSoloContext) }), "Expected solo invite context when sender is blocked: \(finishedTexts)")
+        XCTAssertFalse(finishedTexts.contains(where: { $0.localizedCaseInsensitiveContains("Taylor") }), "Blocked sender/leader Taylor leaked in finished screen: \(finishedTexts)")
+
+        // Screen 2: Finished game with More details + Your 15 cards expanded (graphs + public board Everyone today)
+        let detailsView = DailyGameView12619(
+            vm: finishedVM,
+            playerName: "Sam",
+            groupCode: groupCode,
+            groupBoardVM: groupVM,
+            groupStore: groupStore,
+            publicBoardVM: pubVM,
+            boardReportController: reportController,
+            initialMoreDetailsExpanded15642: true,
+            initialYourCardsExpanded15642: true
+        )
+        let detailsTexts = collectRenderedStrings(from: detailsView)
+        XCTAssertTrue(detailsTexts.contains(where: { $0.contains("Everyone today") && $0.contains("Dec 7") || $0.contains("#2") }), "Expected Everyone today board in details view")
+        XCTAssertTrue(detailsTexts.contains(where: { $0.contains("#2") }), "Expected public board ranks to stay as served (#2 Jordan, #4 Devon)")
+        XCTAssertTrue(detailsTexts.contains(where: { $0.contains("Devon") }), "Expected unblocked public-board player Devon")
+        XCTAssertFalse(detailsTexts.contains(where: { $0.localizedCaseInsensitiveContains("Taylor") }), "Blocked name Taylor leaked in expanded details/graphs/public board: \(detailsTexts)")
+
+        // Screen 3: Mid-play reveal card with group board loaded (roast line check)
+        let midVM = DailyGameViewModel12619(tracker: tracker, runClockLoop: false, todayDayPT: day)
+        midVM.seedForTesting(
+            edition,
+            startAtIndex: 0,
+            answers: [25],
+            phase: .revealedCard(DailyGameViewModel12619.CardReveal(
+                cardIndex: 0,
+                guess: 25,
+                points: 20,
+                timedOut: false,
+                coinTapIndex: nil
+            ))
+        )
+        let midView = DailyGameView12619(
+            vm: midVM,
+            playerName: "Sam",
+            groupCode: groupCode,
+            groupBoardVM: groupVM,
+            groupStore: groupStore,
+            publicBoardVM: pubVM,
+            boardReportController: reportController
+        )
+        let midTexts = collectRenderedStrings(from: midView)
+        XCTAssertFalse(midTexts.contains(where: { $0.localizedCaseInsensitiveContains("Taylor") }), "Blocked player Taylor leaked in mid-play reveal/roast line: \(midTexts)")
+
+        // Screen 3b: Step complete with group board loaded (roast line + charts)
+        let stepVM = DailyGameViewModel12619(tracker: tracker, runClockLoop: false, todayDayPT: day)
+        stepVM.seedForTesting(edition, startAtIndex: 4, answers: Array(repeating: Optional(25), count: 5), phase: .stepComplete(0))
+        let stepTexts = collectRenderedStrings(from: DailyGameView12619(
+            vm: stepVM,
+            playerName: "Sam",
+            groupCode: groupCode,
+            groupBoardVM: groupVM,
+            groupStore: groupStore,
+            publicBoardVM: pubVM,
+            boardReportController: reportController
+        ))
+        XCTAssertFalse(stepTexts.contains(where: { $0.localizedCaseInsensitiveContains("Taylor") }), "Blocked player Taylor leaked in step complete screen: \(stepTexts)")
+
+        // Screen 4: Group board crown recomputed without blocked row; two-player board leaves 1 visible player -> solo waiting/challenge note (no leader crown).
+        let recomputedRows = reportController.visibleGroupRows(
+            from: groupBoard.entries,
+            day: day,
+            currentPlayerEntryId: 102,
+            currentPlayerNickname: "Sam",
+            senderNickname: "Taylor"
+        )
+        XCTAssertEqual(recomputedRows.map(\.ranked.entry.nickname), ["Sam", "Jordan"])
+        XCTAssertTrue(recomputedRows.first?.ranked.isLeader == true, "Sam leads group once blocked top scorer Taylor is excluded")
+        XCTAssertFalse(recomputedRows.contains(where: { $0.isSender }))
+
+        let twoPlayerBoard = DailyGameGroupBoardResponse12619(
+            day: day,
+            editionCode: "ED-370",
+            groupCode: groupCode,
+            entries: [taylor, sam]
+        )
+        let twoPlayerVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in twoPlayerBoard }, submitter: { _, _ in twoPlayerBoard })
+        await twoPlayerVM.load(groupCode: groupCode, day: day)
+        let twoPlayerCard = DailyGameGroupBoardCard12619(
+            vm: twoPlayerVM,
+            groupCode: groupCode,
+            day: day,
+            currentPlayerEntryId: 102,
+            currentPlayerNickname: "Sam",
+            senderNickname: "Taylor",
+            reportController: reportController,
+            onChallengeFriend: {}
+        )
+        .frame(width: 390)
+        let twoPlayerTexts = collectRenderedStrings(from: twoPlayerCard)
+        XCTAssertTrue(
+            twoPlayerTexts.contains(where: { $0.contains(DailyGameCopy12619.checklistChallengeTitle) || $0.contains(DailyGameCopy12619.soloBoardWaitingLine) }),
+            "When blocking leaves 1 visible player on the group board, solo invitation must appear: \(twoPlayerTexts)"
+        )
+        XCTAssertFalse(twoPlayerTexts.contains(where: { $0.localizedCaseInsensitiveContains("Taylor") }), "Blocked name Taylor leaked in two-player group board: \(twoPlayerTexts)")
+    }
     #endif
 }

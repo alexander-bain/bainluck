@@ -341,6 +341,60 @@ final class DailyGameBoardReportController15010: ObservableObject {
         return isNameBlocked(nickname)
     }
 
+    func visibleSenderNickname(_ sender: String?) -> String? {
+        guard let trimmed = sender?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              !isNameBlocked(trimmed) else {
+            return nil
+        }
+        return trimmed
+    }
+
+    func visibleGroupEntries(
+        from entries: [DailyGameGroupBoardEntry12619],
+        day: String,
+        currentPlayerEntryId: Int? = nil,
+        currentPlayerNickname: String? = nil
+    ) -> [DailyGameGroupBoardEntry12619] {
+        DailyGameGroupBoardLogic12619.annotatedRows(
+            from: entries,
+            currentPlayerEntryId: currentPlayerEntryId,
+            currentPlayerNickname: currentPlayerNickname,
+            senderNickname: nil
+        )
+        .filter { row in
+            !isEntryHidden(
+                entryId: row.ranked.entry.entryId,
+                day: day,
+                nickname: row.ranked.entry.nickname,
+                isCurrentPlayer: row.isSelf,
+                isHouseRow: false
+            )
+        }
+        .map(\.ranked.entry)
+    }
+
+    func visibleGroupRows(
+        from entries: [DailyGameGroupBoardEntry12619],
+        day: String,
+        currentPlayerEntryId: Int? = nil,
+        currentPlayerNickname: String? = nil,
+        senderNickname: String? = nil
+    ) -> [DailyGameGroupBoardLogic12619.AnnotatedRow15024] {
+        let visibleEntries = visibleGroupEntries(
+            from: entries,
+            day: day,
+            currentPlayerEntryId: currentPlayerEntryId,
+            currentPlayerNickname: currentPlayerNickname
+        )
+        return DailyGameGroupBoardLogic12619.annotatedRows(
+            from: visibleEntries,
+            currentPlayerEntryId: currentPlayerEntryId,
+            currentPlayerNickname: currentPlayerNickname,
+            senderNickname: visibleSenderNickname(senderNickname)
+        )
+    }
+
     func state(for entryId: Int, day: String) -> RowState {
         let cleanDay = day.trimmingCharacters(in: .whitespacesAndNewlines)
         if let cached = reportedByDay[cleanDay], cached.contains(entryId) {
