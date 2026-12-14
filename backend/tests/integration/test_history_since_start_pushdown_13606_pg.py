@@ -612,3 +612,77 @@ async def test_snapshots_with_split_budget_pg_matches_range_all_oracle(
     assert pushed_all["snapshot_count"] == oracle_all["snapshot_count"]
     for key in _EQUIVALENCE_KEYS:
         assert pushed_all[key] == oracle_all[key], f"range=all mismatch on {key}"
+
+
+async def test_combined_pg_queries_preserve_global_snapshot_caps_across_multiple_bookmakers(
+    pg_seeded, monkeypatch
+):
+    engine, kickoff, completed = pg_seeded
+    end_cap = completed + timedelta(minutes=30)
+    maker = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    # Event 1360601 has 5 bookmakers with 30 pre-window and 36 in-window rows each.
+    # Tightening caps to 5 / 7 must keep total rows bounded globally (never cap * 5)
+    # and match the standalone pre-PR queries row-for-row.
+    async with maker() as db:
+        bd_rows = (
+            await db.execute(
+                _build_odds_boundary_query_pg(
+                    1360601, before=kickoff, end_cap=end_cap
+                )
+            )
+        ).scalars().all()
+        win_rows = (
+            await db.execute(
+                _build_odds_window_query_pg(
+                    1360601, lower_bound=kickoff, upper_le=end_cap, limit=5
+                )
+            )
+        ).scalars().all()
+        comb_since_rows = (
+            await db.execute(
+                _build_odds_since_start_combined_query_pg(
+                    1360601, window_start=kickoff, end_cap=end_cap, limit=5
+                )
+            )
+        ).scalars().all()
+
+        assert len(win_rows) == 5
+        assert len(comb_since_rows) == len(bd_rows) + 5
+        assert {r.id for r in comb_since_rows} == {r.id for r in bd_rows + win_rows}
+
+        pre_rows = (
+            await db.execute(
+                _build_odds_window_query_pg(
+                    1360601, upper_lt=kickoff, upper_le=end_cap, limit=5
+                )
+            )
+        ).scalars().all()
+        in_rows = (
+            await db.execute(
+                _build_odds_window_query_pg(
+                    1360601, lower_bound=kickoff, upper_le=end_cap, limit=7
+                )
+            )
+        ).scalars().all()
+        comb_split_rows = (
+            await db.execute(
+                _build_odds_split_budget_combined_query_pg(
+                    1360601, split_at=kickoff, end_cap=end_cap, pre_limit=5, in_limit=7
+                )
+            )
+        ).scalars().all()
+
+        assert len(pre_rows) == 5
+        assert len(in_rows) == 7
+        assert len(comb_split_rows) == 12
+        assert {r.id for r in comb_split_rows} == {r.id for r in pre_rows + in_rows}
+
+    monkeypatch.setattr(events_route, "EVENT_HISTORY_IN_WINDOW_SNAPSHOT_CAP", 5)
+    monkeypatch.setattr(events_route, "EVENT_HISTORY_PRE_WINDOW_SNAPSHOT_CAP", 5)
+    async with maker() as db:
+        e2e_since = await events_route._read_odds_since_start_pg(
+            db, 1360601, window_start=kickoff, end_cap=end_cap
+        )
+    assert len(e2e_since) == len(bd_rows) + 5
+    assert {r.id for r in e2e_since} == {r.id for r in bd_rows + win_rows}

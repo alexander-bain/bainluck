@@ -287,6 +287,21 @@ def test_combined_pg_history_queries_share_single_cte_and_union_all():
         assert sql.count("WITH RECURSIVE") == 1, sql
         assert "UNION ALL" in sql, sql
 
+    since_sql = str(
+        events_route._build_odds_since_start_combined_query_pg(
+            14074, window_start=window_start, end_cap=end_cap, limit=5
+        ).compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True})
+    )
+    assert "AS odds_in_arm" in since_sql and since_sql.count("LIMIT 5") >= 2, since_sql
+
+    split_sql = str(
+        events_route._build_odds_split_budget_combined_query_pg(
+            14074, split_at=window_start, end_cap=end_cap, pre_limit=5, in_limit=7
+        ).compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True})
+    )
+    assert "AS odds_pre_arm" in split_sql and "AS odds_in_arm" in split_sql
+    assert split_sql.count("LIMIT 5") >= 2 and split_sql.count("LIMIT 7") >= 2, split_sql
+
 
 @pytest.mark.asyncio
 async def test_durable_miss_skips_small_tables_fingerprint_scan(monkeypatch):

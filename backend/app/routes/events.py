@@ -36299,10 +36299,8 @@ def _build_odds_window_query_pg(
         .select_from(bookmakers)
         .join(lateral_subq, true())
         .where(bookmakers.c.bookmaker.isnot(None))
+        .order_by(snap.captured_at.asc())
     )
-    if _columns_only:
-        return stmt
-    stmt = stmt.order_by(snap.captured_at.asc())
     if limit is not None:
         stmt = stmt.limit(limit)
     return stmt
@@ -36403,9 +36401,8 @@ def _build_win_prob_since_start_queries_pg(
         .select_from(sources)
         .join(in_lateral_subq, true())
         .where(sources.c.source.isnot(None))
+        .order_by(in_snap.captured_at.asc())
     )
-    if not _columns_only:
-        in_window_stmt = in_window_stmt.order_by(in_snap.captured_at.asc())
 
     clock_filters = [
         WinProbSnapshot.event_id == sources.c.event_id,
@@ -36471,7 +36468,9 @@ def _build_odds_since_start_combined_query_pg(
         _bookmakers=bookmakers,
         _columns_only=True,
     )
-    return select(OddsSnapshot).from_statement(union_all(boundary_stmt, in_stmt))
+    return select(OddsSnapshot).from_statement(
+        union_all(boundary_stmt, select(in_stmt.subquery("odds_in_arm")))
+    )
 
 
 def _build_odds_split_budget_combined_query_pg(
@@ -36500,7 +36499,12 @@ def _build_odds_split_budget_combined_query_pg(
         _bookmakers=bookmakers,
         _columns_only=True,
     )
-    return select(OddsSnapshot).from_statement(union_all(pre_stmt, in_stmt))
+    return select(OddsSnapshot).from_statement(
+        union_all(
+            select(pre_stmt.subquery("odds_pre_arm")),
+            select(in_stmt.subquery("odds_in_arm")),
+        )
+    )
 
 
 def _build_win_prob_since_start_combined_query_pg(
@@ -36520,7 +36524,9 @@ def _build_win_prob_since_start_combined_query_pg(
         _sources=sources,
         _columns_only=True,
     )
-    return select(WinProbSnapshot).from_statement(union_all(boundary_stmt, in_stmt))
+    return select(WinProbSnapshot).from_statement(
+        union_all(boundary_stmt, select(in_stmt.subquery("wp_in_arm")))
+    )
 
 
 async def _read_odds_since_start_pg(
