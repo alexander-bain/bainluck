@@ -519,14 +519,41 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
 /** Nothing is dealt until the page knows which cards it deals: the served ones, or its own. */
 function RodeoTable() {
   const deck = useRodeoDeck();
-  if (!deck.ready) {
-    return (
-      <p className={`${PANEL} text-center text-base font-bold text-text-primary`} data-testid="guess-deck-opening" role="status">
-        Opening.
-      </p>
-    );
-  }
-  return <RodeoGame bank={deck.cards} readLabel={deck.readLabel} served={deck.served} />;
+  return (
+    <div className="min-h-[680px] space-y-1.5 sm:space-y-4" data-testid="rodeo-table-slot">
+      {!deck.ready ? (
+        <>
+          <div className="grid grid-cols-3 gap-2" aria-hidden="true" data-testid="rodeo-opening-stats">
+            <div className="min-w-0 rounded-xl border-2 border-surface-border bg-surface-card px-2 py-1 sm:rounded-2xl sm:px-3 sm:py-2" data-testid="rodeo-opening-stat-0">
+              <div className="text-[10px] font-black leading-none sm:text-xs">&nbsp;</div>
+              <div className="mt-0.5 text-base font-black leading-none sm:text-2xl">&nbsp;</div>
+            </div>
+            <div className="min-w-0 rounded-xl border-2 border-surface-border bg-surface-card px-2 py-1 sm:rounded-2xl sm:px-3 sm:py-2" data-testid="rodeo-opening-stat-1">
+              <div className="text-[10px] font-black leading-none sm:text-xs">&nbsp;</div>
+              <div className="mt-0.5 text-base font-black leading-none sm:text-2xl">&nbsp;</div>
+            </div>
+            <div className="min-w-0 rounded-xl border-2 border-surface-border bg-surface-card px-2 py-1 sm:rounded-2xl sm:px-3 sm:py-2" data-testid="rodeo-opening-stat-2">
+              <div className="text-[10px] font-black leading-none sm:text-xs">&nbsp;</div>
+              <div className="mt-0.5 text-base font-black leading-none sm:text-2xl">&nbsp;</div>
+            </div>
+          </div>
+          <div className={`${PANEL} min-h-[460px] flex flex-col justify-between`} data-testid="rodeo-opening-card">
+            <p className="text-center text-base font-bold text-text-primary" data-testid="guess-deck-opening" role="status">
+              Opening.
+            </p>
+            <div className="space-y-3" aria-hidden="true">
+              <div className="h-5 w-4/5 rounded-full bg-surface-elevated" />
+              <div className="h-4 w-3/5 rounded-full bg-surface-elevated" />
+              <div className="h-10 w-full rounded-2xl bg-surface-elevated" />
+              <div className="h-[52px] w-full rounded-2xl bg-surface-elevated" />
+            </div>
+          </div>
+        </>
+      ) : (
+        <RodeoGame bank={deck.cards} readLabel={deck.readLabel} served={deck.served} />
+      )}
+    </div>
+  );
 }
 
 export default function RodeoPage() {
