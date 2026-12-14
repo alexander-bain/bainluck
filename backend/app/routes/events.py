@@ -38349,7 +38349,11 @@ async def get_event_odds_history(
                 )
                 if _tables_fp is not None:
                     _finished_fp = _build_finished_fp(
-                        event, absorbed, series_event_ids, _tables_fp
+                        event,
+                        absorbed,
+                        series_event_ids,
+                        _tables_fp,
+                        swapped_score_twins=swapped_twin_ids,
                     )
                     _durable_status, _stored = await _read_finished_durable_status(
                         db, event_id

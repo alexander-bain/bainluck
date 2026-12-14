@@ -339,11 +339,16 @@ def build_fingerprint(
     absorbed: Sequence[Any],
     series_event_ids: Sequence[int],
     tables_fp: dict[str, Any],
+    *,
+    swapped_score_twins: Optional[Sequence[int] | set[int]] = None,
 ) -> dict[str, Any]:
-    return {
+    fp: dict[str, Any] = {
         "event": event_state_fingerprint(event, absorbed, series_event_ids),
         "tables": tables_fp,
     }
+    if swapped_score_twins:
+        fp["swapped_score_twins"] = sorted(int(eid) for eid in swapped_score_twins)
+    return fp
 
 
 async def read_finished_event_history_with_status(
@@ -904,6 +909,18 @@ async def materialize_finished_event_charts_async(
 
                 absorbed, _ = await serve_fold_absorbed_rows_with_completeness(db, canonical)
                 series_ids = await folded_series_event_ids(db, canonical_id, absorbed)
+                swapped_twins: set[int] = set()
+                if len(series_ids) > 1 or absorbed:
+                    from app.utils.proven_duplicates import (
+                        oriented_series_event_ids,
+                        swapped_score_twin_ids,
+                    )
+
+                    oriented_ids = oriented_series_event_ids(series_ids, absorbed)
+                    if len(oriented_ids) > 1:
+                        swapped_twins = await swapped_score_twin_ids(
+                            db, canonical, oriented_ids
+                        )
                 tables_fp = await compute_small_tables_fingerprint(db, canonical_id, series_ids)
                 if tables_fp is None:
                     entry["status"] = "fingerprint_failed"
@@ -911,7 +928,13 @@ async def materialize_finished_event_charts_async(
                     stats["errors"] += 1
                     stats["per_event"].append(entry)
                     continue
-                fp = build_fingerprint(canonical, absorbed, series_ids, tables_fp)
+                fp = build_fingerprint(
+                    canonical,
+                    absorbed,
+                    series_ids,
+                    tables_fp,
+                    swapped_score_twins=swapped_twins,
+                )
 
                 res = await write_finished_event_history(
                     db,
