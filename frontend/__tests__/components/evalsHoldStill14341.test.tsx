@@ -31,7 +31,10 @@ describe("#14341 /evals hold-still loading slots", () => {
     );
     expect(loadingTop).toContain("min-h-[168px]");
     expect(loadingTop).toContain("min-h-[81px]");
-    expect(loadingTop).toContain("min-h-[198px]");
+    expect(loadingTop).toContain("min-h-[178px]");
+    expect(loadingTop).toContain("md:min-h-[202px]");
+    expect(loadingTop).toContain("lg:min-h-[186px]");
+    expect(loadingTop).toContain("xl:min-h-[181px]");
 
     const readyTop = renderToStaticMarkup(
       <TopScreen forward={readyState} study={null} results={null} watchers={null} />,
@@ -41,6 +44,8 @@ describe("#14341 /evals hold-still loading slots", () => {
     const loadingKinds = renderToStaticMarkup(<KindsPicture state={{ status: "loading" }} />);
     expect(loadingKinds).toContain('data-kinds-slot="loading"');
     expect(loadingKinds).toContain("min-h-[487px]");
+    expect(loadingKinds).toContain("md:min-h-[302px]");
+    expect(loadingKinds).toContain("lg:min-h-[249px]");
 
     const loadingForward = renderToStaticMarkup(<ForwardRecordSection state={{ status: "loading" }} />);
     expect(loadingForward).toContain('data-testid="evals-forward-loading"');

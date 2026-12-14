@@ -84,7 +84,7 @@ function TruthCard({ state }: { state: ForwardRecordState }) {
     return (
       <Card id="truth" title={COPY.truthTitle}>
         <p
-          className={`text-caption text-text-secondary${state.status === "loading" ? " min-h-[198px]" : ""}`}
+          className={`text-caption text-text-secondary${state.status === "loading" ? " min-h-[178px] md:min-h-[202px] lg:min-h-[186px] xl:min-h-[181px]" : ""}`}
           data-top-status={state.status}
         >
           {state.status === "loading" ? COPY.truthLoading : COPY.truthUnavailable}
