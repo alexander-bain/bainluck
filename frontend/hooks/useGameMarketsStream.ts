@@ -27,36 +27,24 @@ function hold(key: string, reconcile: Reconciler) {
 
 /** The same held context serves scheduled, live and final contracts. `finished` is the page's own
  * read of the event; it only chooses the FIRST read's tier, before any body has been held (#12283). */
-export function useGameMarketsStream(
-  eventId: number,
-  canonicalId: number,
-  finished = false,
-): { data: LiveGameMarkets | undefined; settled?: boolean } {
+export function useGameMarketsStream(eventId: number, canonicalId: number, finished = false) {
   const key = `${eventId}:${canonicalId}`;
   const [state, setState] = useState<{ key: string; body: LiveGameMarkets }>();
-  const [settledKey, setSettledKey] = useState<string | null>(null);
   const scheduler = useRef<ReturnType<typeof createFuturesReadScheduler>>();
   const finishedNow = useRef(finished);
   finishedNow.current = finished;
   useEffect(() => {
-    if (!Number.isSafeInteger(eventId) || eventId <= 0) {
-      setSettledKey(key);
-      return;
-    }
+    if (!Number.isSafeInteger(eventId) || eventId <= 0) return;
     const reconcile = heldReconcilers.get(key) ?? createGameMarketsReconciler();
     const worker = createFuturesReadScheduler({ now: () => Date.now(), read: async (signal, current) => {
       const held = reconcile.current();
-      try {
-        const next = await fetchFreshGameMarkets(eventId, signal, held ? !settledGameMarkets(held) : !finishedNow.current);
-        if (!current()) return;
-        if (next.event_id !== canonicalId || !Array.isArray(next.totals) || !Array.isArray(next.player_props)) {
-          throw new Error('Game markets identity or payload mismatch');
-        }
-        const body = reconcile.adopt(next);
-        if (body && current()) { hold(key, reconcile); setState({ key, body }); }
-      } finally {
-        if (current()) setSettledKey(key);
+      const next = await fetchFreshGameMarkets(eventId, signal, held ? !settledGameMarkets(held) : !finishedNow.current);
+      if (!current()) return;
+      if (next.event_id !== canonicalId || !Array.isArray(next.totals) || !Array.isArray(next.player_props)) {
+        throw new Error('Game markets identity or payload mismatch');
       }
+      const body = reconcile.adopt(next);
+      if (body && current()) { hold(key, reconcile); setState({ key, body }); }
     } });
     scheduler.current = worker;
     const visibility = () => worker.setVisible(document.visibilityState !== 'hidden');
@@ -72,5 +60,5 @@ export function useGameMarketsStream(
   const body = state?.key === key ? state.body : heldReconcilers.get(key)?.current();
   useMarketStream({ marketIds: body?.stream_market_ids ?? [], enabled: !!body && !settledGameMarkets(body),
     onInvalidate: () => scheduler.current?.request() });
-  return { data: body, settled: Boolean(body) || settledKey === key };
+  return { data: body };
 }

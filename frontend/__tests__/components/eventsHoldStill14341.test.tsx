@@ -15,10 +15,12 @@ describe("#14341: /events/[id] holds still on load", () => {
     expect(loadingBlock).toContain("min-h-[85vh]");
   });
 
-  it("matches ChartSkeleton and historyLoading height and header min-height", () => {
+  it("matches ChartSkeleton and historyLoading height and preloads dynamic sections", () => {
     expect(PAGE_SOURCE).toContain("ChartSkeleton = () => <div className=\"animate-pulse min-h-[412px]");
     expect(PAGE_SOURCE).toContain("<div className=\"min-h-[412px] flex items-center justify-center\">");
-    expect(PAGE_SOURCE).toContain("px-4 sm:px-5 py-3 min-h-[60px] flex items-center justify-between");
+    expect(PAGE_SOURCE).toContain("preload(ProjectedFinalPointsModule)");
+    expect(PAGE_SOURCE).toContain("preload(DuringPlayerPropsMatrix)");
+    expect(PAGE_SOURCE).toContain("preload(GamePlayCard)");
   });
 
   it("warms related-futures at boot and gates footer links on gameMarketsReady", () => {
