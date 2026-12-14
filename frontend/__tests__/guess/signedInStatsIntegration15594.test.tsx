@@ -315,7 +315,7 @@ describe("#15594 — ChanceGame signed-in stats & public board badge integration
     expect(host.querySelector('[data-testid="signed-in-stats"]')).toBeNull();
     const loadingStatsEl = host.querySelector('[data-testid="signed-in-stats-loading"]') as HTMLElement;
     expect(loadingStatsEl).not.toBeNull();
-    expect(loadingStatsEl.className).toContain("h-[280px]");
+    expect(loadingStatsEl.className).toContain("h-[292px]");
 
     await act(async () => {
       resolveStats(
@@ -355,7 +355,7 @@ describe("#15594 — ChanceGame signed-in stats & public board badge integration
     expect(siblingsAfterFunVote).toEqual(siblingsBeforeFunVote);
     expect(funVoteIndexAfter).toBe(funVoteIndexBefore);
     expect(checkInIndexAfter).toBe(checkInIndexBefore);
-    expect(statsEl.className).toContain("h-[280px]");
+    expect(statsEl.className).toContain("h-[292px]");
     expect(
       Boolean(yourCardsEl.compareDocumentPosition(statsEl) & Node.DOCUMENT_POSITION_FOLLOWING),
     ).toBe(true);
@@ -415,7 +415,7 @@ describe("#15594 — ChanceGame signed-in stats & public board badge integration
     const askLoading = host.querySelector('[data-testid="results-sign-in-ask"]') as HTMLElement;
     expect(askLoading).not.toBeNull();
     expect(askLoading.className).toContain("space-y-3");
-    expect(askLoading.className).not.toContain("h-[280px]");
+    expect(askLoading.className).not.toContain("h-[292px]");
     expect(host.querySelector('[data-testid="account-streak-slot"]')).toBeNull();
 
     // Settling signed out keeps the exact compact ask & writes "out".
@@ -424,7 +424,7 @@ describe("#15594 — ChanceGame signed-in stats & public board badge integration
       root.render(<ChanceGame pack={DAY_TEST} isToday={false} />);
     });
     const askSettled = host.querySelector('[data-testid="results-sign-in-ask"]') as HTMLElement;
-    expect(askSettled.className).not.toContain("h-[280px]");
+    expect(askSettled.className).not.toContain("h-[292px]");
     expect(host.querySelector('[data-testid="account-streak-slot"]')).toBeNull();
     expect(window.localStorage.getItem("bainluck_guess_last_auth_v1")).toBe("out");
 
@@ -440,7 +440,7 @@ describe("#15594 — ChanceGame signed-in stats & public board badge integration
       root.render(<ChanceGame pack={DAY_TEST} isToday={false} />);
     });
     await waitForCondition(() => host.querySelector('[data-testid="signed-in-stats"]') !== null);
-    expect(host.querySelector('[data-testid="signed-in-stats"]')?.className).toContain("h-[280px]");
+    expect(host.querySelector('[data-testid="signed-in-stats"]')?.className).toContain("h-[292px]");
     expect(host.querySelector('[data-testid="account-streak-slot"]')).not.toBeNull();
     expect(window.localStorage.getItem("bainluck_guess_last_auth_v1")).toBe("in");
 
@@ -454,7 +454,7 @@ describe("#15594 — ChanceGame signed-in stats & public board badge integration
       root.render(<ChanceGame pack={DAY_TEST} isToday={false} />);
     });
     await waitForCondition(() => host.querySelector('[data-testid="signed-in-stats-loading"]') !== null);
-    expect(host.querySelector('[data-testid="signed-in-stats-loading"]')?.className).toContain("h-[280px]");
+    expect(host.querySelector('[data-testid="signed-in-stats-loading"]')?.className).toContain("h-[292px]");
     expect(host.querySelector('[data-testid="account-streak-slot"]')).not.toBeNull();
 
     // Settling signed in holds the same 280px + 20px slots.
@@ -469,7 +469,7 @@ describe("#15594 — ChanceGame signed-in stats & public board badge integration
       root.render(<ChanceGame pack={DAY_TEST} isToday={false} />);
     });
     await waitForCondition(() => host.querySelector('[data-testid="signed-in-stats"]') !== null);
-    expect(host.querySelector('[data-testid="signed-in-stats"]')?.className).toContain("h-[280px]");
+    expect(host.querySelector('[data-testid="signed-in-stats"]')?.className).toContain("h-[292px]");
     expect(host.querySelector('[data-testid="account-streak-slot"]')).not.toBeNull();
 
     // 4. Wrong guess the other way (in -> settles signed out) flips back to "out", and next load holds compact ask with 0 hole.
@@ -494,7 +494,7 @@ describe("#15594 — ChanceGame signed-in stats & public board badge integration
       root.render(<ChanceGame pack={DAY_TEST} isToday={false} />);
     });
     await waitForCondition(() => host.querySelector('[data-testid="results-sign-in-ask"]') !== null);
-    expect(host.querySelector('[data-testid="results-sign-in-ask"]')?.className).not.toContain("h-[280px]");
+    expect(host.querySelector('[data-testid="results-sign-in-ask"]')?.className).not.toContain("h-[292px]");
     expect(host.querySelector('[data-testid="account-streak-slot"]')).toBeNull();
   });
 

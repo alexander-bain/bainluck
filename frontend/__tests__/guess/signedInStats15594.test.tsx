@@ -98,7 +98,7 @@ describe("#15594 — SignedInStatsPanel", () => {
     });
     const loadingCard = host.querySelector('[data-testid="signed-in-stats-loading"]') as HTMLElement;
     expect(loadingCard).not.toBeNull();
-    expect(loadingCard.className).toContain("h-[280px]");
+    expect(loadingCard.className).toContain("h-[292px]");
 
     await act(async () => {
       root.render(
@@ -113,7 +113,7 @@ describe("#15594 — SignedInStatsPanel", () => {
     await flush();
 
     const loadedCard = host.querySelector('[data-testid="signed-in-stats"]') as HTMLElement;
-    expect(loadedCard.className).toContain("h-[280px]");
+    expect(loadedCard.className).toContain("h-[292px]");
     expect(host.querySelector('[data-testid="stats-topics-section"]')?.className ?? "").not.toContain(
       "overflow-y-auto",
     );
@@ -159,7 +159,7 @@ describe("#15594 — SignedInStatsPanel", () => {
     });
     const signInAsk = host.querySelector('[data-testid="results-sign-in-ask"]') as HTMLElement;
     expect(signInAsk.className).toContain("space-y-3");
-    expect(signInAsk.className).not.toContain("h-[280px]");
+    expect(signInAsk.className).not.toContain("h-[292px]");
     expect(signInAsk.textContent).toContain("You, over time");
     expect(host.querySelector('[data-testid="results-sign-in-profile-line"]')?.textContent).toBe(
       "Add today's answers to your profile. Free.",
@@ -186,7 +186,7 @@ describe("#15594 — SignedInStatsPanel", () => {
     });
     const rememberedLoading = host.querySelector('[data-testid="signed-in-stats-loading"]') as HTMLElement;
     expect(rememberedLoading).not.toBeNull();
-    expect(rememberedLoading.className).toContain("h-[280px]");
+    expect(rememberedLoading.className).toContain("h-[292px]");
   });
 
   it("explains single-day/sparse stats cleanly without hiding or fabricating numbers", async () => {
