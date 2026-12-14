@@ -248,7 +248,6 @@ function SpeedStatus() {
   const groups = [
     { label: COPY.speedDiscoverLabel, group: sample.discover },
     { label: COPY.speedSearchLabel, group: sample.search },
-    { label: COPY.speedSportsLabel, group: sample.sports },
     { label: COPY.speedRelatedMarketsLabel, group: sample.relatedMarkets },
   ] as const;
 
