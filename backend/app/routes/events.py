@@ -23019,19 +23019,12 @@ async def _check_event_has_price_history(
     db: AsyncSession,
     series_event_ids: Sequence[int],
     *,
+    espn_event_id: Optional[int] = None,
     latest_raw_snapshots: Sequence[Any] = (),
 ) -> bool:
-    """Return True iff the event (or its folded twins) has any non-null price or win-prob point."""
-    for snap in latest_raw_snapshots:
-        if (
-            getattr(snap, "home_win_probability", None) is not None
-            or getattr(snap, "away_win_probability", None) is not None
-            or getattr(snap, "home_moneyline", None) is not None
-            or getattr(snap, "away_moneyline", None) is not None
-            or getattr(snap, "home_spread", None) is not None
-            or getattr(snap, "over_under", None) is not None
-        ):
-            return True
+    """Return True iff the history route has any row to read for this event (#14341)."""
+    if latest_raw_snapshots:
+        return True
 
     ids: list[int] = []
     seen: set[int] = set()
@@ -23045,53 +23038,13 @@ async def _check_event_has_price_history(
     if not ids:
         return False
 
-    from app.models.models import WinProbSnapshot
+    from app.models.models import ESPNSnapshot, WinProbSnapshot
 
-    odds_cond = or_(
-        *(
-            exists().where(
-                OddsSnapshot.event_id == eid,
-                or_(
-                    OddsSnapshot.home_win_probability.isnot(None),
-                    OddsSnapshot.away_win_probability.isnot(None),
-                    OddsSnapshot.home_moneyline.isnot(None),
-                    OddsSnapshot.away_moneyline.isnot(None),
-                    OddsSnapshot.home_spread.isnot(None),
-                    OddsSnapshot.over_under.isnot(None),
-                ),
-            )
-            for eid in ids
-        )
-    )
-    wp_cond = or_(
-        *(
-            exists().where(
-                WinProbSnapshot.event_id == eid,
-                or_(
-                    WinProbSnapshot.home_win_probability.isnot(None),
-                    WinProbSnapshot.away_win_probability.isnot(None),
-                ),
-            )
-            for eid in ids
-        )
-    )
-    try:
-        res = await db.execute(select(or_(odds_cond, wp_cond)))
-    except StopAsyncIteration:
-        return False
-    scalar_one = getattr(res, "scalar_one_or_none", None)
-    if callable(scalar_one):
-        return bool(scalar_one())
-    scalars = getattr(res, "scalars", None)
-    if callable(scalars):
-        sc = scalars()
-        first_fn = getattr(sc, "first", None)
-        if callable(first_fn):
-            return bool(first_fn())
-        all_fn = getattr(sc, "all", None)
-        if callable(all_fn):
-            rows = all_fn()
-            return bool(rows[0]) if rows else False
+    espn_eid = int(espn_event_id) if espn_event_id is not None else ids[0]
+    odds_cond = or_(*(exists().where(OddsSnapshot.event_id == eid) for eid in ids))
+    wp_cond = or_(*(exists().where(WinProbSnapshot.event_id == eid) for eid in ids))
+    espn_cond = exists().where(ESPNSnapshot.event_id == espn_eid)
+    res = await db.execute(select(or_(odds_cond, wp_cond, espn_cond)))
     return bool(res.scalar_one_or_none())
 
 
@@ -23980,6 +23933,7 @@ async def get_event(
     response["has_price_history"] = await _check_event_has_price_history(
         db,
         (event.id, *(_unified_ev.absorbed_ids or ())),
+        espn_event_id=event.id,
         latest_raw_snapshots=_latest_rows,
     )
 
