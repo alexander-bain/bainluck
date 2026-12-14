@@ -297,6 +297,120 @@ final class PlayDoorReminder15236Tests: XCTestCase {
         XCTAssertFalse(joinedAuthorized.contains("Remind me tomorrow"), "Authorized first frame showed offer CTA: \(joinedAuthorized)")
     }
 
+    func testDailyGameTabHostStartsEditionLoadBeforeNotificationAuthStatusResolves() async throws {
+        // Measure live UNUserNotificationCenter status lookup latency (XPC round-trip).
+        var liveSamplesMs: [Double] = []
+        for _ in 0..<3 {
+            let t0 = ContinuousClock.now
+            _ = await NotificationManager.shared.notificationAuthorizationStatus()
+            let dt = ContinuousClock.now - t0
+            let ms = Double(dt.components.seconds) * 1000.0 + Double(dt.components.attoseconds) / 1e15
+            liveSamplesMs.append(ms)
+        }
+        print("[PlayTabHostAuthMeasure] NotificationManager cold/warm samples (ms): \(liveSamplesMs)")
+
+        let suiteName = "PlayDoorAuthParallel.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let editionURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .appendingPathComponent("Fixtures")
+            .appendingPathComponent("ServerBuilt")
+            .appendingPathComponent("guess_today.json")
+        let decodedEdition = try JSONDecoder().decode(DailyGameEdition12619.self, from: Data(contentsOf: editionURL))
+        let today = DailyGameBadge625A.pacificDayString()
+        let edition = DailyGameEdition12619(
+            day: today,
+            todayDay: today,
+            isToday: true,
+            editionCode: decodedEdition.editionCode,
+            frozenAt: decodedEdition.frozenAt,
+            returnForecastPercent: decodedEdition.returnForecastPercent,
+            betCheckYesPct: decodedEdition.betCheckYesPct,
+            pack: DailyGamePack12619(
+                id: today,
+                code: decodedEdition.pack.code,
+                asOf: decodedEdition.pack.asOf,
+                perRound: decodedEdition.pack.perRound,
+                steps: decodedEdition.pack.steps,
+                coinTaps: decodedEdition.pack.coinTaps,
+                coinSliders: decodedEdition.pack.coinSliders,
+                topics: decodedEdition.pack.topics,
+                cards: decodedEdition.pack.cards
+            )
+        )
+        let tracker = DailyGameReturnPing12619(defaults: defaults, endpointURLProvider: { nil }, deliveryAllowed: { false })
+        let mountTime = ContinuousClock.now
+        let loaderStartedAt = LockedTimestampBox15236()
+        let vm = DailyGameViewModel12619(
+            loader: {
+                loaderStartedAt.record(since: mountTime)
+                return edition
+            },
+            tracker: tracker,
+            runClockLoop: false
+        )
+
+        let delayedAuthReader: @Sendable () async -> UNAuthorizationStatus = {
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            return .denied
+        }
+
+        let nav = NavigationCoordinator()
+        nav.dailyGameEnabledForTabRouting = true
+        nav.selectedTab = .play
+        let hostView = DailyGameTabHost12619(vm: vm, notificationAuthStatusReader: delayedAuthReader)
+            .environmentObject(nav)
+            .environmentObject(AuthManager(restoreOnInit: false))
+        let host = hostForMeasurement(hostView, at: .large)
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = try XCTUnwrap(scenes.first { $0.activationState == .foregroundActive } ?? scenes.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.frame = window.bounds
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        let deadline = ContinuousClock.now + .milliseconds(800)
+        while loaderStartedAt.elapsedMs == nil && ContinuousClock.now < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        let elapsedMs = try XCTUnwrap(loaderStartedAt.elapsedMs, "Edition loader did not run")
+        print("[PlayTabHostAuthMeasure] edition loader started after \(elapsedMs) ms (vs 350 ms delayed auth reader)")
+        XCTAssertLessThan(
+            elapsedMs,
+            150.0,
+            "DailyGameTabHost12619 must start edition load concurrently without waiting for notification auth XPC (took \(elapsedMs) ms)"
+        )
+    }
+
+    private final class LockedTimestampBox15236: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: Double?
+        var elapsedMs: Double? {
+            lock.lock()
+            defer { lock.unlock() }
+            return value
+        }
+        func record(since start: ContinuousClock.Instant) {
+            let dt = ContinuousClock.now - start
+            let ms = Double(dt.components.seconds) * 1000.0 + Double(dt.components.attoseconds) / 1e15
+            lock.lock()
+            if value == nil { value = ms }
+            lock.unlock()
+        }
+    }
+
     private static func renderPhone<V: View>(
         _ view: V,
         dynamicType: DynamicTypeSize,

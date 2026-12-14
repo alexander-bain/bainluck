@@ -4208,8 +4208,9 @@ struct DailyGameTabHost12619: View {
         }
         .task {
             vm.refreshPlayedTodayFromTracker()
-            await refreshNotificationAuthStatus15236()
+            async let authRefresh: Void = refreshNotificationAuthStatus15236()
             await reloadIfPacificDayChanged()
+            _ = await authRefresh
         }
         .task {
             await PlayDoorExamplesStore14966.shared.prefetch()
