@@ -1129,11 +1129,11 @@ export interface GuessStartDoorTapParams {
 }
 
 export interface GuessSignInGateShownParams {
-  game: 'rodeo' | 'showdown';
+  game: 'daily' | 'rodeo' | 'showdown';
 }
 
 export interface GuessSignInGateTapParams {
-  game: 'rodeo' | 'showdown';
+  game: 'daily' | 'rodeo' | 'showdown';
   action: 'apple' | 'google' | 'daily';
 }
 

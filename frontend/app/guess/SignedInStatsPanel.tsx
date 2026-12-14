@@ -195,7 +195,7 @@ export default function SignedInStatsPanel({
             onClick={() => {
               void preloadFirebaseAuth().catch(() => {});
               setChoicesOpen(true);
-              trackGuessSignInGateShown({ game: "rodeo" });
+              trackGuessSignInGateShown({ game: "daily" });
             }}
           >
             Sign in
@@ -205,11 +205,11 @@ export default function SignedInStatsPanel({
             testIdPrefix="results-sign-in"
             errorText={signedOutAsk.authError}
             onApple={() => {
-              trackGuessSignInGateTap({ game: "rodeo", action: "apple" });
+              trackGuessSignInGateTap({ game: "daily", action: "apple" });
               signedOutAsk.onApple();
             }}
             onGoogle={() => {
-              trackGuessSignInGateTap({ game: "rodeo", action: "google" });
+              trackGuessSignInGateTap({ game: "daily", action: "google" });
               signedOutAsk.onGoogle();
             }}
           />
