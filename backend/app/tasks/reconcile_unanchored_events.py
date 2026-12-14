@@ -109,9 +109,9 @@ five careful predicates in five places is what R1–R5 were.
 from __future__ import annotations
 
 import logging
-from typing import Any, Optional
+from typing import Any
 
-from sqlalchemy import bindparam, text
+from sqlalchemy import text
 
 from app.utils.event_merge_invariant import (
     MAX_ABSORPTION_SEPARATION_SECONDS,
@@ -147,6 +147,10 @@ DISPOSITION_ANCHORED_NO_DUPLICATE = "ANCHORED_NO_DUPLICATE"
 DISPOSITION_ANCHORED_TWIN_UNSEEN = "ANCHORED_TWIN_UNSEEN"
 DISPOSITION_NO_CHANNEL = "NO_ANCHOR_CHANNEL"
 DISPOSITION_AWAITING = "AWAITING_ANCHOR"
+#: A collision loser tagged ``provenance:duplicate-of:<kept_id>``; counted
+#: separately so it is never reported as ``ANCHORED_NO_DUPLICATE`` and never
+#: drained by this id-keyed pass.
+DISPOSITION_COLLISION_DUPLICATE = "COLLISION_DUPLICATE"
 
 #: The two dispositions the old single bucket collapsed into. Kept as a named pair
 #: rather than left implicit, because the ONE thing a reader must not do with the
@@ -168,6 +172,13 @@ def _creating_sources(event_tags: Any) -> list[str]:
     return [t[len(prefix):] for t in event_tags if isinstance(t, str) and t.startswith(prefix)]
 
 
+def _has_duplicate_of_tag(event_tags: Any) -> bool:
+    """True when the row carries a ``provenance:duplicate-of:*`` tag."""
+    if not isinstance(event_tags, (list, tuple)):
+        return False
+    return any(isinstance(t, str) and t.startswith("provenance:duplicate-of:") for t in event_tags)
+
+
 def classify_row(row: Any) -> str:
     """One disposition per unanchored row. Pure — no DB, no clock.
 
@@ -175,6 +186,9 @@ def classify_row(row: Any) -> str:
     (rows sharing at least one of this row's non-null ids) and
     ``shadow_twin_count`` (rows that look like the same game and share NO id).
     """
+    if _has_duplicate_of_tag(getattr(row, "event_tags", None)):
+        return DISPOSITION_COLLISION_DUPLICATE
+
     ids = {col: getattr(row, col, None) for col in PROVIDER_ID_COLUMNS}
     anchored = any(v is not None for v in ids.values()) or bool(
         getattr(row, "has_game_anchor", False)
@@ -232,16 +246,6 @@ _CENSUS_SQL = text(
                 WHERE o.id <> e.id
                   AND e.statpal_fixture_id IS NOT NULL
                   AND o.statpal_fixture_id = e.statpal_fixture_id
-               UNION
-               SELECT a2.event_id AS id
-                 FROM event_provider_anchors a1
-                 JOIN event_provider_anchors a2
-                   ON a2.source = a1.source
-                  AND a2.source_id = a1.source_id
-                  AND a2.id_kind = a1.id_kind
-                WHERE a1.event_id = e.id
-                  AND a1.id_kind = 'game'
-                  AND a2.event_id <> e.id
              ) t
            ) AS twin_count,
            CASE WHEN (e.external_id IS NOT NULL OR e.espn_id IS NOT NULL
@@ -342,27 +346,7 @@ _TWIN_SQL = text(
         WHERE o3.id <> :eid
           AND CAST(:statpal_fixture_id AS varchar) IS NOT NULL
           AND o3.statpal_fixture_id = CAST(:statpal_fixture_id AS varchar)
-       UNION
-       SELECT a2.event_id AS id
-         FROM event_provider_anchors a1
-         JOIN event_provider_anchors a2
-           ON a2.source = a1.source
-          AND a2.source_id = a1.source_id
-          AND a2.id_kind = a1.id_kind
-        WHERE a1.event_id = :eid
-          AND a1.id_kind = 'game'
-          AND a2.event_id <> :eid
      )
-    """
-)
-
-
-_ANCHORS_SQL = text(
-    """
-    SELECT event_id, source, source_id
-      FROM event_provider_anchors
-     WHERE id_kind = 'game'
-       AND event_id IN :eids
     """
 )
 
@@ -395,6 +379,7 @@ async def reconcile(
         DISPOSITION_ANCHORED_TWIN_UNSEEN: 0,
         DISPOSITION_NO_CHANNEL: 0,
         DISPOSITION_AWAITING: 0,
+        DISPOSITION_COLLISION_DUPLICATE: 0,
     }
     drained: list[dict[str, Any]] = []
     refused: list[dict[str, Any]] = []
@@ -462,53 +447,18 @@ async def reconcile(
             errors.append(f"twin lookup for {row.id}: {type(exc).__name__}")
             continue
 
-        anchors_by_eid: dict[int, set[tuple[str, str]]] = {}
-        needs_anchor_lookup = any(
-            not any(
-                getattr(row, col, None) is not None and getattr(row, col, None) == twin[col]
-                for col in PROVIDER_ID_COLUMNS
-            )
-            for twin in twins
-        )
-        if needs_anchor_lookup:
-            try:
-                async with session.begin_nested():
-                    eids = [int(row.id)] + [int(t["id"]) for t in twins]
-                    arows = (
-                        await session.execute(
-                            _ANCHORS_SQL.bindparams(bindparam("eids", expanding=True)),
-                            {"eids": eids},
-                        )
-                    ).mappings().all()
-                    for ar in arows:
-                        anchors_by_eid.setdefault(int(ar["event_id"]), set()).add(
-                            (str(ar["source"]), str(ar["source_id"]))
-                        )
-            except Exception as exc:  # noqa: BLE001
-                errors.append(f"anchor lookup for {row.id}: {type(exc).__name__}")
-                continue
-            row.game_anchors = anchors_by_eid.get(int(row.id), set())
-
         for twin in twins:
             twin_row = _Row(twin)
-            twin_row.game_anchors = anchors_by_eid.get(int(twin["id"]), set())
             shared_cols = [
                 col for col in PROVIDER_ID_COLUMNS
                 if getattr(row, col, None) is not None
                 and getattr(row, col, None) == twin[col]
             ]
-            shared_anchors = sorted(
-                f"anchor:{src}"
-                for src, _sid in (
-                    (getattr(row, "game_anchors", set()) or set())
-                    & (twin_row.game_anchors or set())
-                )
-            )
             pair = {
                 "unanchored_event_id": row.id,
                 "twin_event_id": twin["id"],
                 "matchup": f"{row.away_team_name} @ {row.home_team_name}",
-                "shared_on": shared_cols + shared_anchors,
+                "shared_on": shared_cols,
             }
             try:
                 # The invariant, immediately before any destructive step — even

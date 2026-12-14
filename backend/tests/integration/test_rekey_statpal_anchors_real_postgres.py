@@ -522,3 +522,127 @@ class TestAnchorTwinLookupScale15604:
                 await engine.dispose()
 
         asyncio.run(_run())
+
+    def test_duplicate_game_anchor_refused_by_uq_anchor_source_id(self, pg_schema):
+        """Pin premise: uq_anchor_source_id forbids two events from holding the same game anchor."""
+        import asyncio
+
+        from sqlalchemy import text
+        from sqlalchemy.exc import IntegrityError
+        from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+        async def _run():
+            engine = create_async_engine(DB_URL)
+            maker = async_sessionmaker(engine, expire_on_commit=False)
+            try:
+                async with maker() as session:
+                    commence = datetime(2026, 9, 1, 23, 0, tzinfo=timezone.utc)
+                    seen_at = datetime(2026, 8, 24, 12, 0, tzinfo=timezone.utc)
+                    await session.execute(
+                        text(
+                            "INSERT INTO sports (id, key, name, active) "
+                            "VALUES (1, 'baseball_mlb', 'MLB', true)"
+                        )
+                    )
+                    await session.execute(
+                        text(
+                            "INSERT INTO events "
+                            "(id, sport_id, home_team_name, away_team_name, "
+                            "commence_time, status) "
+                            "VALUES "
+                            "(1, 1, 'Home 1', 'Away 1', :commence, 'closed'), "
+                            "(2, 1, 'Home 2', 'Away 2', :commence, 'closed')"
+                        ),
+                        {"commence": commence},
+                    )
+                    await session.execute(
+                        text(
+                            "INSERT INTO event_provider_anchors "
+                            "(event_id, source, source_id, id_kind, first_seen_at) "
+                            "VALUES (1, 'polymarket', 'pm-dup-1', 'game', :seen_at)"
+                        ),
+                        {"seen_at": seen_at},
+                    )
+                    await session.commit()
+
+                    with pytest.raises(IntegrityError):
+                        await session.execute(
+                            text(
+                                "INSERT INTO event_provider_anchors "
+                                "(event_id, source, source_id, id_kind, first_seen_at) "
+                                "VALUES (2, 'polymarket', 'pm-dup-1', 'game', :seen_at)"
+                            ),
+                            {"seen_at": seen_at},
+                        )
+                    await session.rollback()
+            finally:
+                await engine.dispose()
+
+        asyncio.run(_run())
+
+    def test_collision_loser_with_other_game_anchor_never_counts_as_anchored_no_duplicate(
+        self, pg_schema
+    ):
+        """A collision loser holding another provider's game anchor lands in
+        COLLISION_DUPLICATE and never counts as ANCHORED_NO_DUPLICATE."""
+        import asyncio
+
+        from sqlalchemy import text
+        from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+        from app.tasks.reconcile_unanchored_events import (
+            DISPOSITION_ANCHORED_NO_DUPLICATE,
+            DISPOSITION_COLLISION_DUPLICATE,
+            UNANCHORED_TAG,
+            reconcile,
+        )
+
+        async def _run():
+            engine = create_async_engine(DB_URL)
+            maker = async_sessionmaker(engine, expire_on_commit=False)
+            try:
+                async with maker() as session:
+                    commence = datetime(2026, 9, 1, 23, 0, tzinfo=timezone.utc)
+                    seen_at = datetime(2026, 8, 24, 12, 0, tzinfo=timezone.utc)
+                    await session.execute(
+                        text(
+                            "INSERT INTO sports (id, key, name, active) "
+                            "VALUES (1, 'baseball_mlb', 'MLB', true)"
+                        )
+                    )
+                    await session.execute(
+                        text(
+                            "INSERT INTO events "
+                            "(id, sport_id, home_team_name, away_team_name, "
+                            "commence_time, status, event_tags) "
+                            "VALUES "
+                            "(1, 1, 'Yankees', 'Red Sox', :commence, 'closed', '[]'::jsonb), "
+                            "(2, 1, 'NY Yankees', 'Boston Red Sox', :commence, 'closed', "
+                            "CAST(:loser_tags AS jsonb))"
+                        ),
+                        {
+                            "commence": commence,
+                            "loser_tags": (
+                                f'["{UNANCHORED_TAG}", "provenance:source:polymarket", '
+                                '"provenance:duplicate-of:1"]'
+                            ),
+                        },
+                    )
+                    await session.execute(
+                        text(
+                            "INSERT INTO event_provider_anchors "
+                            "(event_id, source, source_id, id_kind, first_seen_at) "
+                            "VALUES (2, 'kalshi', 'kalshi-loser-1', 'game', :seen_at)"
+                        ),
+                        {"seen_at": seen_at},
+                    )
+                    await session.commit()
+
+                    out = await reconcile(session, apply=False, limit=100)
+                    assert out["reconciled"] == 0
+                    assert out["census"][DISPOSITION_ANCHORED_NO_DUPLICATE] == 0
+                    assert out["census"][DISPOSITION_COLLISION_DUPLICATE] == 1
+            finally:
+                await engine.dispose()
+
+        asyncio.run(_run())

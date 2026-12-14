@@ -17,6 +17,7 @@ from app.tasks.reconcile_unanchored_events import (
     DISPOSITION_ANCHORED_NO_DUPLICATE,
     DISPOSITION_ANCHORED_TWIN_UNSEEN,
     DISPOSITION_AWAITING,
+    DISPOSITION_COLLISION_DUPLICATE,
     DISPOSITION_DRAINABLE,
     DISPOSITION_NO_CHANNEL,
     UNANCHORED_TAG,
@@ -153,19 +154,10 @@ class _Savepoint:
 class _Session:
     """Answers the census, then the twin lookup. Records every write."""
 
-    def __init__(
-        self,
-        census_rows,
-        twin_rows=None,
-        raise_on_census=False,
-        anchor_rows=None,
-        raise_on_anchors=False,
-    ):
+    def __init__(self, census_rows, twin_rows=None, raise_on_census=False):
         self._census = census_rows
         self._twins = twin_rows or []
         self._raise = raise_on_census
-        self._anchors = anchor_rows or []
-        self._raise_on_anchors = raise_on_anchors
         self.calls = 0
         self.writes: list = []
         self.committed = False
@@ -179,10 +171,6 @@ class _Session:
         if "DELETE FROM events" in sql or "UPDATE " in sql:
             self.writes.append((sql.strip().split("\n")[0], params))
             return _Result([])
-        if "SELECT event_id, source, source_id" in sql:
-            if self._raise_on_anchors:
-                raise RuntimeError("anchor lookup failed")
-            return _Result(self._anchors)
         if self.calls == 1:
             if self._raise:
                 raise RuntimeError("relation \"events\" does not exist")
@@ -328,37 +316,41 @@ class TestGameAnchorsTwinLookup:
         )
         assert classify_row(row) == DISPOSITION_DRAINABLE
 
-    def test_may_merge_accepts_shared_game_anchor_and_refuses_mismatch(self):
-        from app.utils.event_merge_invariant import (
-            UnanchoredMergeRefused,
-            assert_mergeable,
-            may_merge,
+    def test_collision_duplicate_tag_never_counts_as_anchored_and_is_not_drained(self):
+        row = _Row(
+            id=11,
+            event_tags=[
+                UNANCHORED_TAG,
+                "provenance:source:polymarket",
+                "provenance:duplicate-of:99",
+            ],
+            has_game_anchor=True,
+            espn_id="401816407",
+            twin_count=1,
         )
-
-        a = _Row(id=1, game_anchors={("polymarket", "pm:123")})
-        b = _Row(id=2, game_anchors={("polymarket", "pm:123")})
-        c = _Row(id=3, game_anchors={("polymarket", "pm:999")})
-        assert may_merge(a, b) is True
-        assert_mergeable(a, b, context="test")
-        assert may_merge(a, c) is False
-        with pytest.raises(UnanchoredMergeRefused):
-            assert_mergeable(a, c, context="test")
+        assert classify_row(row) == DISPOSITION_COLLISION_DUPLICATE
 
     @pytest.mark.asyncio
-    async def test_anchor_lookup_failure_records_error_and_skips_row(self):
-        """If the game-anchor lookup raises, record the error and skip the row."""
-        rows = [_Row(id=11, has_game_anchor=True, twin_count=1)]
-        twins = [{
-            "id": 22, "espn_id": None, "external_id": None,
-            "statpal_fixture_id": None, "home_team_name": "Home FC",
-            "away_team_name": "Away FC", "commence_time": None,
-        }]
-        session = _Session(rows, twins, raise_on_anchors=True)
-
+    async def test_reconcile_counts_collision_duplicate_separately_and_never_drains(self):
+        rows = [
+            _Row(
+                id=11,
+                event_tags=[
+                    UNANCHORED_TAG,
+                    "provenance:source:polymarket",
+                    "provenance:duplicate-of:99",
+                ],
+                has_game_anchor=True,
+                twin_count=0,
+                shadow_twin_count=0,
+            )
+        ]
+        session = _Session(rows)
         out = await reconcile(session, apply=True)
 
         assert out["reconciled"] == 0
+        assert out["census"][DISPOSITION_COLLISION_DUPLICATE] == 1
+        assert out["census"][DISPOSITION_ANCHORED_NO_DUPLICATE] == 0
+        assert out["census"][DISPOSITION_ANCHORED_TWIN_UNSEEN] == 0
         assert out["drained"] == []
-        assert out["refused"] == []
-        assert any("anchor lookup for 11: RuntimeError" in e for e in out["errors"])
         assert session.writes == []
