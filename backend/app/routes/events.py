@@ -9538,6 +9538,28 @@ async def get_ei_rankings(
     }
 
 
+_FACETED_UGR_KWARGS = {
+    "collapse_in_page": True,
+    "include_same_league_external": True,
+    "include_odds": True,
+    "include_live_projections": True,
+    "include_recent_projections": True,
+    "fault_tolerant_external": True,
+    "fault_tolerant_odds": True,
+}
+
+
+async def _default_faceted_ugr_loader(db: AsyncSession, events_list: list):
+    from app.utils.unified_game_read import load_unified_game_reads
+
+    return await load_unified_game_reads(
+        db,
+        events_list,
+        odds_query_fn=latest_odds_per_bookmaker_query,
+        **_FACETED_UGR_KWARGS,
+    )
+
+
 async def _build_faceted_events_body(
     db: AsyncSession,
     *,
@@ -9545,6 +9567,7 @@ async def _build_faceted_events_body(
     page: int,
     per_page: int,
     valid_tags: list[str],
+    ugr_loader=None,
 ) -> dict:
     """Build the shareable ``/api/events/faceted`` payload (minus caller ``filters``).
 
@@ -9610,20 +9633,8 @@ async def _build_faceted_events_body(
 
     formatted = []
     if events:
-        from app.utils.unified_game_read import load_unified_game_reads
-
-        _unified_fac = await load_unified_game_reads(
-            db,
-            events,
-            collapse_in_page=True,
-            include_same_league_external=True,
-            include_odds=True,
-            include_live_projections=True,
-            include_recent_projections=True,
-            odds_query_fn=latest_odds_per_bookmaker_query,
-            fault_tolerant_external=True,
-            fault_tolerant_odds=True,
-        )
+        _loader = ugr_loader or _default_faceted_ugr_loader
+        _unified_fac = await _loader(db, events)
         events = _unified_fac.events
 
         gei_percentiles = await _load_gei_percentiles(db)
@@ -9738,6 +9749,15 @@ async def faceted_search(
         read_cached_entry,
     )
     from app.utils.request_cache import begin_build, finish_build
+    from app.utils.unified_game_read import load_unified_game_reads
+
+    def _route_ugr_loader(read_db: AsyncSession, events_list: list):
+        return load_unified_game_reads(
+            read_db,
+            events_list,
+            odds_query_fn=latest_odds_per_bookmaker_query,
+            **_FACETED_UGR_KWARGS,
+        )
 
     # Build tag filter from both sources
     tag_filter: list[str] = []
@@ -9796,6 +9816,7 @@ async def faceted_search(
                 page=page,
                 per_page=per_page,
                 valid_tags=valid_tags,
+                ugr_loader=_route_ugr_loader,
             )
             finish_build(sf_key, fut, result=base_body)
             return {**base_body, "filters": tag_filter}
@@ -9813,6 +9834,7 @@ async def faceted_search(
             page=page,
             per_page=per_page,
             valid_tags=valid_tags,
+            ugr_loader=_route_ugr_loader,
         )
         return {**base_body, "filters": tag_filter}
 
