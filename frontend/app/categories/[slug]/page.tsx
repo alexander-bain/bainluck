@@ -172,8 +172,9 @@ export default function CategoryPage({
         />
       )}
 
-      {/* Loading */}
-      {feedLoading && !feedData && <SkeletonGrid count={6} />}
+      {/* Loading: keep skeletons rendered from frame 1 (including while authLoading
+          holds the SWR key null) so footer stays below the fold (#14341). */}
+      {!feedData && !feedError && <SkeletonGrid count={6} />}
 
       {/* Content */}
       {feedData && (
