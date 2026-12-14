@@ -32244,7 +32244,7 @@ def _strip_related_futures_american_odds(payload: Any) -> Any:
 
 _RELATED_FUTURES_INFLIGHT: dict[int, Any] = {}
 _RELATED_FUTURES_SPORT_CACHE_TTL_S = 300.0
-_RELATED_FUTURES_SPORT_CACHE_MAX_ENTRIES = 8
+_RELATED_FUTURES_SPORT_CACHE_MAX_ENTRIES = 64
 _SPORT_PLAYER_META_CACHE: dict[tuple[int, int], tuple[float, dict[str, dict]]] = {}
 _SPORT_FAMILY_ROWS_CACHE: dict[tuple[int, int, str], tuple[float, list[SimpleNamespace]]] = {}
 _SERIES_SPORTS_CACHE: dict[tuple[int, str, bool, tuple[int, ...]], tuple[float, bool]] = {}
@@ -32260,6 +32260,7 @@ async def _sport_has_open_series_markets(
     sport_filters: list[Any],
     series_detection: list[Any],
     competition_filters: list[Any],
+    recency_cutoff: datetime | None = None,
 ) -> bool:
     """True when this sport currently has at least one matching series-like future in DB (#14811)."""
     if not series_detection or not sport_filters:
@@ -32277,15 +32278,17 @@ async def _sport_has_open_series_markets(
     if cached is not None:
         return bool(cached)
 
+    probe_filters = [
+        rf_status_filter,
+        FuturesMarket.event_id.is_(None),
+        or_(*sport_filters),
+        or_(*series_detection),
+        *competition_filters,
+    ]
+    if event_is_finished and recency_cutoff is not None:
+        probe_filters.append(FuturesMarket.updated_at >= recency_cutoff)
     probe_result = await db.execute(
-        select(FuturesMarket.id)
-        .where(
-            rf_status_filter,
-            or_(*sport_filters),
-            or_(*series_detection),
-            *competition_filters,
-        )
-        .limit(1)
+        select(FuturesMarket.id).where(*probe_filters).limit(1)
     )
     has_series = bool(probe_result.all())
     _rf_cache_set(_SERIES_SPORTS_CACHE, cache_key, has_series, mono_now)
@@ -33527,6 +33530,7 @@ async def _build_related_futures(
             FuturesMarket.name.ilike("%series%"),
         ]
         _series_detection = _series_ticker_conditions + _series_name_conditions
+        _series_recency_cutoff = recency_cutoff if event_is_finished else None
         if _series_detection and await _sport_has_open_series_markets(
             db,
             _bind_token,
@@ -33537,6 +33541,7 @@ async def _build_related_futures(
             sport_filters,
             _series_detection,
             _competition_filters,
+            recency_cutoff=_series_recency_cutoff,
         ):
             _series_home_patterns = _team_name_patterns(event.home_team_name)
             _series_away_patterns = _team_name_patterns(event.away_team_name)
@@ -33556,17 +33561,19 @@ async def _build_related_futures(
                 )
             ]
             if _series_home_ilike and _series_away_ilike:
+                series_filters = [
+                    rf_status_filter,
+                    FuturesMarket.event_id.is_(None),
+                    or_(*sport_filters),
+                    or_(*_series_detection),
+                    or_(*_series_home_ilike),
+                    or_(*_series_away_ilike),
+                    *_competition_filters,
+                ]
+                if _series_recency_cutoff is not None:
+                    series_filters.append(FuturesMarket.updated_at >= _series_recency_cutoff)
                 series_result = await db.execute(
-                    select(FuturesMarket.id)
-                    .where(
-                        rf_status_filter,
-                        or_(*sport_filters),
-                        or_(*_series_detection),
-                        or_(*_series_home_ilike),
-                        or_(*_series_away_ilike),
-                        *_competition_filters,
-                    )
-                    .limit(50)
+                    select(FuturesMarket.id).where(*series_filters).limit(50)
                 )
                 series_market_ids = [row.id for row in series_result.all()]
     _mark_stage("series_discovery")

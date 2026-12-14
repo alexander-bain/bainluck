@@ -197,10 +197,10 @@ export function ShowdownBoard({
       <table className="w-full table-fixed text-sm sm:text-base tabular-nums">
         <colgroup>
           <col />
-          {said && <col className="w-[58px] sm:w-20" />}
-          <col className="w-[54px] sm:w-16" />
-          {cardsRemain && <col className="w-[58px] sm:w-20" />}
-          {showSecond && <col className="w-[58px] sm:w-20" />}
+          {said && <col className="w-[56px] sm:w-20" />}
+          <col className="w-[48px] sm:w-16" />
+          {cardsRemain && <col className="w-[62px] sm:w-20" />}
+          {showSecond && <col className="w-[62px] sm:w-20" />}
         </colgroup>
         <thead>
           <tr className="text-left text-xs font-bold uppercase text-text-secondary">
@@ -246,14 +246,17 @@ export function ShowdownBoard({
                 {said && (
                   <td className="py-1.5 pl-1 text-right whitespace-nowrap">
                     {said[row.seat]}%
-                    <br />
-                    <span className="whitespace-nowrap">off by {row.last}</span>
+                    <span className="block text-xs font-normal text-text-secondary">
+                      <span className="whitespace-nowrap">off by {row.last}</span>
+                    </span>
                   </td>
                 )}
                 <td className="py-1.5 pl-1 text-right font-bold whitespace-nowrap">
                   {row.cardsWon}
                   {hasPlayedCards && (
-                    <span className="block text-xs font-normal text-text-secondary">miss {row.totalMiss}</span>
+                    <span className="block text-xs font-normal text-text-secondary whitespace-nowrap">
+                      miss {row.totalMiss}
+                    </span>
                   )}
                 </td>
                 {cardsRemain && (
@@ -263,7 +266,7 @@ export function ShowdownBoard({
                       <>
                         {" "}
                         <span
-                          className="text-xs font-normal text-text-primary"
+                          className="text-[11px] sm:text-xs font-normal text-text-primary"
                           data-testid={`showdown-chance-change-${row.seat}`}
                         >
                           {formatSignedChange(change)}
@@ -279,7 +282,7 @@ export function ShowdownBoard({
                       <>
                         {" "}
                         <span
-                          className="text-xs font-normal text-text-primary"
+                          className="text-[11px] sm:text-xs font-normal text-text-primary"
                           data-testid={`showdown-second-change-${row.seat}`}
                         >
                           {formatSignedChange(secondChange)}

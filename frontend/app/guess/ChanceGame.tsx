@@ -142,7 +142,7 @@ import CardRatingBar from "./CardRatingBar";
 import PureLuckFace, { type PureLuckPose } from "./PureLuckFace";
 import ResultsMoreWaysPanel from "./ResultsMoreWaysPanel";
 import ScoreCurveCard from "./ScoreCurveCard";
-import SignedInStatsPanel from "./SignedInStatsPanel";
+import SignedInStatsPanel, { formatTodayRankLabel } from "./SignedInStatsPanel";
 import YourCardsPanel from "./YourCardsPanel";
 import { APP_STORE_CAMPAIGNS, appStoreCampaignUrl } from "@/lib/brandCopy";
 import {
@@ -5617,10 +5617,14 @@ export default function ChanceGame({
           />
         </section>
 
-        {boardContextLine && (
-          <p className="px-1 text-sm font-black text-text-primary" data-testid="results-board-context">
-            {boardContextLine}
-          </p>
+        {(!isLegacyPack || boardContextLine) && (
+          <div className="flex min-h-[20px] items-center px-1" data-testid="board-context-slot">
+            {boardContextLine && (
+              <p className="text-sm font-black text-text-primary" data-testid="results-board-context">
+                {boardContextLine}
+              </p>
+            )}
+          </div>
         )}
         {!isLegacyPack && (auth?.isLoading ? rememberedSignedIn : Boolean(auth?.isAuthenticated)) && (
           <div className="flex h-[20px] items-center px-1" data-testid="account-streak-slot">
@@ -5789,6 +5793,11 @@ export default function ChanceGame({
                 stats={myStats}
                 loading={myStatsLoading}
                 error={myStatsError}
+                todayRankLabel={formatTodayRankLabel(
+                  publicBoard?.score_curve,
+                  challengeScore,
+                  publicBoard?.me?.points ?? null,
+                )}
                 onRetry={() => void refreshMyStats()}
                 signedOutAsk={{
                   visible: Boolean(

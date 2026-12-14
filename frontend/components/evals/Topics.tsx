@@ -114,7 +114,7 @@ export function KindsPicture({ state }: { state: ForwardRecordState }) {
       <div
         data-chapter-picture="kinds"
         data-kinds-slot="loading"
-        className="bg-surface-card rounded-xl border border-surface-border p-4 min-h-[487px]"
+        className="bg-surface-card rounded-xl border border-surface-border p-4 min-h-[487px] md:min-h-[302px] lg:min-h-[249px]"
       >
         <p className="text-caption text-text-secondary">{TOP_COPY.truthLoading}</p>
       </div>

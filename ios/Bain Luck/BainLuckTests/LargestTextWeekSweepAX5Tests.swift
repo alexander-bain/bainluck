@@ -765,8 +765,8 @@ final class LargestTextWeekSweepAX5Tests: XCTestCase {
             setIconName: { _ in }
         )
         for width in widths {
-            let prefsHeight: CGFloat = width >= 700 ? 1550 : (width <= 320 ? 2080 : 1920)
-            let pickerHeight: CGFloat = width >= 700 ? 780 : 1160
+            let prefsHeight: CGFloat = width >= 700 ? 1550 : (width <= 320 ? 2400 : 2250)
+            let pickerHeight: CGFloat = width >= 700 ? 1050 : 1250
             for (scheme, schemeName) in schemes {
                 let prefsImg = renderFixedViewport(
                     NavigationStack {

@@ -94,7 +94,7 @@ import {
 import EventPageHeadline199 from "@/components/event/EventPageHeadline199";
 import { isEndedWithoutReportedResult, resolveEventPageHeadline199 } from "@/lib/eventPageHeadline199";
 import FinalGameWinnerQuote from "@/components/event/FinalGameWinnerQuote";
-const ChartSkeleton = () => <div className="animate-pulse h-48 bg-surface-card rounded-xl" />;
+const ChartSkeleton = () => <div className="animate-pulse min-h-[412px] bg-surface-card rounded-xl" />;
 const OddsChart = dynamic(() => import("@/components/OddsChart"), { ssr: false, loading: ChartSkeleton });
 const ScoreDifferentialChart = dynamic(() => import("@/components/ScoreDifferentialChart"), { ssr: false, loading: ChartSkeleton });
 // #10539: mounted only on the page's own admission decision, so a skeleton holds its place while it loads.
@@ -103,7 +103,6 @@ const BookmakerTable = dynamic(() => import("@/components/BookmakerTable"), { ss
 const RelatedFutures = dynamic(() => import("@/components/RelatedFutures"), { ssr: false });
 const GamePlayCard = dynamic(() => import("@/components/GamePlayCard"), { ssr: false });
 const SeriesProbability = dynamic(() => import("@/components/SeriesProbability"), { ssr: false });
-const TotalPointsSpectrum = dynamic(() => import("@/components/TotalPointsSpectrum"), { ssr: false });
 const DuringPlayerPropsMatrix = dynamic(() => import("@/components/DuringPlayerPropsMatrix"), { ssr: false, loading: ChartSkeleton });
 const PlayerPropsDashboard = dynamic(() => import("@/components/PlayerPropsDashboard"), { ssr: false, loading: ChartSkeleton });
 // UX-P098: the rail LEADS the props body, so it is a static import — a dynamic
@@ -133,6 +132,24 @@ const TournamentBackLink = dynamic(
 // L2-118 Phase 1: the archetype-agnostic props body (SCRIPT / DIVERGENCE / WHAT HIT).
 const PropsSection = dynamic(() => import("@/components/event/PropsSection"), { ssr: false });
 import type { PropMark } from "@/components/event/PropsSection";
+
+const BELOW_HERO_DYNAMIC_COMPONENTS = [
+  ScoreDifferentialChart,
+  ProjectedFinalPointsModule,
+  BookmakerTable,
+  RelatedFutures,
+  SeriesProbability,
+  DuringPlayerPropsMatrix,
+  PlayerPropsDashboard,
+  SpecialEventMarkets,
+  MarketBrowser,
+  GameLineBrowser,
+  QuestionCatalog,
+  EventHighlightsPreview,
+  MarketMapSection,
+  TournamentExtensions,
+  PropsSection,
+];
 import { indexPropRowsByScriptKey, verifyScriptGrade } from "@/lib/propGrade";
 import { isChildTitleMark } from "@/lib/propFamily";
 import { countDrawnPlayerProps, groupPlayerPropsWithCoverage, type BoxScorePlayer } from "@/lib/playerPropsGrouping";
@@ -1428,6 +1445,15 @@ export default function EventPage({ params }: EventPageProps) {
 
   // Game-level markets (totals spectrum, player props)
   const { data: servedGameMarkets } = useGameMarketsStream(eventId, event?.id ?? eventId, isFinished);
+  const [gameMarketsFallbackReady, setGameMarketsFallbackReady] = useState(false);
+  useEffect(() => {
+    setGameMarketsFallbackReady(false);
+    if (servedGameMarkets !== undefined) return;
+    const timer = window.setTimeout(() => setGameMarketsFallbackReady(true), 8000);
+    return () => window.clearTimeout(timer);
+  }, [eventId, servedGameMarkets]);
+  const gameMarketsReady =
+    typeof window === "undefined" || servedGameMarkets !== undefined || gameMarketsFallbackReady;
 
   // #10294 — the event row's score as of the NEWER of the page's two reads of it.
   // Detail is re-read every 120 s while the stream is connected; game markets every
@@ -1494,6 +1520,49 @@ export default function EventPage({ params }: EventPageProps) {
     () => fetchTeamProgression(eventId),
     { revalidateOnFocus: false, dedupingInterval: 300000 }
   );
+
+  // #14341: warm RelatedFutures and all lazy section chunks at page boot so
+  // sections below the hero paint together once their chunks and game markets arrive.
+  useSWR<RelatedFuturesResponse>(
+    Number.isSafeInteger(eventId) && eventId > 0 ? ["related-futures", eventId] : null,
+    () => fetchRelatedFutures(eventId),
+    { revalidateOnFocus: false, dedupingInterval: 300000 }
+  );
+  const hasPreloadableChunks =
+    typeof window !== "undefined" &&
+    BELOW_HERO_DYNAMIC_COMPONENTS.some((cmp) => {
+      const target = cmp as { preload?: () => unknown; render?: { preload?: () => unknown } } | null;
+      return typeof (target?.preload ?? target?.render?.preload) === "function";
+    });
+  const [belowHeroChunksReady, setBelowHeroChunksReady] = useState(!hasPreloadableChunks);
+  useEffect(() => {
+    let active = true;
+    const preload = (cmp: unknown): Promise<unknown> => {
+      try {
+        const target = cmp as { preload?: () => unknown; render?: { preload?: () => unknown } } | null;
+        const fn = target?.preload ?? target?.render?.preload;
+        if (typeof fn === "function") return Promise.resolve(fn());
+      } catch {
+        // Preload errors must not wedge below-hero sections hidden.
+      }
+      return Promise.resolve();
+    };
+    void preload(OddsChart);
+    void preload(GamePlayCard);
+    void preload(TournamentBackLink);
+    const fallbackTimer = window.setTimeout(() => {
+      if (active) setBelowHeroChunksReady(true);
+    }, 8000);
+    void Promise.allSettled(BELOW_HERO_DYNAMIC_COMPONENTS.map(preload)).then(() => {
+      window.clearTimeout(fallbackTimer);
+      if (active) setBelowHeroChunksReady(true);
+    });
+    return () => {
+      active = false;
+      window.clearTimeout(fallbackTimer);
+    };
+  }, []);
+  const belowHeroReady = belowHeroChunksReady && gameMarketsReady;
 
   // Ranked nuggets strip + map (owner-only preview behind /api/admin/whoami switch)
   const {
@@ -2201,7 +2270,7 @@ export default function EventPage({ params }: EventPageProps) {
     // claim is the `!event` branch below, which reads the real failure.
     const loadingView = eventLoadingView(pastSlowLoadMark);
     return (
-      <div className="py-12 flex flex-col items-center gap-4">
+      <div className="min-h-[85vh] py-12 flex flex-col items-center justify-center gap-4">
         <LoadingSpinner
           text={atlasOptIn && !pastSlowLoadMark ? ATLAS_STATE_COPY.loading : loadingView.text}
         />
@@ -3346,7 +3415,7 @@ export default function EventPage({ params }: EventPageProps) {
         {/* Chart Content */}
         <div className="p-4 sm:p-5">
           {historyLoading ? (
-            <div className="h-48 flex items-center justify-center">
+            <div className="min-h-[412px] flex items-center justify-center">
               <LoadingSpinner size="sm" />
             </div>
           ) : showHistoryError ? (
@@ -3533,6 +3602,8 @@ export default function EventPage({ params }: EventPageProps) {
       </div>
 
       <div className="empty:hidden max-lg:order-2 space-y-3 min-w-0" data-testid="event-featured-projection">
+      {belowHeroReady ? (
+      <>
       {/* #10539: projected final points replaces the Score Differential card when — and only when —
           the page's one decision admits it. Every refusal keeps the differential, and a projection
           that fails to load or draw hands its place back to the differential rather than leaving
@@ -3553,10 +3624,25 @@ export default function EventPage({ params }: EventPageProps) {
 
       <FinalGameWinnerQuote quote={servedGameMarkets?.open_winner_quote}
         eventId={event.id} finished={isFinished} closedIds={servedGameMarkets?.closed_winner_market_ids} />
+      </>
+      ) : (
+        <div
+          className="animate-pulse rounded-xl border border-surface-border bg-surface-card p-4 space-y-2.5"
+          data-testid="event-below-hero-placeholder"
+          aria-busy="true"
+          aria-label="Loading more details"
+        >
+          <div className="h-4 w-36 rounded bg-surface-elevated" />
+          <div className="h-3 w-52 rounded bg-surface-elevated" />
+          <div className="h-16 w-full rounded-lg bg-surface-elevated" />
+        </div>
+      )}
       </div>
       </div>
 
       <div className="max-lg:contents lg:flex lg:flex-col lg:gap-3 lg:min-w-0" data-testid="event-side-column">
+      {belowHeroReady && (
+      <>
       <div className="empty:hidden max-lg:order-3 space-y-3 min-w-0" data-testid="event-side-lead">
       {showSharedPinBanner && showConsentBanner && (
         <SharedLinkPinBanner
@@ -4038,7 +4124,7 @@ export default function EventPage({ params }: EventPageProps) {
       </div>
 
       {/* League page link */}
-      {event.sport && (() => {
+      {gameMarketsReady && event.sport && (() => {
         const league = SPORT_KEY_TO_LEAGUE_PATH[event.sport!];
         if (!league) return null;
         return (
@@ -4078,7 +4164,7 @@ export default function EventPage({ params }: EventPageProps) {
           #9799: the one filter it does apply — a card naming only the other
           league (AL awards beside Cubs @ Padres) — keys on both sides'
           conferences, so an interleague game keeps every card. */}
-      {(() => {
+      {gameMarketsReady && (() => {
         const rail = relatedRailQuery(event.sport, event.event_tags);
         return rail ? (
           <SectionErrorBoundary label="Related content" resetKey={event.id}>
@@ -4102,6 +4188,8 @@ export default function EventPage({ params }: EventPageProps) {
       </div>
       )}
       </div>
+      </>
+      )}
       </div>
       </div>
 

@@ -104,9 +104,12 @@ describe("#14341 /search hold-still slots and spacing", () => {
       );
     });
 
+    const shell = host.querySelector('[data-testid="search-page-shell"]') as HTMLElement | null;
+    expect(shell).not.toBeNull();
+    expect(shell?.className).toContain("min-h-screen");
+
     const loadingSlot = host.querySelector('[data-testid="search-zero-loading"]') as HTMLElement | null;
     expect(loadingSlot).not.toBeNull();
-    expect(loadingSlot?.className).toContain("min-h-[680px]");
 
     await act(async () => {
       sug.resolve({
@@ -118,7 +121,7 @@ describe("#14341 /search hold-still slots and spacing", () => {
 
     const loadedSlot = host.querySelector('[data-testid="search-zero-loaded"]') as HTMLElement | null;
     expect(loadedSlot).not.toBeNull();
-    expect(loadedSlot?.className).toContain("min-h-[680px]");
+    expect(host.querySelector('[data-testid="search-page-shell"]')?.className).toContain("min-h-screen");
 
     const sugEl = host.querySelector('[data-testid="search-suggestions"]') as HTMLElement | null;
     expect(sugEl).not.toBeNull();
@@ -126,7 +129,7 @@ describe("#14341 /search hold-still slots and spacing", () => {
     expect(sugEl?.className).not.toContain("mt-6");
   });
 
-  it("reserves 680px height while search query results load", async () => {
+  it("keeps viewport height across query loading, error, degraded, and short single-result answers", async () => {
     mockParams = new URLSearchParams("q=harbor");
     const pendingSearch = deferred<unknown>();
     mockSearchEvents.mockReturnValue(pendingSearch.promise);
@@ -139,8 +142,44 @@ describe("#14341 /search hold-still slots and spacing", () => {
       );
     });
 
+    const shell = host.querySelector('[data-testid="search-page-shell"]') as HTMLElement | null;
+    expect(shell).not.toBeNull();
+    expect(shell?.className).toContain("min-h-screen");
+
     const resultsLoading = host.querySelector('[data-testid="search-results-loading"]') as HTMLElement | null;
     expect(resultsLoading).not.toBeNull();
-    expect(resultsLoading?.className).toContain("min-h-[680px]");
+
+    await act(async () => {
+      pendingSearch.resolve({
+        query: "harbor",
+        results: [],
+        futures: [],
+        teams: [],
+        event_concepts: [],
+        collections: [],
+        families: [],
+        sports: [],
+        did_you_mean: null,
+        degraded: true,
+        pagination: { total_results: 0, total_pages: 1, has_prev: false, has_next: false },
+      });
+      await Promise.resolve();
+    });
+
+    expect(host.querySelector('[data-testid="search-page-shell"]')?.className).toContain("min-h-screen");
+
+    mockSearchEvents.mockRejectedValueOnce(new Error("Request failed"));
+    mockParams = new URLSearchParams("q=beacon");
+    await act(async () => {
+      root.render(
+        <SWRConfig value={{ provider: () => new Map() }}>
+          <SearchPage />
+        </SWRConfig>,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(host.querySelector('[data-testid="search-page-shell"]')?.className).toContain("min-h-screen");
   });
 });

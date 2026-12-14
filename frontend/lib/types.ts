@@ -1117,6 +1117,8 @@ export interface FuturesMarket {
   /** #15378: count of withheld outcome prices and explicit no-recent-probability flag for search rows. */
   prices_withheld?: number | null;
   no_recent_probability?: boolean | null;
+  /** #15578: server-computed chance or gap metadata on number-search results. */
+  number_search?: SearchCardNumberMeta | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -1681,6 +1683,26 @@ export interface SearchGameSet {
   selector: { team_id: number | null; count: number; state: "scheduled" };
 }
 
+export type SearchNumberSearchKind =
+  | "close_races"
+  | "around_chance"
+  | "big_leads"
+  | "long_shots";
+
+export interface SearchNumberIntentMeta {
+  kind: SearchNumberSearchKind;
+  target_pct?: number | null;
+  category?: string | null;
+  pool_limit?: number;
+}
+
+export interface SearchCardNumberMeta {
+  kind: SearchNumberSearchKind;
+  gap_pct?: number | null;
+  chance_pct?: number | null;
+  pool_limit?: number;
+}
+
 export interface SearchResponse {
   game_set?: SearchGameSet;
   results: Event[];
@@ -1693,6 +1715,7 @@ export interface SearchResponse {
   sports: SearchSportFacet[];
   query: string;
   did_you_mean?: string;
+  number_search?: SearchNumberIntentMeta | null;
   /** #2239: the stages `/api/events/search` had to shed against its 20,000 ms
    *  deadline. ADDITIVE — absent means a complete answer. Present means the
    *  empty sections below it are "we stopped early", not "nothing matched", and

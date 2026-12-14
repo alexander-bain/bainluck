@@ -68,6 +68,8 @@ from app.utils.guess_rodeo_rules import (
 from app.utils.ladder_monotonicity import cumulative_outcome_ladder
 from app.utils.owner_card_ratings import (
     OWNER_CARD_RATINGS_PATH,
+    OWNER_POSITIVE_VERDICTS,
+    is_owner_positive_verdict,
     load_owner_card_ratings_rows,
     owner_card_rating_for_statement,
     owner_statement_hash,
@@ -95,6 +97,11 @@ RODEO_WRITER_MAX_OUTPUT_TOKENS: int = 4096
 DAILY_STOCK_TAG_SOURCE = "daily_stock"
 DEFAULT_MACHINE_CARD_SOURCE = "machine"
 PROPOSER_VERSION = 1
+#: Owner ``"great"`` carries double the positive weight of ``"good"`` (or a player
+#: thumbs-up = 1) in Call 309 writer feedback and picker preference/skip resistance,
+#: separating standout cards from merely acceptable ones without erasing repeated
+#: player thumbs-down (#15141 Call 319).
+OWNER_GREAT_WEIGHT: int = 2
 #: Named switch gating machine-written Rodeo cards on GET /api/guess/rodeo/cards (#14919, Decision 782 / Call 308).
 RODEO_MACHINE_CARDS_CLEARED: bool = True
 
@@ -243,7 +250,10 @@ def build_rodeo_feedback_context(
             "topic": topic_disp,
             "label": label_disp,
             "up": 0,
+            "raw_up": 0,
+            "great": 0,
             "down": 0,
+            "rating_count": 0,
             "boring": 0,
             "unknown": 0,
             "confusing": 0,
@@ -257,7 +267,10 @@ def build_rodeo_feedback_context(
         row: GuessRodeoCard,
         *,
         up: int,
+        raw_up: int,
+        great: int,
         down: int,
+        rating_count: int,
         boring: int = 0,
         unknown: int = 0,
         confusing: int = 0,
@@ -276,7 +289,10 @@ def build_rodeo_feedback_context(
             key = (topic_low, dim, label_disp.lower())
             acc = buckets.setdefault(key, _new_acc(topic_disp, label_disp))
             acc["up"] += up
+            acc["raw_up"] += raw_up
+            acc["great"] += great
             acc["down"] += down
+            acc["rating_count"] += rating_count
             acc["boring"] += boring
             acc["unknown"] += unknown
             acc["confusing"] += confusing
@@ -287,10 +303,15 @@ def build_rodeo_feedback_context(
         card_row = cards_by_id.get(cid)
         if card_row is None:
             continue
+        p_up = int(pr.get("card_up") or 0)
+        p_down = int(pr.get("card_down") or 0)
         _record_card_feedback(
             card_row,
-            up=int(pr.get("card_up") or 0),
-            down=int(pr.get("card_down") or 0),
+            up=p_up,
+            raw_up=p_up,
+            great=0,
+            down=p_down,
+            rating_count=p_up + p_down,
             boring=int(pr.get("down_not_interesting") or 0),
             unknown=int(pr.get("down_unknown_subject") or 0),
             confusing=int(pr.get("down_confusing") or 0),
@@ -300,9 +321,11 @@ def build_rodeo_feedback_context(
     for orow in owner_rows:
         h = str(orow.get("h") or "").strip().lower()
         v = str(orow.get("v") or "").strip().lower()
-        if v not in ("good", "meh", "bad"):
+        if v not in ("great", "good", "meh", "bad"):
             continue
-        up = 1 if v == "good" else 0
+        great = 1 if v == "great" else 0
+        raw_up = 1 if v in OWNER_POSITIVE_VERDICTS else 0
+        up = OWNER_GREAT_WEIGHT if v == "great" else (1 if v == "good" else 0)
         down = 1 if v in ("meh", "bad") else 0
         whys = {str(w).strip().lower() for w in (orow.get("why") or ())}
         boring = 1 if "boring" in whys else 0
@@ -315,7 +338,10 @@ def build_rodeo_feedback_context(
             _record_card_feedback(
                 matched,
                 up=up,
+                raw_up=raw_up,
+                great=great,
                 down=down,
+                rating_count=1,
                 boring=boring,
                 unknown=unknown,
                 confusing=confusing,
@@ -328,10 +354,23 @@ def build_rodeo_feedback_context(
             if t_disp:
                 t_acc = topic_owner_acc.setdefault(
                     t_disp,
-                    {"up": 0, "down": 0, "boring": 0, "unknown": 0, "confusing": 0, "hard": 0},
+                    {
+                        "up": 0,
+                        "raw_up": 0,
+                        "great": 0,
+                        "down": 0,
+                        "rating_count": 0,
+                        "boring": 0,
+                        "unknown": 0,
+                        "confusing": 0,
+                        "hard": 0,
+                    },
                 )
                 t_acc["up"] += up
+                t_acc["raw_up"] += raw_up
+                t_acc["great"] += great
                 t_acc["down"] += down
+                t_acc["rating_count"] += 1
                 t_acc["boring"] += boring
                 t_acc["unknown"] += unknown
                 t_acc["confusing"] += confusing
@@ -345,15 +384,25 @@ def build_rodeo_feedback_context(
 
     for (topic_low, dim, label_low), acc in sorted(
         buckets.items(),
-        key=lambda kv: (kv[1]["topic"], -(kv[1]["up"] + kv[1]["down"]), kv[0][1], kv[1]["label"]),
+        key=lambda kv: (
+            kv[1]["topic"],
+            -(kv[1]["up"] + kv[1]["down"]),
+            -kv[1]["great"],
+            kv[0][1],
+            kv[1]["label"],
+        ),
     ):
         total = acc["up"] + acc["down"]
+        rating_count = acc["rating_count"]
         bucket_stats[(topic_low, dim, label_low)] = {
             "up": acc["up"],
+            "raw_up": acc["raw_up"],
+            "great": acc["great"],
             "down": acc["down"],
             "total": total,
+            "rating_count": rating_count,
         }
-        if total >= min_skip_ratings and acc["down"] > acc["up"]:
+        if rating_count >= min_skip_ratings and acc["down"] > acc["up"]:
             if dim == "kind":
                 skipped_kinds.add((topic_low, label_low))
             elif dim == "subject":
@@ -365,7 +414,7 @@ def build_rodeo_feedback_context(
                     "label": acc["label"],
                     "up": acc["up"],
                     "down": acc["down"],
-                    "total": total,
+                    "total": rating_count,
                     "down_share": round(acc["down"] / total, 4) if total > 0 else 0.0,
                 }
             )
@@ -379,10 +428,12 @@ def build_rodeo_feedback_context(
             signals.append(f"confusing={acc['confusing']}")
         if acc["hard"] > 0:
             signals.append(f"too_hard={acc['hard']}")
-        if total >= min_skip_ratings and acc["up"] > acc["down"]:
-            signals.append(f"liked={acc['up']}/{total}")
-        elif total >= min_skip_ratings and acc["down"] > acc["up"]:
-            signals.append(f"disliked={acc['down']}/{total}")
+        if rating_count >= min_skip_ratings and acc["up"] > acc["down"]:
+            if acc["great"] > 0:
+                signals.append(f"great={acc['great']}")
+            signals.append(f"liked={acc['raw_up']}/{rating_count}")
+        elif rating_count >= min_skip_ratings and acc["down"] > acc["up"]:
+            signals.append(f"disliked={acc['down']}/{rating_count}")
 
         if signals:
             lines_by_topic.setdefault(acc["topic"], []).append(
@@ -390,7 +441,7 @@ def build_rodeo_feedback_context(
             )
 
     for t_disp, t_acc in sorted(topic_owner_acc.items()):
-        total = t_acc["up"] + t_acc["down"]
+        total = t_acc["rating_count"]
         if total <= 0:
             continue
         signals: list[str] = []
@@ -403,7 +454,9 @@ def build_rodeo_feedback_context(
             if t_acc[k] > 0:
                 signals.append(f"{label}={t_acc[k]}")
         if total >= min_skip_ratings and t_acc["up"] > t_acc["down"]:
-            signals.append(f"liked={t_acc['up']}/{total}")
+            if t_acc["great"] > 0:
+                signals.append(f"great={t_acc['great']}")
+            signals.append(f"liked={t_acc['raw_up']}/{total}")
         elif total >= min_skip_ratings and t_acc["down"] > t_acc["up"]:
             signals.append(f"disliked={t_acc['down']}/{total}")
         if signals:
@@ -471,6 +524,32 @@ def _candidate_down_share_key(
     max_share = max(shares) if shares else 0.0
     combined_share = (sum_down / sum_total) if sum_total > 0 else 0.0
     return (max_share, combined_share)
+
+
+def _candidate_feedback_preference_key(
+    *,
+    topic: str,
+    tags: Mapping[str, Any],
+    feedback_ctx: Mapping[str, Any],
+) -> tuple[float, float, int]:
+    """Order least-disliked kinds/subjects ahead; when great exists, rank higher great counts first."""
+    max_share, combined_share = _candidate_down_share_key(
+        topic=topic, tags=tags, feedback_ctx=feedback_ctx
+    )
+    bucket_stats = feedback_ctx.get("bucket_stats") or {}
+    topic_low = str(topic or "").strip().lower()
+    sum_great = 0
+    for dim, raw_label in (
+        ("kind", tags.get("archetype")),
+        ("subject", tags.get("subtopic")),
+    ):
+        label_low = str(raw_label or "").strip().lower()
+        if not label_low:
+            continue
+        st = bucket_stats.get((topic_low, dim, label_low))
+        if st:
+            sum_great += int(st.get("great") or 0)
+    return (max_share, combined_share, -sum_great)
 
 
 def _is_passed_over_by_feedback(
@@ -1065,13 +1144,13 @@ def _build_writer_prompt(
 
 
 def _is_owner_good_machine_row(row: GuessRodeoCard) -> bool:
-    """Return True when ``row`` is an owner-rated ``'good'`` machine card."""
+    """Return True when ``row`` is an owner-rated ``'good'`` or ``'great'`` machine card."""
     row_tags = row.tags or {}
     if row_tags.get("rejected_faults") or row_tags.get("skip_reason"):
         return False
     if _is_daily_stock_row(row):
         return False
-    return owner_card_rating_for_statement(row.prompt) == "good"
+    return is_owner_positive_verdict(owner_card_rating_for_statement(row.prompt))
 
 
 async def refresh_guess_rodeo_cards_bank(
@@ -1394,7 +1473,7 @@ async def refresh_guess_rodeo_cards_bank(
             feedback_skipped_candidate_counts[bucket_key] = (
                 feedback_skipped_candidate_counts.get(bucket_key, 0) + 1
             )
-        cand["_down_share_key"] = _candidate_down_share_key(
+        cand["_down_share_key"] = _candidate_feedback_preference_key(
             topic=c_topic, tags=c_tags, feedback_ctx=feedback_ctx
         )
         cand["_fb_seq"] = feedback_fallback_seq
@@ -1447,11 +1526,81 @@ async def refresh_guess_rodeo_cards_bank(
         for row in existing_rows
         if not ((row.tags or {}).get("rejected_faults") or (row.tags or {}).get("skip_reason"))
     }
-    ordered_markets = [
+    existing_markets = [
         m for m in markets if int(m.id) in existing_card_market_ids
-    ] + [m for m in markets if int(m.id) not in existing_card_market_ids]
+    ]
+    uncarded_entries = [
+        (idx, m)
+        for idx, m in enumerate(markets)
+        if int(m.id) not in existing_card_market_ids
+    ]
+    has_great = any(
+        int(st.get("great") or 0) > 0
+        for st in (feedback_ctx.get("bucket_stats") or {}).values()
+    )
+    great_run_cap = (
+        0
+        if max_new_cards <= 0
+        else ((max_new_cards // 2) if max_new_cards >= 2 else 1)
+    )
+    uncarded_great_queue: list[tuple[tuple[float, float, int], int, FuturesMarket]] = []
+    if has_great and great_run_cap > 0:
+        def _uncarded_pref_key(m: FuturesMarket) -> tuple[float, float, int]:
+            m_outcomes = outcomes_by_market.get(int(m.id), ())
+            prof = get_discover_llm_view(
+                m.market_metadata, outcome_names=[o.name for o in m_outcomes]
+            )
+            m_topic = rodeo_topic(prof)
+            if not m_topic or not prof:
+                return (0.0, 0.0, 0)
+            return _candidate_feedback_preference_key(
+                topic=m_topic,
+                tags=_card_tags_from_profile(prof),
+                feedback_ctx=feedback_ctx,
+            )
 
-    for market in ordered_markets:
+        uncarded_great_queue = sorted(
+            (
+                (pref, idx, m)
+                for idx, m in uncarded_entries
+                if (pref := _uncarded_pref_key(m)) < (0.0, 0.0, 0)
+            ),
+            key=lambda item: (item[0], item[1]),
+        )
+
+    picker_state = {"great_promoted_new": 0}
+    great_mids = {int(m.id) for _, _, m in uncarded_great_queue}
+    non_great_entries = [
+        (idx, m) for idx, m in uncarded_entries if int(m.id) not in great_mids
+    ]
+    earliest_non_great_idx = non_great_entries[0][0] if non_great_entries else None
+
+    def _iter_ordered_markets():
+        for m in existing_markets:
+            yield m, False
+        if not uncarded_great_queue:
+            for _, m in uncarded_entries:
+                yield m, False
+            return
+        yielded_mids: set[int] = set()
+        for _pref, g_idx, g_m in uncarded_great_queue:
+            if picker_state["great_promoted_new"] >= great_run_cap:
+                break
+            g_mid = int(g_m.id)
+            if g_mid in yielded_mids:
+                continue
+            yielded_mids.add(g_mid)
+            promoted = (
+                earliest_non_great_idx is not None and g_idx > earliest_non_great_idx
+            )
+            yield g_m, promoted
+        for _, m in uncarded_entries:
+            m_mid = int(m.id)
+            if m_mid not in yielded_mids:
+                yielded_mids.add(m_mid)
+                yield m, False
+
+    for market, current_market_is_promoted in _iter_ordered_markets():
         mid = int(market.id)
         if mid in owner_good_kept_market_ids:
             continue
@@ -1690,6 +1839,8 @@ async def refresh_guess_rodeo_cards_bank(
             seen_groups.add(group_key)
         if canonical_key:
             seen_canonical_keys.add(canonical_key)
+        if current_market_is_promoted:
+            picker_state["great_promoted_new"] += 1
         new_by_topic[topic].append(
             {
                 "market": market,
@@ -2217,7 +2368,7 @@ async def load_served_rodeo_cards(
             if (
                 not RODEO_MACHINE_CARDS_CLEARED
                 and card_source != DAILY_STOCK_TAG_SOURCE
-                and owner_verdict != "good"
+                and not is_owner_positive_verdict(owner_verdict)
             ):
                 continue
         outcomes = outcomes_by_market.get(mid, [])

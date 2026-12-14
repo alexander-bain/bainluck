@@ -1024,7 +1024,7 @@ def _owner_row_expected_labels(row: Mapping[str, Any], questions: Sequence[str])
         }
     verdict = str(row.get("v") or "").strip().lower()
     why_codes = {str(w).strip().lower() for w in (row.get("why") or ()) if str(w).strip()}
-    if verdict == "good" or (not verdict and not why_codes.intersection(_OWNER_REASON_BY_QUESTION.values())):
+    if verdict in ("good", "great") or (not verdict and not why_codes.intersection(_OWNER_REASON_BY_QUESTION.values())):
         return {q: True for q in questions}
     return {q: False for q in questions if _OWNER_REASON_BY_QUESTION.get(q) in why_codes}
 
@@ -1292,7 +1292,7 @@ def run_agreement_mode(
         seen_hashes.add(h)
         expected = _owner_row_expected_labels(row, owner_questions)
         verdict = str(row.get("v") or "").strip().lower()
-        is_good = verdict == "good" if verdict in {"good", "meh", "bad"} else None
+        is_good = verdict in {"good", "great"} if verdict in {"great", "good", "meh", "bad"} else None
         if not expected and not (count_mode and is_good is not None):
             continue
         owner_work.append(

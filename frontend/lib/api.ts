@@ -579,7 +579,7 @@ export async function searchEvents(params: {
   tags?: string[];
   page?: number;
   per_page?: number;
-}, options?: { signal?: AbortSignal }): Promise<SearchResponse> {
+}, options?: { signal?: AbortSignal; cache?: RequestCache }): Promise<SearchResponse> {
   const searchParams = new URLSearchParams();
   searchParams.set("q", params.q);
   if (params.sport) searchParams.set("sport", params.sport);
@@ -597,6 +597,7 @@ export async function searchEvents(params: {
   return apiFetch<SearchResponse>(`/api/events/search?${searchParams.toString()}`, {
     headers,
     signal: options?.signal,
+    ...(options?.cache ? { cache: options.cache } : {}),
   });
 }
 

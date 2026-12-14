@@ -25,7 +25,118 @@ def owner_statement_hash(statement: str) -> str:
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:16]
 
 
-_VERDICT_STRICTNESS: dict[str, int] = {"bad": 0, "meh": 1, "good": 2}
+_VERDICT_STRICTNESS: dict[str, int] = {"bad": 0, "meh": 1, "good": 2, "great": 3}
+OWNER_POSITIVE_VERDICTS: tuple[str, str] = ("good", "great")
+
+_SRC_GAME_AUTHOR: dict[str, tuple[str, str]] = {
+    "hand": ("daily", "hand"),
+    "daily_machine": ("daily", "machine"),
+    "rodeo_hand": ("rodeo", "hand"),
+    "rodeo_machine": ("rodeo", "machine"),
+}
+
+
+def is_owner_positive_verdict(verdict: Optional[str]) -> bool:
+    """True when ``verdict`` is ``\"good\"`` or ``\"great\"``."""
+    return str(verdict or "").strip().lower() in OWNER_POSITIVE_VERDICTS
+
+
+def parse_owner_rating_src(src: str) -> tuple[str, str]:
+    """Map an ``owner_card_ratings.json`` ``src`` label to ``(game, author)``."""
+    clean = str(src or "").strip().lower()
+    if clean in _SRC_GAME_AUTHOR:
+        return _SRC_GAME_AUTHOR[clean]
+    if clean.endswith("_hand"):
+        return (clean[: -len("_hand")] or "unknown", "hand")
+    if clean.endswith("_machine"):
+        return (clean[: -len("_machine")] or "unknown", "machine")
+    if clean.endswith("_server"):
+        return (clean[: -len("_server")] or "unknown", "machine")
+    if clean == "machine":
+        return ("unknown", "machine")
+    return ("unknown", clean or "unknown")
+
+
+def _new_grade_acc() -> dict[str, int]:
+    return {"rated": 0, "great": 0, "good": 0, "meh": 0, "bad": 0}
+
+
+def _record_grade(acc: dict[str, int], verdict: str) -> None:
+    acc["rated"] += 1
+    acc[verdict] += 1
+
+
+def _finalize_grade_acc(acc: dict[str, int]) -> dict[str, Any]:
+    rated = acc["rated"]
+    great = acc["great"]
+    good = acc["good"]
+    good_or_better = great + good
+    return {
+        "rated": rated,
+        "great": great,
+        "good": good,
+        "good_or_better": good_or_better,
+        "meh": acc["meh"],
+        "bad": acc["bad"],
+        "share_great": round(great / rated, 4) if rated > 0 else None,
+        "share_good_or_better": round(good_or_better / rated, 4) if rated > 0 else None,
+    }
+
+
+def summarize_owner_card_grades(rows: Any) -> dict[str, Any]:
+    """Summarize owner card grades overall, by game, and by card author (zero card words)."""
+    deduped: list[tuple[str, str]] = []
+    seen_hashes: dict[str, int] = {}
+    for row in rows or ():
+        if not isinstance(row, Mapping):
+            continue
+        v = str(row.get("v") or "").strip().lower()
+        if v not in _VERDICT_STRICTNESS:
+            continue
+        h = str(row.get("h") or "").strip().lower()
+        src = str(row.get("src") or "").strip().lower()
+        if h:
+            idx = seen_hashes.get(h)
+            if idx is None:
+                seen_hashes[h] = len(deduped)
+                deduped.append((src, v))
+            elif _VERDICT_STRICTNESS[v] < _VERDICT_STRICTNESS[deduped[idx][1]]:
+                deduped[idx] = (src or deduped[idx][0], v)
+        else:
+            deduped.append((src, v))
+
+    overall = _new_grade_acc()
+    by_game: dict[str, dict[str, int]] = {}
+    by_author: dict[str, dict[str, int]] = {}
+    by_game_and_author: dict[str, dict[str, dict[str, int]]] = {}
+    by_src: dict[str, dict[str, int]] = {}
+
+    for src, v in deduped:
+        game, author = parse_owner_rating_src(src)
+        _record_grade(overall, v)
+        _record_grade(by_game.setdefault(game, _new_grade_acc()), v)
+        _record_grade(by_author.setdefault(author, _new_grade_acc()), v)
+        _record_grade(
+            by_game_and_author.setdefault(game, {}).setdefault(author, _new_grade_acc()),
+            v,
+        )
+        src_key = src or "unknown"
+        _record_grade(by_src.setdefault(src_key, _new_grade_acc()), v)
+
+    return {
+        "has_great": overall["great"] > 0,
+        "overall": _finalize_grade_acc(overall),
+        "by_game": {k: _finalize_grade_acc(by_game[k]) for k in sorted(by_game)},
+        "by_author": {k: _finalize_grade_acc(by_author[k]) for k in sorted(by_author)},
+        "by_game_and_author": {
+            game: {
+                author: _finalize_grade_acc(acc)
+                for author, acc in sorted(authors.items())
+            }
+            for game, authors in sorted(by_game_and_author.items())
+        },
+        "by_src": {k: _finalize_grade_acc(by_src[k]) for k in sorted(by_src)},
+    }
 
 
 @lru_cache(maxsize=4)
@@ -76,7 +187,7 @@ def owner_card_rating_for_statement(
     *,
     ratings_map: Optional[Mapping[str, str]] = None,
 ) -> Optional[str]:
-    """Return ``"good"``, ``"meh"``, ``"bad"``, or ``None`` if unrated."""
+    """Return ``\"great\"``, ``\"good\"``, ``\"meh\"``, ``\"bad\"``, or ``None`` if unrated."""
     clean = str(statement or "").strip()
     if not clean:
         return None

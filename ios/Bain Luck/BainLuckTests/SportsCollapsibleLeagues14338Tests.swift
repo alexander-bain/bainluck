@@ -1245,19 +1245,28 @@ final class SportsCollapsibleLeagues14338Tests: XCTestCase {
         let harness = mountHarness(hostView, scheme: .light, typeSize: .large, width: 834, height: 1100)
         defer { harness.tearDown() }
 
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
         let beforeImg = await pumpUntil(harness: harness) {
             provider.mainCallCount >= 1 && vm.mainAnswered && !vm.siblingsPending && !vm.loading
         }
         let beforeBoxes = try ocrBoxes(beforeImg, canvasHeight: 1100)
         let pillRowBefore = beforeBoxes.filter { $0.minYPoints >= 140 && $0.minYPoints <= 195 }
-        let soccerPillBefore = try XCTUnwrap(
+        _ = try XCTUnwrap(
             pillRowBefore.first { $0.text.contains("Soccer") },
             "Soccer pill missing before return: \(pillRowBefore)"
         )
-        let upcomingBefore = try XCTUnwrap(
+        _ = try XCTUnwrap(
             beforeBoxes.first { $0.text.contains("Upcoming") },
             "Upcoming header missing before return: \(beforeBoxes)"
         )
+        let soccerAXBefore = try XCTUnwrap(
+            DailyGameAXTreeCall227.element(in: harness.host, matchingLabel: { $0 == "Soccer" }),
+            "Soccer pill AX element missing before return"
+        ).accessibilityFrame
+        let upcomingAXBefore = try XCTUnwrap(
+            DailyGameAXTreeCall227.element(in: harness.host, matchingLabel: { $0.hasPrefix("Upcoming") }),
+            "Upcoming header AX element missing before return"
+        ).accessibilityFrame
 
         let callsBeforeReturn = provider.mainCallCount
         phaseController.phase = .background
@@ -1273,32 +1282,106 @@ final class SportsCollapsibleLeagues14338Tests: XCTestCase {
         let afterImg = harness.pumpAndSnapshot(loops: 10)
         let afterBoxes = try ocrBoxes(afterImg, canvasHeight: 1100)
         let pillRowAfter = afterBoxes.filter { $0.minYPoints >= 140 && $0.minYPoints <= 195 }
-        let soccerPillAfter = try XCTUnwrap(
+        _ = try XCTUnwrap(
             pillRowAfter.first { $0.text.contains("Soccer") },
             "Soccer pill missing after return: \(pillRowAfter)"
         )
-        let upcomingAfter = try XCTUnwrap(
+        _ = try XCTUnwrap(
             afterBoxes.first { $0.text.contains("Upcoming") },
             "Upcoming header missing after return: \(afterBoxes)"
         )
+        let soccerAXAfter = try XCTUnwrap(
+            DailyGameAXTreeCall227.element(in: harness.host, matchingLabel: { $0 == "Soccer" }),
+            "Soccer pill AX element missing after return"
+        ).accessibilityFrame
+        let upcomingAXAfter = try XCTUnwrap(
+            DailyGameAXTreeCall227.element(in: harness.host, matchingLabel: { $0.hasPrefix("Upcoming") }),
+            "Upcoming header AX element missing after return"
+        ).accessibilityFrame
 
         let afterText = afterBoxes.map(\.text).joined(separator: "\n")
         XCTAssertTrue(
             afterText.contains("68%"),
             "Updated odds (68%) must render in place on numbers-only return, got: \(afterText)"
         )
-        XCTAssertEqual(
-            soccerPillAfter.minXPoints,
-            soccerPillBefore.minXPoints,
-            accuracy: 1.0,
-            "Filter pill shifted horizontally on numbers-only return (\(soccerPillBefore.minXPoints)pt -> \(soccerPillAfter.minXPoints)pt)"
+        let pillStripDiffCount = try changedPixelsCount14341(
+            between: beforeImg,
+            and: afterImg,
+            minYPoints: 140,
+            maxYPoints: 195,
+            canvasHeight: 1100
         )
         XCTAssertEqual(
-            upcomingAfter.minYPoints,
-            upcomingBefore.minYPoints,
-            accuracy: 1.0,
-            "Upcoming header shifted vertically on numbers-only return (\(upcomingBefore.minYPoints)pt -> \(upcomingAfter.minYPoints)pt)"
+            pillStripDiffCount,
+            0,
+            "Filter pill strip drew different pixels on numbers-only return (\(pillStripDiffCount) pixels changed in y=140..195pt)"
         )
+        XCTAssertEqual(
+            soccerAXAfter.minX,
+            soccerAXBefore.minX,
+            accuracy: 1.0,
+            "Filter pill shifted horizontally on numbers-only return (\(soccerAXBefore.minX)pt -> \(soccerAXAfter.minX)pt)"
+        )
+        XCTAssertEqual(
+            upcomingAXAfter.minY,
+            upcomingAXBefore.minY,
+            accuracy: 1.0,
+            "Upcoming header shifted vertically on numbers-only return (\(upcomingAXBefore.minY)pt -> \(upcomingAXAfter.minY)pt)"
+        )
+    }
+
+    private func changedPixelsCount14341(
+        between beforeImg: UIImage,
+        and afterImg: UIImage,
+        minYPoints: CGFloat,
+        maxYPoints: CGFloat,
+        canvasHeight: CGFloat
+    ) throws -> Int {
+        let beforeCG = try XCTUnwrap(beforeImg.cgImage)
+        let afterCG = try XCTUnwrap(afterImg.cgImage)
+        XCTAssertEqual(beforeCG.width, afterCG.width)
+        XCTAssertEqual(beforeCG.height, afterCG.height)
+        let width = beforeCG.width
+        let height = beforeCG.height
+        let scale = CGFloat(height) / canvasHeight
+        let yStart = max(0, Int(floor(minYPoints * scale)))
+        let yEnd = min(height, Int(ceil(maxYPoints * scale)))
+        let bandHeight = max(0, yEnd - yStart)
+        guard bandHeight > 0 else { return 0 }
+        let cropRect = CGRect(x: 0, y: yStart, width: width, height: bandHeight)
+        let beforeCrop = try XCTUnwrap(beforeCG.cropping(to: cropRect))
+        let afterCrop = try XCTUnwrap(afterCG.cropping(to: cropRect))
+
+        func rgbaBytes(_ cg: CGImage) throws -> [UInt8] {
+            var bytes = [UInt8](repeating: 0, count: width * bandHeight * 4)
+            let space = CGColorSpaceCreateDeviceRGB()
+            let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+            let ctx = try XCTUnwrap(
+                CGContext(
+                    data: &bytes,
+                    width: width,
+                    height: bandHeight,
+                    bitsPerComponent: 8,
+                    bytesPerRow: width * 4,
+                    space: space,
+                    bitmapInfo: bitmapInfo
+                )
+            )
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: bandHeight))
+            return bytes
+        }
+
+        let a = try rgbaBytes(beforeCrop)
+        let b = try rgbaBytes(afterCrop)
+        var diffPixels = 0
+        var idx = 0
+        while idx < a.count {
+            if a[idx] != b[idx] || a[idx + 1] != b[idx + 1] || a[idx + 2] != b[idx + 2] || a[idx + 3] != b[idx + 3] {
+                diffPixels += 1
+            }
+            idx += 4
+        }
+        return diffPixels
     }
 
     func testUpcomingGamePromotedToLiveOnReturnMovesOutOfUpcomingIntoLiveNow390() async throws {
