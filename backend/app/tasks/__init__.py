@@ -935,8 +935,6 @@ _HEAVY_KEEP_ON_BACKGROUND = {
     "app.tasks.materialize_finished_event_charts",
     # #12619 / 443: A: daily /guess 30-day retention sweep + PT pack freeze.
     "app.tasks.guess_daily_maintenance",
-    # #14482 / 574: A: nightly /guess card writing pass under hard token/USD cap.
-    "app.tasks.write_guess_daily_cards",
     # #14564 / 606: A, 609: A: nightly /guess return forecast + morning grading.
     "app.tasks.compute_guess_return_forecast",
     "app.tasks.grade_guess_return_forecast",
@@ -1094,6 +1092,11 @@ HEAVY_TASKS = {
     # from `heavy` (zero contention with `worker-background`) and alerts #13580
     # loudly if the 1:00 AM PT report did not post.
     "app.tasks.discover_fun_scout_watchdog",
+    # #15676 / Decision 794: A (Call 341 Item 5): nightly /guess card writer
+    # runs once daily at 03:07 UTC (~20m LLM pass); moving to `heavy` keeps
+    # main-app releases from SIGTERMs mid-call (`ANTHROPIC_API_KEY_SCOUT` is set
+    # on `bainluck-heavy`).
+    "app.tasks.write_guess_daily_cards",
     # --- 🔄 `prewarm_live_feed_shapes` IS NO LONGER A MEMBER OF THIS SET. It was
     # added by D68-next below and REMOVED by #3765 (LAT-P179, Fable D51) on
     # 2026-09-07; it routes to `realtime` from `task_routes` above, where the
@@ -11651,11 +11654,11 @@ celery_app.conf.beat_schedule = {
         "kwargs": {"retention_days": 90, "max_days": 14},
         "options": {"queue": "background"},
     },
-    # #14482 / 574: A — write and stage tomorrow's PT /guess cards each evening at 03:07 UTC (7:07 PM PT, off the :00 burst).
+    # #14482 / 574: A / Decision 794: A — write and stage tomorrow's PT /guess cards each evening at 03:07 UTC (7:07 PM PT, off the :00 burst) on `heavy`.
     "write-guess-daily-cards": {
         "task": "app.tasks.write_guess_daily_cards",
         "schedule": crontab(minute=7, hour=3),
-        "options": {"queue": "background"},
+        "options": {"queue": "heavy"},
     },
     # #14564 / 606: A — compute tomorrow's return forecast weights at 03:15 UTC and grade prior forecast at 15:15 UTC.
     "compute-guess-return-forecast": {

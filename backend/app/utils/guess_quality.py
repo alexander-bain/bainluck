@@ -19,6 +19,11 @@ from app.utils.guess_daily import (
     is_valid_guess,
 )
 from app.utils.guess_daily_writer import is_our_card_design
+from app.utils.owner_card_ratings import (
+    OWNER_CARD_RATINGS_PATH,
+    load_owner_card_ratings_rows,
+    summarize_owner_card_grades,
+)
 
 
 def _row_field(row: Any, key: str, default: Any = None) -> Any:
@@ -142,6 +147,8 @@ def build_guess_quality_table(
     days: int = 14,
     card_ratings: Sequence[Any] = (),
     owner_ratings_by_day: Optional[Mapping[date, int]] = None,
+    owner_card_ratings_rows: Optional[Sequence[Mapping[str, Any]]] = None,
+    owner_card_ratings_path: Optional[Any] = None,
 ) -> dict[str, Any]:
     """Build one-row-per-day Layer 1 + Layer 3 quality rows newest-first (#14495)."""
     safe_days = max(1, min(90, int(days)))
@@ -512,6 +519,15 @@ def build_guess_quality_table(
     agg_roast_good_plus = agg_roast_good + agg_roast_funny + agg_roast_too_good
     agg_roast_total = agg_roast_no + agg_roast_okay + agg_roast_good_plus
 
+    grade_rows = (
+        owner_card_ratings_rows
+        if owner_card_ratings_rows is not None
+        else load_owner_card_ratings_rows(
+            owner_card_ratings_path or OWNER_CARD_RATINGS_PATH
+        )
+    )
+    owner_grades = summarize_owner_card_grades(grade_rows)
+
     return {
         "window_days": safe_days,
         "start_day": start_day.isoformat(),
@@ -526,6 +542,7 @@ def build_guess_quality_table(
             "card_up": agg_card_up,
             "card_down": agg_card_down,
             "card_up_share": _share(agg_card_up, agg_card_up + agg_card_down),
+            "owner_grades": owner_grades,
             "down_unknown_subject": agg_down_unknown_subject,
             "down_too_hard": agg_down_too_hard,
             "down_too_obvious": agg_down_too_obvious,
