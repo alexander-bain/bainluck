@@ -96,27 +96,29 @@ import { isEndedWithoutReportedResult, resolveEventPageHeadline199 } from "@/lib
 import FinalGameWinnerQuote from "@/components/event/FinalGameWinnerQuote";
 const ChartSkeleton = () => <div className="animate-pulse min-h-[412px] bg-surface-card rounded-xl" />;
 const OddsChart = dynamic(() => import("@/components/OddsChart"), { ssr: false, loading: ChartSkeleton });
-import ScoreDifferentialChart from "@/components/ScoreDifferentialChart";
+const ScoreDifferentialChart = dynamic(() => import("@/components/ScoreDifferentialChart"), { ssr: false, loading: ChartSkeleton });
 // #10539: mounted only on the page's own admission decision, so a skeleton holds its place while it loads.
 const ProjectedFinalPointsModule = dynamic(() => import("@/components/event/ProjectedFinalPointsModule"), { ssr: false, loading: ChartSkeleton });
-import BookmakerTable from "@/components/BookmakerTable";
-import RelatedFutures from "@/components/RelatedFutures";
+const BookmakerTable = dynamic(() => import("@/components/BookmakerTable"), { ssr: false });
+const RelatedFutures = dynamic(() => import("@/components/RelatedFutures"), { ssr: false });
 const GamePlayCard = dynamic(() => import("@/components/GamePlayCard"), { ssr: false });
-import SeriesProbability from "@/components/SeriesProbability";
-import TotalPointsSpectrum from "@/components/TotalPointsSpectrum";
+const SeriesProbability = dynamic(() => import("@/components/SeriesProbability"), { ssr: false });
 const DuringPlayerPropsMatrix = dynamic(() => import("@/components/DuringPlayerPropsMatrix"), { ssr: false, loading: ChartSkeleton });
 const PlayerPropsDashboard = dynamic(() => import("@/components/PlayerPropsDashboard"), { ssr: false, loading: ChartSkeleton });
+// UX-P098: the rail LEADS the props body, so it is a static import — a dynamic
+// one would paint a skeleton in the one slot the page is supposed to answer first.
 import PropDivergenceRail from "@/components/PropDivergenceRail";
 import OriginBackControl from "@/components/OriginBackControl";
 import ReminderStoryAnswerCard from "@/components/ReminderStoryAnswerCard";
 import { gameOrigin } from "@/lib/futuresReturnOrigin";
-import SpecialEventMarkets from "@/components/SpecialEventMarkets";
-import MarketBrowser from "@/components/event/MarketBrowser";
-import GameLineBrowser from "@/components/event/GameLineBrowser";
-import QuestionCatalog from "@/components/event/QuestionCatalog";
-import EventHighlightsPreview from "@/components/event/EventHighlightsPreview";
+const SpecialEventMarkets = dynamic(() => import("@/components/SpecialEventMarkets"), { ssr: false });
+const MarketBrowser = dynamic(() => import("@/components/event/MarketBrowser"), { ssr: false });
+const GameLineBrowser = dynamic(() => import("@/components/event/GameLineBrowser"), { ssr: false });
+const QuestionCatalog = dynamic(() => import("@/components/event/QuestionCatalog"), { ssr: false });
+// #10346 pilot: three supported takeaways, only with ?highlights=preview on an event we hold evidence for.
+const EventHighlightsPreview = dynamic(() => import("@/components/event/EventHighlightsPreview"), { ssr: false });
 import { ALL_MARKETS_ANCHOR_ID, HIGHLIGHTS_PREVIEW_PARAM, highlightsPreviewFor } from "@/lib/eventHighlightsPreview";
-import MarketMapSection from "@/components/MarketMapSection";
+const MarketMapSection = dynamic(() => import("@/components/MarketMapSection"), { ssr: false, loading: ChartSkeleton });
 // UX-P152: the tournament's sections OF this page. Dynamic and below the fold —
 // 94 events on the whole site render it and none of them should pay for it in
 // the initial bundle.
@@ -128,7 +130,26 @@ const TournamentBackLink = dynamic(
   { ssr: false }
 );
 // L2-118 Phase 1: the archetype-agnostic props body (SCRIPT / DIVERGENCE / WHAT HIT).
-import PropsSection, { type PropMark } from "@/components/event/PropsSection";
+const PropsSection = dynamic(() => import("@/components/event/PropsSection"), { ssr: false });
+import type { PropMark } from "@/components/event/PropsSection";
+
+const BELOW_HERO_DYNAMIC_COMPONENTS = [
+  ScoreDifferentialChart,
+  ProjectedFinalPointsModule,
+  BookmakerTable,
+  RelatedFutures,
+  SeriesProbability,
+  DuringPlayerPropsMatrix,
+  PlayerPropsDashboard,
+  SpecialEventMarkets,
+  MarketBrowser,
+  GameLineBrowser,
+  QuestionCatalog,
+  EventHighlightsPreview,
+  MarketMapSection,
+  TournamentExtensions,
+  PropsSection,
+];
 import { indexPropRowsByScriptKey, verifyScriptGrade } from "@/lib/propGrade";
 import { isChildTitleMark } from "@/lib/propFamily";
 import { countDrawnPlayerProps, groupPlayerPropsWithCoverage, type BoxScorePlayer } from "@/lib/playerPropsGrouping";
@@ -1499,25 +1520,48 @@ export default function EventPage({ params }: EventPageProps) {
     { revalidateOnFocus: false, dedupingInterval: 300000 }
   );
 
-  // #14341: warm RelatedFutures and dynamic section chunks at page boot so
-  // they arrive before event paint instead of shifting sections below.
+  // #14341: warm RelatedFutures and all lazy section chunks at page boot so
+  // sections below the hero paint together once their chunks and game markets arrive.
   useSWR<RelatedFuturesResponse>(
     Number.isSafeInteger(eventId) && eventId > 0 ? ["related-futures", eventId] : null,
     () => fetchRelatedFutures(eventId),
     { revalidateOnFocus: false, dedupingInterval: 300000 }
   );
-  useEffect(() => {
-    const preload = (cmp: unknown) => {
+  const hasPreloadableChunks =
+    typeof window !== "undefined" &&
+    BELOW_HERO_DYNAMIC_COMPONENTS.some((cmp) => {
       const target = cmp as { preload?: () => unknown; render?: { preload?: () => unknown } } | null;
-      const fn = target?.preload ?? target?.render?.preload;
-      if (typeof fn === "function") fn();
+      return typeof (target?.preload ?? target?.render?.preload) === "function";
+    });
+  const [belowHeroChunksReady, setBelowHeroChunksReady] = useState(!hasPreloadableChunks);
+  useEffect(() => {
+    let active = true;
+    const preload = (cmp: unknown): Promise<unknown> => {
+      try {
+        const target = cmp as { preload?: () => unknown; render?: { preload?: () => unknown } } | null;
+        const fn = target?.preload ?? target?.render?.preload;
+        if (typeof fn === "function") return Promise.resolve(fn());
+      } catch {
+        // Preload errors must not wedge below-hero sections hidden.
+      }
+      return Promise.resolve();
     };
-    preload(OddsChart);
-    preload(ProjectedFinalPointsModule);
-    preload(GamePlayCard);
-    preload(DuringPlayerPropsMatrix);
-    preload(PlayerPropsDashboard);
+    void preload(OddsChart);
+    void preload(GamePlayCard);
+    void preload(TournamentBackLink);
+    const fallbackTimer = window.setTimeout(() => {
+      if (active) setBelowHeroChunksReady(true);
+    }, 8000);
+    void Promise.allSettled(BELOW_HERO_DYNAMIC_COMPONENTS.map(preload)).then(() => {
+      window.clearTimeout(fallbackTimer);
+      if (active) setBelowHeroChunksReady(true);
+    });
+    return () => {
+      active = false;
+      window.clearTimeout(fallbackTimer);
+    };
   }, []);
+  const belowHeroReady = belowHeroChunksReady && gameMarketsReady;
 
   // Ranked nuggets strip + map (owner-only preview behind /api/admin/whoami switch)
   const {
@@ -3557,6 +3601,8 @@ export default function EventPage({ params }: EventPageProps) {
       </div>
 
       <div className="empty:hidden max-lg:order-2 space-y-3 min-w-0" data-testid="event-featured-projection">
+      {belowHeroReady && (
+      <>
       {/* #10539: projected final points replaces the Score Differential card when — and only when —
           the page's one decision admits it. Every refusal keeps the differential, and a projection
           that fails to load or draw hands its place back to the differential rather than leaving
@@ -3577,10 +3623,14 @@ export default function EventPage({ params }: EventPageProps) {
 
       <FinalGameWinnerQuote quote={servedGameMarkets?.open_winner_quote}
         eventId={event.id} finished={isFinished} closedIds={servedGameMarkets?.closed_winner_market_ids} />
+      </>
+      )}
       </div>
       </div>
 
       <div className="max-lg:contents lg:flex lg:flex-col lg:gap-3 lg:min-w-0" data-testid="event-side-column">
+      {belowHeroReady && (
+      <>
       <div className="empty:hidden max-lg:order-3 space-y-3 min-w-0" data-testid="event-side-lead">
       {showSharedPinBanner && showConsentBanner && (
         <SharedLinkPinBanner
@@ -4126,6 +4176,8 @@ export default function EventPage({ params }: EventPageProps) {
       </div>
       )}
       </div>
+      </>
+      )}
       </div>
       </div>
 
