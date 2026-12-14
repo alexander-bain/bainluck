@@ -775,3 +775,34 @@ def test_call335_excludes_h2h_venue_closed_book_refused_and_before_ladder_keeps_
         now=now,
     )
     assert big_matches == []
+
+
+def test_call335_nested_outcome_edges_full_months_and_over_under_titles():
+    now = _now()
+    fresh = now - timedelta(hours=1)
+    m_by_months = _market(
+        970,
+        "When does milestone land?",
+        [
+            _outcome(9701, "By March", 0.35, last_updated=fresh),
+            _outcome(9702, "By June", 0.34, last_updated=fresh),
+            _outcome(9703, "By September", 0.31, last_updated=fresh),
+        ],
+        market_metadata={"mutually_exclusive": True},
+    )
+    m_titles = _market(
+        971,
+        "Best Film Title",
+        [
+            _outcome(9711, "Over the Moon", 0.44, last_updated=fresh),
+            _outcome(9712, "Under the Sun", 0.42, last_updated=fresh),
+            _outcome(9713, "Beside the Sea", 0.14, last_updated=fresh),
+        ],
+        market_metadata={"mutually_exclusive": True},
+    )
+    matches = select_number_search_markets(
+        [m_by_months, m_titles],
+        number_search_intent("close races"),
+        now=now,
+    )
+    assert [m.market.id for m in matches] == [971]
