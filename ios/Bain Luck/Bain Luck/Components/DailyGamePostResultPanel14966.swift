@@ -36,6 +36,8 @@ struct DailyGamePostResultPanel14966<RodeoContent: View, ShowdownContent: View>:
         self.showdownDestination = showdownDestination
     }
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(DailyGameCopy12619.postResultMoreWaysHeading)
@@ -43,32 +45,17 @@ struct DailyGamePostResultPanel14966<RodeoContent: View, ShowdownContent: View>:
                 .foregroundStyle(DS.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
 
-            VStack(alignment: .leading, spacing: 8) {
-                NavigationLink {
-                    rodeoDestination()
-                } label: {
-                    wayCardLabel(
-                        title: PlayDoorCopy14973.rodeoTitle,
-                        line: DailyGameCopy12619.postResultRodeoLine
-                    )
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 8) {
+                    rodeoLink
+                    showdownLink
                 }
-                .buttonStyle(.plain)
-                .accessibilityElement(children: .combine)
-                .accessibilityAddTraits(.isButton)
-                .accessibilityIdentifier("dailyGame14966.postResult.rodeo")
-
-                NavigationLink {
-                    showdownDestination()
-                } label: {
-                    wayCardLabel(
-                        title: PlayDoorCopy14973.showdownTitle,
-                        line: PlayDoorCopy14973.showdownLine
-                    )
+            } else {
+                HStack(alignment: .top, spacing: 8) {
+                    rodeoLink
+                    showdownLink
                 }
-                .buttonStyle(.plain)
-                .accessibilityElement(children: .combine)
-                .accessibilityAddTraits(.isButton)
-                .accessibilityIdentifier("dailyGame14966.postResult.showdown")
+                .fixedSize(horizontal: false, vertical: true)
             }
 
             if !isSignedIn {
@@ -116,6 +103,36 @@ struct DailyGamePostResultPanel14966<RodeoContent: View, ShowdownContent: View>:
         }
     }
 
+    private var rodeoLink: some View {
+        NavigationLink {
+            rodeoDestination()
+        } label: {
+            wayCardLabel(
+                title: DailyGameCopy12619.postResultRodeoTitle,
+                line: DailyGameCopy12619.postResultRodeoLine
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityIdentifier("dailyGame14966.postResult.rodeo")
+    }
+
+    private var showdownLink: some View {
+        NavigationLink {
+            showdownDestination()
+        } label: {
+            wayCardLabel(
+                title: DailyGameCopy12619.postResultShowdownTitle,
+                line: DailyGameCopy12619.postResultShowdownLine
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityIdentifier("dailyGame14966.postResult.showdown")
+    }
+
     private func wayCardLabel(title: String, line: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title)
@@ -123,13 +140,13 @@ struct DailyGamePostResultPanel14966<RodeoContent: View, ShowdownContent: View>:
                 .foregroundStyle(DS.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
             Text(line)
-                .font(.subheadline)
+                .font(.caption)
                 .foregroundStyle(DS.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .multilineTextAlignment(.leading)
         .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 84, maxHeight: .infinity, alignment: .topLeading)
         .background(DS.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)

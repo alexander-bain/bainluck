@@ -107,6 +107,15 @@ final class DailyGameYourCardsSlice2_15642Tests: XCTestCase {
                 let thumbUp = try XCTUnwrap(DailyGameAXTreeCall227.element(in: host, matchingLabel: { $0 == "Thumbs up Home opener" }))
                 XCTAssertGreaterThanOrEqual(thumbUp.accessibilityFrame.width, 44.0)
                 XCTAssertGreaterThanOrEqual(thumbUp.accessibilityFrame.height, 44.0)
+                let firstCardPtsText = DailyGameCopy12619.yourCardsPoints(DailyGameScoring12619.pointsFor(pack.cards[0], guess: answers[0]))
+                let belowGuessWorld = try XCTUnwrap(
+                    DailyGameAXTreeCall227.element(in: host, matchingLabel: { $0.contains("Below 50%") && $0.contains("World 24%") })
+                )
+                XCTAssertFalse(belowGuessWorld.accessibilityLabel?.contains(firstCardPtsText) ?? false, "Points must sit on their own line below Below 50% / World 24%")
+                let firstCardPts = try XCTUnwrap(
+                    DailyGameAXTreeCall227.element(in: host, matchingLabel: { $0 == firstCardPtsText })
+                )
+                XCTAssertLessThanOrEqual(belowGuessWorld.accessibilityFrame.maxY, firstCardPts.accessibilityFrame.minY + 1.0)
             }
             let joined = rendered.strings.joined(separator: " | ")
             XCTAssertTrue(joined.contains("Your 15 cards"), joined)
@@ -115,6 +124,10 @@ final class DailyGameYourCardsSlice2_15642Tests: XCTestCase {
             XCTAssertTrue(joined.contains("Home side wins opening match"), joined)
             XCTAssertTrue(joined.contains("Open market for Home opener"), joined)
             XCTAssertFalse(joined.contains("Film opens above target"), "Card 4 must stay collapsed until expanded: \(joined)")
+            for s in rendered.strings {
+                let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                XCTAssertFalse(trimmed.hasSuffix("·"), "Your-cards summary line must never end in a trailing separator dot: '\(s)'")
+            }
             _ = (tappedMarkets, trackedEvents)
         }
 

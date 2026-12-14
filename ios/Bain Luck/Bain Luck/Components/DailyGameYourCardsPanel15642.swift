@@ -194,25 +194,27 @@ struct DailyGameYourCardsPanel15642: View {
     }
 
     private func summaryMetadataText(myGuess: String, world: String, pts: Int) -> some View {
-        (
-            Text("\(DailyGameCopy12619.yourCardsYouLabel) ")
-                .foregroundColor(DS.textSecondaryReadable)
-            + Text(myGuess)
+        VStack(alignment: .leading, spacing: 2) {
+            (
+                Text("\(DailyGameCopy12619.yourCardsYouLabel) ")
+                    .foregroundColor(DS.textSecondaryReadable)
+                + Text(myGuess)
+                    .fontWeight(.bold)
+                    .foregroundColor(DS.textPrimary)
+                + Text(" · \(DailyGameCopy12619.yourCardsWorldLabel) ")
+                    .foregroundColor(DS.textSecondaryReadable)
+                + Text(world)
+                    .fontWeight(.bold)
+                    .foregroundColor(DS.textPrimary)
+            )
+            .fixedSize(horizontal: false, vertical: true)
+
+            Text(DailyGameCopy12619.yourCardsPoints(pts))
                 .fontWeight(.bold)
                 .foregroundColor(DS.textPrimary)
-            + Text(" · \(DailyGameCopy12619.yourCardsWorldLabel) ")
-                .foregroundColor(DS.textSecondaryReadable)
-            + Text(world)
-                .fontWeight(.bold)
-                .foregroundColor(DS.textPrimary)
-            + Text(" · ")
-                .foregroundColor(DS.textSecondaryReadable)
-            + Text(DailyGameCopy12619.yourCardsPoints(pts))
-                .fontWeight(.bold)
-                .foregroundColor(DS.textPrimary)
-        )
+                .fixedSize(horizontal: false, vertical: true)
+        }
         .font(.caption.monospacedDigit())
-        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func thumbButtonsRow(
