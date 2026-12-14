@@ -33,6 +33,7 @@ import {
   acceptedCollection, collectionMemberDomId, collectionReadAdmitted, collectionRefreshInterval, containerPath, fetchCollection, MACHINERY_SLUG_PREFIX, openCollectionRead, publicContainerSlug, reconcileCollectionContext,
   isNflWeekCollectionSlug, pricedCollectionMember, relatedMarketLinks, servedSettledMember, settleCollectionPage, settleCollectionRead,
   type CollectionHub as Hub, type CollectionMember, type CollectionPageRequest, type CollectionReadingContext,
+  type CollectionWeekNavigation as WeekNavigation,
 } from "@/lib/collections";
 
 const storageKey = (slug: string) => `collection-reading:${slug}`;
@@ -63,7 +64,15 @@ function PricedSectionShell({ owner, members, report, children }: {
   return <div ref={ref}>{children}</div>;
 }
 
-export default function CollectionHub({ slug, initialHub = null }: { slug: string; initialHub?: Hub | null }) {
+export default function CollectionHub({
+  slug,
+  initialHub = null,
+  initialNavigation = null,
+}: {
+  slug: string;
+  initialHub?: Hub | null;
+  initialNavigation?: WeekNavigation | null;
+}) {
   const atlasEnabled = useAtlasPageOptIn();
   const seededHub = initialHub?.slug === slug ? initialHub : acceptedCollection(slug);
   const [hub, setHub] = useState<Hub | null>(() => seededHub);
@@ -484,7 +493,7 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
       <p className="text-text-secondary">{error || "Couldn't load this collection. Please try again."}</p>
       <button type="button" onClick={() => void load()} className="text-accent-brand hover:underline">Try again</button>
     </div>}
-    {!machineryReadIncomplete && shown?.state === "published" && isNflWeekCollectionSlug(slug) && <CollectionWeekNavigation key={slug} slug={slug} read={navigationRead} onSettle={settleWeekNavigation} onNavigate={() => {
+    {!machineryReadIncomplete && shown?.state === "published" && isNflWeekCollectionSlug(slug) && <CollectionWeekNavigation key={slug} slug={slug} read={navigationRead} initialNavigation={initialNavigation} onSettle={settleWeekNavigation} onNavigate={() => {
       const member = shown.members.find((member) => (document.getElementById(collectionMemberDomId(member.key))?.getBoundingClientRect().bottom ?? 0) > 0);
       if (member) remember(member.key);
     }} />}

@@ -8,7 +8,10 @@ import { createRoot, type Root } from "react-dom/client";
 import SignedInStatsPanel, {
   formatAverageScore,
   formatStatDayLabel,
+  MAX_DISPLAYED_TOPICS,
+  selectTopTopicRows,
   sortTopicAccuracy,
+  STATS_PANEL_HEIGHT_CLASS,
 } from "@/app/guess/SignedInStatsPanel";
 import { ALL_COPY_BANS, findBannedCopy } from "@/lib/copyBans";
 import type { GuessUserStatsResponse } from "@/lib/guess/api";
@@ -53,9 +56,9 @@ describe("#15594 — SignedInStatsPanel", () => {
     average_score: 184.5,
     accuracy_by_topic: {
       Sports: { hits: 14, cards: 20, earned_points: 200, max_points: 400, accuracy: 0.7 },
-      Politics: { hits: 18, cards: 20, earned_points: 300, max_points: 400, accuracy: 0.9 },
+      Stars: { hits: 18, cards: 20, earned_points: 300, max_points: 400, accuracy: 0.9 },
       EmptyTopic: { hits: 0, cards: 0, earned_points: 0, max_points: 0, accuracy: 0 },
-      Culture: { hits: 8, cards: 16, earned_points: 120, max_points: 320, accuracy: 0.5 },
+      "Odd stuff": { hits: 8, cards: 16, earned_points: 120, max_points: 320, accuracy: 0.5 },
     },
     recent_plays: [
       { day: "2025-11-15", score: 215, correct_count: 11 },
@@ -81,7 +84,21 @@ describe("#15594 — SignedInStatsPanel", () => {
     expect(host.innerHTML).toBe("");
   });
 
-  it("renders streaks, best/average scores, sorted topic accuracy, and expandable recent plays when signed in", async () => {
+  it("renders fixed-height loading placeholder, leading finding, sorted topic bars, and three small numbers when signed in, plus signed-out ask when provided", async () => {
+    await act(async () => {
+      root.render(
+        <SignedInStatsPanel
+          isAuthenticated
+          stats={null}
+          loading
+          error={null}
+        />,
+      );
+    });
+    const loadingCard = host.querySelector('[data-testid="signed-in-stats-loading"]') as HTMLElement;
+    expect(loadingCard).not.toBeNull();
+    expect(loadingCard.className).toContain("h-[280px]");
+
     await act(async () => {
       root.render(
         <SignedInStatsPanel
@@ -94,8 +111,15 @@ describe("#15594 — SignedInStatsPanel", () => {
     });
     await flush();
 
+    const loadedCard = host.querySelector('[data-testid="signed-in-stats"]') as HTMLElement;
+    expect(loadedCard.className).toContain("h-[280px]");
+    expect(host.querySelector('[data-testid="stats-topics-section"]')?.className ?? "").not.toContain(
+      "overflow-y-auto",
+    );
+    expect(host.querySelector('[data-testid="stats-finding"]')?.textContent).toBe(
+      "Strongest on Stars at 90% (18 of 20).",
+    );
     expect(host.querySelector('[data-testid="stats-current-streak"]')?.textContent).toBe("4 days");
-    expect(host.querySelector('[data-testid="stats-best-streak"]')?.textContent).toBe("5 days");
     expect(host.querySelector('[data-testid="stats-best-score"]')?.textContent).toBe("215");
     expect(host.querySelector('[data-testid="stats-average-score"]')?.textContent).toBe("185");
     expect(host.querySelector('[data-testid="stats-days-played"]')?.textContent).toBe("6 days played");
@@ -106,24 +130,61 @@ describe("#15594 — SignedInStatsPanel", () => {
       el.getAttribute("data-testid"),
     );
     expect(topicIds).toEqual([
-      "stats-topic-Politics",
+      "stats-topic-Stars",
       "stats-topic-Sports",
-      "stats-topic-Culture",
+      "stats-topic-Odd stuff",
     ]);
-    expect(host.querySelector('[data-testid="stats-topic-Politics"]')?.textContent).toContain("90% (18 of 20)");
+    expect(host.querySelector('[data-testid="stats-topic-Stars"]')?.textContent).toContain("90% (18 of 20)");
 
-    expect(host.querySelectorAll('[data-testid^="stats-recent-2025"]')).toHaveLength(5);
-    expect(host.querySelector('[data-testid="stats-recent-2025-11-15"]')?.textContent).toContain("Nov 15");
-    expect(host.querySelector('[data-testid="stats-recent-2025-11-15"]')?.textContent).toContain("215 pts (11 right)");
-    expect(host.querySelector('[data-testid="stats-recent-2025-11-09"]')).toBeNull();
-
-    const toggle = host.querySelector('[data-testid="stats-recent-toggle"]') as HTMLButtonElement;
-    expect(toggle.textContent).toBe("Show all (6)");
     await act(async () => {
-      toggle.click();
+      root.render(
+        <SignedInStatsPanel
+          isAuthenticated={false}
+          authLoading={true}
+          rememberedSignedIn={false}
+          stats={null}
+          loading={false}
+          error={null}
+          signedOutAsk={{
+            visible: true,
+            dayPossessive: "today's",
+            authError: null,
+            onApple: jest.fn(),
+            onGoogle: jest.fn(),
+          }}
+        />,
+      );
     });
-    expect(host.querySelectorAll('[data-testid^="stats-recent-2025"]')).toHaveLength(6);
-    expect(host.querySelector('[data-testid="stats-recent-2025-11-09"]')?.textContent).toContain("Nov 9");
+    const signInAsk = host.querySelector('[data-testid="results-sign-in-ask"]') as HTMLElement;
+    expect(signInAsk.className).toContain("space-y-3");
+    expect(signInAsk.className).not.toContain("h-[280px]");
+    expect(signInAsk.textContent).toContain("You, over time");
+    expect(host.querySelector('[data-testid="results-sign-in-profile-line"]')?.textContent).toBe(
+      "Add today's answers to your profile. Free.",
+    );
+
+    await act(async () => {
+      root.render(
+        <SignedInStatsPanel
+          isAuthenticated={false}
+          authLoading={true}
+          rememberedSignedIn={true}
+          stats={null}
+          loading={false}
+          error={null}
+          signedOutAsk={{
+            visible: true,
+            dayPossessive: "today's",
+            authError: null,
+            onApple: jest.fn(),
+            onGoogle: jest.fn(),
+          }}
+        />,
+      );
+    });
+    const rememberedLoading = host.querySelector('[data-testid="signed-in-stats-loading"]') as HTMLElement;
+    expect(rememberedLoading).not.toBeNull();
+    expect(rememberedLoading.className).toContain("h-[280px]");
   });
 
   it("explains single-day/sparse stats cleanly without hiding or fabricating numbers", async () => {
@@ -136,7 +197,7 @@ describe("#15594 — SignedInStatsPanel", () => {
       best_score: 140,
       average_score: 140,
       accuracy_by_topic: {
-        Weather: { hits: 3, cards: 4, earned_points: 60, max_points: 80, accuracy: 0.75 },
+        "Odd stuff": { hits: 3, cards: 4, earned_points: 60, max_points: 80, accuracy: 0.75 },
       },
       recent_plays: [{ day: "2025-11-15", score: 140, correct_count: 7 }],
     };
@@ -157,7 +218,7 @@ describe("#15594 — SignedInStatsPanel", () => {
     expect(host.querySelector('[data-testid="stats-sparse-note"]')?.textContent).toContain(
       "Early read from 1 day played.",
     );
-    expect(host.querySelector('[data-testid="stats-topic-Weather"]')?.textContent).toContain("75% (3 of 4)");
+    expect(host.querySelector('[data-testid="stats-topic-Odd stuff"]')?.textContent).toContain("75% (3 of 4)");
   });
 
   it("handles zero-day, unavailable, and failed-fetch states gracefully", async () => {
@@ -223,14 +284,33 @@ describe("#15594 — SignedInStatsPanel", () => {
     ).toEqual(["A", "B"]);
   });
 
-  it("places topics with fewer than 5 cards below established topics even at 100%", async () => {
-    const ordered = sortTopicAccuracy({
-      Finance: { hits: 1, cards: 1, earned_points: 20, max_points: 20, accuracy: 1.0 },
-      Science: { hits: 4, cards: 4, earned_points: 80, max_points: 80, accuracy: 1.0 },
-      Sports: { hits: 5, cards: 5, earned_points: 100, max_points: 100, accuracy: 1.0 },
-      Culture: { hits: 6, cards: 10, earned_points: 120, max_points: 200, accuracy: 0.6 },
-    }).map(([k]) => k);
-    expect(ordered).toEqual(["Sports", "Culture", "Science", "Finance"]);
+  it("shows only the three topics with the most cards, renders older topic names if top-3, and holds fixed height while auth loads", async () => {
+    const selected = selectTopTopicRows(
+      {
+        Sports: { hits: 14, cards: 20, earned_points: 200, max_points: 400, accuracy: 0.7 },
+        Stars: { hits: 16, cards: 20, earned_points: 260, max_points: 400, accuracy: 0.8 },
+        "Odd stuff": { hits: 9, cards: 15, earned_points: 150, max_points: 300, accuracy: 0.6 },
+        News: { hits: 3, cards: 3, earned_points: 60, max_points: 60, accuracy: 1.0 },
+      },
+      MAX_DISPLAYED_TOPICS,
+    ).map(([k]) => k);
+    expect(selected).toEqual(["Stars", "Sports", "Odd stuff"]);
+
+    await act(async () => {
+      root.render(
+        <SignedInStatsPanel
+          isAuthenticated={false}
+          authLoading
+          rememberedSignedIn
+          stats={null}
+          loading={false}
+          error={null}
+        />,
+      );
+    });
+    const authLoadingCard = host.querySelector('[data-testid="signed-in-stats-loading"]') as HTMLElement;
+    expect(authLoadingCard).not.toBeNull();
+    expect(authLoadingCard.className).toContain(STATS_PANEL_HEIGHT_CLASS);
 
     await act(async () => {
       root.render(
@@ -245,7 +325,47 @@ describe("#15594 — SignedInStatsPanel", () => {
             best_score: 210,
             average_score: 185,
             accuracy_by_topic: {
-              Finance: { hits: 1, cards: 1, earned_points: 20, max_points: 20, accuracy: 1.0 },
+              Sports: { hits: 10, cards: 15, earned_points: 160, max_points: 300, accuracy: 0.6667 },
+              Stars: { hits: 12, cards: 15, earned_points: 200, max_points: 300, accuracy: 0.8 },
+              News: { hits: 9, cards: 10, earned_points: 140, max_points: 200, accuracy: 0.9 },
+              "Odd stuff": { hits: 4, cards: 5, earned_points: 80, max_points: 100, accuracy: 0.8 },
+            },
+            recent_plays: [],
+          }}
+          loading={false}
+          error={null}
+        />,
+      );
+    });
+    const rows = Array.from(host.querySelectorAll('[data-testid^="stats-topic-"]')).map((el) =>
+      el.getAttribute("data-testid"),
+    );
+    expect(rows).toEqual(["stats-topic-News", "stats-topic-Stars", "stats-topic-Sports"]);
+  });
+
+  it("places topics with fewer than 5 cards below established topics even at 100%", async () => {
+    const ordered = sortTopicAccuracy({
+      Weather: { hits: 1, cards: 1, earned_points: 20, max_points: 20, accuracy: 1.0 },
+      Science: { hits: 4, cards: 4, earned_points: 80, max_points: 80, accuracy: 1.0 },
+      Sports: { hits: 5, cards: 5, earned_points: 100, max_points: 100, accuracy: 1.0 },
+      Stars: { hits: 6, cards: 10, earned_points: 120, max_points: 200, accuracy: 0.6 },
+    }).map(([k]) => k);
+    expect(ordered).toEqual(["Sports", "Stars", "Science", "Weather"]);
+
+    await act(async () => {
+      root.render(
+        <SignedInStatsPanel
+          isAuthenticated
+          stats={{
+            available: true,
+            error: null,
+            days_played: 3,
+            current_streak: 2,
+            best_streak: 2,
+            best_score: 210,
+            average_score: 185,
+            accuracy_by_topic: {
+              "Odd stuff": { hits: 1, cards: 1, earned_points: 20, max_points: 20, accuracy: 1.0 },
               Sports: { hits: 6, cards: 10, earned_points: 120, max_points: 200, accuracy: 0.6 },
             },
             recent_plays: [],
@@ -258,6 +378,6 @@ describe("#15594 — SignedInStatsPanel", () => {
     const rows = Array.from(host.querySelectorAll('[data-testid^="stats-topic-"]')).map((el) =>
       el.getAttribute("data-testid"),
     );
-    expect(rows).toEqual(["stats-topic-Sports", "stats-topic-Finance"]);
+    expect(rows).toEqual(["stats-topic-Sports", "stats-topic-Odd stuff"]);
   });
 });

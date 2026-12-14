@@ -547,31 +547,10 @@ nonisolated struct SportsTabSessionStability14338 {
                 hasLockedBands = true
             }
         } else {
-            let freshByID = Dictionary(
-                allFreshGroups.flatMap(\.items).map { ($0.id, $0) },
-                uniquingKeysWith: { first, _ in first }
-            )
-            var seenIDs = Set(
-                (lockedLiveGroups + lockedUpcomingGroups + lockedJustHappenedGroups)
-                    .flatMap { $0.items.map(\.id) }
-            )
-            lockedLiveGroups = Self.reconcilingLockedBand(
-                lockedLiveGroups,
-                with: freshLiveGroups,
-                freshByID: freshByID,
-                seenIDs: &seenIDs
-            )
-            lockedUpcomingGroups = Self.reconcilingLockedBand(
-                lockedUpcomingGroups,
-                with: freshUpcomingGroups,
-                freshByID: freshByID,
-                seenIDs: &seenIDs
-            )
-            lockedJustHappenedGroups = Self.reconcilingLockedBand(
-                lockedJustHappenedGroups,
-                with: freshJustHappenedGroups,
-                freshByID: freshByID,
-                seenIDs: &seenIDs
+            reconcileLockedBandsInPlace(
+                liveGroups: freshLiveGroups,
+                upcomingGroups: freshUpcomingGroups,
+                justHappenedGroups: freshJustHappenedGroups
             )
         }
 
@@ -589,16 +568,8 @@ nonisolated struct SportsTabSessionStability14338 {
             if !siblingsPending && (!freshShelfCards.isEmpty || !allFreshGroups.isEmpty) {
                 hasLockedShelf = true
             }
-        } else if !lockedShelfCards.isEmpty {
-            // Update matching cards in place with refreshed odds/prices without
-            // changing count or order while the reader is viewing the screen (#14338 Rule 7).
-            let freshByID = Dictionary(
-                freshShelfCards.map { ($0.id, $0) },
-                uniquingKeysWith: { first, _ in first }
-            )
-            lockedShelfCards = lockedShelfCards.map { existing in
-                freshByID[existing.id] ?? existing
-            }
+        } else {
+            reconcileLockedShelfInPlace(freshShelfCards)
         }
     }
 
@@ -633,6 +604,148 @@ nonisolated struct SportsTabSessionStability14338 {
         let next = !current
         leagueOpenState[key] = next
         store.setExpanded(next, forLeagueKey: key)
+    }
+
+    /// Reconciles an automatic return (background -> foreground or tab switch back) per Call 324 (#14341):
+    /// - Preserves locked category chip order while appending any newly available categories at the end.
+    /// - If no game changed band, updates numbers/clocks in place with zero rebuild.
+    /// - If bands changed, rebuilds once in `Live Now -> Upcoming -> Just Happened` order while
+    ///   preserving existing league open/closed states, then locks again so the screen holds still.
+    mutating func reconcileAfterReturn(
+        liveGroups freshLiveGroups: [SportsLeagueGroup401B],
+        upcomingGroups freshUpcomingGroups: [SportsLeagueGroup401B],
+        justHappenedGroups freshJustHappenedGroups: [SportsLeagueGroup401B],
+        followedSubjects: [FollowedSubject295A],
+        pinnedEventIDs: Set<Int>,
+        sportAffinities: [String: Double],
+        userOverrides: [String: Bool],
+        freshShelfCards: [SportsFuturesShelf13013.ShelfCard],
+        freshShelfLeads: Bool,
+        freshCategories: [SportCategory] = [],
+        siblingsPending: Bool,
+        mainAnswered: Bool = true
+    ) {
+        let allFreshGroups = freshLiveGroups + freshUpcomingGroups + freshJustHappenedGroups
+        if !hasLockedBands {
+            preserveExistingCategoriesOnReturn(freshCategories)
+            reconcile(
+                liveGroups: freshLiveGroups,
+                upcomingGroups: freshUpcomingGroups,
+                justHappenedGroups: freshJustHappenedGroups,
+                followedSubjects: followedSubjects,
+                pinnedEventIDs: pinnedEventIDs,
+                sportAffinities: sportAffinities,
+                userOverrides: userOverrides,
+                freshShelfCards: freshShelfCards,
+                freshShelfLeads: freshShelfLeads,
+                freshCategories: freshCategories,
+                siblingsPending: siblingsPending,
+                mainAnswered: mainAnswered
+            )
+            return
+        }
+
+        preserveExistingCategoriesOnReturn(freshCategories)
+
+        func bandIDs(_ groups: [SportsLeagueGroup401B]) -> Set<String> {
+            Set(groups.flatMap(\.items).map(\.id))
+        }
+
+        let sameBandMembership =
+            bandIDs(lockedLiveGroups) == bandIDs(freshLiveGroups)
+            && bandIDs(lockedUpcomingGroups) == bandIDs(freshUpcomingGroups)
+            && bandIDs(lockedJustHappenedGroups) == bandIDs(freshJustHappenedGroups)
+
+        if sameBandMembership {
+            reconcileLockedBandsInPlace(
+                liveGroups: freshLiveGroups,
+                upcomingGroups: freshUpcomingGroups,
+                justHappenedGroups: freshJustHappenedGroups
+            )
+            reconcileLockedShelfInPlace(freshShelfCards)
+            return
+        }
+
+        lockedLiveGroups = freshLiveGroups
+        lockedUpcomingGroups = freshUpcomingGroups
+        lockedJustHappenedGroups = freshJustHappenedGroups
+
+        let resolvedNew = SportsLeagueVisibility14338.resolvedOpenState(
+            allGroupsAcrossBands: allFreshGroups,
+            followedSubjects: followedSubjects,
+            pinnedEventIDs: pinnedEventIDs,
+            sportAffinities: sportAffinities,
+            userOverrides: userOverrides
+        )
+        for group in allFreshGroups {
+            let key = SportsLeagueVisibility14338.normalizedKey(group.leagueKey)
+            if leagueOpenState[key] == nil {
+                leagueOpenState[key] = resolvedNew[key] ?? (userOverrides[key] ?? false)
+            }
+        }
+
+        lockedShelfCards = freshShelfCards
+        lockedShelfLeads = freshShelfLeads
+        hasLockedShelf = !siblingsPending && (!freshShelfCards.isEmpty || !allFreshGroups.isEmpty)
+        hasLockedBands = !siblingsPending && (!allFreshGroups.isEmpty || !freshShelfCards.isEmpty)
+        hasLockedSession = true
+    }
+
+    private mutating func preserveExistingCategoriesOnReturn(_ freshCategories: [SportCategory]) {
+        guard hasLockedCategories else { return }
+        guard !freshCategories.isEmpty else { return }
+        var seen = Set(lockedCategories.map(\.id))
+        var merged = lockedCategories
+        for cat in freshCategories where seen.insert(cat.id).inserted {
+            merged.append(cat)
+        }
+        lockedCategories = merged
+    }
+
+    private mutating func reconcileLockedBandsInPlace(
+        liveGroups freshLiveGroups: [SportsLeagueGroup401B],
+        upcomingGroups freshUpcomingGroups: [SportsLeagueGroup401B],
+        justHappenedGroups freshJustHappenedGroups: [SportsLeagueGroup401B]
+    ) {
+        let allFreshGroups = freshLiveGroups + freshUpcomingGroups + freshJustHappenedGroups
+        let freshByID = Dictionary(
+            allFreshGroups.flatMap(\.items).map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        var seenIDs = Set(
+            (lockedLiveGroups + lockedUpcomingGroups + lockedJustHappenedGroups)
+                .flatMap(\.items)
+                .map(\.id)
+        )
+        lockedLiveGroups = Self.reconcilingLockedBand(
+            lockedLiveGroups,
+            with: freshLiveGroups,
+            freshByID: freshByID,
+            seenIDs: &seenIDs
+        )
+        lockedUpcomingGroups = Self.reconcilingLockedBand(
+            lockedUpcomingGroups,
+            with: freshUpcomingGroups,
+            freshByID: freshByID,
+            seenIDs: &seenIDs
+        )
+        lockedJustHappenedGroups = Self.reconcilingLockedBand(
+            lockedJustHappenedGroups,
+            with: freshJustHappenedGroups,
+            freshByID: freshByID,
+            seenIDs: &seenIDs
+        )
+    }
+
+    private mutating func reconcileLockedShelfInPlace(_ freshShelfCards: [SportsFuturesShelf13013.ShelfCard]) {
+        guard !lockedShelfCards.isEmpty else { return }
+        // Update matching cards in place with refreshed odds/prices without
+        // changing count or order while the reader is viewing the screen (#14338 Rule 7).
+        let freshByID = Dictionary(
+            freshShelfCards.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        lockedShelfCards = lockedShelfCards.map { freshByID[$0.id] ?? $0 }
     }
 
     mutating func resetForExplicitReload(preserveCategories: Bool = false) {

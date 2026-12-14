@@ -1,1 +1,10 @@
-[]
+[
+  {
+    "nodeid": "tests/test_typeahead_outcome_arm_beside_4437.py::test_the_arm_overlaps_work_done_meanwhile",
+    "issue": 15693,
+    "added": "2026-12-13",
+    "expires": "2026-12-20",
+    "reason": "Ruling 241: A — failed on 3:15 PM PT master run, passed on automatic re-run, untouched by batch; repair or delete by 2026-12-20."
+  }
+]
+

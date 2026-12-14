@@ -4,7 +4,7 @@ import { useEffect, useRef } from "react";
 import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
 import { trackEvent } from "@/lib/analytics";
 import CollectionHub from "@/components/collections/CollectionHub";
-import { publicContainerSlug, type CollectionHub as Hub } from "@/lib/collections";
+import { publicContainerSlug, type CollectionHub as Hub, type CollectionWeekNavigation } from "@/lib/collections";
 
 export function trackCollectionSharedLinkOpen(
   slug: string,
@@ -30,9 +30,11 @@ export function trackCollectionSharedLinkOpen(
 export default function CollectionPageClient({
   slug,
   initialHub,
+  initialNavigation = null,
 }: {
   slug: string;
   initialHub: Hub | null;
+  initialNavigation?: CollectionWeekNavigation | null;
 }) {
   const cleanSlug = publicContainerSlug(slug);
   // Required analytics hooks precede every conditional rendering branch.
@@ -54,5 +56,5 @@ export default function CollectionPageClient({
     }
   }, [cleanSlug]);
 
-  return <CollectionHub slug={cleanSlug} initialHub={initialHub} />;
+  return <CollectionHub slug={cleanSlug} initialHub={initialHub} initialNavigation={initialNavigation} />;
 }

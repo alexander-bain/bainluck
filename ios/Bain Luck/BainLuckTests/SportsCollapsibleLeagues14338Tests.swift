@@ -183,8 +183,10 @@ final class SportsCollapsibleLeagues14338Tests: XCTestCase {
         awayAbbrev: String,
         homeAbbrev: String,
         awayHex: String,
-        homeHex: String
+        homeHex: String,
+        homeProbability: Double = 0.56
     ) -> String {
+        let awayProbability = max(0.01, min(0.99, 1.0 - homeProbability))
         let sportNameJSON = sportName.map { "\"\($0)\"" } ?? "null"
         let awayIdJSON = awayTeamId.map { "\"team_id\": \($0)," } ?? ""
         let homeIdJSON = homeTeamId.map { "\"team_id\": \($0)," } ?? ""
@@ -212,8 +214,8 @@ final class SportsCollapsibleLeagues14338Tests: XCTestCase {
             "away_team_data": { \(awayIdJSON) "abbreviation": "\(awayAbbrev)", "primary_color": "\(awayHex)" },
             "home_team_data": { \(homeIdJSON) "abbreviation": "\(homeAbbrev)", "primary_color": "\(homeHex)" },
             "current_odds": {
-              "away_probability": 0.44,
-              "home_probability": 0.56
+              "away_probability": \(awayProbability),
+              "home_probability": \(homeProbability)
             },
             "opening_odds": {
               "away_probability": 0.48,
@@ -277,6 +279,7 @@ final class SportsCollapsibleLeagues14338Tests: XCTestCase {
         width: CGFloat = 390,
         height: CGFloat = 1520
     ) -> HostedHarness14338 {
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
         let window: UIWindow = {
             if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
@@ -1071,6 +1074,535 @@ final class SportsCollapsibleLeagues14338Tests: XCTestCase {
                 try png.write(to: outDir.appendingPathComponent(label), options: .atomic)
             }
         }
+    }
+
+    // MARK: - 5. Round Two Hold-Still Guards (#14341)
+
+    func testSearchFooterHoldsVerticalPositionWhenWave2BackfillLands14341() async throws {
+        let now = Date()
+        let iso = ISO8601DateFormatter()
+        let upISO = iso.string(from: now.addingTimeInterval(3600))
+
+        let nbaJSON = makeEventJSON(
+            id: 9811, sport: "basketball_nba", sportName: "NBA", status: "scheduled",
+            away: "Heat", home: "Celtics", commenceISO: upISO,
+            awayAbbrev: "MIA", homeAbbrev: "BOS",
+            awayHex: "#98002E", homeHex: "#007A33"
+        )
+        let nflOpenJSON = makeEventJSON(
+            id: 9812, sport: "americanfootball_nfl", sportName: "NFL", status: "scheduled",
+            away: "Dolphins", home: "Jets", commenceISO: upISO,
+            awayAbbrev: "MIA", homeAbbrev: "NYJ",
+            awayHex: "#008E97", homeHex: "#125740"
+        )
+        let nflClosedBackfillJSON = makeEventJSON(
+            id: 9813, sport: "americanfootball_nfl", sportName: "NFL", status: "scheduled",
+            away: "Bills", home: "Chiefs", commenceISO: upISO,
+            awayAbbrev: "BUF", homeAbbrev: "KC",
+            awayHex: "#00338D", homeHex: "#E31837"
+        )
+
+        let mainFeed = try makeFeedResponse(itemsJSON: [nbaJSON, nflOpenJSON])
+        let backfillFeed = try makeFeedResponse(itemsJSON: [nflClosedBackfillJSON])
+
+        let gate = AsyncGate14338()
+        let provider = FakeSportsProvider14338(
+            feeds: [mainFeed],
+            backfills: [backfillFeed],
+            backfillGate: { callIndex in
+                if callIndex == 1 {
+                    await gate.wait()
+                }
+            }
+        )
+
+        let defaults = makeIsolatedDefaults()
+        let followManager = FollowManager295A(defaults: defaults)
+        _ = followManager.toggle(.league(slug: "nba", sportKey: "basketball_nba", name: "NBA"))
+        let pinManager = PinManager(defaults: defaults, allowLegacyGuestPins: false)
+        let vm = FeedViewModel(client: provider, telemetry: nil, clock: { now }, autoRefreshEnabled: false, siblingDeadline: 5)
+
+        let view = FeedView(
+            viewModel: vm,
+            leagueExpansionDefaults: defaults,
+            sportAffinitiesOverride: ["nba": 1.0],
+            dayRowNowOverride: now,
+            dayRowCalendarOverride: .current
+        )
+        .environment(\.followManager295A, followManager)
+        .environmentObject(pinManager)
+        .environmentObject(NavigationCoordinator())
+
+        let harness = mountHarness(view, scheme: .light, typeSize: .large, width: 390, height: 1000)
+        defer {
+            gate.release()
+            harness.tearDown()
+        }
+
+        let midImg = await pumpUntil(harness: harness) {
+            provider.mainCallCount >= 1 && vm.mainAnswered && !vm.loading
+        }
+        _ = harness.pumpAndSnapshot(loops: 4)
+        XCTAssertTrue(vm.siblingsPending)
+        let axSearchBefore = try XCTUnwrap(
+            DailyGameAXTreeCall227.element(in: harness.host, matchingLabel: { $0.contains("Search any team") }),
+            "Missing Search AX element before Wave 2"
+        ).accessibilityFrame.minY
+
+        gate.release()
+        _ = await pumpUntil(harness: harness) {
+            !vm.siblingsPending && vm.items.contains { $0.id == "event:9813" }
+        }
+
+        let afterImg = harness.pumpAndSnapshot(loops: 10)
+        try FileManager.default.createDirectory(atPath: "/tmp/renders-14341-sports", withIntermediateDirectories: true)
+        if let beforeData = midImg.pngData() {
+            try beforeData.write(to: URL(fileURLWithPath: "/tmp/renders-14341-sports/before-14341-wave2-footer-390.png"), options: .atomic)
+        }
+        if let afterData = afterImg.pngData() {
+            try afterData.write(to: URL(fileURLWithPath: "/tmp/renders-14341-sports/after-14341-wave2-footer-390.png"), options: .atomic)
+        }
+        let afterBoxes = try ocrBoxes(afterImg, canvasHeight: 1000)
+        let afterText = afterBoxes.map(\.text).joined(separator: "\n")
+        XCTAssertTrue(afterText.contains("That's all for"), "Closing line missing after Wave 2: \(afterText)")
+        let axSearchAfter = try XCTUnwrap(
+            DailyGameAXTreeCall227.element(in: harness.host, matchingLabel: { $0.contains("Search any team") }),
+            "Missing Search AX element after Wave 2"
+        ).accessibilityFrame.minY
+        _ = midImg
+        XCTAssertEqual(
+            axSearchAfter,
+            axSearchBefore,
+            accuracy: 0.5,
+            "Search footer row shifted vertically when Wave 2 backfill completed (\(axSearchBefore)pt -> \(axSearchAfter)pt)"
+        )
+    }
+
+    func testBackgroundReturnHoldsFilterPillsAndSectionsStillWhenSurvivingGamesStay14341() async throws {
+        let now = Date()
+        let iso = ISO8601DateFormatter()
+        let upISO = iso.string(from: now.addingTimeInterval(3600))
+
+        let soccerJSON = makeEventJSON(
+            id: 9821, sport: "soccer_spain_la_liga", sportName: "La Liga", status: "scheduled",
+            away: "Valencia", home: "Atletico Madrid", commenceISO: upISO,
+            awayAbbrev: "VAL", homeAbbrev: "ATM",
+            awayHex: "#FF6600", homeHex: "#CC2222"
+        )
+        let mlbJSON = makeEventJSON(
+            id: 9822, sport: "baseball_mlb", sportName: "MLB", status: "scheduled",
+            away: "Yankees", home: "Red Sox", commenceISO: upISO,
+            awayAbbrev: "NYY", homeAbbrev: "BOS",
+            awayHex: "#0C2340", homeHex: "#BD3039"
+        )
+        let nflJSON = makeEventJSON(
+            id: 9823, sport: "americanfootball_nfl", sportName: "NFL", status: "scheduled",
+            away: "Bills", home: "Chiefs", commenceISO: upISO,
+            awayAbbrev: "BUF", homeAbbrev: "KC",
+            awayHex: "#00338D", homeHex: "#E31837"
+        )
+        let nflUpdatedJSON = makeEventJSON(
+            id: 9823, sport: "americanfootball_nfl", sportName: "NFL", status: "scheduled",
+            away: "Bills", home: "Chiefs", commenceISO: upISO,
+            awayAbbrev: "BUF", homeAbbrev: "KC",
+            awayHex: "#00338D", homeHex: "#E31837"
+        )
+        let soccerUpdatedJSON = makeEventJSON(
+            id: 9821, sport: "soccer_spain_la_liga", sportName: "La Liga", status: "scheduled",
+            away: "Valencia", home: "Atletico Madrid", commenceISO: upISO,
+            awayAbbrev: "VAL", homeAbbrev: "ATM",
+            awayHex: "#FF6600", homeHex: "#CC2222",
+            homeProbability: 0.68
+        )
+
+        let feed1 = try makeFeedResponse(itemsJSON: [soccerJSON, mlbJSON, nflJSON])
+        // Call 324 Rule 3: background return where only numbers/clock update and bands do not change
+        // must update rows in place without shifting filter pills or section headers.
+        let feed2 = try makeFeedResponse(itemsJSON: [soccerUpdatedJSON, mlbJSON, nflUpdatedJSON])
+
+        let defaults = makeIsolatedDefaults()
+        let followManager = FollowManager295A(defaults: defaults)
+        _ = followManager.toggle(.league(slug: "soccer_spain_la_liga", sportKey: "soccer_spain_la_liga", name: "La Liga"))
+        let pinManager = PinManager(defaults: defaults, allowLegacyGuestPins: false)
+
+        let provider = FakeSportsProvider14338(feeds: [feed1, feed2])
+        let vm = FeedViewModel(client: provider, telemetry: nil, clock: { now }, autoRefreshEnabled: false)
+
+        let phaseController = ScenePhaseController14338()
+        let hostView = ScenePhaseHost14338(controller: phaseController) {
+            FeedView(
+                viewModel: vm,
+                leagueExpansionDefaults: defaults,
+                sportAffinitiesOverride: [:],
+                dayRowNowOverride: now,
+                dayRowCalendarOverride: .current
+            )
+            .environment(\.followManager295A, followManager)
+            .environmentObject(pinManager)
+            .environmentObject(NavigationCoordinator())
+        }
+
+        let harness = mountHarness(hostView, scheme: .light, typeSize: .large, width: 834, height: 1100)
+        defer { harness.tearDown() }
+
+        let beforeImg = await pumpUntil(harness: harness) {
+            provider.mainCallCount >= 1 && vm.mainAnswered && !vm.siblingsPending && !vm.loading
+        }
+        let beforeBoxes = try ocrBoxes(beforeImg, canvasHeight: 1100)
+        let pillRowBefore = beforeBoxes.filter { $0.minYPoints >= 140 && $0.minYPoints <= 195 }
+        let soccerPillBefore = try XCTUnwrap(
+            pillRowBefore.first { $0.text.contains("Soccer") },
+            "Soccer pill missing before return: \(pillRowBefore)"
+        )
+        let upcomingBefore = try XCTUnwrap(
+            beforeBoxes.first { $0.text.contains("Upcoming") },
+            "Upcoming header missing before return: \(beforeBoxes)"
+        )
+
+        let callsBeforeReturn = provider.mainCallCount
+        phaseController.phase = .background
+        _ = harness.pumpAndSnapshot(loops: 6)
+        phaseController.phase = .active
+
+        _ = await pumpUntil(harness: harness) {
+            provider.mainCallCount > callsBeforeReturn
+                && vm.mainAnswered
+                && !vm.siblingsPending
+                && (vm.items.first { $0.event?.id == 9821 }?.event?.currentOdds?.homeProbability ?? 0) > 0.65
+        }
+        let afterImg = harness.pumpAndSnapshot(loops: 10)
+        let afterBoxes = try ocrBoxes(afterImg, canvasHeight: 1100)
+        let pillRowAfter = afterBoxes.filter { $0.minYPoints >= 140 && $0.minYPoints <= 195 }
+        let soccerPillAfter = try XCTUnwrap(
+            pillRowAfter.first { $0.text.contains("Soccer") },
+            "Soccer pill missing after return: \(pillRowAfter)"
+        )
+        let upcomingAfter = try XCTUnwrap(
+            afterBoxes.first { $0.text.contains("Upcoming") },
+            "Upcoming header missing after return: \(afterBoxes)"
+        )
+
+        let afterText = afterBoxes.map(\.text).joined(separator: "\n")
+        XCTAssertTrue(
+            afterText.contains("68%"),
+            "Updated odds (68%) must render in place on numbers-only return, got: \(afterText)"
+        )
+        XCTAssertEqual(
+            soccerPillAfter.minXPoints,
+            soccerPillBefore.minXPoints,
+            accuracy: 1.0,
+            "Filter pill shifted horizontally on numbers-only return (\(soccerPillBefore.minXPoints)pt -> \(soccerPillAfter.minXPoints)pt)"
+        )
+        XCTAssertEqual(
+            upcomingAfter.minYPoints,
+            upcomingBefore.minYPoints,
+            accuracy: 1.0,
+            "Upcoming header shifted vertically on numbers-only return (\(upcomingBefore.minYPoints)pt -> \(upcomingAfter.minYPoints)pt)"
+        )
+    }
+
+    func testUpcomingGamePromotedToLiveOnReturnMovesOutOfUpcomingIntoLiveNow390() async throws {
+        let now = Date()
+        let iso = ISO8601DateFormatter()
+        let upISO = iso.string(from: now.addingTimeInterval(3600))
+
+        let soccerJSON = makeEventJSON(
+            id: 9821, sport: "soccer_spain_la_liga", sportName: "La Liga", status: "scheduled",
+            away: "Valencia", home: "Atletico Madrid", commenceISO: upISO,
+            awayAbbrev: "VAL", homeAbbrev: "ATM",
+            awayHex: "#FF6600", homeHex: "#CC2222"
+        )
+        let mlbScheduledJSON = makeEventJSON(
+            id: 9822, sport: "baseball_mlb", sportName: "MLB", status: "scheduled",
+            away: "Yankees", home: "Red Sox", commenceISO: upISO,
+            awayAbbrev: "NYY", homeAbbrev: "BOS",
+            awayHex: "#0C2340", homeHex: "#BD3039"
+        )
+        let mlbLiveJSON = makeEventJSON(
+            id: 9822, sport: "baseball_mlb", sportName: "MLB", status: "live",
+            away: "Yankees", home: "Red Sox", commenceISO: upISO,
+            awayScore: 4, homeScore: 2, awayAbbrev: "NYY", homeAbbrev: "BOS",
+            awayHex: "#0C2340", homeHex: "#BD3039"
+        )
+
+        let feed1 = try makeFeedResponse(itemsJSON: [soccerJSON, mlbScheduledJSON])
+        let feed2 = try makeFeedResponse(itemsJSON: [mlbLiveJSON, soccerJSON])
+
+        let defaults = makeIsolatedDefaults()
+        let followManager = FollowManager295A(defaults: defaults)
+        _ = followManager.toggle(.league(slug: "soccer_spain_la_liga", sportKey: "soccer_spain_la_liga", name: "La Liga"))
+        let pinManager = PinManager(defaults: defaults, allowLegacyGuestPins: false)
+
+        let provider = FakeSportsProvider14338(feeds: [feed1, feed2])
+        let vm = FeedViewModel(client: provider, telemetry: nil, clock: { now }, autoRefreshEnabled: false)
+
+        let phaseController = ScenePhaseController14338()
+        let hostView = ScenePhaseHost14338(controller: phaseController) {
+            FeedView(
+                viewModel: vm,
+                leagueExpansionDefaults: defaults,
+                sportAffinitiesOverride: ["baseball": 1.0],
+                dayRowNowOverride: now,
+                dayRowCalendarOverride: .current
+            )
+            .environment(\.followManager295A, followManager)
+            .environmentObject(pinManager)
+            .environmentObject(NavigationCoordinator())
+        }
+
+        let harness = mountHarness(hostView, scheme: .light, typeSize: .large, width: 390, height: 1000)
+        defer { harness.tearDown() }
+
+        let beforeImg = await pumpUntil(harness: harness) {
+            provider.mainCallCount >= 1 && vm.mainAnswered && !vm.siblingsPending && !vm.loading
+        }
+        let beforeBoxes = try ocrBoxes(beforeImg, canvasHeight: 1000)
+        let beforeText = beforeBoxes.map(\.text).joined(separator: "\n")
+        XCTAssertTrue(beforeText.contains("Upcoming"), "Missing Upcoming before return: \(beforeText)")
+
+        let callsBefore = provider.mainCallCount
+        phaseController.phase = .background
+        _ = harness.pumpAndSnapshot(loops: 6)
+        phaseController.phase = .active
+
+        _ = await pumpUntil(harness: harness) {
+            provider.mainCallCount > callsBefore
+                && vm.mainAnswered
+                && !vm.siblingsPending
+                && (vm.items.first { $0.event?.id == 9822 }?.event?.status == "live")
+        }
+        let afterImg = harness.pumpAndSnapshot(loops: 10)
+        let afterBoxes = try ocrBoxes(afterImg, canvasHeight: 1000)
+        let afterText = afterBoxes.map(\.text).joined(separator: "\n")
+        let liveNowHeaders = afterBoxes.filter { $0.text.contains("Live Now") }
+        XCTAssertEqual(liveNowHeaders.count, 1, "Call 324: expected exactly one Live Now header, got \(liveNowHeaders.count): \(afterText)")
+        let liveNowAfter = try XCTUnwrap(liveNowHeaders.first, "Missing Live Now after promotion: \(afterText)")
+        let upcomingAfter = try XCTUnwrap(afterBoxes.first { $0.text.contains("Upcoming") }, "Missing Upcoming after promotion: \(afterText)")
+        let yankeesAfter = try XCTUnwrap(afterBoxes.first { $0.text.contains("Yankees") }, "Missing promoted Yankees game: \(afterText)")
+
+        XCTAssertLessThan(liveNowAfter.minYPoints, upcomingAfter.minYPoints, "Call 324: Live Now must sit above Upcoming")
+        XCTAssertGreaterThan(yankeesAfter.minYPoints, liveNowAfter.minYPoints, "Promoted 9822 must sit inside Live Now")
+        XCTAssertLessThan(yankeesAfter.minYPoints, upcomingAfter.minYPoints, "Promoted 9822 must appear before Upcoming")
+
+        // Call 324 Rule 4: after that single rebuild on return, the screen holds still across
+        // sustained subsequent runloop + poll intervals (10-second stability check).
+        let axLiveAtSettle = try XCTUnwrap(
+            DailyGameAXTreeCall227.element(in: harness.host, matchingLabel: { $0.hasPrefix("Live Now") }),
+            "Missing Live Now AX element at settle"
+        ).accessibilityFrame.minY
+        let axUpcomingAtSettle = try XCTUnwrap(
+            DailyGameAXTreeCall227.element(in: harness.host, matchingLabel: { $0.hasPrefix("Upcoming") }),
+            "Missing Upcoming AX element at settle"
+        ).accessibilityFrame.minY
+
+        let deadline = Date().addingTimeInterval(10.0)
+        while Date() < deadline {
+            _ = harness.pumpAndSnapshot(loops: 4)
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        let axLiveLater = try XCTUnwrap(
+            DailyGameAXTreeCall227.element(in: harness.host, matchingLabel: { $0.hasPrefix("Live Now") })
+        ).accessibilityFrame.minY
+        let axUpcomingLater = try XCTUnwrap(
+            DailyGameAXTreeCall227.element(in: harness.host, matchingLabel: { $0.hasPrefix("Upcoming") })
+        ).accessibilityFrame.minY
+        XCTAssertEqual(axLiveLater, axLiveAtSettle, accuracy: 0.5, "Live Now shifted after 10s return hold")
+        XCTAssertEqual(axUpcomingLater, axUpcomingAtSettle, accuracy: 0.5, "Upcoming shifted after 10s return hold")
+
+        if let renderDir = ProcessInfo.processInfo.environment["BL_SPORTS_RENDER_DIR"], !renderDir.isEmpty {
+            try FileManager.default.createDirectory(atPath: renderDir, withIntermediateDirectories: true)
+            if let beforeData = beforeImg.pngData() {
+                try beforeData.write(to: URL(fileURLWithPath: "\(renderDir)/before-14341-call324-sports-return-390.png"), options: .atomic)
+            }
+            if let afterData = afterImg.pngData() {
+                try afterData.write(to: URL(fileURLWithPath: "\(renderDir)/after-14341-call324-sports-return-390.png"), options: .atomic)
+            }
+        }
+    }
+
+    func testReturnWithExistingLiveBandAndSecondGameGoingLiveKeepsSingleLiveNowHeaderCall324() async throws {
+        let now = Date()
+        let iso = ISO8601DateFormatter()
+        let upISO = iso.string(from: now.addingTimeInterval(3600))
+        let liveISO = iso.string(from: now.addingTimeInterval(-1800))
+
+        let liveNba = makeEventJSON(
+            id: 9841, sport: "basketball_nba", sportName: "NBA", status: "live",
+            away: "Celtics", home: "Heat", commenceISO: liveISO,
+            awayScore: 54, homeScore: 49, awayAbbrev: "BOS", homeAbbrev: "MIA",
+            awayHex: "#007A33", homeHex: "#98002E"
+        )
+        let upcomingMlb = makeEventJSON(
+            id: 9842, sport: "baseball_mlb", sportName: "MLB", status: "scheduled",
+            away: "Yankees", home: "Red Sox", commenceISO: upISO,
+            awayAbbrev: "NYY", homeAbbrev: "BOS",
+            awayHex: "#0C2340", homeHex: "#BD3039"
+        )
+        let liveMlb = makeEventJSON(
+            id: 9842, sport: "baseball_mlb", sportName: "MLB", status: "live",
+            away: "Yankees", home: "Red Sox", commenceISO: upISO,
+            awayScore: 2, homeScore: 1, awayAbbrev: "NYY", homeAbbrev: "BOS",
+            awayHex: "#0C2340", homeHex: "#BD3039"
+        )
+        let upcomingSoccer = makeEventJSON(
+            id: 9843, sport: "soccer_spain_la_liga", sportName: "La Liga", status: "scheduled",
+            away: "Valencia", home: "Atletico Madrid", commenceISO: upISO,
+            awayAbbrev: "VAL", homeAbbrev: "ATM",
+            awayHex: "#FF6600", homeHex: "#CC2222"
+        )
+
+        let feed1 = try makeFeedResponse(itemsJSON: [liveNba, upcomingMlb, upcomingSoccer])
+        let feed2 = try makeFeedResponse(itemsJSON: [liveNba, liveMlb, upcomingSoccer])
+
+        let defaults = makeIsolatedDefaults()
+        let followManager = FollowManager295A(defaults: defaults)
+        _ = followManager.toggle(.league(slug: "basketball_nba", sportKey: "basketball_nba", name: "NBA"))
+        _ = followManager.toggle(.league(slug: "soccer_spain_la_liga", sportKey: "soccer_spain_la_liga", name: "La Liga"))
+        let pinManager = PinManager(defaults: defaults, allowLegacyGuestPins: false)
+
+        let provider = FakeSportsProvider14338(feeds: [feed1, feed2])
+        let vm = FeedViewModel(client: provider, telemetry: nil, clock: { now }, autoRefreshEnabled: false)
+
+        let phaseController = ScenePhaseController14338()
+        let hostView = ScenePhaseHost14338(controller: phaseController) {
+            FeedView(
+                viewModel: vm,
+                leagueExpansionDefaults: defaults,
+                sportAffinitiesOverride: ["basketball": 1.0, "baseball": 0.9],
+                dayRowNowOverride: now,
+                dayRowCalendarOverride: .current
+            )
+            .environment(\.followManager295A, followManager)
+            .environmentObject(pinManager)
+            .environmentObject(NavigationCoordinator())
+        }
+
+        let harness = mountHarness(hostView, scheme: .light, typeSize: .large, width: 390, height: 1000)
+        defer { harness.tearDown() }
+
+        _ = await pumpUntil(harness: harness) {
+            provider.mainCallCount >= 1 && vm.mainAnswered && !vm.siblingsPending && !vm.loading
+        }
+
+        let callsBefore = provider.mainCallCount
+        phaseController.phase = .background
+        _ = harness.pumpAndSnapshot(loops: 6)
+        phaseController.phase = .active
+
+        _ = await pumpUntil(harness: harness) {
+            provider.mainCallCount > callsBefore
+                && vm.mainAnswered
+                && !vm.siblingsPending
+                && (vm.items.first { $0.event?.id == 9842 }?.event?.status == "live")
+        }
+        let afterImg = harness.pumpAndSnapshot(loops: 10)
+        let afterBoxes = try ocrBoxes(afterImg, canvasHeight: 1000)
+        let afterText = afterBoxes.map(\.text).joined(separator: "\n")
+        let liveNowHeaders = afterBoxes.filter { $0.text.contains("Live Now") }
+        XCTAssertEqual(liveNowHeaders.count, 1, "Call 324: existing live band + second live game must produce ONE Live Now header, got: \(afterText)")
+        let liveNowHeader = try XCTUnwrap(liveNowHeaders.first)
+        let upcomingHeader = try XCTUnwrap(afterBoxes.first { $0.text.contains("Upcoming") })
+        XCTAssertLessThan(liveNowHeader.minYPoints, upcomingHeader.minYPoints)
+    }
+
+    func testReconcileAfterReturnCall324UpdatesNumbersWhenBandsMatchAndRebuildsOnceWhenBandChanges() throws {
+        let now = Date()
+        let iso = ISO8601DateFormatter()
+        let upISO = iso.string(from: now.addingTimeInterval(3600))
+
+        func decodeItem(_ json: String) throws -> FeedItem {
+            let decoder = JSONDecoder()
+            decoder.keyDecodingStrategy = .convertFromSnakeCase
+            return try decoder.decode(FeedItem.self, from: Data(json.utf8))
+        }
+
+        let upcomingSoccer = try decodeItem(makeEventJSON(
+            id: 9831, sport: "soccer_spain_la_liga", sportName: "La Liga", status: "scheduled",
+            away: "Valencia", home: "Atletico Madrid", commenceISO: upISO,
+            awayAbbrev: "VAL", homeAbbrev: "ATM", awayHex: "#FF6600", homeHex: "#CC2222"
+        ))
+        let scheduledMlb = try decodeItem(makeEventJSON(
+            id: 9832, sport: "baseball_mlb", sportName: "MLB", status: "scheduled",
+            away: "Yankees", home: "Red Sox", commenceISO: upISO,
+            awayAbbrev: "NYY", homeAbbrev: "BOS", awayHex: "#0C2340", homeHex: "#BD3039"
+        ))
+        let liveMlbInitial = try decodeItem(makeEventJSON(
+            id: 9832, sport: "baseball_mlb", sportName: "MLB", status: "live",
+            away: "Yankees", home: "Red Sox", commenceISO: upISO,
+            awayScore: 3, homeScore: 2, awayAbbrev: "NYY", homeAbbrev: "BOS",
+            awayHex: "#0C2340", homeHex: "#BD3039"
+        ))
+        let liveMlbUpdatedScore = try decodeItem(makeEventJSON(
+            id: 9832, sport: "baseball_mlb", sportName: "MLB", status: "live",
+            away: "Yankees", home: "Red Sox", commenceISO: upISO,
+            awayScore: 5, homeScore: 2, awayAbbrev: "NYY", homeAbbrev: "BOS",
+            awayHex: "#0C2340", homeHex: "#BD3039"
+        ))
+
+        let upcomingSoccerGroup = SportsLeagueGroup401B(
+            leagueKey: "soccer_spain_la_liga", title: "La Liga", systemImage: "soccerball",
+            priorityRank: 1, items: [upcomingSoccer]
+        )
+        let scheduledMlbGroup = SportsLeagueGroup401B(
+            leagueKey: "baseball_mlb", title: "MLB", systemImage: "baseball.fill",
+            priorityRank: 2, items: [scheduledMlb]
+        )
+        let liveMlbInitialGroup = SportsLeagueGroup401B(
+            leagueKey: "baseball_mlb", title: "MLB", systemImage: "baseball.fill",
+            priorityRank: 2, items: [liveMlbInitial]
+        )
+        let liveMlbUpdatedGroup = SportsLeagueGroup401B(
+            leagueKey: "baseball_mlb", title: "MLB", systemImage: "baseball.fill",
+            priorityRank: 2, items: [liveMlbUpdatedScore]
+        )
+
+        var stability = SportsTabSessionStability14338()
+        stability.reconcile(
+            liveGroups: [],
+            upcomingGroups: [upcomingSoccerGroup, scheduledMlbGroup],
+            justHappenedGroups: [],
+            followedSubjects: [],
+            pinnedEventIDs: [],
+            sportAffinities: [:],
+            userOverrides: ["soccer_spain_la_liga": true],
+            freshShelfCards: [],
+            freshShelfLeads: false,
+            siblingsPending: false
+        )
+
+        // Return where MLB 9832 went live: rebuilt once with Live Now first; La Liga keeps open state.
+        stability.reconcileAfterReturn(
+            liveGroups: [liveMlbInitialGroup],
+            upcomingGroups: [upcomingSoccerGroup],
+            justHappenedGroups: [],
+            followedSubjects: [],
+            pinnedEventIDs: [],
+            sportAffinities: [:],
+            userOverrides: [:],
+            freshShelfCards: [],
+            freshShelfLeads: false,
+            siblingsPending: false
+        )
+        XCTAssertEqual(stability.lockedLiveGroups.flatMap(\.items).compactMap { $0.event?.id }, [9832])
+        XCTAssertEqual(stability.lockedUpcomingGroups.flatMap(\.items).compactMap { $0.event?.id }, [9831])
+        XCTAssertEqual(stability.leagueOpenState["soccer_spain_la_liga"], true)
+
+        // Return where no band changed: updated in place with 0 band rebuild.
+        stability.reconcileAfterReturn(
+            liveGroups: [liveMlbUpdatedGroup],
+            upcomingGroups: [upcomingSoccerGroup],
+            justHappenedGroups: [],
+            followedSubjects: [],
+            pinnedEventIDs: [],
+            sportAffinities: [:],
+            userOverrides: [:],
+            freshShelfCards: [],
+            freshShelfLeads: false,
+            siblingsPending: false
+        )
+        let updatedLive = stability.lockedLiveGroups.flatMap(\.items).compactMap(\.event)
+        XCTAssertEqual(updatedLive.map(\.id), [9832])
+        XCTAssertEqual(updatedLive.first?.awayScore, 5)
     }
 }
 #endif

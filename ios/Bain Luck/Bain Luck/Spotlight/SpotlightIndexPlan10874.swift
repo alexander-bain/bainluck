@@ -112,9 +112,12 @@ nonisolated struct SpotlightIndexItem10874: Equatable, Sendable {
 }
 
 nonisolated enum SpotlightIndexPlan10874 {
-    /// Every domain this feature writes sits under this root, so one delete of
-    /// the root clears every account's entries at once.
+    /// Every account-scoped entry sits under this root domain, so one delete of
+    /// the root clears every account's entries at once (`#10874`).
     static let rootDomain = "com.bainluck.spotlight10874"
+    /// Public number-search shortcuts live outside `rootDomain` so account
+    /// switches and sign-out purges never wipe them (`#15578`, `#12297`).
+    static let publicShortcutsDomain = "com.bainluck.spotlight.public-searches"
 
     /// Retention for recently viewed, unsaved subjects: the newest
     /// `recentLimit` actually viewed within `recentWindow`. Saved subjects are
@@ -235,9 +238,75 @@ nonisolated enum SpotlightIndexPlan10874 {
             return nil
         }
     }
+
+    private struct PublicShortcutSpec: Sendable {
+        let title: String
+        let query: String
+        let detail: String
+        let keywords: [String]
+    }
+
+    private static let publicSearchSpecs: [PublicShortcutSpec] = [
+        PublicShortcutSpec(
+            title: "Close races",
+            query: "close races",
+            detail: "Open markets where the top two are within 5 points",
+            keywords: ["close races", "coin flip", "tight", "5 points"]
+        ),
+        PublicShortcutSpec(
+            title: "Big leads",
+            query: "big leads",
+            detail: "Open markets led by 30 points or more",
+            keywords: ["big leads", "frontrunners", "clear leaders", "30 points"]
+        ),
+        PublicShortcutSpec(
+            title: "Long shots",
+            query: "long shots",
+            detail: "Open yes or no markets at 10% or less",
+            keywords: ["long shots", "underdogs", "unlikely", "10%"]
+        ),
+        PublicShortcutSpec(
+            title: "Around 40%",
+            query: "around 40%",
+            detail: "Open markets around 40% (37% to 43%)",
+            keywords: ["around 40%", "near 40%", "40 percent"]
+        ),
+    ]
+
+    private static let publicShortcutURLByIdentifier: [String: URL] = {
+        var map: [String: URL] = [:]
+        for spec in publicSearchSpecs {
+            if let url = IntentLinks10873.search(query: spec.query) {
+                map[url.absoluteString] = url
+            }
+        }
+        return map
+    }()
+
+    /// Public Spotlight quick actions for `#15578` chance searches (`#12297`).
+    /// Never carries live prices, probabilities, or live/settled states.
+    static func publicSearchItems(now: Date) -> [SpotlightIndexItem10874] {
+        let dayStart = Calendar(identifier: .gregorian).startOfDay(for: now)
+        let expiration = dayStart.addingTimeInterval(savedExpiry)
+        return publicSearchSpecs.compactMap { spec in
+            guard let url = IntentLinks10873.search(query: spec.query) else { return nil }
+            return SpotlightIndexItem10874(
+                identifier: url.absoluteString,
+                domain: publicShortcutsDomain,
+                title: spec.title,
+                detail: spec.detail,
+                keywords: spec.keywords,
+                expiration: expiration
+            )
+        }
+    }
+
+    static func publicSearchShortcutURL(for identifier: String) -> URL? {
+        publicShortcutURLByIdentifier[identifier]
+    }
 }
 
-/// #10874 — a Spotlight result the reader tapped, back to its exact page.
+/// #10874 — a Spotlight result the reader tapped, back to its exact page or public search shortcut.
 nonisolated enum SpotlightActivation10874 {
     /// The canonical URL for a tapped result, or `nil` for anything that is
     /// not exactly one of ours. `actionType` is `CSSearchableItemActionType`;
@@ -245,8 +314,10 @@ nonisolated enum SpotlightActivation10874 {
     /// No fallback: an identifier that does not round-trip opens nothing,
     /// rather than the first event that looks similar.
     static func url(activityType: String, actionType: String, identifier: Any?) -> URL? {
-        guard activityType == actionType, let raw = identifier as? String,
-              let destination = StoryContinuation.destination(from: URL(string: raw)) else { return nil }
-        return StoryContinuation.url(for: destination)
+        guard activityType == actionType, let raw = identifier as? String else { return nil }
+        if let destination = StoryContinuation.destination(from: URL(string: raw)) {
+            return StoryContinuation.url(for: destination)
+        }
+        return SpotlightIndexPlan10874.publicSearchShortcutURL(for: raw)
     }
 }
