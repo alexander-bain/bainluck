@@ -261,7 +261,13 @@ describe("#15578 — Search number shortcuts, rules, card reasons, and refresh",
     });
     await flushUi();
 
-    expect(host.querySelector('[data-testid="number-search-banner"]')?.textContent).toContain("Close races");
+    expect(host.querySelector('a[href="/search"]')?.parentElement?.textContent).toBe("← Back to search");
+    const banner = host.querySelector('[data-testid="number-search-banner"]');
+    expect(banner?.textContent).toContain("Close races");
+    expect(banner?.querySelector("h1")?.textContent).toBe("Close races");
+    expect(host.querySelectorAll("h1")).toHaveLength(1);
+    const matchesInBanner = (banner?.textContent?.match(/Close races/g) ?? []).length;
+    expect(matchesInBanner).toBe(1);
     expect(host.querySelector('[data-testid="number-search-empty"]')?.textContent).toContain(
       "Nothing fits right now. The numbers move, so try again later.",
     );
