@@ -2283,8 +2283,11 @@ def free_background_slots(
 #: 164 -> 165, explicit 127 -> 128, fall-through UNMOVED at 37
 #: (`warm-related-futures` `crontab(minute="2,7,12,17,22,27,47,52,57")` on
 #: `background`, 35s deadline / <= 20 events / <= 10s per event / single_flight).
-#: Census over assembled `beat_schedule`: `explicit 128 implicit 37 total 165`.
-BACKGROUND_BEAT_COUNT = 165
+#: RE-DERIVED at speed/call341-heavy-writer (#15676, Decision 794: A, Call 341 Item 5):
+#: 165 -> 164, explicit 128 -> 127, fall-through UNMOVED at 37
+#: (`write-guess-daily-cards`, daily 03:07 UTC, moved from `background` to `heavy`).
+#: Census over assembled `beat_schedule`: `explicit 127 implicit 37 total 164`.
+BACKGROUND_BEAT_COUNT = 164
 #: 🔴 RE-DERIVED at lane1/282 (2026-09-13, #5896): 122 → **123**, explicit
 #: 79 → **80**, fall-through UNMOVED at 43. One beat added,
 #: `soccer-ghost-twin-sweep` (`crontab(minute="9,49")`) with an EXPLICIT

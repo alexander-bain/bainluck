@@ -65,17 +65,7 @@ def espn_names_match(our_names: list[str], espn_team) -> bool:
         our_names: List of our team name variations (from get_event_name_variations)
         espn_team: ESPN team object with display_name, short_name, name, location
     """
-    espn_variants = []
-    for attr in ("display_name", "short_name", "name", "location"):
-        name = getattr(espn_team, attr, None)
-        if name and name not in espn_variants:
-            espn_variants.append(name)
-
-    for our_name in our_names:
-        for espn_name in espn_variants:
-            if _canonical_names_match(our_name, espn_name):
-                return True
-    return False
+    return espn_team_matches(our_names, espn_team)
 
 
 # `_sanitize_period` and its pattern moved to `app/utils/game_state.py` in #5390
@@ -202,10 +192,22 @@ def get_event_name_variations(event) -> tuple[list[str], list[str]]:
 
 def get_espn_name_variants(espn_team) -> list[str]:
     """Get all name variants from an ESPN team object for matching."""
+    display = getattr(espn_team, "display_name", None)
+    short = getattr(espn_team, "short_name", None)
+    name = getattr(espn_team, "name", None)
+    location = getattr(espn_team, "location", None)
+    # Bare mascot (`espn_team.name` when `display_name` and `location` both
+    # exist and differ from `name`, e.g. display_name="Abilene Christian Wildcats",
+    # location="Abilene Christian", name="Wildcats") must not match another
+    # school sharing the same mascot via suffix containment (#15647).
+    candidates = [display, short]
+    if not (display and location and name and name != display and name != location):
+        candidates.append(name)
+    candidates.append(location)
     variants = []
-    for name in [espn_team.display_name, espn_team.short_name, espn_team.name, espn_team.location]:
-        if name and name not in variants:
-            variants.append(name)
+    for v in candidates:
+        if v and v not in variants:
+            variants.append(v)
     return variants
 
 
@@ -226,13 +228,7 @@ def espn_team_matches_distinctly(our_names: list, espn_team) -> bool:
     `select_authorized_espn_candidate`'s ``is_distinct_match`` — never a
     matcher on its own, so a row whose only hit is a rival keeps it.
     """
-    espn_names = [
-        getattr(espn_team, attr, None)
-        for attr in ("display_name", "short_name", "name", "location")
-    ]
-    for espn_name in espn_names:
-        if not isinstance(espn_name, str) or not espn_name:
-            continue
+    for espn_name in get_espn_name_variants(espn_team):
         for name in our_names:
             if (
                 isinstance(name, str)
