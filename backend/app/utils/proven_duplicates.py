@@ -549,6 +549,39 @@ def orientation_agrees(
     return aligned and not crossed
 
 
+def read_orientation_agrees(
+    canonical_home: str | None,
+    canonical_away: str | None,
+    other_home: str | None,
+    other_away: str | None,
+    *,
+    canonical_home_id: int | None = None,
+    canonical_away_id: int | None = None,
+    other_home_id: int | None = None,
+    other_away_id: int | None = None,
+) -> bool:
+    """Read-side orientation check: team IDs before team names (Call 316).
+
+    When all four team IDs are present and the canonical's two sides have
+    distinct IDs, the IDs alone decide: matching slots accept even when two
+    sources spell a team differently (e.g. ``App State`` vs ``Appalachian St``),
+    and swapped or mismatched slots refuse. Falls back to
+    :func:`orientation_agrees` (names) when any team ID is missing.
+    """
+    if (
+        canonical_home_id is not None
+        and canonical_away_id is not None
+        and other_home_id is not None
+        and other_away_id is not None
+        and canonical_home_id != canonical_away_id
+    ):
+        return (
+            canonical_home_id == other_home_id
+            and canonical_away_id == other_away_id
+        )
+    return orientation_agrees(canonical_home, canonical_away, other_home, other_away)
+
+
 #: The keys a stored venue reading may carry for :func:`_flipped_reading` to turn
 #: it round (#7993 residual). `value` and `observed_value` are the home fighter's
 #: chance; the other three say where and when it was read and hold for either
@@ -682,7 +715,13 @@ async def folded_series_event_ids(
     """
     rows = (
         await db.execute(
-            select(Event.id, Event.home_team_name, Event.away_team_name).where(
+            select(
+                Event.id,
+                Event.home_team_name,
+                Event.away_team_name,
+                Event.home_team_id,
+                Event.away_team_id,
+            ).where(
                 or_(
                     Event.id == canonical_event_id,
                     tagged_duplicate_of(canonical_event_id),
@@ -698,11 +737,22 @@ async def folded_series_event_ids(
         # which is the truth, rather than folding ghosts onto a row that is gone.
         return [canonical_event_id]
 
+    c_home_id = canonical[3] if len(canonical) > 3 else None
+    c_away_id = canonical[4] if len(canonical) > 4 else None
     ids = [canonical_event_id] + [
-        eid
-        for eid, home, away in rows
-        if eid != canonical_event_id
-        and orientation_agrees(canonical[1], canonical[2], home, away)
+        row[0]
+        for row in rows
+        if row[0] != canonical_event_id
+        and read_orientation_agrees(
+            canonical[1],
+            canonical[2],
+            row[1],
+            row[2],
+            canonical_home_id=c_home_id,
+            canonical_away_id=c_away_id,
+            other_home_id=row[3] if len(row) > 3 else None,
+            other_away_id=row[4] if len(row) > 4 else None,
+        )
     ]
     return _with_absorbed(ids, absorbed)
 
@@ -1160,17 +1210,19 @@ async def folded_probability_sources(db, event, absorbed: Sequence = ()) -> dict
 
 
 def _fold_row(row) -> tuple:
-    """``(id, home, away, sources, rev, tagged)`` off one fold row.
+    """``(id, home, away, sources, rev, tagged, home_id, away_id)`` off one fold row.
 
-    A production ``Row`` has all six columns. The route rigs that answer this
-    lookup by hand predate #9051 and hand back the old four-wide twin rows:
+    A production ``Row`` has all eight columns. The route rigs that answer this
+    lookup by hand predate #9051 / Call 316 and hand back narrower twin rows:
     those came from the tagged-only query, so they are tagged, and they carry no
     revision, which :func:`~app.utils.wps_revision.fold_revision_vector` turns
     into "no claim" for the whole vector, never into a zero.
     """
     rev = row[4] if len(row) > 4 else None
     tagged = bool(row[5]) if len(row) > 5 else True
-    return row[0], row[1], row[2], row[3], rev, tagged
+    home_id = row[6] if len(row) > 6 else None
+    away_id = row[7] if len(row) > 7 else None
+    return row[0], row[1], row[2], row[3], rev, tagged, home_id, away_id
 
 
 async def folded_probability_sources_with_revision(
@@ -1249,6 +1301,8 @@ async def _read_fold(db, event, absorbed: Sequence, *, bags: bool):
                 *columns,
                 Event.win_probability_sources_rev,
                 tagged_duplicate_of(event.id).label("tagged"),
+                Event.home_team_id,
+                Event.away_team_id,
             ).where(
                 or_(
                     Event.id == event.id,
@@ -1262,23 +1316,42 @@ async def _read_fold(db, event, absorbed: Sequence, *, bags: bool):
     for row in rows:
         if not bags:
             row = (*row[:3], None, *row[3:])
-        row_id, home, away, sources, rev, tagged = _fold_row(row)
-        read[row_id] = (home, away, sources, rev, tagged)
+        row_id, home, away, sources, rev, tagged, home_id, away_id = _fold_row(row)
+        read[row_id] = (home, away, sources, rev, tagged, home_id, away_id)
 
     one_snapshot = event.id in read
     if one_snapshot:
         canonical_sources, canonical_rev = read[event.id][2], read[event.id][3]
+        canonical_home_id = (
+            read[event.id][5]
+            if read[event.id][5] is not None
+            else getattr(event, "home_team_id", None)
+        )
+        canonical_away_id = (
+            read[event.id][6]
+            if read[event.id][6] is not None
+            else getattr(event, "away_team_id", None)
+        )
     else:
         canonical_sources = event.win_probability_sources
         canonical_rev = None
+        canonical_home_id = getattr(event, "home_team_id", None)
+        canonical_away_id = getattr(event, "away_team_id", None)
 
     oriented = [
         (row_id, sources, rev)
-        for row_id, (home, away, sources, rev, tagged) in read.items()
+        for row_id, (home, away, sources, rev, tagged, other_home_id, other_away_id) in read.items()
         if row_id != event.id
         and tagged
-        and orientation_agrees(
-            event.home_team_name, event.away_team_name, home, away
+        and read_orientation_agrees(
+            event.home_team_name,
+            event.away_team_name,
+            home,
+            away,
+            canonical_home_id=canonical_home_id,
+            canonical_away_id=canonical_away_id,
+            other_home_id=other_home_id,
+            other_away_id=other_away_id,
         )
     ]
     seen = {twin_id for twin_id, _, _ in oriented}
@@ -1393,13 +1466,18 @@ async def _folded_twins_batch(db, events) -> tuple[dict, dict]:
                         Event.event_tags,
                         Event.opening_home_probability,
                         Event.opening_away_probability,
+                        Event.home_team_id,
+                        Event.away_team_id,
                     ).where(or_(*(tagged_duplicate_of(cid) for cid in chunk)))
                 )
             ).all()
         )
 
     folded: dict[int, list[tuple]] = {}
-    for twin_id, home, away, sources, tags, open_home, open_away in rows:
+    for row in rows:
+        twin_id, home, away, sources, tags, open_home, open_away = row[:7]
+        other_home_id = row[7] if len(row) > 7 else None
+        other_away_id = row[8] if len(row) > 8 else None
         # One twin may be tagged against several canonicals on this page. Reading
         # ITS OWN tags is what attributes it to the right one: the `OR` above
         # tells us the row matched SOME arm, never which, and guessing would fold
@@ -1409,8 +1487,15 @@ async def _folded_twins_batch(db, events) -> tuple[dict, dict]:
             if canonical_id is None or canonical_id == twin_id:
                 continue
             canonical = canonicals[canonical_id]
-            if not orientation_agrees(
-                canonical.home_team_name, canonical.away_team_name, home, away
+            if not read_orientation_agrees(
+                canonical.home_team_name,
+                canonical.away_team_name,
+                home,
+                away,
+                canonical_home_id=getattr(canonical, "home_team_id", None),
+                canonical_away_id=getattr(canonical, "away_team_id", None),
+                other_home_id=other_home_id,
+                other_away_id=other_away_id,
             ):
                 continue
             folded.setdefault(canonical_id, []).append(
