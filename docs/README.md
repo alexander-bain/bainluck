@@ -1,26 +1,39 @@
 # docs/ — the Bain Luck documentation index
 
-One screen to navigate the drawer. `CLAUDE.md` (repo root) is the always-loaded
-index + gotcha hot-list; everything below is the deeper reference it points to.
+*Brought up to date Sat Dec 12, 2026.* One screen to find your way around. **New here? Read [`START-HERE.md`](START-HERE.md) first**: what the product is, what matters now, who does what, where everything lives and how a change lands. `CLAUDE.md` at the repo root is the always-loaded rulebook and gotcha hot list; everything below is the deeper reference.
+
 When you change something, update the doc named in **Update trigger** in the same change.
 
-> **Priority lives on the board, not here.** The
-> [GitHub Issues board](https://github.com/alexander-bain/bainluck/issues) is the
-> only source of priority and status. These docs hold judgment, architecture, and
-> reference — never ordering. (`backlog.md` was retired 2026-07-31; its final
-> snapshot is `archive/backlog-2026-07-24-final.md`.)
+> **Priority lives on NOW, not here.** [NOW, issue #11852](https://github.com/alexander-bain/bainluck/issues/11852),
+> is the only priority list. The owner's decisions are on the
+> [decision log, #12538](https://github.com/alexander-bain/bainluck/issues/12538). These docs hold judgment,
+> architecture and reference, never ordering.
 
-> Convention: living docs sit in `docs/`. Point-in-time artifacts (superseded
-> strategy, old prompts, dated diagnoses, finished programs) live in `docs/archive/`
-> (see `docs/archive/README.md`). Don't let a dated one-off masquerade as living.
+> Convention: living docs sit in `docs/`. Point-in-time artifacts (superseded strategy, old prompts,
+> dated diagnoses, finished programs) live in `docs/archive/` (see `docs/archive/README.md`).
+> A dated one-off must not pass for a living doc; where one still sits here, the table says so.
 
-## Judgment & product voice
+## Start, judgment & product voice
 | Doc | Purpose | Update trigger |
 |-----|---------|----------------|
-| `PRODUCT-BRAIN.md` | The judgment layer: standing rulings, the WHY behind them, how Alex works, the lane split | When Alex issues a new ruling (append + date) |
-| `PRD.md` | Product voice: vision, reliability bar, journeys, principles (rev 2026-07-14) | When product theses change (Alex rulings) |
-| `decisions-2026-07-06.md` | Decision register (the calibration "done" bar and related rulings) | When a durable product/eng decision is ratified |
-| `github-workflow.md` | GitHub Issues/Project operating model, labels, columns, agent-handoff rules | When labels, templates, columns, or handoff rules change |
+| `START-HERE.md` | The map for a new person or agent: product, priorities, roles, where things live, how a change lands, what never goes on GitHub | When priorities, roles, the thread's number or the landing rules change |
+| `PRD.md` | Product voice: what it is, what comes first, journeys, feature map, measures, principles (rev 2026-12-12) | When product theses or priorities change (the owner's rulings) |
+| `STANDING-DECISIONS.md` | The owner's decisions since November 2026, by subject, each with its number on the decision log | When a decision that outlives its day is logged on #12538 |
+| `PRODUCT-BRAIN.md` | The four pillars, the eight standing rulings and every ruling before November 2026 with its WHY. CI-guarded; never rewritten wholesale | Only by ruling; new pre-log style rulings are files in `rulings/` |
+| `rulings/` | One file per ruling, 001 onward (`rulings/README.md` has the form) | When a ruling of that kind is made |
+| `doctrine.md` | The general clauses lifted out of rulings | When a ruling mints a general clause |
+| `lessons.md` | Rules learned from reviews and incidents, landed from #12549 | Weekly, from #12549 |
+| `decisions-2026-07-06.md` | Decision register for the calibration "done" bar and related rulings | Closed; kept as the record |
+
+## How work lands
+| Doc | Purpose | Update trigger |
+|-----|---------|----------------|
+| `release-loop/tier-b-review-brief.md` | What the installed review checks on every Tier B pull request, and who accepts and merges | When the review or merge rule changes (a gate change) |
+| `release-loop/live-path.md` | The two-minute lane for live delivery fixes | When the live-path gate changes |
+| `ci-recovery.md` | Resuming after a diagnosed CI infrastructure failure | When recovery rules change |
+| `live-settings.md` | What production runs and where each setting lives | When a production setting changes |
+| `alert-intake.md` | How production errors and failed CI become issues | When the alert rails change |
+| `github-workflow.md` | Labels, automated issue intake and the pull request CI triggers (current); its board and handoff-lane sections are history | When labels, intake or CI triggers change |
 
 ## Architecture & engineering reference
 | Doc | Purpose | Update trigger |
@@ -40,6 +53,12 @@ When you change something, update the doc named in **Update trigger** in the sam
 | `interestingness-rules.md` | Alex's Discover interestingness rules (R1–R10) | When Discover ranking rules change |
 | `discover-labeling.md` | Discover labeling/eval methodology | When the labeling/eval loop changes |
 | `product-pitch.md` | The short external product pitch | When positioning changes |
+| `design/grouping-primitives.md` | How groupings, round-up cards and containers are built from primitives. Read before any grouping, container or Discover card work | When a primitive is added or changed |
+| `containers/catalog-2026-11.md` | The kinds of container (collection) and which definitions come first | When the catalog changes |
+| `collection-publication-operator.md` | Publishing or withdrawing a reviewed collection | When publication rules change |
+| `content-understanding-signals.md` | Every Content Understanding field: what writes it, what reads it | When the writer's schema changes |
+| `cu-fact-labeling-guidelines.md` | One page for a labeler on the fact-labeling page | When labeling rules change |
+| `factory/README.md` | The Factory page: what it shows and how it is fed | When the page changes |
 | `chart-design-spec.md` | Chart principles (fixed 0–100 axis, no smoothing, settled journey) | When chart rules change |
 
 ## Strategy & program docs (living)
@@ -47,7 +66,8 @@ When you change something, update the doc named in **Update trigger** in the sam
 |-----|---------|----------------|
 | `strategy-instant-answers.md` | Instant Answers program: fastest merged entity-question answer (search + speed) | When the search/speed program changes |
 | `search-curation-spec.md` | Search result curation spec | When search curation rules change |
-| `app-store-launch-plan.md` | App Store submission plan & checklist | When the launch plan changes |
+| `app-store-launch-plan.md` | The plan for the first App Store submission (Sept 2026). Historical: the app is on the App Store; the next build's list is #14822 | Closed |
+| `strategy-live-context.md` | The live second screen and the catcher's-son test | When the live program changes |
 
 ## Runbooks & playbooks
 | Doc | Purpose | Update trigger |
@@ -62,6 +82,18 @@ When you change something, update the doc named in **Update trigger** in the sam
 | `chart_census.md` | Inventory of chart surfaces across web and native |
 | `audits/` | Point-in-time audit outputs |
 | `designs/`, `mockups/`, `design-handoffs/` | HTML mockups & design handoff bundles |
+
+## Retired ways of working (history only: do not follow)
+The way work is assigned, reviewed and released changed on Nov 2, 2026 (Day 0). The current rules are `CLAUDE.md` ("Development Workflow") and `START-HERE.md`. These describe what came before and each now says so at its top:
+
+| Path | What it described |
+|------|-------------------|
+| `../DAILY-OPERATIONS.md` | The owner's runbook under operating models v4 and v5: runners, inboxes, `YOUR-TURN.md` |
+| `lane-workflow.md` | The Sept 29 lanes (live, discover, latency and others) and their dispatch |
+| `fleet-controls.md` | Starting, pausing and throttling the old worker fleet |
+| `LAUNCH-LEDGER.md` | The August launch-readiness ledger |
+| `mystery-shopper-lane.md` | The old "shopper" lane |
+| `release-loop/claude-before-day0-20261101.md` | `CLAUDE.md` as it stood before Day 0, preserved byte for byte (CI-guarded) |
 
 ## Archive
 `docs/archive/` holds superseded strategy docs, retired program plans, old prompts,

@@ -356,4 +356,155 @@ final class MarketRefreshHoldStill14341Tests: XCTestCase {
         await vm.load()
         XCTAssertEqual(vm.lockedOutcomeOrder, [1, 2, 1])
     }
+
+    func testLoadingStateExposesLoadingLabelAtAX5Walk14341() async throws {
+        let market = try makeMarket(id: 108399, p1: 0.45, p2: 0.35, extraOutcomeP3: 0.20)
+        final class HoldingDetailClient14341: FuturesDetailProviding, @unchecked Sendable {
+            let market: FuturesMarketDetail
+            private var continuation: CheckedContinuation<FuturesMarketDetail, Never>?
+            init(market: FuturesMarketDetail) { self.market = market }
+            func fetchFuturesDetail(id: Int) async throws -> FuturesMarketDetail {
+                await withCheckedContinuation { cont in
+                    continuation = cont
+                }
+            }
+            func release() {
+                continuation?.resume(returning: market)
+                continuation = nil
+            }
+        }
+        let client = HoldingDetailClient14341(market: market)
+        let vm = FuturesDetailViewModel(marketId: 108399, client: client)
+
+        let defaults = UserDefaults(suiteName: "MarketRefreshHoldStill14341Tests.loading.\(UUID().uuidString)") ?? .standard
+        let pins = PinManager(
+            defaults: defaults,
+            serverLoad: { PinsResponse(events: [], futures: []) },
+            serverSync: { _, _, _ in }
+        )
+        let host = hostForMeasurement(
+            NavigationStack {
+                FuturesDetailView(marketId: 108399, viewModelForTest: vm)
+            }
+            .environmentObject(AuthManager(restoreOnInit: false))
+            .environmentObject(NavigationCoordinator())
+            .environmentObject(pins)
+            .environment(\.followManager295A, FollowManager295A(defaults: defaults, initialSubjects: []))
+            .environment(\.colorScheme, .light)
+            .environment(\.dynamicTypeSize, .accessibility5),
+            at: .accessibility5
+        )
+        let scene = try XCTUnwrap(
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        )
+        let previous = scene.windows.first { $0.isKeyWindow }
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        host.view.frame = window.frame
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        for _ in 0..<5 {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            try await Task.sleep(nanoseconds: 30_000_000)
+        }
+        defer {
+            client.release()
+            window.isHidden = true
+            previous?.makeKeyAndVisible()
+        }
+
+        func collectLabels(_ root: NSObject) -> [String] {
+            var out: [String] = []
+            if let lbl = root.accessibilityLabel?.trimmingCharacters(in: .whitespacesAndNewlines), !lbl.isEmpty {
+                out.append(lbl.lowercased())
+            }
+            if let children = root.accessibilityElements as? [NSObject] {
+                for c in children { out.append(contentsOf: collectLabels(c)) }
+            }
+            let count = root.accessibilityElementCount()
+            if count != NSNotFound, count > 0 {
+                for i in 0..<count {
+                    if let c = root.accessibilityElement(at: i) as? NSObject {
+                        out.append(contentsOf: collectLabels(c))
+                    }
+                }
+            }
+            if let view = root as? UIView {
+                for sub in view.subviews { out.append(contentsOf: collectLabels(sub)) }
+            }
+            return out
+        }
+
+        let labels = collectLabels(host.view)
+        XCTAssertTrue(
+            labels.contains { $0.contains("loading") },
+            "Loading state must expose explicit Loading label instead of bare 4-item navbar skeleton, got: \(labels)"
+        )
+    }
+
+    func testSlowPairedMetricDoesNotStallInitialPaintPastGraceBudget14341() async throws {
+        let market = try makeMarket(id: 108401, p1: 0.55, p2: 0.45)
+        let paired = try makePairedSet()
+
+        final class SlowPairedClient14341: FuturesDetailProviding, @unchecked Sendable {
+            let market: FuturesMarketDetail
+            let paired: PairedMetricSet
+            let pairedDelayNanoseconds: UInt64
+            private(set) var pairedCancelled = false
+
+            init(market: FuturesMarketDetail, paired: PairedMetricSet, pairedDelayNanoseconds: UInt64) {
+                self.market = market
+                self.paired = paired
+                self.pairedDelayNanoseconds = pairedDelayNanoseconds
+            }
+
+            func fetchFuturesDetail(id: Int) async throws -> FuturesMarketDetail { market }
+
+            func fetchPairedMetricByMarket(marketId: Int) async throws -> PairedMetricSet? {
+                do {
+                    try await Task.sleep(nanoseconds: pairedDelayNanoseconds)
+                } catch is CancellationError {
+                    pairedCancelled = true
+                    throw CancellationError()
+                }
+                return paired
+            }
+        }
+
+        // Case 1: paired fetch exceeds grace budget -> initial paint commits without waiting,
+        // pairedMetricSet stays nil (no post-paint layout insertion), and stalled fetch is cancelled.
+        let slowClient = SlowPairedClient14341(
+            market: market,
+            paired: paired,
+            pairedDelayNanoseconds: 5_000_000_000
+        )
+        let vm = FuturesDetailViewModel(
+            marketId: 108401,
+            client: slowClient,
+            pairedWaitBudget: 0.05,
+            pairedSleep: { _ in }
+        )
+        let startedAt = Date()
+        await vm.load()
+        let elapsed = Date().timeIntervalSince(startedAt)
+
+        XCTAssertFalse(vm.loading)
+        XCTAssertEqual(vm.market?.id, 108401)
+        XCTAssertNil(vm.pairedMetricSet)
+        XCTAssertLessThan(elapsed, 1.0, "Stalled paired-metrics must not delay Futures paint beyond grace budget")
+        try await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertTrue(slowClient.pairedCancelled)
+
+        // Case 2: paired fetch completes synchronously before budget -> pairedMetricSet populates cleanly.
+        let fastClient = ScriptedDetailClient14341(responses: [market], pairedResponses: [paired])
+        let fastVM = FuturesDetailViewModel(
+            marketId: 108401,
+            client: fastClient,
+            pairedWaitBudget: 2.0
+        )
+        await fastVM.load()
+        XCTAssertFalse(fastVM.loading)
+        XCTAssertEqual(fastVM.pairedMetricSet?.setId, paired.setId)
+    }
 }

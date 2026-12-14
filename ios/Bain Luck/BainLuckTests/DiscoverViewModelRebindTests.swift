@@ -120,7 +120,7 @@ final class DiscoverViewModelRebindTests: XCTestCase {
         let fake = RecordingFakeClient([.fail(URLError(.notConnectedToInternet)),
                                         .ok(try response(ids: Array(200...203)))])
         let seed = CachedDiscoverFeed(response: try response(ids: [9]),
-                                      storedAt: ISO8601DateFormatter().date(from: "2026-07-28T12:00:00Z")!,
+                                      storedAt: Date().addingTimeInterval(-60),
                                       ttlSeconds: 5, identity: "user:1")
         let vm = DiscoverViewModel(client: fake, lastGood: FakeLastGood(seed),
                                    telemetry: nil, retryBudget: 0, seededRetryBudget: 0)

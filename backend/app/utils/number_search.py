@@ -11,6 +11,7 @@ from typing import Any, Iterable, Mapping
 from app.utils.cu_junk_flags import cu_junk_flags
 from app.utils.discover_llm_view import get_discover_llm_view
 from app.utils.explicit_search import NumberSearchIntent
+from app.utils.futures_liveness import BOOK_REFUSED_KEY, VENUE_SETTLED_KEY
 from app.utils.market_shape import classify_market_semantics
 from app.utils.outcome_display import (
     display_field_is_complete,
@@ -39,6 +40,43 @@ _LINE_OR_SPREAD_RE = re.compile(
     r"\s[+-][0-9]+(?:\.5)?(?:\s|$))",
     re.IGNORECASE,
 )
+_SIBLING_LADDER_NAME_RE = re.compile(
+    r"(?:\b(?:above|below|over|under|at\s+least|at\s+most|more\s+than|less\s+than|"
+    r"greater\s+than|fewer\s+than|between|"
+    r"(?:by|before|on)\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|"
+    r"june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?))\b|"
+    r"[<>≥≤]|\b\d+(?:[.,]\d+)?(?:k|m|b|\s+bps)\b|\b\d+(?:[.,]\d+)?(?:\+|%))",
+    re.IGNORECASE,
+)
+_LADDER_TOKEN_RE = re.compile(
+    r"(?:\b(?:above|below|over|under|at\s+least|at\s+most|more\s+than|less\s+than|"
+    r"greater\s+than|fewer\s+than|between|before|by|on)\b|"
+    r"\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|"
+    r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b|"
+    r"[<>≥≤]|[$€£]?\b\d+(?:[.,]\d+)?(?:k|m|b|\s*bps|\+|%)?)",
+    re.IGNORECASE,
+)
+
+
+_HEAD_TO_HEAD_RE = re.compile(r"\s+vs\.?\s+", re.IGNORECASE)
+_NESTED_OUTCOME_RE = re.compile(
+    r"^(?:(?:before|by)\s+(?:.*\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|q[1-4])\b)|"
+    r"(?:at\s+least|at\s+most|more\s+than|less\s+than|greater\s+than|fewer\s+than|"
+    r"above|below|over|under)\b|[<>≥≤])|"
+    r"(?:\bor\s+(?:more|fewer|less|higher|lower|above|below)|\+)$",
+    re.IGNORECASE,
+)
+
+
+def _has_nested_threshold_outcomes(outcome_names: Iterable[str | None]) -> bool:
+    hits = sum(
+        1 for n in outcome_names if n and _NESTED_OUTCOME_RE.search(str(n).strip())
+    )
+    return hits >= 2
+
+
+def _ladder_name_skeleton(name: str) -> str:
+    return " ".join(_LADDER_TOKEN_RE.sub(" ", name.casefold()).split())
 
 _CATEGORY_ALIASES = {
     "sport": "sports",
@@ -120,6 +158,8 @@ def _is_excluded_market(
     if isinstance(meta, Mapping):
         if meta.get("protected") or meta.get("withheld") or meta.get("alias_of") or meta.get("superseded_by"):
             return True
+        if meta.get(VENUE_SETTLED_KEY) is not None or meta.get(BOOK_REFUSED_KEY) is not None:
+            return True
         if str(meta.get("group_type") or "").casefold() in _EXCLUDED_JUNK_FLAGS:
             return True
 
@@ -128,10 +168,12 @@ def _is_excluded_market(
         return True
 
     name = getattr(market, "name", None) or ""
-    if _LINE_OR_SPREAD_RE.search(name):
+    if _LINE_OR_SPREAD_RE.search(name) or _HEAD_TO_HEAD_RE.search(name):
         return True
 
     outcome_names = [getattr(o, "name", None) for o in outcomes]
+    if _has_nested_threshold_outcomes(outcome_names):
+        return True
     view = get_discover_llm_view(meta if isinstance(meta, dict) else None, outcome_names=outcome_names)
     flags = view.get("junk_flags") if isinstance(view, Mapping) else cu_junk_flags(outcome_names, None)
     if any(str(f).strip().casefold() in _EXCLUDED_JUNK_FLAGS for f in (flags or ())):
@@ -162,7 +204,14 @@ def _detect_sibling_ladder_groups(markets: Iterable[Any]) -> set[str]:
                 break
         else:
             if all(len(getattr(m, "outcomes", None) or []) <= 2 for m in members):
-                ladder_groups.add(gid)
+                if not str(gid).startswith("polymarket:"):
+                    ladder_groups.add(gid)
+                else:
+                    names_list = [str(getattr(m, "name", "") or "") for m in members]
+                    if any(_SIBLING_LADDER_NAME_RE.search(n) for n in names_list):
+                        skeletons = {_ladder_name_skeleton(n) for n in names_list}
+                        if len(skeletons) < len(names_list):
+                            ladder_groups.add(gid)
     return ladder_groups
 
 
@@ -399,4 +448,16 @@ def select_number_search_markets(
             matches.append(match)
 
     matches.sort(key=lambda m: m.sort_key)
-    return matches[:limit]
+    selected: list[NumberSearchMatch] = []
+    seen_groups: set[str] = set()
+    for match in matches:
+        gid = getattr(match.market, "group_id", None)
+        gid_key = str(gid).strip() if gid else ""
+        if gid_key:
+            if gid_key in seen_groups:
+                continue
+            seen_groups.add(gid_key)
+        selected.append(match)
+        if len(selected) >= limit:
+            break
+    return selected

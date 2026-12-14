@@ -1476,6 +1476,8 @@ struct DiscoverView: View {
                     }
                     .contextMenu { discoverCardMenu(item) }
                 } else if item.type == "futures", let f = item.futures,
+                          !f.isProbabilityWithheld,
+                          !DiscoverPriceRefresh.marketIsResolved(f),
                           f.discoverCard?.suggestedFormat == "threshold_heatmap",
                           (f.discoverCard?.thresholdPoints ?? []).filter({ $0.probability != nil }).count >= 2 {
                     SwipeToDismiss(
@@ -1495,6 +1497,8 @@ struct DiscoverView: View {
                     }
                     .contextMenu { discoverCardMenu(item) }
                 } else if item.type == "futures", let f = item.futures,
+                          !f.isProbabilityWithheld,
+                          !DiscoverPriceRefresh.marketIsResolved(f),
                           f.discoverCard?.suggestedFormat == "outcome_distribution",
                           (f.discoverCard?.distributionOutcomes ?? []).filter({ $0.probability != nil }).count >= 4 {
                     SwipeToDismiss(
@@ -1514,6 +1518,8 @@ struct DiscoverView: View {
                     }
                     .contextMenu { discoverCardMenu(item) }
                 } else if item.type == "futures", let f = item.futures,
+                          !f.isProbabilityWithheld,
+                          !DiscoverPriceRefresh.marketIsResolved(f),
                           (f.discoverCard?.suggestedFormat == "cross_source_comparison"
                            || (f.topOutcomes?.count ?? 0) >= 4) {
                     SwipeToDismiss(
@@ -1830,6 +1836,7 @@ struct DiscoverView: View {
     /// `pullEpoch`, this returns `[]` so the refreshed deck is evaluated fresh.
     private var retainedItemIdsForCurrentPull: Set<String> {
         Self.retainedItemIds(from: presentationCache, pullEpoch: pullEpoch)
+            .union(vm.absentSeatedItemIds)
     }
 
     static func retainedItemIds(
@@ -1912,6 +1919,7 @@ struct DiscoverView: View {
             dismissedAt: dismissedAt,
             profile: orderingProfile ?? interactionProfile,
             firstRunPreferences: firstRunPreferences,
+            absentSeatedIds: vm.absentSeatedItemIds,
             sectionOf: vm.seatedSection(of:)
         )
     }
@@ -1935,6 +1943,7 @@ struct DiscoverView: View {
         profile: DiscoverInteractionProfile?,
         firstRunPreferences: FirstRunPreferences212A = .empty,
         now: Date = Date(),
+        absentSeatedIds: Set<String> = [],
         sectionOf: (FeedItem) -> FeedSection? = { _ in nil }
     ) -> GroupedPresentation {
         let nowEpoch = now.timeIntervalSince1970
@@ -2060,8 +2069,8 @@ struct DiscoverView: View {
         }
 
         let retained: Set<String> = {
-            guard let cached, cached.pullEpoch == pullEpoch else { return [] }
-            return cached.admittedIds
+            guard let cached, cached.pullEpoch == pullEpoch else { return absentSeatedIds }
+            return cached.admittedIds.union(absentSeatedIds)
         }()
         let sanitized = sanitizedFeedItems(rawItems, now: now, retainingIds: retained)
         let staleBase = eligibleItems(sanitized, now: now, retainingIds: retained)
@@ -3160,9 +3169,27 @@ struct DiscoverView: View {
             likedStore.syncAccount(userId: authManager.user.map { String($0.id) })
             priceViewVisible = true
             vm.setPriceDeliveryActive(shouldDeliverLivePrices)
+            if priceScenePhase == .active {
+                let model = vm
+                Task { @MainActor in
+                    _ = await model.didBecomeActive()
+                }
+            }
         }
-        .onChange(of: priceScenePhase) { _, _ in
-            vm.setPriceDeliveryActive(shouldDeliverLivePrices)
+        .onChange(of: priceScenePhase) { _, newPhase in
+            switch newPhase {
+            case .background, .inactive:
+                vm.didEnterBackground()
+                vm.setPriceDeliveryActive(shouldDeliverLivePrices)
+            case .active:
+                vm.setPriceDeliveryActive(shouldDeliverLivePrices)
+                let model = vm
+                Task { @MainActor in
+                    _ = await model.didBecomeActive()
+                }
+            @unknown default:
+                vm.setPriceDeliveryActive(shouldDeliverLivePrices)
+            }
         }
         .onChange(of: navigationPath.isEmpty) { _, _ in
             vm.setPriceDeliveryActive(shouldDeliverLivePrices)

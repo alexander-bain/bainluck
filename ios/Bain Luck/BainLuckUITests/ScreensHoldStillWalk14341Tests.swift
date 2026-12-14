@@ -1,22 +1,17 @@
 import XCTest
 
-/// #14341 ("Screens hold still"): automated cold-open layout-stability walk.
+/// #14341 ("Screens hold still"): automated cold-open layout-stability walk (Round Two).
 ///
-/// Opens each of the five stranger screens (Discover, Sports, My Stuff, Search, one game page)
-/// cold under two states (signed out, and signed out with 3 follows + 2 pins), captures one atomic
-/// `XCUIElementSnapshot` per time point at:
-///   - first draw (`t = 0s`)
-///   - `t = 1s`
-///   - `t = 3s`
-///   - `t = 10s`
-/// with ZERO touches during the observation window, plus one separate sample after returning
-/// from background (`bg`).
+/// Opens each target screen cold under two reader states (signed out 0+0, and 3 follows + 2 pins),
+/// plus Round Two screens (Play door, Rodeo, Showdown, Futures many-outcome & Yes/No, Live game,
+/// Collection, Team, League, Sign-in sheet, First run) and largest text size (`AX5`).
+/// Captures atomic `XCUIElementSnapshot`s at `t = 0s, 1s, 3s, 10s` with ZERO touches, plus `bg`.
 ///
-/// A screen grades **PASS** iff nothing moved (`maxDeltaPt <= 1.0`) and no heading count changed
-/// across `0–10s` with no touch ("Holds still"). The after-background check is reported in its
-/// own column ("Rebuilt on return") and does not count against the screen.
-/// By default (`BL_14341_ASSERT_ALL_PASS != "1"`) this walk reports the honest `X / 10` score
-/// table without failing the baseline PR. Setting `BL_14341_ASSERT_ALL_PASS=1` enforces `score == 10/10`.
+/// Round Two `5a` rule: a screen NEVER grades `PASS` when it fails to load content (`maxItems < min`
+/// or still shows a loading/retry placeholder, or jumps late from an unloaded skeleton to loaded cards).
+///
+/// By default (`BL_14341_ASSERT_ALL_PASS != "1"`) this walk reports the honest table without failing
+/// baseline runs. Setting `BL_14341_ASSERT_ALL_PASS=1` enforces 100% pass.
 @MainActor
 final class ScreensHoldStillWalk14341Tests: XCTestCase {
 
@@ -29,11 +24,91 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
         case preferences = "Preferences"
         case search = "Search"
         case gamePage = "Game page"
+        case playBefore = "Play (before playing)"
+        case playRodeo = "Play · Rodeo"
+        case playShowdown = "Play · Showdown"
+        case futuresMany = "Futures (many outcomes)"
+        case futuresYesNo = "Futures (Yes or No)"
+        case gameLive = "Game (live)"
+        case collection = "Collection"
+        case team = "Team page"
+        case league = "League page"
+        case signInSheet = "Sign-in sheet"
+        case firstRun = "First run"
+        case firstRunOnboarding = "First run · My Stuff"
+
+        static var roundOneCore: [ScreenKind] {
+            [.discover, .sports, .browse, .explore, .myStuff, .preferences, .search, .gamePage]
+        }
+
+        static var roundTwoExtended: [ScreenKind] {
+            [
+                .playBefore,
+                .playRodeo,
+                .playShowdown,
+                .futuresMany,
+                .futuresYesNo,
+                .gameLive,
+                .collection,
+                .team,
+                .league,
+                .signInSheet,
+                .firstRun,
+                .firstRunOnboarding,
+            ]
+        }
+
+        static var roundTwoAX5: [ScreenKind] {
+            [.discover, .sports, .browse, .playBefore, .search, .gamePage, .futuresMany, .team, .signInSheet, .firstRun, .firstRunOnboarding]
+        }
+
+        static var roundTwoIPad: [ScreenKind] {
+            [.discover, .sports, .browse, .playBefore, .search, .gamePage, .futuresMany, .collection, .team, .league, .firstRun, .firstRunOnboarding]
+        }
+
+        func minLoadedItems(for state: ReaderState) -> Int {
+            // At AX5 or iPad split/dense grids, slightly fewer discrete items fit in the 450-node viewport snapshot,
+            // while still far above a 2–5 item empty/loading skeleton.
+            let factor: Int = (state == .ax5Cold) ? 1 : 0
+            switch self {
+            case .discover: return factor == 1 ? 5 : 10
+            case .sports: return 15
+            case .browse: return factor == 1 ? 5 : 10
+            case .explore: return 8
+            case .myStuff: return 6
+            case .preferences: return 10
+            case .search: return 10
+            case .gamePage, .gameLive: return 10
+            case .playBefore: return 4
+            case .playRodeo: return 4
+            case .playShowdown: return 4
+            case .futuresMany: return 6
+            case .futuresYesNo: return 5
+            case .collection: return 6
+            case .team: return 6
+            case .league: return 6
+            case .signInSheet: return 3
+            case .firstRun, .firstRunOnboarding: return 5
+            }
+        }
     }
 
     private enum ReaderState: String, CaseIterable {
         case signedOut = "Signed out (0+0)"
         case seeded = "3 follows + 2 pins"
+        case ax5Cold = "AX5 cold start"
+        case iPadRegular = "iPad regular"
+    }
+
+    private struct WalkFixtures {
+        let upcomingEventID: Int
+        let secondPinID: Int
+        let liveEventID: Int?
+        let manyFuturesID: Int
+        let yesNoFuturesID: Int
+        let collectionSlug: String
+        let teamSlug: String
+        let leagueSlug: String
     }
 
     private struct SampleItem: Equatable {
@@ -72,48 +147,72 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
         continueAfterFailure = true
     }
 
+    // MARK: - Core 16-cell walk (with 5a "not loaded" check)
+
     func testWalkFirstFiveScreensHoldStill14341() async throws {
-        let ids = await fetchLiveOrUpcomingEventIDs()
-        let eventID = ids.first ?? 15357221
-        let secondPinID = ids.count > 1 ? ids[1] : (eventID == 15357221 ? 15357171 : 15357221)
-        let seededArgs = try buildSeededArgs(pinIDs: [eventID, secondPinID])
-        let clearedArgs: [String] = [
-            "-bainluck_pins.guest.Events", "<5b5d>",
-            "-bainluck_pins.guest.Futures", "<5b5d>",
-            "-bainluck_followed_subjects", "<5b5d>",
-        ]
+        let fx = await fetchWalkFixtures()
+        let seededArgs = try buildSeededArgs(pinIDs: [fx.upcomingEventID, fx.secondPinID])
+        let clearedArgs = Self.clearedDefaultsArgs
 
         var rows: [WalkRow] = []
-
-        for state in ReaderState.allCases {
+        for state in [ReaderState.signedOut, .seeded] {
             let stateArgs = (state == .signedOut) ? clearedArgs : seededArgs
-            for screen in ScreenKind.allCases {
-                let row = walkOneScreen(
-                    screen: screen,
-                    state: state,
-                    stateArgs: stateArgs,
-                    eventID: eventID
-                )
-                rows.append(row)
+            for screen in ScreenKind.roundOneCore {
+                rows.append(walkOneScreen(screen: screen, state: state, stateArgs: stateArgs, fixtures: fx))
             }
         }
 
-        XCTAssertEqual(
-            rows.count,
-            ScreenKind.allCases.count * ReaderState.allCases.count,
-            "Walk must measure all screens across both states"
-        )
+        emitReport(rows: rows, filename: "first-table.md", tag: "WALK14341_CORE")
+    }
 
+    // MARK: - Round Two extended screens (390pt Default)
+
+    func testWalkExtendedScreensRound2_14341() async throws {
+        let fx = await fetchWalkFixtures()
+        var rows: [WalkRow] = []
+        for screen in ScreenKind.roundTwoExtended {
+            rows.append(walkOneScreen(screen: screen, state: .signedOut, stateArgs: Self.clearedDefaultsArgs, fixtures: fx))
+        }
+        emitReport(rows: rows, filename: "round2-extended-table.md", tag: "WALK14341_EXTENDED")
+    }
+
+    // MARK: - Round Two Largest Text Size (AX5)
+
+    func testWalkLargestTextRound2_14341() async throws {
+        let fx = await fetchWalkFixtures()
+        let ax5Args = Self.clearedDefaultsArgs + [
+            "-UIPreferredContentSizeCategoryName",
+            "UICTContentSizeCategoryAccessibilityXXXL",
+        ]
+        var rows: [WalkRow] = []
+        for screen in ScreenKind.roundTwoAX5 {
+            rows.append(walkOneScreen(screen: screen, state: .ax5Cold, stateArgs: ax5Args, fixtures: fx))
+        }
+        emitReport(rows: rows, filename: "round2-ax5-table.md", tag: "WALK14341_AX5")
+    }
+
+    // MARK: - Round Two iPad Width (5d)
+
+    func testWalkIPadRound2_14341() async throws {
+        let fx = await fetchWalkFixtures()
+        var rows: [WalkRow] = []
+        for screen in ScreenKind.roundTwoIPad {
+            rows.append(walkOneScreen(screen: screen, state: .iPadRegular, stateArgs: Self.clearedDefaultsArgs, fixtures: fx))
+        }
+        emitReport(rows: rows, filename: "round2-ipad-table.md", tag: "WALK14341_IPAD")
+    }
+
+    private func emitReport(rows: [WalkRow], filename: String, tag: String) {
         let passing = rows.filter(\.pass).count
         let table = formatMarkdownTable(rows: rows, passing: passing)
-        print("\nWALK14341_TABLE_BEGIN\n\(table)\nWALK14341_TABLE_END\n")
+        print("\n\(tag)_BEGIN\n\(table)\n\(tag)_END\n")
 
         let outDir = URL(fileURLWithPath: "/tmp/walk_14341", isDirectory: true)
         try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
-        try? table.write(to: outDir.appendingPathComponent("first-table.md"), atomically: true, encoding: .utf8)
+        try? table.write(to: outDir.appendingPathComponent(filename), atomically: true, encoding: .utf8)
 
         let attachment = XCTAttachment(string: table)
-        attachment.name = "screens-hold-still-14341-table.md"
+        attachment.name = filename
         attachment.lifetime = .keepAlways
         add(attachment)
 
@@ -123,75 +222,190 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
         }
     }
 
+    private static let clearedDefaultsArgs: [String] = [
+        "-bainluck_pins.guest.Events", "<5b5d>",
+        "-bainluck_pins.guest.Futures", "<5b5d>",
+        "-bainluck_followed_subjects", "<5b5d>",
+    ]
+
+    private static var todayPacificString: String {
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd"
+        df.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+        return df.string(from: Date())
+    }
+
     // MARK: - Single screen cold walk
 
     private func walkOneScreen(
         screen: ScreenKind,
         state: ReaderState,
         stateArgs: [String],
-        eventID: Int
+        fixtures fx: WalkFixtures
     ) -> WalkRow {
-        var extra = stateArgs
-        if screen == .gamePage {
-            extra += ["-launch_route", "bainluck://events/\(eventID)"]
-        } else if screen == .preferences {
-            extra += ["-launch_route", "bainluck://preferences"]
-        }
-
-        let app = UITestLaunch.launchApp(extra: extra)
-        defer { app.terminate() }
-
-        let tabBar = app.tabBars.firstMatch
-        guard tabBar.waitForExistence(timeout: UITestLaunch.launchTimeout) else {
+        if screen == .gameLive && fx.liveEventID == nil {
             return WalkRow(
                 screen: screen,
                 state: state,
                 pass: false,
                 maxShiftPt: 0,
                 countChanges: 0,
-                firstMoveAt: "launch",
+                firstMoveAt: "n/a",
                 rebuiltOnReturn: "—",
-                details: "Tab bar did not mount within \(Int(UITestLaunch.launchTimeout))s"
+                details: "not loaded (no live event on server feed during walk)"
             )
         }
 
-        // Open target screen cold:
-        // Discover is initial tab when signed out; My Stuff is initial tab with 3 follows + 2 pins.
-        switch (screen, state) {
-        case (.discover, .signedOut), (.myStuff, .seeded):
+        var extra = stateArgs
+        let usesRouteNavigation = (state == .iPadRegular || state == .ax5Cold)
+        switch screen {
+        case .sports where usesRouteNavigation:
+            extra += ["-launch_route", "bainluck://events"]
+        case .browse where usesRouteNavigation:
+            extra += ["-launch_route", "bainluck://playoffs"]
+        case .search where usesRouteNavigation:
+            extra += ["-launch_route", "bainluck://search"]
+        case .playBefore where usesRouteNavigation:
+            extra += ["-launch_route", "bainluck://guess"]
+        case .gamePage:
+            extra += ["-launch_route", "bainluck://events/\(fx.upcomingEventID)"]
+        case .gameLive:
+            extra += ["-launch_route", "bainluck://events/\(fx.liveEventID ?? fx.upcomingEventID)"]
+        case .preferences:
+            extra += ["-launch_route", "bainluck://preferences"]
+        case .playRodeo:
+            extra += ["-bl_12619_played_today_day_pt", Self.todayPacificString]
+        case .playShowdown:
+            extra += ["-launch_route", "bainluck://guess/showdown"]
+        case .futuresMany:
+            extra += ["-launch_route", "bainluck://futures/\(fx.manyFuturesID)"]
+        case .futuresYesNo:
+            extra += ["-launch_route", "bainluck://futures/\(fx.yesNoFuturesID)"]
+        case .collection:
+            extra += ["-launch_route", "bainluck://collections/\(fx.collectionSlug)"]
+        case .team:
+            extra += ["-launch_route", "bainluck://team/\(fx.teamSlug)"]
+        case .league:
+            extra += ["-launch_route", "bainluck://playoffs/\(fx.leagueSlug)"]
+        case .firstRun:
+            // Re-arm Discover's first-run welcome sheet without tripping notification alert.
+            extra = extra.enumerated().map { idx, arg in
+                if idx > 0 && extra[idx - 1] == "-discover_onboarded" { return "NO" }
+                return arg
+            } + ["-discover_onboarded", "NO"]
+        default:
             break
-        case (.discover, .seeded):
-            _ = tapTab("Discover", tabBar: tabBar)
-        case (.myStuff, .signedOut):
-            _ = tapTab("My Stuff", tabBar: tabBar)
-        case (.sports, _):
-            _ = tapTab("Sports", tabBar: tabBar)
-        case (.browse, _):
-            _ = tapTab("Browse", tabBar: tabBar)
-        case (.explore, _):
-            if tapTab("Browse", tabBar: tabBar) {
-                let card = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Futures Markets'")).firstMatch
-                for _ in 0..<4 where !card.exists {
-                    app.swipeUp()
-                }
-                if card.waitForExistence(timeout: 5) {
-                    card.tap()
-                }
-            }
-        case (.search, _):
-            _ = tapTab("Search", tabBar: tabBar)
-        case (.preferences, _):
-            _ = app.navigationBars["Preferences"].waitForExistence(timeout: UITestLaunch.contentTimeout)
-        case (.gamePage, _):
-            let navBtn = app.navigationBars.buttons.matching(NSPredicate(format: "label == 'Pin' OR label == 'Unpin' OR label == 'Back'")).firstMatch
-            _ = navBtn.waitForExistence(timeout: UITestLaunch.contentTimeout)
         }
 
-        // Wait for the first painted element of the target screen (t = 0s).
+        let app = UITestLaunch.launchApp(extra: extra)
+        defer { app.terminate() }
+
+        if screen == .firstRun {
+            // Wait directly for FirstRunChecklistRootView364A's Skip or checklist content without requiring tabBar to be unhittable.
+            let skipBtn = app.buttons["Skip"].firstMatch
+            _ = skipBtn.waitForExistence(timeout: UITestLaunch.launchTimeout)
+        } else if state == .iPadRegular {
+            let navOrContent = app.navigationBars.firstMatch.waitForExistence(timeout: UITestLaunch.launchTimeout)
+                || app.scrollViews.firstMatch.waitForExistence(timeout: 3)
+            guard navOrContent else {
+                return WalkRow(
+                    screen: screen,
+                    state: state,
+                    pass: false,
+                    maxShiftPt: 0,
+                    countChanges: 0,
+                    firstMoveAt: "launch",
+                    rebuiltOnReturn: "—",
+                    details: "iPad screen did not mount within \(Int(UITestLaunch.launchTimeout))s"
+                )
+            }
+            Thread.sleep(forTimeInterval: 3.0)
+        } else {
+            let tabBar = app.tabBars.firstMatch
+            let discoverSidebarOrBtn = app.buttons["Discover"].firstMatch
+            let mounted = tabBar.waitForExistence(timeout: UITestLaunch.launchTimeout)
+                || discoverSidebarOrBtn.waitForExistence(timeout: 2)
+            guard mounted else {
+                return WalkRow(
+                    screen: screen,
+                    state: state,
+                    pass: false,
+                    maxShiftPt: 0,
+                    countChanges: 0,
+                    firstMoveAt: "launch",
+                    rebuiltOnReturn: "—",
+                    details: "Navigation chrome did not mount within \(Int(UITestLaunch.launchTimeout))s"
+                )
+            }
+
+            if !usesRouteNavigation {
+                switch (screen, state) {
+                case (.discover, .signedOut), (.discover, .ax5Cold), (.discover, .iPadRegular), (.myStuff, .seeded):
+                    break
+                case (.discover, .seeded):
+                    _ = tapTab("Discover", tabBar: tabBar, app: app)
+                case (.myStuff, .signedOut):
+                    _ = tapTab("My Stuff", tabBar: tabBar, app: app)
+                case (.sports, _):
+                    _ = tapTab("Sports", tabBar: tabBar, app: app)
+                case (.browse, _):
+                    _ = tapTab("Browse", tabBar: tabBar, app: app)
+                case (.explore, _):
+                    if tapTab("Browse", tabBar: tabBar, app: app) {
+                        let card = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Futures Markets'")).firstMatch
+                        for _ in 0..<4 where !card.exists { app.swipeUp() }
+                        if card.waitForExistence(timeout: 5) { card.tap() }
+                    }
+                case (.search, _):
+                    _ = tapTab("Search", tabBar: tabBar, app: app)
+                case (.playBefore, _):
+                    _ = tapTab("Play", tabBar: tabBar, app: app)
+                case (.playRodeo, _):
+                    if tapTab("Play", tabBar: tabBar, app: app) {
+                        let rodeoBtn = app.buttons["playDoor14973.rodeo"].firstMatch
+                        for _ in 0..<3 where !rodeoBtn.exists { app.swipeUp() }
+                        if rodeoBtn.waitForExistence(timeout: 6) { rodeoBtn.tap() }
+                    }
+                case (.firstRunOnboarding, _):
+                    if tapTab("My Stuff", tabBar: tabBar, app: app) {
+                        let startBtn = app.buttons["Get Started"].firstMatch
+                        if startBtn.waitForExistence(timeout: 6) {
+                            startBtn.tap()
+                            let skipBtn = app.buttons["Skip"].firstMatch
+                            _ = skipBtn.waitForExistence(timeout: UITestLaunch.contentTimeout)
+                        }
+                    }
+                case (.signInSheet, _):
+                    if tapTab("My Stuff", tabBar: tabBar, app: app) {
+                        let signIn = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Continue with Google' OR label CONTAINS[c] 'Continue with Apple' OR label CONTAINS[c] 'Sign in'")).firstMatch
+                        _ = signIn.waitForExistence(timeout: 6)
+                    }
+                case (.preferences, _):
+                    _ = app.navigationBars["Preferences"].waitForExistence(timeout: UITestLaunch.contentTimeout)
+                case (.playShowdown, _):
+                    _ = app.navigationBars.firstMatch.waitForExistence(timeout: UITestLaunch.contentTimeout)
+                    Thread.sleep(forTimeInterval: 0.6)
+                case (.gamePage, _), (.gameLive, _), (.futuresMany, _), (.futuresYesNo, _), (.collection, _), (.team, _), (.league, _):
+                    let backBtn = app.navigationBars.buttons.matching(NSPredicate(format: "label == 'Pin' OR label == 'Unpin' OR label == 'Back'")).firstMatch
+                    _ = backBtn.waitForExistence(timeout: UITestLaunch.contentTimeout)
+                default:
+                    break
+                }
+            } else {
+                // Route-driven launch (AX5 or iPad): allow LaunchRig routeDelay + initial push to settle.
+                Thread.sleep(forTimeInterval: 3.0)
+            }
+        }
+
+        // Wait for first loaded paint (or until timeout) so we never mistake an early 3-item skeleton for a loaded screen unless content fails to land.
+        let minItems = screen.minLoadedItems(for: state)
         let deadline = Date().addingTimeInterval(UITestLaunch.contentTimeout)
         var t0 = captureVisibleSnapshot(label: "t=0s", in: app)
-        while t0.items.count < 2 && Date() < deadline {
-            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        while (t0.items.count < minItems || isLoadingPlaceholder(t0)) && Date() < deadline {
+            if t0.items.count >= minItems && !isLoadingPlaceholder(t0) {
+                break
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
             t0 = captureVisibleSnapshot(label: "t=0s", in: app)
         }
         guard !t0.items.isEmpty else {
@@ -203,38 +417,36 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
                 countChanges: 0,
                 firstMoveAt: "t=0s",
                 rebuiltOnReturn: "—",
-                details: "No visible cards or headings painted within timeout"
+                details: "not loaded (no visible items painted within timeout)"
             )
         }
 
-        // No touches at t = 1s, 3s, 10s.
         Thread.sleep(forTimeInterval: 1.0)
         let t1 = captureVisibleSnapshot(label: "t=1s", in: app)
 
-        Thread.sleep(forTimeInterval: 2.0) // total 3.0s
+        Thread.sleep(forTimeInterval: 2.0)
         let t3 = captureVisibleSnapshot(label: "t=3s", in: app)
 
-        Thread.sleep(forTimeInterval: 7.0) // total 10.0s
+        Thread.sleep(forTimeInterval: 7.0)
         let t10 = captureVisibleSnapshot(label: "t=10s", in: app)
 
-        // Background -> foreground refresh, reported separately under "Rebuilt on return".
         XCUIDevice.shared.press(.home)
         Thread.sleep(forTimeInterval: 2.0)
         app.activate()
         _ = app.wait(for: .runningForeground, timeout: 10)
         Thread.sleep(forTimeInterval: 1.5)
         let tBg = captureVisibleSnapshot(label: "bg", in: app)
+        Thread.sleep(forTimeInterval: 2.5)
+        let tBgSettled = captureVisibleSnapshot(label: "bgSettled", in: app)
 
-        return evaluate(baseline: t0, samples: [t1, t3, t10], backgroundSample: tBg, screen: screen, state: state)
+        return evaluate(baseline: t0, samples: [t1, t3, t10], backgroundSample: tBg, postBackgroundSample: tBgSettled, screen: screen, state: state)
     }
 
     @discardableResult
-    private func tapTab(_ title: String, tabBar: XCUIElement) -> Bool {
-        let btn = tabBar.buttons[title].firstMatch
+    private func tapTab(_ title: String, tabBar: XCUIElement, app: XCUIApplication) -> Bool {
+        let btn = tabBar.exists ? tabBar.buttons[title].firstMatch : app.buttons[title].firstMatch
         guard btn.waitForExistence(timeout: 10) else { return false }
-        if !btn.isSelected {
-            btn.tap()
-        }
+        if !btn.isSelected { btn.tap() }
         return true
     }
 
@@ -246,7 +458,6 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
         }
         let winFrame = root.children.first(where: { $0.elementType == .window })?.frame ?? root.frame
         let safeWin = winFrame.isEmpty ? CGRect(x: 0, y: 0, width: 390, height: 844) : winFrame
-        // Exclude top status bar / bottom tab bar chrome so status clock doesn't count.
         let viewport = CGRect(
             x: 0,
             y: safeWin.minY + 54,
@@ -295,25 +506,66 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
         }
     }
 
+    private func isLoadingPlaceholder(_ snap: ScreenSnapshot) -> Bool {
+        snap.items.contains { item in
+            let low = item.text.lowercased()
+            return low.contains("loading games")
+                || low == "loading…"
+                || low == "loading..."
+                || low.contains("couldn't load")
+                || low.contains("no connection")
+        }
+    }
+
     private func evaluate(
         baseline: ScreenSnapshot,
         samples: [ScreenSnapshot],
         backgroundSample: ScreenSnapshot,
+        postBackgroundSample: ScreenSnapshot,
         screen: ScreenKind,
         state: ReaderState
     ) -> WalkRow {
+        let minItems = screen.minLoadedItems(for: state)
+        let allSamples = [baseline] + samples
+        let maxItemsObserved = allSamples.map(\.items.count).max() ?? 0
         let steadyResult = compareSnapshots(baseline: baseline, samples: samples)
         let bgResult = compareSnapshots(baseline: baseline, samples: [backgroundSample])
+        let postBgResult = compareSnapshots(baseline: backgroundSample, samples: [postBackgroundSample])
 
-        let pass = !steadyResult.hasDrift
-        let detailText = steadyResult.notes.isEmpty
+        // 5a: Never grade PASS if screen remained unloaded or replaced a small skeleton late.
+        var unloadedReason: String? = nil
+        var unloadedFirstAt = steadyResult.firstMoveAt
+        if maxItemsObserved < minItems {
+            unloadedReason = "not loaded (\(baseline.items.count) items at t=0s, max \(maxItemsObserved) < min \(minItems))"
+            if unloadedFirstAt == "—" { unloadedFirstAt = "t=0s" }
+        } else if isLoadingPlaceholder(baseline), let loadedLate = samples.first(where: { !isLoadingPlaceholder($0) && $0.items.count >= minItems }) {
+            unloadedReason = "not loaded at t=0s (\(baseline.items.count) items placeholder; loaded \(loadedLate.items.count) at \(loadedLate.label))"
+            unloadedFirstAt = loadedLate.label
+        } else if baseline.items.count < minItems, let loadedLate = samples.first(where: { $0.items.count >= minItems }) {
+            unloadedReason = "not loaded at t=0s (\(baseline.items.count) -> \(loadedLate.items.count) items at \(loadedLate.label))"
+            unloadedFirstAt = loadedLate.label
+        } else if let errSample = allSamples.first(where: { isLoadingPlaceholder($0) && $0.items.count < minItems }) {
+            unloadedReason = "not loaded (\(errSample.label) showed loading/error with \(errSample.items.count) items)"
+            if unloadedFirstAt == "—" { unloadedFirstAt = errSample.label }
+        }
+
+        // Call 324: a return passes with at most one rebuild and no movement after that one step.
+        let postReturnMoved = postBgResult.hasDrift
+        let pass = (unloadedReason == nil) && !steadyResult.hasDrift && !postReturnMoved
+        var noteParts: [String] = []
+        if let unloadedReason { noteParts.append(unloadedReason) }
+        noteParts.append(contentsOf: steadyResult.notes)
+        if postReturnMoved {
+            noteParts.append("moved after return (\(postBgResult.notes.joined(separator: ", ")))")
+        }
+        let detailText = noteParts.isEmpty
             ? "Held still 0–10s (\(baseline.items.count) items)"
-            : steadyResult.notes.joined(separator: "; ")
+            : noteParts.joined(separator: "; ")
 
         let rebuiltText: String
         if bgResult.hasDrift {
             let firstNote = bgResult.notes.first?.replacingOccurrences(of: "bg: ", with: "") ?? "layout changed"
-            rebuiltText = "Yes (\(firstNote))"
+            rebuiltText = postReturnMoved ? "Yes, moved after (\(firstNote))" : "Yes, held after (\(firstNote))"
         } else {
             rebuiltText = "No"
         }
@@ -324,7 +576,7 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
             pass: pass,
             maxShiftPt: steadyResult.maxShiftPt,
             countChanges: steadyResult.countChanges,
-            firstMoveAt: steadyResult.firstMoveAt,
+            firstMoveAt: unloadedFirstAt,
             rebuiltOnReturn: rebuiltText,
             details: detailText
         )
@@ -347,25 +599,21 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
             for item in sample.items {
                 if isLiveValueOnly(item.text) { continue }
                 if let prev = baseByKey[item.key] {
-                    let dx = abs(item.rect.minX - prev.rect.minX)
-                    let dy = abs(item.rect.minY - prev.rect.minY)
-                    let dh = abs(item.rect.height - prev.rect.height)
-                    let shift = max(dx, max(dy, dh))
-                    if shift > maxShift {
-                        maxShift = shift
-                    }
+                    let signedDx = item.rect.minX - prev.rect.minX
+                    let signedDy = item.rect.minY - prev.rect.minY
+                    let signedDh = item.rect.height - prev.rect.height
+                    let shift = max(abs(signedDx), max(abs(signedDy), abs(signedDh)))
+                    if shift > maxShift { maxShift = shift }
                     if shift > tolerance, notes.count < 2 {
                         if firstMoveAt == "—" { firstMoveAt = sample.label }
                         let short = String(item.text.prefix(28))
-                        notes.append("\(sample.label): \"\(short)\" Δy=\(String(format: "%.1f", item.rect.minY - prev.rect.minY))pt hΔ=\(String(format: "%.1f", item.rect.height - prev.rect.height))pt")
+                        notes.append("\(sample.label): \"\(short)\" Δx=\(String(format: "%.1f", signedDx))pt Δy=\(String(format: "%.1f", signedDy))pt hΔ=\(String(format: "%.1f", signedDh))pt")
                     }
                 }
             }
 
             var sampleMap: [String: Int] = [:]
-            for c in sample.headingCounts {
-                sampleMap[c.label] = c.count
-            }
+            for c in sample.headingCounts { sampleMap[c.label] = c.count }
             for (hLabel, prevCount) in baseCounts {
                 if let nowCount = sampleMap[hLabel], nowCount != prevCount {
                     countChanges += 1
@@ -376,16 +624,14 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
                 }
             }
 
-            if let earliestBaseY = baseline.items.map(\.rect.minY).min() {
-                let insertedAbove = sample.items.first { item in
-                    baseByKey[item.key] == nil
-                        && item.isHeadingCandidate
-                        && item.rect.minY <= earliestBaseY + 2
-                }
-                if let inserted = insertedAbove, notes.count < 3 {
-                    if firstMoveAt == "—" { firstMoveAt = sample.label }
-                    notes.append("\(sample.label): section \"\(inserted.text.prefix(28))\" inserted above")
-                }
+            let insertedAboveMid = sample.items.first { item in
+                baseByKey[item.key] == nil
+                    && item.isHeadingCandidate
+                    && item.rect.minY <= 500
+            }
+            if let inserted = insertedAboveMid, notes.count < 3 {
+                if firstMoveAt == "—" { firstMoveAt = sample.label }
+                notes.append("\(sample.label): section \"\(inserted.text.prefix(28))\" inserted")
             }
         }
 
@@ -439,7 +685,7 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
 
     private func formatMarkdownTable(rows: [WalkRow], passing: Int) -> String {
         var lines: [String] = [
-            "Score: **\(passing) / \(rows.count)** screens holding still 0–10s with no touch (`maxMove <= 1.0pt`, `countChanges == 0`). Return from background is reported separately in `Rebuilt on return` and does not fail the screen.",
+            "Score: **\(passing) / \(rows.count)** screens holding still 0–10s with no touch (`maxMove <= 1.0pt`, `countChanges == 0`, and actually loaded). Return from background is reported separately in `Rebuilt on return`.",
             "",
             "| Screen | Reader state | Holds still | Max shift 0–10s (pt) | Count changes | First change | Rebuilt on return | Notes |",
             "|---|---|---|---|---|---|---|---|",
@@ -456,15 +702,54 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
 
     // MARK: - Production fixture seeding (no app edits)
 
-    private func fetchLiveOrUpcomingEventIDs() async -> [Int] {
-        guard let url = URL(string: "https://api.bainluck.com/api/feed?limit=6&include_futures=false"),
-              let (data, _) = try? await URLSession.shared.data(from: url),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let items = json["items"] as? [[String: Any]] else {
-            return [15357221, 15357171]
+    private func fetchWalkFixtures() async -> WalkFixtures {
+        var upcomingID = 15359389
+        var secondID = 15359390
+        var liveID: Int? = nil
+        var manyFuturesID = 75942499
+        var yesNoFuturesID = 73092213
+        var collectionSlug = "nfl-2026-week-15"
+
+        if let url = URL(string: "https://api.bainluck.com/api/events/faceted?per_page=50"),
+           let (data, _) = try? await URLSession.shared.data(from: url),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let events = json["events"] as? [[String: Any]] {
+            let ids = events.compactMap { $0["id"] as? Int }
+            if let first = ids.first { upcomingID = first }
+            if ids.count > 1 { secondID = ids[1] }
+            liveID = events.first(where: { ($0["status"] as? String) == "live" })?["id"] as? Int
         }
-        let ids = items.compactMap { ($0["data"] as? [String: Any])?["id"] as? Int }
-        return ids.isEmpty ? [15357221, 15357171] : ids
+
+        if let url = URL(string: "https://api.bainluck.com/api/futures/faceted?per_page=30"),
+           let (data, _) = try? await URLSession.shared.data(from: url),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let markets = json["markets"] as? [[String: Any]] {
+            if let many = markets.first(where: { ($0["outcome_count"] as? Int ?? 0) >= 4 })?["id"] as? Int {
+                manyFuturesID = many
+            }
+            if let yesNo = markets.first(where: { ($0["outcome_count"] as? Int ?? 0) == 2 })?["id"] as? Int {
+                yesNoFuturesID = yesNo
+            }
+        }
+
+        if let url = URL(string: "https://api.bainluck.com/api/containers/discover"),
+           let (data, _) = try? await URLSession.shared.data(from: url),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let colls = json["collections"] as? [[String: Any]],
+           let slug = colls.first?["slug"] as? String {
+            collectionSlug = slug
+        }
+
+        return WalkFixtures(
+            upcomingEventID: upcomingID,
+            secondPinID: secondID,
+            liveEventID: liveID,
+            manyFuturesID: manyFuturesID,
+            yesNoFuturesID: yesNoFuturesID,
+            collectionSlug: collectionSlug,
+            teamSlug: "boston-celtics",
+            leagueSlug: "nba"
+        )
     }
 
     private func buildSeededArgs(pinIDs: [Int]) throws -> [String] {

@@ -1,197 +1,239 @@
 # Bain Luck — Product Requirements Document
 
-*Last full revision: 2026-08-24 (Fable + Alex). Prior revisions: 2026-07-14, 2026-05-15. This document is the product's voice; the [GitHub Issues board](https://github.com/alexander-bain/bainluck/issues) is the only source of priority and status; `docs/PRODUCT-BRAIN.md` holds the standing judgment behind staging calls.*
+*Revised Sat Dec 12, 2026 (Fable, at the owner's request, after version 1.1 was released). Earlier revisions: 2026-08-24, 2026-07-14, 2026-05-15. This document is the product's voice. Priority and status live on NOW (issue #11852) and nowhere else. The owner's decisions are on the decision log (#12538), sorted by subject in [`STANDING-DECISIONS.md`](STANDING-DECISIONS.md). New here? Read [`START-HERE.md`](START-HERE.md) first.*
 
-## 1. Vision & North Star
+## 1. What Bain Luck is
 
-Bain Luck is a prediction market discovery platform that translates betting odds and prediction market prices into intuitive probabilities. Instead of "-150 / +130" or "0.60 CLOB price," users see "60% vs 40%." The product aggregates sportsbooks, prediction markets (Kalshi, Polymarket), and models (ESPN, stat models, MLB Stats API, DataGolf) into **one blended probability** for any event — across sports, politics, economics, entertainment, weather, technology, geopolitics, and culture.
+> This is NOT a gambling product. We show you one clean number, thoughtfully blended from algorithms, prediction markets, and sportsbooks. Nothing to bet, nothing to buy.
 
-**North Star:** The most engaging way to explore what the world thinks will happen.
+Bain Luck turns what sportsbooks, prediction markets and models say into **one probability per outcome**, across sports, politics, economics, entertainment, weather, technology and culture. A person sees "62%", not "-150 / +130" and not an order book.
 
-The success moment is immediate: a user sees a card and thinks, "Oh, I had no idea — that's only 23% likely?" The mental model is **probability discovery**, not gambling.
+**North Star:** the most engaging way to explore what the world thinks will happen.
 
-**The blend is the product.** Users see one clean number per question, not a source comparison. When sources diverge, that is almost always a data-quality bug for us to fix upstream, not a feature to display. (Deliberate exceptions where comparison IS the content: category-page cross-source spotlights, playoffs source lines, My Stuff per-source dots.)
+It is three things, and all three start with the same thought, "what do you think the chance is?":
 
-**The anti-thesis:** the incumbent way to see "what does the world think?" is a betting app that answers the question while bombarding you with enticements to gamble. Bain Luck is the clean room: the same knowledge, zero enticement. No odds formats anywhere, ever.
+- **Something to pull up while you watch.** One number that moves with the game, and the props that say what kind of game it is.
+- **Something to browse.** Discover surfaces what you would not have searched for.
+- **A game to play together.** Guess the chance, beat Pure Luck, send it to a friend.
 
-**Live site:** https://bainluck.com | **Sports:** /sports | **Calibration:** /calibration
+**The blend is the product.** One clean number per outcome, never a comparison of sources. When sources disagree, that is almost always our data bug to fix upstream. The few deliberate comparison surfaces are flagged as such.
 
----
+**The anti-thesis.** The usual way to learn what the world expects is a betting app that answers while urging you to bet. Bain Luck is the clean room: the same knowledge and no enticement. No odds formats, anywhere, ever.
 
-## 2. The Reliability Bar (definition of success)
-
-The product's owner-ratified quality bar (2026-07-13): **"fast and natural to use" means the app does what it's supposed to do.** The six failure classes that break trust, in the owner's words — the event you search for doesn't show up; it shows up twice because sources haven't merged; the adjacent markets/futures don't appear on the event page or aren't legible; content that has resolved still shows as live; or the interface is simply worse than a betting app's — so the user gives up and opens Kalshi.
-
-**Measured success:**
-- **Flow Sentinel green** — a nightly scripted sentinel runs real user flows (search → event → props → state correctness → chart density → feed quality) against production and files evidence-packed issues when they fail. A healthy night files nothing.
-- **The Kalshi-free fortnight** — the owner logs 14 straight days of daily phone use in which Bain Luck answered every question he had and he never opened Kalshi.
-- **No embarrassing charts** — every chart a user can open renders ≥1 point per open hour (provider-candle granularity via candlestick/CLOB backfills). Live game charts are dense by construction (32s polling).
-- **Settled means settled** — one system-wide settled language: heroes show winners (not stale percentages), cards show results (not live-style chips), props show *the script, graded* (hit/miss, never 100% bars), charts show the completed journey.
-- **The latency charter (added 2026-08-24, Alex ruling; re-expressed 2026-08-26, Alex ruling 137):** the latency program is graded on **the speed a user actually feels** — the cold, user-volume paths, which open every one of its reports with deltas per cycle: **Discover first-load p50, Sports / Browse / My Stuff first-load p50, and cold search p50**. Alex's words: *"stop bragging about warm searches — a tiny fraction of searches will be warm."* Warm-hit numbers (feed p50 warm, typeahead p50 warm) are still measured and keep their series, but they are supporting evidence and **never lead a report again**. Bars: tab first-load p50 ≤ 1,000ms, cold search p50 ≤ 1,000ms, cold typeahead p50 ≤ 500ms, and a per-sample hard ceiling of 6,000ms (the native client's non-retryable `retryBudget`). Instrument work is permitted only when it unblocks a named decision, and any program's change that raises a measured beat cost past the declared threshold must carry a beat-cost budget line the Integrator enforces.
-- **The public docs invite verification (bar passed 2026-08-24):** every public claim about methodology, counts, and tests must survive the adversarial check a skeptical visitor would run (`rg` the code, `curl` the meter). Counts are never copied into prose — prose points at the meter. C-PUBLIC-FACE-2 certified the current README/docs against this bar.
+**Live:** https://bainluck.com · the iPhone app on the App Store (version 1.1) · `/calibration` · `/evals`
 
 ---
 
-## 3. Target Users
+## 2. What comes first
 
-**Primary:** curious people who follow sports, politics, or current events casually and enjoy probability as lightweight entertainment. They want "73% chance" without understanding American odds or order books.
+Ruled by the owner on Sat Dec 12, 2026 (decision 777: A), now that 1.1 is released.
 
-**What they want:** quick visual answers to "how likely is X?"; surprising discoveries; a fun way to test intuition; one trustworthy number (not homework across sources); something to say out loud to the room ("there's a 12% chance of extra innings").
+### The floor: the app does what it is supposed to do
 
-**What they do NOT want:** betting advice or picks; volume/liquidity/order-book plumbing; dense pro-bettor interfaces; forced sign-up; gambling enticements of any kind.
+Reliability is not a rank among the priorities. It sits under all of them. A broken first run, a missing game or a wrong number goes ahead of any list. The owner's quality bar (2026-07-13) names what breaks trust: the thing you search for does not show up; it shows up twice because sources have not merged; the props and futures that belong on an event page are missing or unreadable; something finished still looks live; or the interface is simply worse than a betting app's, so the person gives up and opens one.
 
-**Auth philosophy:** no required sign-in. The logged-out experience must feel complete. Auth unlocks sync, history, and personalization — pull-based, never forced.
+What the floor is measured by:
+
+- **A game never goes missing** from the Sports tab, and a scheduled Daily day survives the loss of any one card (Call 301).
+- **Settled means settled.** Heroes show winners, cards show results, props show the script graded, charts show the finished journey.
+- **No number without its age.** A number last read more than 30 minutes ago says when it was read. We never say "stale".
+- **Nothing rearranges under a reader** after a screen has loaded.
+- **Speed a person feels** (the latency charter, owner rulings of 2026-08-24 and 08-26): the cold paths lead every report: first load of Discover, Sports and My Stuff, and a cold search. Bars: tab first load p50 at or under 1,000 ms, cold search p50 at or under 1,000 ms, cold typeahead p50 at or under 500 ms, and no single sample over 6,000 ms. Warm numbers are supporting evidence and never lead.
+- **Charts worth opening:** at least one point per open hour, no smoothing, a fixed 0 to 100 axis.
+- **Public claims invite checking.** A count is never copied into prose; prose points at the meter.
+
+### Priority 1: users
+
+Win people and keep them, sustainably: the game, notifications, marketing, email. The game is the front door (section 4). The work is the funnel from a first arrival to a second day and a sent invitation (#14563), and whatever the numbers from marketing show next.
+
+### Priority 2: the evals story
+
+Say publicly, on `/evals`, how good Bain Luck is at each thing it has to be good at: search, card quality, visual variety, Discover's order, grouping creativity, matching, coverage in both directions, and speed (#14083). An area with no measure says "not measured yet". Every measure serves a ship; none is built for its own sake.
+
+### Priority 3: world-class Content Understanding
+
+Know who and what every market is about, and use that to make things no venue lists: a search that understands a name, a collection that assembles itself, a comparison nobody else would think to draw, a card the game could not otherwise write (#13897; its exam is #13898). If we only pass along what a venue lists, we are easy to copy.
+
+July's ordered list (Discover, event pages with props as the story, Instant Answers, concept pages and hubs, multi-platform) stays as the surfaces these three improve.
 
 ---
 
-## 4. User Journeys
+## 3. Who it is for
 
-### First visit: Discover browser
-Opens bainluck.com. Scrolls Discover. Sees "Will the Fed cut rates in September? — 62%." Plays Higher/Lower, hits a streak. Taps into a market, sees one blended probability and a movement explanation. Shares a card.
+**Curious people** who follow sports, politics or the news casually and enjoy probability as light entertainment. They want "73% chance" without learning odds or order books.
+
+**They want:** a quick answer to "how likely is that?"; a surprise worth repeating out loud; a fun test of their own sense of things; one number they can trust.
+
+**They do not want:** betting advice or picks; volume, liquidity or order books; a dense professional screen; a forced sign-up; any urging to gamble.
+
+**Accounts.** Nobody needs one to start (590: A). The signed-out product is whole. We ask at the moment there is something to lose: after the first follow, the first finished game or the tenth swipe. An account brings a Discover feed that learns, teams and markets one tap away on every device, and a game record that is kept. The server does not remember a signed-out player (546).
+
+**Where we are.** The product has very few users. That is a freedom to use: try things, put them in front of people, keep what works. Getting and keeping users is now the first priority, and what they do will set the work after that.
+
+---
+
+## 4. Journeys
+
+### The front door: today's game
+
+A person arrives from a link a friend sent, from an advertisement, or by opening the app cold. Any of the three should land on something they understand in seconds.
+
+1. **Play without an account.** The Daily is fifteen cards in three steps: five Easy taps, five Medium picks from four, five Hard sliders. Each card asks for the chance of something real. The reveal shows the world's number, how far off the guess was, and a line of good-natured roasting.
+2. **See how you did.** A score against Pure Luck, a chart of the chance of winning as the game went, and the day's board.
+3. **A reason to return.** Under the curve: "Back tomorrow?" A yes opens a short list: sign in, get the app, challenge a friend (728). For a website player the app comes first, because it can say when tomorrow's game is ready (778: C).
+4. **Bring someone.** The invitation to a friend is the most obvious thing on the result screen (726: C). A friend who plays from the link lands on the sender's board.
+5. **Then the rest of the product.** Things to follow drawn from the cards just played, and Discover as a place to "study" for tomorrow.
+
+The promise behind it, in the owner's words: come play this free game; sign in if you liked it; make an account to see your place on the board, track your numbers over time and get an experience made for you. The work is to deliver on that. The first-run funnel is counted at three doors: the game, a cold open of the app, and an event card sent by a friend (#14563).
+
+Two rules keep the game worth returning to. A player is never shown a card that is not new. And the cards are to be written by the server's own machinery, built to learn from players' ratings; no lane writes them by hand (574: A). Hand-scheduled days were the bridge while the nightly writer proved itself (676: A).
 
 ### The pre-game ritual (the props thesis)
-Before a game he's watching, a fan opens the event page **for the props**. Pregame, the prop set is **the script**: what the world expects tonight — the pitcher's strikeout line, the total, the stars' props, what the game means for the playoff race, plus a fun prop worth saying out loud. During the game, prop **movement vs. the script** tells him how tonight is *different* from expectations — the win probability says who's winning; the props say *what kind of game this is*. After, the script is graded: what hit. This journey is the product's secret sauce and its formatting must be perfect on a phone.
+
+Before a game he is watching, a fan opens the event page **for the props**. Before kickoff the props are **the script**: what the world expects tonight. During the game, movement against the script says how tonight is different: the win chance says who is winning; the props say what kind of game this is. Afterwards the script is graded: what hit. This must read perfectly on a phone.
 
 ### Instant answers
-A user hears a name — a team, a golfer, a bill, a nominee — and types it into search. The right event or market is the first result, as one merged entity (never duplicates), faster than any betting app. Search is the front door to everything.
 
-### Live second screen
-During a tournament or game night, the event/concept page is the second screen: live blended win probability, a fused leaderboard (golf), bout cards (fight night), all state-correct to the minute, with a freshness signal.
+A person hears a name and types it. The right event or market comes first, as one merged thing, faster than a betting app. Four number searches are being built for people who think in chances, not names: close races, around a number, big leads, long shots (775: A, #15578).
 
-**Its named test is the catcher's-son test** — a thirteen-year-old with zero navigation and zero betting literacy opens the app mid-event and can answer *"who's winning, and what's about to happen?"* in ten seconds. Canonical definition (five steps, and why WWE is deliberately the hard case): `docs/strategy-live-context.md` §2. The pre-game ritual test above is Alex before the game; this one is Dexter during it.
+### The live second screen
 
-### Daily return: the digest
-One morning notification: the 3–5 most interesting probabilities today, personalized. (Notifications v1 is the digest ONLY — no movers spam, no streak nags.)
+During a game or a tournament the event page is the second screen: the live blended chance, correct to the minute, with its age shown. **Its test is the catcher's-son test:** a thirteen-year-old who has never used the app opens it mid-event and can answer "who's winning, and what's about to happen?" in ten seconds (`docs/strategy-live-context.md`).
 
-### Compete with friends
-Challenge links, head-to-head accuracy, shared cards — social as a garnish on discovery, not a network.
+### Coming back
+
+A notification when the day's game is ready (the app's morning reminder). A Live Activity for a followed team's game, by itself; a notification only when asked for (525). The morning digest is switched off for everyone but the owner until it is rebuilt (532: A). The daily email is parked and is finished only if players ask for it (741: A, 778: C). One good notification a day beats ten mediocre ones.
+
+### Playing with friends
+
+Showdown: ten cards against someone, on one phone or by a link, with more ways to play on a call and in Messages on the way. A group's own board. A challenge link that carries the day's subjects as half-sentences. Social is a garnish on discovery, never a network.
 
 ---
 
-## 5. Feature Map
+## 5. Feature map
 
-### Discover Feed (`/`, default)
-Ranked stream of the most interesting predictions right now. Higher/Lower game, daily challenges, streaks. LLM hooks (bounded, async) + deterministic explanations (first-page comprehension never depends on the LLM). Market-quality classifier suppresses filler and ladders; diversity caps prevent single-topic floods (scoped by card type — game events are never capped into an empty tab). Bounded personalization; soft dismiss propagation; graceful end-of-feed state. Interestingness scoring blended at capped weight.
+### Discover (the default)
+A ranked stream of the most interesting things right now: single markets, grouped comparisons, movers, collections. Stories are ranked, not markets: a tournament is one story. Deterministic explanations come first; model-written hooks are bounded, asynchronous and never needed to understand page one. Diversity caps are scoped by card type, so a flood is capped and no tab is emptied. A left swipe is a soft downrank, never a dismissal. A first-run pick gives its kind of card up to three of the first ten seats for a week (405: A). New card forms, sets and containers are graded blind before they go public (363: A).
 
-**The interestingness program (chartered 2026-08-24):** Discovery interestingness — what Discover ranks, why, and whether a person who opens the app twice a day sees something worth the second open — becomes the UX program's headline once the calibration disclosure ships. First cycle: measure what Discover actually serves (the demotion and cap rules were tuned for correctness, never for interest), define the interestingness signal with the owner ruling on taste, ship one visible ranking change. The blend weights get calibrated against labeled data (the owner's gold label set, then one Prolific audience-calibration run validating that his taste proxies the audience).
+### Search
+Full-text search across events, concept pages, futures markets and teams. The bar: the right thing, merged, first, fast. The number searches (above) add a second way in.
 
-### Search / Instant Answers
-Full-text-ranked search across events, concepts, futures, and teams. The bar: the right entity, merged, first, fast. Gold-set regression protected by the Flow Sentinel.
+### Sports and event pages
+Tonight's games by league. An event page has the blended win chance as its hero, a chart with the blend prominent and sources faint, the props, related futures markets and the path to a championship. No smoothing: movement is the product. The page's top stays as it is until a design beats it (752).
 
-### Sports Feed (`/sports`) & Event Pages
-Live/upcoming/completed games. Event pages: blended win-probability hero + multi-source chart (prominent blend, faint sources, fixed 0–100 axis, **no smoothing — movement is the product**), market map, player props, related futures, series context, championship path. The props program (script/divergence/graded — §4) is the active build here.
+### Collections ("containers" among ourselves)
+A landing page for one occasion: an awards night, an NFL week, a playoff, an election. A container is dynamically generated, visually diverse and inclusive of related content; ten event cards in a row is not one. Done well, a container is a reason to send a fan a notification. Design: `docs/design/grouping-primitives.md`. Drafted for coming occasions: #12609.
 
-### Event Concepts & Hubs
-Tournament/card/ceremony pages that unify many markets into one surface: golf majors with fused live leaderboards, UFC/boxing fight cards, awards shows, elections. Slug URLs (`/event/<headliner-and-date>`), hub pages per domain, up-link mesh from every market to its concept. Powered by the entity registry + one matching engine (adapters supply grammar; the audit owns truth; the sentinel files gaps).
-
-### Category Pages
-Politics, Entertainment, Economics, Weather (+ Preferences): themed dashboards with cross-source spotlights (a deliberate comparison surface), threshold-group heatmaps, TMDB/poster enrichment.
+### Category pages
+Politics, entertainment, economics, weather: themed dashboards, each with its own visual forms.
 
 ### My Stuff
-Pins, follows, prediction stats, Your Teams' Odds (one card per team, seasons labeled). Settled events render settled.
+What a person follows and pins. Follow takes one tap. A reader who follows something opens the app on My Stuff; a reader with nothing opens on Discover (295: A).
 
-### Calibration Report (`/calibration`)
-The public trust engine: honest reliability curves across ~890K priced resolved outcomes (the meter, `GET /api/calibration`, is the count — never prose), per-source and per-category, with per-bucket sample counts, confidence intervals, small-bucket suppression, click-through examples, a corrections log, and a well-traded default with a skeptic's toggle.
+### Oddly Fun: the games
+The Daily (section 4). The Rodeo: sliders one after another; stay within 20 points of the world's number and the run goes on; your handicap is your average miss. Showdown: ten cards, closest guess takes each. Every game is open to someone not signed in (748: A). A finished game is kept (470: A). The day's public board lists every finished game under an assigned name (744: A). On the website the games live at `/guess`; in the app, on the Play tab.
 
-**The August 2026 honesty program (status dated 2026-08-24):** the headline number was discovered to include hindsight — legs priced after their outcome was knowable. The whole-market fold repair takes the full-population number from **3.72pp to ~1.74pp**, and the attended apply is staged behind its deployment gates. Alongside it ships the display-honesty ruling (Option C): pooled categories keep their pooled, traded-only number but **name the fold** — the member list expands to the complete list, with published-vs-unpublished members distinguished and the API's own figure quoted as an anchor. Thin cells (n≤2) are reported but cannot alone flip the agreement gate (min-n floor). The closing report for any calibration apply must quote **both population pairs** — full-population truth and the rendered cohort — because the page's traded-only cohort already hides part of the story. House methodology unchanged: **assume our bug, never "the market was wrong"** (weather healed 7.0 → 1.7pp by fixing OUR capture; the soccer mid-band anomaly is under the same discipline, re-test ~09-01).
+### Calibration (`/calibration`)
+The public trust engine: reliability curves over every graded outcome, by source and by category, with sample counts, confidence intervals, small-bucket suppression, examples to click through and a corrections log. The meter is `GET /api/calibration`; prose never repeats its counts. House method: **assume our bug**. A miscalibrated curve is our capture, linkage or grading error until proven otherwise. Methodology and its history: `docs/calibration-methodology-ledger.md`.
 
-### Games & Social
-Higher/Lower, daily challenges, friend challenges, prediction stats.
+### Evals (`/evals`)
+What we have to be good at, how we know, and the number today (priority 2).
 
-### Platforms (P7 posture)
-- **iPhone app** — the primary consumption target; App Store re-submission gated on the owner's dogfood + calibration credibility (the burn-down is triaged: open cells, one known mechanism, the rest ruled noise).
-- **Web** — full experience + the debugging/admin surface.
-- **Apple Watch** — exists today; top-priority secondary surface: glanceable followed teams/events + a 3-card "cocktail banter" mini-Discover fed by the digest's selection pipeline. Complication ships when the widget target is wired.
-- **iPad / macOS** — near-term parity that never feels second-class (shared SwiftUI codebase; payload-v2 keeps display semantics server-side so all platforms heal together); each gets a truly-great pass post-iPhone-bar (iPad: multi-column second screen; Mac: menu-bar glance + keyboard-first search).
-- **Morning digest** — email today; push v1 = the same brief, opt-in. (Push infrastructure caveat, 2026-08-24: iOS device tokens have never been registered in production — the client-side path is under live diagnosis; the digest's push v1 waits on it.)
+### Platforms
+- **iPhone:** the main way in. Version 1.1 carries the games. Live Activities, game alerts and a choice of app icons are in.
+- **Website:** the whole product, the games' shareable front door, and the admin surface.
+- **Apple Watch:** an app for a glance at the games you follow.
+- **iPad and Mac:** the same code; each gets its own pass later.
+- **Where Apple offers a standard piece, we use it** (87: A): Safari's Smart App Banner and Live Activities today, SharePlay next.
 
-### Admin (the operator's cockpit)
-`/admin` opens with health tiles (green/amber/red with tracked-issue badges), a "Waiting on you" queue of genuinely-human asks, an inline eval/grading queue (Rapid mode: 25 keystrokes per 25-item gold-set batch, with undo), autopilot beat tiles, and deep pages behind each tile. The operator's judgment is spent on ship gates and taste calls — detection belongs to sentinels.
-
----
-
-## 6. Data Architecture (summary; detail in `docs/architecture-reference.md`)
-
-Sources: The Odds API (~$119/mo), Kalshi, Polymarket, ESPN, StatPal (~$99/mo), DataGolf (~$30/mo), MLB Stats API, TMDB, Pexels, OpenAI (~$10/mo), Wikipedia (person images).
-
-Core subsystems: **Event Registry** (find-or-create cascade; an id-less claim never absorbs — ruling 048; provider id anchor channel `event_provider_anchors` under construction); **Entity Registry + one matching engine** (canonical entities/aliases; source adapters supply grammar; shadow-mode cutovers earn production per link type); **Probability Aggregation** (weighted median with staleness decay; hand-set priors honestly labeled as such, with a fitted-skill replacement harness specified that ships only if it beats them out-of-time); **Market Grouping** (`group_id` powers dedup, cross-source, calibration); **Feed Ranking** (candidate pools + quality classifier + caps + bounded personalization + replay harness); **Quota Guard** (three-mode circuit breaker); **Backfill Autopilot** (beat-scheduled, budget-guarded, idempotent, with observability).
-
-**Settlement truth capture (program added 2026-08):** provider retention is measured, not assumed — Kalshi market data purges at ≥74/<86 days (event shells survive; Polymarket bulk shows no cliff), so settlement evidence is captured into `settlement_captures` on a planning horizon of 66 days, Kalshi-first weekly sweeps, budgeted against an independently re-derived at-risk census. A capture missed past the cliff is permanently unverifiable; the calendar is therefore a hard wall, not a preference.
-
-Quality machinery: four-layer matching audit (L1 existence, L2 market→event, L3 futures surfacing, L4 completeness — target 100%); grid accuracy (Grid Sentinel verdicts: RED means REAL); feed-quality audit (boring-rate@20 = 0, explanation-coverage 20/20); **Flow Sentinel** (nightly user-flow regression w/ auto-filed evidence packs); **Calibration Sentinel** (cohort mining → auto-filed issues); independent certification of high-consequence changes (the fix's author never runs its cert); the dogfood loop (owner phone sessions → evidence-packed P0s, often same-day fixed).
+### Admin
+Health tiles, the grading and labeling pages, and deep pages behind each. Detection belongs to sentinels; the owner's judgment is spent on taste and on what ships.
 
 ---
 
-## 7. Metrics
+## 6. Data and machinery (summary; detail in `docs/architecture-reference.md`)
 
-**North Star:** daily active users engaging with predictions (a guess, a detail-page open, or a challenge completion).
+**Sources:** sportsbooks through The Odds API; Kalshi and Polymarket; ESPN; StatPal; DataGolf; the MLB Stats API; TMDB, Pexels and Wikipedia for pictures.
 
-**Engagement:** guesses/session (3+), challenge completion, streak retention, card CTR, share rate, weekly return, digest open rate (when push ships).
+**Core pieces.** The **event registry** finds or creates one event per real thing; a claim with no id never absorbs another (ruling 048). The **entity registry** and one matching engine tie markets to events. **Aggregation** is a weighted median with staleness decay and a per-source cap; the weights are hand-set and labeled as such, with a fitted replacement specified in `docs/aggregation-weighting-methodology.md`. **Feed ranking** has candidate pools, a quality classifier, caps and bounded personalization. The **live path** shows a new number on an open screen when it arrives, before it is stored, and is never switched off. The **game's machinery** drafts each night's cards, has a second model judge them, keeps spares, and keeps a stand-in set behind them so that a day is never an error. **Content Understanding** profiles what each market is about and links its people, teams and places to known things.
 
-**Reliability & data quality (values dated 2026-08-24):**
-- Flow Sentinel: green nights (target: file-nothing ≥ 6/7)
-- Matching: L1–L4 at 100% on audit; duplicate events: 0 (sentinel-guarded)
-- Calibration: full-population honest number lands at ~1.74pp when the hindsight apply completes (from 3.72pp); rendered traded-only cohort ~1.36pp; every apply's closing report quotes both pairs; corrections logged publicly
-- Latency: the four tab first-load p50s (Discover / Sports / Browse / My Stuff) + cold search p50 open every latency report with deltas (ruling 137); warm numbers never lead. Standing target = whichever cold path the current baseline table shows as largest
-- Backfill SLA: ≥95% of post-Jul-2 resolved outcomes priced, vs the *recoverable* denominator; per-source density (≥15 pts poly/DataGolf; cadence-honest bar for Kalshi)
-- Settlement capture: every Kalshi sweep runs before its bucket's retention wall; missed-wall rows are reported as permanently lost, never silently dropped
-- No-embarrassing-charts: % of user-visible charts ≥1 pt/open-hour (candlestick scoreboard)
-- The Kalshi-free fortnight: 0/14 days logged (starts when the phone build stabilizes)
-- Strangers reached: reported weekly on the Monday scoreboard; "not yet measurable" is printed, never omitted, until the GA4 tripwire ships (#454)
+**Truth capture.** A venue's own retention is measured, not assumed, and settlement evidence is captured before it expires (`app/utils/kalshi_retention.py`).
+
+**Quality machinery.** The matching audit in four layers; sentinels that file issues with evidence (RED means REAL); guard tests for every fixed class of bug; independent review of every Tier B change by the installed review; a blind judge for the things only taste can grade.
 
 ---
 
-## 8. Product Principles
+## 7. Measures
 
-1. **Probability-first, visual-first** — percentages and charts, never odds formats.
-2. **The blend is the product** — one number per question; divergence is our bug to fix, not the user's puzzle to solve.
-3. **Movement is the product** — no chart smoothing, ever; fixed 0–100 axis; a jagged line that's true beats a smooth one that lies. Movement explanations ship only when the *cause* is explainable.
-4. **Discovery-first** — surface what users didn't know to look for.
-5. **No gambling language, no enticements** — no volume, no liquidity, no "best bets." Ever.
-6. **Settled means settled** — resolved things look resolved everywhere, immediately.
-7. **Assume our bug** — a miscalibrated curve or diverging source is our capture/linkage/grading error until exhaustively proven otherwise.
-8. **Detection by machines, judgment by humans** — sentinels find and file; the owner's eyeball is the ship gate, never the smoke detector.
-9. **Transparency builds the brand** — public calibration, public corrections, source attribution, and public docs that invite the skeptic's own verification commands.
-10. **Respect attention** — one good notification a day beats ten mediocre ones; no forced auth.
-11. **A number a reader cannot reconstruct is not honest yet** — every rendered figure exists on a nameable axis, and where the page pools or filters, it says so on-screen (the Option-C disclosure standard).
+Numbers live on their meters, not here. Traffic is reported as shares and ratios, never as whole counts.
 
----
-
-## 9. Non-Goals
-
-Bain Luck is **NOT**: a sportsbook or betting interface; a trading platform; a pick-selling service; a stats terminal for professionals; a social network. It displays information, never transactions. Betting markets are an *input* for computing probabilities — never a call to action.
+| Priority | Measure | Meter |
+|---|---|---|
+| Floor | Served commit and health; a day's games all present; the Daily served every day | `/api/health`, the sentinels, #12619 |
+| Floor | Felt speed on the cold paths (section 2) | the timing store; `/evals` once drawn |
+| 1 · Users | The funnel by door: arrived, first card, finished Easy, finished all fifteen, back the next day, invitation sent | the server's anonymous counter (`/api/admin/funnel-summary`, read through `tools/admin/readonly_read.py`), #14563 |
+| 1 · Users | Of those asked how they want to be told about tomorrow: app, email or not at all | the same counter (#15585, #15588) |
+| 1 · Users | Thumbs on cards and faces on roasts, by who wrote the night's set | `/api/guess/admin/quality`, #12619 |
+| 2 · Evals | Eight areas, each with a dated number or "not measured yet" | `/evals`, #14083 |
+| 3 · Content Understanding | Share of markets linked to a known person, team or place; the wrong-link rate on a blind sample; the sealed exam's score | #13897, #13898 |
+| Truth | Calibration by source and category | `/calibration`, `GET /api/calibration` |
+| Matching | The four audit layers at their bars; duplicate events at zero | `backend/scripts/audit_matching_quality.py` |
 
 ---
 
-## 10. Tech Stack
+## 8. Principles
+
+1. **Probability first, visual first.** Percentages and charts, never odds formats.
+2. **The blend is the product.** One number per outcome.
+3. **Movement is the product.** No smoothing, a fixed 0 to 100 axis. A jagged line that is true beats a smooth one that lies.
+4. **Discovery first.** Surface what people did not know to look for.
+5. **No gambling language and no enticements.** No volume, no liquidity, no "best bets".
+6. **Settled means settled.** A finished thing looks finished everywhere, at once.
+7. **Assume our bug.**
+8. **Machines detect; people judge.** A sentinel finds and files. The owner's eye is the ship gate, never the smoke detector.
+9. **Transparency builds the brand.** Public calibration, public corrections, public evals, and documents that invite a skeptic's own check.
+10. **Show value before asking for anything.** No sign-in wall; the ask comes when there is something to lose.
+11. **Never thirsty.** A streak, a reminder or an invitation earns its place by being fun or useful.
+12. **A number a reader cannot reconstruct is not honest yet.** Where a page pools or filters, it says so on screen.
+13. **Built by machinery, improved by use.** Cards, groupings and collections are generated, graded and learned from. The aim is that nothing a reader sees depends on someone writing it by hand each day.
+14. **PREQ.** Performance, reliability, efficiency and quality: a fix for one does not cost the others.
+
+---
+
+## 9. Non-goals
+
+Bain Luck is **not** a sportsbook or betting interface, a trading platform, a pick-selling service, a terminal for professionals, or a social network. It shows information and never a transaction. Betting markets are an input to a probability, never a call to action.
+
+---
+
+## 10. Tech stack
 
 | Component | Technology | Hosting |
-|-----------|------------|---------|
-| Backend API | FastAPI (Python 3.11+), ~19,000 tests | Heroku |
+|---|---|---|
+| Server | FastAPI (Python 3.11+) | Heroku |
 | Database | PostgreSQL | Heroku Postgres |
-| Task Queue | Celery + Redis (realtime + background workers) | Heroku Redis |
-| Web | Next.js 14 | Vercel |
-| iOS / iPadOS / macOS / watchOS | SwiftUI shared codebase (~142 Swift files incl. watch + widget targets) | TestFlight / direct |
-| Auth | Firebase Auth (Google + Apple) | Google Cloud |
-| Analytics / Errors | GA4 + Firebase / Sentry | — |
-| LLM | GPT-4o-mini (bounded enrichment + advisory evals) | OpenAI |
+| Task queue | Celery and Redis | Heroku Redis |
+| Website | Next.js 14 | Vercel |
+| iPhone, iPad, Mac, Watch | SwiftUI, one shared codebase | The App Store; builds through Xcode Cloud |
+| Sign-in | Firebase Auth (Apple and Google) | Google Cloud |
+| Analytics and errors | GA4, with consent; an anonymous first-party counter; Sentry; Better Stack | |
+| Models | Bounded, asynchronous enrichment and the nightly card writers. Never inside `GET /api/feed` | |
 
-CI on every push: backend pytest + frontend build (ESLint gate) + typecheck ratchet, serialized Heroku deploy. Ops runs on Operating Model v4: three program worktrees (ux, latency, calibration) + a single-writer Integrator holding the lane lock for every master push + a triage lane + independent certification windows, coordinated through the `.claude/handoff/` bus (`.claude/handoff/README.md`, `DAILY-OPERATIONS.md`).
+One branch and one pull request per change. CI is the only integrator, and master deploys by itself. The working rules are in `CLAUDE.md`; who does what is in [`START-HERE.md`](START-HERE.md).
 
 ---
 
-## 11. Reference Docs
+## 11. Reference documents
 
 | Document | Purpose |
-|----------|---------|
-| [GitHub Issues](https://github.com/alexander-bain/bainluck/issues) | The only source of priority and status |
-| `docs/PRODUCT-BRAIN.md` | Standing rulings and the reasoning behind them |
-| `docs/doctrine.md` | General clauses lifted out of rulings |
-| `DAILY-OPERATIONS.md` (repo root) | The owner's runbook for the operating model |
-| `docs/architecture-reference.md` | System design detail |
-| `docs/feature-reference.md` / `completed-features.md` | Feature detail / shipped log |
-| `docs/gotchas-reference.md` | The full hard-won gotcha catalog |
-| `docs/design-system.md` | Visual language incl. the settled-state system |
-| `docs/hill-climb-guide.md` / `quality-audit.md` | Measurement playbooks |
-| `docs/strategy-instant-answers.md` | The search program |
-| `docs/aggregation-weighting-methodology.md` | How the hand-set priors get replaced, honestly |
+|---|---|
+| NOW, issue #11852 | The only priority list |
+| [`START-HERE.md`](START-HERE.md) | The map for a new person or agent |
+| [`STANDING-DECISIONS.md`](STANDING-DECISIONS.md) | The owner's decisions since November 2026, by subject |
+| [`PRODUCT-BRAIN.md`](PRODUCT-BRAIN.md), `docs/rulings/`, [`doctrine.md`](doctrine.md) | Earlier rulings and the reasoning behind them |
+| [`architecture-reference.md`](architecture-reference.md) | System design |
+| [`feature-reference.md`](feature-reference.md), [`completed-features.md`](completed-features.md) | Feature detail and the shipped log |
+| [`gotchas-reference.md`](gotchas-reference.md), [`lessons.md`](lessons.md) | Pitfalls and lessons |
+| [`design-system.md`](design-system.md), `docs/design/grouping-primitives.md` | Visual language; how groupings and collections are built |
+| [`strategy-instant-answers.md`](strategy-instant-answers.md), [`strategy-live-context.md`](strategy-live-context.md) | The search program; the live second screen |
+| [`aggregation-weighting-methodology.md`](aggregation-weighting-methodology.md) | How the hand-set weights get replaced, honestly |

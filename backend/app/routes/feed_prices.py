@@ -81,7 +81,7 @@ def _public(item):
 
 
 async def _event_cards(db, ids, now):
-    from app.routes.feed import _score_events, enrich_event_team_data
+    from app.routes.feed import _attach_feed_venue_settlement, _score_events, enrich_event_team_data
     from app.utils.unified_game_read import load_unified_game_reads
 
     rows = (await db.execute(
@@ -151,6 +151,11 @@ async def _event_cards(db, ids, now):
             else "withheld"
         )
     await enrich_event_team_data(db, items)
+    await _attach_feed_venue_settlement(db, items, now)
+    for item in items:
+        data = item["data"]
+        if data.get("venue_settled") is True:
+            dispositions[f"event-{data['id']}"] = "updated"
     return items, dispositions
 
 

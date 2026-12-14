@@ -7,6 +7,7 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 import ResultsMoreWaysPanel from "@/app/guess/ResultsMoreWaysPanel";
+import SignedInStatsPanel from "@/app/guess/SignedInStatsPanel";
 import RodeoPage from "@/app/guess/rodeo/page";
 import ShowdownPage from "@/app/guess/showdown/page";
 import type { RodeoCard } from "@/lib/guess/rodeo";
@@ -242,10 +243,27 @@ describe("#15369 Rows 2 & 3 (Decision 748: A): Rodeo and Showdown open signed ou
     expect(JSON.parse(saves[0].body).game_kind).toBe("showdown");
   });
 
-  it("ResultsMoreWaysPanel links both games when signed out without claiming sign-in is needed to play", async () => {
+  it("ResultsMoreWaysPanel links both games and SignedInStatsPanel signedOutAsk uses the set possessive without claiming sign-in is needed to play", async () => {
     await act(async () => {
       root = createRoot(host);
-      root.render(<ResultsMoreWaysPanel />);
+      root.render(
+        <>
+          <ResultsMoreWaysPanel />
+          <SignedInStatsPanel
+            isAuthenticated={false}
+            stats={null}
+            loading={false}
+            error={null}
+            signedOutAsk={{
+              visible: true,
+              dayPossessive: "today's",
+              authError: null,
+              onApple: jest.fn(),
+              onGoogle: jest.fn(),
+            }}
+          />
+        </>,
+      );
     });
     await flushUi();
 
@@ -260,7 +278,21 @@ describe("#15369 Rows 2 & 3 (Decision 748: A): Rodeo and Showdown open signed ou
 
     // Earlier day edition uses the non-today possessive instead of "today's" (#14822 finding 7).
     await act(async () => {
-      root!.render(<ResultsMoreWaysPanel dayPossessive="this game's" />);
+      root!.render(
+        <SignedInStatsPanel
+          isAuthenticated={false}
+          stats={null}
+          loading={false}
+          error={null}
+          signedOutAsk={{
+            visible: true,
+            dayPossessive: "this game's",
+            authError: null,
+            onApple: jest.fn(),
+            onGoogle: jest.fn(),
+          }}
+        />,
+      );
     });
     await flushUi();
     const datedProfileLine =

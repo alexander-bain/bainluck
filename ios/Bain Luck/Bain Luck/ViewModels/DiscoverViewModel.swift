@@ -399,6 +399,9 @@ final class DiscoverViewModel: ObservableObject {
 
     private var nextOffset = 0
     private let client: DiscoverFeedProviding
+    /// Wall clock injectable so launch-freshness and background-return tests run without sleeping.
+    private let now: @Sendable () -> Date
+    private var backgroundedAt: Date?
     /// Read seam for the last-good disk cache (#1465). Nil in tests that only
     /// exercise pagination so those stay hermetic and network-only.
     private let lastGood: DiscoverLastGoodReading?
@@ -502,6 +505,13 @@ final class DiscoverViewModel: ObservableObject {
     private var priceTickTask: Task<Void, Never>?
     private var priceRequestPending = false
     private var acceptedPriceCards: [String: FeedItem] = [:]
+    /// Call 314 Part 2 / Call 320: item IDs for painted cards kept in seat when absent from fresh `/api/feed`.
+    @Published private(set) var absentSeatedItemIds: Set<String> = []
+    private var absentWithheldMarketIDs: Set<Int> = []
+    private var absentRetryMarketIDs: Set<Int> = []
+    private var deferredAbsentMarketIDs: Set<Int> = []
+    private var absentVerificationTask: Task<Void, Never>?
+    private let absentPriceTimeout: TimeInterval
     private var priceReadSequence = 0
     private var priceReadPacer = DiscoverPriceReadPacer()
     private var priceEpochs: [String: Double] = [:]
@@ -551,6 +561,21 @@ final class DiscoverViewModel: ObservableObject {
         if visible { visiblePriceCards[owner] = DiscoverPriceRefresh.leaves(cards) }
         else { visiblePriceCards.removeValue(forKey: owner) }
         reconcilePriceSubscriptions()
+        if visible && !deferredAbsentMarketIDs.isEmpty {
+            let newlyVisibleDeferred = Array(Set(
+                visiblePriceLeaves.compactMap { leaf -> Int? in
+                    guard let mid = leaf.futures?.id, deferredAbsentMarketIDs.contains(mid) else { return nil }
+                    return mid
+                }
+            )).sorted()
+            if !newlyVisibleDeferred.isEmpty {
+                deferredAbsentMarketIDs.subtract(newlyVisibleDeferred)
+                let gen = loadGeneration
+                Task { @MainActor [weak self] in
+                    await self?.verifyAbsentPaintedMarkets(newlyVisibleDeferred, generation: gen)
+                }
+            }
+        }
     }
 
     @MainActor
@@ -654,6 +679,13 @@ final class DiscoverViewModel: ObservableObject {
                     self.reconcilePriceSubscriptions()
                     self.requestPriceRefresh()
                 }
+                if !self.absentRetryMarketIDs.isEmpty, !self.loading, !self.loadingMore {
+                    let retryIDs = Array(self.absentRetryMarketIDs).sorted()
+                    let gen = self.loadGeneration
+                    Task { @MainActor [weak self] in
+                        await self?.verifyAbsentPaintedMarkets(retryIDs, generation: gen)
+                    }
+                }
             }
         }
     }
@@ -662,7 +694,10 @@ final class DiscoverViewModel: ObservableObject {
     private func visibleOpenMarketIDs(from leaves: [FeedItem]? = nil) -> [Int] {
         let source = leaves ?? visiblePriceLeaves
         return Array(Set(source.compactMap { item -> Int? in
-            guard let market = item.futures, !DiscoverPriceRefresh.marketIsResolved(market) else { return nil }
+            guard let market = item.futures,
+                  !DiscoverPriceRefresh.marketIsResolved(market),
+                  market.probabilityWithheld != true,
+                  !absentWithheldMarketIDs.contains(market.id) else { return nil }
             return market.id
         })).sorted()
     }
@@ -676,7 +711,10 @@ final class DiscoverViewModel: ObservableObject {
         var combined = Set(visibleMarkets)
         if combined.count < 50 {
             for item in DiscoverPriceRefresh.leaves(items) {
-                guard let market = item.futures, !DiscoverPriceRefresh.marketIsResolved(market) else { continue }
+                guard let market = item.futures,
+                      !DiscoverPriceRefresh.marketIsResolved(market),
+                      market.probabilityWithheld != true,
+                      !absentWithheldMarketIDs.contains(market.id) else { continue }
                 combined.insert(market.id)
                 if combined.count >= 50 { break }
             }
@@ -841,7 +879,9 @@ final class DiscoverViewModel: ObservableObject {
         // Ignore previews for markets subscribed on the shared deck stream but currently off screen:
         // keeps `seq` gating aligned with `visiblePriceLeaves` until the card scrolls into view.
         let visibleMarketIDs = Set(visibleOpenMarketIDs())
-        guard visibleMarketIDs.contains(frame.marketId), marketPriceIDs.contains(frame.marketId) else { return }
+        guard visibleMarketIDs.contains(frame.marketId),
+              marketPriceIDs.contains(frame.marketId),
+              !absentWithheldMarketIDs.contains(frame.marketId) else { return }
         let next = DiscoverMarketPreview.apply(marketPreviewStates, frame, receivedAt: previewNow())
         guard next != marketPreviewStates else { return }
         marketPreviewStates = next
@@ -907,6 +947,17 @@ final class DiscoverViewModel: ObservableObject {
     @MainActor
     func refreshPricesInPlace() async {
         guard let priceClient, priceDeliveryActive, !loading, !loadingMore else { return }
+        if !absentRetryMarketIDs.isEmpty || !deferredAbsentMarketIDs.isEmpty {
+            let visibleDeferred = visiblePriceLeaves.compactMap { leaf -> Int? in
+                guard let mid = leaf.futures?.id, deferredAbsentMarketIDs.contains(mid) else { return nil }
+                return mid
+            }
+            let absentCheckIDs = Array(absentRetryMarketIDs.union(visibleDeferred)).sorted()
+            if !absentCheckIDs.isEmpty {
+                deferredAbsentMarketIDs.subtract(absentCheckIDs)
+                await verifyAbsentPaintedMarkets(absentCheckIDs, generation: loadGeneration)
+            }
+        }
         priceReadSequence += 1
         let sequence = priceReadSequence
         let generation = priceDeliveryGeneration
@@ -961,12 +1012,88 @@ final class DiscoverViewModel: ObservableObject {
         }
     }
 
+    /// Call 314 Part 2 / Call 320: asks `/api/feed/price-cards` for painted market
+    /// cards omitted from a fresh `/api/feed` answer without blocking `load()`.
+    @MainActor
+    private func verifyAbsentPaintedMarkets(_ marketIDs: [Int], generation: Int) async {
+        guard !marketIDs.isEmpty, let priceClient, generation == loadGeneration else { return }
+        var didMutate = false
+        for start in stride(from: 0, to: marketIDs.count, by: 50) {
+            guard generation == loadGeneration, !Task.isCancelled else { return }
+            let batch = Array(marketIDs[start..<min(start + 50, marketIDs.count)])
+            let batchSet = Set(batch)
+            if let response = await fetchAbsentPriceCardsWithTimeout(priceClient: priceClient, marketIds: batch) {
+                guard generation == loadGeneration, !Task.isCancelled else { return }
+                let resolution = DiscoverPriceRefresh.applyAbsentResolution(
+                    response,
+                    queriedMarketIDs: batchSet,
+                    to: items,
+                    accepted: &acceptedPriceCards,
+                    epochs: &priceEpochs,
+                    fences: &priceFences
+                )
+                items = resolution.items
+                absentWithheldMarketIDs.subtract(resolution.resolvedIDs)
+                absentRetryMarketIDs.subtract(resolution.resolvedIDs)
+                deferredAbsentMarketIDs.subtract(resolution.resolvedIDs)
+                absentWithheldMarketIDs.formUnion(resolution.terminallyWithheldIDs)
+                absentRetryMarketIDs.subtract(resolution.terminallyWithheldIDs)
+                deferredAbsentMarketIDs.subtract(resolution.terminallyWithheldIDs)
+                if !resolution.terminallyWithheldIDs.isEmpty {
+                    dropMarketPreviews(Array(resolution.terminallyWithheldIDs))
+                }
+                didMutate = true
+            } else {
+                guard generation == loadGeneration, !Task.isCancelled else { return }
+                for mid in batchSet {
+                    let key = "futures-\(mid)"
+                    acceptedPriceCards.removeValue(forKey: key)
+                    priceEpochs.removeValue(forKey: key)
+                    priceFences.removeValue(forKey: key)
+                }
+                dropMarketPreviews(batch)
+                items = DiscoverPriceRefresh.withholdingProbabilities(forMarketIDs: batchSet, in: items)
+                absentWithheldMarketIDs.formUnion(batchSet)
+                absentRetryMarketIDs.formUnion(batchSet)
+                deferredAbsentMarketIDs.subtract(batchSet)
+                didMutate = true
+            }
+        }
+        if didMutate && generation == loadGeneration {
+            reconcilePriceSubscriptions()
+        }
+    }
+
+    private func fetchAbsentPriceCardsWithTimeout(
+        priceClient: DiscoverPriceCardsProviding,
+        marketIds: [Int]
+    ) async -> DiscoverPriceCards? {
+        let timeout = max(absentPriceTimeout, 0.01)
+        return await withTaskGroup(of: DiscoverPriceCards??.self) { group in
+            group.addTask {
+                do {
+                    return try await priceClient.fetchDiscoverPriceCards(eventIds: [], marketIds: marketIds)
+                } catch {
+                    return .some(nil)
+                }
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                return .some(nil)
+            }
+            defer { group.cancelAll() }
+            guard let first = await group.next() else { return nil }
+            return first ?? nil
+        }
+    }
+
     init(
         client: DiscoverFeedProviding = APIClient.shared,
         priceClient: DiscoverPriceCardsProviding? = nil,
         makePriceMarketHandle: MarketStreamSubscription.Factory? = nil,
         makePriceEventHandle: (@MainActor (Int) throws -> LiveStreamHandle)? = nil,
         previewNow: (() -> TimeInterval)? = nil,
+        now: (@Sendable () -> Date)? = nil,
         lastGood: DiscoverLastGoodReading? = APIClient.shared,
         telemetry: (@Sendable (DiscoverFeedTelemetry) -> Void)? = { AnalyticsService.trackDiscoverFeedCache($0) },
         retryBudget: TimeInterval = 6,
@@ -976,6 +1103,7 @@ final class DiscoverViewModel: ObservableObject {
         priceTickInterval: TimeInterval = 5,
         liveRefreshInterval: TimeInterval = DiscoverViewModel.liveRefreshInterval,
         marketStreamDebounce: TimeInterval = 1.5,
+        absentPriceTimeout: TimeInterval = 3.0,
         monitorNetworkPath: Bool = true
     ) {
         self.client = client
@@ -983,6 +1111,7 @@ final class DiscoverViewModel: ObservableObject {
         self.makePriceMarketHandle = makePriceMarketHandle
         self.makePriceEventHandle = makePriceEventHandle
         self.previewNow = previewNow ?? { ProcessInfo.processInfo.systemUptime }
+        self.now = now ?? Date.init
         self.lastGood = lastGood
         self.telemetry = telemetry
         self.retryBudget = retryBudget
@@ -992,6 +1121,7 @@ final class DiscoverViewModel: ObservableObject {
         self.priceTickInterval = priceTickInterval
         self.liveRefreshInterval = liveRefreshInterval
         self.marketStreamDebounce = marketStreamDebounce
+        self.absentPriceTimeout = absentPriceTimeout
         self.monitorNetworkPath = monitorNetworkPath
     }
 
@@ -1009,7 +1139,11 @@ final class DiscoverViewModel: ObservableObject {
     ///   set an error" is not "the feed was refreshed" (#7170).
     @discardableResult
     @MainActor
-    func load(isRecoveryAttempt: Bool = false, mayReorder: Bool = true) async -> DiscoverLoadOutcome {
+    func load(
+        isRecoveryAttempt: Bool = false,
+        mayReorder: Bool = true,
+        allowCacheSeed: Bool = true
+    ) async -> DiscoverLoadOutcome {
         // A caller-initiated load owns the feed from here: stop any recovery ladder
         // still counting down behind the error card. If this load also ends with
         // nothing to show, its own terminal schedules a fresh one.
@@ -1053,20 +1187,21 @@ final class DiscoverViewModel: ObservableObject {
         // of blocking on the 9–13s cold `/api/feed` miss (#1459). The view re-runs
         // its `now`-relative eligibility gate on this content, so nothing here
         // extends how long a settled/aged card may survive.
-        if items.isEmpty, seedAdmissible, let lastGood {
-            let t0 = Date()
+        if items.isEmpty, allowCacheSeed, seedAdmissible, let lastGood {
+            let t0 = now()
             let cached = await lastGood.loadLastGoodFeed()
             // A newer load() started while we read the disk cache — its identity
             // owns the feed now; do not seed stale content over it.
             guard generation == loadGeneration else { return .superseded }
-            if let cached {
+            let nowDate = now()
+            if let cached, cached.isFreshForLaunch(now: nowDate) {
                 let renderable = Self.renderable(cached.response.items)
                 if renderable.isEmpty {
                     telemetry?(DiscoverFeedTelemetry(
                         outcome: .cacheMiss, cacheDecodeMs: Self.elapsedMs(since: t0),
                         itemCount: 0))
                 } else {
-                    let mergeStart = Date()
+                    let mergeStart = now()
                     items = DiscoverPriceRefresh.retainingPrices(Self.interleave(renderable), accepted: &acceptedPriceCards, fences: &priceFences)
                     // #4110: record WHICH ordered list this paint is, so the
                     // network response that follows can tell whether it is the
@@ -1102,14 +1237,15 @@ final class DiscoverViewModel: ObservableObject {
                     telemetry?(DiscoverFeedTelemetry(
                         outcome: .cacheHitServed, cacheDecodeMs: Self.elapsedMs(since: t0),
                         itemCount: renderable.count,
-                        cacheAgeSeconds: cached.age(now: Date()),
+                        cacheAgeSeconds: cached.age(now: nowDate),
                         mergeMs: mergeMs,
                         dataReadyMs: Self.elapsedMs(since: loadStart)))
                 }
             } else {
                 telemetry?(DiscoverFeedTelemetry(
                     outcome: .cacheMiss, cacheDecodeMs: Self.elapsedMs(since: t0),
-                    itemCount: 0))
+                    itemCount: 0,
+                    cacheAgeSeconds: cached?.age(now: nowDate)))
             }
         }
 
@@ -1321,6 +1457,7 @@ final class DiscoverViewModel: ObservableObject {
                 // a card the reader was mid-way through could move or vanish the
                 // moment the network answered. Now the server's own edition token
                 // and `mayReorder` decide whether a reorder is legal at all.
+                let absentMarketIDs: [Int]
                 switch DiscoverFeedReconcile.decision(
                     paintedCount: items.count,
                     mayReorder: allowReorder,
@@ -1329,9 +1466,55 @@ final class DiscoverViewModel: ObservableObject {
                 ) {
                 case .repaint:
                     items = DiscoverPriceRefresh.retainingPrices(Self.interleave(renderable, within: seatedSections), accepted: &acceptedPriceCards, fences: &priceFences)
+                    absentMarketIDs = []
+                    absentSeatedItemIds.removeAll()
+                    absentWithheldMarketIDs.removeAll()
+                    absentRetryMarketIDs.removeAll()
+                    deferredAbsentMarketIDs.removeAll()
+                    absentVerificationTask?.cancel(); absentVerificationTask = nil
                 case .reconcile:
-                    items = DiscoverPriceRefresh.retainingPrices(DiscoverFeedReconcile.merge(
-                        painted: items, incoming: renderable, preservePainted: !allowReorder, key: Self.itemKey), accepted: &acceptedPriceCards, fences: &priceFences)
+                    let absentList = !allowReorder
+                        ? DiscoverPriceRefresh.absentPaintedFuturesIDs(painted: items, incoming: renderable)
+                        : []
+                    let merged = DiscoverFeedReconcile.merge(
+                        painted: items, incoming: renderable, preservePainted: !allowReorder, key: Self.itemKey)
+                    items = DiscoverPriceRefresh.retainingPrices(merged, accepted: &acceptedPriceCards, fences: &priceFences)
+                    if !absentList.isEmpty {
+                        let absentSet = Set(absentList)
+                        for topItem in items {
+                            let leaves = DiscoverPriceRefresh.leaves([topItem])
+                            if leaves.contains(where: { leaf in leaf.futures.map { absentSet.contains($0.id) } ?? false }) {
+                                absentSeatedItemIds.insert(Self.itemKey(topItem))
+                            }
+                        }
+                        for mid in absentList {
+                            absentSeatedItemIds.insert("futures-\(mid)")
+                        }
+                        let orderedLeaves = DiscoverPriceRefresh.leaves(items)
+                        let visibleKeySet = Set(visiblePriceLeaves.map(\.id))
+                        let lastVisibleIndex = orderedLeaves.indices.last { visibleKeySet.contains(orderedLeaves[$0].id) }
+                        let immediateCutoff = min(orderedLeaves.count, (lastVisibleIndex ?? -1) + 51)
+                        var immediate: [Int] = []
+                        var deferred = Set<Int>()
+                        var seenImmediate = Set<Int>()
+                        for (idx, leaf) in orderedLeaves.enumerated() {
+                            guard let mid = leaf.futures?.id, absentSet.contains(mid) else { continue }
+                            if idx < immediateCutoff {
+                                if seenImmediate.insert(mid).inserted {
+                                    immediate.append(mid)
+                                    deferred.remove(mid)
+                                }
+                            } else if !seenImmediate.contains(mid) {
+                                deferred.insert(mid)
+                            }
+                        }
+                        absentMarketIDs = immediate
+                        deferredAbsentMarketIDs.formUnion(deferred)
+                        deferredAbsentMarketIDs.subtract(immediate)
+                        absentRetryMarketIDs.subtract(absentSet)
+                    } else {
+                        absentMarketIDs = []
+                    }
                 }
                 if !allowReorder, hadAcceptedSeatedEdition, seating != nil {
                     let continuationBegun = seatedSections.values.contains(.continuation)
@@ -1394,6 +1577,13 @@ final class DiscoverViewModel: ObservableObject {
                     networkMs: Self.elapsedMs(since: netStart), itemCount: items.count,
                     mergeMs: mergeMs,
                     dataReadyMs: seededFromCache ? nil : Self.elapsedMs(since: loadStart)))
+                if !absentMarketIDs.isEmpty {
+                    let targetIDs = absentMarketIDs
+                    absentVerificationTask?.cancel()
+                    absentVerificationTask = Task { @MainActor [weak self] in
+                        await self?.verifyAbsentPaintedMarkets(targetIDs, generation: generation)
+                    }
+                }
                 return .published
             } catch let cancel where Self.isCancellation(cancel) {
                 // Raw OR wrapped cancellation (task teardown, superseded generation,
@@ -1687,30 +1877,70 @@ final class DiscoverViewModel: ObservableObject {
     /// load — its late response is discarded, never overwriting the new identity)
     /// and seeds the new identity's own last-good cache.
     @MainActor
+    func didEnterBackground() {
+        if backgroundedAt == nil {
+            backgroundedAt = now()
+        }
+    }
+
+    /// Call 314 Part 1: returning to foreground after more than 30 minutes away
+    /// reloads Discover as if opened (fresh feed replaces the deck); under 30
+    /// minutes, #11984 holds the painted deck.
+    @MainActor
+    @discardableResult
+    func didBecomeActive() async -> Bool {
+        let departedAt = backgroundedAt
+        backgroundedAt = nil
+        guard let departedAt else { return false }
+        let awaySeconds = now().timeIntervalSince(departedAt)
+        guard awaySeconds > CachedDiscoverFeed.maxLaunchFreshnessSeconds else { return false }
+        _ = await resetDeckAndLoad(clearVisiblePriceCards: false, allowCacheSeed: false)
+        return true
+    }
+
+    @MainActor
     func rebindForIdentityChange() async {
+        _ = await resetDeckAndLoad(clearVisiblePriceCards: true, allowCacheSeed: true)
+    }
+
+    @MainActor
+    private func resetDeckAndLoad(
+        clearVisiblePriceCards: Bool,
+        allowCacheSeed: Bool
+    ) async -> DiscoverLoadOutcome {
         let resumePrices = priceDeliveryActive
         setPriceDeliveryActive(false)
-        acceptedPriceCards = [:]; priceEpochs = [:]; priceFences = [:]; visiblePriceCards = [:]
+        acceptedPriceCards = [:]; priceEpochs = [:]; priceFences = [:]
+        if clearVisiblePriceCards {
+            visiblePriceCards = [:]
+        }
+        absentVerificationTask?.cancel(); absentVerificationTask = nil
+        absentSeatedItemIds = []; absentWithheldMarketIDs = []
+        absentRetryMarketIDs = []; deferredAbsentMarketIDs = []
         items = []
         // #4110: the painted edition belongs to the list being cleared. Leaving
-        // it set would let the next identity's first response compare against
-        // the previous identity's ordering — and an accidental match would
-        // reconcile one account's feed into another's.
+        // it set would let the next response compare against
+        // the previous deck's ordering.
         paintedEdition = nil
         paintedOrderMatchesEdition = true
         acceptedSeatedEdition = nil
         acceptedSeatedStart = nil
+        acceptedSeatedLimit = 50
         seatedSections = [:]
         awaitingEditionReplacement = false
         nextOffset = 0
         hasMore = true
         isShowingCachedContent = false
         refreshFailedShowingCache = false
+        lastPriceRefreshFailed = false
         lastGoodStoredAt = nil
+        hasPublishedNetworkFeed = false
         error = nil
         loading = true
-        await load()
+        updateLivePriceRefreshRunning()
+        let outcome = await load(mayReorder: true, allowCacheSeed: allowCacheSeed)
         if resumePrices { setPriceDeliveryActive(true) }
+        return outcome
     }
 
     /// Cards the feed can actually render, admitted through ONE shared

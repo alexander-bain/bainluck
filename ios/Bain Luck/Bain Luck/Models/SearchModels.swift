@@ -35,6 +35,8 @@ nonisolated struct SearchResponse: Decodable, Sendable {
     /// The stage names are for US, not for the reader: nothing built from this
     /// puts a stage name on screen (notice 34).
     let degraded: [String]?
+    /// #15578 — metadata when `/api/events/search` ran a chance-based number search.
+    let numberSearch: SearchNumberSearchMeta15578?
     /// Optional top-level `collections` producer cards (#9653). The shared
     /// decoder tolerates missing/null lists and isolates malformed siblings.
     let collectionDiscovery: ContainerDiscoveryResponse?
@@ -54,6 +56,7 @@ extension SearchResponse {
         filters = try c.decodeIfPresent(SearchFilters.self, forKey: .filters)
         didYouMean = try c.decodeIfPresent(String.self, forKey: .didYouMean)
         degraded = try c.decodeIfPresent([String].self, forKey: .degraded)
+        numberSearch = try c.decodeIfPresent(SearchNumberSearchMeta15578.self, forKey: .numberSearch)
         // Optional/new collection data must never make an ordinary answer fail.
         // This reads the SAME response envelope; it performs no network request.
         collectionDiscovery = try? ContainerDiscoveryResponse(from: decoder)
@@ -61,8 +64,22 @@ extension SearchResponse {
 
     private enum CodingKeys: String, CodingKey {
         case query, teams, eventConcepts, results, futures, futuresFamilies
-        case pagination, sports, filters, didYouMean, degraded
+        case pagination, sports, filters, didYouMean, degraded, numberSearch
     }
+}
+
+nonisolated struct SearchNumberSearchMeta15578: Decodable, Equatable, Sendable {
+    let kind: String
+    let targetPct: Int?
+    let category: String?
+    let poolLimit: Int?
+}
+
+nonisolated struct SearchFuturesNumberSearch15578: Decodable, Equatable, Sendable {
+    let kind: String
+    let gapPct: Double?
+    let chancePct: Double?
+    let poolLimit: Int?
 }
 
 /// A tournament, ceremony or race the query names, derived server-side from the
@@ -237,6 +254,8 @@ nonisolated struct SearchFuturesMarket: Decodable, Identifiable, Sendable {
     /// #15378: withheld price count and explicit no-recent-probability flag for search rows.
     var pricesWithheld: Int? = nil
     var noRecentProbability: Bool? = nil
+    /// #15578: chance/gap metadata attached by the server's number-search selector.
+    var numberSearch: SearchFuturesNumberSearch15578? = nil
 
     /// #9963: date-ordered search outcomes are a ladder, not a ranked field.
     /// Name the earliest date at or above even, using Discover's existing rule.
@@ -496,6 +515,8 @@ nonisolated struct TypeaheadSuggestion: Decodable, Identifiable, Sendable {
     /// #15378: withheld price count and explicit no-recent-probability flag for search rows.
     var pricesWithheld: Int? = nil
     var noRecentProbability: Bool? = nil
+    /// #15578: chance/gap metadata attached by the server's number-search selector.
+    var numberSearch: SearchFuturesNumberSearch15578? = nil
     /// #10598 — `home_score` / `away_score`, served by `_typeahead_final_score`
     /// (#9226) on a FINISHED event row with both sides reported, and absent
     /// everywhere else. Without them the phone decoded the row and dropped the
