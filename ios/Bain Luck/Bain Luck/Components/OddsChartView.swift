@@ -3047,9 +3047,22 @@ struct OddsChartView: View {
                                   reading: source == Self.primarySource(in: dataPoints) ? endReading : nil)
                     }
                 }
+                .frame(minHeight: (!rail && expectsThreeLineLegendWhileLoading) ? 44 : nil, alignment: .topLeading)
                 .padding(.leading, rail ? 0 : chartTeamGutterWidth)
                 .padding(.top, rail ? 0 : 2)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            } else if !rail && expectsThreeLineLegendWhileLoading {
+                // #14341 — draw-priced game whose history returned a single 2-way
+                // line holds its reserved 3-line legend height instead of jumping -23.3pt.
+                SoccerThreeLineLegendView211A(
+                    homeLabel: homeShort,
+                    awayLabel: awayShort,
+                    homeColor: teamColors?.home ?? .blue,
+                    awayColor: teamColors?.away ?? .red,
+                    rail: false
+                )
+                .hidden()
+                .accessibilityHidden(true)
             }
         }
         }
