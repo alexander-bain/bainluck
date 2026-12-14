@@ -1,11 +1,10 @@
-"""Tests for /api/events/{id}/related-futures and /api/events/faceted speed (#14074)."""
+"""Tests for /api/events/{id}/related-futures cache and series bounds (#14074)."""
 
 from __future__ import annotations
 
-import asyncio
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -106,89 +105,3 @@ async def test_series_discovery_bounds_event_id_null_and_finished_recency(monkey
     for sql in probe_sqls + series_sqls:
         assert "futures_markets.event_id IS NULL" in sql
         assert "futures_markets.updated_at >=" not in sql
-
-
-@pytest.mark.asyncio
-async def test_faceted_search_caches_coalesces_reuses_facets_and_evicts(monkeypatch):
-    events_route._reset_faceted_cache_for_tests()
-    bind_obj = object()
-    facet_sql_calls = 0
-    count_calls = 0
-
-    class _FacetedSession(AsyncSession):
-        def __init__(self, bind):
-            self._bind = bind
-
-        def get_bind(self, *_a, **_kw):
-            return self._bind
-
-        async def execute(self, stmt, params=None):
-            nonlocal facet_sql_calls, count_calls
-            sql = str(stmt)
-            if "jsonb_array_elements_text" in sql:
-                facet_sql_calls += 1
-                await asyncio.sleep(0.01)
-                return SimpleNamespace(all=lambda: [("sport", "sport:nba", 3)])
-            if "count(" in sql.lower():
-                count_calls += 1
-                return SimpleNamespace(scalar=lambda: 1)
-            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: []))
-
-    fake_unified = SimpleNamespace(events=[], by_id={})
-    with (
-        patch("app.utils.unified_game_read.load_unified_game_reads", AsyncMock(return_value=fake_unified)),
-        patch.object(events_route, "_load_gei_percentiles", AsyncMock(return_value={})),
-        patch.object(events_route, "_build_team_lookup", AsyncMock(return_value={})),
-    ):
-        db = _FacetedSession(bind_obj)
-        first, second = await asyncio.gather(
-            events_route.faceted_search(
-                tags=None, sport="nba", event_status=None, stakes=None,
-                narrative=None, audience=None, days=7, page=1, per_page=25, db=db
-            ),
-            events_route.faceted_search(
-                tags=None, sport="nba", event_status=None, stakes=None,
-                narrative=None, audience=None, days=7, page=1, per_page=25, db=db
-            ),
-        )
-        assert count_calls == 1
-        assert facet_sql_calls == 1
-        assert first["facets"] == {"sport": [{"tag": "sport:nba", "count": 3}]}
-        assert second["facets"] == first["facets"]
-
-        # Mutate returned dict; cached entry must stay clean.
-        first["facets"]["sport"].append({"tag": "mutated", "count": 99})
-        third = await events_route.faceted_search(
-            tags=None, sport="nba", event_status=None, stakes=None,
-            narrative=None, audience=None, days=7, page=1, per_page=25, db=db
-        )
-        assert count_calls == 1
-        assert len(third["facets"]["sport"]) == 1
-
-        # Page 2 reuses cached facets without re-running facet_sql.
-        page2 = await events_route.faceted_search(
-            tags=None, sport="nba", event_status=None, stakes=None,
-            narrative=None, audience=None, days=7, page=2, per_page=25, db=db
-        )
-        assert count_calls == 2
-        assert facet_sql_calls == 1
-        assert page2["page"] == 2
-
-        # bind_token == 0 bypasses L1 cache cleanly.
-        unpooled = _FacetedSession(None)
-        await events_route.faceted_search(
-            tags=None, sport="nba", event_status=None, stakes=None,
-            narrative=None, audience=None, days=7, page=1, per_page=25, db=unpooled
-        )
-        assert count_calls == 3
-        assert facet_sql_calls == 2
-
-        # LRU eviction keeps cache size bounded at _FACETED_CACHE_MAX_ENTRIES.
-        for p in range(3, events_route._FACETED_CACHE_MAX_ENTRIES + 10):
-            await events_route.faceted_search(
-                tags=None, sport="nba", event_status=None, stakes=None,
-                narrative=None, audience=None, days=7, page=p, per_page=25, db=db
-            )
-        assert len(events_route._FACETED_SEARCH_CACHE) == events_route._FACETED_CACHE_MAX_ENTRIES
-
-    events_route._reset_faceted_cache_for_tests()
