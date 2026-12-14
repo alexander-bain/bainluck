@@ -241,7 +241,7 @@ async def test_opening_quote_validity_caches_resolved_untimed_not_missing_open()
     FuturesOutcome.__table__.create(engine)
     FuturesOddsSnapshot.__table__.create(engine)
 
-    t_snap = datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc)
+    t_snap = datetime(2024, 6, 15, 12, 0, tzinfo=timezone.utc)
     with Session(engine) as s:
         s.execute(
             sa.insert(FuturesOutcome).values(
