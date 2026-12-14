@@ -204,9 +204,22 @@ function UnifiedLabelSession() {
         setExampleIdx(0);
         setExamplePick(null);
         setItemIdx(0);
-        if (targetStage === "batch" && detail.items.length === 0) {
+        if (
+          targetStage === "batch" &&
+          detail.items.length === 0
+        ) {
           setStage("summary");
           await loadSummary(detail.batch_id, cleanName);
+        } else if (
+          targetStage === "examples" &&
+          (!detail.examples || detail.examples.length === 0)
+        ) {
+          if (detail.items.length === 0) {
+            setStage("summary");
+            await loadSummary(detail.batch_id, cleanName);
+          } else {
+            setStage("batch");
+          }
         } else {
           setStage(targetStage);
         }
@@ -334,6 +347,8 @@ function UnifiedLabelSession() {
     selectedBatchMeta && examplesDoneMap[selectedBatchMeta.batch_id],
   );
 
+  const batchHasPractice = Boolean(selectedBatchMeta && selectedBatchMeta.example_count > 0);
+
   if (loading && stage === "intro" && batches.length === 0) {
     return (
       <Shell showAdminFooterLinks={showAdminFooterLinks} showOwnerResultsLink={showOwnerResultsLink}>
@@ -350,11 +365,14 @@ function UnifiedLabelSession() {
             Quick Phone Labeling
           </p>
           <h1 className="mt-1 text-xl font-semibold text-text-primary">
-            One card at a time. Five examples first.
+            {batchHasPractice
+              ? `One card at a time. ${selectedBatchMeta!.example_count === 5 ? "Five" : selectedBatchMeta!.example_count} examples first.`
+              : "One card at a time."}
           </h1>
           <p className="mt-2 text-sm leading-relaxed text-text-secondary-strong">
-            Everything you need is right on each card — no outside searching required.
-            Start with 5 quick practice examples that explain the rules as you tap.
+            {batchHasPractice
+              ? `Everything you need is right on each card — no outside searching required. Start with ${selectedBatchMeta!.example_count} quick practice examples that explain the rules as you tap.`
+              : "Everything you need is right on each card — no outside searching required."}
           </p>
 
           {isAccountLabeler ? (
@@ -431,7 +449,9 @@ function UnifiedLabelSession() {
                   ? "Done"
                   : b.completed_count > 0
                     ? `${remaining} left`
-                    : `${b.example_count} examples · ${b.total_items} cards`;
+                    : b.example_count > 0
+                      ? `${b.example_count} examples · ${b.total_items} cards`
+                      : `${b.total_items} cards`;
               return (
                 <button
                   key={b.batch_id}
@@ -463,14 +483,18 @@ function UnifiedLabelSession() {
               selectedBatchMeta && selectedBatchMeta.total_items > 0 && remainingCount === 0,
             );
             const skipExamplesFirst = Boolean(
-              alreadyDidExamples || (selectedBatchMeta && selectedBatchMeta.completed_count > 0),
+              !batchHasPractice ||
+                alreadyDidExamples ||
+                (selectedBatchMeta && selectedBatchMeta.completed_count > 0),
             );
             if (skipExamplesFirst) {
               const primaryLabel = batchIsDone
                 ? "View summary"
                 : selectedBatchMeta && selectedBatchMeta.completed_count > 0
                   ? `Continue (${remainingCount} left)`
-                  : "Start real cards";
+                  : batchHasPractice
+                    ? "Start real cards"
+                    : "Start cards";
               return (
                 <>
                   <button
@@ -481,14 +505,16 @@ function UnifiedLabelSession() {
                   >
                     {primaryLabel}
                   </button>
-                  <button
-                    type="button"
-                    disabled={!cleanName || loading}
-                    onClick={() => void startBatch("examples")}
-                    className="mt-2.5 w-full rounded-lg border border-surface-border bg-surface-elevated px-4 py-2.5 text-xs font-semibold text-text-secondary-strong disabled:opacity-50"
-                  >
-                    Review {selectedBatchMeta?.example_count ?? 5} practice examples
-                  </button>
+                  {batchHasPractice && (
+                    <button
+                      type="button"
+                      disabled={!cleanName || loading}
+                      onClick={() => void startBatch("examples")}
+                      className="mt-2.5 w-full rounded-lg border border-surface-border bg-surface-elevated px-4 py-2.5 text-xs font-semibold text-text-secondary-strong disabled:opacity-50"
+                    >
+                      Review {selectedBatchMeta?.example_count ?? 5} practice examples
+                    </button>
+                  )}
                 </>
               );
             }
@@ -499,7 +525,7 @@ function UnifiedLabelSession() {
                 onClick={() => void startBatch("examples")}
                 className="mt-5 w-full min-h-[52px] rounded-xl bg-accent-brand px-4 py-3 text-base font-semibold text-text-inverse disabled:opacity-50"
               >
-                Start 5 practice examples
+                Start {selectedBatchMeta?.example_count ?? 5} practice examples
               </button>
             );
           })()}
@@ -510,7 +536,7 @@ function UnifiedLabelSession() {
     );
   }
 
-  if (stage === "examples" && batchDetail) {
+  if (stage === "examples" && batchDetail && batchDetail.examples.length > 0) {
     const ex: UnifiedLabelExample | undefined = batchDetail.examples[exampleIdx];
     if (!ex) {
       finishExamples();
