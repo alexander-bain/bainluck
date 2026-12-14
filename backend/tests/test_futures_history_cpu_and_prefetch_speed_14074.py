@@ -431,14 +431,17 @@ async def test_serve_off_path_forwards_prefetched_market_on_small_miss(monkeypat
         async def _async_val(v):
             return v
 
-        res = await rf.get_futures_history(
-            market_id=99001,
-            hours=168,
-            top_n=10,
-            champion=None,
-            db=async_db,
-            prefetched_market=market_holder[0],
-        )
+        token = rf._PREFETCHED_FUTURES_MARKET.set((99001, market_holder[0]))
+        try:
+            res = await rf.get_futures_history(
+                market_id=99001,
+                hours=168,
+                top_n=10,
+                champion=None,
+                db=async_db,
+            )
+        finally:
+            rf._PREFETCHED_FUTURES_MARKET.reset(token)
         assert res["market_id"] == 99001
         # No new SELECT FROM futures_markets was issued in get_futures_history
         new_queries = async_db.queries[queries_before:]

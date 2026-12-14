@@ -10752,6 +10752,18 @@ async def get_futures_history_cached(
         history_range,
     )
     prefetched_market_holder: list[FuturesMarket] = []
+
+    async def _run_history_with_prefetch(**hist_kwargs):
+        if prefetched_market_holder:
+            token = _PREFETCHED_FUTURES_MARKET.set(
+                (int(market_id), prefetched_market_holder[0])
+            )
+            try:
+                return await get_futures_history(**hist_kwargs)
+            finally:
+                _PREFETCHED_FUTURES_MARKET.reset(token)
+        return await get_futures_history(**hist_kwargs)
+
     if outcome_id is None and not (isinstance(champion, str) and champion.strip()):
         off_path_resp = await _serve_or_prepare_off_path_chart_response(
             db=db,
@@ -10762,7 +10774,7 @@ async def get_futures_history_cached(
             history_range=history_range,
             fresh=fresh,
             page_cache_key=hist_key,
-            fallback_build_for_hours=lambda short_h: get_futures_history(
+            fallback_build_for_hours=lambda short_h: _run_history_with_prefetch(
                 market_id=market_id,
                 outcome_id=outcome_id,
                 hours=short_h,
@@ -10770,7 +10782,6 @@ async def get_futures_history_cached(
                 champion=champion,
                 db=db,
                 history_range=None,
-                prefetched_market=prefetched_market_holder[0] if prefetched_market_holder else None,
             ),
             market_out=prefetched_market_holder,
         )
@@ -10795,7 +10806,7 @@ async def get_futures_history_cached(
         return await _futures_page_cache.serve_cached_or_build(
             key=hist_key,
             fresh=fresh,
-            build=lambda: get_futures_history(
+            build=lambda: _run_history_with_prefetch(
                 market_id=market_id,
                 outcome_id=outcome_id,
                 hours=hours,
@@ -10803,7 +10814,6 @@ async def get_futures_history_cached(
                 champion=champion,
                 db=db,
                 history_range=history_range,
-                prefetched_market=prefetched_market_holder[0] if prefetched_market_holder else None,
             ),
             ttl_for=_futures_page_cache.history_ttl,
             market_lock_key=("history_market", int(market_id)) if long_range else None,
@@ -10828,7 +10838,7 @@ async def get_futures_history_cached(
                 outcome_id is None
                 and not (isinstance(champion, str) and champion.strip())
             ),
-            fallback_build_for_hours=lambda short_h: get_futures_history(
+            fallback_build_for_hours=lambda short_h: _run_history_with_prefetch(
                 market_id=market_id,
                 outcome_id=outcome_id,
                 hours=short_h,
@@ -10836,7 +10846,6 @@ async def get_futures_history_cached(
                 champion=champion,
                 db=db,
                 history_range=None,
-                prefetched_market=prefetched_market_holder[0] if prefetched_market_holder else None,
             ),
         )
 
@@ -11123,6 +11132,11 @@ def _with_single_outcome_timing_log(fn):
     return _wrapped
 
 
+_PREFETCHED_FUTURES_MARKET: ContextVar[Optional[tuple[int, FuturesMarket]]] = ContextVar(
+    "_PREFETCHED_FUTURES_MARKET", default=None
+)
+
+
 @_with_single_outcome_timing_log
 @_with_chart_deadline("history")
 async def get_futures_history(
@@ -11140,7 +11154,6 @@ async def get_futures_history(
     history_range: Optional[str] = None,
     *,
     selected_outcome_ids: set[int] | None = None,
-    prefetched_market: Optional[FuturesMarket] = None,
 ):
     """
     Get historical odds movement for a futures market.
@@ -11164,8 +11177,9 @@ async def get_futures_history(
     _so_req_t0 = _so_state["req_t0"] if _so_state is not None else perf_counter()
 
     # Verify market exists (reuse preloaded market from off-path candidate probe when on the same session)
-    if prefetched_market is not None:
-        market = prefetched_market
+    _prefetched_pair = _PREFETCHED_FUTURES_MARKET.get()
+    if _prefetched_pair is not None and _prefetched_pair[0] == int(market_id):
+        market = _prefetched_pair[1]
     else:
         result = await _chart_db_stage(
             db,
