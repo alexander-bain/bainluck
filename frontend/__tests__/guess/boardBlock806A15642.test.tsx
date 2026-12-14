@@ -302,4 +302,163 @@ describe("#15642 (Decision 806: A / Call 366) — device-only Block on board row
     expect(loadBlockedBoardNames()).toEqual([]);
     expect(host.querySelector('[data-testid="public-board-table"]')!.textContent).toContain("Taylor");
   });
+
+  it("plays a group game end to end with a blocked name present and prints it on no screen (Call 370 Rule 4)", async () => {
+    addBlockedBoardName("Maya");
+    const groupCode = "grp370rule4";
+    window.history.replaceState(null, "", `/guess?group=${groupCode}&n=Maya`);
+    const blockedAnswers = DAY_ONE_PACK.cards.map((c) => fullGuess(c));
+    const friendAnswers = DAY_ONE_PACK.cards.map((c) => fullGuess(c));
+    const times = DAY_ONE_PACK.cards.map(() => 3);
+
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.includes(`/api/guess/groups/${groupCode}`) && method === "GET") {
+        return mockJsonResponse(200, {
+          day: DAY_ONE_PACK.id,
+          group_code: groupCode,
+          entries: [
+            { entry_id: 202, nickname: "Maya", answers: blockedAnswers, step_times: times },
+            { entry_id: 203, nickname: "Jordan", answers: friendAnswers, step_times: times },
+          ],
+        });
+      }
+      if (url.includes("/api/guess/entries") && method === "POST") {
+        return mockJsonResponse(201, {
+          entry_id: 301,
+          entry_key: "secret-k-301",
+          day: DAY_ONE_PACK.id,
+          group_code: groupCode,
+          board: {
+            day: DAY_ONE_PACK.id,
+            steps: DAY_ONE_PACK.steps.map((s) => ({ name: s.name })),
+            total_count: 3,
+            page: 1,
+            page_size: 20,
+            total_pages: 1,
+            entries: [
+              { entry_id: 202, rank: 1, nickname: "Maya", points: 100, step_points: [40, 30, 30], step_labels: ["40", "30", "30"], total_time_seconds: 45 },
+              { entry_id: 203, rank: 2, nickname: "Jordan", points: 90, step_points: [35, 30, 25], step_labels: ["35", "30", "25"], total_time_seconds: 45 },
+              { entry_id: 301, rank: 3, nickname: "You", points: 80, step_points: [30, 25, 25], step_labels: ["30", "25", "25"], total_time_seconds: 45 },
+            ],
+            me: { entry_id: 301, rank: 3, nickname: "You", points: 80, step_points: [30, 25, 25], step_labels: ["30", "25", "25"], total_time_seconds: 45 },
+            pure_luck: { nickname: "Pure Luck", is_pure_luck: true, points: 70, step_points: [25, 25, 20], step_labels: ["25", "25", "20"], total_time_seconds: 0 },
+          },
+        });
+      }
+      if (url.includes("/api/guess/board")) {
+        return mockJsonResponse(200, {
+          day: DAY_ONE_PACK.id,
+          steps: DAY_ONE_PACK.steps.map((s) => ({ name: s.name })),
+          total_count: 3,
+          page: 1,
+          page_size: 20,
+          total_pages: 1,
+          entries: [
+            { entry_id: 202, rank: 1, nickname: "Maya", points: 100, step_points: [40, 30, 30], step_labels: ["40", "30", "30"], total_time_seconds: 45 },
+            { entry_id: 203, rank: 2, nickname: "Jordan", points: 90, step_points: [35, 30, 25], step_labels: ["35", "30", "25"], total_time_seconds: 45 },
+            { entry_id: 301, rank: 3, nickname: "You", points: 80, step_points: [30, 25, 25], step_labels: ["30", "25", "25"], total_time_seconds: 45 },
+          ],
+          me: { entry_id: 301, rank: 3, nickname: "You", points: 80, step_points: [30, 25, 25], step_labels: ["30", "25", "25"], total_time_seconds: 45 },
+          pure_luck: { nickname: "Pure Luck", is_pure_luck: true, points: 70, step_points: [25, 25, 20], step_labels: ["25", "25", "20"], total_time_seconds: 0 },
+        });
+      }
+      if (url.includes("/api/guess/return-forecast")) {
+        return mockJsonResponse(200, { shown: false });
+      }
+      return mockJsonResponse(404, {});
+    }) as typeof fetch;
+
+    await act(async () => {
+      root!.render(
+        <ChanceGame pack={DAY_ONE_PACK} isToday={true} initialGroupCode={groupCode} />,
+      );
+    });
+    await waitForCondition(() => Boolean(host.querySelector('[data-testid="start-button"]')));
+    expect((host.textContent ?? "").toLowerCase()).not.toContain("maya");
+
+    await act(async () => {
+      (host.querySelector('[data-testid="start-button"]') as HTMLButtonElement).click();
+    });
+    await flushUi();
+    const betCheckNo = host.querySelector('[data-testid="bet-check-no"]') as HTMLButtonElement | null;
+    if (betCheckNo) {
+      await act(async () => {
+        betCheckNo.click();
+      });
+      await flushUi();
+    }
+
+    let tapNoteCount = 0;
+    let inPlayGraphsCount = 0;
+    let stepEndGraphsCount = 0;
+
+    for (let cardIdx = 0; cardIdx < DAY_ONE_PACK.cards.length; cardIdx += 1) {
+      await waitForCondition(() => Boolean(host.querySelector('[data-testid="card"]')));
+      expect((host.textContent ?? "").toLowerCase()).not.toContain("maya");
+
+      if (cardIdx === 1) {
+        const graphToggle = host.querySelector('[data-testid="board-chip-toggle"]') as HTMLButtonElement | null;
+        if (graphToggle && !host.querySelector('[data-testid="board-graphs-panel"]')) {
+          await act(async () => {
+            graphToggle.click();
+          });
+          await flushUi();
+        }
+        if (host.querySelector('[data-testid="board-graphs-panel"]')) {
+          inPlayGraphsCount += 1;
+          expect((host.textContent ?? "").toLowerCase()).not.toContain("maya");
+        }
+      }
+
+      const tapOption = host.querySelector('[data-testid="card"] button') as HTMLButtonElement | null;
+      if (tapOption) {
+        await act(async () => {
+          tapOption.click();
+        });
+        await flushUi();
+      }
+      await act(async () => {
+        (host.querySelector('[data-testid="lock-button"]') as HTMLButtonElement).click();
+      });
+      await waitForCondition(() => Boolean(host.querySelector('[data-testid="reveal"]')));
+      if (host.querySelector('[data-testid="tap-note"]')) {
+        tapNoteCount += 1;
+      }
+      expect((host.textContent ?? "").toLowerCase()).not.toContain("maya");
+
+      await act(async () => {
+        (host.querySelector('[data-testid="next-button"]') as HTMLButtonElement).click();
+      });
+      await flushUi();
+
+      if (host.querySelector('[data-testid="step-end-screen"]')) {
+        if (host.querySelector('[data-testid="step-end-graphs"]')) {
+          stepEndGraphsCount += 1;
+        }
+        expect((host.textContent ?? "").toLowerCase()).not.toContain("maya");
+        await act(async () => {
+          (host.querySelector('[data-testid="round-button"]') as HTMLButtonElement).click();
+        });
+        await flushUi();
+      }
+    }
+
+    await waitForCondition(() => Boolean(host.querySelector('[data-testid="step-table"]')));
+    expect((host.textContent ?? "").toLowerCase()).not.toContain("maya");
+    expect(host.querySelector('[data-testid="step-table"]')!.textContent).toContain("Jordan");
+
+    const moreBtn = host.querySelector('[data-testid="results-more-details-toggle"]') as HTMLButtonElement | null;
+    if (moreBtn) {
+      await act(async () => {
+        moreBtn.click();
+      });
+      await waitForCondition(() => Boolean(host.querySelector('[data-testid="public-board-table"]')));
+    }
+    expect((host.textContent ?? "").toLowerCase()).not.toContain("maya");
+    expect(tapNoteCount).toBeGreaterThan(0);
+    expect(inPlayGraphsCount).toBeGreaterThan(0);
+    expect(stepEndGraphsCount).toBeGreaterThan(0);
+  }, 20_000);
 });

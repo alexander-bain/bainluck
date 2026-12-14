@@ -4406,7 +4406,7 @@ export default function ChanceGame({
     setGame((g) => ({ ...g, here: g.here.map((p, i) => (i === 0 ? { ...p, fun: p.fun === which ? 0 : which } : p)) }));
   }, []);
 
-  const shareablePeople = people.filter(
+  const shareablePeople = visiblePeople.filter(
     (p) => p.from === "house" || p.name.trim().toLowerCase() !== "you",
   );
   const hashPart = shareablePeople.some((p) => p.from !== "house" && p.guesses.some((g) => g !== null))
@@ -4453,7 +4453,7 @@ export default function ChanceGame({
     const overrideClean = senderNameOverride ? cleanDraftName(senderNameOverride) : "";
     const hasOverride = overrideClean.length > 0 && overrideClean.toLowerCase() !== "you";
     const effectivePeople = hasOverride
-      ? people.map((p) => (p.from === "here" && p.name.trim().toLowerCase() === "you" ? { ...p, name: overrideClean } : p))
+      ? visiblePeople.map((p) => (p.from === "here" && p.name.trim().toLowerCase() === "you" ? { ...p, name: overrideClean } : p))
       : shareablePeople;
     const effectiveHashPart = effectivePeople.some((p) => p.from !== "house" && p.guesses.some((g) => g !== null))
       ? `#${encodeGroup(pack, effectivePeople)}`
@@ -4939,7 +4939,7 @@ export default function ChanceGame({
           <GameBoardWithGraphs
             rows={rows}
             pack={pack}
-            people={people}
+            people={visiblePeople}
             board={board}
             done={done}
             canToggle={game.index > 0}
@@ -5040,7 +5040,7 @@ export default function ChanceGame({
     const lastOfGame = game.index + 1 >= total;
     const lastOfRound = (game.index + 1) % pack.perRound === 0;
     const nextWord = lastOfGame ? `See ${dayPossessive} result` : lastOfRound ? `See how ${pack.steps[step].name} went` : "Next card";
-    const answered = people.filter((p) => p.guesses[game.index] !== null);
+    const answered = visiblePeople.filter((p) => p.guesses[game.index] !== null);
     const note = isTap(card)
       ? tapNote(
           answered.map((p) => p.name),
@@ -5074,7 +5074,7 @@ export default function ChanceGame({
           <GameBoardWithGraphs
             rows={rows}
             pack={pack}
-            people={people}
+            people={visiblePeople}
             board={board}
             done={done}
             canToggle={game.index > 0}
@@ -5249,7 +5249,7 @@ export default function ChanceGame({
             </p>
           )}
           {!last && (() => {
-            const chartData = buildChartData(pack, people, board, game.index + 1, ownEntryIdSet);
+            const chartData = buildChartData(pack, visiblePeople, board, game.index + 1, ownEntryIdSet);
             return (
               <div className="space-y-3" data-testid="step-end-graphs">
                 <GameChartsPair
