@@ -30,7 +30,13 @@ describe("#14341 /evals hold-still loading slots", () => {
       <TopScreen forward={{ status: "loading" }} study={null} results={null} watchers={null} />,
     );
     expect(loadingTop).toContain("min-h-[168px]");
+    expect(loadingTop).toContain("min-h-[81px]");
     expect(loadingTop).toContain("min-h-[198px]");
+
+    const readyTop = renderToStaticMarkup(
+      <TopScreen forward={readyState} study={null} results={null} watchers={null} />,
+    );
+    expect(readyTop).not.toContain("min-h-[81px]");
 
     const loadingKinds = renderToStaticMarkup(<KindsPicture state={{ status: "loading" }} />);
     expect(loadingKinds).toContain('data-kinds-slot="loading"');

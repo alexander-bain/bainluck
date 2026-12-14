@@ -6,6 +6,14 @@ import { useSearchParams, useRouter } from "next/navigation";
 import { markSearchDestination } from "@/lib/searchFunnel";
 import Link from "next/link";
 import { searchEvents, fetchSearchSuggestions, fetchFuturesCategories } from "@/lib/api";
+import {
+  buildAroundChanceQuery,
+  describeNumberSearchRule,
+  formatNumberSearchCardBadge,
+  NUMBER_SEARCH_AROUND_PRESETS,
+  NUMBER_SEARCH_SHORTCUTS,
+  searchShortcutHref,
+} from "@/lib/searchNumberShortcuts";
 import { getLeagueDisplay, getEmojiForLeague, getSportLabel } from "@/lib/sportCategories";
 import { usePinnedEvents, usePinnedFutures, usePageTracking, useScrollDepth, useEngagementTime, useAnalytics } from "@/hooks";
 import { useSearchPriceStream } from "@/hooks/useSearchPriceStream";
@@ -45,6 +53,109 @@ function SearchLoading() {
     <div className="min-h-[680px]" data-testid="search-loading-slot">
       <LoadingState message="Loading search..." />
     </div>
+  );
+}
+
+function NumberSearchShortcuts({
+  activeKind,
+  onSelect,
+}: {
+  activeKind?: string | null;
+  onSelect?: (query: string) => void;
+}) {
+  const router = useRouter();
+  const [aroundPct, setAroundPct] = useState<number>(40);
+
+  return (
+    <section className="mt-6" aria-label="Explore by chance" data-testid="number-search-shortcuts">
+      <div className="flex flex-wrap items-baseline justify-between gap-2 mb-3">
+        <h2 className="text-sm font-medium text-text-secondary">By chance</h2>
+        <span className="text-xs text-text-muted">Live markets · sorted by match</span>
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        {NUMBER_SEARCH_SHORTCUTS.map((shortcut) => {
+          const isActive = activeKind === shortcut.kind;
+          if (shortcut.kind === "around_chance") {
+            const targetQuery = buildAroundChanceQuery(aroundPct);
+            const low = Math.max(0, aroundPct - 3);
+            const high = Math.min(100, aroundPct + 3);
+            return (
+              <div
+                key={shortcut.kind}
+                data-testid={`number-shortcut-${shortcut.kind}`}
+                className={`rounded-card border px-3.5 py-2.5 flex flex-col justify-between gap-2 ${
+                  isActive
+                    ? "border-text-primary bg-surface-elevated"
+                    : "border-surface-border bg-surface-card"
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <Link
+                      href={searchShortcutHref(targetQuery)}
+                      onClick={() => onSelect?.(targetQuery)}
+                      className="text-sm font-semibold text-text-primary hover:underline inline-flex items-center min-h-[28px]"
+                      data-testid="number-shortcut-around-link"
+                    >
+                      Around {aroundPct}%
+                    </Link>
+                    <p className="text-xs text-text-secondary mt-0.5">
+                      {low}% to {high}%, nearest first
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSelect?.(targetQuery);
+                      router.push(searchShortcutHref(targetQuery));
+                    }}
+                    className="min-h-[44px] px-3 rounded-lg border border-surface-border bg-surface-elevated text-xs font-semibold text-text-primary hover:border-text-primary transition-colors shrink-0"
+                    data-testid="number-shortcut-around-go"
+                  >
+                    Search
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-1.5" role="group" aria-label="Preset percentages">
+                  {NUMBER_SEARCH_AROUND_PRESETS.map((pct) => (
+                    <button
+                      key={pct}
+                      type="button"
+                      onClick={() => setAroundPct(pct)}
+                      aria-pressed={aroundPct === pct}
+                      data-testid={`number-shortcut-preset-${pct}`}
+                      className={`min-h-[36px] px-2.5 rounded-full text-xs font-medium border transition-colors ${
+                        aroundPct === pct
+                          ? "border-text-primary bg-text-primary text-surface-deep"
+                          : "border-surface-border bg-surface-elevated text-text-secondary hover:text-text-primary"
+                      }`}
+                    >
+                      {pct}%
+                    </button>
+                  ))}
+                </div>
+              </div>
+            );
+          }
+
+          return (
+            <Link
+              key={shortcut.kind}
+              href={searchShortcutHref(shortcut.query)}
+              onClick={() => onSelect?.(shortcut.query)}
+              data-testid={`number-shortcut-${shortcut.kind}`}
+              className={`min-h-[44px] rounded-card border px-3.5 py-2.5 flex flex-col justify-center hover:border-text-primary hover:bg-surface-elevated transition-colors ${
+                isActive
+                  ? "border-text-primary bg-surface-elevated"
+                  : "border-surface-border bg-surface-card"
+              }`}
+            >
+              <span className="text-sm font-semibold text-text-primary">{shortcut.label}</span>
+              <span className="text-xs text-text-secondary mt-0.5">{shortcut.rangeNote}</span>
+            </Link>
+          );
+        })}
+      </div>
+    </section>
   );
 }
 
@@ -216,6 +327,9 @@ function SearchContent() {
   const [results, setResults] = useState<SearchResponse | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [refreshTick, setRefreshTick] = useState(0);
+  const prevRefreshTickRef = useRef(0);
+  const [isRefreshingNumbers, setIsRefreshingNumbers] = useState(false);
   const [suggestions, setSuggestions] = useState<SearchSuggestion[]>([]);
   const [suggestionsSettled, setSuggestionsSettled] = useState(false);
 
@@ -261,10 +375,15 @@ function SearchContent() {
     if (!query || query.length < 2) {
       setResults(null);
       setIsLoading(false);
+      setIsRefreshingNumbers(false);
       return;
     }
 
-    setIsLoading(true);
+    const isRefresh = refreshTick > prevRefreshTickRef.current;
+    prevRefreshTickRef.current = refreshTick;
+    if (!isRefresh) {
+      setIsLoading(true);
+    }
     setError(null);
 
     // Ignore-flag guard (L2-198): the results query is driven by the URL `q`
@@ -284,11 +403,12 @@ function SearchContent() {
       sport: sportFilter,
       page: currentPage,
       per_page: 25,
-    }, { signal: controller.signal })
+    }, { signal: controller.signal, ...(isRefresh ? { cache: "no-store" as RequestCache } : {}) })
       .then((data) => {
         if (ignore) return;
         setResults(data);
         setIsLoading(false);
+        setIsRefreshingNumbers(false);
         const eventCount = data.results?.length ?? 0;
         const futuresCount = data.futures?.length ?? 0;
         const collectionCount = (data.collections ?? []).filter((card) => admitSearchCollection(card)).length;
@@ -317,10 +437,11 @@ function SearchContent() {
         if (ignore) return;
         setError(err.message);
         setIsLoading(false);
+        setIsRefreshingNumbers(false);
       });
 
     return () => { ignore = true; controller.abort(); };
-  }, [query, sportFilter, currentPage]);
+  }, [query, sportFilter, currentPage, refreshTick]);
 
   useEffect(() => {
     if (!isZeroState) return;
@@ -369,6 +490,7 @@ function SearchContent() {
     }
     return (
       <div key="search-zero-loaded" className="max-w-3xl mx-auto min-h-[680px]" data-testid="search-zero-loaded">
+        <NumberSearchShortcuts />
         <SuggestionChips suggestions={suggestions} />
         <div className="mt-8">
           <CategoryBrowser />
@@ -439,7 +561,69 @@ function SearchContent() {
     );
   }
 
+  const numberSearchMeta = results?.number_search ?? null;
+  const numberSearchSummary = numberSearchMeta ? describeNumberSearchRule(numberSearchMeta) : null;
+  const triggerNumberSearchRefresh = () => {
+    setIsRefreshingNumbers(true);
+    setRefreshTick((t) => t + 1);
+  };
+
   if (!results || answerState === "empty") {
+    if (numberSearchSummary) {
+      return (
+        <div>
+          <div className="mb-6">
+            <Link
+              href="/search"
+              className="text-sm text-text-secondary hover:text-text-primary mb-2 inline-block"
+            >
+              ← Back to search
+            </Link>
+            <h1 className="text-title-1 text-text-primary">{numberSearchSummary.title}</h1>
+          </div>
+
+          <div
+            className="mb-4 rounded-card border border-surface-border bg-surface-card p-4 flex flex-wrap items-center justify-between gap-3"
+            data-testid="number-search-banner"
+          >
+            <div className="min-w-0">
+              <div className="text-sm font-semibold text-text-primary">{numberSearchSummary.title}</div>
+              <p className="text-xs text-text-secondary mt-0.5">{numberSearchSummary.rule}</p>
+            </div>
+            <button
+              type="button"
+              onClick={triggerNumberSearchRefresh}
+              disabled={isRefreshingNumbers}
+              data-testid="number-search-refresh"
+              className="min-h-[44px] px-3.5 rounded-lg border border-surface-border bg-surface-elevated text-xs font-semibold text-text-primary hover:border-text-primary transition-colors shrink-0 disabled:opacity-60"
+            >
+              {isRefreshingNumbers ? "Refreshing..." : "Refresh numbers"}
+            </button>
+          </div>
+
+          <div
+            className="rounded-card border border-surface-border bg-surface-card p-5 text-sm text-text-secondary"
+            data-testid="number-search-empty"
+          >
+            <p className="text-text-primary font-medium">
+              Nothing fits right now. The numbers move, so try again later.
+            </p>
+            {sportFilter && (
+              <button
+                type="button"
+                onClick={() => setFilter(undefined)}
+                className="mt-3 text-xs font-medium text-text-primary underline hover:no-underline"
+              >
+                Clear sport filter
+              </button>
+            )}
+          </div>
+
+          <NumberSearchShortcuts activeKind={numberSearchMeta?.kind ?? null} />
+        </div>
+      );
+    }
+
     return (
       <SearchZeroState
         query={query}
@@ -488,6 +672,28 @@ function SearchContent() {
           {hasCollections && ` · ${collections.length} collection${collections.length !== 1 ? "s" : ""}`}
         </p>
       </div>
+
+      {/* #15578: Active number-search rule & refresh */}
+      {numberSearchSummary && (
+        <div
+          className="mb-6 rounded-card border border-surface-border bg-surface-card p-4 flex flex-wrap items-center justify-between gap-3"
+          data-testid="number-search-banner"
+        >
+          <div className="min-w-0">
+            <div className="text-sm font-semibold text-text-primary">{numberSearchSummary.title}</div>
+            <p className="text-xs text-text-secondary mt-0.5">{numberSearchSummary.rule}</p>
+          </div>
+          <button
+            type="button"
+            onClick={triggerNumberSearchRefresh}
+            disabled={isRefreshingNumbers}
+            data-testid="number-search-refresh"
+            className="min-h-[44px] px-3.5 rounded-lg border border-surface-border bg-surface-elevated text-xs font-semibold text-text-primary hover:border-text-primary transition-colors shrink-0 disabled:opacity-60"
+          >
+            {isRefreshingNumbers ? "Refreshing..." : "Refresh numbers"}
+          </button>
+        </div>
+      )}
 
       {/* Fuzzy correction banner */}
       {results.did_you_mean && (
@@ -636,28 +842,39 @@ function SearchContent() {
         <section className="mb-8">
           <SectionHeader title="Futures & Markets" count={flatFutures.length} />
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {flatFutures.map((market, index) => (
-              <div key={market.id} onClick={() => {
-                track('search_result_click', {
-                  query: query,
-                  result_type: 'futures',
-                  result_id: market.id,
-                  position: index,
-                  surface: 'search',
-                });
-                markSearchDestination({ query, result_type: 'futures', result_id: market.id, rank: index });
-              }}>
-                <FuturesCard
-                  market={market}
-                  showSport={!sportFilter}
-                  isPinned={isFuturesPinned(market.id)}
-                  onPinToggle={toggleFuturesPin}
-                  pinDisabled={isFuturesMaxReached}
-                  games={results.results}
-                  readsOpenFieldOuts
-                />
-              </div>
-            ))}
+            {flatFutures.map((market, index) => {
+              const cardReason = numberSearchMeta ? formatNumberSearchCardBadge(market) : null;
+              return (
+                <div key={market.id} onClick={() => {
+                  track('search_result_click', {
+                    query: query,
+                    result_type: 'futures',
+                    result_id: market.id,
+                    position: index,
+                    surface: 'search',
+                  });
+                  markSearchDestination({ query, result_type: 'futures', result_id: market.id, rank: index });
+                }}>
+                  {cardReason && (
+                    <div
+                      className="mb-1.5 inline-flex items-center rounded-full border border-surface-border bg-surface-elevated px-2.5 py-0.5 text-xs font-semibold text-text-secondary tabular-nums"
+                      data-testid={`number-search-card-badge-${market.id}`}
+                    >
+                      {cardReason}
+                    </div>
+                  )}
+                  <FuturesCard
+                    market={market}
+                    showSport={!sportFilter}
+                    isPinned={isFuturesPinned(market.id)}
+                    onPinToggle={toggleFuturesPin}
+                    pinDisabled={isFuturesMaxReached}
+                    games={results.results}
+                    readsOpenFieldOuts
+                  />
+                </div>
+              );
+            })}
           </div>
         </section>
       )}

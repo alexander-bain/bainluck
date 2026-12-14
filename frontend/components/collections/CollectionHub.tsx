@@ -399,7 +399,7 @@ export default function CollectionHub({
   const canonicalSlug = publicContainerSlug(slug);
   const canonicalPath = containerPath(slug) ?? `/containers/${canonicalSlug}`;
 
-  return <div className={`mx-auto w-full space-y-6${canonicalSlug === "midterms-2026" ? "" : " max-w-4xl"}`} data-collection-hub={canonicalSlug}>
+  return <div className={`mx-auto min-h-[85vh] w-full space-y-6${canonicalSlug === "midterms-2026" ? "" : " max-w-4xl"}`} data-collection-hub={canonicalSlug}>
     <ReminderStoryAnswerCard pathname={canonicalPath} />
     <header className="space-y-2" data-collection-header>
       {shown?.parent && (
