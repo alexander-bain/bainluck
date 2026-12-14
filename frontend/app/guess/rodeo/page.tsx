@@ -519,14 +519,32 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
 /** Nothing is dealt until the page knows which cards it deals: the served ones, or its own. */
 function RodeoTable() {
   const deck = useRodeoDeck();
-  if (!deck.ready) {
-    return (
-      <p className={`${PANEL} text-center text-base font-bold text-text-primary`} data-testid="guess-deck-opening" role="status">
-        Opening.
-      </p>
-    );
-  }
-  return <RodeoGame bank={deck.cards} readLabel={deck.readLabel} served={deck.served} />;
+  return (
+    <div className="min-h-[680px]" data-testid="rodeo-table-slot">
+      {!deck.ready ? (
+        <div className="space-y-4">
+          <div className="grid grid-cols-3 gap-2" aria-hidden="true">
+            <div className="h-[52px] rounded-xl border border-surface-border bg-surface-card" />
+            <div className="h-[52px] rounded-xl border border-surface-border bg-surface-card" />
+            <div className="h-[52px] rounded-xl border border-surface-border bg-surface-card" />
+          </div>
+          <div className={`${PANEL} min-h-[460px] flex flex-col justify-between`}>
+            <p className="text-center text-base font-bold text-text-primary" data-testid="guess-deck-opening" role="status">
+              Opening.
+            </p>
+            <div className="space-y-3" aria-hidden="true">
+              <div className="h-5 w-4/5 rounded-full bg-surface-elevated" />
+              <div className="h-4 w-3/5 rounded-full bg-surface-elevated" />
+              <div className="h-10 w-full rounded-2xl bg-surface-elevated" />
+              <div className="h-[52px] w-full rounded-2xl bg-surface-elevated" />
+            </div>
+          </div>
+        </div>
+      ) : (
+        <RodeoGame bank={deck.cards} readLabel={deck.readLabel} served={deck.served} />
+      )}
+    </div>
+  );
 }
 
 export default function RodeoPage() {
