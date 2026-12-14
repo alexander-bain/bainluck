@@ -31,7 +31,7 @@ const SAMPLE_ITEM: SearchEvalItem = {
       title: "Redwood Stags @ Meadowlark Owls",
       subtitle: "basketball_nba",
       category: "basketball_nba",
-      commence_time: "2026-12-14T23:30:00Z",
+      commence_time: "2025-12-14T23:30:00Z",
       status: "scheduled",
       outcomes: ["Meadowlark Owls", "Redwood Stags"],
     },
@@ -58,7 +58,7 @@ function renderWorkspace(
       onRetryLoad={jest.fn()}
       total={200}
       gradedCount={6}
-      passDay="2026-12-13"
+      passDay="2025-12-13"
       currentItem={SAMPLE_ITEM}
       canGoBack
       onBackOne={jest.fn()}
@@ -77,6 +77,15 @@ function renderWorkspace(
 }
 
 describe("SearchEvalWorkspace & /grade/search page (#15675 Calls 363 & 368)", () => {
+  beforeAll(() => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date("2025-12-14T20:00:00Z"));
+  });
+
+  afterAll(() => {
+    jest.useRealTimers();
+  });
+
   test("renders kind labels, pass day, Back one, pinned answers, and drops raw sport keys and title-repeating chips", () => {
     const leakyItem = {
       ...SAMPLE_ITEM,

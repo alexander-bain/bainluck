@@ -13,6 +13,15 @@ import {
 } from "@/lib/searchEval";
 
 describe("searchEval helpers (#15675 Calls 363 & 368)", () => {
+  beforeAll(() => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date("2025-12-14T20:00:00Z"));
+  });
+
+  afterAll(() => {
+    jest.useRealTimers();
+  });
+
   test("buildGradePayload enforces Call 363 answer shape for pick, nothing_fits, and unclear", () => {
     expect(buildGradePayload("14", "pick", "event:402")).toEqual({
       item_key: "14",
@@ -45,7 +54,7 @@ describe("searchEval helpers (#15675 Calls 363 & 368)", () => {
     expect(cardKindLabel({ kind: "market" })).toBe("Market");
 
     expect(formatLeagueOrCategory("basketball_nba")).toBe("NBA");
-    expect(formatPassDay("2026-12-13")).toBe("Dec 13");
+    expect(formatPassDay("2025-12-13")).toBe("Dec 13");
 
     const eventMeta = formatCardMetaLine({
       card_id: "event:1",
@@ -53,7 +62,7 @@ describe("searchEval helpers (#15675 Calls 363 & 368)", () => {
       id: 1,
       title: "Redwood Stags @ Meadowlark Owls",
       category: "basketball_nba",
-      commence_time: "2026-12-14T23:30:00Z",
+      commence_time: "2025-12-14T23:30:00Z",
       status: "scheduled",
     });
     expect(eventMeta).toContain("NBA");
