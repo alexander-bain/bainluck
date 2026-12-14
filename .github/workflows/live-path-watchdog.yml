@@ -2171,6 +2171,10 @@ jobs:
       id: db_14324_search_trending_entities_pg
       if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: bash ../.github/scripts/run-pg-junit-gate.sh --label trending14324 --junit /tmp/trending14324-junit.xml --log /tmp/trending14324.txt --expected 2 -- tests/integration/test_search_trending_pg_14324.py -v -rs -p no:cacheprovider
+    - name: "#15675 checked Search match and unchanged fallback (real Postgres)"
+      id: db_15675_search_checked_market_pg
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
+      run: bash ../.github/scripts/run-pg-junit-gate.sh --label checked15675 --junit /tmp/checked15675-junit.xml --log /tmp/checked15675.txt --expected 3 -- tests/test_search_checked_market_15675.py -v -rs -p no:cacheprovider
     - name: "#14564 nightly return forecast and morning grade survive missing optional tables (real Postgres)"
       id: db_14564_guess_return_forecast_pg
       if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
