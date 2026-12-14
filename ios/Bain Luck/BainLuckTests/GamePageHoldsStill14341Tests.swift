@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UIKit
 import XCTest
@@ -553,6 +554,288 @@ final class GamePageHoldsStill14341Tests: XCTestCase {
 
             XCTAssertEqual(img1.size.width, img2.size.width, accuracy: 0.5, "Width drifted for \(cfg.name)")
             XCTAssertEqual(img1.size.height, img2.size.height, accuracy: 0.5, "Height drifted for \(cfg.name)")
+        }
+    }
+
+    func testLiveHeadlineHoldsStillWhenEkgActivatesBesideSourceMark14341() async throws {
+        // 1. SourceMark present, priceStreamingEligible flips false -> true (real t=0s -> t=1s SSE arrival):
+        // ekgButton (40pt + 2pt spacing = 42pt) must not shift source-mark-12581 horizontally!
+        let event = try nbaLiveEvent(includeSourceMark: true)
+        let beforeModel = EventSportHeadlines12472.resolve(
+            event: event,
+            awayFullName: event.awayTeam,
+            homeFullName: event.homeTeam,
+            liveStatusText: "Q3 1:28",
+            hasScore: true,
+            numberStreams: false,
+            ladderHome: 112.0,
+            ladderAway: 110.0,
+            gameMarkets: nil,
+            now: fixedNow
+        )
+        let beforeCard = EventSportHeadlineCard12472(
+            model: beforeModel,
+            colors: (away: .black, home: .blue),
+            ekgTracker: .empty,
+            liveUpdateStatus: .awaitingUpdate,
+            displayAsOf: fixedNow,
+            updateStream: LiveUpdateStream(),
+            showUpdateStream: .constant(false),
+            showProbabilityDetails: .constant(false),
+            priceStreamingEligible: false,
+            lastReceivedAt: nil,
+            confirmedAt: nil,
+            revealForecast: nil
+        )
+        .padding(.horizontal, 16)
+        .frame(width: 390)
+        .environment(\.dynamicTypeSize, .large)
+
+        let afterCard = try headlineCardView(includeSourceMark: true, activeEkg: true, size: .large)
+
+        let s1 = try await hostInWindow(beforeCard)
+        let markBefore = try XCTUnwrap(elementFrame(identifier: "source-mark-12581", labelPrefix: "Where this number comes from", in: s1.host.view))
+        let awayBefore = try XCTUnwrap(elementFrame(identifier: "headline-12472-away-team-link", labelPrefix: "Brooklyn Nets", in: s1.host.view))
+        s1.window.isHidden = true
+        s1.previous?.makeKeyAndVisible()
+
+        let s2 = try await hostInWindow(afterCard)
+        let markAfter = try XCTUnwrap(elementFrame(identifier: "source-mark-12581", labelPrefix: "Where this number comes from", in: s2.host.view))
+        let awayAfter = try XCTUnwrap(elementFrame(identifier: "headline-12472-away-team-link", labelPrefix: "Brooklyn Nets", in: s2.host.view))
+        s2.window.isHidden = true
+        s2.previous?.makeKeyAndVisible()
+
+        XCTAssertEqual(markBefore.minX, markAfter.minX, accuracy: 0.5, "source-mark-12581 shifted horizontally when EKG became active (was 42pt)")
+        XCTAssertEqual(awayBefore.minY, awayAfter.minY, accuracy: 0.5, "Away row shifted vertically when EKG became active")
+
+        // 2. Same transition at .accessibility5 (stacksRowsVertically == true, left-aligned trailingControls):
+        // without an EKG width reservation, source-mark-12581 shifts +42.0pt when ekgButton appears.
+        let axBeforeCard = EventSportHeadlineCard12472(
+            model: beforeModel,
+            colors: (away: .black, home: .blue),
+            ekgTracker: .empty,
+            liveUpdateStatus: .awaitingUpdate,
+            displayAsOf: fixedNow,
+            updateStream: LiveUpdateStream(),
+            showUpdateStream: .constant(false),
+            showProbabilityDetails: .constant(false),
+            priceStreamingEligible: false,
+            lastReceivedAt: nil,
+            confirmedAt: nil,
+            revealForecast: nil
+        )
+        .padding(.horizontal, 16)
+        .frame(width: 390)
+        .environment(\.dynamicTypeSize, .accessibility5)
+
+        let axAfterCard = try headlineCardView(includeSourceMark: true, activeEkg: true, size: .accessibility5)
+            .environment(\.dynamicTypeSize, .accessibility5)
+
+        let ax1 = try await hostInWindow(axBeforeCard)
+        let axMarkBefore = try XCTUnwrap(elementFrame(identifier: "source-mark-12581", labelPrefix: "Where this number comes from", in: ax1.host.view))
+        let axAwayBefore = try XCTUnwrap(elementFrame(identifier: "headline-12472-away-team-link", labelPrefix: "Brooklyn Nets", in: ax1.host.view))
+        ax1.window.isHidden = true
+        ax1.previous?.makeKeyAndVisible()
+
+        let ax2 = try await hostInWindow(axAfterCard)
+        let axMarkAfter = try XCTUnwrap(elementFrame(identifier: "source-mark-12581", labelPrefix: "Where this number comes from", in: ax2.host.view))
+        let axAwayAfter = try XCTUnwrap(elementFrame(identifier: "headline-12472-away-team-link", labelPrefix: "Brooklyn Nets", in: ax2.host.view))
+        ax2.window.isHidden = true
+        ax2.previous?.makeKeyAndVisible()
+
+        XCTAssertEqual(axMarkBefore.minX, axMarkAfter.minX, accuracy: 0.5, "AX5 source-mark-12581 shifted horizontally when EKG activated: \(axMarkBefore) -> \(axMarkAfter)")
+        XCTAssertEqual(axAwayBefore.minY, axAwayAfter.minY, accuracy: 0.5, "AX5 away row shifted vertically when EKG activated")
+    }
+
+    func testLiveHeadlineHoldsScoreAndColumnsWhenProjectedScoreArrives14341() async throws {
+        let baseNoProj = try decodeEvent("""
+        {
+          "id": 9143422,
+          "sport": "basketball_nba",
+          "home_team": "Oklahoma City Thunder",
+          "away_team": "Brooklyn Nets",
+          "commence_time": "2026-11-13T16:30:00Z",
+          "status": "live",
+          "home_score": 84,
+          "away_score": 79,
+          "home_team_data": { "slug": "oklahoma-city-thunder", "abbreviation": "OKC", "primary_color": "#007AC1", "record": "9-2" },
+          "away_team_data": { "slug": "brooklyn-nets", "abbreviation": "BKN", "primary_color": "#111111", "record": "4-7" },
+          "current_odds": {
+            "home_probability": 0.572,
+            "away_probability": 0.428
+          },
+          "prematch_odds": {
+            "home_probability": 0.65,
+            "away_probability": 0.35
+          },
+          "espn": { "period": "Q3", "game_clock": "1:28" },
+          "source_mark": {
+            "state": "blend",
+            "sources": [
+              { "key": "betting", "name": "Sportsbooks", "probability": 0.57 },
+              { "key": "kalshi", "name": "Kalshi", "probability": 0.574 }
+            ]
+          }
+        }
+        """)
+        let withProj = try decodeEvent("""
+        {
+          "id": 9143422,
+          "sport": "basketball_nba",
+          "home_team": "Oklahoma City Thunder",
+          "away_team": "Brooklyn Nets",
+          "commence_time": "2026-11-13T16:30:00Z",
+          "status": "live",
+          "home_score": 84,
+          "away_score": 79,
+          "home_team_data": { "slug": "oklahoma-city-thunder", "abbreviation": "OKC", "primary_color": "#007AC1", "record": "9-2" },
+          "away_team_data": { "slug": "brooklyn-nets", "abbreviation": "BKN", "primary_color": "#111111", "record": "4-7" },
+          "current_odds": {
+            "home_probability": 0.572,
+            "away_probability": 0.428,
+            "projected_home_score": 112.0,
+            "projected_away_score": 106.0
+          },
+          "prematch_odds": {
+            "home_probability": 0.65,
+            "away_probability": 0.35
+          },
+          "espn": { "period": "Q3", "game_clock": "1:28" },
+          "source_mark": {
+            "state": "blend",
+            "sources": [
+              { "key": "betting", "name": "Sportsbooks", "probability": 0.57 },
+              { "key": "kalshi", "name": "Kalshi", "probability": 0.574 }
+            ]
+          }
+        }
+        """)
+
+        func makeCard(_ ev: EventDetail, size: DynamicTypeSize) -> some View {
+            let model = EventSportHeadlines12472.resolve(
+                event: ev, awayFullName: ev.awayTeam, homeFullName: ev.homeTeam,
+                liveStatusText: "Q3 1:28", hasScore: true, numberStreams: true,
+                ladderHome: nil, ladderAway: nil, gameMarkets: nil, now: fixedNow
+            )
+            return EventSportHeadlineCard12472(
+                model: model, colors: (away: .black, home: .blue),
+                ekgTracker: activeEkgTracker(), liveUpdateStatus: .live, displayAsOf: fixedNow,
+                updateStream: LiveUpdateStream(), showUpdateStream: .constant(false),
+                showProbabilityDetails: .constant(false), priceStreamingEligible: true,
+                lastReceivedAt: fixedNow, confirmedAt: fixedNow, revealForecast: nil
+            )
+            .padding(.horizontal, 16)
+            .frame(width: 390)
+            .environment(\.dynamicTypeSize, size)
+        }
+
+        for size in [DynamicTypeSize.large, .accessibility5] {
+            let s1 = try await hostInWindow(makeCard(baseNoProj, size: size))
+            let scoreBefore = try XCTUnwrap(elementFrame(identifier: "", labelPrefix: "Score 79", in: s1.host.view))
+            let nowBefore = try XCTUnwrap(elementFrame(identifier: "", labelPrefix: "Now ", in: s1.host.view))
+            s1.window.isHidden = true
+            s1.previous?.makeKeyAndVisible()
+
+            let s2 = try await hostInWindow(makeCard(withProj, size: size))
+            let scoreAfter = try XCTUnwrap(elementFrame(identifier: "", labelPrefix: "Score 79", in: s2.host.view))
+            let nowAfter = try XCTUnwrap(elementFrame(identifier: "", labelPrefix: "Now ", in: s2.host.view))
+            s2.window.isHidden = true
+            s2.previous?.makeKeyAndVisible()
+
+            XCTAssertEqual(scoreBefore.minX, scoreAfter.minX, accuracy: 0.5, "Score X shifted when Proj. arrived at \(size): \(scoreBefore) -> \(scoreAfter)")
+            XCTAssertEqual(scoreBefore.minY, scoreAfter.minY, accuracy: 0.5, "Score Y shifted when Proj. arrived at \(size): \(scoreBefore) -> \(scoreAfter)")
+            XCTAssertEqual(nowBefore.minX, nowAfter.minX, accuracy: 0.5, "Now X shifted when Proj. arrived at \(size)")
+        }
+    }
+
+    func testEventDetailToolbarHoldsRefreshAndBackStillDuringLiveTitleLoad14341() async throws {
+        // Measure Refresh now (1.8pt) and back button / title bar alignment when vm.event loads
+        // in-place inside an active pushed NavigationStack at phone (390) and iPad (834) widths.
+        final class HostModel: ObservableObject {
+            @Published var loaded = false
+        }
+        struct ToolbarTestHost: View {
+            @ObservedObject var state: HostModel
+            @State private var path: [Int] = [1]
+            var body: some View {
+                NavigationStack(path: $path) {
+                    Color.clear
+                        .navigationTitle("Bain Luck")
+                        .navigationDestination(for: Int.self) { _ in
+                            Color.clear
+                                .navigationTitle(state.loaded ? "Brooklyn Nets at Oklahoma City Thunder" : "Game Details")
+                                #if os(iOS)
+                                .navigationBarTitleDisplayMode(.inline)
+                                .toolbarBackground(Color.systemBackground, for: .navigationBar)
+                                .toolbarBackground(.visible, for: .navigationBar)
+                                #endif
+                                .toolbar {
+                                    #if os(iOS)
+                                    ToolbarItem(placement: .principal) {
+                                        ViewThatFits(in: .horizontal) {
+                                            Text(state.loaded ? "Brooklyn Nets at Oklahoma City Thunder · Q3 1:28" : "Game Details").font(.headline).lineLimit(1)
+                                            Text(state.loaded ? "BKN 84 - OKC 79" : "Game Details").font(.headline).lineLimit(1)
+                                        }
+                                    }
+                                    #endif
+                                    ToolbarItem(placement: .cancellationAction) {
+                                        Button {} label: {
+                                            Image(systemName: "arrow.clockwise")
+                                                .font(.system(size: 13, weight: .medium))
+                                                .frame(width: 22, height: 22)
+                                        }
+                                        .accessibilityLabel("Refresh now")
+                                    }
+                                    ToolbarItem(placement: .confirmationAction) {
+                                        HStack(spacing: 4) {
+                                            Image(systemName: "square.and.arrow.up").frame(width: 44, height: 44)
+                                            Image(systemName: "pin").frame(width: 44, height: 44)
+                                        }
+                                    }
+                                }
+                        }
+                }
+            }
+        }
+        for width in [CGFloat(390), CGFloat(834)] {
+            let model = HostModel()
+            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            let scene = try XCTUnwrap(scenes.first { $0.activationState == .foregroundActive } ?? scenes.first)
+            let previous = scene.windows.first { $0.isKeyWindow }
+            let host = hostForMeasurement(ToolbarTestHost(state: model).environment(\.scenePhase, .active))
+            host.view.frame = CGRect(x: 0, y: 0, width: width, height: 844)
+            let window = UIWindow(windowScene: scene)
+            window.frame = host.view.frame
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            for _ in 0..<8 {
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                try await Task.sleep(nanoseconds: 40_000_000)
+            }
+            let r1 = elementFrame(identifier: "", labelPrefix: "Refresh now", in: host.view)
+            let b1 = elementFrame(identifier: "", labelPrefix: "Bain Luck", in: host.view)
+
+            model.loaded = true
+            for _ in 0..<8 {
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                try await Task.sleep(nanoseconds: 40_000_000)
+            }
+            let r2 = elementFrame(identifier: "", labelPrefix: "Refresh now", in: host.view)
+            let b2 = elementFrame(identifier: "", labelPrefix: "Bain Luck", in: host.view)
+
+            window.isHidden = true
+            previous?.makeKeyAndVisible()
+
+            if let r1, let r2 {
+                XCTAssertEqual(r1.minX, r2.minX, accuracy: 0.5, "w=\(width) Refresh now X shifted: \(r1) -> \(r2)")
+                XCTAssertEqual(r1.minY, r2.minY, accuracy: 0.5, "w=\(width) Refresh now Y shifted: \(r1) -> \(r2)")
+            }
+            if let b1, let b2 {
+                XCTAssertEqual(b1.minX, b2.minX, accuracy: 0.5, "w=\(width) Bain Luck back X shifted: \(b1) -> \(b2)")
+                XCTAssertEqual(b1.minY, b2.minY, accuracy: 0.5, "w=\(width) Bain Luck back Y shifted: \(b1) -> \(b2)")
+            }
         }
     }
 

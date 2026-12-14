@@ -413,6 +413,7 @@ struct EventDetailView: View {
                     #if os(iOS)
                     ToolbarItem(placement: .principal) {
                         navTitleView
+                            .frame(maxWidth: .infinity)
                             .accessibilityFocused($duringPageTitleFocused)
                     }
                     #endif
