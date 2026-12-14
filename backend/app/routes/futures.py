@@ -5210,62 +5210,59 @@ def _drop_unsupported_snapshot_points(
     # BOTH — a graded winner keeps every point whatever its stale book says, and
     # only an affirmative loser is asked the question at all. One dict, so an
     # outcome we did not load still fails the `in` test above and keeps its points.
-    grades = {o.id: (o.resolution_source, o.is_winner) for o in outcomes}
-    # #6846. Same premise as #6757's arm below, one rule further on: without this
-    # the 2027 Masters table would print "—" against Ryan Gerard and Tiger Woods
-    # while the Probability Trend above them went on drawing those very legs as a
-    # flat line at 39%. An id we were given no verdict for is not in the set, so
-    # it keeps every point — absence is not evidence, here as everywhere else in
-    # this function.
-    in_field = exclusive_field_outcome_ids or set()
+    grades = {
+        o.id: (
+            o.resolution_source,
+            o.is_winner,
+            row_carries_a_verdict(o.resolution_source),
+            o.id in (exclusive_field_outcome_ids or ()),
+        )
+        for o in outcomes
+    }
+    row_verdict_cache: dict[tuple, bool] = {}
     kept = []
     for snapshot in snapshots:
-        if snapshot.outcome_id in grades:
-            resolution_source, is_winner = grades[snapshot.outcome_id]
-            # #6757. THE LADDER AND THE CHART MUST NOT DISAGREE, which is this
-            # function's whole premise, so the arm lands here in the same change
-            # that adds `_empty_book_outcome_ids` to the detail payload. Without it
-            # that fix would rebuild #5898's defect with its own repair:
-            # `/futures/57777176` would print "—" against Chicago Bulls in the
-            # table while the graph above drew that row's five stored points at
-            # 0.485 on a 0.0100/0.9600 book.
-            #
-            # INSIDE THIS BRANCH AND GATED ON THE GRADE, both deliberately, and an
-            # earlier revision of this arm sat above it and was wrong twice over.
-            # Outside the branch it withheld points from an outcome the caller did
-            # not load, which the docstring above refuses on purpose; ungated it
-            # took the tail off a settled series, and `_REFUSED_TAIL` in #5898's
-            # own tests is exactly that shape — a champion whose journey ran
-            # through midpoints of a 0.002/0.938 book before it was decided.
-            # Settled means settled: the completed journey is shown whole, and the
-            # ladder's arm exempts the grade for the same reason.
-            #
-            # A RETRACTION IS NOT A GRADE (#6757 residual). `ungradeable_result`
-            # asserts no result, so there is no result for the exemption to
-            # protect — only the empty-book midpoint it was written to withhold.
-            # `row_carries_a_verdict` is #6876's canonical spelling of that
-            # question, already asked by `needs_trade_evidence` and
-            # `price_refuted_by_live_book` two calls below; asking it here too is
-            # what stops the ladder, the chart and the price rails disagreeing
-            # about one row. The exemption is only WITHDRAWN: the retracted row
-            # is then judged by the same empty-book predicate as an ungraded one.
-            if not row_carries_a_verdict(resolution_source) and is_empty_book_midpoint(
-                _as_float(snapshot.probability),
-                _as_float(getattr(snapshot, "yes_bid", None)),
-                _as_float(getattr(snapshot, "yes_ask", None)),
-            ):
-                continue
-            if snapshot_price_is_unsupported(
-                snapshot.bookmaker,
-                resolution_source,
-                _as_float(snapshot.probability),
-                _as_float(getattr(snapshot, "yes_bid", None)),
-                _as_float(getattr(snapshot, "yes_ask", None)),
-                _as_float(getattr(snapshot, "last_price", None)),
-                is_winner=is_winner,
-                in_exclusive_field=snapshot.outcome_id in in_field,
-            ):
-                continue
+        grade = grades.get(snapshot.outcome_id)
+        if grade is not None:
+            yes_bid = getattr(snapshot, "yes_bid", None)
+            yes_ask = getattr(snapshot, "yes_ask", None)
+            last_price = getattr(snapshot, "last_price", None)
+            # When orderbook quotes and last trade are all absent, neither empty-book
+            # nor unsupported/refuted predicates can trigger (#14074).
+            if yes_bid is not None or yes_ask is not None or last_price is not None:
+                resolution_source, is_winner, carries_verdict, in_exclusive_field = grade
+                bm = snapshot.bookmaker
+                prob_f = _as_float(snapshot.probability)
+                bid_f = _as_float(yes_bid)
+                ask_f = _as_float(yes_ask)
+                lp_f = _as_float(last_price)
+                if bid_f is not None or ask_f is not None or lp_f is not None:
+                    cache_key = (
+                        snapshot.outcome_id,
+                        bm,
+                        prob_f,
+                        bid_f,
+                        ask_f,
+                        lp_f,
+                    )
+                    refused = row_verdict_cache.get(cache_key)
+                    if refused is None:
+                        refused = (
+                            not carries_verdict
+                            and is_empty_book_midpoint(prob_f, bid_f, ask_f)
+                        ) or snapshot_price_is_unsupported(
+                            bm,
+                            resolution_source,
+                            prob_f,
+                            bid_f,
+                            ask_f,
+                            lp_f,
+                            is_winner=is_winner,
+                            in_exclusive_field=in_exclusive_field,
+                        )
+                        row_verdict_cache[cache_key] = refused
+                    if refused:
+                        continue
         kept.append(snapshot)
     return kept
 
@@ -9561,11 +9558,16 @@ async def get_probability_timeline(
                 FuturesOddsSnapshot.outcome_id.in_(all_outcome_ids),
                 FuturesOddsSnapshot.captured_at >= cutoff,
             )
-            .order_by(FuturesOddsSnapshot.captured_at)
         )
 
         result = await _chart_db_stage(db, lambda: db.execute(snapshot_query))
-        _timeline_rows = list(result.scalars().all())
+        _timeline_rows = sorted(
+            result.scalars().all(),
+            key=lambda r: (
+                r.captured_at,
+                r.id if isinstance(getattr(r, "id", None), int) else 0,
+            ),
+        )
         # #683 — `range=full` reaches OUR captures' lifetime as well as the archive's
         # (`full_range_live`), never on an in-play market, whose window is pinned to
         # the start for its own reason (#1138). Prepended before the support filter
@@ -9709,6 +9711,7 @@ async def get_probability_timeline(
                     cutoff=extended_cutoff,
                     hours=extended_hours,
                     full_range=False,
+                    enqueue_on_miss=False,
                 )
                 if _ext_tl_cache.hit:
                     _ext_tl_from_cache = True
@@ -9722,10 +9725,15 @@ async def get_probability_timeline(
                         FuturesOddsSnapshot.outcome_id.in_(all_outcome_ids),
                         FuturesOddsSnapshot.captured_at >= extended_cutoff,
                     )
-                    .order_by(FuturesOddsSnapshot.captured_at)
                 )
                 ext_result = await _chart_db_stage(db, lambda: db.execute(ext_query))
-                _ext_timeline_rows = list(ext_result.scalars().all())
+                _ext_timeline_rows = sorted(
+                    ext_result.scalars().all(),
+                    key=lambda r: (
+                        r.captured_at,
+                        r.id if isinstance(getattr(r, "id", None), int) else 0,
+                    ),
+                )
                 if _session_is_postgres(db):
                     _ext_straddling = await _chart_db_stage(
                         db,
@@ -11374,17 +11382,28 @@ async def get_futures_history(
                         actual_hours = full_range_hours_since(cutoff)
                         _live_basis = FULL_RANGE_BASIS_LIVE
         if not _hist_from_cache:
-            snapshot_query = (
-                select(FuturesOddsSnapshot)
-                .join(FuturesOutcome, FuturesOutcome.id == FuturesOddsSnapshot.outcome_id)
-                .where(
+            snapshot_query = select(FuturesOddsSnapshot)
+            if _all_field_outcome_ids:
+                snapshot_query = snapshot_query.where(
+                    FuturesOddsSnapshot.outcome_id.in_(_all_field_outcome_ids),
+                    FuturesOddsSnapshot.captured_at >= cutoff,
+                )
+            else:
+                snapshot_query = snapshot_query.join(
+                    FuturesOutcome,
+                    FuturesOutcome.id == FuturesOddsSnapshot.outcome_id,
+                ).where(
                     FuturesOutcome.market_id == market.id,
                     FuturesOddsSnapshot.captured_at >= cutoff,
                 )
-                .order_by(FuturesOddsSnapshot.captured_at)
-            )
             result = await _chart_db_stage(db, lambda: db.execute(snapshot_query))
-            field_rows = list(result.scalars().all())
+            field_rows = sorted(
+                result.scalars().all(),
+                key=lambda r: (
+                    r.captured_at,
+                    r.id if isinstance(getattr(r, "id", None), int) else 0,
+                ),
+            )
     # #683 — `range=full` reaches OUR captures' lifetime too, not only the
     # archive's (`full_range_live`). The older instants are prepended to the same
     # field rows, so every rule below runs on them unchanged, and the window then
@@ -11677,25 +11696,34 @@ async def get_futures_history(
                         cutoff=extended_cutoff,
                         hours=extended_hours,
                         full_range=False,
+                        enqueue_on_miss=False,
                     )
                     if _ext_hist_cache.hit:
                         _ext_from_cache = True
                         extended_field = _ext_hist_cache.rows
                 if not _ext_from_cache:
-                    ext_query = (
-                        select(FuturesOddsSnapshot)
-                        .join(
+                    ext_query = select(FuturesOddsSnapshot)
+                    if _all_field_outcome_ids:
+                        ext_query = ext_query.where(
+                            FuturesOddsSnapshot.outcome_id.in_(_all_field_outcome_ids),
+                            FuturesOddsSnapshot.captured_at >= extended_cutoff,
+                        )
+                    else:
+                        ext_query = ext_query.join(
                             FuturesOutcome,
                             FuturesOutcome.id == FuturesOddsSnapshot.outcome_id,
-                        )
-                        .where(
+                        ).where(
                             FuturesOutcome.market_id == market.id,
                             FuturesOddsSnapshot.captured_at >= extended_cutoff,
                         )
-                        .order_by(FuturesOddsSnapshot.captured_at)
-                    )
                     ext_result = await _chart_db_stage(db, lambda: db.execute(ext_query))
-                    extended_field = list(ext_result.scalars().all())
+                    extended_field = sorted(
+                        ext_result.scalars().all(),
+                        key=lambda r: (
+                            r.captured_at,
+                            r.id if isinstance(getattr(r, "id", None), int) else 0,
+                        ),
+                    )
             if ext_target_ts is None:
                 if _session_is_postgres(db) and not _ext_from_cache:
                     _ext_hist_straddling = await _chart_db_stage(
