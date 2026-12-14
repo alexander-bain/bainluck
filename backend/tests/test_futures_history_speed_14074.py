@@ -720,3 +720,130 @@ async def test_registered_pair_h168_disables_stale_l1_while_full_range_keeps_sta
     assert recorded_calls[1]["allow_stale"] is True
     assert recorded_calls[1]["has_refresh_build"] is True
     assert recorded_calls[1]["market_lock_key"] == ("history_market", canonical_id)
+
+
+@pytest.mark.asyncio
+async def test_history_snapshot_queries_avoid_join_and_sql_order_and_dedup_extend_enqueue(monkeypatch):
+    """Class guard (#14074): snapshot reads target outcome_id.in_(...), sort in Python, and don't re-enqueue in extend tiers."""
+    from unittest.mock import patch
+
+    monkeypatch.setattr(fcc, "is_chart_cache_enabled", lambda: True)
+    t_base = NOW
+    outcomes = [
+        FuturesOutcome(
+            id=8011,
+            market_id=801,
+            external_id="EXT-8011",
+            name="Runner A",
+            current_probability=0.55,
+            last_updated=t_base,
+        ),
+        FuturesOutcome(
+            id=8012,
+            market_id=801,
+            external_id="EXT-8012",
+            name="Runner B",
+            current_probability=0.45,
+            last_updated=t_base,
+        ),
+    ]
+    market = FuturesMarket(
+        id=801,
+        external_id="EXT-801",
+        name="Direct Outcome Read Guard",
+        status="open",
+        source="draftkings",
+        mutually_exclusive=True,
+    )
+    market.outcomes = outcomes
+
+    # Return rows intentionally out of order so Python sort is exercised.
+    initial_rows = [
+        FuturesOddsSnapshot(id=2, outcome_id=8011, bookmaker="draftkings", probability=0.56, captured_at=t_base - timedelta(hours=2)),
+        FuturesOddsSnapshot(id=1, outcome_id=8011, bookmaker="draftkings", probability=0.55, captured_at=t_base - timedelta(hours=6)),
+    ]
+    extended_rows = [
+        FuturesOddsSnapshot(id=4, outcome_id=8011, bookmaker="draftkings", probability=0.56, captured_at=t_base - timedelta(hours=2)),
+        FuturesOddsSnapshot(id=3, outcome_id=8011, bookmaker="draftkings", probability=0.50, captured_at=t_base - timedelta(hours=500)),
+        FuturesOddsSnapshot(id=5, outcome_id=8012, bookmaker="draftkings", probability=0.44, captured_at=t_base - timedelta(hours=2)),
+    ]
+
+    compiled_snapshot_sqls: list[str] = []
+    cache_enqueue_flags: list[bool] = []
+    window_call = {"n": 0}
+
+    async def _fake_cache_read(_db, **kwargs):
+        cache_enqueue_flags.append(bool(kwargs.get("enqueue_on_miss", True)))
+        return fcc.MarketRowsCacheReadResult(hit=False, reason="miss", rows=[])
+
+    class _RecordingDb:
+        def get_bind(self):
+            return SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+
+        def begin_nested(self):
+            class _N:
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *_a):
+                    return False
+
+            return _N()
+
+        async def execute(self, stmt, *args, **kwargs):
+            sql = str(stmt)
+            res = SimpleNamespace(scalar_one_or_none=lambda: market, scalars=lambda: SimpleNamespace(all=lambda: []), all=lambda: [])
+            if "FROM futures_markets" in sql:
+                return res
+            if "FROM futures_odds_snapshots" in sql:
+                compiled_snapshot_sqls.append(sql)
+                window_call["n"] += 1
+                rows = initial_rows if window_call["n"] == 1 else extended_rows
+                return SimpleNamespace(scalars=lambda r=rows: SimpleNamespace(all=lambda: list(r)))
+            return res
+
+    from app.utils.kalshi_archive_reader import ArchiveHistory
+
+    with (
+        patch.object(futures_route, "_read_cached_market_rows", side_effect=_fake_cache_read),
+        patch.object(futures_route, "_fetch_straddling_folded_rows", AsyncMock(return_value=[])),
+        patch.object(futures_route, "_trade_supported_market_prices", AsyncMock(return_value=set())),
+        patch.object(futures_route, "load_archive_history", AsyncMock(return_value=ArchiveHistory())),
+        patch.object(futures_route, "_load_generic_venue_history", AsyncMock(return_value=futures_route._GenericVenueHistory())),
+        patch.object(futures_route, "add_history_steps", AsyncMock()),
+        patch.object(futures_route, "out_legs_by_market", AsyncMock(return_value={})),
+        patch.object(futures_route, "grammy_nominee_fields", AsyncMock(return_value={})),
+        patch.object(futures_route, "_game_container_leg_sides", AsyncMock(return_value={})),
+    ):
+        payload = await futures_route.get_futures_history(
+            801, outcome_id=None, hours=168, top_n=10, champion=None, db=_RecordingDb()
+        )
+
+    assert len(compiled_snapshot_sqls) >= 2
+    for sql in compiled_snapshot_sqls:
+        assert "futures_outcomes" not in sql
+        assert "ORDER BY" not in sql.upper()
+        assert "futures_odds_snapshots.outcome_id IN" in sql
+    assert cache_enqueue_flags[0] is True
+    assert all(flag is False for flag in cache_enqueue_flags[1:])
+    hist_a = next(o["history"] for o in payload["outcomes"] if o["outcome_id"] == 8011)
+    assert [pt["timestamp"] for pt in hist_a] == sorted(pt["timestamp"] for pt in hist_a)
+
+
+def test_drop_unsupported_snapshot_points_parity_and_quote_less_fast_path():
+    """Class guard (#14074): quote-less rows short-circuit identically and memoization matches uncached predicate."""
+    outcomes = [
+        SimpleNamespace(id=1, resolution_source=None, is_winner=None),
+        SimpleNamespace(id=2, resolution_source="api_settlement", is_winner=False),
+    ]
+    rows = [
+        # Sportsbook quote-less rows (yes_bid=yes_ask=last_price=None) -> always kept
+        SimpleNamespace(id=1, outcome_id=1, bookmaker="draftkings", probability=0.40, yes_bid=None, yes_ask=None, last_price=None, captured_at=NOW),
+        # Repeat identical Kalshi refuted ask-only rows -> memoized drop
+        SimpleNamespace(id=2, outcome_id=1, bookmaker="kalshi", probability=0.70, yes_bid=0.0, yes_ask=0.70, last_price=0.0, captured_at=NOW),
+        SimpleNamespace(id=3, outcome_id=1, bookmaker="kalshi", probability=0.70, yes_bid=0.0, yes_ask=0.70, last_price=0.0, captured_at=NOW + timedelta(minutes=2)),
+        # Supported Polymarket row -> kept
+        SimpleNamespace(id=4, outcome_id=2, bookmaker="polymarket", probability=0.05, yes_bid=0.04, yes_ask=0.06, last_price=0.05, captured_at=NOW),
+    ]
+    kept = futures_route._drop_unsupported_snapshot_points(rows, outcomes, {1, 2})
+    assert [r.id for r in kept] == [1, 4]

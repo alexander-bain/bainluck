@@ -194,21 +194,21 @@ export function ShowdownBoard({
       <div className="flex items-center justify-between">
         <p className="text-sm font-black uppercase tracking-wide text-text-secondary">{title}</p>
       </div>
-      <table className="w-full table-fixed text-base tabular-nums">
+      <table className="w-full table-fixed text-sm sm:text-base tabular-nums">
         <colgroup>
           <col />
-          {said && <col className="w-20" />}
-          <col className="w-16" />
-          {cardsRemain && <col className="w-20" />}
-          {showSecond && <col className="w-20" />}
+          {said && <col className="w-[58px] sm:w-20" />}
+          <col className="w-[54px] sm:w-16" />
+          {cardsRemain && <col className="w-[58px] sm:w-20" />}
+          {showSecond && <col className="w-[58px] sm:w-20" />}
         </colgroup>
         <thead>
           <tr className="text-left text-xs font-bold uppercase text-text-secondary">
-            <th className="py-1 pr-1">Player</th>
-            {said && <th className="py-1 pl-1.5 text-right">Said</th>}
-            <th className="py-1 pl-1.5 text-right">Cards</th>
+            <th className="py-1 pr-1 whitespace-nowrap">Player</th>
+            {said && <th className="py-1 pl-1 text-right">Said</th>}
+            <th className="py-1 pl-1 text-right">Cards</th>
             {cardsRemain && (
-              <th className="py-1 pl-1.5 text-right">
+              <th className="py-1 pl-1 text-right">
                 {showSecond ? (
                   <>
                     Chance
@@ -221,7 +221,7 @@ export function ShowdownBoard({
               </th>
             )}
             {showSecond && (
-              <th className="py-1 pl-1.5 text-right" data-testid="showdown-second-header">
+              <th className="py-1 pl-1 text-right" data-testid="showdown-second-header">
                 Chance
                 <br />
                 2nd
@@ -244,20 +244,20 @@ export function ShowdownBoard({
                   {row.name}
                 </td>
                 {said && (
-                  <td className="py-1.5 pl-1.5 text-right">
+                  <td className="py-1.5 pl-1 text-right whitespace-nowrap">
                     {said[row.seat]}%
                     <br />
                     <span className="whitespace-nowrap">off by {row.last}</span>
                   </td>
                 )}
-                <td className="py-1.5 pl-1.5 text-right font-bold">
+                <td className="py-1.5 pl-1 text-right font-bold whitespace-nowrap">
                   {row.cardsWon}
                   {hasPlayedCards && (
                     <span className="block text-xs font-normal text-text-secondary">miss {row.totalMiss}</span>
                   )}
                 </td>
                 {cardsRemain && (
-                  <td className="py-1.5 pl-1.5 text-right whitespace-nowrap">
+                  <td className="py-1.5 pl-1 text-right whitespace-nowrap">
                     {percentages[row.seat]}%
                     {beforePercentages && (
                       <>
@@ -273,7 +273,7 @@ export function ShowdownBoard({
                   </td>
                 )}
                 {showSecond && (
-                  <td className="py-1.5 pl-1.5 text-right whitespace-nowrap" data-testid={`showdown-second-${row.seat}`}>
+                  <td className="py-1.5 pl-1 text-right whitespace-nowrap" data-testid={`showdown-second-${row.seat}`}>
                     {secondPercentages[row.seat] ?? 0}%
                     {beforeSecondPercentages && (
                       <>

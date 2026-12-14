@@ -6,6 +6,7 @@ the real-world event has passed (e.g., "Eurovision" after May 31).
 
 import re
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from typing import Any
 
 from app.utils.futures_liveness import VENUE_SETTLED_KEY
@@ -322,6 +323,7 @@ _DEADLINE_PREFIX_RE = re.compile(
 # July"), so those take the INCLUSIVE end — the conservative choice, because a
 # later deadline suppresses less.
 _EXCLUSIVE_DEADLINE_WORDS = frozenset({"before", "prior to", "earlier than"})
+_NOT_BEFORE_SUFFIX_RE = re.compile(r"\bnot\s+before\s*$", re.IGNORECASE)
 
 
 def _deadline_context(name: str, match: re.Match) -> bool | None:
@@ -332,7 +334,7 @@ def _deadline_context(name: str, match: re.Match) -> bool | None:
     """
     prefix = _DEADLINE_PREFIX_RE.search(name[: match.start()])
     if prefix is not None:
-        word = re.sub(r"\s+", " ", prefix.group(1).strip().lower())
+        word = " ".join(prefix.group(1).lower().split())
         return word in _EXCLUSIVE_DEADLINE_WORDS
     if match.group(0).strip().rstrip(".") == name.strip().rstrip("."):
         return False  # the outcome name IS the period, e.g. a rung named "July"
@@ -361,7 +363,7 @@ def _month_period_end(year: int, month: int, *, exclusive: bool) -> datetime | N
         return None
 
 
-def _day_less_deadline(name: str, now: datetime) -> tuple[datetime, bool] | None:
+def _day_less_deadline(name: str, current_year: int) -> tuple[datetime, bool] | None:
     """(deadline, had_explicit_year) for a day-less month/year rung, else None."""
     # Month + explicit year ("Before July 2026") — exact, no year guessing.
     month_year = _last_deadline_match(_MONTH_YEAR_RE, name)
@@ -377,7 +379,7 @@ def _day_less_deadline(name: str, now: datetime) -> tuple[datetime, bool] | None
     if bare_month is not None:
         match, exclusive = bare_month
         month = _MONTH_NAME_TO_NUMBER[match.group(1).lower().rstrip(".")]
-        end = _month_period_end(now.year, month, exclusive=exclusive)
+        end = _month_period_end(current_year, month, exclusive=exclusive)
         return (end, False) if end else None
 
     # Bare year ("Before 2027") — also on the aliens ladder, also day-less.
@@ -393,25 +395,10 @@ def _day_less_deadline(name: str, now: datetime) -> tuple[datetime, bool] | None
     return None
 
 
-def _named_deadline(
-    outcome_name: str | None, now: datetime
+@lru_cache(maxsize=8192)
+def _named_deadline_for_year(
+    name: str, current_year: int
 ) -> tuple[datetime, bool] | None:
-    """``(deadline, had_explicit_year)`` named by the rung itself, else ``None``.
-
-    The PARSING half of `outcome_deadline_expired`, lifted out unchanged so that
-    two callers can share one reading of a rung's name. That function applies the
-    grace period and the year-less look-back to this answer and is the only place
-    those judgements live; #7784 needs the instant itself, to ask whether the
-    price beside the name was observed before it or after it.
-
-    `None` means "this name does not date itself" — which is every non-ladder
-    outcome, and, deliberately, the two shapes the rules below refuse to date: a
-    range that closes before it opens, and an impossible calendar day.
-    """
-    name = outcome_name or ""
-    if not name:
-        return None
-
     match = None
     for match in _EXPLICIT_MONTH_DAY_RE.finditer(name):
         pass  # last match wins, mirroring infer_market_real_world_end
@@ -439,7 +426,7 @@ def _named_deadline(
                 return None
             day = end_day
             explicit_year = day_range.group(4)
-        year = int(explicit_year) if explicit_year else now.year
+        year = int(explicit_year) if explicit_year else current_year
         try:
             deadline = datetime(year, month, day, 23, 59, 59, tzinfo=timezone.utc)
         except ValueError:
@@ -453,17 +440,38 @@ def _named_deadline(
         if (
             day_range is None
             and _deadline_context(name, match) is True
-            and not re.search(r"\bnot\s+before\s*$", name[: match.start()], re.IGNORECASE)
+            and not _NOT_BEFORE_SUFFIX_RE.search(name[: match.start()])
         ):
             deadline -= timedelta(days=1)
         had_explicit_year = explicit_year is not None
     else:
-        day_less = _day_less_deadline(name, now)
+        day_less = _day_less_deadline(name, current_year)
         if day_less is None:
             return None
         deadline, had_explicit_year = day_less
 
     return deadline, had_explicit_year
+
+
+def _named_deadline(
+    outcome_name: str | None, now: datetime
+) -> tuple[datetime, bool] | None:
+    """``(deadline, had_explicit_year)`` named by the rung itself, else ``None``.
+
+    The PARSING half of `outcome_deadline_expired`, lifted out unchanged so that
+    two callers can share one reading of a rung's name. That function applies the
+    grace period and the year-less look-back to this answer and is the only place
+    those judgements live; #7784 needs the instant itself, to ask whether the
+    price beside the name was observed before it or after it.
+
+    `None` means "this name does not date itself" — which is every non-ladder
+    outcome, and, deliberately, the two shapes the rules below refuse to date: a
+    range that closes before it opens, and an impossible calendar day.
+    """
+    name = outcome_name or ""
+    if not name:
+        return None
+    return _named_deadline_for_year(name, now.year)
 
 
 # 🔴 #10137 — A RUNG'S DAY ENDS WHERE THE VENUE'S DAY ENDS, NOT A DAY LATER.
