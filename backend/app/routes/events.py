@@ -36280,7 +36280,7 @@ def _wp_sources_cte_pg(event_id: int):
         select(
             cast(literal(eid), Integer).label("event_id"),
             select(func.min(WinProbSnapshot.source))
-            .where(WinProbSnapshot.event_id == eid)
+            .where(WinProbSnapshot.event_id.in_((eid,)))
             .scalar_subquery()
             .label("source"),
         )
