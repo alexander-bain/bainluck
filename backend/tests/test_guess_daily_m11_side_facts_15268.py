@@ -452,9 +452,9 @@ def test_grounding_abbreviations_inflections_and_connectors_bidirectional_call33
         # Abbreviation across period (`No. 1`, `U.S.`) does not split sentence fragments cleanly:
         "Reaching No. 1 in the U.S. ranking is announced in July 2025.",
         # Inflected word forms (`releases` <-> `released`, `streamed` <-> `streaming`, `certifies` <-> `certified`):
-        "Only certified streaming releases count before Larkspur Charts announces winners.",
-        # Neutral rule-summary connectors (`means`, `counts`):
-        "Published July 4, 2025 means only Larkspur Charts ranking of streamed tracks counts.",
+        "Certified streaming releases of audio tracks count before Larkspur Charts announces winners.",
+        # Neutral rule-summary connectors (`means`, `counts`, `decides`):
+        "Published July 4, 2025 means Larkspur Charts ranking of streamed tracks counts.",
     )
     for line in must_pass:
         reasons: list[str] = []
@@ -499,6 +499,46 @@ def test_grounding_abbreviations_inflections_and_connectors_bidirectional_call33
             "context_ungrounded_fact",
             "deadline_mismatch_end_date",
         }, (line, reasons)
+
+    # Qualifiers/ordinals/quantifiers/negation must still be refused even when verb + noun appear in corpus.
+    win_detail = _fictional_market_detail(
+        990105,
+        now=now,
+        name="Does Northwind win the Harbor Title?",
+        description="Northwind win or won the Harbor Title.",
+    )
+    win_detail["resolution_date"] = "2025-07-05T00:00:00+00:00"
+    win_details = {990105: win_detail}
+    win_base = {
+        "kind": "side",
+        "topic": "Sports",
+        "emoji": "🏆",
+        "extras": ["⛳", "🥇"],
+        "prompt": "Northwind wins the Harbor Title",
+        "short": "Northwind wins Harbor Title",
+        "source": {"market_id": 990105, "outcome_name": "Yes"},
+    }
+    qualifier_refusals = (
+        "Northwind won the first title.",
+        "Northwind won the last title.",
+        "Northwind won every title.",
+        "Northwind did not win the title.",
+    )
+    for line in qualifier_refusals:
+        reasons = []
+        assert (
+            validate_written_card(
+                dict(win_base, context=line),
+                expected_step="easy",
+                market_details=win_details,
+                reference_time=now,
+                day_seed="2025-06-16",
+                played_fps=set(),
+                reasons_out=reasons,
+            )
+            is False
+        ), line
+        assert "context_ungrounded_fact" in reasons, (line, reasons)
 
 
 @pytest.mark.asyncio
