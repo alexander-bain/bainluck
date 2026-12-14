@@ -1313,9 +1313,12 @@ def test_the_background_queue_carries_105_beats_and_45_are_fall_through():
     # #14074: `warm-related-futures` (`2,7,12,17,22,27,47,52,57` on `background`,
     # 35s deadline / <= 20 events / <= 10s per event / single_flight):
     # census over assembled `beat_schedule`: explicit 128, implicit 37, total 165.
-    assert explicit == 128, f"explicitly-routed background beats moved: {explicit}"
+    # #15676 / Decision 794: A (Call 341 Item 5): `write-guess-daily-cards` (03:07 UTC)
+    # moved off `background` to `heavy` (`HEAVY_TASKS`), so explicit 128 -> 127,
+    # fall-through UNMOVED at 37, total 165 -> 164.
+    assert explicit == 127, f"explicitly-routed background beats moved: {explicit}"
     assert implicit == 37, f"default-queue fall-through moved: {implicit}"
-    assert explicit + implicit == BACKGROUND_BEAT_COUNT == 165
+    assert explicit + implicit == BACKGROUND_BEAT_COUNT == 164
 
     # ruling 110's two movers are OFF this queue and ON heavy — asserted here
     # too, so a silent revert cannot restore the count without being noticed.

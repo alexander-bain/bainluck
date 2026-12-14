@@ -156,3 +156,16 @@ def test_write_guess_daily_cards_scheduled_off_top_of_hour():
     assert sched.hour == {3}
     assert sched.minute != {0}
     assert sched.minute == {7}
+
+
+def test_write_guess_daily_cards_routed_to_heavy_queue_call341():
+    from app.tasks import HEAVY_TASKS, _HEAVY_KEEP_ON_BACKGROUND, celery_app
+
+    task_name = "app.tasks.write_guess_daily_cards"
+    assert task_name in HEAVY_TASKS
+    assert task_name not in _HEAVY_KEEP_ON_BACKGROUND
+    assert celery_app.conf.task_routes[task_name] == {"queue": "heavy"}
+    assert (
+        celery_app.conf.beat_schedule["write-guess-daily-cards"]["options"]["queue"]
+        == "heavy"
+    )
