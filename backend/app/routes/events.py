@@ -23079,9 +23079,19 @@ async def _check_event_has_price_history(
         res = await db.execute(select(or_(odds_cond, wp_cond)))
     except StopAsyncIteration:
         return False
+    scalar_one = getattr(res, "scalar_one_or_none", None)
+    if callable(scalar_one):
+        return bool(scalar_one())
     scalars = getattr(res, "scalars", None)
     if callable(scalars):
-        return bool(scalars().first())
+        sc = scalars()
+        first_fn = getattr(sc, "first", None)
+        if callable(first_fn):
+            return bool(first_fn())
+        all_fn = getattr(sc, "all", None)
+        if callable(all_fn):
+            rows = all_fn()
+            return bool(rows[0]) if rows else False
     return bool(res.scalar_one_or_none())
 
 

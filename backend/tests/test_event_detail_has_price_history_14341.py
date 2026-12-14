@@ -351,3 +351,40 @@ async def test_pg_query_compiles_single_exists_probe():
     sql = " ".join(captured[0].split())
     assert sql.count("EXISTS (SELECT * FROM odds_snapshots WHERE odds_snapshots.event_id =") == 2
     assert sql.count("EXISTS (SELECT * FROM win_prob_snapshots WHERE win_prob_snapshots.event_id =") == 2
+
+
+@pytest.mark.asyncio
+async def test_minimal_result_mocks_without_first_or_scalar_one_work():
+    class _ScalarOnly:
+        def __init__(self, value):
+            self._value = value
+
+        def scalar_one_or_none(self):
+            return self._value
+
+        def scalars(self):
+            return self
+
+        def all(self):
+            return []
+
+    class _ScalarsFirstOnly:
+        def __init__(self, value):
+            self._value = value
+
+        def scalars(self):
+            return self
+
+        def first(self):
+            return self._value
+
+    class _MockDb:
+        def __init__(self, result_obj):
+            self._result_obj = result_obj
+
+        async def execute(self, stmt, *args, **kwargs):
+            return self._result_obj
+
+    assert await events_route._check_event_has_price_history(_MockDb(_ScalarOnly(None)), (101,)) is False
+    assert await events_route._check_event_has_price_history(_MockDb(_ScalarOnly(True)), (101,)) is True
+    assert await events_route._check_event_has_price_history(_MockDb(_ScalarsFirstOnly(True)), (101,)) is True
