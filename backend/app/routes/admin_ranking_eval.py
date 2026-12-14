@@ -535,6 +535,8 @@ async def post_grade(
     db: AsyncSession = Depends(get_db_rw),
 ) -> dict:
     _check_admin_secret(secret, request=request)
+    if body.surface == "label_search":
+        raise HTTPException(status_code=403, detail="Use /search-eval/grade for label_search")
     if not ranking_snapshots_enabled():
         raise HTTPException(status_code=409, detail="RANKING_SNAPSHOTS is off")
     if body.grade not in GRADES:
@@ -4416,6 +4418,29 @@ async def submit_owner_search_eval_grade(
     from app.utils.search_eval_batch import SEARCH_EVAL_SLATE_ID, SEARCH_EVAL_SURFACE
 
     _check_admin_secret(secret, request=request, min_level="owner")
+    snap = (
+        await db.execute(
+            select(RankingSlateSnapshot)
+            .where(
+                RankingSlateSnapshot.surface == SEARCH_EVAL_SURFACE,
+                RankingSlateSnapshot.slate_id == SEARCH_EVAL_SLATE_ID,
+            )
+            .order_by(RankingSlateSnapshot.captured_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if snap is None:
+        raise HTTPException(status_code=404, detail="Search eval snapshot not loaded")
+
+    candidate_by_key = {str(c.get("item_key")): c for c in (snap.candidates or [])}
+    item_entry = candidate_by_key.get(body.item_key)
+    if item_entry is None:
+        raise HTTPException(status_code=404, detail="Unknown search eval item_key")
+    if body.chosen_card_id is not None:
+        valid_card_ids = {str(card.get("card_id")) for card in (item_entry.get("cards") or [])}
+        if body.chosen_card_id not in valid_card_ids:
+            raise HTTPException(status_code=400, detail="chosen_card_id not in item cards")
+
     grader = _resolve_label_grader(request, None) or "owner"
     grade_map = {
         "right_first": "shareable",
@@ -4471,9 +4496,6 @@ async def get_owner_search_eval_scores(
             .limit(1)
         )
     ).scalar_one_or_none()
-    if snap is None:
-        return {"slate_id": SEARCH_EVAL_SLATE_ID, "per_group": {}, "weighted_headline": {}}
-
     graded_rows = (
         await db.execute(
             select(RankingGrade).where(
@@ -4482,6 +4504,13 @@ async def get_owner_search_eval_scores(
             )
         )
     ).scalars().all()
+    if snap is None:
+        if graded_rows:
+            raise HTTPException(
+                status_code=409,
+                detail="Search eval grades exist but snapshot is missing",
+            )
+        return {"slate_id": SEARCH_EVAL_SLATE_ID, "per_group": {}, "weighted_headline": {}}
     decoded_grades: list[dict[str, Any]] = []
     for r in sorted(graded_rows, key=lambda x: x.id):
         verdict = "unclear"
@@ -4489,7 +4518,7 @@ async def get_owner_search_eval_scores(
             try:
                 verdict = str(json.loads(r.note).get("verdict") or "unclear")
             except ValueError:
-                pass
+                verdict = "unclear"
         decoded_grades.append({"item_key": str(r.item_key), "verdict": verdict})
 
     return {

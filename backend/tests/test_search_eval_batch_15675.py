@@ -274,3 +274,50 @@ async def test_search_eval_routes_enforce_owner_only(monkeypatch):
     )
     assert res["slate_id"] == SEARCH_EVAL_SLATE_ID
     assert res["total"] == 0
+
+    # Legacy POST /grades refuses label_search
+    with pytest.raises(HTTPException) as exc_legacy:
+        await admin_ranking_eval.post_grade(
+            body=admin_ranking_eval.GradeIn(
+                slate_id=SEARCH_EVAL_SLATE_ID,
+                surface=SEARCH_EVAL_SURFACE,
+                grader="owner",
+                position=1,
+                item_key="1",
+                grade="shareable",
+            ),
+            request=_make_request("owner-jwt"),
+            db=fake_db,
+        )
+    assert exc_legacy.value.status_code == 403
+
+
+def test_retention_delete_excludes_label_search_surface():
+    import inspect
+    from app.utils import ranking_slate_capture
+
+    src = inspect.getsource(ranking_slate_capture.snapshot_ranking_slate)
+    assert 'surface != "label_search"' in src
+
+
+@pytest.mark.asyncio
+async def test_search_eval_scores_refuses_when_grades_exist_without_snapshot(monkeypatch):
+    monkeypatch.setattr(admin_utils, "account_access_level", lambda req: "owner")
+    req = Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/api/admin/ranking/search-eval/scores",
+            "headers": [(b"authorization", b"Bearer owner-jwt")],
+        }
+    )
+    fake_db = MagicMock()
+    fake_db.execute = AsyncMock(
+        side_effect=[
+            SimpleNamespace(scalar_one_or_none=lambda: None),
+            SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [SimpleNamespace(id=1, item_key="1", note=None)])),
+        ]
+    )
+    with pytest.raises(HTTPException) as exc:
+        await admin_ranking_eval.get_owner_search_eval_scores(request=req, db=fake_db)
+    assert exc.value.status_code == 409
