@@ -29509,7 +29509,8 @@ async def _build_game_markets(
             # never picks an early-termination Index Scan on ix_futures_markets_group_id
             # across all grouped rows instead of ix_futures_markets_name_trgm.
             poly_group_ids = sorted(
-                {r[0] for r in poly_parent_result.all() if isinstance(r[0], str) and r[0]}
+                {r[0] for r in poly_parent_result.all() if r[0]},
+                key=str,
             )[:5]
 
             if poly_group_ids:
