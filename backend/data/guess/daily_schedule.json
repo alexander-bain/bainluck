@@ -8637,9 +8637,9 @@
             "kind": "side",
             "topic": "Odd stuff",
             "emoji": "📱",
-            "prompt": "Apple releases the iPhone 18 before March 1, 2027",
-            "short": "iPhone 18 before March",
-            "context": "The phone has to be out for the public. Showing it off on stage isn’t enough.",
+            "prompt": "Apple releases the standard iPhone 18 in the United States before March 1, 2027",
+            "short": "iPhone 18, standard model",
+            "context": "Preorders alone don’t count. Neither do other models, including the Pro and Pro Max.",
             "extras": [
               "📦",
               "📅"
@@ -8747,7 +8747,7 @@
             "emoji": "✏️",
             "prompt": "Before 2030, the Clay Mathematics Institute announces a Millennium Prize winner",
             "short": "Millennium Prize winner announced",
-            "context": "It takes a full proof of an unsolved Millennium Prize Problem. Proving it false won’t do.",
+            "context": "It takes a full solution to an unsolved Millennium Prize Problem. Publishing a paper alone isn’t enough.",
             "extras": [
               "📝",
               "🏅"
@@ -8980,9 +8980,9 @@
             "kind": "four",
             "topic": "Odd stuff",
             "emoji": "🌙",
-            "prompt": "China is the next country to launch a crew toward the moon before 2031",
-            "short": "China launches the next moon crew",
-            "context": "The race ends at liftoff, not landing. A launch by an American company counts for the U.S.",
+            "prompt": "Before 2031, China launches the next crew on a mission to land on the moon",
+            "short": "China launches the next moon landing crew",
+            "context": "A planned landing counts at liftoff, but a flyby doesn’t. A launch by an American company counts for the U.S.",
             "extras": [
               "🚀",
               "🧑‍🚀"
