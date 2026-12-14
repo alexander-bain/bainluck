@@ -96,13 +96,29 @@ import EventPageHeadline199 from "@/components/event/EventPageHeadline199";
 import { isEndedWithoutReportedResult, resolveEventPageHeadline199 } from "@/lib/eventPageHeadline199";
 import FinalGameWinnerQuote from "@/components/event/FinalGameWinnerQuote";
 const ChartSkeleton = () => <div className="animate-pulse min-h-[412px] bg-surface-card rounded-xl" />;
+const GamePlayCardPlaceholder = () => (
+  <div
+    className="mt-3 border-t border-surface-border pt-3 min-h-[74px] animate-pulse flex items-start gap-3"
+    data-testid="game-play-card-placeholder"
+    aria-hidden="true"
+  >
+    <div className="shrink-0 flex flex-col gap-1">
+      <div className="h-6 w-16 rounded bg-surface-elevated" />
+      <div className="h-2.5 w-12 rounded bg-surface-elevated" />
+    </div>
+    <div className="h-5 w-14 rounded bg-surface-elevated" />
+    <div className="flex-1 min-w-0 space-y-1.5 pt-0.5">
+      <div className="h-3.5 w-40 rounded bg-surface-elevated" />
+    </div>
+  </div>
+);
 const OddsChart = preloadableDynamic(() => import("@/components/OddsChart"), { loading: ChartSkeleton });
 const ScoreDifferentialChart = preloadableDynamic(() => import("@/components/ScoreDifferentialChart"), { loading: ChartSkeleton });
 // #10539: mounted only on the page's own admission decision, so a skeleton holds its place while it loads.
 const ProjectedFinalPointsModule = preloadableDynamic(() => import("@/components/event/ProjectedFinalPointsModule"), { loading: ChartSkeleton });
 const BookmakerTable = preloadableDynamic(() => import("@/components/BookmakerTable"));
 const RelatedFutures = preloadableDynamic(() => import("@/components/RelatedFutures"));
-const GamePlayCard = preloadableDynamic(() => import("@/components/GamePlayCard"));
+const GamePlayCard = preloadableDynamic(() => import("@/components/GamePlayCard"), { loading: GamePlayCardPlaceholder });
 const SeriesProbability = preloadableDynamic(() => import("@/components/SeriesProbability"));
 const DuringPlayerPropsMatrix = preloadableDynamic(() => import("@/components/DuringPlayerPropsMatrix"), { loading: ChartSkeleton });
 const PlayerPropsDashboard = preloadableDynamic(() => import("@/components/PlayerPropsDashboard"), { loading: ChartSkeleton });
@@ -3495,36 +3511,40 @@ export default function EventPage({ params }: EventPageProps) {
             />
           )}
           {/* Game Play Card — shows score/period/play as user hovers the chart */}
-          {!endedWithoutResult && (effectivelyLive || isFinished || hasStarted) && historyData ? (
-            <GamePlayCard
-              activePoint={activeChartPoint}
-              homeTeam={event.home_team}
-              awayTeam={event.away_team}
-              homeTeamColor={effectiveHomePrimary}
-              awayTeamColor={effectiveAwayPrimary}
-              awayTeamSecondaryColor={resolvedAwaySecondary || event.away_team_data?.secondary_color || undefined}
-              homeTeamLogo={event.home_team_data?.logo_small || undefined}
-              awayTeamLogo={event.away_team_data?.logo_small || undefined}
-              lastPoint={restingChartPoint}
-              /* #6238 — the same single derivation the hero reads, handed to
-                 the readout below the chart. On `/events/15305024` (2–2 final)
-                 this card printed `Citizen 1% — Steelers 99%` two cards above
-                 its own "Tie — Won" markets row. */
-              awayWithheld={awaySlotWithheld}
-              /* #6684 — this badge read `Bottom 8th 0:00` on every live MLB
-                 game. The KEY, not a derived boolean: `trustedLiveClock` holds
-                 the other three rules about painting ESPN's clock and holds
-                 this one too. See the prop's own note. */
-              sportKey={event.sport || undefined}
-              /* #9441 — a finished soccer page rested on `—`: its history has
-                 no period, so only the final score can say the game is over. */
-              restingFinalScore={
-                isFinished && event.home_score != null && event.away_score != null
-                  ? { home: event.home_score, away: event.away_score }
-                  : null
-              }
-            />
-          ) : null}
+          {!endedWithoutResult && (effectivelyLive || isFinished || hasStarted) && (
+            historyData ? (
+              <GamePlayCard
+                activePoint={activeChartPoint}
+                homeTeam={event.home_team}
+                awayTeam={event.away_team}
+                homeTeamColor={effectiveHomePrimary}
+                awayTeamColor={effectiveAwayPrimary}
+                awayTeamSecondaryColor={resolvedAwaySecondary || event.away_team_data?.secondary_color || undefined}
+                homeTeamLogo={event.home_team_data?.logo_small || undefined}
+                awayTeamLogo={event.away_team_data?.logo_small || undefined}
+                lastPoint={restingChartPoint}
+                /* #6238 — the same single derivation the hero reads, handed to
+                   the readout below the chart. On `/events/15305024` (2–2 final)
+                   this card printed `Citizen 1% — Steelers 99%` two cards above
+                   its own "Tie — Won" markets row. */
+                awayWithheld={awaySlotWithheld}
+                /* #6684 — this badge read `Bottom 8th 0:00` on every live MLB
+                   game. The KEY, not a derived boolean: `trustedLiveClock` holds
+                   the other three rules about painting ESPN's clock and holds
+                   this one too. See the prop's own note. */
+                sportKey={event.sport || undefined}
+                /* #9441 — a finished soccer page rested on `—`: its history has
+                   no period, so only the final score can say the game is over. */
+                restingFinalScore={
+                  isFinished && event.home_score != null && event.away_score != null
+                    ? { home: event.home_score, away: event.away_score }
+                    : null
+                }
+              />
+            ) : historyLoading ? (
+              <GamePlayCardPlaceholder />
+            ) : null
+          )}
         </div>
 
         {/* Chart footer: the per-sportsbook table's disclosure.
