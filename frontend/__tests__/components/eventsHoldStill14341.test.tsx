@@ -103,7 +103,7 @@ describe("#14341: /events/[id] holds still on load", () => {
     expect(placeholderHtml).toContain('data-testid="game-play-card-placeholder"');
 
     const basePoint = {
-      timestamp: "2026-12-14T18:00:00Z",
+      timestamp: new Date(Date.now() - 60_000).toISOString(),
       homeProb: 0.62,
       awayProb: 0.38,
       homeScore: 21,
