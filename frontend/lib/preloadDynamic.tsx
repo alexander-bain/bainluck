@@ -1,4 +1,4 @@
-import type { ComponentType } from "react";
+import { useState, type ComponentType } from "react";
 import dynamic from "next/dynamic";
 
 export type DynamicComponentModule<P> = ComponentType<P> | { default: ComponentType<P> };
@@ -40,7 +40,7 @@ export function preloadableDynamic<P extends object>(
   const Lazy = dynamic(loader, { ssr: false, ...options });
 
   function PreloadableSection(props: P) {
-    const Loaded = resolved;
+    const [Loaded] = useState(() => resolved);
     return Loaded ? <Loaded {...props} /> : <Lazy {...props} />;
   }
 

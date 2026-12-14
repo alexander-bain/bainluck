@@ -3385,8 +3385,8 @@ export default function EventPage({ params }: EventPageProps) {
         {/* Chart Header — v2: title + freshness. `relative`: the status's tap
             details hang from this row (#10200). */}
         <div className="relative px-4 sm:px-5 py-3 flex items-center justify-between">
-          <div className={`flex min-w-0 gap-3${connectionStatusVisible && !connectionStatusQuiet ? " min-h-[36px] items-start" : " items-center"}`}>
-            <h2 className={`shrink-0 text-[13px] font-semibold text-text-primary${connectionStatusVisible && !connectionStatusQuiet ? " pt-px" : ""}`}>Win Probability</h2>
+          <div className="flex min-w-0 min-h-[36px] items-start gap-3">
+            <h2 className="shrink-0 pt-px text-[13px] font-semibold text-text-primary">Win Probability</h2>
             {/* #10200 — the page's one freshness answer now lives here, beside
                 the chart it describes: a state, never a ticker (#8336). */}
             {connectionStatusVisible && connectionStatus(true, connectionStatusQuiet)}

@@ -48,8 +48,15 @@ describe("#14341: /events/[id] holds still on load", () => {
     expect(PAGE_SOURCE).toContain("preload(TournamentBackLink)");
   });
 
-  it("reserves header height for connection status wrapping so status transitions do not shift the chart card", () => {
-    expect(PAGE_SOURCE).toContain('connectionStatusVisible && !connectionStatusQuiet ? " min-h-[36px] items-start" : " items-center"');
+  it("holds the chart header row at a single height and top alignment in every connection state", () => {
+    const headerSlice = PAGE_SOURCE.slice(
+      PAGE_SOURCE.indexOf("{/* Chart Header"),
+      PAGE_SOURCE.indexOf("button", PAGE_SOURCE.indexOf("{/* Chart Header"))
+    );
+    expect(headerSlice).toContain('className="flex min-w-0 min-h-[36px] items-start gap-3"');
+    expect(headerSlice).toContain('className="shrink-0 pt-px text-[13px] font-semibold text-text-primary"');
+    expect(headerSlice).not.toContain("connectionStatusVisible ?");
+    expect(headerSlice).not.toContain("connectionStatusQuiet ?");
   });
 
   it("preloadableDynamic exposes a working .preload() that caches the loaded module and renders without the skeleton fallback", async () => {
