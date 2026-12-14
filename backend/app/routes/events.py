@@ -11866,6 +11866,8 @@ async def _run_number_search(
     try:
         remaining = max(0.05, deadline - time.monotonic())
         fresh_cutoff = now - NUMBER_SEARCH_MAX_QUOTE_AGE
+        from app.utils.futures_liveness import BOOK_REFUSED_KEY, VENUE_SETTLED_KEY
+
         outcome_count_sq = (
             select(func.count(FuturesOutcome.id))
             .where(FuturesOutcome.market_id == FuturesMarket.id)
@@ -11878,6 +11880,10 @@ async def _run_number_search(
                 FuturesMarket.resolution_date.is_(None),
                 FuturesMarket.resolution_date > now,
             ),
+            ~FuturesMarket.name.like("% vs %"),
+            ~FuturesMarket.name.like("% vs. %"),
+            FuturesMarket.market_metadata[VENUE_SETTLED_KEY].astext.is_(None),
+            FuturesMarket.market_metadata[BOOK_REFUSED_KEY].astext.is_(None),
             FuturesMarket.outcomes.any(FuturesOutcome.last_updated >= fresh_cutoff),
         ]
         if intent.category is None:
