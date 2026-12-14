@@ -88,12 +88,33 @@ final class DailyResultsRebuild15642Slice1Tests: XCTestCase {
         XCTAssertEqual(namedModel.playerName, "Maya")
     }
 
-    func testSendFirstOrderFullOverlapAndNonOverlapRenders390() async throws {
+    private static func stepBreakdown(pack: DailyGamePack12619, answers: [Int?]) -> (points: [Int], labels: [String], total: Int) {
+        var pts: [Int] = []
+        var lbls: [String] = []
+        var sum = 0
+        for idx in pack.steps.indices {
+            let parts = DailyGameScoring12619.stepScoreParts(pack: pack, stepIndex: idx, answers: answers)
+            pts.append(parts.points)
+            lbls.append(parts.isTapStep ? parts.scoreText : "\(parts.points)")
+            sum += parts.points
+        }
+        return (pts, lbls, sum)
+    }
+
+    func testSendFirstOrderFiveColumnTablesHeldHeightAndRenders390() async throws {
         DailyGameAXTreeCall227.ensureAutomationEnabled()
         let edition = try Self.makeEdition()
+        let pack = edition.pack
         let answers: [Int?] = [0, 0, 1, 1, 1, 1, 0, 2, 0, 1, 64, 38, 73, 77, 81]
+        let mine = Self.stepBreakdown(pack: pack, answers: answers)
+        let coinAnswers = DailyGameWinChanceA9.coinEntry(for: pack).guesses
+        let pureLuck = Self.stepBreakdown(pack: pack, answers: coinAnswers)
+        let devonPts = [30, 45, 65]
+        let devonLabels = ["3 of 5", "3 of 5", "65"]
+        let devonTotal = 140
 
-        // Scenario A: Non-overlap (group has 2 players, Everyone today has 5 players).
+        // Scenario A: Sender challenge + non-overlap (group has 2 players + Pure Luck; Everyone today has 5 players).
+        // Every block uses the exact same game scores: You = mine, Devon = 140, Pure Luck = pureLuck.
         do {
             let suiteName = "Slice1.NonOverlap.\(UUID().uuidString)"
             let defaults = UserDefaults(suiteName: suiteName)!
@@ -104,6 +125,7 @@ final class DailyResultsRebuild15642Slice1Tests: XCTestCase {
             let store = DailyGameGroupStore12619(defaults: defaults)
             store.saveBoardName("Maya")
             store.saveKeptGroupCode("crew15642a")
+            store.saveSenderNickname("Devon", forGroupCode: "crew15642a")
             store.recordSubmitted(groupCode: "crew15642a", dayPT: edition.day, nickname: "Maya", entryId: 101)
 
             let groupBoard = DailyGameGroupBoardResponse12619(
@@ -114,23 +136,25 @@ final class DailyResultsRebuild15642Slice1Tests: XCTestCase {
                     DailyGameGroupBoardEntry12619(
                         entryId: 101,
                         nickname: "Maya",
-                        points: 175,
-                        stepPoints: [40, 60, 75],
-                        stepLabels: ["4 of 5", "4 of 5", "75"],
+                        points: mine.total,
+                        stepPoints: mine.points,
+                        stepLabels: mine.labels,
                         totalTimeSeconds: 42
                     ),
                     DailyGameGroupBoardEntry12619(
                         entryId: 102,
                         nickname: "Devon",
-                        points: 140,
-                        stepPoints: [30, 45, 65],
-                        stepLabels: ["3 of 5", "3 of 5", "65"],
+                        points: devonTotal,
+                        stepPoints: devonPts,
+                        stepLabels: devonLabels,
                         totalTimeSeconds: 51
                     ),
                 ]
             )
-            let groupVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in groupBoard })
-            await groupVM.load(groupCode: "crew15642a", day: edition.day)
+            let groupVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in
+                try await Task.sleep(nanoseconds: 5_000_000_000)
+                return groupBoard
+            })
 
             let pubBoard = DailyGamePublicBoardResponse12619(
                 day: edition.day,
@@ -146,20 +170,20 @@ final class DailyResultsRebuild15642Slice1Tests: XCTestCase {
                 totalPages: 1,
                 entries: [
                     DailyGamePublicBoardEntry12619(entryId: 201, rank: 1, nickname: "Alex", points: 195, stepPoints: [40, 60, 95], stepLabels: ["4 of 5", "4 of 5", "95"]),
-                    DailyGamePublicBoardEntry12619(entryId: 101, rank: 2, nickname: "Maya", points: 175, stepPoints: [40, 60, 75], stepLabels: ["4 of 5", "4 of 5", "75"]),
+                    DailyGamePublicBoardEntry12619(entryId: 101, rank: 2, nickname: "Maya", points: mine.total, stepPoints: mine.points, stepLabels: mine.labels),
                     DailyGamePublicBoardEntry12619(entryId: 202, rank: 3, nickname: "Quinn", points: 160, stepPoints: [30, 45, 85], stepLabels: ["3 of 5", "3 of 5", "85"]),
-                    DailyGamePublicBoardEntry12619(entryId: 102, rank: 4, nickname: "Devon", points: 140, stepPoints: [30, 45, 65], stepLabels: ["3 of 5", "3 of 5", "65"]),
+                    DailyGamePublicBoardEntry12619(entryId: 102, rank: 4, nickname: "Devon", points: devonTotal, stepPoints: devonPts, stepLabels: devonLabels),
                 ],
-                me: DailyGamePublicBoardEntry12619(entryId: 101, rank: 2, nickname: "Maya", points: 175),
-                pureLuck: DailyGamePublicBoardPureLuck12619(rank: 5, points: 95, stepPoints: [20, 30, 45], stepLabels: ["2 of 5", "2 of 5", "45"])
+                me: DailyGamePublicBoardEntry12619(entryId: 101, rank: 2, nickname: "Maya", points: mine.total),
+                pureLuck: DailyGamePublicBoardPureLuck12619(rank: 5, points: pureLuck.total, stepPoints: pureLuck.points, stepLabels: pureLuck.labels)
             )
             let pubVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in pubBoard })
-            await pubVM.load(day: edition.day, page: 1, entryId: 101)
 
             let vm = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
             vm.seedForTesting(edition, startAtIndex: 14, answers: answers, phase: .finished)
 
-            let view = NavigationStack {
+            // 1) Before group loads: headline holds height cleanly ("You beat Pure Luck."), Send card sits at fixed Y.
+            let preLoadView = NavigationStack {
                 DailyGameView12619(
                     vm: vm,
                     isSignedIn: false,
@@ -170,27 +194,89 @@ final class DailyResultsRebuild15642Slice1Tests: XCTestCase {
                     publicBoardVM: pubVM
                 )
             }
+            let preRendered = try await Self.render(preLoadView, size: CGSize(width: 390, height: 1500), fileName: nil)
+            let preJoined = DailyGameAXTreeCall227.collectScrollAwareStrings(in: preRendered.host).joined(separator: " | ")
+            XCTAssertTrue(preJoined.contains("You beat Pure Luck."), "Alone/loading headline must follow website copy: \(preJoined)")
+            let sendBefore = try XCTUnwrap(Self.frame(matchingIdentifier: "dailyGame12619.sendHeroCard", in: preRendered.host, window: preRendered.window)
+                ?? Self.frame(matchingText: "Send challenge", in: preRendered.host, window: preRendered.window))
+            preRendered.window.isHidden = true
+            preRendered.window.rootViewController = nil
+
+            // 2) Load group + public boards -> same Send card minY (0.0pt shift), 1 Pure Luck sentence, 5-column aligned table.
+            let loadedGroupVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in groupBoard })
+            await loadedGroupVM.load(groupCode: "crew15642a", day: edition.day)
+            await pubVM.load(day: edition.day, page: 1, entryId: 101)
+
+            let view = NavigationStack {
+                DailyGameView12619(
+                    vm: vm,
+                    isSignedIn: false,
+                    playerName: "Maya",
+                    groupCode: "crew15642a",
+                    groupBoardVM: loadedGroupVM,
+                    groupStore: store,
+                    publicBoardVM: pubVM
+                )
+            }
             let rendered = try await Self.render(view, size: CGSize(width: 390, height: 1500), fileName: "slice1-nonoverlap-390.png")
             let strings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: rendered.host)
             let joined = strings.joined(separator: " | ")
 
-            XCTAssertTrue(joined.contains("You beat Devon, 175 to 140."), "Expected Call 313 beat headline: \(joined)")
+            let sendAfter = try XCTUnwrap(Self.frame(matchingIdentifier: "dailyGame12619.sendHeroCard", in: rendered.host, window: rendered.window)
+                ?? Self.frame(matchingText: "Send challenge", in: rendered.host, window: rendered.window))
+            XCTAssertEqual(sendAfter.minY, sendBefore.minY, accuracy: 0.5, "Headline slot must hold height so group load causes 0pt shift below")
+
+            XCTAssertTrue(joined.contains("You beat Devon, \(mine.total) to \(devonTotal)."), "Expected sender challenge headline: \(joined)")
             XCTAssertTrue(joined.contains("Pure Luck beats"), "Expected Pure Luck beat sentence: \(joined)")
+            XCTAssertFalse(joined.contains("of \(vm.maxPossiblePoints), Pure Luck"), "Group screen must show only ONE Pure Luck sentence (omit solo totals line): \(joined)")
             XCTAssertTrue(joined.contains("New cards in "), "Expected hours countdown: \(joined)")
-            XCTAssertTrue(joined.contains("Your group"), "Expected renamed 'Your group' heading: \(joined)")
-            XCTAssertFalse(joined.contains("Group standings"), "Must not use old 'Group standings' heading")
+            XCTAssertTrue(joined.contains("Your group"), "Expected 'Your group' heading: \(joined)")
+            XCTAssertFalse(joined.contains("Maya (You)"), "Reader row must say 'You', never 'Maya (You)': \(joined)")
             XCTAssertTrue(joined.contains("2nd of 5 today"), "Expected day rank link: \(joined)")
-            XCTAssertTrue(joined.contains("Easy 40"), "Expected step column points in group row: \(joined)")
             XCTAssertTrue(joined.contains("More details"), "Expected folded More details toggle: \(joined)")
             XCTAssertFalse(joined.contains("Step by step"), "Folded breakdown must stay hidden before tap: \(joined)")
 
-            let headlineFrame = try XCTUnwrap(Self.frame(matchingText: "You beat Devon", in: rendered.host, window: rendered.window))
-            let sendFrame = try XCTUnwrap(Self.frame(matchingText: "Send challenge", in: rendered.host, window: rendered.window))
+            let headlineFrame = try XCTUnwrap(Self.frame(matchingIdentifier: "dailyGame12619.finishedHeadline", in: rendered.host, window: rendered.window)
+                ?? Self.frame(matchingText: "You beat Devon", in: rendered.host, window: rendered.window))
             let groupFrame = try XCTUnwrap(Self.frame(matchingText: "Your group", in: rendered.host, window: rendered.window))
+            let joinFrame = try XCTUnwrap(Self.frame(matchingText: "Join a friend's board", in: rendered.host, window: rendered.window))
+            let rankFrame = try XCTUnwrap(Self.frame(matchingIdentifier: "dailyGame12619.dayRankSlot", in: rendered.host, window: rendered.window)
+                ?? Self.frame(matchingText: "2nd of 5 today", in: rendered.host, window: rendered.window))
+            let crownFrame = Self.frame(matchingText: "Wear the crown", in: rendered.host, window: rendered.window)
             let moreFrame = try XCTUnwrap(Self.frame(matchingText: "More details", in: rendered.host, window: rendered.window))
-            XCTAssertLessThan(headlineFrame.maxY, sendFrame.minY, "Send hero must follow headline")
-            XCTAssertLessThan(sendFrame.maxY, groupFrame.minY, "Your group must follow Send hero")
-            XCTAssertLessThan(groupFrame.maxY, moreFrame.minY, "More details must sit below Your group")
+            XCTAssertLessThan(headlineFrame.maxY, sendAfter.minY, "Send hero must follow headline")
+            XCTAssertLessThan(sendAfter.maxY, groupFrame.minY, "Your group must follow Send hero")
+            XCTAssertLessThan(joinFrame.maxY, rankFrame.minY, "Day rank slot must sit directly under Your group card")
+            XCTAssertLessThan(rankFrame.minY - joinFrame.maxY, 90, "No extra empty spacer gaps above day rank slot")
+            if let crownFrame {
+                XCTAssertLessThan(rankFrame.maxY, crownFrame.minY, "Day rank slot must sit above Crown card, directly beneath Your group")
+            }
+            XCTAssertLessThan(rankFrame.maxY, moreFrame.minY, "More details must sit below day rank slot")
+
+            // Verify 5-column right alignment across reader ('You'), reported friend ('Devon'), and Pure Luck row.
+            let meTotalFrame = try XCTUnwrap(
+                Self.frame(matchingIdentifier: "dailyGame12619.groupBoard.row.me.total", in: rendered.host, window: rendered.window)
+                    ?? Self.frame(matchingExactLabel: "\(mine.total) points", in: rendered.host, window: rendered.window)
+            )
+            let friendTotalFrame = try XCTUnwrap(
+                Self.frame(matchingIdentifier: "dailyGame12619.groupBoard.row.102.total", in: rendered.host, window: rendered.window)
+                    ?? Self.frame(matchingExactLabel: "\(devonTotal) points", in: rendered.host, window: rendered.window)
+            )
+            let luckTotalFrame = try XCTUnwrap(
+                Self.frame(matchingIdentifier: "dailyGame.groupBoard.pureLuckRow.total", in: rendered.host, window: rendered.window)
+                    ?? Self.frame(matchingExactLabel: "\(pureLuck.total) points", in: rendered.host, window: rendered.window)
+            )
+            XCTAssertEqual(meTotalFrame.maxX, friendTotalFrame.maxX, accuracy: 2.0, "Friend with menu must align Total column with You")
+            XCTAssertEqual(meTotalFrame.maxX, luckTotalFrame.maxX, accuracy: 2.0, "Pure Luck row must align Total column and sit last")
+            XCTAssertLessThan(friendTotalFrame.maxY, luckTotalFrame.minY, "Pure Luck row must come LAST in Your group")
+
+            let hardFrames = Self.allFrames(matchingPrefix: "Hard ", in: rendered.host, window: rendered.window)
+            XCTAssertGreaterThanOrEqual(hardFrames.count, 3)
+            for f in hardFrames.dropFirst() {
+                XCTAssertEqual(f.maxX, hardFrames[0].maxX, accuracy: 2.0, "Hard column must stay right-aligned across rows")
+            }
+            rendered.window.isHidden = true
+            rendered.window.rootViewController = nil
 
             let expandedView = NavigationStack {
                 DailyGameView12619(
@@ -198,7 +284,7 @@ final class DailyResultsRebuild15642Slice1Tests: XCTestCase {
                     isSignedIn: false,
                     playerName: "Maya",
                     groupCode: "crew15642a",
-                    groupBoardVM: groupVM,
+                    groupBoardVM: loadedGroupVM,
                     groupStore: store,
                     publicBoardVM: pubVM,
                     initialMoreDetailsExpanded15642: true
@@ -207,11 +293,23 @@ final class DailyResultsRebuild15642Slice1Tests: XCTestCase {
             let expandedRendered = try await Self.render(expandedView, size: CGSize(width: 390, height: 3650), fileName: "slice1-more-details-390.png")
             let expandedStrings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: expandedRendered.host).joined(separator: " | ")
             XCTAssertTrue(expandedStrings.contains("Step by step"), "Expanded details must show step breakdown: \(expandedStrings)")
+            XCTAssertTrue(expandedStrings.contains("\(mine.points[0]) pts"), "Step breakdown Easy must lead with points first: \(expandedStrings)")
+            XCTAssertTrue(expandedStrings.contains("\(mine.points[1]) pts"), "Step breakdown Medium must lead with points first: \(expandedStrings)")
+            XCTAssertTrue(expandedStrings.contains("\(mine.points[2]) pts"), "Step breakdown Hard must lead with points first: \(expandedStrings)")
             XCTAssertTrue(expandedStrings.contains("Everyone today"), "Expanded details must show Everyone today on non-overlap day: \(expandedStrings)")
             XCTAssertTrue(expandedStrings.contains("your group"), "Everyone today must tag group mates with 'your group': \(expandedStrings)")
+            let pubMeTotal = try XCTUnwrap(Self.frame(matchingExactLabel: "\(mine.total) points", in: expandedRendered.host, window: expandedRendered.window, preferLast: true))
+            let pubFriendTotal = try XCTUnwrap(Self.frame(matchingExactLabel: "\(devonTotal) points", in: expandedRendered.host, window: expandedRendered.window, preferLast: true))
+            let pubLuckTotal = try XCTUnwrap(Self.frame(matchingExactLabel: "\(pureLuck.total) points", in: expandedRendered.host, window: expandedRendered.window, preferLast: true))
+            XCTAssertEqual(pubMeTotal.maxX, pubFriendTotal.maxX, accuracy: 2.0)
+            XCTAssertEqual(pubMeTotal.maxX, pubLuckTotal.maxX, accuracy: 2.0)
+            let expandedEllipses = try DailyGameAXTreeCall227.drawnEllipsisLines(in: expandedRendered.image)
+            XCTAssertTrue(expandedEllipses.isEmpty, "Unexpected truncation in expanded Slice 1 tables: \(expandedEllipses)")
+            expandedRendered.window.isHidden = true
+            expandedRendered.window.rootViewController = nil
         }
 
-        // Scenario B: Full day overlap (group contains every human on Everyone today -> omits Everyone today, shows sentence).
+        // Scenario B: Full day overlap, no sender ("You won your group." + "You are 1st of 2 today.", omits Everyone today).
         do {
             let suiteName = "Slice1.FullOverlap.\(UUID().uuidString)"
             let defaults = UserDefaults(suiteName: suiteName)!
@@ -229,8 +327,8 @@ final class DailyResultsRebuild15642Slice1Tests: XCTestCase {
                 editionCode: edition.editionCode,
                 groupCode: "crew15642b",
                 entries: [
-                    DailyGameGroupBoardEntry12619(entryId: 301, nickname: "Maya", points: 175, totalTimeSeconds: 42),
-                    DailyGameGroupBoardEntry12619(entryId: 302, nickname: "Sam", points: 140, totalTimeSeconds: 51),
+                    DailyGameGroupBoardEntry12619(entryId: 301, nickname: "Maya", points: mine.total, stepPoints: mine.points, stepLabels: mine.labels, totalTimeSeconds: 42),
+                    DailyGameGroupBoardEntry12619(entryId: 302, nickname: "Sam", points: devonTotal, stepPoints: devonPts, stepLabels: devonLabels, totalTimeSeconds: 51),
                 ]
             )
             let groupVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in groupBoard })
@@ -239,15 +337,21 @@ final class DailyResultsRebuild15642Slice1Tests: XCTestCase {
             let pubBoard = DailyGamePublicBoardResponse12619(
                 day: edition.day,
                 editionCode: edition.editionCode,
+                steps: [
+                    DailyGamePublicBoardStep12619(name: "Easy"),
+                    DailyGamePublicBoardStep12619(name: "Medium"),
+                    DailyGamePublicBoardStep12619(name: "Hard"),
+                ],
                 totalCount: 2,
                 page: 1,
                 pageSize: 20,
                 totalPages: 1,
                 entries: [
-                    DailyGamePublicBoardEntry12619(entryId: 301, rank: 1, nickname: "Maya", points: 175),
-                    DailyGamePublicBoardEntry12619(entryId: 302, rank: 2, nickname: "Sam", points: 140),
+                    DailyGamePublicBoardEntry12619(entryId: 301, rank: 1, nickname: "Maya", points: mine.total, stepPoints: mine.points, stepLabels: mine.labels),
+                    DailyGamePublicBoardEntry12619(entryId: 302, rank: 2, nickname: "Sam", points: devonTotal, stepPoints: devonPts, stepLabels: devonLabels),
                 ],
-                me: DailyGamePublicBoardEntry12619(entryId: 301, rank: 1, nickname: "Maya", points: 175)
+                me: DailyGamePublicBoardEntry12619(entryId: 301, rank: 1, nickname: "Maya", points: mine.total),
+                pureLuck: DailyGamePublicBoardPureLuck12619(rank: 3, points: pureLuck.total, stepPoints: pureLuck.points, stepLabels: pureLuck.labels)
             )
             let pubVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in pubBoard })
             await pubVM.load(day: edition.day, page: 1, entryId: 301)
@@ -269,9 +373,178 @@ final class DailyResultsRebuild15642Slice1Tests: XCTestCase {
             let rendered = try await Self.render(view, size: CGSize(width: 390, height: 1300), fileName: "slice1-fulloverlap-390.png")
             let strings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: rendered.host)
             let joined = strings.joined(separator: " | ")
+            XCTAssertTrue(joined.contains("You won your group."), "No-sender winner headline must say 'You won your group.': \(joined)")
             XCTAssertTrue(joined.contains("You are 1st of 2 today."), "Expected full-overlap rank sentence: \(joined)")
             XCTAssertFalse(joined.contains("Everyone today"), "Full-overlap day must omit Everyone today: \(joined)")
+            rendered.window.isHidden = true
+            rendered.window.rootViewController = nil
         }
+
+        // Scenario C: Stand-in name ("Player 4821") reads "You" in both tables + first player of the day copy.
+        do {
+            let suiteName = "Slice1.StandIn.\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suiteName)!
+            defaults.removePersistentDomain(forName: suiteName)
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+
+            let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+            let store = DailyGameGroupStore12619(defaults: defaults)
+            store.saveBoardName("Player 4821")
+            store.saveKeptGroupCode("crew15642c")
+            store.recordSubmitted(groupCode: "crew15642c", dayPT: edition.day, nickname: "Player 4821", entryId: 401)
+
+            let groupBoard = DailyGameGroupBoardResponse12619(
+                day: edition.day,
+                editionCode: edition.editionCode,
+                groupCode: "crew15642c",
+                entries: [
+                    DailyGameGroupBoardEntry12619(entryId: 401, nickname: "Player 4821", points: mine.total, stepPoints: mine.points, stepLabels: mine.labels, totalTimeSeconds: 42),
+                ]
+            )
+            let groupVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in groupBoard })
+            await groupVM.load(groupCode: "crew15642c", day: edition.day)
+
+            let pubBoard = DailyGamePublicBoardResponse12619(
+                day: edition.day,
+                editionCode: edition.editionCode,
+                steps: [
+                    DailyGamePublicBoardStep12619(name: "Easy"),
+                    DailyGamePublicBoardStep12619(name: "Medium"),
+                    DailyGamePublicBoardStep12619(name: "Hard"),
+                ],
+                totalCount: 1,
+                page: 1,
+                pageSize: 20,
+                totalPages: 1,
+                entries: [
+                    DailyGamePublicBoardEntry12619(entryId: 401, rank: 1, nickname: "Player 4821", points: mine.total, stepPoints: mine.points, stepLabels: mine.labels),
+                ],
+                me: DailyGamePublicBoardEntry12619(entryId: 401, rank: 1, nickname: "Player 4821", points: mine.total),
+                pureLuck: DailyGamePublicBoardPureLuck12619(rank: 2, points: pureLuck.total, stepPoints: pureLuck.points, stepLabels: pureLuck.labels)
+            )
+            let pubVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in pubBoard })
+            await pubVM.load(day: edition.day, page: 1, entryId: 401)
+
+            let vm = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
+            vm.seedForTesting(edition, startAtIndex: 14, answers: answers, phase: .finished)
+
+            let view = NavigationStack {
+                DailyGameView12619(
+                    vm: vm,
+                    isSignedIn: false,
+                    playerName: "Player 4821",
+                    groupCode: "crew15642c",
+                    groupBoardVM: groupVM,
+                    groupStore: store,
+                    publicBoardVM: pubVM
+                )
+            }
+            let rendered = try await Self.render(view, size: CGSize(width: 390, height: 1300), fileName: "slice1-standin-name-390.png")
+            let joined = DailyGameAXTreeCall227.collectScrollAwareStrings(in: rendered.host).joined(separator: " | ")
+            XCTAssertTrue(joined.contains("You beat Pure Luck."), "Solo headline expected: \(joined)")
+            XCTAssertTrue(joined.contains("You are the first to play today."), "Website first-to-play line expected: \(joined)")
+            XCTAssertFalse(joined.contains("Player 4821 (You)"), "Must never show 'Player 4821 (You)': \(joined)")
+            rendered.window.isHidden = true
+            rendered.window.rootViewController = nil
+        }
+
+        // Scenario D: Tie for first ("You and Devon tied for first in your group.").
+        do {
+            let suiteName = "Slice1.Tie.\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suiteName)!
+            defaults.removePersistentDomain(forName: suiteName)
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+
+            let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+            let store = DailyGameGroupStore12619(defaults: defaults)
+            store.saveBoardName("Maya")
+            store.saveKeptGroupCode("crew15642d")
+            store.recordSubmitted(groupCode: "crew15642d", dayPT: edition.day, nickname: "Maya", entryId: 501)
+
+            let groupBoard = DailyGameGroupBoardResponse12619(
+                day: edition.day,
+                editionCode: edition.editionCode,
+                groupCode: "crew15642d",
+                entries: [
+                    DailyGameGroupBoardEntry12619(entryId: 501, nickname: "Maya", points: mine.total, stepPoints: mine.points, stepLabels: mine.labels, totalTimeSeconds: 42),
+                    DailyGameGroupBoardEntry12619(entryId: 502, nickname: "Devon", points: mine.total, stepPoints: mine.points, stepLabels: mine.labels, totalTimeSeconds: 48),
+                ]
+            )
+            let groupVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in groupBoard })
+            await groupVM.load(groupCode: "crew15642d", day: edition.day)
+
+            let pubVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in
+                DailyGamePublicBoardResponse12619(
+                    day: edition.day,
+                    editionCode: edition.editionCode,
+                    totalCount: 5,
+                    page: 1,
+                    pageSize: 20,
+                    totalPages: 1,
+                    entries: [],
+                    me: DailyGamePublicBoardEntry12619(entryId: 501, rank: 1, nickname: "Maya", points: mine.total)
+                )
+            })
+            await pubVM.load(day: edition.day, page: 1, entryId: 501)
+
+            let vm = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
+            vm.seedForTesting(edition, startAtIndex: 14, answers: answers, phase: .finished)
+
+            let view = NavigationStack {
+                DailyGameView12619(
+                    vm: vm,
+                    isSignedIn: false,
+                    playerName: "Maya",
+                    groupCode: "crew15642d",
+                    groupBoardVM: groupVM,
+                    groupStore: store,
+                    publicBoardVM: pubVM
+                )
+            }
+            let rendered = try await Self.render(view, size: CGSize(width: 390, height: 1300), fileName: "slice1-tie-for-first-390.png")
+            let joined = DailyGameAXTreeCall227.collectScrollAwareStrings(in: rendered.host).joined(separator: " | ")
+            XCTAssertTrue(joined.contains("You and Devon tied for first in your group."), "Expected tie headline: \(joined)")
+            rendered.window.isHidden = true
+            rendered.window.rootViewController = nil
+        }
+    }
+
+    private static func frame(matchingIdentifier id: String, in root: NSObject, window: UIWindow) -> CGRect? {
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
+        guard let el = DailyGameAXTreeCall227.element(identifiedBy: id, in: root) else { return nil }
+        let r = window.convert(el.accessibilityFrame, from: nil)
+        return (!r.isNull && !r.isEmpty) ? r : nil
+    }
+
+    private static func frame(matchingExactLabel label: String, in root: NSObject, window: UIWindow, preferLast: Bool = false) -> CGRect? {
+        let frames = allFrames(matchingPredicate: { $0 == label }, in: root, window: window)
+        return preferLast ? frames.last : frames.first
+    }
+
+    private static func allFrames(matchingPrefix prefix: String, in root: NSObject, window: UIWindow) -> [CGRect] {
+        allFrames(matchingPredicate: { $0.hasPrefix(prefix) }, in: root, window: window)
+    }
+
+    private static func allFrames(matchingPredicate predicate: (String) -> Bool, in root: NSObject, window: UIWindow) -> [CGRect] {
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
+        var queue: [NSObject] = [root]
+        var visited: Set<ObjectIdentifier> = [ObjectIdentifier(root)]
+        var matches: [CGRect] = []
+        while !queue.isEmpty {
+            let current = queue.removeFirst()
+            if let lbl = current.accessibilityLabel, predicate(lbl) {
+                let r = window.convert(current.accessibilityFrame, from: nil)
+                if !r.isNull && !r.isEmpty {
+                    matches.append(r)
+                }
+            }
+            for child in DailyGameAXTreeCall227.children(of: current) {
+                if visited.insert(ObjectIdentifier(child)).inserted {
+                    queue.append(child)
+                }
+            }
+        }
+        return matches
     }
 
     // MARK: - Helpers
@@ -279,6 +552,7 @@ final class DailyResultsRebuild15642Slice1Tests: XCTestCase {
     private struct RenderedHost {
         let host: UIViewController
         let window: UIWindow
+        let image: UIImage
     }
 
     private static func render<V: View>(_ content: V, size: CGSize, fileName: String?) async throws -> RenderedHost {
@@ -302,24 +576,24 @@ final class DailyResultsRebuild15642Slice1Tests: XCTestCase {
         try? await Task.sleep(nanoseconds: 180_000_000)
         host.view.layoutIfNeeded()
 
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 2
+        let img = UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            if !window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) {
+                window.layer.render(in: ctx.cgContext)
+            }
+        }
         if let fileName,
            let outRaw = ProcessInfo.processInfo.environment["TEST_RUNNER_BL_SAVE_15642_SLICE1_RENDERS_DIR"]
             ?? ProcessInfo.processInfo.environment["BL_SAVE_15642_SLICE1_RENDERS_DIR"],
            !outRaw.isEmpty {
             let dir = URL(fileURLWithPath: outRaw, isDirectory: true)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let fmt = UIGraphicsImageRendererFormat()
-            fmt.scale = 2
-            let img = UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
-                UIColor.white.setFill()
-                ctx.fill(CGRect(origin: .zero, size: size))
-                if !window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) {
-                    window.layer.render(in: ctx.cgContext)
-                }
-            }
             try XCTUnwrap(img.pngData()).write(to: dir.appendingPathComponent(fileName))
         }
-        return RenderedHost(host: host, window: window)
+        return RenderedHost(host: host, window: window, image: img)
     }
 
     private static func frame(matchingText text: String, in root: NSObject, window: UIWindow) -> CGRect? {

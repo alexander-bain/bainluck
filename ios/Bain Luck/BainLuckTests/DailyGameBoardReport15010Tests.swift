@@ -470,7 +470,8 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
             contentSize: .large
         )
         let soloSelfFlat = renderedSoloSelf.strings.joined(separator: " ")
-        XCTAssertTrue(soloSelfFlat.contains("Maya (You)"), soloSelfFlat)
+        XCTAssertTrue(soloSelfFlat.contains("You"), soloSelfFlat)
+        XCTAssertFalse(soloSelfFlat.contains("Maya (You)"), soloSelfFlat)
         XCTAssertTrue(soloSelfFlat.contains("150 points"), soloSelfFlat)
         XCTAssertEqual(
             renderedSoloSelf.strings.filter { $0 == "More row actions" }.count,
@@ -664,7 +665,7 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
         let afterReport = renderBoth(groupVM: groupVM, pubVM: pubVM, day: "2026-12-07", controller: controller)
         XCTAssertFalse(afterReport.contains("BadAlias278"), "Reported entry 501 must leave both boards today: \(afterReport)")
         XCTAssertTrue(afterReport.contains("Reported. Hidden on this device."), afterReport)
-        XCTAssertTrue(afterReport.contains("Sam"), afterReport)
+        XCTAssertTrue(afterReport.contains("You"), afterReport)
 
         // Fresh controller reload on same day: entry 501 stays gone, another entryId (502) with same text is NOT hidden
         defaults.set(["badalias278"], forKey: "bainluck_guess_hidden_names_v1")
@@ -709,7 +710,7 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
 
         let nextDay = renderBoth(groupVM: groupVM2, pubVM: pubVM2, day: "2026-12-08", controller: reloaded)
         XCTAssertTrue(nextDay.contains("BadAlias278"), "Same name on a later day must remain visible (hidden state is keyed by entryId and day only): \(nextDay)")
-        XCTAssertTrue(nextDay.contains("Sam"), nextDay)
+        XCTAssertTrue(nextDay.contains("You"), nextDay)
     }
     #endif
 }
