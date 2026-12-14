@@ -37,14 +37,19 @@ from app.utils.guess_rodeo_rules import (
     RODEO_MAX_PER_TOPIC,
 )
 
-# 787: A — protect Dec 18, 20, 22 written main cards ONLY when writing the interleaved
-# Dec 17, 19, 21, 23 sets; all other server-written days keep 781: B alone.
+# 787: A + 789 + Call 321 — protect Dec 18, 20, 22, 24, 26 written main cards across all
+# server-written days from Dec 17 through Jan 1 (6-day window picks up nearby written sets).
 _TRANSITION_WRITTEN_DAYS = frozenset(
-    {date(2026, 12, 18), date(2026, 12, 20), date(2026, 12, 22)}
+    {
+        date(2026, 12, 18),
+        date(2026, 12, 20),
+        date(2026, 12, 22),
+        date(2026, 12, 24),
+        date(2026, 12, 26),
+    }
 )
-_TRANSITION_WRITER_DAYS = frozenset(
-    {date(2026, 12, 17), date(2026, 12, 19), date(2026, 12, 21), date(2026, 12, 23)}
-)
+_TRANSITION_WRITER_START = date(2026, 12, 17)
+_TRANSITION_WRITER_END = date(2027, 1, 1)
 
 try:
     from celery.exceptions import SoftTimeLimitExceeded
@@ -237,7 +242,7 @@ async def run_write_guess_daily_cards(
                     window_days=6,
                     only_days=_TRANSITION_WRITTEN_DAYS,
                 )
-                if day in _TRANSITION_WRITER_DAYS
+                if _TRANSITION_WRITER_START <= day <= _TRANSITION_WRITER_END
                 else None
             )
         )
