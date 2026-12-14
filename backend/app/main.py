@@ -90,6 +90,14 @@ async def lifespan(app: FastAPI):
         await get_shared_async_redis()
     except Exception:  # pragma: no cover - never block startup on Redis
         logger.debug("shared async redis warm-up skipped", exc_info=True)
+    # A missing or damaged optional wording file leaves ordinary search intact.
+    app.state.checked_market_lookup = None
+    try:
+        from app.utils.search_wording import load_lookup
+
+        app.state.checked_market_lookup = await asyncio.to_thread(load_lookup)
+    except Exception:
+        logger.warning("Search wording unavailable, using ordinary search")
     # #12290: pre-warm process-local search/list lookup caches, sync Redis, and
     # background search-suggestions refresh before accepting requests on a new worker.
     try:
@@ -124,6 +132,7 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        app.state.checked_market_lookup = None
         for bg_task in bg_tasks:
             bg_task.cancel()
             with suppress(asyncio.CancelledError):
