@@ -30,6 +30,7 @@ def _outcome(
     *,
     last_updated: datetime | None,
     external_id: str | None = None,
+    price_changed_at: datetime | None | object = ...,
 ):
     return SimpleNamespace(
         id=oid,
@@ -44,6 +45,7 @@ def _outcome(
         opening_american_odds=None,
         opening_captured_at=None,
         opening_source=None,
+        price_changed_at=last_updated if price_changed_at is ... else price_changed_at,
         calibration_probability=None,
         probability_change_24h=0.0,
         rank=None,
@@ -501,6 +503,91 @@ async def test_search_route_number_search_complete_empty_and_timeout_degraded(mo
 
 
 @pytest.mark.asyncio
+async def test_number_search_cache_60s_and_display_time_recheck(monkeypatch):
+    from app.routes import events as _events_mod
+
+    current_now = [_now()]
+
+    class _MovingDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            base = current_now[0]
+            return base.astimezone(tz) if tz is not None else base.replace(tzinfo=None)
+
+    monkeypatch.setattr(_events_mod, "datetime", _MovingDatetime)
+
+    store: dict[str, tuple[int, str]] = {}
+
+    class _FakeRedis:
+        def get(self, key: str):
+            item = store.get(key)
+            return item[1] if item is not None else None
+
+        def setex(self, key: str, ttl: int, val: str):
+            store[key] = (ttl, val)
+            return True
+
+    fake_rc = _FakeRedis()
+    # Quote is 47h 59m 50s old on first call; 20s later it crosses 48h.
+    quote_ts = current_now[0] - timedelta(hours=47, minutes=59, seconds=50)
+    m_yes = _market(
+        601,
+        "Around 40% candidate",
+        [
+            _outcome(6011, "Yes", 0.41, last_updated=quote_ts),
+            _outcome(6012, "No", 0.59, last_updated=quote_ts),
+        ],
+    )
+    mock_result = MagicMock()
+    mock_result.scalars.return_value.unique.return_value.all.return_value = [m_yes]
+    db = AsyncMock()
+    db.execute = AsyncMock(return_value=mock_result)
+
+    async def _override_db():
+        yield db
+
+    app.dependency_overrides[get_db] = _override_db
+    try:
+        with (
+            patch("app.tasks.redis_state.get_redis_client", return_value=fake_rc),
+            patch("app.routes.events.search_response_cache_enabled", return_value=True),
+            patch("app.routes.events._search_withheld_price_ids", new=AsyncMock(return_value=set())),
+            patch("app.routes.events.attach_search_collections", new=AsyncMock(side_effect=lambda _db, p: p)),
+            patch("app.routes.events._record_search_query"),
+            patch("app.routes.events._apply_search_statement_timeout", new=AsyncMock()),
+        ):
+            transport = ASGITransport(app=app)
+            async with AsyncClient(transport=transport, base_url="http://test") as client:
+                r1 = await client.get("/api/events/search", params={"q": "around 40%"})
+                assert r1.status_code == 200
+                assert r1.headers.get("X-Search-Cache") == "miss"
+                assert len(r1.json()["futures"]) == 1
+                assert db.execute.call_count == 1
+                assert len(store) == 1
+                cached_key, (ttl, _) = next(iter(store.items()))
+                assert cached_key.endswith(":number-v1")
+                assert ttl == _events_mod.NUMBER_SEARCH_CACHE_TTL_SECONDS == 60
+
+                # Cache hit within 60s avoids DB query while quote is still <=48h old.
+                r2 = await client.get("/api/events/search", params={"q": "around 40%"})
+                assert r2.status_code == 200
+                assert r2.headers.get("X-Search-Cache") == "hit"
+                assert len(r2.json()["futures"]) == 1
+                assert db.execute.call_count == 1
+
+                # Advance 20s: quote is now 48h+10s old; display-time recheck drops it.
+                current_now[0] = current_now[0] + timedelta(seconds=20)
+                r3 = await client.get("/api/events/search", params={"q": "around 40%"})
+                assert r3.status_code == 200
+                assert r3.headers.get("X-Search-Cache") == "hit"
+                assert r3.json()["futures"] == []
+                assert r3.json()["pagination"]["total_results"] == 0
+                assert db.execute.call_count == 1
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
 async def test_number_search_pool_stmt_prefilters_fresh_and_shape(monkeypatch):
     from app.routes import events as _events_mod
 
@@ -775,3 +862,175 @@ def test_call335_excludes_h2h_venue_closed_book_refused_and_before_ladder_keeps_
         now=now,
     )
     assert big_matches == []
+
+
+def test_call335_nested_outcome_edges_full_months_and_over_under_titles():
+    now = _now()
+    fresh = now - timedelta(hours=1)
+    m_by_months = _market(
+        970,
+        "When does milestone land?",
+        [
+            _outcome(9701, "By March", 0.35, last_updated=fresh),
+            _outcome(9702, "By June", 0.34, last_updated=fresh),
+            _outcome(9703, "By September", 0.31, last_updated=fresh),
+        ],
+        market_metadata={"mutually_exclusive": True},
+    )
+    m_titles = _market(
+        971,
+        "Best Film Title",
+        [
+            _outcome(9711, "Over the Moon", 0.44, last_updated=fresh),
+            _outcome(9712, "Under the Sun", 0.42, last_updated=fresh),
+            _outcome(9713, "Beside the Sea", 0.14, last_updated=fresh),
+        ],
+        market_metadata={"mutually_exclusive": True},
+    )
+    matches = select_number_search_markets(
+        [m_by_months, m_titles],
+        number_search_intent("close races"),
+        now=now,
+    )
+    assert [m.market.id for m in matches] == [971]
+
+
+def test_call340_excludes_intraday_up_or_down_from_every_number_search_keeps_real_race():
+    now = _now()
+    fresh = now - timedelta(hours=1)
+    m_intraday_close = _market(
+        980,
+        "Gold Up or Down - December 14, 11:00AM-11:15AM ET",
+        [
+            _outcome(9801, "Up", 0.50, last_updated=fresh),
+            _outcome(9802, "Down", 0.50, last_updated=fresh),
+        ],
+        market_metadata={"mutually_exclusive": True},
+    )
+    setattr(m_intraday_close.outcomes[0], "price_changed_at", fresh)
+    m_intraday_yesno = _market(
+        981,
+        "Bitcoin Up or Down - December 14, 11:00AM-11:15AM ET",
+        [
+            _outcome(9811, "Yes", 0.40, last_updated=fresh),
+            _outcome(9812, "No", 0.60, last_updated=fresh),
+        ],
+    )
+    m_real_race = _market(
+        982,
+        "City Mayor Election",
+        [
+            _outcome(9821, "Alice Chen", 0.51, last_updated=fresh),
+            _outcome(9822, "Bob Diaz", 0.49, last_updated=fresh),
+        ],
+        market_metadata={"mutually_exclusive": True},
+    )
+    setattr(m_real_race.outcomes[0], "price_changed_at", fresh)
+
+    assert [
+        m.market.id
+        for m in select_number_search_markets(
+            [m_intraday_close, m_real_race],
+            number_search_intent("close races"),
+            now=now,
+        )
+    ] == [982]
+    assert (
+        select_number_search_markets(
+            [m_intraday_yesno],
+            number_search_intent("around 40%"),
+            now=now,
+        )
+        == []
+    )
+    assert (
+        select_number_search_markets(
+            [m_intraday_close],
+            number_search_intent("big leads"),
+            now=now,
+        )
+        == []
+    )
+    assert (
+        select_number_search_markets(
+            [m_intraday_yesno],
+            number_search_intent("long shots"),
+            now=now,
+        )
+        == []
+    )
+
+
+def test_call340_close_races_excludes_untraded_at_opening_keeps_traded_and_other_kinds():
+    now = _now()
+    fresh = now - timedelta(hours=1)
+    # 1. Every outcome sits at opening_probability with price_changed_at=None -> excluded from close_races
+    m_untraded = _market(
+        990,
+        "Untraded Two-Way Race",
+        [
+            _outcome(9901, "Alpha", 0.50, last_updated=fresh),
+            _outcome(9902, "Beta", 0.50, last_updated=fresh),
+        ],
+        market_metadata={"mutually_exclusive": True},
+    )
+    for o in m_untraded.outcomes:
+        o.opening_probability = 0.50
+        o.price_changed_at = None
+
+    # 2. Same 50/50 current prices, but price_changed_at is recorded -> kept
+    m_recorded_move = _market(
+        991,
+        "Traded Two-Way Race",
+        [
+            _outcome(9911, "Alpha", 0.50, last_updated=fresh),
+            _outcome(9912, "Beta", 0.50, last_updated=fresh),
+        ],
+        market_metadata={"mutually_exclusive": True},
+    )
+    for o in m_recorded_move.outcomes:
+        o.opening_probability = 0.50
+        o.price_changed_at = fresh
+
+    # 3. Current price differs from opening_probability even if price_changed_at=None -> kept
+    m_moved_from_open = _market(
+        992,
+        "Moved From Open Race",
+        [
+            _outcome(9921, "Alpha", 0.51, last_updated=fresh),
+            _outcome(9922, "Beta", 0.49, last_updated=fresh),
+        ],
+        market_metadata={"mutually_exclusive": True},
+    )
+    m_moved_from_open.outcomes[0].opening_probability = 0.45
+    m_moved_from_open.outcomes[0].price_changed_at = None
+    m_moved_from_open.outcomes[1].opening_probability = 0.55
+    m_moved_from_open.outcomes[1].price_changed_at = None
+
+    close_matches = select_number_search_markets(
+        [m_untraded, m_recorded_move, m_moved_from_open],
+        number_search_intent("close races"),
+        now=now,
+    )
+    assert [m.market.id for m in close_matches] == [991, 992]
+
+    # Other number searches (e.g. around 40%) do NOT apply the close_races-only untraded rule
+    m_around_untraded = _market(
+        993,
+        "Will X happen before 2028?",
+        [
+            _outcome(9931, "Yes", 0.40, last_updated=fresh),
+            _outcome(9932, "No", 0.60, last_updated=fresh),
+        ],
+    )
+    m_around_untraded.outcomes[0].opening_probability = 0.40
+    m_around_untraded.outcomes[0].price_changed_at = None
+    m_around_untraded.outcomes[1].opening_probability = 0.60
+    m_around_untraded.outcomes[1].price_changed_at = None
+
+    around_matches = select_number_search_markets(
+        [m_around_untraded],
+        number_search_intent("around 40%"),
+        now=now,
+    )
+    assert [m.market.id for m in around_matches] == [993]

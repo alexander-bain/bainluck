@@ -11,6 +11,7 @@ from typing import Any, Iterable, Mapping
 from app.utils.cu_junk_flags import cu_junk_flags
 from app.utils.discover_llm_view import get_discover_llm_view
 from app.utils.explicit_search import NumberSearchIntent
+from app.utils.browse_ranking import is_browse_intraday_up_or_down
 from app.utils.futures_liveness import BOOK_REFUSED_KEY, VENUE_SETTLED_KEY
 from app.utils.market_shape import classify_market_semantics
 from app.utils.outcome_display import (
@@ -60,9 +61,10 @@ _LADDER_TOKEN_RE = re.compile(
 
 _HEAD_TO_HEAD_RE = re.compile(r"\s+vs\.?\s+", re.IGNORECASE)
 _NESTED_OUTCOME_RE = re.compile(
-    r"^(?:(?:before|by)\s+(?:.*\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|q[1-4])\b)|"
+    r"^(?:(?:before|by)\s+(?:.*\d|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|"
+    r"may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|q[1-4])\b)|"
     r"(?:at\s+least|at\s+most|more\s+than|less\s+than|greater\s+than|fewer\s+than|"
-    r"above|below|over|under)\b|[<>≥≤])|"
+    r"above|below|over|under)\s+[$€£]?\d|[<>≥≤])|"
     r"(?:\bor\s+(?:more|fewer|less|higher|lower|above|below)|\+)$",
     re.IGNORECASE,
 )
@@ -137,6 +139,17 @@ def _market_category_matches(market: Any, requested_category: str | None) -> boo
     return False
 
 
+def _outcome_untraded_at_open(outcome: Any) -> bool:
+    """True when an outcome still sits at its opening price with no recorded move."""
+    if getattr(outcome, "price_changed_at", None) is not None:
+        return False
+    opening = getattr(outcome, "opening_probability", None)
+    current = getattr(outcome, "current_probability", None)
+    if opening is None or current is None:
+        return False
+    return abs(float(current) - float(opening)) <= 1e-6
+
+
 def _is_excluded_market(
     market: Any,
     outcomes: list[Any],
@@ -168,6 +181,8 @@ def _is_excluded_market(
         return True
 
     name = getattr(market, "name", None) or ""
+    if is_browse_intraday_up_or_down(name):
+        return True
     if _LINE_OR_SPREAD_RE.search(name) or _HEAD_TO_HEAD_RE.search(name):
         return True
 
@@ -339,6 +354,8 @@ def _evaluate_market(
         p2 = ranked[1][1]
         gap = p1 - p2
         if intent.kind == "close_races":
+            if all(_outcome_untraded_at_open(o) for o in legs):
+                return None
             if not (0 <= gap <= CLOSE_RACES_MAX_GAP_PCT):
                 return None
             _inc(counts_out, "6_threshold_match")

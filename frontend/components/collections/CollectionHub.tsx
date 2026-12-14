@@ -458,7 +458,9 @@ export default function CollectionHub({
           />
         );
       })()}
-      {fetching && shown && <p role="status" className="text-xs text-text-muted">Updating…</p>}
+      <div className="min-h-4">
+        {fetching && shown && <p role="status" className="text-xs leading-4 text-text-muted">Updating…</p>}
+      </div>
       {/* #12233: zero-number model commentary with set-read figures labelled with when true and linked to source */}
       {shown?.caption && (
         <div data-collection-caption className="rounded-card border border-surface-border bg-surface-card p-3.5 space-y-2">
@@ -484,7 +486,7 @@ export default function CollectionHub({
         </div>
       )}
     </header>
-    {fetching && !shown && !error && <p role="status" className="py-8 text-text-secondary">Loading collection…</p>}
+    {fetching && !shown && !error && <p role="status" className="min-h-[85vh] py-8 text-text-secondary">Loading collection…</p>}
     {error && shown && !machineryReadIncomplete && <div role="status" className="sticky top-16 z-40 flex items-center justify-between gap-3 rounded-card border border-surface-border bg-surface-card px-4 py-2 text-sm shadow-sm">
       <p className="text-text-secondary">{error}</p>
       <button type="button" disabled={fetching} onClick={() => void load()} className="shrink-0 text-accent-brand hover:underline disabled:text-text-muted">Try again</button>

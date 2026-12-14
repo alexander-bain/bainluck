@@ -168,6 +168,8 @@ _NUMERIC_OR_THRESHOLD_RE = re.compile(
     r"^(?:[<>]=?|[+\-]|\u2191|\u2193)?\$?\d+(?:[\.,]\d+)?\s*(?:%|bps|bp|k|m|b|t|x)?$",
     re.IGNORECASE,
 )
+_WEAK_NUMBERED_OPTION_RE = re.compile(r"\d+(?:\s*\([^)]+\))?")
+_COPY_TOKEN_RE = re.compile(r"[a-z0-9]+")
 
 
 def _weak_outcome_label(name: str | None) -> bool:
@@ -182,7 +184,7 @@ def _weak_outcome_label(name: str | None) -> bool:
         return True
     if _NUMERIC_OR_THRESHOLD_RE.match(label):
         return True
-    if re.fullmatch(r"\d+(?:\s*\([^)]+\))?", label):
+    if _WEAK_NUMBERED_OPTION_RE.fullmatch(label):
         return True
     return False
 
@@ -702,7 +704,7 @@ def _display_pct(probability: float, printed: Optional[int] = None) -> str:
 
 
 def _normalized_copy_tokens(text: str | None) -> list[str]:
-    return re.findall(r"[a-z0-9]+", (text or "").lower())
+    return _COPY_TOKEN_RE.findall((text or "").lower())
 
 
 def _copy_repeats_market_name(copy: str | None, market_name: str | None) -> bool:

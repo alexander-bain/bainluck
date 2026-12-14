@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 from datetime import date, datetime
+from functools import lru_cache
 from typing import Any
 
 from app.utils.feed_market_quality import is_non_price_commodity_market
@@ -217,6 +218,7 @@ def _suffix_multiplier(label: str) -> int:
     return multiplier
 
 
+@lru_cache(maxsize=8192)
 def _outcome_threshold_value(label: str) -> tuple[float, str, str] | None:
     """ONE threshold rung for one outcome label, on a unit-aware scale.
 
