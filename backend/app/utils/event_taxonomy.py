@@ -249,6 +249,39 @@ def validate_tag(tag: str) -> bool:
     return value in allowed
 
 
+# Namespaces that ``compute_event_tags`` can ever emit on game events. Any tag
+# outside these (e.g. ``topic:elections`` or futures-only namespaces) can never
+# match an event's inline tags.
+EVENT_EMITTABLE_TAG_NAMESPACES: frozenset[str] = frozenset(
+    {
+        "sport",
+        "league",
+        "tier",
+        "class",
+        "level",
+        "gender",
+        "importance",
+        "status",
+        "signal",
+        "timing",
+        "ei",
+    }
+)
+
+
+def event_tags_can_match(tag_filter: list[str] | tuple[str, ...] | None) -> bool:
+    """True when every tag in ``tag_filter`` is emittable by ``compute_event_tags``."""
+    if not tag_filter:
+        return True
+    for tag in tag_filter:
+        if not validate_tag(tag):
+            return False
+        ns = tag.split(":", 1)[0]
+        if ns not in EVENT_EMITTABLE_TAG_NAMESPACES:
+            return False
+    return True
+
+
 # ── Main function (events) ───────────────────────────────────────────
 
 def compute_event_tags(

@@ -133,7 +133,7 @@ from app.utils.aggregation import (
     SOURCE_WEIGHTS,
     compute_aggregate_probability as _compute_aggregate_probability,
 )
-from app.utils.event_taxonomy import compute_event_tags, compute_market_tags
+from app.utils.event_taxonomy import compute_event_tags, compute_market_tags, event_tags_can_match
 from app.utils.futures_categorization import correct_rate_decision_category
 from app.utils.market_display_name import (
     elided_trailing_preposition,
@@ -14040,6 +14040,13 @@ async def _score_events(
         and price_refresh_events is None
         and day_events is None
     )
+    if (
+        price_refresh_events is None
+        and day_events is None
+        and tag_filter
+        and not event_tags_can_match(tag_filter)
+    ):
+        return []
     _from_shared_cache = False
     if (
         share_scored_events
