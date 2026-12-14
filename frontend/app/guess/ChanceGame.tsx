@@ -5755,41 +5755,51 @@ export default function ChanceGame({
           }}
         />
 
-        {!isLegacyPack && (
-          <div data-testid="you-over-time-slot">
-            <SignedInStatsPanel
-              isAuthenticated={Boolean(auth?.isAuthenticated)}
-              authLoading={Boolean(auth?.isAuthAvailable && auth.isLoading)}
-              stats={myStats}
-              loading={myStatsLoading}
-              error={myStatsError}
-              onRetry={() => void refreshMyStats()}
-              signedOutAsk={{
-                visible: Boolean(
-                  auth &&
-                    auth.isAuthAvailable &&
-                    !auth.isLoading &&
-                    !auth.isAuthenticated &&
-                    !(
-                      showDailyEmailReminder &&
-                      effectiveReturnStage === "first_session" &&
-                      returnSelfForecast === "yes"
-                    ),
-                ),
-                dayPossessive: isToday ? "today's" : dayPossessive,
-                authError: auth?.authError ?? null,
-                onApple: () => {
-                  acceptReturnAsk("account");
-                  void auth?.signInWithApple();
-                },
-                onGoogle: () => {
-                  acceptReturnAsk("account");
-                  void auth?.signInWithGoogle();
-                },
-              }}
-            />
-          </div>
-        )}
+        {(() => {
+          const signedOutAskBlockedByReminder = Boolean(
+            !isLegacyPack &&
+              showDailyEmailReminder &&
+              effectiveReturnStage === "first_session" &&
+              returnSelfForecast === "yes",
+          );
+          return (
+            <div data-testid={isLegacyPack ? undefined : "you-over-time-slot"}>
+              <SignedInStatsPanel
+                isAuthenticated={Boolean(auth?.isAuthenticated)}
+                authLoading={Boolean(
+                  auth?.isAuthAvailable &&
+                    auth.isLoading &&
+                    !isLegacyPack &&
+                    !signedOutAskBlockedByReminder,
+                )}
+                statsDisabled={isLegacyPack}
+                stats={myStats}
+                loading={myStatsLoading}
+                error={myStatsError}
+                onRetry={() => void refreshMyStats()}
+                signedOutAsk={{
+                  visible: Boolean(
+                    auth &&
+                      auth.isAuthAvailable &&
+                      !auth.isLoading &&
+                      !auth.isAuthenticated &&
+                      !signedOutAskBlockedByReminder,
+                  ),
+                  dayPossessive: isLegacyPack ? "this game's" : isToday ? "today's" : dayPossessive,
+                  authError: auth?.authError ?? null,
+                  onApple: () => {
+                    acceptReturnAsk("account");
+                    void auth?.signInWithApple();
+                  },
+                  onGoogle: () => {
+                    acceptReturnAsk("account");
+                    void auth?.signInWithGoogle();
+                  },
+                }}
+              />
+            </div>
+          );
+        })()}
 
         {!isLegacyPack && SHOW_WEBSITE_GET_APP_ROW && (
           <ComeBackAskCard

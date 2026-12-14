@@ -451,4 +451,94 @@ describe("#15594 — ChanceGame signed-in stats & public board badge integration
     );
     expect(funVoteIdxAfter).toBe(funVoteIdxLoading);
   });
+
+  it("keeps the sign-in ask with 'this game's' on legacy packs when signed out and skips stats", async () => {
+    const legacyTiny: GamePack = {
+      ...DAY_TEST,
+      id: "legacy-s5-test",
+      perRound: 1,
+      steps: [DAY_TEST.steps[0]],
+      cards: [DAY_TEST.cards[0]],
+    };
+    saveBetCheckAnswer("no");
+    mockAuthState = {
+      ...mockAuthState,
+      isLoading: false,
+      isAuthenticated: false,
+    };
+    const fetchMock = jest.fn(async () => mockJsonResponse(200, {}));
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    await act(async () => {
+      root.render(<ChanceGame pack={legacyTiny} isLegacyPack={true} isToday={false} autoStartFromDoor />);
+    });
+    await waitForCondition(() => host.querySelector('[data-testid="lock-button"]') !== null);
+    const tapZero = host.querySelector('[data-testid="tap-0"]') as HTMLButtonElement | null;
+    if (tapZero) {
+      await act(async () => {
+        tapZero.click();
+      });
+    }
+    await act(async () => {
+      (host.querySelector('[data-testid="lock-button"]') as HTMLButtonElement).click();
+    });
+    const nextBtn = host.querySelector('[data-testid="next-button"]') as HTMLButtonElement | null;
+    if (nextBtn) {
+      await act(async () => {
+        nextBtn.click();
+      });
+    }
+    const roundBtn = host.querySelector('[data-testid="round-button"]') as HTMLButtonElement | null;
+    if (roundBtn) {
+      await act(async () => {
+        roundBtn.click();
+      });
+    }
+    await waitForCondition(() => host.querySelector('[data-testid="results"]') !== null);
+
+    expect(host.querySelector('[data-testid="results-sign-in-profile-line"]')?.textContent).toBe(
+      "Add this game's answers to your profile. Free.",
+    );
+    expect(host.querySelector('[data-testid="signed-in-stats-loading"]')).toBeNull();
+  });
+
+  it("renders nothing for legacy packs while auth loads or when signed in so no stats or empty slot shifts", async () => {
+    const legacyTiny: GamePack = {
+      ...DAY_TEST,
+      id: "legacy-s5-auth",
+      perRound: 1,
+      steps: [DAY_TEST.steps[0]],
+      cards: [DAY_TEST.cards[0]],
+    };
+    saveBetCheckAnswer("no");
+    mockAuthState = {
+      ...mockAuthState,
+      isLoading: true,
+      isAuthenticated: false,
+    };
+    global.fetch = jest.fn(async () => mockJsonResponse(200, {})) as unknown as typeof fetch;
+
+    await act(async () => {
+      root.render(<ChanceGame pack={legacyTiny} isLegacyPack={true} isToday={false} autoStartFromDoor />);
+    });
+    await waitForCondition(() => host.querySelector('[data-testid="lock-button"]') !== null);
+    const tapZero = host.querySelector('[data-testid="tap-0"]') as HTMLButtonElement | null;
+    if (tapZero) {
+      await act(async () => {
+        tapZero.click();
+      });
+    }
+    await act(async () => {
+      (host.querySelector('[data-testid="lock-button"]') as HTMLButtonElement).click();
+    });
+    const nextBtn = host.querySelector('[data-testid="next-button"]') as HTMLButtonElement | null;
+    if (nextBtn) {
+      await act(async () => {
+        nextBtn.click();
+      });
+    }
+    await waitForCondition(() => host.querySelector('[data-testid="results"]') !== null);
+    expect(host.querySelector('[data-testid="signed-in-stats-loading"]')).toBeNull();
+    expect(host.querySelector('[data-testid="results-sign-in-ask"]')).toBeNull();
+  });
 });

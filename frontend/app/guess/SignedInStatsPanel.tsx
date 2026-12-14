@@ -105,6 +105,7 @@ export interface SignedOutOverTimeAskProps {
 export interface SignedInStatsPanelProps {
   isAuthenticated: boolean;
   authLoading?: boolean;
+  statsDisabled?: boolean;
   stats: GuessUserStatsResponse | null;
   loading: boolean;
   error: string | null;
@@ -115,6 +116,7 @@ export interface SignedInStatsPanelProps {
 export default function SignedInStatsPanel({
   isAuthenticated,
   authLoading = false,
+  statsDisabled = false,
   stats,
   loading,
   error,
@@ -124,7 +126,7 @@ export default function SignedInStatsPanel({
   const [choicesOpen, setChoicesOpen] = useState(false);
 
   if (!isAuthenticated) {
-    if (authLoading) {
+    if (authLoading && !statsDisabled) {
       return (
         <section className={`${PANEL} ${STATS_PANEL_HEIGHT_CLASS}`} data-testid="signed-in-stats-loading">
           <div className="space-y-3">
@@ -148,8 +150,9 @@ export default function SignedInStatsPanel({
       );
     }
     if (!signedOutAsk || !signedOutAsk.visible) return null;
+    const askSizeClass = statsDisabled ? "space-y-3" : STATS_PANEL_HEIGHT_CLASS;
     return (
-      <section className={`${PANEL} ${STATS_PANEL_HEIGHT_CLASS}`} data-testid="results-sign-in-ask">
+      <section className={`${PANEL} ${askSizeClass}`} data-testid="results-sign-in-ask">
         <div className="space-y-2">
           <h2 className="text-base font-black text-text-primary">You, over time</h2>
           <p className="text-sm font-bold text-text-primary" data-testid="results-sign-in-profile-line">
@@ -189,6 +192,8 @@ export default function SignedInStatsPanel({
       </section>
     );
   }
+
+  if (statsDisabled) return null;
 
   if (loading && !stats && !error) {
     return (
