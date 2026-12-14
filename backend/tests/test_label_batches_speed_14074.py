@@ -355,3 +355,140 @@ async def test_label_batches_l1_caches_reuse_immutable_slates_and_invalidate_on_
             assert r4_batches["label-game-cards-v1"]["completed_count"] == 1
     finally:
         app.dependency_overrides.clear()
+
+
+def test_label_l1_slate_projection_parity_and_byte_cap(monkeypatch) -> None:
+    """Slim cached slates match full slates across every card kind and obey byte-cap LRU (#14074)."""
+    from app.utils.daily_label_set import feed_candidate_to_triage_card
+    from app.utils.label_flagged_list import _card_from_slate_candidate
+
+    are._LABEL_L1_CACHE_OVERRIDE = True
+    are._reset_label_l1_caches_for_tests()
+    try:
+        full_slate = {
+            "id": "slate-row-1",
+            "surface": "discover",
+            "slate_id": "discover:2026-12-14",
+            "captured_at": "2026-12-14T15:15:00+00:00",
+            "ranker_version": "v9",
+            "served_order": ["futures:1", "event:2", "bundle:3", "tournament:4", "raw:5"],
+            "candidates": [
+                {
+                    "item_key": "futures:1",
+                    "huge_debug_blob": "x" * 5000,
+                    "card": {
+                        "type": "futures",
+                        "headline": "Harbor City favorite",
+                        "data": {
+                            "id": 1,
+                            "name": "Harbor City title",
+                            "llm_sport_category": "basketball",
+                            "resolution_date": "2027-06-01T00:00:00Z",
+                            "sources": ["kalshi"],
+                            "win_probability_sources": {"kalshi": 0.42},
+                            "top_outcomes": [
+                                {"id": 10, "name": "Harbor City", "probability": 0.42, "rendered_percent": 42, "extra": "z" * 500}
+                            ],
+                        },
+                    },
+                },
+                {
+                    "item_key": "event:2",
+                    "card": {
+                        "type": "event",
+                        "headline": "Falcons edge Owls",
+                        "data": {
+                            "id": 2,
+                            "home_team": "Falcons",
+                            "away_team": "Owls",
+                            "sport_label": "NBA",
+                            "hero_probability": 0.61,
+                            "commence_time": "2026-12-15T01:00:00Z",
+                            "bookmakers": [{"key": "dk", "noise": "y" * 2000}],
+                        },
+                    },
+                },
+                {
+                    "item_key": "bundle:3",
+                    "card": {
+                        "type": "bundle",
+                        "headline": "Holiday awards bundle",
+                        "data": {
+                            "id": 3,
+                            "title": "Holiday awards",
+                            "items": [
+                                {"data": {"name": "Lead prize", "llm_sport_category": "entertainment", "top_outcomes": [{"probability": 0.31, "rendered_percent": 31}], "desc": "q" * 1000}},
+                            ],
+                        },
+                    },
+                },
+                {
+                    "item_key": "tournament:4",
+                    "card": {
+                        "type": "tournament",
+                        "headline": "Pebble Open contenders",
+                        "data": {
+                            "id": 4,
+                            "name": "Pebble Open",
+                            "start_date": "2026-12-20",
+                            "golfers": [
+                                {"name": "Player Alpha", "probability": 0.18, "bio": "m" * 1000},
+                            ],
+                        },
+                    },
+                },
+                {
+                    "item_key": "raw:5",
+                    "card": {
+                        "title": "Fallback synthetic item",
+                        "headline": "Fallback headline",
+                        "category": "Sports",
+                        "preview_rows": [{"label": "Yes", "percent": 55}],
+                    },
+                },
+            ],
+        }
+
+        slim = are._l1_put_slate_by_id("slate-row-1", "2026-12-14T15:15:00+00:00", full_slate)
+        assert "huge_debug_blob" not in slim["candidates"][0]
+        for orig_c, slim_c in zip(full_slate["candidates"], slim["candidates"]):
+            assert feed_candidate_to_triage_card(orig_c) == feed_candidate_to_triage_card(slim_c)
+            assert _card_from_slate_candidate(orig_c) == _card_from_slate_candidate(slim_c)
+
+        monkeypatch.setattr(are, "_LABEL_SLATE_CACHE_MAX_BYTES", 700)
+        are._reset_label_l1_caches_for_tests()
+        are._l1_put_slate_by_id("s1", "t1", {**full_slate, "candidates": [full_slate["candidates"][0]]})
+        are._l1_put_slate_by_id("s2", "t2", {**full_slate, "candidates": [full_slate["candidates"][1]]})
+        assert sum(entry[1] for entry in are._DISCOVER_SLATE_BY_ID_L1.values()) <= 700
+        assert "s2" in are._DISCOVER_SLATE_BY_ID_L1
+        assert "s1" not in are._DISCOVER_SLATE_BY_ID_L1
+
+        # A single entry above the byte ceiling is returned slimmed without occupying the cache.
+        oversized = {**full_slate, "candidates": [full_slate["candidates"][0]] * 10}
+        ret = are._l1_put_slate_by_id("s-big", "t3", oversized)
+        assert len(ret["candidates"]) == 10
+        assert "s-big" not in are._DISCOVER_SLATE_BY_ID_L1
+    finally:
+        are._LABEL_L1_CACHE_OVERRIDE = None
+        are._reset_label_l1_caches_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_cached_game_cards_spec_tolerates_missing_tables() -> None:
+    """Stamp queries inside `_load_cached_game_cards_triage_spec` match uncached missing-table tolerance."""
+    from tests.test_daily_real_card_label_set_14562 import _AsyncSessionAdapter
+
+    sync_db, _, _, _ = _setup_db()
+    sync_db.execute(text("DROP TABLE IF EXISTS guess_daily_editions"))
+    sync_db.execute(text("DROP TABLE IF EXISTS guess_rodeo_cards"))
+    sync_db.commit()
+
+    are._LABEL_L1_CACHE_OVERRIDE = True
+    are._reset_label_l1_caches_for_tests()
+    try:
+        spec = await are._load_cached_game_cards_triage_spec(_AsyncSessionAdapter(sync_db))
+        assert spec["real_items"] == []
+        assert len(are._GAME_CARDS_SPEC_L1) == 1
+    finally:
+        are._LABEL_L1_CACHE_OVERRIDE = None
+        are._reset_label_l1_caches_for_tests()

@@ -99,6 +99,7 @@ from app.utils.unified_labeling import (
 )
 from app.utils.game_cards_label_batch import (
     BATCH_GAME_CARDS_TRIAGE,
+    _is_missing_table_error,
     load_game_cards_triage_spec,
 )
 from app.utils.label_flagged_list import (
@@ -3164,6 +3165,7 @@ def _is_missing_slate_table_error(exc: Exception) -> bool:
 
 
 _LABEL_SLATE_CACHE_MAX = 32
+_LABEL_SLATE_CACHE_MAX_BYTES = 8 * 1024 * 1024  # 8 MiB serialized slim-slate ceiling
 _LABEL_OWNER_KEPT_CACHE_MAX = 8
 _LABEL_GAME_CARDS_CACHE_MAX = 4
 _LABEL_GAME_CARDS_CACHE_TTL_S = 30.0
@@ -3173,7 +3175,9 @@ _LABEL_OFFERED_DAYS_CACHE_MAX = 4
 # Every entry is keyed/validated by cheap immutable DB metadata stamps so new
 # slates, cards, or owner Keep grades invalidate immediately, and disabled under
 # PYTEST_CURRENT_TEST unless a test explicitly enables `_LABEL_L1_CACHE_OVERRIDE`.
-_DISCOVER_SLATE_BY_ID_L1: OrderedDict[str, tuple[str, dict[str, Any]]] = OrderedDict()
+# Slates are projected to the exact fields read by daily/flagged label builders
+# before caching and bounded by both entry count (32) and total bytes (8 MiB).
+_DISCOVER_SLATE_BY_ID_L1: OrderedDict[str, tuple[str, int, dict[str, Any]]] = OrderedDict()
 _OWNER_KEPT_CARDS_L1: OrderedDict[tuple[Any, ...], list[dict[str, Any]]] = OrderedDict()
 _GAME_CARDS_SPEC_L1: OrderedDict[tuple[Any, ...], tuple[float, dict[str, Any]]] = OrderedDict()
 _OFFERED_DAYS_L1: OrderedDict[tuple[Any, ...], set[str]] = OrderedDict()
@@ -3193,6 +3197,134 @@ def _reset_label_l1_caches_for_tests() -> None:
     _OFFERED_DAYS_L1.clear()
 
 
+def _slim_slate_candidate_for_label(cand: Any) -> Any:
+    """Keep only the fields read by daily triage and flagged-card builders."""
+    if not isinstance(cand, dict):
+        return cand
+    out: dict[str, Any] = {}
+    for key in ("item_key", "type", "headline", "title", "category", "date_line", "source", "probability"):
+        if key in cand and cand[key] is not None:
+            out[key] = cand[key]
+    src_card = cand.get("card")
+    if not isinstance(src_card, dict):
+        return out
+    c_out: dict[str, Any] = {}
+    for key in (
+        "type",
+        "headline",
+        "title",
+        "category",
+        "date_line",
+        "source",
+        "layout",
+        "footer_note",
+        "preview_rows",
+    ):
+        if key in src_card and src_card[key] is not None:
+            c_out[key] = src_card[key]
+    kind = str(src_card.get("type") or cand.get("type") or "").strip().lower()
+    data = src_card.get("data")
+    if isinstance(data, dict):
+        d_out: dict[str, Any] = {}
+        for key in ("id", "key"):
+            if key in data and data[key] is not None:
+                d_out[key] = data[key]
+        if kind == "futures":
+            for key in ("name", "llm_sport_category", "sport_name", "sport", "sources", "resolution_date"):
+                if key in data and data[key] is not None:
+                    d_out[key] = data[key]
+            raw_outcomes = data.get("top_outcomes") if data.get("top_outcomes") else data.get("outcomes")
+            if isinstance(raw_outcomes, list):
+                out_key = "top_outcomes" if data.get("top_outcomes") else "outcomes"
+                d_out[out_key] = [
+                    {
+                        ok: o[ok]
+                        for ok in ("name", "label", "probability", "rendered_percent")
+                        if ok in o
+                    }
+                    for o in raw_outcomes[:4]
+                    if isinstance(o, dict)
+                ]
+        elif kind == "event":
+            for key in (
+                "home_team",
+                "away_team",
+                "sport_label",
+                "sport_name",
+                "sport",
+                "hero_probability",
+                "commence_time",
+            ):
+                if key in data and data[key] is not None:
+                    d_out[key] = data[key]
+        elif kind == "bundle":
+            for key in ("title", "category"):
+                if key in data and data[key] is not None:
+                    d_out[key] = data[key]
+            members = data.get("items") or ()
+            slim_members: list[dict[str, Any]] = []
+            found_cat = bool(cand.get("category") or data.get("category"))
+            for idx, member in enumerate(members):
+                if not isinstance(member, dict):
+                    continue
+                md = member.get("data") or {}
+                if not isinstance(md, dict):
+                    continue
+                if idx < 3 or (not found_cat and md.get("llm_sport_category")):
+                    s_md: dict[str, Any] = {
+                        key: md[key]
+                        for key in ("name", "llm_sport_category")
+                        if key in md and md[key] is not None
+                    }
+                    if idx < 3:
+                        mo = md.get("top_outcomes") or ()
+                        if isinstance(mo, list) and mo and isinstance(mo[0], dict):
+                            s_md["top_outcomes"] = [
+                                {
+                                    ok: mo[0][ok]
+                                    for ok in ("probability", "rendered_percent")
+                                    if ok in mo[0]
+                                }
+                            ]
+                    slim_members.append({"data": s_md})
+                    if md.get("llm_sport_category"):
+                        found_cat = True
+                    if idx >= 2 and found_cat:
+                        break
+            d_out["items"] = slim_members
+        elif kind == "tournament":
+            for key in ("name", "start_date", "commence_time"):
+                if key in data and data[key] is not None:
+                    d_out[key] = data[key]
+            golfers = data.get("golfers")
+            if isinstance(golfers, list):
+                d_out["golfers"] = [
+                    {
+                        gk: g[gk]
+                        for gk in ("name", "probability", "win_probability")
+                        if gk in g
+                    }
+                    for g in golfers[:3]
+                    if isinstance(g, dict)
+                ]
+        c_out["data"] = d_out
+    out["card"] = c_out
+    return out
+
+
+def _slim_slate_for_label_l1(slate: dict[str, Any]) -> dict[str, Any]:
+    """Strip unreferenced blob fields from a Discover slate snapshot before L1 caching."""
+    return {
+        "id": slate.get("id"),
+        "surface": slate.get("surface"),
+        "slate_id": slate.get("slate_id"),
+        "captured_at": slate.get("captured_at"),
+        "ranker_version": slate.get("ranker_version"),
+        "served_order": list(slate.get("served_order") or ()),
+        "candidates": [_slim_slate_candidate_for_label(c) for c in (slate.get("candidates") or ())],
+    }
+
+
 def _l1_get_slate_by_id(row_id: str, cap_stamp: str) -> dict[str, Any] | None:
     if not _label_l1_cache_enabled():
         return None
@@ -3200,16 +3332,27 @@ def _l1_get_slate_by_id(row_id: str, cap_stamp: str) -> dict[str, Any] | None:
     if cached is None or cached[0] != cap_stamp:
         return None
     _DISCOVER_SLATE_BY_ID_L1.move_to_end(row_id)
-    return cached[1]
+    return cached[2]
 
 
-def _l1_put_slate_by_id(row_id: str, cap_stamp: str, slate: dict[str, Any]) -> None:
+def _l1_put_slate_by_id(row_id: str, cap_stamp: str, slate: dict[str, Any]) -> dict[str, Any]:
+    slim_slate = _slim_slate_for_label_l1(slate)
     if not _label_l1_cache_enabled():
-        return
-    _DISCOVER_SLATE_BY_ID_L1[row_id] = (cap_stamp, slate)
+        return slim_slate
+    entry_bytes = len(json.dumps(slim_slate, separators=(",", ":"), default=str).encode("utf-8"))
+    if entry_bytes > _LABEL_SLATE_CACHE_MAX_BYTES:
+        _DISCOVER_SLATE_BY_ID_L1.pop(row_id, None)
+        return slim_slate
+    _DISCOVER_SLATE_BY_ID_L1[row_id] = (cap_stamp, entry_bytes, slim_slate)
     _DISCOVER_SLATE_BY_ID_L1.move_to_end(row_id)
-    while len(_DISCOVER_SLATE_BY_ID_L1) > _LABEL_SLATE_CACHE_MAX:
-        _DISCOVER_SLATE_BY_ID_L1.popitem(last=False)
+    total_bytes = sum(entry[1] for entry in _DISCOVER_SLATE_BY_ID_L1.values())
+    while _DISCOVER_SLATE_BY_ID_L1 and (
+        len(_DISCOVER_SLATE_BY_ID_L1) > _LABEL_SLATE_CACHE_MAX
+        or total_bytes > _LABEL_SLATE_CACHE_MAX_BYTES
+    ):
+        _, (_, evicted_bytes, _) = _DISCOVER_SLATE_BY_ID_L1.popitem(last=False)
+        total_bytes -= evicted_bytes
+    return slim_slate
 
 
 def _cap_stamp_str(captured_at: Any) -> str:
@@ -3303,8 +3446,7 @@ async def _load_discover_slate_for_day(
                 ).scalars().first()
                 if full_row is None:
                     return None
-                slate_dict = slate_row_dict(full_row)
-                _l1_put_slate_by_id(rid, rcap, slate_dict)
+                slate_dict = _l1_put_slate_by_id(rid, rcap, slate_row_dict(full_row))
                 return slate_dict
 
             full_row = (
@@ -3433,8 +3575,7 @@ async def _load_owner_kept_triage_cards(
                 for row in fetched_rows:
                     rid = str(row.id)
                     cap_stamp = _cap_stamp_str(row.captured_at)
-                    sdict = slate_row_dict(row)
-                    _l1_put_slate_by_id(rid, cap_stamp, sdict)
+                    sdict = _l1_put_slate_by_id(rid, cap_stamp, slate_row_dict(row))
                     slates_by_id[rid] = sdict
 
             slates_ordered: list[dict[str, Any]] = []
@@ -3670,24 +3811,35 @@ async def _load_cached_game_cards_triage_spec(
     from app.models.models import GuessDailyEdition, GuessRodeoCard
     from app.utils.owner_card_ratings import OWNER_CARD_RATINGS_PATH
 
-    ed_stamp = (
-        await db.execute(
-            select(
-                func.count(GuessDailyEdition.day_pt),
-                func.max(GuessDailyEdition.day_pt),
-                func.max(GuessDailyEdition.frozen_at),
+    ed_stamp = None
+    try:
+        ed_stamp = (
+            await db.execute(
+                select(
+                    func.count(GuessDailyEdition.day_pt),
+                    func.max(GuessDailyEdition.day_pt),
+                    func.max(GuessDailyEdition.frozen_at),
+                )
             )
-        )
-    ).first()
-    rodeo_stamp = (
-        await db.execute(
-            select(
-                func.count(GuessRodeoCard.id),
-                func.max(GuessRodeoCard.id),
-                func.max(GuessRodeoCard.updated_at),
+        ).first()
+    except (OperationalError, DBAPIError) as err:
+        if not _is_missing_table_error(err):
+            raise
+
+    rodeo_stamp = None
+    try:
+        rodeo_stamp = (
+            await db.execute(
+                select(
+                    func.count(GuessRodeoCard.id),
+                    func.max(GuessRodeoCard.id),
+                    func.max(GuessRodeoCard.updated_at),
+                )
             )
-        )
-    ).first()
+        ).first()
+    except (OperationalError, DBAPIError) as err:
+        if not _is_missing_table_error(err):
+            raise
     try:
         ratings_mtime = OWNER_CARD_RATINGS_PATH.stat().st_mtime_ns
     except OSError:
