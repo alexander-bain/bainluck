@@ -388,12 +388,22 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
                 case (.gamePage, _), (.gameLive, _), (.futuresMany, _), (.futuresYesNo, _), (.collection, _), (.team, _), (.league, _):
                     let backBtn = app.navigationBars.buttons.matching(NSPredicate(format: "label == 'Pin' OR label == 'Unpin' OR label == 'Back'")).firstMatch
                     _ = backBtn.waitForExistence(timeout: UITestLaunch.contentTimeout)
+                    // Let NavigationStack push spring settle before t=0s snapshot so toolbar capsules aren't measured mid-transition (42.9->44pt).
+                    Thread.sleep(forTimeInterval: 0.6)
                 default:
                     break
                 }
             } else {
                 // Route-driven launch (AX5 or iPad): allow LaunchRig routeDelay + initial push to settle.
                 Thread.sleep(forTimeInterval: 3.0)
+                switch screen {
+                case .gamePage, .gameLive, .futuresMany, .futuresYesNo, .collection, .team, .league:
+                    let backBtn = app.navigationBars.buttons.matching(NSPredicate(format: "label == 'Pin' OR label == 'Unpin' OR label == 'Back'")).firstMatch
+                    _ = backBtn.waitForExistence(timeout: UITestLaunch.contentTimeout)
+                    Thread.sleep(forTimeInterval: 0.6)
+                default:
+                    break
+                }
             }
         }
 
