@@ -31,6 +31,7 @@ import logging
 import math
 import os
 import threading
+import time
 from typing import Any, Mapping, Optional, Sequence
 import weakref
 
@@ -57,7 +58,7 @@ _UNTIMED_CACHE_TAG = "earliest"
 _OPENING_VALIDITY_L2_PREFIX = "bainluck:opening_quote_valid:v1"
 
 _l1_lock = threading.Lock()
-_l1_cache: OrderedDict[tuple[int, int, str, str], bool] = OrderedDict()
+_l1_cache: OrderedDict[tuple[int, int, str, str], tuple[bool, Optional[float]]] = OrderedDict()
 _registered_binds: set[int] = set()
 
 
@@ -151,18 +152,29 @@ def _l2_redis_key(oid: int, cap_iso: str, prob_str: str) -> str:
 
 def _l1_get(key: tuple[int, int, str, str]) -> Optional[bool]:
     with _l1_lock:
-        val = _l1_cache.get(key)
-        if val is not None:
-            _l1_cache.move_to_end(key)
+        entry = _l1_cache.get(key)
+        if entry is None:
+            return None
+        val, expires_at = entry
+        if expires_at is not None and time.monotonic() >= expires_at:
+            _l1_cache.pop(key, None)
+            return None
+        _l1_cache.move_to_end(key)
         return val
 
 
 def _l1_set_many(items: Mapping[tuple[int, int, str, str], bool]) -> None:
     if not items:
         return
+    now_mono = time.monotonic()
     with _l1_lock:
         for k, v in items.items():
-            _l1_cache[k] = bool(v)
+            expires_at = (
+                now_mono + _UNTIMED_OPENING_VALIDITY_L2_TTL_SECONDS
+                if k[2] == _UNTIMED_CACHE_TAG
+                else None
+            )
+            _l1_cache[k] = (bool(v), expires_at)
             _l1_cache.move_to_end(k)
         while len(_l1_cache) > _OPENING_VALIDITY_L1_MAX:
             _l1_cache.popitem(last=False)

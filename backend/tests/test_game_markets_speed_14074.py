@@ -346,3 +346,250 @@ def test_named_groups_linear_merge_matches_transitive_chains_and_order():
         [[3, 4], [4, 6]],
         [[7], [8]],
     ]
+
+
+@pytest.mark.asyncio
+async def test_poly_parent_sorts_distinct_groups_before_taking_five():
+    now = datetime.now(timezone.utc)
+    event = SimpleNamespace(
+        id=4203,
+        sport_id=1,
+        sport=SimpleNamespace(key="americanfootball_nfl"),
+        home_team_name="Kansas City Chiefs",
+        away_team_name="Buffalo Bills",
+        home_score=None,
+        away_score=None,
+        commence_time=now + timedelta(hours=2),
+        status="scheduled",
+        llm_league="NFL",
+        period=None,
+        completed_at=None,
+        box_score_data=None,
+        event_tags=None,
+        score_source=None,
+        score_observed_at=None,
+        espn_id=None,
+        __dict__={},
+    )
+    event.__dict__.update({"llm_league": "NFL", "period": None})
+    seen_sub_group_ids: list[list[str]] = []
+
+    async def fake_execute(stmt, *args, **kwargs):
+        s = str(stmt)
+        if "futures_markets" in s:
+            sql_text = str(stmt.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+            if "polymarket_sub_market" in sql_text:
+                seen_sub_group_ids.append(list(stmt.compile(dialect=postgresql.dialect()).params.values()))
+                return _mock_result(rows=[])
+            if "futures_markets.group_id IS NOT NULL" in s:
+                return _mock_result(
+                    all_rows=[
+                        ("polymarket:9",),
+                        ("polymarket:2",),
+                        ("polymarket:2",),
+                        ("polymarket:5",),
+                        ("polymarket:1",),
+                        ("polymarket:4",),
+                        ("polymarket:3",),
+                    ]
+                )
+        if "FROM events" in s and "WHERE events.id =" in s:
+            return _mock_result(scalar=event)
+        return _mock_result()
+
+    db = AsyncMock()
+    db.execute = AsyncMock(side_effect=fake_execute)
+
+    with patch("app.utils.serve_fold_absorbed.serve_fold_absorbed_rows", new_callable=AsyncMock, return_value=[]), \
+         patch("app.routes.events.folded_market_read_filters", new_callable=AsyncMock, return_value=({4203}, [True])):
+        await events_route._build_game_markets(4203, db)
+
+    assert len(seen_sub_group_ids) == 1
+    assert ["polymarket:1", "polymarket:2", "polymarket:3", "polymarket:4", "polymarket:5"] in seen_sub_group_ids[0]
+
+
+@pytest.mark.asyncio
+async def test_opening_quote_validity_l1_expires_untimed_not_timed():
+    from app.models.models import FuturesOddsSnapshot, FuturesOutcome
+
+    oqv.clear_opening_validity_cache()
+    engine = sa.create_engine("sqlite:///:memory:")
+    FuturesOutcome.__table__.create(engine)
+    FuturesOddsSnapshot.__table__.create(engine)
+
+    t_snap = datetime(2024, 6, 15, 12, 0, tzinfo=timezone.utc)
+    with Session(engine) as s:
+        for oid, mid in ((9911, 8811), (9912, 8812)):
+            s.execute(
+                sa.insert(FuturesOutcome).values(
+                    id=oid,
+                    market_id=mid,
+                    external_id=f"KX-{oid}",
+                    name="Player: 1+",
+                    current_probability=0.50,
+                    opening_probability=Decimal("0.4950"),
+                    opening_captured_at=t_snap if oid == 9912 else None,
+                )
+            )
+            s.execute(
+                sa.insert(FuturesOddsSnapshot).values(
+                    id=oid,
+                    outcome_id=oid,
+                    bookmaker="kalshi",
+                    probability=Decimal("0.4950"),
+                    yes_bid=Decimal("0.0000"),
+                    yes_ask=Decimal("0.9900"),
+                    last_price=None,
+                    captured_at=t_snap,
+                )
+            )
+        s.commit()
+
+    markets_map = {
+        8811: SimpleNamespace(id=8811, source="kalshi", status="open", market_metadata=None),
+        8812: SimpleNamespace(id=8812, source="kalshi", status="open", market_metadata=None),
+    }
+    o_untimed = SimpleNamespace(
+        id=9911, market_id=8811, opening_probability=Decimal("0.4950"), opening_captured_at=None
+    )
+    o_timed = SimpleNamespace(
+        id=9912, market_id=8812, opening_probability=Decimal("0.4950"), opening_captured_at=t_snap
+    )
+
+    clock = [1000.0]
+    with engine.connect() as conn, patch.object(oqv.time, "monotonic", side_effect=lambda: clock[0]):
+        db = _CountingSqliteDb(conn)
+        assert await oqv.load_unsupported_opening_ids(db, [o_untimed, o_timed], markets_map) == {9911, 9912}
+        after_warm = db.calls
+
+        # Halfway through the untimed TTL: both still hit L1 with 0 SQL.
+        clock[0] = 1000.0 + (oqv._UNTIMED_OPENING_VALIDITY_L2_TTL_SECONDS / 2)
+        assert await oqv.load_unsupported_opening_ids(db, [o_untimed, o_timed], markets_map) == {9911, 9912}
+        assert db.calls == after_warm
+
+        # Past untimed TTL: timed remains cached in L1 (0 SQL), untimed expires and re-queries DB.
+        clock[0] = 1000.0 + oqv._UNTIMED_OPENING_VALIDITY_L2_TTL_SECONDS + 1.0
+        assert await oqv.load_unsupported_opening_ids(db, [o_timed], markets_map) == {9912}
+        assert db.calls == after_warm
+        assert await oqv.load_unsupported_opening_ids(db, [o_untimed], markets_map) == {9911}
+        assert db.calls > after_warm
+
+
+@pytest.mark.asyncio
+async def test_prefilter_checks_kept_ordinary_leg_when_sibling_graded_empty_book():
+    now = datetime.now(timezone.utc)
+    event = SimpleNamespace(
+        id=4204,
+        sport_id=1,
+        sport=SimpleNamespace(key="basketball_nba"),
+        home_team_name="Boston Celtics",
+        away_team_name="Miami Heat",
+        home_score=None,
+        away_score=None,
+        commence_time=now + timedelta(hours=3),
+        status="scheduled",
+        llm_league="NBA",
+        period=None,
+        game_clock=None,
+        completed_at=None,
+        box_score_data=None,
+        event_tags=None,
+        score_source=None,
+        score_observed_at=None,
+        espn_id=None,
+    )
+    m_mix = SimpleNamespace(
+        id=201,
+        source="kalshi",
+        external_id="KXNBATOTAL-26DEC14BOSMIA",
+        name="Heat at Celtics: Total Points",
+        status="open",
+        event_id=4204,
+        category="game_prop",
+        market_type=None,
+        mutually_exclusive=False,
+        volume=100.0,
+        group_id=None,
+        group_type=None,
+        market_metadata=None,
+        settled_at=None,
+        last_updated=now,
+    )
+    # Empty-book midpoint leg graded winner on an unstarted game: market-level
+    # `_settled_market_prices_an_unstarted_game` is True on all legs, False on kept legs.
+    o_graded_empty = SimpleNamespace(
+        id=2001,
+        market_id=201,
+        name="Over 299.5",
+        current_probability=0.50,
+        current_yes_bid=0.0,
+        current_yes_ask=1.0,
+        opening_probability=0.50,
+        opening_captured_at=now - timedelta(hours=1),
+        resolution_source=None,
+        is_winner=True,
+        last_updated=now,
+        price_changed_at=now,
+    )
+    o_ordinary = SimpleNamespace(
+        id=2002,
+        market_id=201,
+        name="Over 215.5",
+        current_probability=0.55,
+        current_yes_bid=0.53,
+        current_yes_ask=0.57,
+        opening_probability=0.49,
+        opening_captured_at=now - timedelta(hours=1),
+        resolution_source=None,
+        is_winner=None,
+        last_updated=now,
+        price_changed_at=now,
+    )
+    assert events_route._settled_market_prices_an_unstarted_game(
+        event, m_mix, [o_graded_empty, o_ordinary], now
+    ) is True
+    assert events_route._settled_market_prices_an_unstarted_game(
+        event, m_mix, [o_ordinary], now
+    ) is False
+
+    seen_checked_ids: list[int] = []
+
+    async def fake_loader(db, outs, mmap):
+        seen_checked_ids.extend(o.id for o in outs)
+        return {o.id for o in outs}
+
+    async def fake_execute(stmt, *args, **kwargs):
+        s = str(stmt)
+        if "FROM events" in s and "WHERE events.id =" in s:
+            return _mock_result(scalar=event)
+        if "FROM futures_outcomes" in s:
+            return _mock_result(rows=[o_graded_empty, o_ordinary])
+        if "futures_markets.group_id IS NOT NULL" in s:
+            return _mock_result(all_rows=[])
+        if "FROM futures_markets" in s and "futures_markets.event_id" in s:
+            return _mock_result(rows=[m_mix])
+        return _mock_result()
+
+    db = AsyncMock()
+    db.execute = AsyncMock(side_effect=fake_execute)
+
+    with patch("app.utils.serve_fold_absorbed.serve_fold_absorbed_rows", new_callable=AsyncMock, return_value=[]), \
+         patch("app.routes.events.folded_market_read_filters", new_callable=AsyncMock, return_value=({4204}, [True])), \
+         patch("app.routes.events.load_unsupported_opening_ids", side_effect=fake_loader):
+        payload, _, _ = await events_route._build_game_markets(4204, db)
+
+    assert seen_checked_ids == [2002]
+    rows = [
+        r
+        for v in payload.values()
+        if isinstance(v, list)
+        for r in v
+        if isinstance(r, dict)
+    ]
+    ordinary_rows = [
+        r for r in rows if 2002 in (r.get("contributor_outcome_ids") or ())
+    ]
+    assert ordinary_rows
+    assert ordinary_rows[0].get("opening_probability") is None
+    assert ordinary_rows[0].get("over_opening_probability") is None
+

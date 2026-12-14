@@ -29505,11 +29505,11 @@ async def _build_game_markets(
                     FuturesMarket.commence_time <= time_upper,
                 )
             )
-            # Slice [:5] in Python rather than SQL LIMIT 5 so PostgreSQL's planner
+            # Sort and slice [:5] in Python rather than SQL LIMIT 5 so PostgreSQL's planner
             # never picks an early-termination Index Scan on ix_futures_markets_group_id
             # across all grouped rows instead of ix_futures_markets_name_trgm.
-            poly_group_ids = list(
-                dict.fromkeys(r[0] for r in poly_parent_result.all() if r[0])
+            poly_group_ids = sorted(
+                {r[0] for r in poly_parent_result.all() if isinstance(r[0], str) and r[0]}
             )[:5]
 
             if poly_group_ids:
@@ -29720,6 +29720,10 @@ async def _build_game_markets(
         if any(o.is_winner is True for o in outs)
     }
 
+    # Compute leg-copy parent links BEFORE finished-game ladder thinning, as on
+    # master, because parent suppression inspects every leg of a market.
+    _leg_copy_members = _leg_copy_parent_members(markets, outcomes_by_market)
+
     # #14022 / Ruling 487: A — on finished games only, thin one-step player-prop
     # ladders in assembly BEFORE building, checking opening validity, or grading
     # individual rungs. Live and upcoming games keep every step untouched.
@@ -29781,14 +29785,6 @@ async def _build_game_markets(
                 continue
             _mtype = _classify_game_market(_mkt_name, external_id=_mkt.external_id)
             if _mtype in ("h2h", "3ball"):
-                continue
-            if _settled_market_prices_an_unstarted_game(event, _mkt, _mkt_outs, _gm_now):
-                continue
-            if _settled_book_belongs_to_another_fixture(event, _mkt, _mkt_outs, _gm_now):
-                continue
-            if _closed_book_cannot_price_a_live_game(
-                event, _mkt, _mkt_outs, _gm_now, _mkt.id in markets_with_a_winner
-            ):
                 continue
             for _o in _mkt_outs:
                 if _o.opening_probability is None:
@@ -29863,7 +29859,6 @@ async def _build_game_markets(
     # legs — the shape test above misses them whenever the parent is not typed
     # `field` or the children are not yet shaped. Same candidate rules, same
     # payload verdict; only the members are named per parent rather than by shape.
-    _leg_copy_members = _leg_copy_parent_members(markets, outcomes_by_market)
     _parent_candidates = _decomposed_container_parent_candidates(markets) | set(
         _leg_copy_members
     )
