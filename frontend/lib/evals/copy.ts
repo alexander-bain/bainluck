@@ -172,7 +172,7 @@ export const NEEDS_LIST_COPY = {
   speedDiscoverLabel: "Discover and feed reads",
   speedSearchLabel: "Search",
   speedSportsLabel: "Sports list",
-  speedMyTeamsLabel: "My teams' markets",
+  speedRelatedMarketsLabel: "Game page related markets",
   speedOf: "of",
   items: {
     search: {

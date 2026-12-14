@@ -129,6 +129,7 @@ def test_number_search_intent_parsing_and_no_spill_into_explicit_search():
         "around 105%",
         "around -5%",
         "around 40.5%",
+        "long shots in ",
         "lakers next 2 games",
         "who will win the super bowl",
         "chiefs",
@@ -425,11 +426,22 @@ async def test_search_route_number_search_complete_empty_and_timeout_degraded(mo
                 transport = ASGITransport(app=app)
                 async with AsyncClient(transport=transport, base_url="http://test") as client:
                     # 1. Matching number search returns Search card + number_search metadata.
-                    res = await client.get("/api/events/search", params={"q": "long shots"})
+                    res = await client.get("/api/events/search", params={"q": "long shots", "debug_timing": "true"})
                     assert res.status_code == 200
                     body = res.json()
                     assert "degraded" not in body
                     assert body["number_search"]["pool_limit"] == NUMBER_SEARCH_POOL_LIMIT
+                    assert isinstance(body["debug_timing"]["pool_ms"], int)
+                    assert isinstance(body["debug_timing"]["withheld_ms"], int)
+                    assert body["debug_timing"]["selector_counts"] == {
+                        "0_pool": 1,
+                        "1_category_match": 1,
+                        "2_not_excluded": 1,
+                        "3_fresh_legs": 1,
+                        "4_shape_relation": 1,
+                        "5_field_or_yesno_valid": 1,
+                        "6_threshold_match": 1,
+                    }
                     assert len(body["futures"]) == 1
                     assert body["futures"][0]["id"] == 501
                     assert body["futures"][0]["number_search"]["chance_pct"] == 7
@@ -449,6 +461,41 @@ async def test_search_route_number_search_complete_empty_and_timeout_degraded(mo
                     deg_body = res_deg.json()
                     assert deg_body["futures"] == []
                     assert deg_body["degraded"] == ["futures"]
+
+                    # 4. #15612: real category in pool ("basketball") runs number search;
+                    # category in pool with no number match returns honest empty number search;
+                    # unrecognised category ("unicorn") falls back to ordinary Search.
+                    m_bball = _market(
+                        502,
+                        "Basketball Champ",
+                        [
+                            _outcome(5021, "Celtics", 0.45, last_updated=fresh),
+                            _outcome(5022, "Knicks", 0.41, last_updated=fresh),
+                            _outcome(5023, "Bucks", 0.14, last_updated=fresh),
+                        ],
+                        category="basketball",
+                        market_metadata={"mutually_exclusive": True},
+                    )
+                    mock_result.scalars.return_value.unique.return_value.all.return_value = [m_bball]
+                    mock_result.scalars.return_value.all.return_value = []
+                    mock_result.all.return_value = []
+                    db.execute = AsyncMock(return_value=mock_result)
+
+                    res_bball = await client.get("/api/events/search", params={"q": "close races in basketball"})
+                    assert res_bball.status_code == 200
+                    bball_body = res_bball.json()
+                    assert bball_body["number_search"]["category"] == "basketball"
+                    assert [f["id"] for f in bball_body["futures"]] == [502]
+
+                    res_bball_empty = await client.get("/api/events/search", params={"q": "long shots in basketball"})
+                    assert res_bball_empty.status_code == 200
+                    bball_empty_body = res_bball_empty.json()
+                    assert bball_empty_body["number_search"]["category"] == "basketball"
+                    assert bball_empty_body["futures"] == []
+
+                    res_unicorn = await client.get("/api/events/search", params={"q": "close races in unicorn"})
+                    assert res_unicorn.status_code == 200
+                    assert "number_search" not in res_unicorn.json()
         finally:
             app.dependency_overrides.clear()
 
@@ -536,3 +583,280 @@ async def test_number_search_cache_60s_and_display_time_recheck(monkeypatch):
                 assert db.execute.call_count == 1
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_number_search_pool_stmt_prefilters_fresh_and_shape(monkeypatch):
+    from app.routes import events as _events_mod
+
+    class _FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            base = _now()
+            return base.astimezone(tz) if tz is not None else base.replace(tzinfo=None)
+
+    monkeypatch.setattr(_events_mod, "datetime", _FrozenDatetime)
+
+    seen_sql: list[str] = []
+    mock_result = MagicMock()
+    mock_result.scalars.return_value.unique.return_value.all.return_value = []
+
+    async def _capture_execute(stmt, *_a, **_kw):
+        seen_sql.append(str(stmt))
+        return mock_result
+
+    db = AsyncMock()
+    db.execute = AsyncMock(side_effect=_capture_execute)
+
+    async def _override_db():
+        yield db
+
+    app.dependency_overrides[get_db] = _override_db
+    try:
+        with (
+            patch("app.routes.events.attach_search_collections", new=AsyncMock(side_effect=lambda _db, p: p)),
+            patch("app.routes.events._record_search_query"),
+            patch("app.routes.events._apply_search_statement_timeout", new=AsyncMock()),
+        ):
+            transport = ASGITransport(app=app)
+            async with AsyncClient(transport=transport, base_url="http://test") as client:
+                await client.get("/api/events/search", params={"q": "around 40%"})
+                await client.get("/api/events/search", params={"q": "close races"})
+                assert len(seen_sql) == 2
+                around_sql, close_sql = seen_sql[0].lower(), seen_sql[1].lower()
+                assert "last_updated >=" in around_sql and "nullif" in around_sql
+                assert "exists" in around_sql and "not (exists" not in around_sql
+                assert "lower(futures_outcomes.name) = :lower_" in around_sql
+                assert "current_probability between" in around_sql
+                assert "not (exists" in close_sql
+                assert "count(futures_outcomes.id)" in close_sql
+                assert "mutually_exclusive" in close_sql
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_close_races_keeps_flagged_three_outcome_and_stale_placeholder_leg():
+    now = _now()
+    fresh = now - timedelta(hours=1)
+    stale = now - timedelta(hours=72)
+    m_flagged = _market(
+        610,
+        "Three-way Race",
+        [
+            _outcome(6101, "Alice", 0.44, last_updated=fresh),
+            _outcome(6102, "Bob", 0.42, last_updated=fresh),
+            _outcome(6103, "Carol", 0.14, last_updated=fresh),
+        ],
+        market_metadata={"mutually_exclusive": True},
+    )
+    m_placeholder = _market(
+        611,
+        "Race With Reserved Slot",
+        [
+            _outcome(6111, "Alice", 0.46, last_updated=fresh),
+            _outcome(6112, "Bob", 0.44, last_updated=fresh),
+            _outcome(6113, "Candidate A", 0.10, last_updated=stale),
+        ],
+        market_metadata={"mutually_exclusive": True},
+    )
+    matches = select_number_search_markets(
+        [m_flagged, m_placeholder],
+        number_search_intent("close races"),
+        now=now,
+    )
+    assert {m.market.id for m in matches} == {610, 611}
+
+
+def test_polymarket_multi_candidate_yesno_kept_while_ladder_excluded():
+    now = _now()
+    fresh = now - timedelta(hours=1)
+    # Multi-candidate Polymarket event: separate Yes/No markets sharing polymarket:123
+    m_cand_a = _market(
+        601,
+        "Team Alpha wins the 2027 Championship",
+        [_outcome(6011, "Yes", 0.40, last_updated=fresh), _outcome(6012, "No", 0.60, last_updated=fresh)],
+        group_id="polymarket:123",
+    )
+    m_cand_b = _market(
+        602,
+        "Team Beta wins the 2027 Championship",
+        [_outcome(6021, "Yes", 0.38, last_updated=fresh), _outcome(6022, "No", 0.62, last_updated=fresh)],
+        group_id="polymarket:123",
+    )
+
+    # Polymarket threshold ladder sharing polymarket:456
+    m_ladder_a = _market(
+        603,
+        "Index closes above 5,000 by Dec 31",
+        [_outcome(6031, "Yes", 0.40, last_updated=fresh), _outcome(6032, "No", 0.60, last_updated=fresh)],
+        group_id="polymarket:456",
+    )
+    m_ladder_b = _market(
+        604,
+        "Index closes above 5,500 by Dec 31",
+        [_outcome(6041, "Yes", 0.39, last_updated=fresh), _outcome(6042, "No", 0.61, last_updated=fresh)],
+        group_id="polymarket:456",
+    )
+
+    matches = select_number_search_markets(
+        [m_cand_a, m_cand_b, m_ladder_a, m_ladder_b],
+        number_search_intent("around 40%"),
+        now=now,
+    )
+    ids = {m.market.id for m in matches}
+    assert ids == {601}
+
+
+def test_call325_at_most_one_per_group_and_ungrouped_untouched():
+    now = _now()
+    fresh = now - timedelta(hours=1)
+    grouped = [
+        _market(
+            700 + i,
+            f"Candidate {i} wins",
+            [
+                _outcome(7000 + i * 2, "Yes", 0.02 + i * 0.005, last_updated=fresh),
+                _outcome(7001 + i * 2, "No", 0.98 - i * 0.005, last_updated=fresh),
+            ],
+            group_id="polymarket:999",
+        )
+        for i in range(12)
+    ]
+    ungrouped = [
+        _market(
+            800 + i,
+            f"Solo {i}",
+            [
+                _outcome(8000 + i * 2, "Yes", 0.04 + i * 0.005, last_updated=fresh),
+                _outcome(8001 + i * 2, "No", 0.96 - i * 0.005, last_updated=fresh),
+            ],
+            group_id=None,
+        )
+        for i in range(9)
+    ]
+    matches = select_number_search_markets(
+        grouped + ungrouped,
+        number_search_intent("long shots"),
+        now=now,
+    )
+    ids = [m.market.id for m in matches]
+    assert len(ids) == 10
+    assert [mid for mid in ids if 700 <= mid < 712] == [700]
+    assert set(ids) == {700} | {800 + i for i in range(9)}
+
+
+def test_call325_ladder_regex_catches_full_months_percent_and_plus():
+    now = _now()
+    fresh = now - timedelta(hours=1)
+    ladder_pairs = [
+        ("pm:march", "X happens by March 31", "X happens by April 30"),
+        ("pm:june", "X happens before June", "X happens before July"),
+        ("pm:pct_q", "Rate reaches 3%?", "Rate reaches 4%?"),
+        ("pm:pct_in", "Rate at 3% in June", "Rate at 4% in June"),
+        ("pm:plus", "Striker scores 5+ goals", "Striker scores 6+ goals"),
+    ]
+    markets = []
+    next_id = 900
+    for suffix, name_a, name_b in ladder_pairs:
+        gid = f"polymarket:{suffix}"
+        for name in (name_a, name_b):
+            markets.append(
+                _market(
+                    next_id,
+                    name,
+                    [
+                        _outcome(next_id * 10 + 1, "Yes", 0.40, last_updated=fresh),
+                        _outcome(next_id * 10 + 2, "No", 0.60, last_updated=fresh),
+                    ],
+                    group_id=gid,
+                )
+            )
+            next_id += 1
+    matches = select_number_search_markets(
+        markets,
+        number_search_intent("around 40%"),
+        now=now,
+    )
+    assert matches == []
+
+
+def test_polymarket_candidate_group_with_dates_kept_by_skeleton():
+    now = _now()
+    fresh = now - timedelta(hours=1)
+    c1 = _market(
+        950,
+        "Alice wins the election on November 3?",
+        [_outcome(9501, "Yes", 0.40, last_updated=fresh), _outcome(9502, "No", 0.60, last_updated=fresh)],
+        group_id="polymarket:election-nov3",
+    )
+    c2 = _market(
+        951,
+        "Bob wins the election on November 3?",
+        [_outcome(9511, "Yes", 0.39, last_updated=fresh), _outcome(9512, "No", 0.61, last_updated=fresh)],
+        group_id="polymarket:election-nov3",
+    )
+    matches = select_number_search_markets(
+        [c1, c2],
+        number_search_intent("around 40%"),
+        now=now,
+    )
+    assert [m.market.id for m in matches] == [950]
+
+
+def test_call335_excludes_h2h_venue_closed_book_refused_and_before_ladder_keeps_award():
+    from app.utils.futures_liveness import BOOK_REFUSED_KEY, VENUE_SETTLED_KEY
+
+    now = _now()
+    fresh = now - timedelta(hours=1)
+    # 1. Finished head-to-head match at 50 and 50 (h2h name + venue_settled)
+    m_h2h_50 = _market(
+        960,
+        "Player A vs Player B",
+        [_outcome(9601, "Player A", 0.50, last_updated=fresh), _outcome(9602, "Player B", 0.50, last_updated=fresh)],
+        market_metadata={VENUE_SETTLED_KEY: True},
+    )
+    # 2. Decided head-to-head match at 0.9995 (h2h name + venue_settled)
+    m_h2h_decided = _market(
+        961,
+        "Team X vs. Team Y",
+        [_outcome(9611, "Team X", 0.9995, last_updated=fresh), _outcome(9612, "Team Y", 0.0005, last_updated=fresh)],
+        market_metadata={VENUE_SETTLED_KEY: True},
+    )
+    # 3. Book-refused two-sided market
+    m_book_refused = _market(
+        962,
+        "Refused Book Market",
+        [_outcome(9621, "Alpha", 0.51, last_updated=fresh), _outcome(9622, "Beta", 0.49, last_updated=fresh)],
+        market_metadata={BOOK_REFUSED_KEY: True},
+    )
+    # 4. Two-row "before" ladder (nested outcomes, not rivals)
+    m_before_ladder = _market(
+        963,
+        "When will milestone happen?",
+        [_outcome(9631, "Before 2027", 0.165, last_updated=fresh), _outcome(9632, "Before 2028", 0.160, last_updated=fresh)],
+    )
+    # 5. Award category with a tight top two -> kept
+    m_award = _market(
+        964,
+        "Best Picture",
+        [
+            _outcome(9641, "Film Alpha", 0.22, last_updated=fresh),
+            _outcome(9642, "Film Beta", 0.21, last_updated=fresh),
+            _outcome(9643, "Film Gamma", 0.19, last_updated=fresh),
+        ],
+        market_metadata={"mutually_exclusive": True},
+    )
+
+    close_matches = select_number_search_markets(
+        [m_h2h_50, m_book_refused, m_before_ladder, m_award],
+        number_search_intent("close races"),
+        now=now,
+    )
+    assert [m.market.id for m in close_matches] == [964]
+
+    big_matches = select_number_search_markets(
+        [m_h2h_decided, m_book_refused, m_before_ladder],
+        number_search_intent("big leads"),
+        now=now,
+    )
+    assert big_matches == []

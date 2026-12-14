@@ -10750,8 +10750,11 @@ def _feed_display_rows(outcomes: list, market=None) -> list[dict]:
 def _feed_display_scale(
     all_sorted_outcomes: list, question: str | None = None, *,
     mutually_exclusive: bool | None = None, field_complete: bool = True, market=None,
+    _prepared: dict | None = None,
 ) -> float:
     """The detail page's full-field divisor, before the card preview (#11995)."""
+    if _prepared is not None:
+        return _prepared["scale"]
     from app.utils.outcome_display import display_probability_divisor
 
     if _outcomes_are_cumulative_ladder(all_sorted_outcomes, question):
@@ -10964,23 +10967,77 @@ def _is_even_two_way_board(
     return is_opposing_binary_pair(names)
 
 
+def _prepare_feed_display_context(
+    all_sorted_outcomes: list,
+    question: str | None = None,
+    *,
+    mutually_exclusive: bool | None = None,
+    field_complete: bool = True,
+    market=None,
+) -> dict:
+    """Compute feed display rows, scale divisor, and normalized rows once per market."""
+    from app.utils.outcome_display import display_probability_divisor, normalize_display_probs
+
+    raw_rows = _feed_display_rows(all_sorted_outcomes, market)
+    is_cum_ladder = _outcomes_are_cumulative_ladder(all_sorted_outcomes, question)
+    raw_divisor = (
+        None
+        if is_cum_ladder
+        else display_probability_divisor(
+            raw_rows,
+            mutually_exclusive=mutually_exclusive,
+            field_complete=field_complete,
+            question=question,
+        )
+    )
+    scale = 1.0 if is_cum_ladder else (raw_divisor or 1.0)
+    full = [dict(r) for r in raw_rows]
+    norm_kwargs: dict[str, Any] = {
+        "mutually_exclusive": mutually_exclusive,
+        "field_complete": field_complete,
+        "question": question,
+    }
+    if not is_cum_ladder:
+        norm_kwargs["precomputed_divisor"] = raw_divisor
+    normalize_display_probs(full, **norm_kwargs)
+    book_backed = mutually_exclusive is True and any("kalshi_no_bid" in row for row in full)
+    by_id = {o["id"]: o for o in full if o["id"] is not None}
+    by_name = {o["name"]: o for o in full}
+    return {
+        "scale": scale,
+        "full": full,
+        "book_backed": book_backed,
+        "by_id": by_id,
+        "by_name": by_name,
+    }
+
+
 def _normalize_feed_probabilities(
     top_outcomes: list[dict], all_sorted_outcomes: list,
     question: str | None = None, *, mutually_exclusive: bool | None = None,
     field_complete: bool = True, market=None,
+    _prepared: dict | None = None,
 ) -> list[dict]:
     """Normalize and allocate over the whole field, then project the preview."""
-    from app.utils.outcome_display import normalize_display_probs
-
-    full = _feed_display_rows(all_sorted_outcomes, market)
-    normalize_display_probs(full, mutually_exclusive=mutually_exclusive,
-                            field_complete=field_complete, question=question)
-    book_backed = mutually_exclusive is True and any("kalshi_no_bid" in row for row in full)
-    by_id = {o["id"]: o for o in full if o["id"] is not None}
-    by_name = {o["name"]: o for o in full}
-    scale = _feed_display_scale(all_sorted_outcomes, question,
-                                mutually_exclusive=mutually_exclusive,
-                                field_complete=field_complete, market=market)
+    if _prepared is None:
+        _prepared = _prepare_feed_display_context(
+            all_sorted_outcomes,
+            question,
+            mutually_exclusive=mutually_exclusive,
+            field_complete=field_complete,
+            market=market,
+        )
+    book_backed = _prepared["book_backed"]
+    by_id = _prepared["by_id"]
+    by_name = _prepared["by_name"]
+    scale = _feed_display_scale(
+        all_sorted_outcomes,
+        question,
+        mutually_exclusive=mutually_exclusive,
+        field_complete=field_complete,
+        market=market,
+        _prepared=_prepared,
+    )
     for o in top_outcomes:
         row = by_id.get(o.get("id")) or by_name.get(o.get("name"))
         if row is not None:
@@ -11050,12 +11107,13 @@ def _cap_mutually_exclusive_whole_percents(
 def _annotate_distribution_allocations(
     card: dict, outcomes: list, question: str | None, *,
     mutually_exclusive: bool | None, field_complete: bool, market=None,
+    _prepared: dict | None = None, _card_names: dict[int, str | None] | None = None,
 ) -> None:
     """Copy the full field's shared whole numbers after classification (#11995)."""
     rows = _normalize_feed_probabilities(
         [{"id": o.id, "name": o.name, "probability": o.current_probability} for o in outcomes],
         outcomes, question, mutually_exclusive=mutually_exclusive,
-        field_complete=field_complete, market=market,
+        field_complete=field_complete, market=market, _prepared=_prepared,
     )
     if mutually_exclusive is True:
         for row in rows:
@@ -11063,7 +11121,10 @@ def _annotate_distribution_allocations(
                 row["rendered_percent"] = rendered_percent(row["probability"])
         _cap_mutually_exclusive_whole_percents(rows, question)
     by_id = {row["id"]: row.get("rendered_percent") for row in rows}
-    by_label = {_card_outcome_name(o): by_id.get(o.id) for o in outcomes}
+    by_label = {
+        (_card_names.get(id(o)) if _card_names is not None else _card_outcome_name(o)): by_id.get(o.id)
+        for o in outcomes
+    }
     for row in card.get("distribution_outcomes") or []:
         percent = by_label.get(row.get("label"))
         if percent is not None:
@@ -14527,8 +14588,13 @@ async def _score_events(
             sport_prices_a_draw as _sport_prices_a_draw,
         )
 
+    _score_idx = 0
     for event in events:
         try:
+            _cur_idx = _score_idx
+            _score_idx += 1
+            if _cur_idx > 0 and (_cur_idx & 15) == 0:
+                await asyncio.sleep(0)
             if not my_teams_only and price_refresh_events is None and day_events is None:
                 if (
                     event.status == "live"
@@ -15958,8 +16024,17 @@ async def _score_sports_mode_futures(
 
         member_rps_by_market = await load_board_member_rendered_percents(db, markets)
         _mark_sf_stage("member_rendered_percents")
+        from app.utils.held_final_dates import (
+            effective_copy_resolution_date,
+            load_held_final_dates,
+            resolving_soon_code_changed,
+        )
+
+        held_final_dates = await load_held_final_dates(db, markets)
+        _mark_sf_stage("held_final_dates")
 
         scored_items: list[dict] = []
+    _held_deadline_lines_changed = 0
     for market in markets:
         price_screen = withheld_by_market.get(market.id)
         market = project_dated_trade_market(market, price_screen)
@@ -16288,13 +16363,23 @@ async def _score_sports_mode_futures(
         # mini-list, distribution, and headline/context leader copy. Sports mode
         # draws every outcome surface from card_outcomes (no mixed-binary
         # strip). leader_prob stays RAW for hook staleness/eligibility below.
-        _display_scale = _feed_display_scale(
+        _exclusivity = _market_exclusivity(market)
+        _display_ctx = _prepare_feed_display_context(
             card_outcomes,
             market.name,
-            mutually_exclusive=_market_exclusivity(market),
+            mutually_exclusive=_exclusivity,
             field_complete=field_complete,
             market=market,
         )
+        _display_scale = _feed_display_scale(
+            card_outcomes,
+            market.name,
+            mutually_exclusive=_exclusivity,
+            field_complete=field_complete,
+            market=market,
+            _prepared=_display_ctx,
+        )
+        _card_name_by_oid = {id(o): _card_outcome_name(o) for o in card_outcomes}
         display_leader_prob = _scale_display_probability(leader_prob, _display_scale)
         _display_comparisons = normalized_field_comparisons(
             market,
@@ -16336,10 +16421,14 @@ async def _score_sports_mode_futures(
         # ask the question after deleting the answer.
         deadline_preposition = elided_trailing_preposition(market.name)
 
+        _copy_resolution_date = effective_copy_resolution_date(
+            market.resolution_date, held_final_dates.get(market.id), now=now
+        )
         highlight_result = compute_futures_highlight(
             market_tier=market.market_tier,
             sport_category=market.llm_sport_category,
             resolution_date=market.resolution_date,
+            copy_resolution_date=_copy_resolution_date,
             outcomes=outcomes_data,
             source_count=source_count,
             now=now,
@@ -16348,6 +16437,15 @@ async def _score_sports_mode_futures(
             curation_score_adj=market.__dict__.get("curation_score_adj", 0) or 0,
             refused_opening_ids=unpriced_opening_ids(market),
         )
+        if not _from_shared_cache and market.id in held_final_dates:
+            if resolving_soon_code_changed(
+                highlight_result.reasons,
+                market.resolution_date,
+                now,
+                outcomes=outcomes_data,
+                market_name=market.name,
+            ):
+                _held_deadline_lines_changed += 1
 
         top_mover_name = highlight_result.top_mover_name
         # #4079 — the DATED move. See `_dated_movement_change`: the per-write
@@ -16399,7 +16497,7 @@ async def _score_sports_mode_futures(
         top_outcomes_data = [
             {
                 "id": o.id,
-                "name": _card_outcome_name(o),
+                "name": _card_name_by_oid[id(o)],
                 # #6256: `outcome_prints_a_price` is the SAME predicate
                 # `displayed_price_stamp` uses to decide which legs may date the
                 # age mark. Wire-identical to the truthiness test it replaces —
@@ -16458,9 +16556,10 @@ async def _score_sports_mode_futures(
             top_outcomes_data,
             card_outcomes,
             market.name,
-            mutually_exclusive=_market_exclusivity(market),
+            mutually_exclusive=_exclusivity,
             field_complete=field_complete,
             market=market,
+            _prepared=_display_ctx,
         )
         mark_futures_card_rows(market, top_outcomes_data)
         _full_field_rendered = bool(top_outcomes_data) and all(
@@ -16640,7 +16739,7 @@ async def _score_sports_mode_futures(
         all_outcomes_for_card = [
             {
                 # Printed as `discover_card.distribution_outcomes[].label`.
-                "name": _card_outcome_name(o),
+                "name": _card_name_by_oid[id(o)],
                 "probability": _scale_display_probability(
                     (
                         float(o.current_probability)
@@ -16701,9 +16800,11 @@ async def _score_sports_mode_futures(
 
         _annotate_distribution_allocations(
             discover_card, card_outcomes, market.name,
-            mutually_exclusive=_market_exclusivity(market),
+            mutually_exclusive=_exclusivity,
             field_complete=field_complete,
             market=market,
+            _prepared=_display_ctx,
+            _card_names=_card_name_by_oid,
         )
 
         _resolved_sport_key = resolved_futures_sport_key(market)
@@ -16874,6 +16975,16 @@ async def _score_sports_mode_futures(
         scored_items.append(item)
 
     if not _from_shared_cache:
+        _hfd_counts = getattr(held_final_dates, "source_counts", None) or {}
+        logger.info(
+            "held_final_dates_summary path=sports_mode markets_asked=%d held_found=%d game=%d container=%d anchor=%d deadline_lines_changed=%d",
+            len(markets),
+            len(held_final_dates),
+            int(_hfd_counts.get("game", 0)),
+            int(_hfd_counts.get("container", 0)),
+            int(_hfd_counts.get("anchor", 0)),
+            _held_deadline_lines_changed,
+        )
         _mark_sf_stage("scoring_loop")
 
     if _defer_pers:
@@ -17008,7 +17119,11 @@ async def _compute_ordered_candidate_ids(
         active_pool_specs.append((name, query, limit))
 
     union_query = None
-    if category_filter and isinstance(db, AsyncSession) and len(active_pool_specs) > 1:
+    if (
+        (category_filter or sport_filter or static_tag_filter)
+        and isinstance(db, AsyncSession)
+        and len(active_pool_specs) > 1
+    ):
         from app.utils.category_candidate_union import (
             build_category_candidate_union_query,
         )
@@ -17019,7 +17134,7 @@ async def _compute_ordered_candidate_ids(
 
     if union_query is not None:
         result = await db.execute(union_query)
-        _mark("pool_category_union")
+        _mark("pool_category_union" if category_filter else "pool_filtered_union")
         buckets: list[list[int]] = [[] for _ in active_pool_specs]
         for pool_idx, market_id in result.all():
             buckets[int(pool_idx)].append(int(market_id))
@@ -17856,12 +17971,26 @@ async def _score_futures(
 
     member_rps_by_market = await load_board_member_rendered_percents(db, markets)
     mark_timing("member_rendered_percents")
+    from app.utils.held_final_dates import (
+        effective_copy_resolution_date,
+        load_held_final_dates,
+        resolving_soon_code_changed,
+    )
 
+    held_final_dates = await load_held_final_dates(db, markets)
+    mark_timing("held_final_dates")
+
+    _held_deadline_lines_changed = 0
     scored_items: list[dict] = []
     # LAT-P105: the strict subset, populated only on the fused path.
     strict_items: list[dict] = []
+    _score_idx = 0
     for market in markets:
         try:
+            _cur_idx = _score_idx
+            _score_idx += 1
+            if _cur_idx > 0 and (_cur_idx & 15) == 0:
+                await asyncio.sleep(0)
             is_recycled = False
             # Ruling 188 (#11937): a market nobody is trading never takes a seat.
             # Its number is one the venue's book no longer stands behind.
@@ -18227,13 +18356,23 @@ async def _score_futures(
             # numbers. leader_prob stays RAW below for the eligibility filters
             # (is_locked_near_certain / runtime filters); only the COPY leader is
             # scaled, so surfacing/ranking is unchanged.
-            _display_scale = _feed_display_scale(
+            _exclusivity = _market_exclusivity(market)
+            _display_ctx = _prepare_feed_display_context(
                 card_outcomes,
                 market.name,
-                mutually_exclusive=_market_exclusivity(market),
+                mutually_exclusive=_exclusivity,
                 field_complete=field_complete,
                 market=market,
             )
+            _display_scale = _feed_display_scale(
+                card_outcomes,
+                market.name,
+                mutually_exclusive=_exclusivity,
+                field_complete=field_complete,
+                market=market,
+                _prepared=_display_ctx,
+            )
+            _card_name_by_oid = {id(o): _card_outcome_name(o) for o in card_outcomes}
             display_leader_prob = _scale_display_probability(leader_prob, _display_scale)
             _display_comparisons = normalized_field_comparisons(
                 market,
@@ -18383,10 +18522,14 @@ async def _score_futures(
             # ask the question after deleting the answer.
             deadline_preposition = elided_trailing_preposition(market.name)
 
+            _copy_resolution_date = effective_copy_resolution_date(
+                market.resolution_date, held_final_dates.get(market.id), now=now
+            )
             highlight_result = compute_futures_highlight(
                 market_tier=market.market_tier,
                 sport_category=effective_sport_category,
                 resolution_date=market.resolution_date,
+                copy_resolution_date=_copy_resolution_date,
                 outcomes=outcomes_data,
                 source_count=source_count,
                 now=now,
@@ -18395,6 +18538,15 @@ async def _score_futures(
                 curation_score_adj=market.__dict__.get("curation_score_adj", 0) or 0,
                 refused_opening_ids=unpriced_opening_ids(market),
             )
+            if market.id in held_final_dates:
+                if resolving_soon_code_changed(
+                    highlight_result.reasons,
+                    market.resolution_date,
+                    now,
+                    outcomes=outcomes_data,
+                    market_name=market.name,
+                ):
+                    _held_deadline_lines_changed += 1
 
             top_mover_name = highlight_result.top_mover_name
             # #4079 — the DATED move. This is the Discover path: the three
@@ -18450,7 +18602,7 @@ async def _score_futures(
             top_outcomes_data = [
                 {
                     "id": o.id,
-                    "name": _card_outcome_name(o),
+                    "name": _card_name_by_oid[id(o)],
                     # #6256 — the twin of the `_score_sports_mode_futures` site.
                     # Same predicate as `displayed_price_stamp`, so the printed
                     # numbers and the age mark cannot drift apart here either.
@@ -18503,9 +18655,10 @@ async def _score_futures(
                 top_outcomes_data,
                 card_outcomes,
                 market.name,
-                mutually_exclusive=_market_exclusivity(market),
+                mutually_exclusive=_exclusivity,
                 field_complete=field_complete,
                 market=market,
+                _prepared=_display_ctx,
             )
             mark_futures_card_rows(market, top_outcomes_data)
             _full_field_rendered = bool(top_outcomes_data) and all(
@@ -19024,7 +19177,7 @@ async def _score_futures(
             all_outcomes_for_card = [
                 {
                     # Printed as `discover_card.distribution_outcomes[].label`.
-                    "name": _card_outcome_name(o),
+                    "name": _card_name_by_oid[id(o)],
                     "probability": _scale_display_probability(
                         (
                             float(o.current_probability)
@@ -19086,9 +19239,11 @@ async def _score_futures(
 
             _annotate_distribution_allocations(
                 discover_card, card_outcomes, market.name,
-                mutually_exclusive=_market_exclusivity(market),
+                mutually_exclusive=_exclusivity,
                 field_complete=field_complete,
                 market=market,
+                _prepared=_display_ctx,
+                _card_names=_card_name_by_oid,
             )
 
             futures_data = {
@@ -19316,6 +19471,17 @@ async def _score_futures(
                 _score_err,
             )
             continue
+    if not price_refresh:
+        _hfd_counts = getattr(held_final_dates, "source_counts", None) or {}
+        logger.info(
+            "held_final_dates_summary path=discover markets_asked=%d held_found=%d game=%d container=%d anchor=%d deadline_lines_changed=%d",
+            len(markets),
+            len(held_final_dates),
+            int(_hfd_counts.get("game", 0)),
+            int(_hfd_counts.get("container", 0)),
+            int(_hfd_counts.get("anchor", 0)),
+            _held_deadline_lines_changed,
+        )
     mark_timing("scoring_loop")
 
     if price_refresh:

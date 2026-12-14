@@ -201,7 +201,7 @@ struct DailyGameView12619: View {
             case .playingCard:
                 if let pack = vm.pack, let card = vm.currentCard {
                     dailyGameScrollPage {
-                        VStack(alignment: .leading, spacing: 14) {
+                        VStack(alignment: .leading, spacing: dynamicTypeSize.isAccessibilitySize ? 14 : 10) {
                             if vm.currentIndex == 0 { firstReturnReceipt }
                             headerSection(pack: pack)
                             cardProgressMarksRow(pack: pack, currentPlayed: false)
@@ -958,7 +958,7 @@ struct DailyGameView12619: View {
             .background(DS.greenReadable.opacity(0.12))
             .clipShape(RoundedRectangle(cornerRadius: dynamicTypeSize.isAccessibilitySize ? 12 : 999, style: .continuous))
 
-        return VStack(alignment: .leading, spacing: 12) {
+        return VStack(alignment: .leading, spacing: dynamicTypeSize.isAccessibilitySize ? 12 : 10) {
             if dynamicTypeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 6) {
                     topicChip
@@ -982,12 +982,21 @@ struct DailyGameView12619: View {
                 .font(.title3.weight(.bold))
                 .foregroundStyle(DS.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("dailyGame12619.cardPrompt")
 
             if let sub = card.sub, !sub.isEmpty {
                 Text(sub)
                     .font(.subheadline)
                     .foregroundStyle(DS.textSecondaryReadable)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if !card.context.isEmpty {
+                Text(card.context)
+                    .font(.footnote)
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("dailyGame12619.cardContext")
             }
 
             answerControls(card: card)
@@ -1011,7 +1020,7 @@ struct DailyGameView12619: View {
             .disabled(!vm.canLockInDraft)
             .accessibilityIdentifier("dailyGame.lockIn")
         }
-        .padding(14)
+        .padding(dynamicTypeSize.isAccessibilitySize ? 14 : 12)
         .background(DS.cardBg)
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(
@@ -1023,15 +1032,15 @@ struct DailyGameView12619: View {
     private func emojiStage(card: DailyGameCard12619) -> some View {
         HStack(spacing: 18) {
             if card.extras.indices.contains(0) {
-                Text(card.extras[0]).font(.title2)
+                Text(card.extras[0]).font(dynamicTypeSize.isAccessibilitySize ? .title2 : .title3)
             }
-            Text(card.emoji).font(.system(size: 38))
+            Text(card.emoji).font(.system(size: dynamicTypeSize.isAccessibilitySize ? 38 : 30))
             if card.extras.indices.contains(1) {
-                Text(card.extras[1]).font(.title2)
+                Text(card.extras[1]).font(dynamicTypeSize.isAccessibilitySize ? .title2 : .title3)
             }
         }
         .frame(maxWidth: .infinity)
-        .frame(height: 76)
+        .frame(height: dynamicTypeSize.isAccessibilitySize ? 76 : 48)
         .background(DS.trackBg)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .accessibilityHidden(true)
@@ -1487,9 +1496,10 @@ struct DailyGameView12619: View {
 
             if !card.context.isEmpty {
                 Text(card.context)
-                    .font(.caption)
+                    .font(.footnote)
                     .foregroundStyle(DS.textSecondaryReadable)
                     .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("dailyGame12619.cardContext")
             }
 
             if card.tapOptions.isEmpty {

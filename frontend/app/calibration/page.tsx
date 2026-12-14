@@ -768,7 +768,7 @@ export default function CalibrationPage() {
 
   if (!data || !normalized) {
     return (
-      <div className="max-w-6xl mx-auto" data-testid="calibration-loading">
+      <div className="max-w-6xl mx-auto min-h-[85vh]" data-testid="calibration-loading">
         {/* #7765 — THE FENCE FOR THE WHOLE NO-CONTENT FAMILY, STATED ONCE HERE
             because this is the state every single reader passes through.
 

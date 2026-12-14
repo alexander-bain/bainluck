@@ -105,6 +105,7 @@ nonisolated enum DiscoverPriceRefresh {
             return true
         }
         if let old = held.futures, let new = incoming.futures {
+            if old.probabilityWithheld == true, !marketIsResolved(new) { return false }
             guard old.groupId == new.groupId, old.groupType == new.groupType,
                   old.canonicalMarketKey == new.canonicalMarketKey,
                   old.source == new.source,
@@ -279,6 +280,139 @@ nonisolated enum DiscoverPriceRefresh {
             return merged
         }
         return painted.map(replace)
+    }
+
+    /// Call 314 Part 2: returns sorted IDs of painted non-resolved futures leaves absent from `incoming`.
+    static func absentPaintedFuturesIDs(painted: [FeedItem], incoming: [FeedItem]) -> [Int] {
+        let incomingIDs = Set(leaves(incoming).compactMap { $0.futures?.id })
+        var seen: Set<Int> = []
+        var absent: [Int] = []
+        for leaf in leaves(painted) {
+            guard let market = leaf.futures,
+                  !marketIsResolved(market),
+                  !incomingIDs.contains(market.id),
+                  seen.insert(market.id).inserted else { continue }
+            absent.append(market.id)
+        }
+        return absent.sorted()
+    }
+
+    /// Call 314 Part 2: clears live probabilities on painted futures leaves whose IDs are in
+    /// `targetIDs` while keeping their seats intact (`#11984`).
+    static func withholdingProbabilities(forMarketIDs targetIDs: Set<Int>, in items: [FeedItem]) -> [FeedItem] {
+        guard !targetIDs.isEmpty else { return items }
+        return items.map { item in
+            if let bundle = item.bundle {
+                return item.withBundle(bundle.withItems(withholdingProbabilities(forMarketIDs: targetIDs, in: bundle.items)))
+            }
+            guard let market = item.futures, targetIDs.contains(market.id), !marketIsResolved(market) else {
+                return item
+            }
+            return FeedItem(
+                type: item.type,
+                score: item.score,
+                reason: nil,
+                headline: nil,
+                contextSummary: nil,
+                event: item.event,
+                futures: market.withholdingProbabilities(),
+                tournament: item.tournament,
+                concept: item.concept,
+                bundle: item.bundle,
+                personalized: item.personalized,
+                baseScore: item.baseScore,
+                multiplier: item.multiplier,
+                personalizationReasons: item.personalizationReasons
+            )
+        }
+    }
+
+    /// Call 314 Part 2 / Call 320: applies a `/api/feed/price-cards` answer for painted cards
+    /// omitted from `/api/feed`. Settled answers adopt settled language; `updated` open markets
+    /// adopt the fresh open card in its seat; `withheld`/`refused`/`unresolved`/`missing`
+    /// withhold the number (`probabilityWithheld == true`).
+    static func applyAbsentResolution(
+        _ response: DiscoverPriceCards,
+        queriedMarketIDs: Set<Int>,
+        to painted: [FeedItem],
+        accepted: inout [String: FeedItem],
+        epochs: inout [String: Double],
+        fences: inout [String: MarketFence]
+    ) -> (items: [FeedItem], resolvedIDs: Set<Int>, terminallyWithheldIDs: Set<Int>) {
+        guard !queriedMarketIDs.isEmpty else { return (painted, [], []) }
+        let byMarketId = Dictionary(
+            response.items.compactMap { item in item.futures.map { ($0.id, item) } },
+            uniquingKeysWith: { first, _ in first }
+        )
+        var resolvedIDs = Set<Int>()
+        var terminallyWithheldIDs = Set<Int>()
+        func replace(_ item: FeedItem) -> FeedItem {
+            if let bundle = item.bundle {
+                return item.withBundle(bundle.withItems(bundle.items.map(replace)))
+            }
+            guard let oldMarket = item.futures, queriedMarketIDs.contains(oldMarket.id) else {
+                return item
+            }
+            let key = item.id
+            let disposition = response.dispositions[key]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let refusedDisposition = disposition == "refused" || disposition == "unresolved" || disposition == "missing" || disposition == "withheld"
+            if !refusedDisposition,
+               let freshItem = byMarketId[oldMarket.id],
+               var cleanMarket = freshItem.futures {
+                cleanMarket.probabilityWithheld = false
+                if marketIsResolved(cleanMarket) || disposition == "updated" {
+                    let adopted = FeedItem(
+                        type: item.type,
+                        score: item.score,
+                        reason: freshItem.reason,
+                        headline: freshItem.headline,
+                        contextSummary: freshItem.contextSummary,
+                        event: item.event,
+                        futures: cleanMarket,
+                        tournament: item.tournament,
+                        concept: item.concept,
+                        bundle: item.bundle,
+                        personalized: item.personalized,
+                        baseScore: item.baseScore,
+                        multiplier: item.multiplier,
+                        personalizationReasons: item.personalizationReasons
+                    )
+                    accepted[key] = adopted
+                    if response.builtAt.isFinite {
+                        epochs[key] = max(epochs[key] ?? -.infinity, response.builtAt)
+                    }
+                    if marketIsResolved(cleanMarket) {
+                        fences[key] = nil
+                    } else {
+                        let priorFence = oldMarket.probabilityWithheld == true ? nil : fences[key]
+                        fences[key] = retainingFence(adopted, over: item, previous: priorFence)
+                    }
+                    resolvedIDs.insert(oldMarket.id)
+                    return adopted
+                }
+            }
+            // Any withheld/refused/unresolved/missing answer withholds the number and stops polling it.
+            let withheld = FeedItem(
+                type: item.type,
+                score: item.score,
+                reason: nil,
+                headline: nil,
+                contextSummary: nil,
+                event: item.event,
+                futures: oldMarket.withholdingProbabilities(),
+                tournament: item.tournament,
+                concept: item.concept,
+                bundle: item.bundle,
+                personalized: item.personalized,
+                baseScore: item.baseScore,
+                multiplier: item.multiplier,
+                personalizationReasons: item.personalizationReasons
+            )
+            accepted[key] = withheld
+            terminallyWithheldIDs.insert(oldMarket.id)
+            return withheld
+        }
+        return (painted.map(replace), resolvedIDs, terminallyWithheldIDs)
     }
 }
 

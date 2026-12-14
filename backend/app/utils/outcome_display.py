@@ -25,6 +25,7 @@ from app.utils.graded_card import rendered_percent
 from app.utils.ladder_monotonicity import DEC, cumulative_outcome_ladder
 
 _T = TypeVar("_T")
+_DIVISOR_UNSET = object()
 
 # Anonymized reserved-slot outcomes. "Team X" only at SINGLE letter — "Team GB"/
 # "Team USA" (2+ letters) are real Olympic entrants.
@@ -706,6 +707,7 @@ def normalize_display_probs(
     question: str | None = None,
     allocate_whole: bool = True,
     cap_over_100: bool = True,
+    precomputed_divisor: Any = _DIVISOR_UNSET,
 ) -> bool:
     """Serve a one-winner distribution and its whole percentages (#11995).
 
@@ -723,6 +725,7 @@ def normalize_display_probs(
 
     if mutually_exclusive is not True or _field_has_result(outcomes):
         return False
+    shrunk = False
     # Existing untraded midpoint refusal; this is membership cleanup, not vig.
     if mutually_exclusive:
         halves = sum(o.get(key) == 0.5 for o in outcomes)
@@ -730,14 +733,18 @@ def normalize_display_probs(
             kept = [o for o in outcomes if o.get(key) != 0.5]
             if kept:
                 outcomes[:] = kept
-    divisor = display_probability_divisor(
-        outcomes,
-        key,
-        mutually_exclusive,
-        field_complete=field_complete,
-        question=question,
-        cap_over_100=cap_over_100,
-    )
+                shrunk = True
+    if precomputed_divisor is not _DIVISOR_UNSET and not shrunk:
+        divisor = precomputed_divisor
+    else:
+        divisor = display_probability_divisor(
+            outcomes,
+            key,
+            mutually_exclusive,
+            field_complete=field_complete,
+            question=question,
+            cap_over_100=cap_over_100,
+        )
     priced_rows = [o for o in outcomes if not o.get("kalshi_no_bid")]
     before = [o.get(key) for o in priced_rows]
     book_backed = any("kalshi_no_bid" in row for row in outcomes)

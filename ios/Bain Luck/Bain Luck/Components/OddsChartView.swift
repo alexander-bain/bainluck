@@ -645,6 +645,9 @@ struct OddsChartView: View {
     /// #14341 — true when the parent already knows this game has blend sources
     /// so the loading spinner reserves the closed `+ N sources` legend row.
     var expectsLegendWhileLoading: Bool = false
+    /// #14341 — true when the parent knows this draw-priced game will render
+    /// `SoccerThreeLineLegendView211A` once history lands, reserving its row height.
+    var expectsThreeLineLegendWhileLoading: Bool = false
     /// #8481 — the page's one All / Since Start choice, which this chart's
     /// picker writes and the Score Differential chart below also reads. It was a
     /// `@Published` on this chart's own view model, which is why All could widen
@@ -952,6 +955,7 @@ struct OddsChartView: View {
          readout: GamePlayCardView? = nil,
          publicationJourney: PublicationJourney4974.Journey? = nil,
          expectsLegendWhileLoading: Bool = false,
+         expectsThreeLineLegendWhileLoading: Bool = false,
          model: OddsChartViewModel? = nil,
          selection: OddsChartSelection? = nil) {
         self.eventId = eventId
@@ -990,6 +994,7 @@ struct OddsChartView: View {
         self.readout = readout
         self.publicationJourney = publicationJourney
         self.expectsLegendWhileLoading = expectsLegendWhileLoading
+        self.expectsThreeLineLegendWhileLoading = expectsThreeLineLegendWhileLoading
         _selectedRange = selectedRange
         _selection = State(initialValue: selection ?? OddsChartSelection())
         _vm = StateObject(wrappedValue: model ?? OddsChartViewModel(eventId: eventId, preloaded: preloadedHistory))
@@ -1242,7 +1247,19 @@ struct OddsChartView: View {
             if vm.loading {
                 ProgressView()
                     .frame(height: chartHeight)
-                if expectsLegendWhileLoading {
+                if expectsThreeLineLegendWhileLoading {
+                    // #14341 — reserve the 3-way soccer legend slot while history loads so
+                    // controls below the chart hold still when the 3-line series lands.
+                    SoccerThreeLineLegendView211A(
+                        homeLabel: homeShort,
+                        awayLabel: awayShort,
+                        homeColor: teamColors?.home ?? .blue,
+                        awayColor: teamColors?.away ?? .red,
+                        rail: false
+                    )
+                    .hidden()
+                    .accessibilityHidden(true)
+                } else if expectsLegendWhileLoading {
                     // #14341 — reserve the closed "+ N sources" legend slot while history
                     // loads so controls below the chart hold still when history lands.
                     sourcesShowButton(count: 1, .constant(false))

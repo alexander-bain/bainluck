@@ -23,7 +23,7 @@
 //   • something to play against when you are first      → the Coin
 //   • easy, medium and hard, and a score for each       → the step screen, Results
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
@@ -42,6 +42,7 @@ import {
   FULL_POINTS,
   fullPoints,
   guessLabel,
+  hoursUntilNextDailyCards,
   isTap,
   isValidGuess,
   joinNames,
@@ -51,6 +52,7 @@ import {
   packMax,
   pointsByCard,
   pointsFor,
+  pureLuckBeatSentence,
   standings,
   startGuess,
   stepIsTaps,
@@ -74,6 +76,7 @@ import {
   evaluateGroupVisitOnResults,
   fetchAdminHiddenEntries,
   fetchGroupBoard,
+  fetchMyGuessStats,
   fetchPublicBoard,
   formatDayLabel,
   formatOrdinal,
@@ -81,17 +84,21 @@ import {
   groupEntryToPlayerEntry,
   GuessApiError,
   isAllowedNicknameChars,
+  loadCardDownReason,
   loadCardVote,
   mergeGroupPlayers,
   readerSafeBoardError,
   reportGuessBoardName,
   renameGroupEntry,
+  saveCardDownReason,
   saveCardVote,
   submitCardRating,
   submitGroupEntry,
   type AdminHiddenEntry,
+  type CardDownReason,
   type CardRatingTarget,
   type CardRatingVote,
+  type GuessUserStatsResponse,
   type PublicBoardResponse,
   type RoastFaceVote,
 } from "@/lib/guess/api";
@@ -121,12 +128,11 @@ export const GAME_STICKY_CTA_CLASS =
 import {
   BACK_TOMORROW_CHECKLIST_COPY,
   BackTomorrowChecklist,
-  GetAppAskCard,
+  ComeBackAskCard,
   ManualChallengeLink,
   SHOW_WEBSITE_DAILY_EMAIL_REMINDER,
   SHOW_WEBSITE_GET_APP_ROW,
   SoloBoardInviteCard,
-  canInstallAppleApp,
   loadChecklistDone,
   saveChecklistDone,
   type ChecklistDoneState,
@@ -136,6 +142,8 @@ import CardRatingBar from "./CardRatingBar";
 import PureLuckFace, { type PureLuckPose } from "./PureLuckFace";
 import ResultsMoreWaysPanel from "./ResultsMoreWaysPanel";
 import ScoreCurveCard from "./ScoreCurveCard";
+import SignedInStatsPanel from "./SignedInStatsPanel";
+import YourCardsPanel from "./YourCardsPanel";
 import { APP_STORE_CAMPAIGNS, appStoreCampaignUrl } from "@/lib/brandCopy";
 import {
   trackGuessBoardOpen,
@@ -144,16 +152,22 @@ import {
   trackGuessGameStart,
   trackGuessGetAppTap,
   trackGuessLinkShare,
+  trackGuessResultsTap,
   trackGuessStepCardAnswer,
 } from "@/lib/guess/analytics";
 import {
-  dailyCheckInForBrowser,
-  dailyCheckInForPack,
+  NOTIFY_CHANNEL_SPEC,
   dailyCheckInPrompt,
+  dailyQuestionForPack,
+  effectiveComeBackAskAnswer,
+  isComeBackAskHiddenForPack,
   loadDailyCheckInState,
+  loadNotifyChannelState,
   saveDailyCheckInState,
+  saveNotifyChannelState,
   type DailyCheckInSpec,
   type DailyCheckInState,
+  type NotifyChannelState,
 } from "@/lib/guess/dailyCheckIn";
 import { GUESS_FIRST_RESULT_EVENT } from "@/lib/analytics/consentBanner";
 import { buildOutgoingShareUrl } from "@/lib/share";
@@ -172,17 +186,24 @@ import {
 import {
   clearGame,
   hasAnsweredBetCheck,
+  hasAnsweredSendNameAsk,
   loadGame,
+  loadGuessLastSignedIn,
   loadLastPlayerName,
   loadOrCreateDeviceDefaultPlayerName,
   loadOwnBoardEntryIds,
   loadReportedBoardEntryIds,
+  loadSavedDailySubmission,
+  markSendNameAskAnswered,
   pickAvailableDefaultBoardName,
   saveBetCheckAnswer,
   saveGame,
+  saveGuessLastSignedIn,
   saveLastPlayerName,
   saveOwnBoardEntryId,
   saveReportedBoardEntryId,
+  saveSavedDailySubmission,
+  buildDailySubmissionFingerprint,
   withSavedGroupBoardEntry,
   type Phase,
   type SavedGame,
@@ -385,9 +406,22 @@ interface BoardRow {
 }
 
 /** The board that is always there: every player's points, and our estimate of their chance to win. */
-function buildChartData(pack: GamePack, people: PlayerEntry[], board: PlayerEntry[], playedCount: number) {
+function buildChartData(
+  pack: GamePack,
+  people: PlayerEntry[],
+  board: PlayerEntry[],
+  playedCount: number,
+  ownEntryIdSet?: Set<number>,
+) {
   const clamped = Math.max(0, Math.min(pack.cards.length, playedCount));
   const charted = standings(pack, board, clamped).slice(0, CHART_LINES).map((s) => s.entry);
+  const chartLabelOf = (entry: PlayerEntry) => {
+    if (entry.from === "house") return entry.name;
+    const eid = entry.entryId ?? null;
+    const isOwn = entry.from === "here" || (eid !== null && Boolean(ownEntryIdSet?.has(eid)));
+    if (isOwn && /^Player\s+\d+$/i.test(entry.name.trim())) return "You";
+    return entry.name;
+  };
   const colorOf = (entry: PlayerEntry) => {
     if (entry.from === "house") return HOUSE_LINE;
     const i = people.findIndex((p) => p.name === entry.name);
@@ -397,12 +431,12 @@ function buildChartData(pack: GamePack, people: PlayerEntry[], board: PlayerEntr
     const by = pointsByCard(pack, entry).slice(0, clamped);
     const running = [0];
     by.forEach((p) => running.push(running[running.length - 1] + p));
-    return { name: entry.name, values: running, color: colorOf(entry), dashed: entry.from === "house" };
+    return { name: chartLabelOf(entry), values: running, color: colorOf(entry), dashed: entry.from === "house" };
   });
   const history = winChanceHistory(pack, board, clamped);
   const chanceSeries: ChartSeries[] = charted.map((entry) => {
     const at = board.findIndex((b) => b.name === entry.name);
-    return { name: entry.name, values: history.map((h) => (h[at] ?? 0) * 100), color: colorOf(entry), dashed: entry.from === "house" };
+    return { name: chartLabelOf(entry), values: history.map((h) => (h[at] ?? 0) * 100), color: colorOf(entry), dashed: entry.from === "house" };
   });
   const topPoints = Math.max(20, ...pointSeries.map((s) => s.values[s.values.length - 1] ?? 0));
   return { pointSeries, chanceSeries, topPoints };
@@ -880,6 +914,8 @@ interface StepRow {
   isSender?: boolean;
   /** Each step's score as the player reads it: "4 of 5", or points. */
   labels: string[];
+  /** Points earned in each step, or null when not played. */
+  stepPoints: (number | null)[];
   /** Seconds spent deciding in each step; 0 when not timed (the Coin, an older link). */
   times: number[];
   total: number;
@@ -902,6 +938,7 @@ function StepTable({
   boardReport?: BoardReportProps;
 }) {
   const steps = pack.steps.slice(0, shown);
+  const [openMenuEntryId, setOpenMenuEntryId] = useState<number | null>(null);
   const confirmHere = adminModeration?.confirmTarget?.board === "group" ? adminModeration.confirmTarget : null;
   const reportConfirmHere = boardReport?.confirmTarget?.board === "group" ? boardReport.confirmTarget : null;
   return (
@@ -931,7 +968,7 @@ function StepTable({
       <table className="w-full text-left">
         <thead>
           <tr className="text-xs font-bold min-[390px]:font-black min-[390px]:uppercase tracking-normal min-[390px]:tracking-wide text-text-secondary">
-            <th className="pb-1 pr-1 font-bold min-[390px]:font-black">Step by step</th>
+            <th className="pb-1 pr-1 font-bold min-[390px]:font-black">Your group</th>
             {steps.map((step) => (
               <th key={step.name} className="pb-1 pl-1 text-right font-bold min-[390px]:font-black whitespace-nowrap">
                 {step.name}
@@ -943,6 +980,12 @@ function StepTable({
         <tbody>
           {rows.map((row, rowIdx) => {
             const isMineRow = !row.earlier && !row.isHouse;
+            const entryId = row.entryId;
+            const hasReported = Boolean(boardReport && entryId !== null && boardReport.reportedEntryIds.has(entryId));
+            const canReportRow = Boolean(boardReport && !row.isHouse && entryId !== null && !row.isMine && !hasReported);
+            const canHideRow = Boolean(adminModeration && !row.isHouse && entryId !== null && !row.isMine);
+            const showRowMenu = entryId !== null && (canReportRow || canHideRow);
+            const menuOpen = showRowMenu && openMenuEntryId === entryId;
             return (
               <tr
                 key={row.isHouse ? "house-row" : row.entryId !== null ? `entry-${row.entryId}` : `player-${row.name}-${rowIdx}`}
@@ -951,72 +994,109 @@ function StepTable({
                 className={`border-t border-surface-border align-top ${isMineRow ? "bg-surface-elevated" : ""}`}
               >
               <td className="py-1.5 pr-1">
-                <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                  {row.isHouse ? (
-                    <PureLuckFace pose="idle" size={22} />
-                  ) : (
-                    <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${row.dot}`} aria-hidden="true" />
-                  )}
-                  <span className="min-w-0 break-words text-xs min-[390px]:text-sm font-bold leading-tight text-text-primary">
-                    {row.name}
-                  </span>
-                </span>
-                {row.earlier && (
-                  <span className="block pl-4 text-xs text-text-secondary">
-                    {row.isSender ? "sent the link" : "played earlier"}
-                  </span>
-                )}
-                {row.chance !== null && <span className="block pl-4 text-xs tabular-nums text-text-secondary">{percent(row.chance)} to win</span>}
-                {boardReport && !row.isHouse && row.entryId !== null && !row.isMine && (
-                  boardReport.reportedEntryIds.has(row.entryId) ? (
-                    <p
-                      className="mt-1 pl-4 text-xs font-semibold text-text-secondary-strong"
-                      role="status"
-                      data-testid={`group-reported-${row.entryId}`}
-                    >
-                      Reported. Thank you.
-                    </p>
-                  ) : (
+                <div className="flex items-start justify-between gap-1">
+                  <div className="min-w-0">
+                    <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                      {row.isHouse ? (
+                        <PureLuckFace pose="idle" size={22} />
+                      ) : (
+                        <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${row.dot}`} aria-hidden="true" />
+                      )}
+                      <span className="min-w-0 break-words text-xs min-[390px]:text-sm font-bold leading-tight text-text-primary">
+                        {row.name}
+                      </span>
+                    </span>
+                    {row.earlier && (
+                      <span className="block pl-4 text-xs text-text-secondary">
+                        {row.isSender ? "sent the link" : "played earlier"}
+                      </span>
+                    )}
+                    {row.chance !== null && <span className="block pl-4 text-xs tabular-nums text-text-secondary">{percent(row.chance)} to win</span>}
+                  </div>
+                  {showRowMenu && (
                     <button
                       type="button"
-                      className="mt-1 ml-2 inline-flex min-h-[44px] min-w-[44px] items-center rounded-xl px-2 text-xs font-bold text-text-secondary-strong hover:text-text-primary active:scale-95"
-                      aria-label={`Report ${row.name}`}
-                      onClick={() =>
-                        boardReport.onRequestReport({
-                          board: "group",
-                          entryId: row.entryId as number,
-                          nickname: row.name,
-                        })
-                      }
-                      data-testid={`group-report-${row.entryId}`}
+                      className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl px-1.5 text-sm font-black text-text-secondary hover:bg-surface-elevated hover:text-text-primary active:scale-95"
+                      aria-label={`More options for ${row.name}`}
+                      aria-expanded={menuOpen}
+                      data-testid={`group-row-menu-${entryId}`}
+                      onClick={() => setOpenMenuEntryId((prev) => (prev === entryId ? null : entryId))}
                     >
-                      Report
+                      ⋯
                     </button>
-                  )
-                )}
-                {adminModeration && row.entryId !== null && !row.isMine && !row.isHouse && (
-                  <button
-                    type="button"
-                    className="mt-1 ml-4 rounded-lg border border-surface-border px-2 py-0.5 text-xs font-bold text-text-secondary hover:text-text-primary"
-                    onClick={() =>
-                      adminModeration.onRequestHide({
-                        board: "group",
-                        entryId: row.entryId as number,
-                        nickname: row.name,
-                      })
-                    }
-                    data-testid={`group-hide-${row.entryId}`}
+                  )}
+                </div>
+                {hasReported && entryId !== null && (
+                  <p
+                    className="mt-1 pl-4 text-xs font-semibold text-text-secondary-strong"
+                    role="status"
+                    data-testid={`group-reported-${entryId}`}
                   >
-                    Hide
-                  </button>
+                    Reported. Thank you.
+                  </p>
+                )}
+                {menuOpen && entryId !== null && (
+                  <div
+                    role="menu"
+                    data-testid={`group-row-menu-panel-${entryId}`}
+                    className="mt-1 inline-flex flex-nowrap items-center gap-1 whitespace-nowrap rounded-2xl border border-surface-border bg-surface-card p-1"
+                  >
+                    {canReportRow && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl px-2.5 text-xs font-bold text-text-secondary-strong hover:bg-surface-elevated hover:text-text-primary active:scale-95"
+                        aria-label={`Report ${row.name}`}
+                        onClick={() => {
+                          setOpenMenuEntryId(null);
+                          boardReport!.onRequestReport({
+                            board: "group",
+                            entryId,
+                            nickname: row.name,
+                          });
+                        }}
+                        data-testid={`group-report-${entryId}`}
+                      >
+                        Report
+                      </button>
+                    )}
+                    {canHideRow && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-surface-border px-2.5 text-xs font-bold text-text-secondary hover:bg-surface-elevated hover:text-text-primary active:scale-95"
+                        onClick={() => {
+                          setOpenMenuEntryId(null);
+                          adminModeration!.onRequestHide({
+                            board: "group",
+                            entryId,
+                            nickname: row.name,
+                          });
+                        }}
+                        data-testid={`group-hide-${entryId}`}
+                      >
+                        Hide
+                      </button>
+                    )}
+                  </div>
                 )}
               </td>
-              {steps.map((step, s) => (
-                <td key={step.name} className="py-1.5 pl-1 text-right">
-                  <span className="block whitespace-nowrap text-xs min-[390px]:text-sm font-black tabular-nums text-text-primary">{row.labels[s]}</span>
-                  {row.times[s] > 0 && <span className="block text-xs tabular-nums text-text-secondary">{timeLabel(row.times[s])}</span>}
-                </td>
-              ))}
+              {steps.map((step, s) => {
+                const pts = row.stepPoints[s];
+                const countLabel = row.labels[s];
+                const showCountSubLabel = countLabel !== "–" && pts !== null && countLabel !== String(pts);
+                return (
+                  <td key={step.name} className="py-1.5 pl-1 text-right">
+                    <span className="block whitespace-nowrap text-xs min-[390px]:text-sm font-black tabular-nums text-text-primary">
+                      {pts !== null ? pts : "–"}
+                    </span>
+                    {showCountSubLabel && (
+                      <span className="block whitespace-nowrap text-xs tabular-nums text-text-secondary">{countLabel}</span>
+                    )}
+                    {row.times[s] > 0 && <span className="block text-xs tabular-nums text-text-secondary">{timeLabel(row.times[s])}</span>}
+                  </td>
+                );
+              })}
               {shown > 1 && <td className="py-1.5 pl-1 text-right text-xs min-[390px]:text-sm font-black tabular-nums text-text-primary">{row.total}</td>}
             </tr>
             );
@@ -1039,6 +1119,10 @@ function SharePanel({
   canShare,
   testId,
   onShared,
+  shouldAskName,
+  nameAskOpen,
+  onOpenNameAsk,
+  renderNameAsk,
 }: {
   message: string;
   shareUrl: string;
@@ -1046,6 +1130,12 @@ function SharePanel({
   canShare: boolean;
   testId: string;
   onShared?: (method: "native_share" | "copy") => void;
+  shouldAskName?: boolean;
+  nameAskOpen?: boolean;
+  onOpenNameAsk?: () => void;
+  renderNameAsk?: (actions: {
+    shareWith: (urlOverride?: string, textOverride?: string) => void;
+  }) => ReactNode;
 }) {
   const [copied, setCopied] = useState<"" | "yes" | "select" | "share-failed">("");
   const [sent, setSent] = useState(false);
@@ -1058,13 +1148,13 @@ function SharePanel({
       setCopied("select");
     }
   };
-  const share = async () => {
+  const executeShare = async (targetUrl = shareUrl, targetText = shareText ?? "Play today's Oddly Fun.") => {
     setSent(false);
     setCopied("");
     try {
       await navigator.share({
-        url: shareUrl,
-        text: shareText ?? "Play today's Oddly Fun.",
+        url: targetUrl,
+        text: targetText,
       });
       setCopied("");
       setSent(true);
@@ -1073,33 +1163,50 @@ function SharePanel({
       if (!(error instanceof Error && error.name === "AbortError")) setCopied("share-failed");
     }
   };
+  const share = async () => {
+    if (shouldAskName) {
+      onOpenNameAsk?.();
+      return;
+    }
+    await executeShare();
+  };
   const linkHasGroup = /[?&]group=[^&#]+/.test(shareUrl);
   if (canShare) {
     return (
       <div data-testid={testId} className="mt-2">
-        <button type="button" className={PRIMARY} onClick={share} data-testid={`${testId}-share`}>
-          Send to a friend
-        </button>
-        {sent && (
-          <p className="mt-2 text-xs font-semibold text-accent-success" data-testid={`${testId}-sent`}>
-            {linkHasGroup ? "Sent. When they finish, their score shows up on this board." : "Sent."}
-          </p>
-        )}
-        <button
-          type="button"
-          className="mt-2 block w-full py-1.5 text-center text-xs font-bold text-text-secondary underline"
-          onClick={copy}
-          data-testid={`${testId}-copy`}
-        >
-          {copied === "yes" ? "Link copied" : "Copy link"}
-        </button>
-        {(copied === "select" || copied === "share-failed") && (
-          <div role="status">
-            <p className="mt-1 text-xs text-text-secondary">
-              {copied === "select" ? "Copying is blocked here." : "The share sheet couldn’t send the link."}
-            </p>
-            <ManualChallengeLink url={shareUrl} />
-          </div>
+        {nameAskOpen && renderNameAsk ? (
+          renderNameAsk({
+            shareWith: (urlOverride, textOverride) => {
+              void executeShare(urlOverride, textOverride);
+            },
+          })
+        ) : (
+          <>
+            <button type="button" className={PRIMARY} onClick={share} data-testid={`${testId}-share`}>
+              Send to a friend
+            </button>
+            {sent && (
+              <p className="mt-2 text-xs font-semibold text-accent-success" data-testid={`${testId}-sent`}>
+                {linkHasGroup ? "Sent. When they finish, their score shows up on this board." : "Sent."}
+              </p>
+            )}
+            <button
+              type="button"
+              className="mt-2 block w-full py-1.5 text-center text-xs font-bold text-text-secondary underline"
+              onClick={copy}
+              data-testid={`${testId}-copy`}
+            >
+              {copied === "yes" ? "Link copied" : "Copy link"}
+            </button>
+            {(copied === "select" || copied === "share-failed") && (
+              <div role="status">
+                <p className="mt-1 text-xs text-text-secondary">
+                  {copied === "select" ? "Copying is blocked here." : "The share sheet couldn’t send the link."}
+                </p>
+                <ManualChallengeLink url={shareUrl} />
+              </div>
+            )}
+          </>
         )}
       </div>
     );
@@ -1215,6 +1322,7 @@ function PublicBoardPanel({
   checklistOpen = false,
   adminModeration,
   boardReport,
+  groupEntryIds,
 }: {
   pack: GamePack;
   isToday: boolean;
@@ -1231,11 +1339,13 @@ function PublicBoardPanel({
   checklistOpen?: boolean;
   adminModeration?: BoardAdminModerationProps;
   boardReport?: BoardReportProps;
+  groupEntryIds?: Set<number>;
 }) {
+  const [openMenuEntryId, setOpenMenuEntryId] = useState<number | null>(null);
   const stepNames = pack.steps.map((s) => s.name);
   const dayLabel = formatDayLabel(pack.id);
   const dayPossessive = isToday ? "today's" : `${dayLabel}'s`;
-  const headingText = isToday ? "Today's saved scores" : `Saved scores for ${dayLabel}`;
+  const headingText = isToday ? "Everyone today" : `Everyone on ${dayLabel}`;
   const readyBoard =
     board && typeof board.total_count === "number" && Array.isArray(board.entries) ? board : null;
   const isSoloBoard = Boolean(readyBoard && readyBoard.total_count === 1 && readyBoard.entries.length === 1);
@@ -1421,14 +1531,22 @@ function PublicBoardPanel({
                           </span>
                         </span>
                       </td>
-                      {stepNames.map((stepName, sIdx) => (
-                        <td
-                          key={`pure-luck:${stepName}`}
-                          className="py-1.5 pl-1 text-right text-xs font-bold whitespace-nowrap tabular-nums text-text-secondary"
-                        >
-                          {pl.step_labels?.[sIdx] ?? String(pl.step_points?.[sIdx] ?? 0)}
-                        </td>
-                      ))}
+                      {stepNames.map((stepName, sIdx) => {
+                        const pts = pl.step_points?.[sIdx];
+                        const lbl = pl.step_labels?.[sIdx];
+                        const showCount = Boolean(lbl && pts != null && lbl !== String(pts));
+                        return (
+                          <td
+                            key={`pure-luck:${stepName}`}
+                            className="py-1.5 pl-1 text-right whitespace-nowrap tabular-nums"
+                          >
+                            <span className="block text-xs font-bold text-text-secondary">
+                              {pts != null ? pts : (lbl ?? 0)}
+                            </span>
+                            {showCount && <span className="block text-xs text-text-secondary">{lbl}</span>}
+                          </td>
+                        );
+                      })}
                       <td className="py-1.5 pl-1 text-right text-xs min-[390px]:text-sm font-black tabular-nums text-text-primary">
                         {pl.points}
                       </td>
@@ -1438,11 +1556,17 @@ function PublicBoardPanel({
                 const entry = row.entry;
                 const isPrimary = effectivePrimaryId !== null && entry.entry_id === effectivePrimaryId;
                 const isMine = effectiveMyEntryIds.has(entry.entry_id);
+                const inGroup = Boolean(groupEntryIds?.has(entry.entry_id));
+                const hasReported = Boolean(boardReport && boardReport.reportedEntryIds.has(entry.entry_id));
+                const canReportRow = Boolean(boardReport && !isMine && !hasReported);
+                const canHideRow = Boolean(adminModeration && !isMine);
+                const showRowMenu = canReportRow || canHideRow;
+                const menuOpen = showRowMenu && openMenuEntryId === entry.entry_id;
                 return (
                   <tr
                     key={entry.entry_id}
                     data-testid={isMine ? "public-board-row-me" : `public-board-row-${entry.entry_id}`}
-                    className={`border-t border-surface-border align-middle ${
+                    className={`border-t border-surface-border align-top ${
                       isMine ? "bg-surface-elevated" : ""
                     }`}
                   >
@@ -1450,71 +1574,118 @@ function PublicBoardPanel({
                       {entry.rank}
                     </td>
                     <td className="py-1.5 pr-1">
-                      <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                        <span className="min-w-0 break-words text-xs min-[390px]:text-sm font-bold leading-tight text-text-primary">
-                          {entry.nickname}
-                        </span>
-                        {isMine && (
-                          <span
-                            className="shrink-0 rounded-full bg-text-primary px-2 py-0.5 text-xs font-black uppercase tracking-wide text-white"
-                            data-testid={multiHere ? "public-board-here-badge" : isPrimary ? "public-board-you-badge" : undefined}
-                          >
-                            {multiHere || !isPrimary ? "Here" : "You"}
+                      <div className="flex items-start justify-between gap-1">
+                        <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                          <span className="min-w-0 break-words text-xs min-[390px]:text-sm font-bold leading-tight text-text-primary">
+                            {isMine && /^Player\s+\d+$/i.test(entry.nickname.trim()) ? "You" : entry.nickname}
                           </span>
-                        )}
-                      </span>
-                      {boardReport && row.kind === "human" && !isMine && (
-                        boardReport.reportedEntryIds.has(entry.entry_id) ? (
-                          <p
-                            className="mt-1 text-xs font-semibold text-text-secondary-strong"
-                            role="status"
-                            data-testid={`public-reported-${entry.entry_id}`}
-                          >
-                            Reported. Thank you.
-                          </p>
-                        ) : (
+                          {isMine && (
+                            <span
+                              className="shrink-0 rounded-full bg-text-primary px-2 py-0.5 text-xs font-black uppercase tracking-wide text-white"
+                              data-testid={multiHere ? "public-board-here-badge" : isPrimary ? "public-board-you-badge" : undefined}
+                            >
+                              {multiHere || !isPrimary ? "Here" : "You"}
+                            </span>
+                          )}
+                          {inGroup && (
+                            <span
+                              className="shrink-0 rounded-full border border-surface-border bg-surface-elevated px-2 py-0.5 text-xs font-bold text-text-secondary"
+                              data-testid={`public-board-group-tag-${entry.entry_id}`}
+                            >
+                              your group
+                            </span>
+                          )}
+                          {entry.is_signed_in && (
+                            <span
+                              className="shrink-0 rounded-full border border-surface-border bg-surface-elevated px-2 py-0.5 text-xs font-bold text-text-secondary"
+                              data-testid={`public-board-signed-in-${entry.entry_id}`}
+                            >
+                              Signed in
+                            </span>
+                          )}
+                        </span>
+                        {showRowMenu && (
                           <button
                             type="button"
-                            className="mt-1 -ml-2 inline-flex min-h-[44px] min-w-[44px] items-center rounded-xl px-2 text-xs font-bold text-text-secondary-strong hover:text-text-primary active:scale-95"
-                            aria-label={`Report ${entry.nickname}`}
-                            onClick={() =>
-                              boardReport.onRequestReport({
-                                board: "public",
-                                entryId: entry.entry_id,
-                                nickname: entry.nickname,
-                              })
-                            }
-                            data-testid={`public-report-${entry.entry_id}`}
+                            className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl px-1.5 text-sm font-black text-text-secondary hover:bg-surface-elevated hover:text-text-primary active:scale-95"
+                            aria-label={`More options for ${entry.nickname}`}
+                            aria-expanded={menuOpen}
+                            data-testid={`public-row-menu-${entry.entry_id}`}
+                            onClick={() => setOpenMenuEntryId((prev) => (prev === entry.entry_id ? null : entry.entry_id))}
                           >
-                            Report
+                            ⋯
                           </button>
-                        )
-                      )}
-                      {adminModeration && row.kind === "human" && !isMine && (
-                        <button
-                          type="button"
-                          className="mt-1 rounded-lg border border-surface-border px-2 py-0.5 text-xs font-bold text-text-secondary hover:text-text-primary"
-                          onClick={() =>
-                            adminModeration.onRequestHide({
-                              board: "public",
-                              entryId: entry.entry_id,
-                              nickname: entry.nickname,
-                            })
-                          }
-                          data-testid={`public-hide-${entry.entry_id}`}
+                        )}
+                      </div>
+                      {hasReported && (
+                        <p
+                          className="mt-1 text-xs font-semibold text-text-secondary-strong"
+                          role="status"
+                          data-testid={`public-reported-${entry.entry_id}`}
                         >
-                          Hide
-                        </button>
+                          Reported. Thank you.
+                        </p>
+                      )}
+                      {menuOpen && (
+                        <div
+                          role="menu"
+                          data-testid={`public-row-menu-panel-${entry.entry_id}`}
+                          className="mt-1 inline-flex flex-nowrap items-center gap-1 whitespace-nowrap rounded-2xl border border-surface-border bg-surface-card p-1"
+                        >
+                          {canReportRow && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl px-2.5 text-xs font-bold text-text-secondary-strong hover:bg-surface-elevated hover:text-text-primary active:scale-95"
+                              aria-label={`Report ${entry.nickname}`}
+                              onClick={() => {
+                                setOpenMenuEntryId(null);
+                                boardReport!.onRequestReport({
+                                  board: "public",
+                                  entryId: entry.entry_id,
+                                  nickname: entry.nickname,
+                                });
+                              }}
+                              data-testid={`public-report-${entry.entry_id}`}
+                            >
+                              Report
+                            </button>
+                          )}
+                          {canHideRow && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="inline-flex min-h-[44px] min-w-[44px] items-center rounded-xl border border-surface-border px-3 text-xs font-bold text-text-secondary hover:bg-surface-elevated hover:text-text-primary active:scale-95"
+                              onClick={() => {
+                                setOpenMenuEntryId(null);
+                                adminModeration!.onRequestHide({
+                                  board: "public",
+                                  entryId: entry.entry_id,
+                                  nickname: entry.nickname,
+                                });
+                              }}
+                              data-testid={`public-hide-${entry.entry_id}`}
+                            >
+                              Hide
+                            </button>
+                          )}
+                        </div>
                       )}
                     </td>
-                    {stepNames.map((stepName, sIdx) => (
-                      <td
-                        key={`${entry.entry_id}:${stepName}`}
-                        className="py-1.5 pl-1 text-right text-xs font-bold whitespace-nowrap tabular-nums text-text-secondary"
-                      >
-                        {entry.step_labels?.[sIdx] ?? String(entry.step_points?.[sIdx] ?? 0)}
-                      </td>
-                    ))}
+                    {stepNames.map((stepName, sIdx) => {
+                      const pts = entry.step_points?.[sIdx];
+                      const lbl = entry.step_labels?.[sIdx];
+                      const showCount = Boolean(lbl && pts != null && lbl !== String(pts));
+                      return (
+                        <td
+                          key={`${entry.entry_id}:${stepName}`}
+                          className="py-1.5 pl-1 text-right text-xs font-bold whitespace-nowrap tabular-nums text-text-secondary"
+                        >
+                          <span className="block">{pts != null ? pts : (lbl ?? 0)}</span>
+                          {showCount && <span className="block font-normal">{lbl}</span>}
+                        </td>
+                      );
+                    })}
                     <td className="py-1.5 pl-1 text-right text-xs min-[390px]:text-sm font-black tabular-nums text-text-primary">
                       {entry.points}
                     </td>
@@ -1745,7 +1916,6 @@ export default function ChanceGame({
   const [nameDraft, setNameDraft] = useState("");
   const [draftState, setDraftState] = useState<{ at: string; value: number | null }>({ at: "", value: null });
   const [canShare, setCanShare] = useState(false);
-  const [isAppleDevice, setIsAppleDevice] = useState(false);
   const [groupCode, setGroupCode] = useState<string | null>(initialGroupCode);
   const [joinedGroups, setJoinedGroups] = useState<string[]>([]);
   const [groupEntries, setGroupEntries] = useState<Record<string, SavedGroupBoardEntry>>({});
@@ -1766,6 +1936,10 @@ export default function ChanceGame({
   const [linkSenderEntryId, setLinkSenderEntryId] = useState<number | null>(null);
   const [renameBusy, setRenameBusy] = useState(false);
   const [renameError, setRenameError] = useState<string | null>(null);
+  const [sendNameAsked, setSendNameAsked] = useState(false);
+  const [sendNamePromptOpen, setSendNamePromptOpen] = useState(false);
+  const [sendNameDraft, setSendNameDraft] = useState("");
+  const [sendNameError, setSendNameError] = useState<string | null>(null);
   const [publicBoard, setPublicBoard] = useState<PublicBoardResponse | null>(null);
   const [publicBoardLoading, setPublicBoardLoading] = useState(false);
   const [publicBoardError, setPublicBoardError] = useState<string | null>(null);
@@ -1790,6 +1964,8 @@ export default function ChanceGame({
   const [reportBusy, setReportBusy] = useState(false);
   const [reportError, setReportError] = useState<string | null>(null);
   const [cardVotes, setCardVotes] = useState<Record<string, CardRatingVote>>({});
+  const [cardDownReasons, setCardDownReasons] = useState<Record<string, CardDownReason>>({});
+  const [dismissedDownCards, setDismissedDownCards] = useState<Record<string, boolean>>({});
   const [returnConfig, setReturnConfig] = useState<ReturnForecastResponse>(() => defaultReturnForecastConfig(pack.id));
   const [localReturnState, setLocalReturnState] = useState<LocalReturnResolution>({
     stage: "first_session",
@@ -1857,15 +2033,30 @@ export default function ChanceGame({
   );
   const total = pack.cards.length;
   const coin = useMemo(() => coinEntry(pack), [pack]);
-  const [dailyCheckIn, setDailyCheckIn] = useState<DailyCheckInSpec>(() => dailyCheckInForPack(pack.id));
+  const [dailyCheckIn, setDailyCheckIn] = useState<DailyCheckInSpec>(() => dailyQuestionForPack(pack.id));
   const [checkInState, setCheckInState] = useState<DailyCheckInState>({ status: "open" });
+  const [notifyChannelState, setNotifyChannelState] = useState<NotifyChannelState>({ status: "open" });
   const auth = useOptionalAuthContext();
   const latestAuthRef = useRef(auth);
   latestAuthRef.current = auth;
   const authUserKey = auth?.isAuthenticated ? (auth.user?.uid || "signed-in") : null;
+  const [rememberedSignedIn, setRememberedSignedIn] = useState<boolean>(false);
+  useIsomorphicLayoutEffect(() => {
+    setRememberedSignedIn(loadGuessLastSignedIn());
+  }, []);
+  useEffect(() => {
+    if (!auth || !auth.isAuthAvailable || auth.isLoading) return;
+    const signedIn = Boolean(auth.isAuthenticated);
+    saveGuessLastSignedIn(signedIn);
+    setRememberedSignedIn(signedIn);
+  }, [auth, auth?.isAuthAvailable, auth?.isLoading, auth?.isAuthenticated]);
   const [hydratedFromAccount, setHydratedFromAccount] = useState(false);
   const [accountHydrateDone, setAccountHydrateDone] = useState(false);
   const [accountStreak, setAccountStreak] = useState<number>(0);
+  const [myStats, setMyStats] = useState<GuessUserStatsResponse | null>(null);
+  const [myStatsLoading, setMyStatsLoading] = useState(false);
+  const [myStatsError, setMyStatsError] = useState<string | null>(null);
+  const myStatsReqRef = useRef(0);
   const refreshAccountStreak = useCallback(async () => {
     if (!auth?.isAuthenticated || !authUserKey) return;
     try {
@@ -1878,6 +2069,36 @@ export default function ChanceGame({
       // The game is already saved. Keep the last confirmed streak if this read fails.
     }
   }, [auth, authUserKey, pack.id]);
+  const refreshMyStats = useCallback(async () => {
+    if (isLegacyPack || !auth?.isAuthenticated || !authUserKey) return;
+    const reqId = ++myStatsReqRef.current;
+    const targetUser = authUserKey;
+    setMyStatsLoading(true);
+    setMyStatsError(null);
+    try {
+      const token = await auth.getToken();
+      const latest = latestAuthRef.current;
+      if (!token || reqId !== myStatsReqRef.current || !latest?.isAuthenticated || (latest.user?.uid || "signed-in") !== targetUser) {
+        return;
+      }
+      const res = await fetchMyGuessStats(token);
+      const after = latestAuthRef.current;
+      if (reqId !== myStatsReqRef.current || !after?.isAuthenticated || (after.user?.uid || "signed-in") !== targetUser) {
+        return;
+      }
+      setMyStats(res);
+      setMyStatsError(res.available ? null : "Could not load your saved stats right now.");
+    } catch {
+      const after = latestAuthRef.current;
+      if (reqId === myStatsReqRef.current && after?.isAuthenticated && (after.user?.uid || "signed-in") === targetUser) {
+        setMyStatsError("Could not load your saved stats right now.");
+      }
+    } finally {
+      if (reqId === myStatsReqRef.current) {
+        setMyStatsLoading(false);
+      }
+    }
+  }, [auth, authUserKey, isLegacyPack]);
   const [dailyAccountSyncPending, setDailyAccountSyncPending] = useState(false);
   const [returnForecastSyncPending, setReturnForecastSyncPending] = useState(false);
   const syncedDailyKeyRef = useRef<string | null>(null);
@@ -1907,9 +2128,10 @@ export default function ChanceGame({
   }, []);
 
   useEffect(() => {
-    const resolved = dailyCheckInForBrowser(pack.id);
+    const resolved = dailyQuestionForPack(pack.id);
     setDailyCheckIn(resolved);
     setCheckInState(loadDailyCheckInState(pack.id, resolved));
+    setNotifyChannelState(loadNotifyChannelState());
   }, [pack.id]);
 
   useEffect(() => {
@@ -1954,6 +2176,8 @@ export default function ChanceGame({
 
   const saveInFlightRef = useRef(false);
   const [browserSaved, setBrowserSaved] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const everyoneTodayRef = useRef<HTMLDivElement | null>(null);
 
   const doneCardsCount = game.here[0]?.guesses.filter((g) => g !== null).length ?? 0;
   const liveReturnForecast = useMemo(
@@ -2082,25 +2306,59 @@ export default function ChanceGame({
     [isLegacyPack, effectiveReturnStage, pack.id],
   );
 
+  const answerNotifyChannel = useCallback(
+    (answerValue: "app_notification" | "email" | "dont") => {
+      if (isComeBackAskHiddenForPack(notifyChannelState, pack.id)) return;
+      const effectiveAnswer = effectiveComeBackAskAnswer(notifyChannelState, pack.id);
+      if (
+        effectiveAnswer !== null &&
+        notifyChannelState.status === "answered" &&
+        effectiveAnswer === answerValue &&
+        notifyChannelState.day === pack.id
+      ) {
+        return;
+      }
+      const alreadyCountedApp =
+        notifyChannelState.status === "answered" &&
+        (Boolean(notifyChannelState.appCounted) || notifyChannelState.answer === "app_notification");
+      const nextState = {
+        status: "answered" as const,
+        answer: answerValue,
+        day: pack.id,
+        ...(alreadyCountedApp || answerValue === "app_notification" ? { appCounted: true } : {}),
+      };
+      setNotifyChannelState(nextState);
+      saveNotifyChannelState(nextState);
+      if (answerValue === "app_notification" && alreadyCountedApp) {
+        return;
+      }
+      if (answerValue !== "dont" && effectiveAnswer === answerValue) {
+        return;
+      }
+      const tellStep =
+        answerValue === "app_notification"
+          ? "tell_app"
+          : answerValue === "email"
+            ? "tell_email"
+            : "tell_none";
+      recordFunnelStep("G", tellStep, { flushImmediately: true });
+      trackGuessDailyPrompt({
+        guess_day: pack.id,
+        prompt_topic: NOTIFY_CHANNEL_SPEC.topic,
+        prompt_answer: answerValue,
+        has_group: Boolean(groupCode),
+        is_legacy_pack: isLegacyPack,
+      });
+    },
+    [notifyChannelState, pack.id, groupCode, isLegacyPack],
+  );
+
   const answerDailyCheckIn = useCallback(
     (answerValue: string) => {
       if (checkInState.status !== "open") return;
       const nextState: DailyCheckInState = { status: "answered", answer: answerValue };
       setCheckInState(nextState);
       saveDailyCheckInState(pack.id, dailyCheckIn, nextState);
-      if (dailyCheckIn.topic === "notify_channel") {
-        const tellStep =
-          answerValue === "app_notification"
-            ? "tell_app"
-            : answerValue === "email"
-              ? "tell_email"
-              : answerValue === "dont"
-                ? "tell_none"
-                : null;
-        if (tellStep) {
-          recordFunnelStep("G", tellStep, { flushImmediately: true });
-        }
-      }
       trackGuessDailyPrompt({
         guess_day: pack.id,
         prompt_topic: dailyCheckIn.topic,
@@ -2197,6 +2455,7 @@ export default function ChanceGame({
     setGroupEntries(restoredGroupEntries);
     groupEntriesRef.current = restoredGroupEntries;
     setShowStartBoard(false);
+    setSendNameAsked(hasAnsweredSendNameAsk());
 
     if (local) {
       rememberOwnEntryIdsRef.current([
@@ -2286,7 +2545,6 @@ export default function ChanceGame({
       setNameDraft((prev) => prev || rememberedName);
     }
     setCanShare(typeof navigator !== "undefined" && typeof navigator.share === "function");
-    setIsAppleDevice(canInstallAppleApp());
     setHydrated(true);
   }, [pack, initialGroupCode, isLegacyPack, loadBoard, autoStartFromDoor]);
 
@@ -2524,7 +2782,6 @@ export default function ChanceGame({
     const chanceOf = new Map(rows.map((row) => [row.name, row.chance]));
     return standings(pack, board, done).map((s) => {
       const isMeUnnamed = s.entry.from === "here" && s.entry.name === "You" && Boolean(boardNickname);
-      const displayName = isMeUnnamed ? (boardNickname as string) : s.entry.name;
       const resolvedId =
         s.entry.from === "house"
           ? null
@@ -2534,6 +2791,11 @@ export default function ChanceGame({
       const isMine =
         s.entry.from === "here" ||
         (resolvedId !== null && ownEntryIdSet.has(resolvedId));
+      const rawName = isMeUnnamed ? (boardNickname as string) : s.entry.name;
+      const displayName =
+        s.entry.from !== "house" && isMine && (rawName === "You" || /^Player\s+\d+$/i.test(rawName.trim()))
+          ? "You"
+          : rawName;
       const isEarlier = s.entry.from === "link" || s.entry.from === "server";
       const isSender = Boolean(
         isEarlier &&
@@ -2554,6 +2816,10 @@ export default function ChanceGame({
         earlier: isEarlier,
         isSender,
         labels: pack.steps.map((_, i) => stepScoreLabel(pack, s.entry, i)),
+        stepPoints: pack.steps.map((_, i) => {
+          const sc = stepScore(pack, s.entry, i);
+          return sc.answered === 0 ? null : sc.points;
+        }),
         times: pack.steps.map((_, i) => s.entry.times[i] ?? 0),
         total: s.points,
         chance: chanceOf.get(s.entry.name) ?? null,
@@ -2838,6 +3104,28 @@ export default function ChanceGame({
     [cardVotes, isLegacyPack, pack.id, voteKey],
   );
 
+  const submitDownReason = useCallback(
+    (cardId: string, reason: CardDownReason) => {
+      const k = voteKey(cardId, "card");
+      if (cardDownReasons[k] || loadCardDownReason(pack.id, cardId) || dismissedDownCards[k]) return;
+      saveCardVote(pack.id, cardId, "card", "down");
+      saveCardDownReason(pack.id, cardId, reason);
+      setDismissedDownCards((prev) => ({ ...prev, [k]: true }));
+      setCardDownReasons((prev) => ({ ...prev, [k]: reason }));
+      if (isLegacyPack) {
+        return;
+      }
+      void submitCardRating({ day: pack.id, cardId, target: "card", vote: "down", reason })
+        .then(() => {
+          clearFailedCardRating(pack.id, cardId, "card");
+        })
+        .catch(() => {
+          enqueueFailedCardRating({ day: pack.id, cardId, target: "card", vote: "down", reason });
+        });
+    },
+    [cardDownReasons, dismissedDownCards, isLegacyPack, pack.id, voteKey],
+  );
+
   const recordAllFifteenFinished = useCallback(() => {
     const primary = game.here[0];
     const scorePoints = primary ? totalPoints(pack, primary) : 0;
@@ -2913,12 +3201,26 @@ export default function ChanceGame({
 
       const codeSavedEntry = groupEntriesRef.current[code];
       const codeAlreadyJoined = joinedGroupsRef.current.includes(code);
-      const answersMatch = (guessesA: (number | null)[], guessesB?: number[]): boolean =>
+      const answersMatch = (guessesA: (number | null)[], guessesB?: (number | null)[]): boolean =>
         Boolean(
           guessesB &&
             guessesA.length === guessesB.length &&
             guessesA.every((val, idx) => typeof val === "number" && val === guessesB[idx]),
         );
+      const playerAnswers = (entry: PlayerEntry): number[] =>
+        entry.guesses.map((g) => (typeof g === "number" ? g : 0));
+      const playerRoundedTimes = (entry: PlayerEntry): number[] =>
+        pack.steps.map((_, s) =>
+          Math.max(0, Math.min(pack.perRound * MAX_CARD_SECONDS, Math.round(entry.times[s] ?? 0))),
+        );
+      const timesMatch = (entry: PlayerEntry, targetTimes: number[]): boolean =>
+        pack.steps.every(
+          (_, s) =>
+            Math.max(0, Math.min(pack.perRound * MAX_CARD_SECONDS, Math.round(entry.times[s] ?? 0))) ===
+            targetTimes[s],
+        );
+
+      let adoptedUnnamed: { entry: PlayerEntry; answers: number[]; roundedTimes: number[] } | null = null;
 
       const unsaved = complete.filter((p) => {
         const key = p.name.toLowerCase();
@@ -2939,6 +3241,8 @@ export default function ChanceGame({
           savedKeysRef.current.add(perGroupKey);
           return false;
         }
+        const pAnswers = playerAnswers(p);
+        const pTimes = playerRoundedTimes(p);
         const alreadyStored = storedEntries.find((s) =>
           isUnnamed && (effectiveEntryId || effectiveNickname)
             ? (effectiveEntryId && s.entryId === effectiveEntryId) ||
@@ -2949,13 +3253,87 @@ export default function ChanceGame({
           savedKeysRef.current.add(perGroupKey);
           return false;
         }
+        if (isUnnamed && !effectiveEntryId && !effectiveNickname) {
+          const sameGameStored = storedEntries.find(
+            (s) => answersMatch(p.guesses, s.guesses) && timesMatch(s, pTimes),
+          );
+          if (sameGameStored) {
+            adoptedUnnamed = { entry: sameGameStored, answers: pAnswers, roundedTimes: pTimes };
+            savedKeysRef.current.add(perGroupKey);
+            return false;
+          }
+        }
         return true;
       });
       if (unsaved.length === 0) {
+        if (adoptedUnnamed) {
+          const { entry: matchedStored, answers, roundedTimes } = adoptedUnnamed as {
+            entry: PlayerEntry;
+            answers: number[];
+            roundedTimes: number[];
+          };
+          const adoptedId = matchedStored.entryId ?? null;
+          const adoptedNick = matchedStored.name;
+          const prevGroupMeta = groupEntriesRef.current[code];
+          const sameGroupStoredKey =
+            prevGroupMeta && (prevGroupMeta.entryId === null || adoptedId === null || prevGroupMeta.entryId === adoptedId)
+              ? prevGroupMeta.entryKey
+              : null;
+          const sameActiveGroupKey =
+            groupCodeRef.current === code &&
+            (boardEntryIdRef.current === null || adoptedId === null || boardEntryIdRef.current === adoptedId)
+              ? boardEntryKeyRef.current
+              : null;
+          const preservedKey = sameGroupStoredKey ?? sameActiveGroupKey ?? null;
+          const nextGroupEntries = withSavedGroupBoardEntry(groupEntriesRef.current, code, {
+            entryId: adoptedId,
+            entryKey: preservedKey,
+            nickname: adoptedNick,
+            answers,
+          });
+          groupEntriesRef.current = nextGroupEntries;
+          setGroupEntries(nextGroupEntries);
+          setBoardNickname(adoptedNick);
+          boardNicknameRef.current = adoptedNick;
+          setBoardEntryId(adoptedId);
+          boardEntryIdRef.current = adoptedId;
+          setBoardEntryKey(preservedKey);
+          boardEntryKeyRef.current = preservedKey;
+          if (adoptedId) {
+            rememberOwnEntryIds([adoptedId]);
+            setSavedEntryIds((prev) => ({
+              ...prev,
+              you: adoptedId,
+              [adoptedNick.trim().toLowerCase()]: adoptedId,
+            }));
+          }
+          saveSavedDailySubmission(pack.id, {
+            fingerprint: buildDailySubmissionFingerprint(answers, roundedTimes),
+            groupCode: code,
+            entryId: adoptedId,
+            nickname: adoptedNick,
+          });
+        }
+        const nextJoined = joinedGroupsRef.current.includes(code)
+          ? joinedGroupsRef.current
+          : [...joinedGroupsRef.current, code];
         if (!joinedGroupsRef.current.includes(code)) {
-          const nextJoined = [...joinedGroupsRef.current, code];
           joinedGroupsRef.current = nextJoined;
           setJoinedGroups(nextJoined);
+        }
+        if (adoptedUnnamed && !isLegacyPack && gameRef.current.phase === "results") {
+          saveGame({
+            packId: pack.id,
+            groupCode: code,
+            joinedGroups: nextJoined,
+            groupEntries: groupEntriesRef.current,
+            boardNickname: boardNicknameRef.current,
+            boardEntryId: boardEntryIdRef.current,
+            boardEntryKey: boardEntryKeyRef.current,
+            linkSenderName,
+            linkSenderEntryId,
+            ...gameRef.current,
+          });
         }
         setPendingJoinBoard(false);
         setSaveStatus("saved");
@@ -3037,6 +3415,12 @@ export default function ChanceGame({
                   : [...joinedGroupsRef.current, code];
                 joinedGroupsRef.current = nextJoined;
                 setJoinedGroups(nextJoined);
+                saveSavedDailySubmission(pack.id, {
+                  fingerprint: buildDailySubmissionFingerprint(answers, roundedTimes),
+                  groupCode: code,
+                  entryId: finalId,
+                  nickname: finalNick,
+                });
                 if (finalId) {
                   rememberOwnEntryIds([finalId]);
                   setSavedEntryIds((prev) => ({
@@ -3097,6 +3481,12 @@ export default function ChanceGame({
             if (typeof resp.entry_id === "number" && resp.entry_id > 0) {
               const savedEntryId = resp.entry_id;
               const savedKey = player.name.trim().toLowerCase();
+              saveSavedDailySubmission(pack.id, {
+                fingerprint: buildDailySubmissionFingerprint(answers, roundedTimes),
+                groupCode: code,
+                entryId: savedEntryId,
+                nickname: player.name,
+              });
               rememberOwnEntryIds([savedEntryId]);
               setSavedEntryIds((prev) =>
                 prev[savedKey] === savedEntryId ? prev : { ...prev, [savedKey]: savedEntryId },
@@ -3408,6 +3798,7 @@ export default function ChanceGame({
             }
           } else if (item?.status === "saved") {
             void refreshAccountStreak();
+            void refreshMyStats();
           }
         }
       } catch {
@@ -3420,7 +3811,19 @@ export default function ChanceGame({
     return () => {
       cancelled = true;
     };
-  }, [hydrated, isLegacyPack, auth, authUserKey, pack, loadBoard, refreshAccountStreak, rememberOwnEntryIds]);
+  }, [hydrated, isLegacyPack, auth, authUserKey, pack, loadBoard, refreshAccountStreak, refreshMyStats, rememberOwnEntryIds]);
+
+  useEffect(() => {
+    if (isLegacyPack || !auth?.isAuthenticated || !authUserKey) {
+      myStatsReqRef.current += 1;
+      setMyStats(null);
+      setMyStatsLoading(false);
+      setMyStatsError(null);
+      return;
+    }
+    if (game.phase !== "results") return;
+    void refreshMyStats();
+  }, [isLegacyPack, auth?.isAuthenticated, authUserKey, game.phase, refreshMyStats]);
 
   const flushDailyAndForecastPending = useCallback(async () => {
     if (isLegacyPack || !auth?.isAuthenticated || !authUserKey) return;
@@ -3434,6 +3837,7 @@ export default function ChanceGame({
       markCarriedInDay(authUserKey, pack.id);
       syncedDailyKeyRef.current = `${authUserKey}:${pack.id}:${boardEntryIdRef.current ?? 0}`;
       void refreshAccountStreak();
+      void refreshMyStats();
     }
     if (!isToday) return;
     const rfRes = await flushPendingReturnForecastSelection(pack.id, {
@@ -3441,7 +3845,7 @@ export default function ChanceGame({
       getToken: auth.getToken,
     });
     setReturnForecastSyncPending(rfRes.pending);
-  }, [isLegacyPack, isToday, auth, authUserKey, pack.id, refreshAccountStreak]);
+  }, [isLegacyPack, isToday, auth, authUserKey, pack.id, refreshAccountStreak, refreshMyStats]);
 
   useEffect(() => {
     if (isLegacyPack || !auth?.isAuthenticated || !authUserKey || typeof window === "undefined") return;
@@ -3482,6 +3886,7 @@ export default function ChanceGame({
         markCarriedInDay(authUserKey, pack.id);
         setDailyAccountSyncPending(false);
         void refreshAccountStreak();
+        void refreshMyStats();
       } else {
         setDailyAccountSyncPending(true);
       }
@@ -3493,6 +3898,7 @@ export default function ChanceGame({
     authUserKey,
     accountHydrateDone,
     refreshAccountStreak,
+    refreshMyStats,
     hydratedFromAccount,
     game.phase,
     game.here,
@@ -3593,6 +3999,60 @@ export default function ChanceGame({
     }
     let code = groupCode;
     if (!code) {
+      const firstPlayer = game.here[0];
+      if (
+        firstPlayer &&
+        firstPlayer.guesses.length === pack.cards.length &&
+        firstPlayer.guesses.every((g) => typeof g === "number")
+      ) {
+        const answers = firstPlayer.guesses.map((g) => (typeof g === "number" ? g : 0));
+        const roundedTimes = pack.steps.map((_, s) =>
+          Math.max(0, Math.min(pack.perRound * MAX_CARD_SECONDS, Math.round(firstPlayer.times[s] ?? 0))),
+        );
+        const savedSub = loadSavedDailySubmission(
+          pack.id,
+          buildDailySubmissionFingerprint(answers, roundedTimes),
+        );
+        if (savedSub?.groupCode) {
+          code = savedSub.groupCode;
+          const isFirstUnnamed = firstPlayer.name.trim().toLowerCase() === "you";
+          const recoveredMeta: SavedGroupBoardEntry = {
+            entryId: savedSub.entryId,
+            entryKey: groupEntriesRef.current[code]?.entryKey ?? null,
+            nickname: savedSub.nickname,
+            answers,
+          };
+          const nextGroupEntries = withSavedGroupBoardEntry(groupEntriesRef.current, code, recoveredMeta);
+          groupEntriesRef.current = nextGroupEntries;
+          setGroupEntries(nextGroupEntries);
+          if (savedSub.nickname) {
+            setBoardNickname(savedSub.nickname);
+            boardNicknameRef.current = savedSub.nickname;
+          }
+          if (savedSub.entryId) {
+            setBoardEntryId(savedSub.entryId);
+            boardEntryIdRef.current = savedSub.entryId;
+            rememberOwnEntryIds([savedSub.entryId]);
+          }
+          const nextJoined = joinedGroupsRef.current.includes(code)
+            ? joinedGroupsRef.current
+            : [...joinedGroupsRef.current, code];
+          joinedGroupsRef.current = nextJoined;
+          setJoinedGroups(nextJoined);
+          if (!isFirstUnnamed) {
+            savedKeysRef.current.add(`${code}:${firstPlayer.name.toLowerCase()}`);
+          } else {
+            savedKeysRef.current.add(`${code}:you`);
+          }
+          setGroupCode(code);
+          replaceGroupShareAddress(code, pack.id, !isToday);
+          void loadBoard(code);
+          return;
+        }
+        if (savedSub) {
+          return;
+        }
+      }
       code = generateGroupCode();
       setGroupCode(code);
       replaceGroupShareAddress(code, pack.id, !isToday);
@@ -3617,51 +4077,82 @@ export default function ChanceGame({
     submitFinishedPlayers,
   ]);
 
+  const commitUnnamedPlayerName = useCallback(
+    async (
+      rawName: string,
+      options?: { optimisticLocal?: boolean; onError?: (message: string) => void },
+    ): Promise<boolean> => {
+      const nextName = cleanDraftName(rawName);
+      if (!nextName || nextName.toLowerCase() === "you") return false;
+      const targetGroup = groupCode;
+      const targetEntryId = boardEntryId;
+      const targetEntryKey = boardEntryKey;
+      const applyLocalName = (finalNick: string, entryIdOverride: number | null) => {
+        saveLastPlayerName(finalNick);
+        markSendNameAskAnswered();
+        setSendNameAsked(true);
+        setGame((g) => ({
+          ...g,
+          here: g.here.map((p, i) =>
+            i === 0 ? { ...p, name: finalNick, ...(entryIdOverride ? { entryId: entryIdOverride } : {}) } : p,
+          ),
+        }));
+      };
+      if (isLegacyPack || !targetGroup || !targetEntryId || !targetEntryKey) {
+        applyLocalName(nextName, null);
+        return true;
+      }
+      if (renameBusy) return false;
+      if (options?.optimisticLocal) {
+        applyLocalName(nextName, targetEntryId);
+      }
+      setRenameBusy(true);
+      try {
+        const resp = await renameGroupEntry(targetGroup, targetEntryId, {
+          entry_key: targetEntryKey,
+          nickname: nextName,
+        });
+        const updatedNick =
+          resp.entries.find((e) => e.entry_id === targetEntryId)?.nickname ?? nextName;
+        savedKeysRef.current.delete(`${targetGroup}:you`);
+        savedKeysRef.current.add(`${targetGroup}:${updatedNick.toLowerCase()}`);
+        autoSubmittedRef.current = `${targetGroup}:${updatedNick}`;
+        setStoredEntries(resp.entries.map((entry) => groupEntryToPlayerEntry(pack, entry)));
+        recordSavedEntryIds(resp.entries);
+        const nextGroupEntries = withSavedGroupBoardEntry(groupEntriesRef.current, targetGroup, {
+          entryId: targetEntryId,
+          entryKey: null,
+          nickname: updatedNick,
+        });
+        groupEntriesRef.current = nextGroupEntries;
+        setGroupEntries(nextGroupEntries);
+        setBoardNickname(null);
+        boardNicknameRef.current = null;
+        setBoardEntryId(null);
+        boardEntryIdRef.current = null;
+        setBoardEntryKey(null);
+        boardEntryKeyRef.current = null;
+        setBoardNameDraft("");
+        setSavedEntryIds((prev) => ({ ...prev, [updatedNick.trim().toLowerCase()]: targetEntryId }));
+        applyLocalName(updatedNick, targetEntryId);
+        setPublicRefreshTick((t) => t + 1);
+        return true;
+      } catch (err) {
+        options?.onError?.(readerSafeBoardError(err, "Could not update your name right now."));
+        return false;
+      } finally {
+        setRenameBusy(false);
+      }
+    },
+    [boardEntryId, boardEntryKey, cleanDraftName, groupCode, isLegacyPack, pack, recordSavedEntryIds, renameBusy],
+  );
+
   const renameUnnamedBoardEntry = useCallback(async () => {
-    const nextName = cleanDraftName(boardNameDraft);
-    if (!nextName || nextName.toLowerCase() === "you") return;
-    if (!groupCode || !boardEntryId || !boardEntryKey || renameBusy) return;
-    setRenameBusy(true);
     setRenameError(null);
-    try {
-      const resp = await renameGroupEntry(groupCode, boardEntryId, {
-        entry_key: boardEntryKey,
-        nickname: nextName,
-      });
-      const updatedNick =
-        resp.entries.find((e) => e.entry_id === boardEntryId)?.nickname ?? nextName;
-      saveLastPlayerName(updatedNick);
-      savedKeysRef.current.delete(`${groupCode}:you`);
-      savedKeysRef.current.add(`${groupCode}:${updatedNick.toLowerCase()}`);
-      autoSubmittedRef.current = `${groupCode}:${updatedNick}`;
-      setStoredEntries(resp.entries.map((entry) => groupEntryToPlayerEntry(pack, entry)));
-      recordSavedEntryIds(resp.entries);
-      const nextGroupEntries = withSavedGroupBoardEntry(groupEntriesRef.current, groupCode, {
-        entryId: boardEntryId,
-        entryKey: null,
-        nickname: updatedNick,
-      });
-      groupEntriesRef.current = nextGroupEntries;
-      setGroupEntries(nextGroupEntries);
-      setBoardNickname(null);
-      boardNicknameRef.current = null;
-      setBoardEntryId(null);
-      boardEntryIdRef.current = null;
-      setBoardEntryKey(null);
-      boardEntryKeyRef.current = null;
-      setBoardNameDraft("");
-      setSavedEntryIds((prev) => ({ ...prev, [updatedNick.trim().toLowerCase()]: boardEntryId }));
-      setGame((g) => ({
-        ...g,
-        here: g.here.map((p, i) => (i === 0 ? { ...p, name: updatedNick, entryId: boardEntryId } : p)),
-      }));
-      setPublicRefreshTick((t) => t + 1);
-    } catch (err) {
-      setRenameError(readerSafeBoardError(err, "Could not update your name right now."));
-    } finally {
-      setRenameBusy(false);
-    }
-  }, [boardNameDraft, cleanDraftName, groupCode, boardEntryId, boardEntryKey, renameBusy, pack, recordSavedEntryIds]);
+    await commitUnnamedPlayerName(boardNameDraft, {
+      onError: (message) => setRenameError(message),
+    });
+  }, [boardNameDraft, commitUnnamedPlayerName]);
 
   const renameConflictAndSave = useCallback(() => {
     const nextName = cleanDraftName(conflictName);
@@ -3739,8 +4230,16 @@ export default function ChanceGame({
     : !isLegacyPack && game.phase === "results" && isUnnamedSolo
       ? boardEntryId
       : null;
-  const url = (() => {
+  const buildChallengeShareUrl = (senderNameOverride?: string) => {
     if (typeof window === "undefined") return "";
+    const overrideClean = senderNameOverride ? cleanDraftName(senderNameOverride) : "";
+    const hasOverride = overrideClean.length > 0 && overrideClean.toLowerCase() !== "you";
+    const effectivePeople = hasOverride
+      ? people.map((p) => (p.from === "here" && p.name.trim().toLowerCase() === "you" ? { ...p, name: overrideClean } : p))
+      : shareablePeople;
+    const effectiveHashPart = effectivePeople.some((p) => p.from !== "house" && p.guesses.some((g) => g !== null))
+      ? `#${encodeGroup(pack, effectivePeople)}`
+      : "";
     return buildOutgoingShareUrl({
       path: "/guess",
       surface: "game",
@@ -3750,16 +4249,20 @@ export default function ChanceGame({
         c: "invite",
         group: !isLegacyPack && groupCode ? groupCode : undefined,
         day: !isLegacyPack ? pack.id : undefined,
-        n: shareSenderName,
+        n: hasOverride ? overrideClean : shareSenderName,
         e:
           !isLegacyPack && groupCode && typeof shareSenderEntryId === "number" && shareSenderEntryId > 0
             ? String(shareSenderEntryId)
             : undefined,
         s: shareSenderScorePlayer ? String(totalPoints(pack, shareSenderScorePlayer)) : undefined,
       },
-      hash: !isLegacyPack && groupCode && game.phase === "results" ? undefined : hashPart || (isLegacyPack ? `#g=${pack.code}` : undefined),
+      hash:
+        !isLegacyPack && groupCode && game.phase === "results"
+          ? undefined
+          : effectiveHashPart || (isLegacyPack ? `#g=${pack.code}` : undefined),
     });
-  })();
+  };
+  const url = buildChallengeShareUrl();
 
   const boardAdminModeration = useMemo<BoardAdminModerationProps | undefined>(
     () =>
@@ -4145,6 +4648,11 @@ export default function ChanceGame({
         {card.prompt}
       </h2>
       {card.sub && !answered && <p className="mt-1 text-sm font-semibold text-text-secondary">{card.sub}</p>}
+      {card.context && (
+        <p className="mt-1.5 text-sm leading-snug text-text-secondary" data-testid="context">
+          {card.context}
+        </p>
+      )}
     </div>
   );
 
@@ -4261,10 +4769,6 @@ export default function ChanceGame({
               <span data-testid="lock-label">{lockLabel}</span>
             </button>
           </div>
-          <details className="mt-3 rounded-2xl border-2 border-surface-border bg-surface-card px-3 py-2 text-sm text-text-primary">
-            <summary className="min-h-[28px] cursor-pointer font-bold">What is this about?</summary>
-            <p className="mt-1 text-text-secondary">{card.context}</p>
-          </details>
           {earlier.length > 0 && (
             <p className="mt-3 text-center text-sm text-text-secondary">
               {joinNames(earlier)} played this card earlier. You see {earlier.length === 1 ? "that guess" : "those guesses"} after you lock in.
@@ -4373,9 +4877,6 @@ export default function ChanceGame({
                 </li>
               ))}
             </ul>
-            <p className="text-sm leading-snug text-text-secondary" data-testid="context">
-              {card.context}
-            </p>
             {line && (
               <p className="rounded-2xl bg-text-primary px-4 py-3 text-base font-bold leading-snug text-white" data-testid="line" data-rule={line.rule}>
                 {line.text}
@@ -4517,7 +5018,7 @@ export default function ChanceGame({
             </p>
           )}
           {!last && (() => {
-            const chartData = buildChartData(pack, people, board, game.index + 1);
+            const chartData = buildChartData(pack, people, board, game.index + 1, ownEntryIdSet);
             return (
               <div className="space-y-3" data-testid="step-end-graphs">
                 <GameChartsPair
@@ -4547,28 +5048,95 @@ export default function ChanceGame({
   // ---- results -------------------------------------------------------------
 
   const final = standings(pack, board, total);
-  const winners = final.filter((s) => s.place === 1).map((s) => s.entry.name);
+  const firstPlaceEntries = final.filter((s) => s.place === 1).map((s) => s.entry);
+  const winners = firstPlaceEntries.map((e) => e.name);
+  const isOwnResultEntry = (entry: PlayerEntry): boolean => {
+    if (entry.from === "here") return true;
+    const eid = entry.entryId ?? null;
+    return eid !== null && ownEntryIdSet.has(eid);
+  };
+  const winnerLabels = firstPlaceEntries.map((entry) => {
+    if (entry.from === "house") return entry.name;
+    if (isOwnResultEntry(entry) && (entry.name === "You" || /^Player\s+\d+$/i.test(entry.name.trim()))) {
+      return "You";
+    }
+    return entry.name;
+  });
   const coinPoints = totalPoints(pack, coin);
   const report = togetherReport(pack, people);
   const wins = topicWins(pack, people);
   const byStep = stepWins(pack, people);
   const solo = people.length === 1;
   const me = game.here[0];
-  const localMaxPoints = Math.max(0, ...game.here.map((p) => totalPoints(pack, p)));
-  const boardLeaderAhead =
-    !isLegacyPack &&
-    Boolean(
-      publicBoard &&
-        ((Array.isArray(publicBoard.entries) &&
-          publicBoard.entries.some((entry) => !myEntryIds.has(entry.entry_id) && entry.points >= localMaxPoints)) ||
-          (solo && Boolean(publicBoard.me && publicBoard.me.rank > 1))),
-    );
 
-  const { pointSeries, chanceSeries, topPoints } = buildChartData(pack, people, board, total);
+  const { pointSeries, chanceSeries, topPoints } = buildChartData(pack, people, board, total, ownEntryIdSet);
 
   const challengeScore = me
     ? totalPoints(pack, me)
     : game.here.reduce((best, p) => Math.max(best, totalPoints(pack, p)), 0);
+  const pureLuckChanceText = pureLuckBeatSentence(pack, challengeScore);
+
+  const groupHumanEntryIds = new Set<number>();
+  for (const r of stepRows) {
+    if (!r.isHouse && typeof r.entryId === "number" && r.entryId > 0) groupHumanEntryIds.add(r.entryId);
+  }
+  for (const id of myEntryIds) {
+    if (id > 0) groupHumanEntryIds.add(id);
+  }
+
+  const readyPublicBoard =
+    !isLegacyPack &&
+    publicBoard &&
+    typeof publicBoard.total_count === "number" &&
+    Array.isArray(publicBoard.entries)
+      ? publicBoard
+      : null;
+  const dayHumanEntries = readyPublicBoard
+    ? readyPublicBoard.entries.length > 0
+      ? readyPublicBoard.entries
+      : readyPublicBoard.me
+        ? [readyPublicBoard.me]
+        : []
+    : [];
+  const fullDayOverlap = Boolean(
+    readyPublicBoard &&
+      readyPublicBoard.total_count > 1 &&
+      dayHumanEntries.length > 0 &&
+      readyPublicBoard.total_count === dayHumanEntries.length &&
+      dayHumanEntries.every((e) => groupHumanEntryIds.has(e.entry_id)),
+  );
+  const overlapNoun = isToday ? "today" : `on ${dayLabel}`;
+  const fullOverlapRankLine = (() => {
+    if (!fullDayOverlap || !readyPublicBoard) return null;
+    const totalN = readyPublicBoard.total_count;
+    const ownEntries = dayHumanEntries.filter((e) => myEntryIds.has(e.entry_id));
+    if (game.here.length <= 1 && (readyPublicBoard.me || ownEntries.length === 1)) {
+      const meRank = readyPublicBoard.me?.rank ?? ownEntries[0]?.rank;
+      if (typeof meRank === "number") {
+        return `You are ${formatOrdinal(meRank)} of ${totalN} ${overlapNoun}.`;
+      }
+    }
+    if (ownEntries.length > 0) {
+      return `${ownEntries.map((e) => `${e.nickname} is ${formatOrdinal(e.rank)}`).join(", ")} of ${totalN} ${overlapNoun}.`;
+    }
+    return `${totalN} ${totalN === 1 ? "player" : "players"} ${overlapNoun}.`;
+  })();
+  const isOnlyPlayerOnDayBoard = Boolean(
+    readyPublicBoard &&
+      readyPublicBoard.total_count === 1 &&
+      (Boolean(readyPublicBoard.me) || dayHumanEntries.some((e) => myEntryIds.has(e.entry_id))),
+  );
+  const firstToPlayLine = isOnlyPlayerOnDayBoard
+    ? isToday
+      ? "You are the first to play today."
+      : `You were the first on ${dayLabel}.`
+    : null;
+  const everyoneTodayLinkLabel =
+    readyPublicBoard && !isOnlyPlayerOnDayBoard && readyPublicBoard.total_count > 0
+      ? readyPublicBoard.me
+        ? `${formatOrdinal(readyPublicBoard.me.rank)} of ${readyPublicBoard.total_count} ${overlapNoun}`
+        : `See all ${readyPublicBoard.total_count} ${overlapNoun}`
+      : null;
 
   const message = shareMessage(
     game.here.map((p) => ({ name: p.name, points: totalPoints(pack, p) })),
@@ -4577,12 +5145,18 @@ export default function ChanceGame({
     me ? pack.steps.map((info, i) => `${info.name} ${stepScoreLabel(pack, me, i)}`) : [],
   );
 
-  const resultShareText =
-    solo && me
-      ? `I scored ${challengeScore} on Oddly Fun. Can you beat me?`
-      : winners.length === 1
-        ? `${winners[0]} scored ${final[0].points} on Oddly Fun.`
-        : `Play ${dayPossessive} Oddly Fun.`;
+  const hasTypedOwnName =
+    game.here.length !== 1 || cleanDraftName(game.here[0]?.name ?? "").toLowerCase() !== "you";
+  const needsSendNameAsk = game.phase === "results" && !hasTypedOwnName && !sendNameAsked && !loadLastPlayerName();
+  const buildChallengeShareText = () => {
+    if (solo && me) {
+      return `I scored ${challengeScore} on Oddly Fun. Can you beat me?`;
+    }
+    return winners.length === 1
+      ? `${winners[0]} scored ${final[0].points} on Oddly Fun.`
+      : `Play ${dayPossessive} Oddly Fun.`;
+  };
+  const resultShareText = buildChallengeShareText();
 
   const together = report.together;
   const togetherLine =
@@ -4811,20 +5385,6 @@ export default function ChanceGame({
                 : myTotal < senderTotal
                   ? `${senderEntry.name} beat you, ${senderTotal} to ${myTotal}.`
                   : `You and ${senderEntry.name} tied at ${myTotal}.`;
-            const pureLuckSummary =
-              myTotal > coinPoints && senderTotal > coinPoints
-                ? `Both of you beat Pure Luck (${coinPoints}).`
-                : myTotal > coinPoints
-                  ? `You beat Pure Luck (${coinPoints}); ${senderEntry.name} didn't.`
-                  : senderTotal > coinPoints
-                    ? `${senderEntry.name} beat Pure Luck (${coinPoints}); you didn't.`
-                    : myTotal === coinPoints && senderTotal === coinPoints
-                      ? `Pure Luck matched you both at ${coinPoints}.`
-                      : myTotal === coinPoints
-                        ? `You tied Pure Luck (${coinPoints}); ${senderEntry.name} trailed it.`
-                        : senderTotal === coinPoints
-                          ? `${senderEntry.name} tied Pure Luck (${coinPoints}); you trailed it.`
-                          : `Pure Luck (${coinPoints}) beat you both.`;
             return (
               <div className="text-center">
                 {myTotal >= senderTotal && (
@@ -4836,7 +5396,7 @@ export default function ChanceGame({
                   {vsSenderHeadline}
                 </h2>
                 <p className="mt-1 text-base text-text-primary" data-testid="results-totals-line">
-                  {pureLuckSummary}
+                  {pureLuckChanceText}
                 </p>
               </div>
             );
@@ -4844,7 +5404,8 @@ export default function ChanceGame({
           if (solo && me) {
             const myTotal = totalPoints(pack, me);
             const dayMax = packMax(pack);
-            const soloSubject = me.name === "You" ? "You" : me.name;
+            const soloSubject =
+              me.name === "You" || /^Player\s+\d+$/i.test(me.name.trim()) ? "You" : me.name;
             const soloHeadline =
               myTotal > coinPoints
                 ? `${soloSubject} beat Pure Luck.`
@@ -4877,16 +5438,18 @@ export default function ChanceGame({
                 <p className="mt-1 text-base text-text-primary" data-testid="results-totals-line">
                   You {myTotal} of {dayMax}, Pure Luck {coinPoints}. {marginCopy}
                 </p>
+                <p className="mt-1 text-sm text-text-primary" data-testid="results-pure-luck-chance">
+                  {pureLuckChanceText}
+                </p>
               </div>
             );
           }
-          if (boardLeaderAhead) return null;
           return (
             <div className="text-center">
-              {winners.includes(COIN_NAME) ? (
+              {firstPlaceEntries.some((e) => e.from === "house") ? (
                 <div className="flex justify-center">
                   <PureLuckFace
-                    pose={winners.length === 1 && winners[0] === COIN_NAME ? "right" : "idle"}
+                    pose={firstPlaceEntries.length === 1 && firstPlaceEntries[0].from === "house" ? "right" : "idle"}
                     size={56}
                   />
                 </div>
@@ -4896,19 +5459,22 @@ export default function ChanceGame({
                 </div>
               )}
               <h2 className="mt-1 text-3xl font-black text-text-primary" data-testid="winner">
-                {winners.length === 1 && winners[0] === COIN_NAME
+                {firstPlaceEntries.length === 1 && firstPlaceEntries[0].from === "house"
                   ? "Pure Luck wins. Ouch."
-                  : winners.length === 1 && winners[0] === "You"
-                    ? "You win."
-                    : `${joinNames(winners)} ${winners.length === 1 ? "wins" : "tie for first"}.`}
+                  : winnerLabels.length === 1
+                    ? `${winnerLabels[0]} won your group.`
+                    : `${joinNames(winnerLabels)} tied for first in your group.`}
               </h2>
+              <p className="mt-1 text-sm text-text-primary" data-testid="results-pure-luck-chance">
+                {pureLuckChanceText}
+              </p>
             </div>
           );
         })()}
 
         {!isLegacyPack && isToday && (
           <p className="text-center text-sm font-semibold text-text-primary" data-testid="daily-next-cards-note">
-            New cards at midnight Pacific.
+            {hoursUntilNextDailyCards()}
           </p>
         )}
 
@@ -4937,6 +5503,105 @@ export default function ChanceGame({
             shareText={resultShareText}
             canShare={canShare}
             testId="share-panel"
+            shouldAskName={needsSendNameAsk}
+            nameAskOpen={sendNamePromptOpen}
+            onOpenNameAsk={() => {
+              setSendNameDraft(firstNameSuggestion ?? "");
+              setSendNameError(null);
+              setSendNamePromptOpen(true);
+            }}
+            renderNameAsk={({ shareWith }) => {
+              const submitSendName = () => {
+                const nextName = cleanDraftName(sendNameDraft);
+                if (!nextName || nextName.toLowerCase() === "you") {
+                  setSendNameError("Letters, numbers, spaces, periods, apostrophes, and hyphens only.");
+                  return;
+                }
+                const nextUrl = buildChallengeShareUrl(nextName);
+                const nextText = buildChallengeShareText();
+                setSendNamePromptOpen(false);
+                setSendNameError(null);
+                trackGuessResultsTap({
+                  guess_day: pack.id,
+                  tap_target: "send_name_save",
+                  has_group: Boolean(groupCode),
+                  is_legacy_pack: isLegacyPack,
+                });
+                void commitUnnamedPlayerName(nextName, {
+                  optimisticLocal: true,
+                  onError: (msg) => setRenameError(msg),
+                });
+                shareWith(nextUrl, nextText);
+              };
+              return (
+                <div
+                  className="mt-2 rounded-2xl border-2 border-surface-border bg-surface-elevated p-3"
+                  data-testid="send-name-ask"
+                >
+                  <p className="text-sm font-black text-text-primary" data-testid="send-name-heading">
+                    What should we call you?
+                  </p>
+                  <p className="mt-0.5 text-xs text-text-secondary">
+                    Your friend sees this on the invite and the group board.
+                  </p>
+                  <input
+                    value={sendNameDraft}
+                    onChange={(e) => {
+                      setSendNameDraft(e.target.value);
+                      if (sendNameError) setSendNameError(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") submitSendName();
+                    }}
+                    maxLength={12}
+                    autoComplete="given-name"
+                    aria-label="Your name"
+                    placeholder="Your name"
+                    data-testid="send-name-input"
+                    className="mt-2 min-h-[44px] w-full rounded-2xl border-2 border-surface-border bg-surface-card px-3 text-sm font-bold text-text-primary placeholder:text-text-muted"
+                  />
+                  {(sendNameDraft.trim().length > 0 && !isAllowedNicknameChars(sendNameDraft)) || sendNameError ? (
+                    <p className="mt-1 text-xs font-semibold text-accent-danger" role="alert" data-testid="send-name-error">
+                      {sendNameError ?? "Letters, numbers, spaces, periods, apostrophes, and hyphens only."}
+                    </p>
+                  ) : null}
+                  <div className="mt-2 flex gap-2">
+                    <button
+                      type="button"
+                      data-testid="send-name-save"
+                      disabled={
+                        !cleanDraftName(sendNameDraft) ||
+                        cleanDraftName(sendNameDraft).toLowerCase() === "you"
+                      }
+                      onClick={submitSendName}
+                      className="min-h-[44px] flex-1 rounded-2xl bg-text-primary px-4 text-sm font-black text-surface-deep disabled:opacity-40"
+                    >
+                      Save and send
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="send-name-skip"
+                      onClick={() => {
+                        markSendNameAskAnswered();
+                        setSendNameAsked(true);
+                        setSendNamePromptOpen(false);
+                        setSendNameError(null);
+                        trackGuessResultsTap({
+                          guess_day: pack.id,
+                          tap_target: "send_name_skip",
+                          has_group: Boolean(groupCode),
+                          is_legacy_pack: isLegacyPack,
+                        });
+                        shareWith();
+                      }}
+                      className="min-h-[44px] rounded-2xl border-2 border-surface-border bg-surface-card px-4 text-sm font-bold text-text-primary hover:bg-surface-elevated active:opacity-80"
+                    >
+                      Skip
+                    </button>
+                  </div>
+                </div>
+              );
+            }}
             onShared={(method) => {
               setChecklistDoneState(saveChecklistDone(pack.id, { challenge: true }));
               acceptReturnAsk("challenge");
@@ -4957,10 +5622,14 @@ export default function ChanceGame({
             {boardContextLine}
           </p>
         )}
-        {!isLegacyPack && auth?.isAuthenticated && accountStreak > 0 && (
-          <p className="px-1 text-xs font-bold text-text-secondary" data-testid="account-daily-streak">
-            {accountStreak === 1 ? "1-day streak on your account." : `${accountStreak}-day streak on your account.`}
-          </p>
+        {!isLegacyPack && (auth?.isLoading ? rememberedSignedIn : Boolean(auth?.isAuthenticated)) && (
+          <div className="flex h-[20px] items-center px-1" data-testid="account-streak-slot">
+            {auth?.isAuthenticated && accountStreak > 0 && (
+              <p className="text-xs font-bold text-text-secondary" data-testid="account-daily-streak">
+                {accountStreak === 1 ? "1-day streak on your account." : `${accountStreak}-day streak on your account.`}
+              </p>
+            )}
+          </div>
         )}
         {!isLegacyPack && auth?.isAuthenticated && dailyAccountSyncPending && (
           <button
@@ -4980,6 +5649,43 @@ export default function ChanceGame({
           adminModeration={boardAdminModeration}
           boardReport={boardReport}
         />
+
+        {!isLegacyPack && (
+          <div className="flex min-h-[44px] items-center px-1" data-testid="day-rank-slot">
+            {fullOverlapRankLine ? (
+              <p className="text-sm font-semibold text-text-primary" data-testid="group-day-rank-line">
+                {fullOverlapRankLine}
+              </p>
+            ) : firstToPlayLine ? (
+              <p className="text-sm font-semibold text-text-primary" data-testid="first-to-play-today">
+                {firstToPlayLine}
+              </p>
+            ) : everyoneTodayLinkLabel ? (
+              <button
+                type="button"
+                data-testid="everyone-today-link"
+                onClick={() => {
+                  trackGuessResultsTap({
+                    guess_day: pack.id,
+                    tap_target: "jump_everyone_today",
+                    has_group: Boolean(groupCode),
+                    is_legacy_pack: isLegacyPack,
+                  });
+                  setDetailsOpen(true);
+                  setTimeout(() => {
+                    const targetEl = everyoneTodayRef.current;
+                    if (targetEl && typeof targetEl.scrollIntoView === "function") {
+                      targetEl.scrollIntoView({ behavior: "smooth", block: "start" });
+                    }
+                  }, 40);
+                }}
+                className="inline-flex min-h-[44px] items-center text-sm font-bold text-text-primary underline underline-offset-4 active:opacity-70"
+              >
+                {everyoneTodayLinkLabel}
+              </button>
+            ) : null}
+          </div>
+        )}
 
         {!isLegacyPack && isUnnamedSolo && boardNickname && groupCode && boardEntryId && boardEntryKey && (
           <section className={PANEL} data-testid="unnamed-board-rename">
@@ -5032,49 +5738,99 @@ export default function ChanceGame({
           </section>
         )}
 
-        {!isLegacyPack && (
-          <>
-            <ScoreCurveCard
-              scoreCurve={publicBoard?.score_curve}
-              dayPossessive={dayPossessive}
-              playerScore={challengeScore}
-              excludedOwnScore={publicBoard?.me?.points ?? null}
-            />
-            {manualChallengeLink && returnSelfForecast !== "yes" && <ManualChallengeLink url={manualChallengeLink} />}
-            <PublicBoardPanel
-              pack={pack}
-              isToday={isToday}
-              board={publicBoard}
-              loading={publicBoardLoading}
-              error={publicBoardError}
-              myEntryIds={myEntryIds}
-              primaryEntryId={primaryEntryId}
-              herePlayerCount={game.here.length}
-              onPageChange={(nextPage) => setPublicPage(nextPage)}
-              onRetry={() => setPublicRefreshTick((t) => t + 1)}
-              onSendChallenge={() => {
-                void handleSendChallenge();
-              }}
-              challengeCopied={checklistLinkCopied}
-              checklistOpen={
-                effectiveReturnStage === "first_session" &&
-                returnSelfForecast === "yes"
-              }
-              adminModeration={boardAdminModeration}
-              boardReport={boardReport}
-            />
-          </>
+        {!isLegacyPack && manualChallengeLink && returnSelfForecast !== "yes" && (
+          <ManualChallengeLink url={manualChallengeLink} />
         )}
 
-        {!isLegacyPack &&
-          SHOW_WEBSITE_GET_APP_ROW &&
-          isAppleDevice &&
-          !(effectiveReturnStage === "first_session" && returnSelfForecast === "yes") && (
-            <GetAppAskCard
-              done={Boolean(checklistDoneState.getApp)}
-              onGetApp={() => handleGetAppTap("results_card")}
-            />
-          )}
+        <YourCardsPanel
+          pack={pack}
+          me={me}
+          cardVotes={cardVotes}
+          cardDownReasons={cardDownReasons}
+          dismissedDownCards={dismissedDownCards}
+          hasGroup={Boolean(groupCode)}
+          isLegacyPack={isLegacyPack}
+          footer={!isLegacyPack ? <RatingDeliveryStatus day={pack.id} /> : null}
+          onRateCard={(cardId, cardIndex, vote) => {
+            submitRating(cardId, "card", vote);
+            if (vote === "up") {
+              setGame((g) => ({
+                ...g,
+                here: g.here.map((p, idx) =>
+                  idx === 0 ? { ...p, good: p.good.map((v, k) => (k === cardIndex ? true : v)) } : p,
+                ),
+              }));
+            }
+          }}
+          onRateDownReason={(cardId, _cardIndex, reason) => {
+            submitDownReason(cardId, reason);
+          }}
+        />
+
+        {(() => {
+          const signedOutAskBlockedByReminder = Boolean(
+            !isLegacyPack &&
+              showDailyEmailReminder &&
+              effectiveReturnStage === "first_session" &&
+              returnSelfForecast === "yes",
+          );
+          return (
+            <div data-testid={isLegacyPack ? undefined : "you-over-time-slot"}>
+              <SignedInStatsPanel
+                isAuthenticated={Boolean(auth?.isAuthenticated)}
+                authLoading={Boolean(
+                  auth?.isAuthAvailable &&
+                    auth.isLoading &&
+                    !isLegacyPack &&
+                    !signedOutAskBlockedByReminder,
+                )}
+                rememberedSignedIn={rememberedSignedIn}
+                statsDisabled={isLegacyPack}
+                stats={myStats}
+                loading={myStatsLoading}
+                error={myStatsError}
+                onRetry={() => void refreshMyStats()}
+                signedOutAsk={{
+                  visible: Boolean(
+                    auth &&
+                      auth.isAuthAvailable &&
+                      !auth.isAuthenticated &&
+                      !signedOutAskBlockedByReminder &&
+                      (!auth.isLoading || (!rememberedSignedIn && !isLegacyPack)),
+                  ),
+                  dayPossessive: isLegacyPack ? "this game's" : isToday ? "today's" : dayPossessive,
+                  authError: auth?.authError ?? null,
+                  onApple: () => {
+                    acceptReturnAsk("account");
+                    void auth?.signInWithApple();
+                  },
+                  onGoogle: () => {
+                    acceptReturnAsk("account");
+                    void auth?.signInWithGoogle();
+                  },
+                }}
+              />
+            </div>
+          );
+        })()}
+
+        {!isLegacyPack && SHOW_WEBSITE_GET_APP_ROW && (
+          <ComeBackAskCard
+            done={
+              Boolean(checklistDoneState.getApp) ||
+              (notifyChannelState.status === "answered" &&
+                notifyChannelState.answer === "app_notification" &&
+                notifyChannelState.day === pack.id)
+            }
+            notifyAnswer={effectiveComeBackAskAnswer(notifyChannelState, pack.id)}
+            onGetApp={() => {
+              handleGetAppTap("results_card");
+              answerNotifyChannel("app_notification");
+            }}
+            onEmailInstead={() => answerNotifyChannel("email")}
+            onNoThanks={() => answerNotifyChannel("dont")}
+          />
+        )}
 
         {!isLegacyPack && effectiveReturnStage === "first_session" && (
           <ReturnForecastCard
@@ -5092,7 +5848,7 @@ export default function ChanceGame({
                   challengeCopied={checklistLinkCopied}
                   manualLink={manualChallengeLink}
                   getAppDone={Boolean(checklistDoneState.getApp)}
-                  showGetAppRow={SHOW_WEBSITE_GET_APP_ROW && isAppleDevice}
+                  showGetAppRow={false}
                   showDailyEmailReminder={showDailyEmailReminder}
                   reminderStatus={reminderStatus}
                   reminderError={reminderError}
@@ -5138,16 +5894,29 @@ export default function ChanceGame({
           />
         )}
 
-        <ResultsMoreWaysPanel
-          onBeforeSignIn={() => acceptReturnAsk("account")}
-          dayPossessive={isToday ? "today's" : isLegacyPack ? "this game's" : dayPossessive}
-          hideSignInAsk={
-            showDailyEmailReminder &&
-            !isLegacyPack &&
-            effectiveReturnStage === "first_session" &&
-            returnSelfForecast === "yes"
-          }
-        />
+        <ResultsMoreWaysPanel />
+
+        <section className={PANEL} data-testid="what-bain-luck-is">
+          <div className="text-sm font-black text-text-primary">Every card was a live number</div>
+          <p className="mt-1 text-sm text-text-primary">
+            Bain Luck shows what the world thinks will happen, as one clear percentage. Nothing to bet, nothing to buy.
+          </p>
+          <a
+            href="/discover"
+            data-testid="results-discover-link"
+            onClick={() =>
+              trackGuessResultsTap({
+                guess_day: pack.id,
+                tap_target: "open_discover",
+                has_group: Boolean(groupCode),
+                is_legacy_pack: isLegacyPack,
+              })
+            }
+            className="mt-2 inline-flex min-h-[44px] items-center text-sm font-bold text-text-primary underline underline-offset-4 active:opacity-70"
+          >
+            See what is moving today
+          </a>
+        </section>
 
         <section className={PANEL} data-testid="fun-vote">
           <div className="text-sm font-black text-text-primary">Which step was the most fun?</div>
@@ -5175,12 +5944,7 @@ export default function ChanceGame({
           )}
         </section>
 
-        {checkInState.status !== "skipped" &&
-          !(
-            dailyCheckIn.topic === "notify_channel" &&
-            checkInState.status === "answered" &&
-            checkInState.answer === "dont"
-          ) && (
+        {checkInState.status !== "skipped" && (
           <section className={PANEL} data-testid="daily-check-in">
             <div className="flex items-start justify-between gap-2">
               <div className="text-sm font-black text-text-primary">{dailyCheckInPrompt(dailyCheckIn, isToday)}</div>
@@ -5198,33 +5962,6 @@ export default function ChanceGame({
             <div className={`mt-2 grid gap-2 ${dailyCheckIn.options.length === 2 ? "grid-cols-2" : "grid-cols-3"}`}>
               {dailyCheckIn.options.map((opt) => {
                 const selected = checkInState.status === "answered" && checkInState.answer === opt.value;
-                const optionClassName = `flex min-h-[48px] items-center justify-center rounded-2xl border-2 px-2 text-center text-sm font-black transition-transform ${
-                  selected
-                    ? "border-text-primary bg-text-primary text-white"
-                    : checkInState.status === "answered"
-                      ? "border-surface-border bg-surface-card text-text-muted opacity-60"
-                      : "border-surface-border bg-surface-card text-text-primary active:scale-95"
-                }`;
-                if (
-                  dailyCheckIn.topic === "notify_channel" &&
-                  opt.value === "app_notification" &&
-                  checkInState.status === "open"
-                ) {
-                  return (
-                    <a
-                      key={opt.value}
-                      href={appStoreCampaignUrl(APP_STORE_CAMPAIGNS.gameGetTheApp)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      aria-pressed={selected}
-                      onClick={() => answerDailyCheckIn(opt.value)}
-                      data-testid={`daily-check-in-${opt.value}`}
-                      className={optionClassName}
-                    >
-                      {opt.label}
-                    </a>
-                  );
-                }
                 return (
                   <button
                     key={opt.value}
@@ -5233,7 +5970,13 @@ export default function ChanceGame({
                     disabled={checkInState.status !== "open"}
                     onClick={() => answerDailyCheckIn(opt.value)}
                     data-testid={`daily-check-in-${opt.value}`}
-                    className={optionClassName}
+                    className={`flex min-h-[48px] items-center justify-center rounded-2xl border-2 px-2 text-center text-sm font-black transition-transform ${
+                      selected
+                        ? "border-text-primary bg-text-primary text-white"
+                        : checkInState.status === "answered"
+                          ? "border-surface-border bg-surface-card text-text-muted opacity-60"
+                          : "border-surface-border bg-surface-card text-text-primary active:scale-95"
+                    }`}
                   >
                     {opt.label}
                   </button>
@@ -5242,117 +5985,148 @@ export default function ChanceGame({
             </div>
             <p className="mt-2 text-sm text-text-secondary" data-testid="daily-check-in-note">
               {checkInState.status === "answered"
-                ? dailyCheckIn.topic === "notify_channel" && checkInState.answer === "email"
-                  ? "Email is not ready yet."
-                  : isToday
-                    ? "Thanks — noted for today."
-                    : "Thanks — noted."
+                ? isToday
+                  ? "Thanks — noted for today."
+                  : "Thanks — noted."
                 : "One quick tap, optional."}
             </p>
           </section>
         )}
-
-        {!solo && (
-          <section className={PANEL} data-testid="step-wins">
-            <div className="text-sm font-black text-text-primary">Who won each step</div>
-            <ul className="mt-2 space-y-1.5">
-              {byStep.map((w) => (
-                <li key={w.step} className="flex items-start gap-2">
-                  <span className="rounded-full bg-text-primary px-2.5 py-1 text-xs font-black uppercase tracking-wide text-white">
-                    {pack.steps[w.step].name}
-                  </span>
-                  <span className="min-w-0 flex-1 text-sm font-bold leading-snug text-text-primary">
-                    {w.names.length === 0 ? "Nobody scored" : joinNames(w.names)}
-                  </span>
-                  {w.names.length > 0 && <span className="shrink-0 text-sm tabular-nums text-text-secondary">{w.points} points</span>}
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
-
-        <section className={PANEL} data-testid="topic-wins">
-          <div className="text-sm font-black text-text-primary">{solo ? "Where you did best" : "Who won what"}</div>
-          <ul className="mt-2 space-y-1.5">
-            {wins
-              .slice()
-              .sort((a, b) => b.average - a.average)
-              .map((w) => (
-                <li key={w.topic} className="flex items-start gap-2">
-                  <span className={`rounded-full px-2.5 py-1 text-xs font-black uppercase tracking-wide ${tintFor(w.topic).chip}`}>{w.topic}</span>
-                  <span className="min-w-0 flex-1 text-sm font-bold leading-snug text-text-primary">
-                    {solo ? `${Math.max(0, w.average).toFixed(1)} a card` : w.names.length === 0 ? "Nobody scored" : joinNames(w.names)}
-                  </span>
-                  {!solo && w.names.length > 0 && <span className="shrink-0 text-sm tabular-nums text-text-secondary">{w.average.toFixed(1)} a card</span>}
-                </li>
-              ))}
-          </ul>
-        </section>
-
-        {!solo && (
-          <section className={PANEL} data-testid="together">
-            <div className="text-sm font-black text-text-primary">All of you against Pure Luck</div>
-            <p className="mt-1 text-sm text-text-primary">{togetherLine}</p>
-            <p className="mt-1 text-sm text-text-primary">{coinLine}</p>
-            {withoutLine && (
-              <p className="mt-1 text-sm font-bold text-text-primary" data-testid="without">
-                {withoutLine}
-              </p>
-            )}
-            <p className="mt-2 text-sm text-text-secondary">
-              &quot;Together&quot; is your most common tap and your average slider on every card, scored as one more player.
-            </p>
-          </section>
-        )}
-
-        <GameChartsPair
-          pointSeries={pointSeries}
-          chanceSeries={chanceSeries}
-          topPoints={topPoints}
-          roundAt={pack.perRound}
-          showChance={board.length > 1}
-        />
-
-        {!isLegacyPack && <RatingDeliveryStatus day={pack.id} />}
-        <section className={PANEL} data-testid="good-cards">
-          <div className="text-sm font-black text-text-primary">Which of these were good? Tap any you liked.</div>
-          <div className="mt-2 flex flex-wrap gap-2">
-            {pack.cards.map((c, i) => {
-              const savedVote = cardVotes[voteKey(c.id, "card")] ?? loadCardVote(pack.id, c.id, "card");
-              const on = savedVote === "up" || (savedVote === null && me?.good[i] === true);
-              return (
-                <button
-                  key={c.id}
-                  type="button"
-                  aria-pressed={on}
-                  data-testid={`good-card-${c.id}`}
-                  onClick={() => {
-                    // Saved card votes are one-way; once a card has a vote, never clear its liked state or imply an un-vote.
-                    if (on || savedVote !== null) return;
-                    submitRating(c.id, "card", "up");
-                    setGame((g) => ({
-                      ...g,
-                      here: g.here.map((p, idx) =>
-                        idx === 0 ? { ...p, good: p.good.map((v, k) => (k === i ? true : v)) } : p,
-                      ),
-                    }));
-                  }}
-                  className={`min-h-[44px] rounded-2xl border-2 px-3 text-left text-sm font-bold active:scale-95 ${
-                    on ? "border-text-primary bg-text-primary text-white" : "border-surface-border bg-surface-card text-text-primary"
-                  }`}
-                >
-                  <span aria-hidden="true">{c.emoji}</span> {c.short}
-                </button>
-              );
-            })}
-          </div>
-        </section>
 
         {(isToday || isLegacyPack) && (
           <button type="button" className={QUIET} onClick={playAgain} data-testid="again-button">
             {isDesktop ? "Someone else's turn" : "Someone else's turn on this phone"}
           </button>
         )}
+
+        <details
+          open={detailsOpen}
+          onToggle={(e) => setDetailsOpen(e.currentTarget.open)}
+          className="space-y-4"
+          data-testid="results-more-details"
+        >
+          <summary
+            data-testid="results-more-details-toggle"
+            onClick={() => {
+              if (!detailsOpen) {
+                trackGuessResultsTap({
+                  guess_day: pack.id,
+                  tap_target: "open_more_details",
+                  has_group: Boolean(groupCode),
+                  is_legacy_pack: isLegacyPack,
+                });
+              }
+            }}
+            className="flex min-h-[48px] cursor-pointer list-none items-center justify-between rounded-3xl border-2 border-surface-border bg-surface-card px-4 py-3 text-sm font-black text-text-primary active:scale-[0.99]"
+          >
+            <span>More details</span>
+            <span className="text-xs font-bold text-text-secondary">
+              {detailsOpen ? "Hide" : "Charts, curve, and everyone"}
+            </span>
+          </summary>
+          <div className="space-y-4 pt-1">
+            {!solo && (
+              <section className={PANEL} data-testid="step-wins">
+                <div className="text-sm font-black text-text-primary">Who won each step</div>
+                <ul className="mt-2 space-y-1.5">
+                  {byStep.map((w) => (
+                    <li key={w.step} className="flex items-start gap-2">
+                      <span className="rounded-full bg-text-primary px-2.5 py-1 text-xs font-black uppercase tracking-wide text-white">
+                        {pack.steps[w.step].name}
+                      </span>
+                      <span className="min-w-0 flex-1 text-sm font-bold leading-snug text-text-primary">
+                        {w.names.length === 0 ? "Nobody scored" : joinNames(w.names)}
+                      </span>
+                      {w.names.length > 0 && <span className="shrink-0 text-sm tabular-nums text-text-secondary">{w.points} points</span>}
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+
+            <section className={PANEL} data-testid="topic-wins">
+              <div className="text-sm font-black text-text-primary">{solo ? "Where you did best" : "Who won what"}</div>
+              <ul className="mt-2 space-y-1.5">
+                {wins
+                  .slice()
+                  .sort((a, b) => b.average - a.average)
+                  .map((w) => (
+                    <li key={w.topic} className="flex items-start gap-2">
+                      <span className={`rounded-full px-2.5 py-1 text-xs font-black uppercase tracking-wide ${tintFor(w.topic).chip}`}>{w.topic}</span>
+                      <span className="min-w-0 flex-1 text-sm font-bold leading-snug text-text-primary">
+                        {solo ? `${Math.round(Math.max(0, w.average))} a card` : w.names.length === 0 ? "Nobody scored" : joinNames(w.names)}
+                      </span>
+                      {!solo && w.names.length > 0 && (
+                        <span className="shrink-0 text-sm tabular-nums text-text-secondary">{Math.round(w.average)} a card</span>
+                      )}
+                    </li>
+                  ))}
+              </ul>
+            </section>
+
+            {!solo && (
+              <section className={PANEL} data-testid="together">
+                <div className="text-sm font-black text-text-primary">All of you against Pure Luck</div>
+                <p className="mt-1 text-sm text-text-primary">{togetherLine}</p>
+                <p className="mt-1 text-sm text-text-primary">{coinLine}</p>
+                {withoutLine && (
+                  <p className="mt-1 text-sm font-bold text-text-primary" data-testid="without">
+                    {withoutLine}
+                  </p>
+                )}
+                <p className="mt-2 text-sm text-text-secondary">
+                  &quot;Together&quot; is your most common tap and your average slider on every card, scored as one more player.
+                </p>
+              </section>
+            )}
+
+            <GameChartsPair
+              pointSeries={pointSeries}
+              chanceSeries={chanceSeries}
+              topPoints={topPoints}
+              roundAt={pack.perRound}
+              showChance={board.length > 1}
+            />
+
+            {!isLegacyPack && (
+              <ScoreCurveCard
+                scoreCurve={publicBoard?.score_curve}
+                dayPossessive={dayPossessive}
+                playerScore={challengeScore}
+                excludedOwnScore={publicBoard?.me?.points ?? null}
+              />
+            )}
+
+            {!isLegacyPack && !fullDayOverlap && (
+              <div ref={everyoneTodayRef} id="everyone-today">
+                <PublicBoardPanel
+                  pack={pack}
+                  isToday={isToday}
+                  board={publicBoard}
+                  loading={publicBoardLoading}
+                  error={publicBoardError}
+                  myEntryIds={myEntryIds}
+                  primaryEntryId={primaryEntryId}
+                  herePlayerCount={game.here.length}
+                  onPageChange={(nextPage) => setPublicPage(nextPage)}
+                  onRetry={() => setPublicRefreshTick((t) => t + 1)}
+                  onSendChallenge={() => {
+                    void handleSendChallenge();
+                  }}
+                  challengeCopied={checklistLinkCopied}
+                  checklistOpen={
+                    effectiveReturnStage === "first_session" &&
+                    returnSelfForecast === "yes"
+                  }
+                  adminModeration={boardAdminModeration}
+                  boardReport={boardReport}
+                  groupEntryIds={groupHumanEntryIds}
+                />
+              </div>
+            )}
+          </div>
+        </details>
+
         <p className="pb-6 text-center text-sm text-text-secondary">Numbers as of {pack.asOf}.</p>
       </div>
     </div>

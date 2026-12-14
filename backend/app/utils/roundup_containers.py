@@ -13,6 +13,7 @@ definition so moving from code to data is a storage change, not a shape change.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import copy
 import inspect
 import json
@@ -2695,6 +2696,18 @@ async def _singleflight_roundup_build(
     return copy.deepcopy(fi), copy.deepcopy(cp)
 
 
+_OMIT_CONTAINER_PAYLOAD_COPY: contextvars.ContextVar[bool] = (
+    contextvars.ContextVar("roundup_omit_container_payload_copy", default=False)
+)
+
+
+def _copy_roundup_hit(fi: Any, cp: Any) -> tuple[Any, Any]:
+    """Copy a cached roundup result, omitting deep copy of ``cp`` when only presence is checked."""
+    if _OMIT_CONTAINER_PAYLOAD_COPY.get():
+        return copy.deepcopy(fi), ({} if cp is not None else None)
+    return copy.deepcopy(fi), copy.deepcopy(cp)
+
+
 async def evaluate_roundup_producer(
     producer: RoundupProducer,
     db: Any,
@@ -2824,7 +2837,7 @@ async def evaluate_roundup_producer(
                     local_timeout_cooldown = cached
                 else:
                     _record_roundup_live_origin(cached[0], producer.slug, cached[2])
-                    return copy.deepcopy(cached[1]), copy.deepcopy(cached[2])
+                    return _copy_roundup_hit(cached[1], cached[2])
             is_local_nts_cached = bool(is_local_nts and cached[2] is not None)
             if (
                 allow_stale
@@ -2932,7 +2945,7 @@ async def evaluate_roundup_producer(
                             elif fi is not None:
                                 _roundup_settled_retired_local.pop(cache_key, None)
                             _record_roundup_live_origin(built_at, producer.slug, cp)
-                            return copy.deepcopy(fi), copy.deepcopy(cp)
+                            return _copy_roundup_hit(fi, cp)
                         if allow_stale and cooldown_superseded:
                             if (fi is None and not (is_sr and cp is not None)) or cp is None:
                                 if (
@@ -2964,7 +2977,7 @@ async def evaluate_roundup_producer(
                                     _record_roundup_live_origin(
                                         built_at, producer.slug, cp
                                     )
-                                    return copy.deepcopy(fi), copy.deepcopy(cp)
+                                    return _copy_roundup_hit(fi, cp)
                         elif swr_limit is not None and cooldown_superseded:
                             if (fi is None and not (is_sr and cp is not None)) or cp is None:
                                 if (
@@ -2997,8 +3010,8 @@ async def evaluate_roundup_producer(
             _record_roundup_live_origin(
                 local_stale_fallback[0], producer.slug, local_stale_fallback[2]
             )
-            return copy.deepcopy(local_stale_fallback[1]), copy.deepcopy(
-                local_stale_fallback[2]
+            return _copy_roundup_hit(
+                local_stale_fallback[1], local_stale_fallback[2]
             )
         swr_entry = chosen_swr or local_swr_fallback
         if swr_entry is not None:
@@ -3012,7 +3025,7 @@ async def evaluate_roundup_producer(
                     licences_registry=licences_registry,
                     licences_path=licences_path,
                 )
-            return copy.deepcopy(swr_entry[1]), copy.deepcopy(swr_entry[2])
+            return _copy_roundup_hit(swr_entry[1], swr_entry[2])
         if local_timeout_cooldown is not None:
             return None, None
 
@@ -3259,6 +3272,9 @@ async def evaluate_roundup_producer(
     if outcome_meta is not None and isinstance(meta_out, Mapping):
         outcome_meta.update(meta_out)
     return fi_out, cp_out
+
+
+_DEFAULT_EVALUATE_ROUNDUP_PRODUCER = evaluate_roundup_producer
 
 
 def _strip_parent_from_payload(out: dict[str, Any]) -> None:
@@ -3836,78 +3852,136 @@ async def filter_available_read_time_roundups(
     index = _roundup_producer_index()
     if not index:
         return items
+
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    is_async_db = isinstance(db, AsyncSession)
+    can_prefetch = evaluate_roundup_producer is _DEFAULT_EVALUATE_ROUNDUP_PRODUCER and is_async_db
+    matched_producers: dict[str, RoundupProducer] = {}
+    for item in items:
+        if not isinstance(item, Mapping):
+            continue
+        producer = _match_roundup_producer_for_card(item, index)
+        if producer is not None and is_read_time_roundup_producer(producer):
+            matched_producers.setdefault(producer.slug, producer)
+    if not matched_producers:
+        return items
+
+    prefetched_shared_map: dict[str, Any] = {}
+    prefetched_ok = False
+    if can_prefetch:
+        ts_now, _ = _normalize_roundup_now(now)
+        redis_slugs: list[str] = []
+        for slug, producer in matched_producers.items():
+            rule_cfg = producer.rule if isinstance(producer.rule, Mapping) else {}
+            if rule_cfg.get("cache") == "none" or rule_cfg.get("producer") == "yardstick_pair":
+                continue
+            cached = _roundup_local_cache.get((slug, "live"))
+            if cached is not None:
+                local_ttl = _roundup_cache_ttl_seconds(slug, cached[2])
+                if (ts_now - cached[0]) < local_ttl and (cached[1] is not None or cached[2] is not None):
+                    continue
+            redis_slugs.append(slug)
+        if redis_slugs:
+            try:
+                from app.utils.request_cache import bounded_redis_call, get_shared_async_redis
+
+                client = await get_shared_async_redis()
+                if len(redis_slugs) == 1:
+                    res = await bounded_redis_call(
+                        lambda: client.get(_redis_cache_key(redis_slugs[0]))
+                    )
+                    if res.is_ok:
+                        prefetched_ok = True
+                        prefetched_shared_map[redis_slugs[0]] = res.value
+                else:
+                    redis_keys = [_redis_cache_key(s) for s in redis_slugs]
+                    res = await bounded_redis_call(lambda: client.mget(redis_keys))
+                    if res.is_ok and isinstance(res.value, (list, tuple)) and len(res.value) == len(redis_slugs):
+                        prefetched_ok = True
+                        prefetched_shared_map = dict(zip(redis_slugs, res.value))
+            except Exception:  # noqa: BLE001 — fall back to per-producer path
+                prefetched_ok = False
+                prefetched_shared_map = {}
+
     verdicts: dict[str, Any] = {}
     out_items: list[dict[str, Any]] = []
     changed = False
-    for item in items:
-        if not isinstance(item, Mapping):
-            out_items.append(item)
-            continue
-        producer = _match_roundup_producer_for_card(item, index)
-        if producer is None or not is_read_time_roundup_producer(producer):
-            out_items.append(item)
-            continue
-        verdict = verdicts.get(producer.slug)
-        if verdict is None:
-            try:
-                fresh_item, fresh_payload = await asyncio.wait_for(
-                    evaluate_roundup_producer(
-                        producer,
-                        db,
-                        now=now,
-                        stale_while_revalidate_seconds=ROUNDUP_PAGE_SWR_MAX_AGE_S,
-                    ),
-                    timeout=ROUNDUP_PRODUCER_TIMEOUT_SECONDS,
-                )
-                verdict = (
-                    fresh_item
-                    if fresh_item is not None and fresh_payload is not None
-                    else False
-                )
-            except asyncio.TimeoutError:
-                if hasattr(db, "rollback") and callable(db.rollback):
-                    try:
-                        await db.rollback()
-                    except Exception:  # noqa: BLE001
-                        logger.debug(
-                            "roundup_containers: rollback after read-time verdict timeout failed for %s",
-                            producer.slug,
-                        )
-                logger.warning(
-                    "Discover read-time container check timed out for %s; hiding card",
-                    producer.slug,
-                )
-                verdict = False
-            except Exception:  # noqa: BLE001
-                if hasattr(db, "rollback") and callable(db.rollback):
-                    try:
-                        await db.rollback()
-                    except Exception:  # noqa: BLE001
-                        logger.debug(
-                            "roundup_containers: rollback after read-time verdict error failed for %s",
-                            producer.slug,
-                        )
-                logger.warning(
-                    "Discover read-time container check errored for %s; hiding card",
-                    producer.slug,
-                    exc_info=True,
-                )
-                verdict = False
-            verdicts[producer.slug] = verdict
-        if verdict is False:
-            changed = True
-            continue
-        assert isinstance(verdict, Mapping)
-        if verdict.get("data") is not None and item.get("data") != verdict.get("data"):
-            merged = dict(item)
-            merged["data"] = copy.deepcopy(verdict["data"])
-            if "headline" in verdict and verdict["headline"]:
-                merged["headline"] = verdict["headline"]
-            out_items.append(merged)
-            changed = True
-        else:
-            out_items.append(item)
-    return out_items if changed else items
+    _omit_token = _OMIT_CONTAINER_PAYLOAD_COPY.set(True)
+    try:
+        for item in items:
+            if not isinstance(item, Mapping):
+                out_items.append(item)
+                continue
+            producer = _match_roundup_producer_for_card(item, index)
+            if producer is None or not is_read_time_roundup_producer(producer):
+                out_items.append(item)
+                continue
+            verdict = verdicts.get(producer.slug)
+            if verdict is None:
+                try:
+                    eval_kwargs: dict[str, Any] = {
+                        "now": now,
+                        "stale_while_revalidate_seconds": ROUNDUP_PAGE_SWR_MAX_AGE_S,
+                    }
+                    if can_prefetch and prefetched_ok and producer.slug in prefetched_shared_map:
+                        eval_kwargs["prefetched_shared"] = prefetched_shared_map[producer.slug]
+                        eval_kwargs["shared_read_ok"] = True
+                    fresh_item, fresh_payload = await asyncio.wait_for(
+                        evaluate_roundup_producer(producer, db, **eval_kwargs),
+                        timeout=ROUNDUP_PRODUCER_TIMEOUT_SECONDS,
+                    )
+                    verdict = (
+                        fresh_item
+                        if fresh_item is not None and fresh_payload is not None
+                        else False
+                    )
+                except asyncio.TimeoutError:
+                    if hasattr(db, "rollback") and callable(db.rollback):
+                        try:
+                            await db.rollback()
+                        except Exception:  # noqa: BLE001
+                            logger.debug(
+                                "roundup_containers: rollback after read-time verdict timeout failed for %s",
+                                producer.slug,
+                            )
+                    logger.warning(
+                        "Discover read-time container check timed out for %s; hiding card",
+                        producer.slug,
+                    )
+                    verdict = False
+                except Exception:  # noqa: BLE001
+                    if hasattr(db, "rollback") and callable(db.rollback):
+                        try:
+                            await db.rollback()
+                        except Exception:  # noqa: BLE001
+                            logger.debug(
+                                "roundup_containers: rollback after read-time verdict error failed for %s",
+                                producer.slug,
+                            )
+                    logger.warning(
+                        "Discover read-time container check errored for %s; hiding card",
+                        producer.slug,
+                        exc_info=True,
+                    )
+                    verdict = False
+                verdicts[producer.slug] = verdict
+            if verdict is False:
+                changed = True
+                continue
+            assert isinstance(verdict, Mapping)
+            if verdict.get("data") is not None and item.get("data") != verdict.get("data"):
+                merged = dict(item)
+                merged["data"] = copy.deepcopy(verdict["data"])
+                if "headline" in verdict and verdict["headline"]:
+                    merged["headline"] = verdict["headline"]
+                out_items.append(merged)
+                changed = True
+            else:
+                out_items.append(item)
+        return out_items if changed else items
+    finally:
+        _OMIT_CONTAINER_PAYLOAD_COPY.reset(_omit_token)
 
 
 async def roundup_feed_items(

@@ -1,3 +1,5 @@
+> **Historical (marked Sat Dec 12, 2026).** This describes how work ran before Nov 2, 2026. Do not follow it. Today's rules are in `CLAUDE.md` ("Development Workflow") and `docs/START-HERE.md`. Kept as the record.
+
 # Current daily operations — October 5, 2026
 
 Use [Fleet controls](docs/fleet-controls.md) for launching, status, persistent pause/resume and laptop-friendly capacity. Use [Product lanes and delivery](docs/lane-workflow.md) for current ownership and dispatch. These two documents supersede the historical launch instructions below, including manual Codex pastes, the four-window count, shared lane1/Integrator runner and "duplicates are harmless" claim.

@@ -306,6 +306,7 @@ from app.utils.number_search import (
     NUMBER_SEARCH_MAX_QUOTE_AGE,
     NUMBER_SEARCH_POOL_LIMIT,
     NUMBER_SEARCH_RESULT_LIMIT,
+    _market_category_matches,
     select_number_search_markets,
 )
 from app.config.major_team_search import MAJOR_TEAM_QUERY_ALIASES
@@ -11891,7 +11892,7 @@ async def _run_number_search(
     current_user: Optional[User],
     debug_timing: bool,
     cache_key: Optional[str] = None,
-) -> dict:
+) -> dict | None:
     """Serve the four chance-based Search intents (#15578, 775: A) using Search's shape."""
     import asyncio as _num_asyncio
 
@@ -11900,25 +11901,68 @@ async def _run_number_search(
     formatted_futures: list[dict] = []
     withheld_by_market: dict[int, set[int]] = {}
     shed_ids: list[int] = []
+    selector_counts: dict[str, int] = {}
+    pool_ms = 0
+    withheld_ms = 0
 
     try:
         remaining = max(0.05, deadline - time.monotonic())
+        fresh_cutoff = now - NUMBER_SEARCH_MAX_QUOTE_AGE
+        from app.utils.futures_liveness import BOOK_REFUSED_KEY, VENUE_SETTLED_KEY
+
+        outcome_count_sq = (
+            select(func.count(FuturesOutcome.id))
+            .where(FuturesOutcome.market_id == FuturesMarket.id)
+            .scalar_subquery()
+        )
+        pool_filters = [
+            FuturesMarket.status == "open",
+            FuturesMarket.event_id.is_(None),
+            or_(
+                FuturesMarket.resolution_date.is_(None),
+                FuturesMarket.resolution_date > now,
+            ),
+            ~FuturesMarket.name.like("% vs %"),
+            ~FuturesMarket.name.like("% vs. %"),
+            FuturesMarket.market_metadata[VENUE_SETTLED_KEY].astext.is_(None),
+            FuturesMarket.market_metadata[BOOK_REFUSED_KEY].astext.is_(None),
+            FuturesMarket.outcomes.any(FuturesOutcome.last_updated >= fresh_cutoff),
+        ]
+        if intent.category is None:
+            if intent.kind in ("around_chance", "long_shots"):
+                yes_cond = func.lower(FuturesOutcome.name) == "yes"
+                if intent.kind == "around_chance" and intent.target_pct is not None:
+                    low_p = max(0.01, (intent.target_pct - 15) / 100.0)
+                    high_p = min(0.99, (intent.target_pct + 15) / 100.0)
+                    yes_cond = yes_cond & FuturesOutcome.current_probability.between(
+                        low_p, high_p
+                    )
+                pool_filters.extend([
+                    FuturesMarket.outcomes.any(yes_cond),
+                    FuturesMarket.outcomes.any(func.lower(FuturesOutcome.name) == "no"),
+                ])
+            else:
+                pool_filters.extend([
+                    ~FuturesMarket.outcomes.any(
+                        func.lower(FuturesOutcome.name).in_(("yes", "over", "above"))
+                    ),
+                    or_(
+                        outcome_count_sq == 2,
+                        FuturesMarket.outcomes.any(
+                            func.lower(FuturesOutcome.name).in_(("draw", "tie"))
+                        ),
+                        FuturesMarket.market_metadata["mutually_exclusive"].as_boolean().is_(True),
+                    ),
+                ])
         pool_stmt = (
             select(FuturesMarket)
             .options(selectinload(FuturesMarket.outcomes))
             .options(selectinload(FuturesMarket.sport))
-            .where(
-                FuturesMarket.status == "open",
-                FuturesMarket.event_id.is_(None),
-                or_(
-                    FuturesMarket.resolution_date.is_(None),
-                    FuturesMarket.resolution_date > now,
-                ),
-            )
+            .where(*pool_filters)
             .order_by(
                 func.coalesce(
-                    FuturesMarket.volume_24h,
-                    FuturesMarket.volume,
+                    func.nullif(FuturesMarket.volume_24h, 0),
+                    func.nullif(FuturesMarket.volume, 0),
                     FuturesMarket.liquidity,
                     0,
                 ).desc(),
@@ -11926,17 +11970,28 @@ async def _run_number_search(
             )
             .limit(NUMBER_SEARCH_POOL_LIMIT)
         )
+        pool_t0 = time.perf_counter()
         pool_result = await _num_asyncio.wait_for(
             db.execute(pool_stmt), timeout=remaining
         )
         pool_markets = list(pool_result.scalars().unique().all())
+        pool_ms = round((time.perf_counter() - pool_t0) * 1000)
+
+        # #15612: if a category was requested and no market in the pool matches it,
+        # fall back to ordinary Search rather than returning an empty number-search page.
+        if intent.category and not any(
+            _market_category_matches(m, intent.category) for m in pool_markets
+        ):
+            return None
 
         pre_matches = select_number_search_markets(
             pool_markets,
             intent,
             now=now,
             limit=NUMBER_SEARCH_RESULT_LIMIT * 3,
+            counts_out=selector_counts if debug_timing else None,
         )
+        withheld_t0 = time.perf_counter()
         for cand in pre_matches:
             if time.monotonic() >= deadline:
                 degraded.append("futures")
@@ -11948,6 +12003,7 @@ async def _run_number_search(
                 if "futures" not in degraded:
                     degraded.append("futures")
                 break
+        withheld_ms = round((time.perf_counter() - withheld_t0) * 1000)
 
         if not degraded:
             final_matches = select_number_search_markets(
@@ -12011,7 +12067,10 @@ async def _run_number_search(
             {
                 "debug_timing": {
                     "number_search_ms": round((time.perf_counter() - t0) * 1000),
+                    "pool_ms": pool_ms,
+                    "withheld_ms": withheld_ms,
                     "total_ms": round((time.perf_counter() - t0) * 1000),
+                    "selector_counts": selector_counts,
                 }
             }
             if debug_timing
@@ -12178,7 +12237,7 @@ async def search_events(
     await _apply_search_statement_timeout(db, _deadline)
 
     if _number_intent is not None:
-        return await _run_number_search(
+        _number_resp = await _run_number_search(
             db=db,
             q=q,
             intent=_number_intent,
@@ -12194,6 +12253,8 @@ async def search_events(
             debug_timing=debug_timing,
             cache_key=_search_cache_key if _search_cache_readable else None,
         )
+        if _number_resp is not None:
+            return _number_resp
 
     # T2-3 (#5060) reached `/typeahead` and stopped there; #5688 is the same
     # defect on the page a reader actually lands on. The rule is the one that
@@ -32935,7 +32996,11 @@ def _can_batch_related_futures_withheld(league_futures_mod: Any, page_fn: Any) -
 
 
 async def _related_futures_withheld_ids(
-    db: AsyncSession, market_ids, *, live_play: bool = False
+    db: AsyncSession,
+    market_ids,
+    *,
+    live_play: bool = False,
+    only_outcome_ids_by_market: dict[int, set[int]] | None = None,
 ) -> set[int]:
     """The outcome ids each market's OWN page refuses to price (#9008).
 
@@ -33015,7 +33080,13 @@ async def _related_futures_withheld_ids(
     batched_ok = False
     if _can_batch_related_futures_withheld(_league_futures_mod, _page_withheld_outcome_ids):
         try:
-            by_market = await withheld_price_outcome_ids_for_markets(db, boards)
+            by_market = (
+                await withheld_price_outcome_ids_for_markets(
+                    db, boards, only_outcome_ids_by_market=only_outcome_ids_by_market
+                )
+                if only_outcome_ids_by_market is not None
+                else await withheld_price_outcome_ids_for_markets(db, boards)
+            )
             fleet_newest = (
                 await _fleet_newest_observation(db, boards[0], *boards[1:])
                 if any(getattr(b, "status", None) in ("open", "resolved") for b in boards)
@@ -33727,6 +33798,7 @@ async def _build_related_futures(
     # door asks. Only markets that reach the payload are collected; a market
     # filtered out upstream has no card to withhold.
     row_markets: dict = {}
+    matched_oids_by_market: dict[int, set[int]] = {}
     # #9082 — legs that reached a side only because the MARKET's title names
     # both clubs (a `Tie`), and the markets that also admitted a leg a club
     # claimed on its own. `_side_unclaimed_matchup_legs` reads both after the
@@ -34331,6 +34403,7 @@ async def _build_related_futures(
             entry["matched_player"] = dict(matched)
 
         row_markets[market.id] = market
+        matched_oids_by_market.setdefault(market.id, set()).add(outcome.id)
         if claimed_by_a_club:
             team_leg_market_ids.add(market.id)
         elif is_home and is_away:
@@ -34348,7 +34421,10 @@ async def _build_related_futures(
     # same answer, and `relevance_score` above was scored off the refused number.
     _mark_stage("classify")
     rail_withheld = await _related_futures_withheld_ids(
-        db, row_markets.keys(), live_play=event.status == "live"
+        db,
+        row_markets.keys(),
+        live_play=event.status == "live",
+        only_outcome_ids_by_market=matched_oids_by_market,
     )
     if rail_withheld:
         home_futures = [f for f in home_futures if f["outcome_id"] not in rail_withheld]
@@ -34382,8 +34458,30 @@ async def _build_related_futures(
 
     surviving_entries = home_futures + away_futures
     if surviving_entries:
-        surviving_oids = list(dict.fromkeys(f["outcome_id"] for f in surviving_entries))
-        bookmaker_counts = await _count_bookmakers_per_outcome(db, surviving_oids)
+        # Kalshi and Polymarket single-game props (`market_tier == 5` tied to an
+        # event) belong 1:1 to a single venue (`bm_count == 1`), yet on heavy NFL
+        # and CFB slates they are ~90% of `surviving_entries` (e.g. 1,430 of 1,559
+        # outcomes). Skip the recursive loose-index-scan probes on
+        # `futures_odds_snapshots` for those single-venue game props and let
+        # `bookmaker_counts.get(oid, 1)` supply the exact `1`.
+        single_venue_sources = ("kalshi", "polymarket")
+        multi_book_oids = list(
+            dict.fromkeys(
+                f["outcome_id"]
+                for f in surviving_entries
+                if not (
+                    (f.get("source") or "").lower() in single_venue_sources
+                    and f.get("market_tier") == 5
+                    and getattr(row_markets.get(f.get("market_id")), "event_id", None)
+                    is not None
+                )
+            )
+        )
+        bookmaker_counts = (
+            await _count_bookmakers_per_outcome(db, multi_book_oids)
+            if multi_book_oids
+            else {}
+        )
         for entry in surviving_entries:
             oid = entry["outcome_id"]
             bm_count = bookmaker_counts.get(oid, 1)
@@ -37726,8 +37824,19 @@ def one_row_per_bookmaker_in_bucket(snaps: list) -> list:
 #: or ranges never share (#11186's lesson: equal hours is not the same view).
 #: The route reads no principal, so the key needs none. What is shared is the
 #: serialized body and its Cache-Control, never a session or an ORM row.
+try:
+    import orjson as _orjson
+except ImportError:  # pragma: no cover
+    _orjson = None
+
+
 def _encode_history_payload(payload: dict) -> bytes:
-    """Serialize chart history payload without per-dict ``jsonable_encoder`` overhead when pure JSON."""
+    """Serialize chart history payload via orjson when available without jsonable_encoder overhead."""
+    if _orjson is not None:
+        try:
+            return _orjson.dumps(payload)
+        except TypeError:
+            pass
     try:
         return json.dumps(
             payload,
@@ -37787,7 +37896,9 @@ async def get_event_odds_history_cached(
             headers.update(extra_headers)
         return Response(content=body, media_type="application/json", headers=headers)
 
-    async def _build(publish: bool) -> tuple[bytes, Optional[str], dict[str, str]]:
+    async def _build(
+        publish: bool, *, session: Optional[AsyncSession] = None
+    ) -> tuple[bytes, Optional[str], dict[str, str]]:
         sub = Response()
         marks, token = ehc.begin_marks()
         try:
@@ -37796,7 +37907,7 @@ async def get_event_odds_history_cached(
                 hours=hours,
                 chart_range=chart_range,
                 response=sub,
-                db=db,
+                db=session if session is not None else db,
                 fresh=fresh,
             )
         finally:
@@ -37808,11 +37919,22 @@ async def get_event_odds_history_cached(
             for name in ("X-History-Served-Range", "X-History-Range-Fallback")
             if (val := sub.headers.get(name))
         }
-        lease = ehc.lease_for(marks, payload)
-        if publish and lease > 0:
+        lease, allow_stale = ehc.lease_and_stale_for(marks, payload)
+        if publish:
             target_key = finished_key if marks.finished else key
-            ehc.write(target_key, body, cache_control, lease)
+            if not marks.finished or lease <= 0:
+                # Never keep a stale finished copy alive once the game is no
+                # longer finished or no fresh lease may be written.
+                ehc.drop_stale(finished_key)
+            if lease > 0:
+                ehc.write(target_key, body, cache_control, lease, allow_stale=allow_stale)
         return body, cache_control, extra_headers
+
+    async def _refresh_finished() -> tuple[bytes, Optional[str], dict[str, str]]:
+        from app.services.database import async_session_maker
+
+        async with async_session_maker() as refresh_db:
+            return await _build(publish=True, session=refresh_db)
 
     # #10090 R3: coalesced per (event, hours, range) by the #9296 barrier, and
     # still never published. A fresh history read is the other half of the
@@ -37829,6 +37951,11 @@ async def get_event_odds_history_cached(
         hit = ehc.read(finished_key) or ehc.read(key)
         if hit is not None:
             return _respond(hit[0], hit[1], "hit")
+
+        stale_finished = ehc.read_stale(finished_key)
+        if stale_finished is not None:
+            ehc.start_stale_refresh(finished_key, _refresh_finished)
+            return _respond(stale_finished[0], stale_finished[1], "stale_hit")
 
         leader, fut = _rc.begin_build(flight_key)
         if not leader:
@@ -37895,7 +38022,7 @@ async def get_event_odds_history(
     from app.utils.event_history_cache import (
         build_is_complete as _ehc_build_is_complete,
         has_active_marks as _ehc_has_active_marks,
-        mark_finished as _history_mark_finished,
+        mark_finished as _ehc_mark_finished,
         mark_partial as _ehc_mark_partial,
         mark_skip_cache as _history_mark_skip_cache,
     )
@@ -37905,6 +38032,11 @@ async def get_event_odds_history(
 
     if not isinstance(chart_range, str):
         chart_range = EVENT_HISTORY_RANGE_ALL
+
+    def _history_mark_finished(
+        finished, *, finished_at: Optional[datetime] = None
+    ) -> None:
+        _ehc_mark_finished(finished, finished_at=finished_at)
 
     def _history_mark_partial() -> None:
         nonlocal _local_partial
@@ -38103,7 +38235,7 @@ async def get_event_odds_history(
     # For live/scheduled events, apply a time window to keep responses focused.
     now = datetime.now(timezone.utc)
     is_finished = _event_is_really_finished(event, now)
-    _history_mark_finished(is_finished)
+    _history_mark_finished(is_finished, finished_at=getattr(event, "completed_at", None))
     # Actually in progress — NOT merely "not finished", which is also every game
     # that has yet to start. Computed once so the three consumers below cannot
     # drift apart again (#6150: the time domain was the one that had).

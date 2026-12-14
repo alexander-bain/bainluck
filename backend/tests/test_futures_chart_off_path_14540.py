@@ -965,7 +965,7 @@ async def test_fresh_true_respects_min_age_floor_and_midsize_serves_kept_answer_
 
         async with maker() as db:
             now = datetime.now(UTC)
-            recent_built = now - timedelta(seconds=60)
+            recent_built = now - timedelta(seconds=45)
             m_large, outs_large = await _seed_market(db, market_id=90061, outcome_count=14, with_snapshots=False)
             fp_large = fcc.compute_market_fingerprint(
                 [o.id for o in outs_large], mutually_exclusive=True, source="kalshi"

@@ -127,6 +127,7 @@ const EVENT_NAME_REGISTRY: Record<AnalyticsEventName, true> = {
   guess_link_share: true,
   guess_daily_prompt: true,
   guess_get_app_tap: true,
+  guess_results_tap: true,
   guess_start_door_tap: true,
   guess_sign_in_gate_shown: true,
   guess_sign_in_gate_tap: true,
@@ -401,6 +402,7 @@ export const ALLOWED_PARAM_KEYS: ReadonlySet<string> = new Set<string>([
   'cards_played',
   'handicap',
   'pure_luck_won',
+  'tap_target',
 ]);
 
 /**

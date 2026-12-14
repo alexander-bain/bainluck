@@ -335,7 +335,7 @@ describe("699: A (two taps to card 1) + Call 206 (totals on result and step summ
     const easySummary = host.querySelector('[data-testid="step-running-totals"]');
     expect(easySummary?.textContent).toMatch(/^(?:You lead Pure Luck, \d+ to \d+\.|Pure Luck leads you, \d+ to \d+\.|You and Pure Luck are level at \d+\.)$/);
     expect(host.querySelector('[data-testid="step-end"]')?.querySelectorAll("button")).toHaveLength(1);
-    expect(host.querySelector('[data-testid="good-cards"]')).toBeNull();
+    expect(host.querySelector('[data-testid="your-cards-panel"]')).toBeNull();
     expect(host.querySelector('[data-testid="step-table"]')).toBeNull();
     expect(host.querySelector('[data-testid="step-share"]')).toBeNull();
 
@@ -352,7 +352,7 @@ describe("699: A (two taps to card 1) + Call 206 (totals on result and step summ
     const medSummary = host.querySelector('[data-testid="step-running-totals"]');
     expect(medSummary?.textContent).toMatch(/^(?:You lead Pure Luck, \d+ to \d+\.|Pure Luck leads you, \d+ to \d+\.|You and Pure Luck are level at \d+\.)$/);
     expect(host.querySelector('[data-testid="step-end"]')?.querySelectorAll("button")).toHaveLength(1);
-    expect(host.querySelector('[data-testid="good-cards"]')).toBeNull();
+    expect(host.querySelector('[data-testid="your-cards-panel"]')).toBeNull();
     expect(host.querySelector('[data-testid="step-table"]')).toBeNull();
     expect(host.querySelector('[data-testid="step-share"]')).toBeNull();
 
@@ -375,16 +375,23 @@ describe("699: A (two taps to card 1) + Call 206 (totals on result and step summ
     }
     expect(resultLine).toMatch(new RegExp(`^You \\d+ of 225, Pure Luck ${coinPts}\\.`));
 
-    // 702: A: liked-cards picker appears once on results for all 15 cards
-    const goodCardsSections = host.querySelectorAll('[data-testid="good-cards"]');
-    expect(goodCardsSections).toHaveLength(1);
-    const goodButtons = goodCardsSections[0].querySelectorAll("button");
-    expect(goodButtons).toHaveLength(DAY_PACK.cards.length);
-    expect(goodButtons[0].getAttribute("aria-pressed")).toBe("false");
+    // #15642 Slice 2: "Your 15 cards" replaces bottom good-cards chips, showing 3 initially with Show all 15
+    const yourCardsSections = host.querySelectorAll('[data-testid="your-cards-panel"]');
+    expect(yourCardsSections).toHaveLength(1);
+    expect(host.querySelector('[data-testid="good-cards"]')).toBeNull();
+    expect(host.querySelectorAll('[data-testid^="your-card-row-"]')).toHaveLength(3);
+    const expandCardsBtn = host.querySelector<HTMLButtonElement>('[data-testid="your-cards-toggle"]');
+    expect(expandCardsBtn?.textContent).toBe(`Show all ${DAY_PACK.cards.length}`);
     await act(async () => {
-      goodButtons[0].click();
+      expandCardsBtn?.click();
     });
-    expect(host.querySelectorAll('[data-testid="good-cards"] button')[0].getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelectorAll('[data-testid^="your-card-row-"]')).toHaveLength(DAY_PACK.cards.length);
+    const firstUpBtn = host.querySelector<HTMLButtonElement>(`[data-testid="good-card-${DAY_PACK.cards[0].id}"]`);
+    expect(firstUpBtn?.getAttribute("aria-pressed")).toBe("false");
+    await act(async () => {
+      firstUpBtn?.click();
+    });
+    expect(host.querySelector(`[data-testid="good-card-${DAY_PACK.cards[0].id}"]`)?.getAttribute("aria-pressed")).toBe("true");
   });
 
   it("Call 207: 15 marks in 3 groups of 5 reflect right/missed across Easy, Medium, and Hard (half-points threshold)", async () => {

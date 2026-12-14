@@ -67,6 +67,7 @@ import {
 import { KNOWN_EVENT_NAMES, sanitizeEvent } from "@/lib/analytics/sanitize";
 import { APP_STORE_CAMPAIGNS, APP_STORE_PROVIDER_TOKEN, appStoreCampaignUrl } from "@/lib/brandCopy";
 import { emptyEntry, fullGuess } from "@/lib/guess/engine";
+import { dailyCheckInForBrowser } from "@/lib/guess/dailyCheckIn";
 import { saveBetCheckAnswer, saveGame } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
 
@@ -258,17 +259,21 @@ describe("#15585 Ruling 778: C — website app ask on Apple devices and notify c
     ).toBe(false);
   });
 
-  it("shows the Get the app ask on an iPhone before answering Back tomorrow?, keeps #15229 solo invite placement, and wires web-game-get-the-app", async () => {
+  it("shows Tomorrow's game, on your phone on an iPhone before answering Back tomorrow?, wires web-game-get-the-app, and removes old separate card (#15642 Slice 3)", async () => {
     setDeviceUA(IPHONE_UA, 5);
     mockBoards(1);
     await mountFinishedGame({ returning: false });
 
     const expectedHref = appStoreCampaignUrl(APP_STORE_CAMPAIGNS.gameGetTheApp, APP_STORE_PROVIDER_TOKEN);
-    const appCard = host!.querySelector('[data-testid="results-get-app-card"]');
-    expect(appCard).not.toBeNull();
-    expect(appCard?.textContent).toContain("It tells you when a new game is ready.");
+    expect(host!.querySelector('[data-testid="results-get-app-card"]')).toBeNull();
+    const comeBackCard = host!.querySelector('[data-testid="come-back-ask-card"]');
+    expect(comeBackCard).not.toBeNull();
+    expect(comeBackCard?.textContent).toContain("Tomorrow's game, on your phone.");
+    expect(comeBackCard?.textContent).toContain("A reminder at 9:00 AM when the cards are ready");
+    expect(comeBackCard?.textContent).toContain("A 1 on the icon until the day is played");
+    expect(comeBackCard?.textContent).toContain("The crown icon for winning a group");
 
-    const appBtn = host!.querySelector('[data-testid="results-get-app-button"]') as HTMLAnchorElement;
+    const appBtn = host!.querySelector('[data-testid="come-back-get-app-button"]') as HTMLAnchorElement;
     expect(appBtn).not.toBeNull();
     expect(appBtn.getAttribute("href")).toBe(expectedHref);
     expect(expectedHref).toContain("ct=web-game-get-the-app");
@@ -276,16 +281,19 @@ describe("#15585 Ruling 778: C — website app ask on Apple devices and notify c
     // #15229 solo board invite still stays in place before Yes opens the checklist.
     expect(host!.querySelector('[data-testid="solo-board-invite"]')).not.toBeNull();
 
-    // Tapping Get the app marks it done and counts it.
+    // Tapping Get the app marks it done and counts both guess_get_app_tap and notify_channel.
     appBtn.addEventListener("click", (e) => e.preventDefault());
     await act(async () => {
       appBtn.click();
     });
     await flushUi();
 
-    expect(host!.querySelector('[data-testid="results-get-app-card"]')?.getAttribute("data-done")).toBe("yes");
-    expect(host!.querySelector('[data-testid="results-get-app-button"]')).toBeNull();
+    expect(host!.querySelector('[data-testid="come-back-ask-card"]')?.getAttribute("data-done")).toBe("yes");
+    expect(host!.querySelector('[data-testid="come-back-get-app-mark"]')).not.toBeNull();
+    expect(host!.querySelector('[data-testid="come-back-ask-note"]')?.textContent).toBe("Thanks, noted.");
+    expect(host!.querySelector('[data-testid="come-back-get-app-button"]')).not.toBeNull();
     expect(recordedSteps).toContain("G:get_app_tap");
+    expect(recordedSteps).toContain("G:tell_app");
     expect(trackedEventsOf("guess_get_app_tap")).toEqual([
       {
         guess_day: SAMPLE_PACK.id,
@@ -296,78 +304,57 @@ describe("#15585 Ruling 778: C — website app ask on Apple devices and notify c
       },
     ]);
 
-    // Answering Yes expands the 3-row checklist (0 -> 1 of 3 already ticked) without duplicating Get the app or Challenge a friend.
+    // Answering Yes expands the 2-row checklist without duplicating Get the app inside the checklist.
     await act(async () => {
       host!.querySelector<HTMLButtonElement>('[data-testid="return-self-yes"]')!.click();
     });
     await flushUi();
 
-    expect(host!.querySelector('[data-testid="results-get-app-card"]')).toBeNull();
     expect(host!.querySelector('[data-testid="solo-board-invite"]')).toBeNull();
     expect(host!.querySelector('[data-testid="solo-board-plain-note"]')).not.toBeNull();
     const checklist = host!.querySelector('[data-testid="back-tomorrow-checklist"]')!;
-    expect(checklist.querySelector('[data-testid="back-tomorrow-checklist-count"]')?.textContent).toBe("1 of 3");
-    expect(checklist.querySelector('[data-testid="checklist-row-get-app"]')?.getAttribute("data-done")).toBe("yes");
+    expect(checklist.querySelector('[data-testid="back-tomorrow-checklist-count"]')?.textContent).toBe("0 of 2");
+    expect(checklist.querySelector('[data-testid="checklist-row-get-app"]')).toBeNull();
   });
 
-  it("opens 3-row checklist on an iPhone when Yes is tapped first, and tapping Get the app checks off 1 of 3 and counts checklist surface", async () => {
-    setDeviceUA(IPHONE_UA, 5);
-    mockBoards(2);
-    await mountFinishedGame({ returning: false });
-
-    await act(async () => {
-      host!.querySelector<HTMLButtonElement>('[data-testid="return-self-yes"]')!.click();
-    });
-    await flushUi();
-
-    const checklist = host!.querySelector('[data-testid="back-tomorrow-checklist"]')!;
-    expect(checklist.querySelector('[data-testid="back-tomorrow-checklist-count"]')?.textContent).toBe("0 of 3");
-    const rowBtn = checklist.querySelector('[data-testid="checklist-btn-get-app"]') as HTMLAnchorElement;
-    expect(rowBtn).not.toBeNull();
-    expect(rowBtn.getAttribute("href")).toBe(
-      appStoreCampaignUrl(APP_STORE_CAMPAIGNS.gameGetTheApp, APP_STORE_PROVIDER_TOKEN),
-    );
-    rowBtn.addEventListener("click", (e) => e.preventDefault());
-    await act(async () => {
-      rowBtn.click();
-    });
-    await flushUi();
-
-    expect(checklist.querySelector('[data-testid="back-tomorrow-checklist-count"]')?.textContent).toBe("1 of 3");
-    expect(checklist.querySelector('[data-testid="checklist-row-get-app"]')?.getAttribute("data-done")).toBe("yes");
-    expect(checklist.querySelector('[data-testid="checklist-btn-get-app"]')).toBeNull();
-    expect(recordedSteps).toContain("G:get_app_tap");
-    expect(trackedEventsOf("guess_get_app_tap")).toEqual([
-      {
-        guess_day: SAMPLE_PACK.id,
-        surface: "checklist",
-        campaign: "web-game-get-the-app",
-        has_group: true,
-        is_legacy_pack: false,
-      },
-    ]);
-  });
-
-  it("shows the Get the app ask on an iPhone for a returning player who no longer sees Back tomorrow?", async () => {
+  it("shows Tomorrow's game, on your phone for a returning player who no longer sees Back tomorrow?", async () => {
     setDeviceUA(IPHONE_UA, 5);
     mockBoards(2);
     await mountFinishedGame({ returning: true });
 
     expect(host!.querySelector('[data-testid="return-self-forecast"]')).toBeNull();
-    const appCard = host!.querySelector('[data-testid="results-get-app-card"]');
-    expect(appCard).not.toBeNull();
-    const appLink = appCard!.querySelector('[data-testid="results-get-app-button"]') as HTMLAnchorElement;
+    const comeBackCard = host!.querySelector('[data-testid="come-back-ask-card"]');
+    expect(comeBackCard).not.toBeNull();
+    const appLink = comeBackCard!.querySelector('[data-testid="come-back-get-app-button"]') as HTMLAnchorElement;
     expect(appLink.getAttribute("href")).toBe(
       appStoreCampaignUrl(APP_STORE_CAMPAIGNS.gameGetTheApp, APP_STORE_PROVIDER_TOKEN),
     );
   });
 
-  it("leaves the result screen unchanged on non-Apple devices (Android / Windows) for both first-session and returning players", async () => {
+  it("folds notify_channel out of daily-check-in so the bottom prompt asks the day's set question directly (#15642 Slice 3)", async () => {
+    setDeviceUA(IPHONE_UA, 5);
+    mockBoards(2);
+    await mountFinishedGame({ returning: false });
+
+    const bottomPrompt = host!.querySelector('[data-testid="daily-check-in"]')?.textContent ?? "";
+    expect(bottomPrompt).not.toContain("How should we tell you when tomorrow's game is ready?");
+    expect(bottomPrompt).toContain("How hard was today's set?");
+    await act(async () => {
+      host!.querySelector<HTMLButtonElement>('[data-testid="daily-check-in-skip"]')!.click();
+    });
+    await flushUi();
+
+    expect(host!.querySelector('[data-testid="daily-check-in"]')).toBeNull();
+    expect(host!.querySelector('[data-testid="come-back-ask-card"]')).not.toBeNull();
+  });
+
+  it("shows Tomorrow's game, on your phone without duplicating checklist Get the app on Android/Windows", async () => {
     setDeviceUA(ANDROID_UA, 5);
     mockBoards(2);
     await mountFinishedGame({ returning: false });
 
     expect(host!.querySelector('[data-testid="results-get-app-card"]')).toBeNull();
+    expect(host!.querySelector('[data-testid="come-back-ask-card"]')).not.toBeNull();
     await act(async () => {
       host!.querySelector<HTMLButtonElement>('[data-testid="return-self-yes"]')!.click();
     });
@@ -376,18 +363,6 @@ describe("#15585 Ruling 778: C — website app ask on Apple devices and notify c
     const checklist = host!.querySelector('[data-testid="back-tomorrow-checklist"]')!;
     expect(checklist.querySelector('[data-testid="checklist-row-get-app"]')).toBeNull();
     expect(checklist.querySelector('[data-testid="back-tomorrow-checklist-count"]')?.textContent).toBe("0 of 2");
-
-    // Returning player on Android also sees no app ask.
-    await act(async () => {
-      root!.unmount();
-    });
-    host!.remove();
-    host = document.createElement("div");
-    document.body.appendChild(host);
-    root = createRoot(host);
-    window.localStorage.clear();
-    await mountFinishedGame({ returning: true });
-    expect(host!.querySelector('[data-testid="results-get-app-card"]')).toBeNull();
   });
 
   it("pins campaign budget, sanitize allowlist, email switch off, and /privacy untouched", () => {

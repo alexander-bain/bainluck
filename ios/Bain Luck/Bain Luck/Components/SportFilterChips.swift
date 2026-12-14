@@ -109,12 +109,16 @@ struct SportFilterChips: View {
     var items: [FeedItem] = []
     var now: Date = Date()
     var calendar: Calendar = .current
+    var lockedCategories: [SportCategory]? = nil
     var onNavigate: ((Route) -> Void)? = nil
     @ScaledMetric(relativeTo: .caption) private var iconSize12312: CGFloat = 10
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
 
     private var displayedCategories: [SportCategory] {
-        Self.orderedCategories(items: items, now: now, calendar: calendar)
+        if let lockedCategories, !lockedCategories.isEmpty {
+            return lockedCategories
+        }
+        return Self.orderedCategories(items: items, now: now, calendar: calendar)
     }
 
     var body: some View {

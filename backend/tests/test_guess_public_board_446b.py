@@ -926,7 +926,7 @@ async def test_public_board_keeps_two_different_games_with_same_points_15561(
 
 
 @pytest.mark.asyncio
-async def test_save_same_game_under_second_name_in_same_group_returns_existing_with_key_15561(
+async def test_save_same_game_under_second_name_in_same_group_returns_existing_without_key_15561(
     public_board_env, monkeypatch
 ):
     client, db_sess, _, _, _, _ = public_board_env
@@ -966,4 +966,44 @@ async def test_save_same_game_under_second_name_in_same_group_returns_existing_w
     assert r3.status_code == 200
     assert r3.json()["entry_id"] == d1["entry_id"]
     assert "entry_key" not in r3.json()
+
+
+@pytest.mark.asyncio
+async def test_public_board_marks_signed_in_when_folded_entry_has_account_15562(
+    public_board_env,
+    monkeypatch,
+):
+    client, _, _, _, _, _ = public_board_env
+    today = await client.get("/api/guess/today")
+    day = today.json()["day"]
+    answers = [full_guess(card) for card in today.json()["pack"]["cards"]]
+
+    # Earliest entry is signed out; second folded entry (same answers+step_times) has an account.
+    r1 = await client.post(
+        "/api/guess/groups/alpha12345/entries",
+        headers={"x-forwarded-for": "10.9.0.1"},
+        json={"day": day, "nickname": "Anon", "answers": answers, "step_times": [2, 3, 4]},
+    )
+    r2 = await client.post(
+        "/api/guess/groups/bravo12345/entries",
+        headers={"x-forwarded-for": "10.9.0.2"},
+        json={"day": day, "nickname": "SignedIn", "answers": answers, "step_times": [2, 3, 4]},
+    )
+    assert r1.status_code == 201 and r2.status_code == 201
+    folded_id = r2.json()["entry_id"]
+
+    async def _fake_signed_in_ids(_db, _day_pt):
+        return {folded_id}
+
+    monkeypatch.setattr(
+        "app.utils.guess_daily._signed_in_entry_ids_for_day",
+        _fake_signed_in_ids,
+    )
+
+    board = await client.get(f"/api/guess/board?day={day}")
+    assert board.status_code == 200
+    entries = board.json()["entries"]
+    assert len(entries) == 1
+    assert entries[0]["entry_id"] == r1.json()["entry_id"]
+    assert entries[0]["is_signed_in"] is True
 

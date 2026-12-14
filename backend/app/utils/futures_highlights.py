@@ -715,6 +715,7 @@ def compute_futures_highlight(
     market_tier: Optional[int] = None,
     sport_category: Optional[str] = None,
     resolution_date: Optional[datetime] = None,
+    copy_resolution_date: Optional[datetime] = None,
     # Outcome movement data
     outcomes: Optional[list[dict]] = None,
     # Cross-source data
@@ -823,19 +824,12 @@ def compute_futures_highlight(
     if resolution_date is not None and resolution_date.tzinfo is None:
         resolution_date = resolution_date.replace(tzinfo=timezone.utc)
     days_until = (resolution_date - now).days if resolution_date is not None else None
-    # …and the SAME horizon unfloored, for the copy only (#4805, CERT-2513).
-    #
-    # `timedelta.days` truncates toward zero, so a market resolving in 7 days 23
-    # hours has `days_until == 7` and said "resolves within a week" — a sentence
-    # that is false by nearly a full day, which is exactly the class of lie #4805
-    # exists to end. `.days` is nonetheless the RIGHT number for every scoring
-    # term below (the postseason boost, the micro-bet suppression, the proximity
-    # ladder): moving those is a ranking change, and this is a copy fix. So the
-    # two numbers live side by side and each is used for one job.
-    days_until_exact = (
-        (resolution_date - now).total_seconds() / 86400.0
-        if resolution_date is not None
-        else None
+    copy_dt = copy_resolution_date if copy_resolution_date is not None else resolution_date
+    if copy_dt is not None and copy_dt.tzinfo is None:
+        copy_dt = copy_dt.replace(tzinfo=timezone.utc)
+    copy_days_until = (copy_dt - now).days if copy_dt is not None else None
+    copy_days_until_exact = (
+        (copy_dt - now).total_seconds() / 86400.0 if copy_dt is not None else None
     )
 
     # === Category base score (calibrated against Polymarket ground truth) ===
@@ -1105,117 +1099,35 @@ def compute_futures_highlight(
             # monotonic "resolving soon = timely" signal, so it stays here.
             result.score -= 20
             result.reasons.append("micro_bet")
-            # #4842 — AND THE DISPLAY CODE, WHICH WAS RIDING ON THAT SUPPRESSION.
-            #
-            # This is an `if/elif`, so the arm that suppresses the SCORE also
-            # owned the only door to the resolution copy: days 0-1 were the one
-            # window inside thirty days that could never emit a caption, and a
-            # card resolving tomorrow — the most time-urgent thing on the page —
-            # was the one card that could not say when it resolves. Measured on
-            # production `39b50b84`, `GET /api/feed?limit=250`: 3 of 129 served
-            # cards resolve inside a day and not one of them says so.
-            #
-            # The suppression is a RANKING decision and it is right (a daily oil
-            # close is not Discover content); the caption is copy. They were
-            # never the same decision. Exactly #4695 one rung down this same
-            # ladder — a reason code deleted with the score term beside it —
-            # and restored the same way: `result.score` is untouched here.
-            #
-            # Three bounds, all deliberate:
-            #  * the UNFLOORED horizon classifies the copy (#4805): `.days`
-            #    truncates toward zero, so `days_until == 1` covers 1d00h through
-            #    1d23h59m and "within a day" would be false by nearly a day for
-            #    most of that window.
-            #  * which is why there are TWO rungs rather than one. The elif below
-            #    can never see these rows, so anything this arm does not caption
-            #    keeps the defect — and this issue's own filed specimen (`Will
-            #    "Nvidia" be said during the next episode of the All-In Podcast?`,
-            #    ~30 hours out) sits at 1.25 days, inside the arm and outside
-            #    "within a day". A one-rung fix would have missed its own
-            #    specimen. It does NOT borrow the week rung for that slice:
-            #    `resolving_soon_7d` composes a leader clause and therefore a
-            #    NON-generic headline, which moves the explanation cap — see the
-            #    note at that rung in `feed_reasons.generate_futures_headline`.
-            #  * `>= 0` — `.days` also truncates a PAST resolution to 0 or a
-            #    negative, and both land in this arm. The feed's eligibility gate
-            #    excludes those rows today (see the `stale_past_resolution` note
-            #    above), so this bound is unreachable from the feed and is here
-            #    because "resolves within a day" about a market that resolved
-            #    yesterday is the one sentence this ship must never emit.
-            #
-            # `flags.is_resolving_soon` and the `resolution_proximity` blend are
-            # NOT touched: they are ranking, and a micro-bet is still suppressed.
-            #
-            # #9782 — NOT ON A DATE LADDER. There the stored date is ONE rung's
-            # deadline (Polymarket's grouped ladders store the earliest) and the
-            # card leads with the latest. Production 2026-09-30, Discover page
-            # one: "Will Russia capture Dovha Balka? · December 31 · Resolves
-            # within a day" — the clause was the 1% September 30 rung's, printed
-            # under the 37% December 31 rung, which resolves in three months.
-            # Silence, not a re-keyed window: a bare leg's year is inferred, so
-            # the shown rung's own deadline cannot be computed honestly here.
-            # These two codes are captions only (no headline rung, no primary
-            # label), so dropping them moves no card's order.
-            if (
-                days_until_exact is not None
-                and days_until_exact >= 0.0
-                and not cumulative_ladder_is_dated(
-                    outcomes or [], name_key="name", question=market_name)
-            ):
-                result.reasons.append(
-                    "resolving_soon_1d"
-                    if days_until_exact <= 1.0
-                    else "resolving_soon_2d"
-                )
         elif 0 < days_until <= 30:
             # SINGLE HOME: the interestingness blend owns "resolving soon = timely"
             # (resolution_proximity signal). The flag is kept for display/tags; the
             # additive +8/+4 is removed to drop the double-count. #141/Item 2.
             flags.is_resolving_soon = True
-            # #4695 — THE REASON CODE IS THE DISPLAY INPUT, AND IT WAS DROPPED WITH
-            # THE SCORE IT WAS SITTING NEXT TO.
-            #
-            # #141/Item 2 (812ca09a) set out to delete a double-counted +8/+4, and
-            # the comment three lines up is its own statement of the policy: "the
-            # flag is kept for display/tags; the ADDITIVE +8/+4 is removed". Its
-            # sibling in the same hunk, `multi_source` fifteen lines below, executed
-            # exactly that — "Flag + reason retained for display; additive score
-            # removed". This branch did not: the `<= 7` arm was collapsed away
-            # whole, and `result.reasons.append("resolving_soon_30d")` went out with
-            # the `result.score +=` beside it.
-            #
-            # These two codes are not bookkeeping. They are read at TEN sites across
-            # the four copy generators in `feed_reasons.py` — the reason line, the
-            # headline, the binary card's three strings, the context summary — and
-            # they are rungs 5 and 6 of `PRIMARY_REASON_LABELS` above, whose own
-            # docstring calls every string in it "a string a reader can end up
-            # looking at". Nothing in the backend has emitted either code since
-            # 812ca09a, so all ten consumers are unreachable and no Discover card
-            # can say "resolving this week" however close its resolution is.
-            #
-            # Measured on production `bbf068c2`, `GET /api/feed?limit=100`: 34 of
-            # the 100 served cards resolve inside 30 days (6 inside 7). Three of
-            # them are cards with no text of ANY kind — `Will Russia target Kyiv by
-            # September 17, 2026?` at score 65 resolves in 7 days and says nothing.
-            #
-            # Restored WITHOUT the score, which is the half #141 was right about:
-            # `result.score` is untouched here, so ordering is unchanged and the
-            # double-count stays dead. This is a copy fix, not a ranking change.
-            #
-            # #4805 / CERT-2513: classified off the UNFLOORED horizon. `days_until`
-            # is 7 for anything from 7d00h00m00s to 7d23h59m59s, so the floored
-            # test emitted "resolves within a week" over a market eight days out,
-            # and the `<= 30` gate above lets a 30d23h market in here and called it
-            # "within a month". Both boundaries are now the real duration, and both
-            # are pinned by controls at 7d, 7d+1s, 30d and 30d+1s.
-            #
-            # The 30d+1s case emits NO resolving code rather than the wrong one.
-            # `flags.is_resolving_soon` and `result.score` are deliberately left on
-            # the floored number: they are ranking, and this is copy.
-            if days_until_exact is not None and days_until_exact <= 30.0:
+
+    # Copy resolution proximity (`copy_days_until`, #4842 / #4805 / Call 314):
+    # decoupled from scoring so an earlier held final date changes deadline copy
+    # without firing `micro_bet` or shifting horizon scoring gates.
+    if copy_days_until is not None:
+        if copy_days_until <= 1:
+            # #9782 — NOT ON A DATE LADDER.
+            if (
+                copy_days_until_exact is not None
+                and copy_days_until_exact >= 0.0
+                and not cumulative_ladder_is_dated(
+                    outcomes or [], name_key="name", question=market_name)
+            ):
+                result.reasons.append(
+                    "resolving_soon_1d"
+                    if copy_days_until_exact <= 1.0
+                    else "resolving_soon_2d"
+                )
+        elif 0 < copy_days_until <= 30:
+            # #4695 / #4805 / CERT-2513
+            if copy_days_until_exact is not None and copy_days_until_exact <= 30.0:
                 result.reasons.append(
                     "resolving_soon_7d"
-                    if days_until_exact <= 7.0
+                    if copy_days_until_exact <= 7.0
                     else "resolving_soon_30d"
                 )
 

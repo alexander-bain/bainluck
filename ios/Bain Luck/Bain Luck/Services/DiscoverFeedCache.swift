@@ -8,20 +8,27 @@ import Foundation
 /// on load, so the server's card order and every probability are preserved
 /// byte-for-byte — `FeedResponse`/`FeedItem` are `Decodable`-only, and
 /// re-encoding a decoded model could reorder keys or drop fields. `storedAt` and
-/// `ttlSeconds` are metadata only; the view's existing `now`-relative eligibility
-/// gate (`DiscoverView.eligibleItems`) still runs at render, so nothing here
-/// extends how long a settled/aged card may survive ("settled means settled").
+/// `ttlSeconds` is advisory metadata; `storedAt` gates cold-launch seeding to
+/// payloads stored less than `CachedDiscoverFeed.maxLaunchFreshnessSeconds` (30 minutes, Call 314),
+/// and the view's existing `now`-relative eligibility gate (`DiscoverView.eligibleItems`)
+/// still runs at render ("settled means settled").
 nonisolated struct CachedDiscoverFeed: Sendable {
+    static let maxLaunchFreshnessSeconds: TimeInterval = 30 * 60
+
     let response: FeedResponse
     let storedAt: Date
     /// The server's own `cache.ttl_seconds` captured at store time, when present.
-    /// Advisory metadata for telemetry/honesty — never a local freshness policy.
+    /// Advisory metadata for telemetry/honesty.
     let ttlSeconds: Double?
     /// The identity namespace this payload was stored under (defense-in-depth:
     /// a load only returns a payload whose stored identity matches the request).
     let identity: String
 
     func age(now: Date) -> TimeInterval { now.timeIntervalSince(storedAt) }
+
+    func isFreshForLaunch(now: Date = Date()) -> Bool {
+        age(now: now) < Self.maxLaunchFreshnessSeconds
+    }
 }
 
 // MARK: - Read seam

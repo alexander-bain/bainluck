@@ -685,7 +685,8 @@ async def test_game_cards_batch_labeler_access_reader_refusal_and_rater_attribut
         )
         assert r_lbl_detail.status_code == 200, r_lbl_detail.text
         lbl_detail = r_lbl_detail.json()
-        assert lbl_detail["total_items"] == 11
+        assert lbl_detail["total_items"] == 10
+        assert "rodeo:srv-501" not in {it["item_key"] for it in lbl_detail["items"]}
         lbl_item = next(it for it in lbl_detail["items"] if it["item_key"] == "daily:2025-11-14:e1")
 
         r_lbl_post = await client.post(
@@ -711,7 +712,7 @@ async def test_game_cards_batch_labeler_access_reader_refusal_and_rater_attribut
         assert r_lbl_summary.status_code == 200, r_lbl_summary.text
         lbl_sum = r_lbl_summary.json()
         assert lbl_sum["batch_id"] == BATCH_GAME_CARDS_TRIAGE
-        assert lbl_sum["total_items"] == 11
+        assert lbl_sum["total_items"] == 10
         assert lbl_sum["grader"] == "user:103"
         assert lbl_sum["grader_expert"] is False
         assert lbl_sum["done_count"] == 1
@@ -750,7 +751,7 @@ async def test_game_cards_batch_labeler_access_reader_refusal_and_rater_attribut
             assert key in gc_option
         assert gc_option["title"] == "Game cards: keep, fix or drop"
         assert gc_option["question_kind"] == "keep_fix_drop"
-        assert gc_option["total_items"] == 11
+        assert gc_option["total_items"] == 10
         assert gc_option["completed_count"] == 0
 
         r_detail = await client.get(
@@ -760,10 +761,10 @@ async def test_game_cards_batch_labeler_access_reader_refusal_and_rater_attribut
         assert r_detail.status_code == 200, r_detail.text
         detail = r_detail.json()
         assert detail["question_kind"] == "keep_fix_drop"
-        assert detail["total_items"] == 11
-        assert len(detail["items"]) == 11
+        assert detail["total_items"] == 10
+        assert len(detail["items"]) == 10
 
-        rodeo_item = next(it for it in detail["items"] if it["item_key"] == "rodeo:srv-501")
+        rodeo_item = next(it for it in detail["items"] if it["item_key"] == "rodeo:srv-502")
         r_post = await client.post(
             "/api/admin/ranking/label/answers",
             headers={"Authorization": "Bearer tok-owner"},
@@ -803,7 +804,7 @@ async def test_game_cards_batch_labeler_access_reader_refusal_and_rater_attribut
         assert lbl_answered["answers"][0]["grader"] == "user:103"
         assert lbl_answered["answers"][0]["answer"] == "keep"
 
-        answered = next(c for c in gc_res["cards"] if c["item_key"] == "rodeo:srv-501")
+        answered = next(c for c in gc_res["cards"] if c["item_key"] == "rodeo:srv-502")
         assert len(answered["answers"]) == 1
         assert answered["answers"][0]["grader"] == "user:101"
         assert answered["answers"][0]["answer"] == "fix"
@@ -827,7 +828,7 @@ async def test_game_cards_batch_labeler_access_reader_refusal_and_rater_attribut
 
         row = by_grader["user:101"]
         assert row.surface == "label_triage"
-        assert row.item_key == "rodeo:srv-501"
+        assert row.item_key == "rodeo:srv-502"
         assert row.grade == "interesting"
         assert row.note == "Tighten the subtitle wording."
         assert row.expert is True
