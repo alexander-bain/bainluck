@@ -339,12 +339,18 @@ async def test_durable_miss_skips_small_tables_fingerprint_scan(monkeypatch):
     ]
     engine = create_engine("sqlite://")
     Base.metadata.create_all(engine, tables=wanted_tables)
+    events_log: list[str] = []
+    small_table_version = {"rev": 1}
 
     class _AsyncShim:
         def __init__(self, sess: Session):
             self._s = sess
 
         async def execute(self, stmt, *a, **k):
+            sql_str = str(stmt)
+            if "FROM odds_snapshots" in sql_str and small_table_version["rev"] == 1:
+                events_log.append("mid_build")
+                small_table_version["rev"] = 2
             return self._s.execute(stmt, *a, **k)
 
         def add_all(self, objs):
@@ -469,6 +475,372 @@ async def test_durable_miss_skips_small_tables_fingerprint_scan(monkeypatch):
 
         assert payload["event_id"] == 140741
         assert fp_calls == 1
+    finally:
+        engine.dispose()
+        ehc._reset_for_tests()
+        feh._reset_claims_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_durable_miss_reads_fingerprint_before_build_so_late_writes_invalidate_14074(
+    monkeypatch,
+):
+    """When stored chart misses on range='all', fingerprint MUST be read before building so concurrent writes invalidate."""
+    import contextlib
+    from fastapi import Response
+    from sqlalchemy import create_engine, event as sa_event
+    from sqlalchemy.dialects.sqlite.base import DATETIME as _SQLITE_DATETIME
+    from sqlalchemy.orm import Session
+
+    from app.models.models import Base, Event, Sport
+    from app.services import finished_event_history as feh
+
+    ehc._reset_for_tests()
+    feh._reset_claims_for_tests()
+
+    orig_result_processor = _SQLITE_DATETIME.result_processor
+
+    def _utc_result_processor(self, dialect, coltype):
+        base_proc = orig_result_processor(self, dialect, coltype)
+        if base_proc is None or not getattr(self, "timezone", False):
+            return base_proc
+
+        def _process(value):
+            parsed = base_proc(value)
+            if isinstance(parsed, datetime) and parsed.tzinfo is None:
+                return parsed.replace(tzinfo=timezone.utc)
+            return parsed
+
+        return _process
+
+    monkeypatch.setattr(_SQLITE_DATETIME, "result_processor", _utc_result_processor)
+
+    from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+    from sqlalchemy.ext.compiler import compiles
+
+    @compiles(JSONB, "sqlite")
+    def _jsonb_sqlite(_t, _c, **_kw):
+        return "JSON"
+
+    @compiles(ARRAY, "sqlite")
+    def _array_sqlite(_t, _c, **_kw):
+        return "TEXT"
+
+    wanted_tables = [
+        t
+        for t in Base.metadata.sorted_tables
+        if t.name
+        in {
+            "sports",
+            "teams",
+            "events",
+            "odds_snapshots",
+            "score_snapshots",
+            "espn_snapshots",
+            "win_prob_snapshots",
+            "scoring_plays",
+            "futures_markets",
+            "futures_outcomes",
+            "game_moments",
+        }
+    ]
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine, tables=wanted_tables)
+    events_log: list[str] = []
+    small_table_version = {"rev": 1}
+
+    class _AsyncShim:
+        def __init__(self, sess: Session):
+            self._s = sess
+
+        async def execute(self, stmt, *a, **k):
+            sql_str = str(stmt)
+            if "FROM odds_snapshots" in sql_str and small_table_version["rev"] == 1:
+                events_log.append("mid_build")
+                small_table_version["rev"] = 2
+            return self._s.execute(stmt, *a, **k)
+
+        def add_all(self, objs):
+            self._s.add_all(objs)
+
+        async def commit(self):
+            self._s.commit()
+
+    @contextlib.asynccontextmanager
+    async def _maker():
+        session = Session(engine, expire_on_commit=False)
+
+        @sa_event.listens_for(session, "loaded_as_persistent")
+        def _reattach_utc(_sess, instance):
+            for attr, value in list(instance.__dict__.items()):
+                if isinstance(value, datetime) and value.tzinfo is None:
+                    instance.__dict__[attr] = value.replace(tzinfo=timezone.utc)
+
+        try:
+            yield _AsyncShim(session)
+        finally:
+            session.close()
+
+    try:
+        kickoff = NOW - timedelta(hours=6)
+        completed = kickoff + timedelta(hours=3)
+        sport = Sport(
+            id=1,
+            key="americanfootball_nfl",
+            name="NFL",
+            group="American Football",
+            active=True,
+        )
+        event = Event(
+            id=140742,
+            sport_id=1,
+            external_id="ext_140742",
+            espn_id="espn_140742",
+            home_team_name="Home Team",
+            away_team_name="Away Team",
+            commence_time=kickoff,
+            commence_time_source="espn",
+            status="completed",
+            home_score=24,
+            away_score=17,
+            completed_at=completed,
+            win_probability_sources={},
+            box_score_data={},
+        )
+        async with _maker() as db:
+            db.add_all([sport, event])
+            await db.commit()
+
+        written_rows: list[dict] = []
+
+        async def _spy_small_tables_fp(_db, _event_id, _series_ids):
+            events_log.append(f"fp_read:rev={small_table_version['rev']}")
+            return {"rev": small_table_version["rev"]}
+
+        async def _status_fn(_db, _event_id):
+            if written_rows:
+                return "hit", dict(written_rows[-1])
+            return "miss", None
+
+        async def _spy_write(_db, _event_id, *, payload, fingerprint, **_kw):
+            events_log.append(f"write:fp={fingerprint}")
+            written_rows.append({"v": 1, "fingerprint": fingerprint, "payload": payload})
+            return True
+
+        monkeypatch.setattr(feh, "session_supports_durable", lambda _db: True)
+        monkeypatch.setattr(feh, "compute_small_tables_fingerprint", _spy_small_tables_fp)
+        monkeypatch.setattr(feh, "read_finished_event_history_with_status", _status_fn)
+        monkeypatch.setattr(feh, "write_finished_event_history", _spy_write)
+        monkeypatch.setattr(feh, "cold_miss_mode", lambda: "full_build")
+        monkeypatch.setattr(events_route, "_is_postgresql_session", lambda _db: False)
+
+        async with _maker() as db:
+            await events_route.get_event_odds_history(
+                140742,
+                hours=48,
+                chart_range="all",
+                response=Response(),
+                db=db,
+                fresh=False,
+            )
+
+        pre_build_fp = feh.build_fingerprint(event, [], [140742], {"rev": 1})
+        post_build_fp = feh.build_fingerprint(event, [], [140742], {"rev": 2})
+        assert pre_build_fp != post_build_fp
+        assert events_log.index("fp_read:rev=1") < events_log.index("mid_build")
+        assert len(written_rows) == 1
+        assert written_rows[0]["fingerprint"] == pre_build_fp
+
+        # Next read observes rev=2, sees mismatch vs pre_build_fp, and rebuilds instead of serving stale!
+        async with _maker() as db:
+            await events_route.get_event_odds_history(
+                140742,
+                hours=48,
+                chart_range="all",
+                response=Response(),
+                db=db,
+                fresh=False,
+            )
+
+        assert len(written_rows) == 2
+        assert written_rows[-1]["fingerprint"] == post_build_fp
+    finally:
+        engine.dispose()
+        ehc._reset_for_tests()
+        feh._reset_claims_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_durable_hit_fingerprint_failure_treats_store_as_unavailable_14074(
+    monkeypatch,
+):
+    """When a stored chart IS found and small-tables fingerprint read fails, treat store as unavailable (never cold miss)."""
+    import contextlib
+    from fastapi import Response
+    from sqlalchemy import create_engine, event as sa_event
+    from sqlalchemy.dialects.sqlite.base import DATETIME as _SQLITE_DATETIME
+    from sqlalchemy.orm import Session
+
+    from app.models.models import Base, Event, Sport
+    from app.services import finished_event_history as feh
+
+    ehc._reset_for_tests()
+    feh._reset_claims_for_tests()
+
+    orig_result_processor = _SQLITE_DATETIME.result_processor
+
+    def _utc_result_processor(self, dialect, coltype):
+        base_proc = orig_result_processor(self, dialect, coltype)
+        if base_proc is None or not getattr(self, "timezone", False):
+            return base_proc
+
+        def _process(value):
+            parsed = base_proc(value)
+            if isinstance(parsed, datetime) and parsed.tzinfo is None:
+                return parsed.replace(tzinfo=timezone.utc)
+            return parsed
+
+        return _process
+
+    monkeypatch.setattr(_SQLITE_DATETIME, "result_processor", _utc_result_processor)
+
+    from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+    from sqlalchemy.ext.compiler import compiles
+
+    @compiles(JSONB, "sqlite")
+    def _jsonb_sqlite(_t, _c, **_kw):
+        return "JSON"
+
+    @compiles(ARRAY, "sqlite")
+    def _array_sqlite(_t, _c, **_kw):
+        return "TEXT"
+
+    wanted_tables = [
+        t
+        for t in Base.metadata.sorted_tables
+        if t.name
+        in {
+            "sports",
+            "teams",
+            "events",
+            "odds_snapshots",
+            "score_snapshots",
+            "espn_snapshots",
+            "win_prob_snapshots",
+            "scoring_plays",
+            "futures_markets",
+            "futures_outcomes",
+            "game_moments",
+        }
+    ]
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine, tables=wanted_tables)
+    events_log: list[str] = []
+    small_table_version = {"rev": 1}
+
+    class _AsyncShim:
+        def __init__(self, sess: Session):
+            self._s = sess
+
+        async def execute(self, stmt, *a, **k):
+            sql_str = str(stmt)
+            if "FROM odds_snapshots" in sql_str and small_table_version["rev"] == 1:
+                events_log.append("mid_build")
+                small_table_version["rev"] = 2
+            return self._s.execute(stmt, *a, **k)
+
+        def add_all(self, objs):
+            self._s.add_all(objs)
+
+        async def commit(self):
+            self._s.commit()
+
+    @contextlib.asynccontextmanager
+    async def _maker():
+        session = Session(engine, expire_on_commit=False)
+
+        @sa_event.listens_for(session, "loaded_as_persistent")
+        def _reattach_utc(_sess, instance):
+            for attr, value in list(instance.__dict__.items()):
+                if isinstance(value, datetime) and value.tzinfo is None:
+                    instance.__dict__[attr] = value.replace(tzinfo=timezone.utc)
+
+        try:
+            yield _AsyncShim(session)
+        finally:
+            session.close()
+
+    try:
+        kickoff = NOW - timedelta(hours=6)
+        completed = kickoff + timedelta(hours=3)
+        sport = Sport(
+            id=1,
+            key="americanfootball_nfl",
+            name="NFL",
+            group="American Football",
+            active=True,
+        )
+        event = Event(
+            id=140743,
+            sport_id=1,
+            external_id="ext_140743",
+            espn_id="espn_140743",
+            home_team_name="Home Team",
+            away_team_name="Away Team",
+            commence_time=kickoff,
+            commence_time_source="espn",
+            status="completed",
+            home_score=24,
+            away_score=17,
+            completed_at=completed,
+            win_probability_sources={},
+            box_score_data={},
+        )
+        async with _maker() as db:
+            db.add_all([sport, event])
+            await db.commit()
+
+        enqueued: list[list[int]] = []
+        writes: list[str] = []
+
+        async def _hit_status(_db, _event_id):
+            return "hit", {"v": 1, "fingerprint": "any-fp", "payload": {"event_id": 140743}}
+
+        async def _failing_fp(_db, _event_id, _series_ids):
+            return None
+
+        async def _spy_write(*_a, **_kw):
+            writes.append("wrote")
+            return True
+
+        from app import tasks as app_tasks
+
+        monkeypatch.setattr(feh, "session_supports_durable", lambda _db: True)
+        monkeypatch.setattr(feh, "read_finished_event_history_with_status", _hit_status)
+        monkeypatch.setattr(feh, "compute_small_tables_fingerprint", _failing_fp)
+        monkeypatch.setattr(feh, "write_finished_event_history", _spy_write)
+        monkeypatch.setattr(feh, "cold_miss_mode", lambda: feh.COLD_MISS_SINCE_START_FALLBACK)
+        monkeypatch.setattr(
+            app_tasks.materialize_finished_event_charts,
+            "apply_async",
+            lambda *a, **kw: enqueued.append(list((kw.get("kwargs") or {}).get("event_ids") or [])),
+        )
+        monkeypatch.setattr(events_route, "_is_postgresql_session", lambda _db: False)
+
+        async with _maker() as db:
+            payload = await events_route.get_event_odds_history(
+                140743,
+                hours=48,
+                chart_range="all",
+                response=Response(),
+                db=db,
+                fresh=False,
+            )
+
+        assert payload["event_id"] == 140743
+        assert payload["pre_window_omitted"] is False
+        assert enqueued == []
+        assert writes == []
     finally:
         engine.dispose()
         ehc._reset_for_tests()

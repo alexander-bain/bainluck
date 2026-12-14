@@ -38445,24 +38445,28 @@ async def get_event_odds_history(
                     _tables_fp = await _compute_small_tables_fp(
                         db, event_id, series_event_ids
                     )
-                    if _tables_fp is not None:
+                    if _tables_fp is None:
+                        # If fingerprint computation fails on a stored hit, treat the store
+                        # as unavailable and rebuild in-request rather than as a cold miss.
+                        _durable_status = "unavailable"
+                    else:
                         _finished_fp = _build_finished_fp(
                             event, absorbed, series_event_ids, _tables_fp
                         )
-                    if _finished_fp is not None and _stored.get("fingerprint") == _finished_fp:
-                        _stored_payload = _stored["payload"]
-                        if chart_range == EVENT_HISTORY_RANGE_SINCE_START:
-                            return _derive_finished_since_start(
-                                _stored_payload,
-                                commence_time=event.commence_time,
-                                omit_fn=_omit_pre_kickoff_points,
-                                withhold_fn=_withhold_undrawable_source_series,
-                            )
-                        import copy as _copy
+                        if _stored.get("fingerprint") == _finished_fp:
+                            _stored_payload = _stored["payload"]
+                            if chart_range == EVENT_HISTORY_RANGE_SINCE_START:
+                                return _derive_finished_since_start(
+                                    _stored_payload,
+                                    commence_time=event.commence_time,
+                                    omit_fn=_omit_pre_kickoff_points,
+                                    withhold_fn=_withhold_undrawable_source_series,
+                                )
+                            import copy as _copy
 
-                        return _refresh_finished_win_prob_sources(
-                            _copy.deepcopy(_stored_payload)
-                        )
+                            return _refresh_finished_win_prob_sources(
+                                _copy.deepcopy(_stored_payload)
+                            )
 
                 if _durable_status != "unavailable":
                     _miss_mode = _finished_cold_miss_mode()
@@ -38502,6 +38506,18 @@ async def get_event_odds_history(
                             response.headers["X-History-Range-Fallback"] = (
                                 EVENT_HISTORY_RANGE_SINCE_START
                             )
+                if (
+                    _durable_status != "unavailable"
+                    and chart_range != EVENT_HISTORY_RANGE_SINCE_START
+                    and _finished_fp is None
+                ):
+                    _tables_fp = await _compute_small_tables_fp(
+                        db, event_id, series_event_ids
+                    )
+                    if _tables_fp is not None:
+                        _finished_fp = _build_finished_fp(
+                            event, absorbed, series_event_ids, _tables_fp
+                        )
 
         query = select(OddsSnapshot).where(
             OddsSnapshot.event_id.in_(oriented_series_ids)
@@ -40833,27 +40849,19 @@ async def get_event_odds_history(
         and _finished_write_fn is not None
         and _finished_write_source is not None
         and chart_range != EVENT_HISTORY_RANGE_SINCE_START
+        and _finished_fp is not None
         and history_build_is_complete()
         and not _refill_pending
     ):
-        if _finished_fp is None:
-            _tables_fp = await _compute_small_tables_fp(
-                db, event_id, series_event_ids
-            )
-            if _tables_fp is not None:
-                _finished_fp = _build_finished_fp(
-                    event, absorbed, series_event_ids, _tables_fp
-                )
-        if _finished_fp is not None:
-            await _finished_write_fn(
-                db,
-                event_id,
-                payload=payload,
-                fingerprint=_finished_fp,
-                source=_finished_write_source,
-                encoded_size_fn=_encode_history_payload,
-                commit=True,
-            )
+        await _finished_write_fn(
+            db,
+            event_id,
+            payload=payload,
+            fingerprint=_finished_fp,
+            source=_finished_write_source,
+            encoded_size_fn=_encode_history_payload,
+            commit=True,
+        )
     return payload
 
 
