@@ -81,7 +81,7 @@ function SearchEvalSession() {
       );
       setTotal(res.total || 0);
       setGradedCount(res.graded || 0);
-      setPassDay(res.pass_day ?? res.as_of_day ?? res.captured_at ?? null);
+      setPassDay(res.pass_day_pt ?? res.pass_day ?? res.as_of_day ?? res.captured_at ?? null);
       setItems(Array.isArray(res.items) ? res.items : []);
       setIdx(0);
       answeredKeysRef.current = new Set();

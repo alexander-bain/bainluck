@@ -118,4 +118,50 @@ describe("searchEval helpers (#15675 Calls 363 & 368)", () => {
     });
     expect(ordered.map(([k]) => k)).toEqual(["top_20", "single_hit", "zero_result_single"]);
   });
+
+  test("formatCardMetaLine aligns cleanly with #15782 served & wide-lookup card fields", () => {
+    expect(
+      formatCardMetaLine({
+        card_id: "event:1",
+        kind: "event",
+        id: "1",
+        title: "Redwood Stags @ Meadowlark Owls",
+        subtitle: "Dec 14, 3:30 PM PT · scheduled · NBA",
+        category: "NBA",
+      })
+    ).toBe("Dec 14, 3:30 PM PT · Scheduled · NBA");
+
+    expect(
+      formatCardMetaLine({
+        card_id: "event:2",
+        kind: "event",
+        id: "2",
+        title: "Cedar Hawks @ Harbor Gulls",
+        subtitle: "basketball_nba",
+        category: "basketball_nba",
+      })
+    ).toBe("NBA");
+
+    expect(
+      formatCardMetaLine({
+        card_id: "collection:slug-1",
+        kind: "collection",
+        id: "slug-1",
+        title: "Playoff Picture",
+        subtitle: "4 games · 12 markets",
+        category: "Collection",
+      })
+    ).toBe("4 games · 12 markets");
+
+    expect(
+      formatCardMetaLine({
+        card_id: "market:99",
+        kind: "market",
+        id: "99",
+        title: "Meadowlark Cup Champion",
+        subtitle: "Winner · open",
+        category: "",
+      })
+    ).toBe("Winner · Open");
+  });
 });

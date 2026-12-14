@@ -43,6 +43,7 @@ export interface SearchEvalBatchResponse {
   slate_id: string;
   total: number;
   graded: number;
+  pass_day_pt?: string | null;
   pass_day?: string | null;
   as_of_day?: string | null;
   captured_at?: string | null;
@@ -205,36 +206,57 @@ export function formatCardMetaLine(card: SearchEvalCard): string {
 
   if (kind === "event") {
     const when = formatGameWhenPt(card.commence_time);
-    const leagueOrSub = league || subtitle;
-    return dedupeParts([leagueOrSub, when, stateLabel]).join(" · ");
+    return dedupeParts([subtitle, when, stateLabel, league]).join(" · ");
   }
 
   if (kind === "team") {
-    return dedupeParts([league || subtitle]).join(" · ");
+    return dedupeParts([subtitle, league]).join(" · ");
   }
 
   if (kind === "collection") {
-    return dedupeParts([subtitle, league]).join(" · ");
+    const cleanedLeague = league.toLowerCase() === "collection" ? "" : league;
+    return dedupeParts([subtitle, cleanedLeague]).join(" · ");
   }
 
   if (kind === "event_concept" || kind === "tournament") {
-    return dedupeParts([subtitle, league]).join(" · ");
+    const cleanedLeague = league.toLowerCase() === "event" ? "" : league;
+    return dedupeParts([subtitle, cleanedLeague]).join(" · ");
   }
 
   const groupLine = (card.group_title || card.family_label || "").trim();
-  return dedupeParts([groupLine, subtitle, league, stateLabel]).join(" · ");
+  return dedupeParts([groupLine, subtitle, stateLabel, league]).join(" · ");
+}
+
+function normalizeMetaSegment(segment: string): string {
+  const trimmed = segment.trim();
+  if (!trimmed) return "";
+  const lower = trimmed.toLowerCase();
+  if (
+    lower === "scheduled" ||
+    lower === "live" ||
+    lower === "final" ||
+    lower === "open" ||
+    lower === "settled"
+  ) {
+    return formatCardStateLabel(lower);
+  }
+  return formatLeagueOrCategory(trimmed);
 }
 
 function dedupeParts(parts: Array<string | undefined | null>): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const part of parts) {
-    const clean = (part || "").trim();
-    if (!clean) continue;
-    const key = clean.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(clean);
+    const raw = (part || "").trim();
+    if (!raw) continue;
+    for (const seg of raw.split(" · ")) {
+      const clean = normalizeMetaSegment(seg);
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(clean);
+    }
   }
   return out;
 }
