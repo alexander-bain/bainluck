@@ -323,7 +323,7 @@ def test_collect_scheduled_main_market_ids_near_day_window_and_spares():
 
 
 @pytest.mark.asyncio
-async def test_run_write_guess_daily_cards_protects_only_transition_days(monkeypatch):
+async def test_run_write_guess_daily_cards_protects_dec17_through_jan1_and_dec24_dec26(monkeypatch):
     captured_avoid_args: list[tuple[date, object]] = []
 
     class _DummyDB:
@@ -333,8 +333,14 @@ async def test_run_write_guess_daily_cards_protects_only_transition_days(monkeyp
     async def _fake_session():
         yield _DummyDB()
 
-    transition_day = min(guess_tasks._TRANSITION_WRITER_DAYS)
-    post_day = max(guess_tasks._TRANSITION_WRITER_DAYS) + timedelta(days=1)
+    first_day = guess_tasks._TRANSITION_WRITER_START
+    last_day = guess_tasks._TRANSITION_WRITER_END
+    before_day = first_day - timedelta(days=1)
+    after_day = last_day + timedelta(days=1)
+
+    assert len(guess_tasks._TRANSITION_WRITTEN_DAYS) == 5
+    for offset in (0, 2, 4, 6, 8):
+        assert (first_day + timedelta(days=1 + offset)) in guess_tasks._TRANSITION_WRITTEN_DAYS
 
     async def _fake_write_day(**kwargs):
         captured_avoid_args.append((kwargs["target_day"], kwargs.get("avoid_main_market_ids")))
@@ -351,31 +357,135 @@ async def test_run_write_guess_daily_cards_protects_only_transition_days(monkeyp
     monkeypatch.setattr(
         guess_tasks,
         "collect_scheduled_main_market_ids_near_day",
-        lambda day, **_kw: [555001, 555002] if day == transition_day else [],
+        lambda day, **_kw: [555001, 555002],
     )
     monkeypatch.setattr(guess_tasks, "write_guess_daily_day", _fake_write_day)
 
     dummy_client = SimpleNamespace()
-    await guess_tasks.run_write_guess_daily_cards(
-        now_utc=datetime.combine(
-            transition_day - timedelta(days=1), datetime.min.time(), tzinfo=timezone.utc
+    for probe_day in (before_day, first_day, first_day + timedelta(days=8), last_day, after_day):
+        await guess_tasks.run_write_guess_daily_cards(
+            now_utc=datetime.combine(
+                probe_day - timedelta(days=1), datetime.min.time(), tzinfo=timezone.utc
+            )
+            + timedelta(hours=20),
+            target_day=probe_day,
+            client=dummy_client,
+            second_look_client=dummy_client,
         )
-        + timedelta(hours=20),
-        target_day=transition_day,
-        client=dummy_client,
-        second_look_client=dummy_client,
-    )
-    await guess_tasks.run_write_guess_daily_cards(
-        now_utc=datetime.combine(
-            post_day - timedelta(days=1), datetime.min.time(), tzinfo=timezone.utc
-        )
-        + timedelta(hours=20),
-        target_day=post_day,
-        client=dummy_client,
-        second_look_client=dummy_client,
-    )
 
     assert captured_avoid_args == [
-        (transition_day, [555001, 555002]),
-        (post_day, None),
+        (before_day, None),
+        (first_day, [555001, 555002]),
+        (first_day + timedelta(days=8), [555001, 555002]),
+        (last_day, [555001, 555002]),
+        (after_day, None),
     ]
+
+
+@pytest.mark.asyncio
+async def test_step_holding_five_cards_that_cannot_assemble_never_uses_avoid_list_before_day_exists():
+    """Call 321: while no 15-card day has been built, even a 5-card step obeys avoid_main_market_ids."""
+    now = datetime(2025, 1, 15, 18, 0, tzinfo=timezone.utc)
+    target_day = now.date() + timedelta(days=1)
+    future_res = (now + timedelta(days=90)).isoformat()
+    stamp = (now - timedelta(hours=1)).isoformat()
+
+    base_cards = _sample_written_cards(base_mid=930000)
+    details = _market_details_for_sample(now, base_mid=930000)
+    # Make all 3 Easy side primaries in base_cards (<50%) fail the easy >50/<50 assembly invariant!
+    # Look up Easy side IDs (930001, 930004, 930007): set them all to 0.35 (<50%).
+    for side_mid in (930001, 930004, 930007):
+        details[side_mid] = _detail_for(
+            side_mid,
+            [("Yes", 0.35), ("No", 0.65)],
+            stamp=stamp,
+            name=details[side_mid]["name"],
+            resolution_date=future_res,
+        )
+
+    # Listed market (high prob >50%) is in avoid_main_market_ids; safe rescue market (high prob >50%) is NOT.
+    listed_mid = 930088
+    rescue_mid = 930099
+    for mid, club in ((listed_mid, "Listed Club"), (rescue_mid, "Rescue Club")):
+        details[mid] = _detail_for(
+            mid,
+            [("Yes", 0.68), ("No", 0.32)],
+            stamp=stamp,
+            name=f"{club} reaches the playoffs",
+            resolution_date=future_res,
+        )
+    # Rescue card uses an under-represented topic ("Stars") and >50% prob so _assemble_day_entry picks it for Easy!
+    listed_card = dict(_extra_easy_side_card(listed_mid), topic="Stars", prompt="Listed Star wins an award this year", short="Listed Star award")
+    rescue_card = dict(_extra_easy_side_card(rescue_mid), topic="Odd stuff", prompt="Rescue City opens a new bridge this year", short="Rescue City bridge")
+
+    cards_by_step = {"easy": [], "medium": [], "hard": []}
+    for card in base_cards:
+        step = "easy" if card["kind"] in ("side", "versus") else ("medium" if card["kind"] in ("four", "leader") else "hard")
+        cards_by_step[step].append(card)
+
+    initial_plan = _plan_from_card_list(base_cards)
+    # Pre-put listed_mid in easy initial plan too: choose/write must keep it blocked until a day is built!
+    initial_plan["easy"].append({"kind": "side", "market_id": listed_mid})
+    initial_plan["easy"].append({"kind": "side", "market_id": rescue_mid})
+
+    step_calls: list[tuple[str, list[int]]] = []
+
+    def responder(payload):
+        if "candidates" in payload and "steps" in payload:
+            # Follow-up choose call when easy holds 5 cards but cannot assemble: still obeys avoid list!
+            step_calls.append(("choose", sorted(c["id"] for c in payload["candidates"])))
+            return json.dumps({"steps": {"easy": [{"kind": "side", "market_id": rescue_mid}]}})
+        if "cards" in payload:
+            return json.dumps({
+                "verdicts": [
+                    {
+                        "idx": idx,
+                        "ok": True,
+                        "context_leans": False,
+                        "casual_fan_knows": True,
+                        "roast_specific": True,
+                        "context_earns_place": True,
+                        "measure_unambiguous": True,
+                        "facts_grounded": True,
+                        "action_exact": True,
+                        "dates_exact": True,
+                        "reason": "ok",
+                    }
+                    for idx in range(len(payload["cards"]))
+                ]
+            })
+        step = payload["step"]
+        cand_ids = [c["id"] for c in payload["candidates"]]
+        step_calls.append((step, sorted(cand_ids)))
+        if step == "easy" and len(step_calls) == 1:
+            return json.dumps({"cards": cards_by_step["easy"]})
+        if step == "easy":
+            # Rescue attempt tries returning listed_card (even if model emits it) AND rescue_card:
+            # listed_card MUST be refused (`avoid_main_market`) because no 15-card day has been built yet!
+            return json.dumps({"cards": [listed_card, rescue_card]})
+        return json.dumps({"cards": cards_by_step[step]})
+
+    client = _anthropic_mock_client(responder)
+    day_entry, metrics = await gdw.write_guess_daily_day(
+        target_day=target_day,
+        candidates=_candidate_stubs_from_details(details),
+        market_details=details,
+        played_fps=set(),
+        reference_time=now,
+        client=client,
+        second_look_client=client,
+        today=now.date(),
+        fixed_plan=initial_plan,
+        max_calls=6,
+        avoid_main_market_ids=[listed_mid],
+    )
+
+    assert day_entry is not None
+    # Before a 15-card day exists, even when Easy already held 5 cards, `listed_mid` was NOT offered in the rescue write call!
+    easy_calls = [cids for st, cids in step_calls if st == "easy"]
+    assert len(easy_calls) >= 2
+    assert listed_mid not in easy_calls[0]
+    assert listed_mid not in easy_calls[1]
+    assert metrics["rejections"].get("avoid_main_market", 0) >= 1
+    assert listed_mid not in _card_market_set(day_entry["step_cards"])
+    assert rescue_mid in _card_market_set(day_entry["step_cards"])

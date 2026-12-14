@@ -1932,7 +1932,8 @@ def test_plural_and_count_threshold_outcome_grounding_684a():
 
 
 def test_writer_brief_has_no_percent_figures_or_leaky_bad_examples_684a():
-    from app.utils.guess_daily_writer import WRITER_BRIEF_PATH, _CONTEXT_LEAN_RE
+    from app.utils.guess_daily_writer import WRITER_BRIEF_PATH
+    from app.utils.guess_rodeo_rules import _CONTEXT_LEAN_RE
 
     text = WRITER_BRIEF_PATH.read_text(encoding="utf-8")
     assert not re.search(r"\b\d+(?:\.\d+)?\s*(?:%|percent\b)", text, re.IGNORECASE)

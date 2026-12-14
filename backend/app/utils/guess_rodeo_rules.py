@@ -339,6 +339,47 @@ def rodeo_topic(profile: Any) -> Optional[str]:
     return None
 
 
+_CONTEXT_LEAN_RE = re.compile(
+    r"\b(?:"
+    r"favor(?:ite|ites|ed)|"
+    r"front[\s-]?runners?|"
+    r"unlikely|"
+    r"likely|"
+    r"expected|"
+    r"leads|"
+    r"leading|"
+    r"top\s+picks?|"
+    r"long[\s-]?shots?|"
+    r"(?:few|most)\s+think|"
+    r"most\s+expect|"
+    r"a\s+lock|"
+    r"toss[-\s]?up|"
+    r"coin\s+(?:flip|toss)"
+    r")\b|"
+    r"(?<!\w)50\s*[-/]\s*50(?!\w)",
+    re.IGNORECASE,
+)
+
+# Call 311: refuse context hints that name the market's probability, odds, or price
+# while sparing unrelated historical percentages such as a team's win record.
+_CONTEXT_PROBABILITY_NUMBER_RE = re.compile(
+    r"(?:"
+    r"\b\d+(?:\.\d+)?\s*(?:cents?|¢)\b|"
+    r"\b\d+(?:\.\d+)?\s*(?:%|percent)\s+(?:chance|odds|probabilit(?:y|ies)|likely|unlikely|favorite|shot|to\s+win)\b|"
+    r"\b(?:chance|odds|probabilit(?:y|ies)|priced?|trading|trades|implied|markets?|traders?|bettors?|forecasters?)\b[^.]{0,35}?\b\d+(?:\.\d+)?\s*(?:%|percent|cents?|¢)\b|"
+    r"\b(?:chance|odds|probabilit(?:y|ies))\s+(?:are|is|sit(?:s)?|stand(?:s)?|run(?:s)?)\s+(?:around\s+|near\s+|about\s+|over\s+|under\s+|above\s+|below\s+|at\s+)?\d+(?:\.\d+)?\b|"
+    r"\b\d+\s+in\s+\d+\s+(?:chance|odds|to\s+win)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def has_context_lean_language(text: Any) -> bool:
+    """Return True when a card hint line gives away the answer or names the market number (#14989, Call 311)."""
+    raw = str(text or "")
+    return bool(_CONTEXT_LEAN_RE.search(raw) or _CONTEXT_PROBABILITY_NUMBER_RE.search(raw))
+
+
 def _has_disallowed_percent_or_decimal(text: str) -> bool:
     """Ban percentages and rate/odds decimals while sparing named software/model versions."""
     if _PERCENT_RE.search(text):
@@ -820,6 +861,9 @@ def statement_faults(
     for rule_id, pattern in _COPY_BAN_PATTERNS:
         if pattern.search(combined):
             faults.append(rule_id)
+
+    if sub_clean and has_context_lean_language(sub_clean):
+        faults.append("context_gives_away_lean")
 
     faults.extend(rodeo_sub_label_faults(sub))
 

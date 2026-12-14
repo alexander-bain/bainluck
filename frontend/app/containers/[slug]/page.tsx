@@ -25,7 +25,7 @@ export default function ContainerPage({ params }: ContainerPageProps) {
   return (
     <Suspense
       fallback={
-        <div className="mx-auto w-full max-w-4xl py-8" aria-busy="true" />
+        <div className="mx-auto min-h-[85vh] w-full max-w-4xl py-8" aria-busy="true" />
       }
     >
       <ContainerPageContent slug={slug} />
