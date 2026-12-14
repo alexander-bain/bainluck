@@ -229,7 +229,7 @@ struct DailyGamePublicBoardCard12619: View {
                         return DailyGameStepBoardRowModel15642(
                             id: row.id,
                             displayName: pureLuck.nickname,
-                            subtitle: "#\(pureLuck.rank)",
+                            subtitle: nil,
                             pillBadge: "Random",
                             dotColor: nil,
                             isSelf: false,

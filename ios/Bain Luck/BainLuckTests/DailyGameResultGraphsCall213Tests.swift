@@ -254,4 +254,30 @@ final class DailyGameResultGraphsCall213Tests: XCTestCase {
         XCTAssertGreaterThan(image?.size.height ?? 0, 320)
         #endif
     }
+
+    func testGeneratedPlayerNameMapsToYouWithCachedRegex() {
+        let pack = makeFifteenCardPack()
+        let answers: [Int?] = Array(repeating: 0, count: 15)
+
+        let generatedModel = DailyGameResultGraphsModelCall213.build(
+            pack: pack,
+            playerAnswers: answers,
+            playerName: "Player 42"
+        )
+        XCTAssertEqual(generatedModel.playerName, "You")
+
+        let blankModel = DailyGameResultGraphsModelCall213.build(
+            pack: pack,
+            playerAnswers: answers,
+            playerName: "   "
+        )
+        XCTAssertEqual(blankModel.playerName, "You")
+
+        let namedModel = DailyGameResultGraphsModelCall213.build(
+            pack: pack,
+            playerAnswers: answers,
+            playerName: "Taylor"
+        )
+        XCTAssertEqual(namedModel.playerName, "Taylor")
+    }
 }
