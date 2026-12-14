@@ -22,9 +22,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from app.routes import events as events_route
 from app.routes.events import (
     EVENT_HISTORY_IN_WINDOW_SNAPSHOT_CAP,
+    EVENT_HISTORY_PRE_WINDOW_SNAPSHOT_CAP,
     EVENT_HISTORY_RANGE_SINCE_START,
     _build_odds_boundary_query_pg,
+    _build_odds_since_start_combined_query_pg,
+    _build_odds_split_budget_combined_query_pg,
     _build_odds_window_query_pg,
+    _build_win_prob_since_start_combined_query_pg,
     _build_win_prob_since_start_queries_pg,
     get_event_odds_history_cached,
 )
@@ -434,6 +438,22 @@ async def test_explain_uses_composite_indexes_and_avoids_captured_at_traps(pg_se
         limit=EVENT_HISTORY_IN_WINDOW_SNAPSHOT_CAP,
     )
     odds_bd = _build_odds_boundary_query_pg(1360601, before=kickoff, end_cap=end_cap)
+    wp_combined = _build_win_prob_since_start_combined_query_pg(
+        1360601, window_start=kickoff, end_cap=end_cap
+    )
+    odds_combined = _build_odds_since_start_combined_query_pg(
+        1360601,
+        window_start=kickoff,
+        end_cap=end_cap,
+        limit=EVENT_HISTORY_IN_WINDOW_SNAPSHOT_CAP,
+    )
+    odds_split_combined = _build_odds_split_budget_combined_query_pg(
+        1360601,
+        split_at=kickoff,
+        end_cap=end_cap,
+        pre_limit=EVENT_HISTORY_PRE_WINDOW_SNAPSHOT_CAP,
+        in_limit=EVENT_HISTORY_IN_WINDOW_SNAPSHOT_CAP,
+    )
 
     statements = [
         (
@@ -447,6 +467,11 @@ async def test_explain_uses_composite_indexes_and_avoids_captured_at_traps(pg_se
             {"ix_winprob_event_source", "ix_winprob_event_source_captured"},
         ),
         (
+            "wp_since_start_combined",
+            wp_combined,
+            {"ix_winprob_event_source", "ix_winprob_event_source_captured"},
+        ),
+        (
             "odds_window",
             odds_win,
             {"ix_odds_snap_evt_bk_time", "ix_odds_snapshots_event_bookmaker_captured"},
@@ -454,6 +479,16 @@ async def test_explain_uses_composite_indexes_and_avoids_captured_at_traps(pg_se
         (
             "odds_boundary",
             odds_bd,
+            {"ix_odds_snap_evt_bk_time", "ix_odds_snapshots_event_bookmaker_captured"},
+        ),
+        (
+            "odds_since_start_combined",
+            odds_combined,
+            {"ix_odds_snap_evt_bk_time", "ix_odds_snapshots_event_bookmaker_captured"},
+        ),
+        (
+            "odds_split_budget_combined",
+            odds_split_combined,
             {"ix_odds_snap_evt_bk_time", "ix_odds_snapshots_event_bookmaker_captured"},
         ),
     ]

@@ -239,3 +239,222 @@ async def test_refresh_drops_finished_stale_copy_when_game_becomes_not_finished(
     assert calls == 2
     assert json.loads(resp2.body)["marker"] == 2
     ehc._reset_for_tests()
+
+
+def test_finished_event_history_default_batch_size_25(monkeypatch):
+    from app.services import finished_event_history as feh
+
+    monkeypatch.delenv("FINISHED_EVENT_HISTORY_BATCH_SIZE", raising=False)
+    assert feh.DEFAULT_BATCH_SIZE == 25
+    assert feh.configured_batch_size() == 25
+
+
+def test_combined_pg_history_queries_share_single_cte_and_union_all():
+    from sqlalchemy.dialects import postgresql
+
+    window_start = NOW - timedelta(hours=3)
+    end_cap = NOW
+
+    for builder, kwargs in (
+        (
+            events_route._build_odds_since_start_combined_query_pg,
+            {
+                "window_start": window_start,
+                "end_cap": end_cap,
+                "limit": events_route.EVENT_HISTORY_IN_WINDOW_SNAPSHOT_CAP,
+            },
+        ),
+        (
+            events_route._build_odds_split_budget_combined_query_pg,
+            {
+                "split_at": window_start,
+                "end_cap": end_cap,
+                "pre_limit": events_route.EVENT_HISTORY_PRE_WINDOW_SNAPSHOT_CAP,
+                "in_limit": events_route.EVENT_HISTORY_IN_WINDOW_SNAPSHOT_CAP,
+            },
+        ),
+        (
+            events_route._build_win_prob_since_start_combined_query_pg,
+            {"window_start": window_start, "end_cap": end_cap},
+        ),
+    ):
+        stmt = builder(14074, **kwargs)
+        sql = str(
+            stmt.compile(
+                dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
+            )
+        )
+        assert sql.count("WITH RECURSIVE") == 1, sql
+        assert "UNION ALL" in sql, sql
+
+
+@pytest.mark.asyncio
+async def test_durable_miss_skips_small_tables_fingerprint_scan(monkeypatch):
+    import contextlib
+    from fastapi import Response
+    from sqlalchemy import create_engine, event as sa_event
+    from sqlalchemy.dialects.sqlite.base import DATETIME as _SQLITE_DATETIME
+    from sqlalchemy.orm import Session
+
+    from app.models.models import Base, Event, Sport
+    from app.services import finished_event_history as feh
+
+    ehc._reset_for_tests()
+    feh._reset_claims_for_tests()
+
+    orig_result_processor = _SQLITE_DATETIME.result_processor
+
+    def _utc_result_processor(self, dialect, coltype):
+        base_proc = orig_result_processor(self, dialect, coltype)
+        if base_proc is None or not getattr(self, "timezone", False):
+            return base_proc
+
+        def _process(value):
+            parsed = base_proc(value)
+            if isinstance(parsed, datetime) and parsed.tzinfo is None:
+                return parsed.replace(tzinfo=timezone.utc)
+            return parsed
+
+        return _process
+
+    monkeypatch.setattr(_SQLITE_DATETIME, "result_processor", _utc_result_processor)
+
+    wanted_tables = [
+        t for t in Base.metadata.sorted_tables if t.name in {"sports", "events"}
+    ]
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine, tables=wanted_tables)
+
+    class _AsyncShim:
+        def __init__(self, sess: Session):
+            self._s = sess
+
+        async def execute(self, stmt, *a, **k):
+            return self._s.execute(stmt, *a, **k)
+
+        def add_all(self, objs):
+            self._s.add_all(objs)
+
+        async def commit(self):
+            self._s.commit()
+
+    @contextlib.asynccontextmanager
+    async def _maker():
+        session = Session(engine, expire_on_commit=False)
+
+        @sa_event.listens_for(session, "loaded_as_persistent")
+        def _reattach_utc(_sess, instance):
+            for attr, value in list(instance.__dict__.items()):
+                if isinstance(value, datetime) and value.tzinfo is None:
+                    instance.__dict__[attr] = value.replace(tzinfo=timezone.utc)
+
+        try:
+            yield _AsyncShim(session)
+        finally:
+            session.close()
+
+    class _AbortAfterDurableCheck(Exception):
+        pass
+
+    try:
+        kickoff = NOW - timedelta(hours=6)
+        completed = kickoff + timedelta(hours=3)
+        sport = Sport(
+            id=1,
+            key="americanfootball_nfl",
+            name="NFL",
+            group="American Football",
+            active=True,
+        )
+        event = Event(
+            id=140741,
+            sport_id=1,
+            external_id="ext_140741",
+            espn_id="espn_140741",
+            home_team_name="Home Team",
+            away_team_name="Away Team",
+            commence_time=kickoff,
+            commence_time_source="espn",
+            status="completed",
+            home_score=24,
+            away_score=17,
+            completed_at=completed,
+            win_probability_sources={},
+            box_score_data={},
+        )
+        async with _maker() as db:
+            db.add_all([sport, event])
+            await db.commit()
+
+        fp_calls = 0
+
+        async def _spy_small_tables_fp(_db, _event_id, _series_ids):
+            nonlocal fp_calls
+            fp_calls += 1
+            return {"small_tables": "ok"}
+
+        async def _miss_status(_db, _event_id):
+            return "miss", None
+
+        async def _stop_before_full_queries(*_a, **_kw):
+            raise _AbortAfterDurableCheck()
+
+        monkeypatch.setattr(feh, "session_supports_durable", lambda _db: True)
+        monkeypatch.setattr(feh, "compute_small_tables_fingerprint", _spy_small_tables_fp)
+        monkeypatch.setattr(feh, "read_finished_event_history_with_status", _miss_status)
+        monkeypatch.setattr(events_route, "_is_postgresql_session", lambda _db: True)
+        monkeypatch.setattr(events_route, "_read_odds_since_start_pg", _stop_before_full_queries)
+        monkeypatch.setattr(events_route, "_read_win_prob_since_start_pg", _stop_before_full_queries)
+
+        async with _maker() as db:
+            with pytest.raises(_AbortAfterDurableCheck):
+                await events_route.get_event_odds_history(
+                    140741,
+                    hours=48,
+                    chart_range="since_start",
+                    response=Response(),
+                    db=db,
+                    fresh=False,
+                )
+
+        assert fp_calls == 0
+
+        async def _hit_status(_db, _event_id):
+            fp = feh.build_fingerprint(event, [], [140741], {"small_tables": "ok"})
+            return "hit", {
+                "v": 1,
+                "fingerprint": fp,
+                "payload": {
+                    "event_id": 140741,
+                    "home_team": "Home Team",
+                    "away_team": "Away Team",
+                    "commence_time": kickoff.isoformat(),
+                    "completed_at": completed.isoformat(),
+                    "status": "completed",
+                    "time_domain": {"mode": "game"},
+                    "history": [],
+                    "bookmaker_history": {},
+                    "score_history": [],
+                    "espn_history": [],
+                    "win_prob_history": {},
+                    "win_prob_sources": {},
+                },
+            }
+
+        monkeypatch.setattr(feh, "read_finished_event_history_with_status", _hit_status)
+        async with _maker() as db:
+            payload = await events_route.get_event_odds_history(
+                140741,
+                hours=48,
+                chart_range="since_start",
+                response=Response(),
+                db=db,
+                fresh=False,
+            )
+
+        assert payload["event_id"] == 140741
+        assert fp_calls == 1
+    finally:
+        engine.dispose()
+        ehc._reset_for_tests()
+        feh._reset_claims_for_tests()
