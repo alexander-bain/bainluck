@@ -86,7 +86,7 @@ def futures_outcome_source_mark(
             {
                 "key": getattr(market, "source", None),
                 "probability": getattr(outcome, "current_probability", None),
-                "observed_at": trade_at.isoformat() if trade_at is not None else None,
+                "observed_at": trade_at,
             }
         ]
     )
