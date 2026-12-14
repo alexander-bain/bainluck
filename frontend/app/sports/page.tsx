@@ -39,6 +39,7 @@ import {
 } from "@/lib/sports/finishedSection";
 import { orderSportsGameSections } from "@/lib/sports/headline";
 import { FinishedMoreResultsNote } from "@/components/sports/FinishedMoreResultsNote";
+import { areSportsLowerSectionsSettled } from "@/lib/sports/lowerSectionsHoldStill";
 import { trackEvent } from "@/lib/analytics";
 import CombinedFeedCard from "@/components/CombinedFeedCard";
 import { useDiscoverPriceStream } from "@/hooks/useDiscoverPriceStream";
@@ -85,8 +86,8 @@ function SportsCardShell({ owner, items, itemIndex, onPriceVisibility, children 
     <motion.div
       ref={ref}
       data-testid="sports-card"
-      initial={{ opacity: 0, y: 8 }}
-      animate={{ opacity: 1, y: 0 }}
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
       transition={{
         duration: 0.3,
         ease: "easeOut",
@@ -163,7 +164,7 @@ export default function SportsPage() {
   // window dense in the only card type it wants. A failure here is silent by
   // design — the section simply stays as small as page one could make it, which
   // is exactly the pre-#4454 behaviour, never an error state on the tab.
-  const { data: finishedLookup } = useSWR(
+  const { data: finishedLookup, error: finishedLookupError } = useSWR(
     feedData ? sportsFinishedLookupKey(user?.uid) : null,
     () =>
       fetchFeed({
@@ -600,10 +601,20 @@ export default function SportsPage() {
   // is written here — UX-P062 lifted `grid_slug` out of a page-local constant for
   // exactly this reason. Fetched ONLY when the cap actually fired (a null SWR key
   // otherwise), so the cold /sports path is unchanged.
-  const { data: hierarchyData } = useSWR(
+  const { data: hierarchyData, error: hierarchyError } = useSWR(
     finishedSection.cappedMore ? "sport-hierarchy" : null,
     fetchSportHierarchy
   );
+  const lowerSectionsSettled = areSportsLowerSectionsSettled({
+    hasFeedData: Boolean(feedData),
+    finishedLookup,
+    finishedLookupError,
+    groupedData,
+    groupedError,
+    hierarchyNeeded: finishedSection.cappedMore,
+    hierarchyData,
+    hierarchyError,
+  });
   const finishedMoreLinks = useMemo(
     () =>
       finishedSection.cappedMore
@@ -836,13 +847,17 @@ export default function SportsPage() {
                 panel sitting on top of four of last night's results is the same
                 false claim from the other direction. */}
             {gameSections.length === 0 && finishedSection.shown.length === 0 && (
-              <SportsEmptySlate
-                mode="no-games"
-                hasMarketsBelow={
-                  !!marketsSection || admittedPropRows.length > 0
-                }
-                onRefresh={() => refreshFeed()}
-              />
+              lowerSectionsSettled ? (
+                <SportsEmptySlate
+                  mode="no-games"
+                  hasMarketsBelow={
+                    !!marketsSection || admittedPropRows.length > 0
+                  }
+                  onRefresh={() => refreshFeed()}
+                />
+              ) : (
+                <SkeletonGrid count={6} />
+              )
             )}
 
             {/* #1102: Games LEAD — Live Now / Just Happened / Upcoming first */}
@@ -850,10 +865,10 @@ export default function SportsPage() {
               renderFeedSection(section, sectionIndex)
             )}
 
-            {/* live/122 (#4454, D54 = A) — RESULTS, below the games still to come.
-                Ordered today-first then most-recent-first, so last night's late
-                marquee match is the first thing in it the morning after. */}
-            {finishedSection.shown.length > 0 && (
+            {/* #14341: Mount Finished, Props, Top Markets, summary stats, and tail
+                together once deferred finishedLookup/groupedData/hierarchy settle so
+                Finished cannot insert above Props/Top Markets/stats after first paint. */}
+            {lowerSectionsSettled && finishedSection.shown.length > 0 && (
               <section data-section-key="results">
                 {gameSections.length > 0 && (
                   <div className="border-t border-surface-border/30 -mt-1 mb-5" />
@@ -880,8 +895,8 @@ export default function SportsPage() {
                       <motion.div
                         key={`feed-event-${data.id}`}
                         data-testid="sports-card"
-                        initial={{ opacity: 0, y: 8 }}
-                        animate={{ opacity: 1, y: 0 }}
+                        initial={{ opacity: 0 }}
+                        animate={{ opacity: 1 }}
                         transition={{
                           duration: 0.3,
                           ease: "easeOut",
@@ -917,7 +932,7 @@ export default function SportsPage() {
             {/* Player Props & Progressions strip — BELOW the games feed (#1102).
                 Renders the shared Quantity kernel (QuantityGroup) per question,
                 never a naked pooled strip without its context. */}
-            {admittedPropRows.length > 0 && (
+            {lowerSectionsSettled && admittedPropRows.length > 0 && (
               <section>
                 {gameSections.length > 0 && (
                   <div className="border-t border-surface-border/30 -mt-1 mb-5" />
@@ -936,47 +951,51 @@ export default function SportsPage() {
                     {admittedPropRows.length}
                   </span>
                 </motion.div>
-                <GroupedFeedRenderer items={admittedPropRows} compact />
+                <GroupedFeedRenderer items={admittedPropRows} compact fadeOnly />
               </section>
             )}
 
             {/* Top Markets (futures) close out the page */}
-            {marketsSection &&
+            {lowerSectionsSettled && marketsSection &&
               renderFeedSection(marketsSection, gameSections.length)}
           </div>
 
-          <p className="text-center text-micro text-text-muted pt-4">
-            {feedStats.events > 0 && (
-              <>{feedStats.events} event{feedStats.events !== 1 ? "s" : ""}</>
-            )}
-            {feedStats.events > 0 && feedStats.futures > 0 && " · "}
-            {feedStats.futures > 0 && (
-              <>{feedStats.futures} futures market{feedStats.futures !== 1 ? "s" : ""}</>
-            )}
-            {feedData?.personalized && (
-              <> · Personalized</>
-            )}
-          </p>
-
-          {/* L2-240 Item 2 — pagination tail. The sentinel drives the next page
-              on scroll; an unavailable page swaps in a retry (never ends the
-              feed); genuine exhaustion shows the caught-up card — a state the
-              old limit:200 single-pull page never had. */}
-          {feedUnavailable ? (
-            <FeedUnavailableNotice onRetry={handleRetryUnavailable} variant="inline" />
-          ) : hasMore ? (
+          {lowerSectionsSettled && (
             <>
-              <div ref={sentinelRef} aria-hidden className="h-1" />
-              {loadingMore && <SkeletonGrid count={3} />}
+              <p className="text-center text-micro text-text-muted pt-4">
+                {feedStats.events > 0 && (
+                  <>{feedStats.events} event{feedStats.events !== 1 ? "s" : ""}</>
+                )}
+                {feedStats.events > 0 && feedStats.futures > 0 && " · "}
+                {feedStats.futures > 0 && (
+                  <>{feedStats.futures} futures market{feedStats.futures !== 1 ? "s" : ""}</>
+                )}
+                {feedData?.personalized && (
+                  <> · Personalized</>
+                )}
+              </p>
+
+              {/* L2-240 Item 2 — pagination tail. The sentinel drives the next page
+                  on scroll; an unavailable page swaps in a retry (never ends the
+                  feed); genuine exhaustion shows the caught-up card — a state the
+                  old limit:200 single-pull page never had. */}
+              {feedUnavailable ? (
+                <FeedUnavailableNotice onRetry={handleRetryUnavailable} variant="inline" />
+              ) : hasMore ? (
+                <>
+                  <div ref={sentinelRef} aria-hidden className="h-1" />
+                  {loadingMore && <SkeletonGrid count={3} />}
+                </>
+              ) : (
+                <div className="flex justify-center pt-4">
+                  {/* The count the reader actually saw — guarded, not loaded. */}
+                  <EndOfFeedCard
+                    count={guardedFeed.items.length + finishedSection.shown.length}
+                    onRefresh={() => refreshFeed()}
+                  />
+                </div>
+              )}
             </>
-          ) : (
-            <div className="flex justify-center pt-4">
-              {/* The count the reader actually saw — guarded, not loaded. */}
-              <EndOfFeedCard
-                count={guardedFeed.items.length + finishedSection.shown.length}
-                onRefresh={() => refreshFeed()}
-              />
-            </div>
           )}
         </>
       )}
