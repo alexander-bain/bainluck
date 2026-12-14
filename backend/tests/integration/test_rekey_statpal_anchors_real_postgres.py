@@ -501,7 +501,15 @@ class TestAnchorTwinLookupScale15604:
                     assert census_s < 2.0, f"census took {census_s:.3f}s"
 
                     t1 = time.monotonic()
-                    twin_res = await session.execute(_TWIN_SQL, {"eid": 2})
+                    twin_res = await session.execute(
+                        _TWIN_SQL,
+                        {
+                            "eid": 2,
+                            "external_id": None,
+                            "espn_id": None,
+                            "statpal_fixture_id": "sp-scale-1",
+                        },
+                    )
                     twin_rows = twin_res.mappings().all()
                     twin_s = time.monotonic() - t1
                     assert len(twin_rows) == 1
