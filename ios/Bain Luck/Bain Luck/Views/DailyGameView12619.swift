@@ -70,6 +70,7 @@ struct DailyGameView12619: View {
     @State private var comeBackAskDismissed15642: Bool
     @State private var comeBackAskAcceptedInSession15642 = false
     @State private var selectedMarketId15642: Int?
+    @State private var isLoadingStatsSlot15642 = false
     @State private var sendNameAsked15642: Bool
     @State private var sendNameAskOrigin15642: SendNameAskOrigin15642?
     @State private var sendNameDraft15642 = ""
@@ -1937,10 +1938,19 @@ struct DailyGameView12619: View {
                     )
                 }
 
+            Color.clear
+                .frame(height: 0)
+                .task(id: "\(pack.id)|\(isSignedIn)|\(resolvedAccountUserId ?? "")") {
+                    await refreshStatsSlot15642(pack: pack, force: false)
+                }
+
             dayRankSlot(fullDayOverlap: fullOverlap, scrollProxy: scrollProxy)
 
             // 4. Your 15 cards (`#15642` Slice 2: 3 visible + Show all 15 + thumbs + market tap-through).
             yourCardsSection15642(pack: pack)
+
+            // 4b. You, over time (`#15642` Slice 5: fixed-height slot when signed in; signed-out ask below Your 15 cards).
+            statsSlotSlot15642(pack: pack)
 
             // 5. Come-back reminder ask (`#15642` Slice 3), middle asks, More to play, What Bain Luck is.
             if shouldShowComeBackReminderAsk15642 {
@@ -1975,6 +1985,7 @@ struct DailyGameView12619: View {
 
             DailyGamePostResultPanel14966(
                 isSignedIn: isSignedIn,
+                showsSignInAsk: false,
                 isSigningIn: isSigningIn,
                 authErrorMessage: authErrorMessage,
                 onClearAuthError: onClearAuthError,
@@ -3328,6 +3339,38 @@ struct DailyGameView12619: View {
 
     private func triggerChecklistChallengeSend() {
         handleChallengeSendTap15642(origin: .hero)
+    }
+
+    @ViewBuilder
+    private func statsSlotSlot15642(pack: DailyGamePack12619) -> some View {
+        let dayPossessive = vm.isShowingTodaysDaily ? "today's" : "this game's"
+        DailyGameStatsSlotCard15642(
+            isSignedIn: isSignedIn,
+            stats: vm.restoredAccountStats15594,
+            isLoading: isLoadingStatsSlot15642,
+            loadFailed: vm.accountStatsLoadFailed15594,
+            dayPossessive: dayPossessive,
+            isSigningIn: isSigningIn,
+            authErrorMessage: authErrorMessage,
+            onClearAuthError: onClearAuthError,
+            onAppleSignIn: onAppleSignIn,
+            onGoogleSignIn: onGoogleSignIn,
+            onRetryStats: {
+                Task { await refreshStatsSlot15642(pack: pack, force: true) }
+            }
+        )
+    }
+
+    @MainActor
+    private func refreshStatsSlot15642(pack: DailyGamePack12619, force: Bool) async {
+        guard isSignedIn, !vm.isPracticeReplay else { return }
+        guard force || vm.restoredAccountStats15594 == nil || vm.accountStatsLoadFailed15594 else { return }
+        if vm.restoredAccountStats15594 == nil || force {
+            isLoadingStatsSlot15642 = true
+        }
+        defer { isLoadingStatsSlot15642 = false }
+        let dayPT = vm.edition?.day ?? pack.id
+        await vm.refreshAccountStats15594(dayPT: dayPT, completedToday: vm.isShowingTodaysDaily, force: force)
     }
 
     private var sendNameAskInlineCard15642: some View {

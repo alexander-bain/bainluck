@@ -514,6 +514,27 @@ enum DailyGameCopy12619 {
     static let sendNameSkipCTA = "Skip"
     static let sendNameInvalidError = "Letters, numbers, spaces, periods, apostrophes, and hyphens only."
 
+    // MARK: - You, over time (`#15642` Slice 5)
+    static let statsSlotHeading = "You, over time"
+    static let statsSlotLoadingBadge = "Loading"
+    static let statsSlotLoadingBody = "Reading your record across recent days."
+    static let statsSlotUnavailableFallback = "Could not load your saved stats right now."
+    static let statsSlotRetryCTA = "Try again"
+    static let statsSlotEmptyBody = "Your Daily stats appear after your first finished day."
+    static let statsSlotTopicsEmptyBody = "Play a full day of cards to see accuracy by topic."
+    static let statsSlotStreakTile = "Streak"
+    static let statsSlotBestTile = "Best"
+    static let statsSlotAverageTile = "Average"
+
+    static func statsSlotAddAnswersLine(dayPossessive: String) -> String {
+        "Add \(dayPossessive) answers to your profile. Free."
+    }
+
+    static func statsSlotSparseNote(daysPlayed: Int) -> String {
+        let unit = daysPlayed == 1 ? "day" : "days"
+        return "Early read from \(daysPlayed) \(unit) played."
+    }
+
     // MARK: - Board Name Report Control (`#15010`, Decision `666: A`)
     static let boardReportButton = "Report"
     static let boardReportConfirmPrompt = "Report this name?"
