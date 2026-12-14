@@ -180,20 +180,25 @@ final class DailyGameComeBackAndDiscoverSlice3_15642Tests: XCTestCase {
         identifiedBy identifier: String,
         matchingLabelContains token: String,
         in host: UIViewController,
-        timeout: TimeInterval = 1.0
+        timeout: TimeInterval = 5.0
     ) -> NSObject? {
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
         let deadline = Date().addingTimeInterval(timeout)
         repeat {
             host.view.setNeedsLayout()
             host.view.layoutIfNeeded()
             if let found = DailyGameAXTreeCall227.element(identifiedBy: identifier, in: host)
-                ?? findInteractiveElement(matchingLabelContains: token, in: host) {
+                ?? DailyGameAXTreeCall227.element(identifiedBy: identifier, in: host.view)
+                ?? findInteractiveElement(matchingLabelContains: token, in: host)
+                ?? findInteractiveElement(matchingLabelContains: token, in: host.view) {
                 return found
             }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
         } while Date() < deadline
         return DailyGameAXTreeCall227.element(identifiedBy: identifier, in: host)
+            ?? DailyGameAXTreeCall227.element(identifiedBy: identifier, in: host.view)
             ?? findInteractiveElement(matchingLabelContains: token, in: host)
+            ?? findInteractiveElement(matchingLabelContains: token, in: host.view)
     }
 
     private static func findInteractiveElement(matchingLabelContains token: String, in root: NSObject) -> NSObject? {

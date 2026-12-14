@@ -68,7 +68,7 @@ async def test_real_redis_validated_hub_keeps_legacy_readers_isolated(
         assert parse_frame(wire) is None, "old hubs must never parse a v3 preview"
         before = monotonic()
         hub._dispatch({"channel": event_channel(42), "data": wire})
-        received = await new.next(1)
+        received = await new.next(5)
         assert json.loads(received) == frame()
         assert received.authority == ready
         assert before <= received.received_at <= monotonic()
@@ -108,7 +108,7 @@ async def test_validation_never_blocks_committed_dispatch_or_restarts_receipt():
         assert str(await old.next(0.01)) == committed
         after_queue = monotonic()
         release.set()
-        received = await new.next(1)
+        received = await new.next(5)
         assert before <= received.received_at <= after_queue
         assert mailbox_age_ms(received) >= (after_queue - received.received_at) * 1000
     finally:

@@ -1173,7 +1173,7 @@ _SIBILANT_ES_RE = re.compile(r"(?:ch|sh|x|z|ss|o)es$")
 
 
 def _fold_plural_variants(words: set[str]) -> set[str]:
-    """Return `words` plus trailing 'es'/'s'-folded singular stems for comparison."""
+    """Return `words` plus singular, common verb-inflection stems, and shorthand equivalents for grounding."""
     folded = set(words)
     for w in words:
         if len(w) <= 3 or w.endswith(("ss", "us", "is")):
@@ -1182,6 +1182,22 @@ def _fold_plural_variants(words: set[str]) -> set[str]:
             folded.add(w[:-2])
         elif w.endswith("s"):
             folded.add(w[:-1])
+        if len(w) >= 5 and w.endswith("ies"):
+            folded.add(w[:-3] + "y")
+        if len(w) >= 5 and w.endswith("ied"):
+            folded.add(w[:-3] + "y")
+        if len(w) >= 6 and w.endswith("ed"):
+            folded.add(w[:-2])
+            folded.add(w[:-1])
+        if len(w) >= 6 and w.endswith("ing"):
+            folded.add(w[:-3])
+            folded.add(w[:-3] + "e")
+        if w == "advertisement":
+            folded.add("ad")
+        elif w == "ad":
+            folded.add("advertisement")
+        elif w == "audioclip":
+            folded.update(("audio", "clip"))
     return folded
 
 
@@ -1543,6 +1559,26 @@ _FACTUAL_STOP_WORDS: frozenset[str] = frozenset(
         "than",
         "also",
         "about",
+        "means",
+        "mean",
+        "comes",
+        "come",
+        "counts",
+        "count",
+        "counted",
+        "counting",
+        "measured",
+        "measure",
+        "measures",
+        "measuring",
+        "decides",
+        "decide",
+        "appears",
+        "appear",
+        "appearing",
+        "happens",
+        "happen",
+        "then",
     }
 )
 _NON_ENTITY_TITLE_WORDS: frozenset[str] = frozenset(
@@ -1818,6 +1854,20 @@ def _is_factual_clause_grounded(
     return all(_fold_plural_variants({tok}) & corpus_tokens for tok in claim_tokens)
 
 
+_ABBREV_DOT_MASK_RE = re.compile(
+    r"\b(?:(?:No|Inc|Ltd|Co|Corp|St|Mr|Mrs|Ms|Dr|Prof|Rev|Jr|Sr|Jan|Feb|Mar|Apr|Aug|Sept?|Oct|Nov|Dec|U\.S\.A|U\.S|U\.K|E\.U|U\.N|D\.C)|(?:vs|etc|approx|e\.g|i\.e|a\.m|p\.m))\.",
+)
+
+
+def _split_grounding_clauses(text: str) -> list[str]:
+    """Split context/roast text into sentences without breaking inside abbreviations."""
+    raw = str(text or "").strip()
+    if not raw:
+        return []
+    masked = _ABBREV_DOT_MASK_RE.sub(lambda m: m.group(0).replace(".", "\x00"), raw)
+    return [c.replace("\x00", ".").strip() for c in re.split(r"(?<=[.!?])\s+|\n+", masked) if c.strip()]
+
+
 def _check_ancillary_fact_grounding(
     template: Mapping[str, Any],
     *,
@@ -1826,9 +1876,8 @@ def _check_ancillary_fact_grounding(
     """Ensure factual claims in context/sub and roasts are grounded in supplied facts."""
     corpus = _card_supplied_fact_corpus(template, market_details)
     for line in _context_lines(template):
-        for clause in re.split(r"(?<=[.!?])\s+|\n+", line):
-            clause_str = clause.strip()
-            if clause_str and not _is_factual_clause_grounded(
+        for clause_str in _split_grounding_clauses(line):
+            if not _is_factual_clause_grounded(
                 clause_str, corpus=corpus, is_roast=False
             ):
                 return "context_ungrounded_fact"
@@ -1838,9 +1887,8 @@ def _check_ancillary_fact_grounding(
             raw = str(template.get(field_name) or "").strip()
             if not raw:
                 continue
-            for clause in re.split(r"(?<=[.!?])\s+|\n+", raw):
-                clause_str = clause.strip()
-                if clause_str and not _is_factual_clause_grounded(
+            for clause_str in _split_grounding_clauses(raw):
+                if not _is_factual_clause_grounded(
                     clause_str, corpus=corpus, is_roast=True
                 ):
                     return "roast_ungrounded_fact"
@@ -1867,22 +1915,42 @@ def _fallback_decided_by_context(
     return f"Decided by {calendar.month_name[end_d.month]} {end_d.day}, {end_d.year}."
 
 
+_DATE_ONLY_FALLBACK_CONTEXT_RE = re.compile(
+    r"^decided\s+by\s+[a-z]+\s+\d{1,2},\s+\d{4}\.?$", re.IGNORECASE
+)
+
+
+def _ungrounded_context_clauses(
+    template: Mapping[str, Any],
+    *,
+    market_details: Mapping[int, Mapping[str, Any]],
+) -> list[str]:
+    """Return ungrounded factual clauses in `template['context']`."""
+    corpus = _card_supplied_fact_corpus(template, market_details)
+    context_raw = str(template.get("context") or "").strip()
+    if not context_raw:
+        return []
+    return [
+        clause_str
+        for clause_str in _split_grounding_clauses(context_raw)
+        if not _is_factual_clause_grounded(clause_str, corpus=corpus, is_roast=False)
+    ]
+
+
 def ground_ancillary_copy(
     template: Mapping[str, Any],
     *,
     market_details: Mapping[int, Mapping[str, Any]],
+    allow_date_fallback: bool = False,
 ) -> Optional[dict[str, Any]]:
-    """Return a copy where ungrounded context falls back to supplied date (or None if unavailable) and ungrounded roasts use nonfactual copy."""
+    """Return a copy with nonfactual fallback for ungrounded roasts; reject ungrounded context by default."""
     updated = dict(template)
     corpus = _card_supplied_fact_corpus(updated, market_details)
     kind = str(updated.get("kind") or "").strip()
 
-    context_raw = str(updated.get("context") or "").strip()
-    if context_raw and any(
-        clause.strip()
-        and not _is_factual_clause_grounded(clause.strip(), corpus=corpus, is_roast=False)
-        for clause in re.split(r"(?<=[.!?])\s+|\n+", context_raw)
-    ):
+    if _ungrounded_context_clauses(updated, market_details=market_details):
+        if not allow_date_fallback:
+            return None
         fallback_context = _fallback_decided_by_context(updated, market_details)
         if fallback_context is None:
             return None
@@ -1890,9 +1958,8 @@ def ground_ancillary_copy(
 
     sub_raw = str(updated.get("sub") or "").strip()
     if sub_raw and any(
-        clause.strip()
-        and not _is_factual_clause_grounded(clause.strip(), corpus=corpus, is_roast=False)
-        for clause in re.split(r"(?<=[.!?])\s+|\n+", sub_raw)
+        not _is_factual_clause_grounded(clause_str, corpus=corpus, is_roast=False)
+        for clause_str in _split_grounding_clauses(sub_raw)
     ):
         updated.pop("sub", None)
 
@@ -1904,9 +1971,8 @@ def ground_ancillary_copy(
         for field_name, fallback in fallback_roasts.items():
             raw = str(updated.get(field_name) or "").strip()
             if raw and any(
-                clause.strip()
-                and not _is_factual_clause_grounded(clause.strip(), corpus=corpus, is_roast=True)
-                for clause in re.split(r"(?<=[.!?])\s+|\n+", raw)
+                not _is_factual_clause_grounded(clause_str, corpus=corpus, is_roast=True)
+                for clause_str in _split_grounding_clauses(raw)
             ):
                 updated[field_name] = fallback
     return updated
@@ -1968,6 +2034,8 @@ def validate_written_card(
             return _reject("banned_reader_language")
 
     for line in _context_lines(template):
+        if _DATE_ONLY_FALLBACK_CONTEXT_RE.match(line.strip()):
+            return _reject("context_date_only_fallback")
         if has_context_lean_language(line):
             return _reject("context_gives_away_lean")
         if _context_names_partial_options(template, line):
@@ -4490,10 +4558,33 @@ async def write_guess_daily_day(
             if not passed and reasons and set(reasons).issubset(
                 {"context_ungrounded_fact", "roast_ungrounded_fact"}
             ):
+                if "context_ungrounded_fact" in reasons:
+                    bad_clauses = _ungrounded_context_clauses(
+                        card, market_details=market_details
+                    )
+                    logger.info(
+                        "guess_daily_writer_grounding_refused day=%s step=%s id=%s market_ids=%s reason=context_ungrounded_fact context=%r ungrounded=%r",
+                        target_day.isoformat(),
+                        step_key,
+                        card.get("id"),
+                        _referenced_market_ids(card),
+                        str(card.get("context") or ""),
+                        bad_clauses,
+                    )
+                else:
+                    bad_clauses = []
                 sanitized_card = ground_ancillary_copy(
-                    card, market_details=market_details
+                    card,
+                    market_details=market_details,
+                    allow_date_fallback=False,
                 )
                 if sanitized_card is not None:
+                    for rf in ("roastHigh", "roastLow"):
+                        if str(sanitized_card.get(rf) or "") != str(card.get(rf) or ""):
+                            rejection_counts["roast_ungrounded_fallback"] = (
+                                rejection_counts.get("roast_ungrounded_fallback", 0) + 1
+                            )
+                            break
                     claim_fp = card_claim_fingerprint(sanitized_card)
                     tmpl_fp = template_content_fingerprint(sanitized_card)
                     sanitized_card["id"] = f"w_{step_key[0]}_{tmpl_fp}"
@@ -4527,7 +4618,18 @@ async def write_guess_daily_day(
                     cutoff_reported_this_call = True
                 rejection_counts[r] = rejection_counts.get(r, 0) + 1
                 if r != "avoid_main_market":
-                    _record_refused_card(step_key, card, r)
+                    fb_reason = r
+                    if r == "context_ungrounded_fact":
+                        bad_clauses = _ungrounded_context_clauses(
+                            card, market_details=market_details
+                        )
+                        clause_note = (
+                            f": {bad_clauses[0][:80]}" if bad_clauses else ""
+                        )
+                        fb_reason = (
+                            f"context_ungrounded_fact{clause_note} — rewrite 1 crisp sentence strictly from supplied title/desc/rules, never bare date"
+                        )
+                    _record_refused_card(step_key, card, fb_reason)
                 _log_writer_card(
                     target_day,
                     status="refused",

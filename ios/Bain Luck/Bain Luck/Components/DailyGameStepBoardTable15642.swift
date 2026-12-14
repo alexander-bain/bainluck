@@ -152,6 +152,10 @@ struct DailyGameStepBoardTable15642: View {
         }
     }
 
+    static func totalTextColor(_ row: DailyGameStepBoardRowModel15642) -> Color {
+        row.showCrown ? DS.greenReadable : DS.textPrimary
+    }
+
     @ViewBuilder
     private func tableRow(_ row: DailyGameStepBoardRowModel15642) -> some View {
         let reportState: DailyGameBoardReportController15010.RowState? = row.reportConfig.map {
@@ -184,7 +188,7 @@ struct DailyGameStepBoardTable15642: View {
 
             Text("\(row.totalPoints)")
                 .font(.subheadline.weight(.bold).monospacedDigit())
-                .foregroundStyle(row.isSelf ? DS.textPrimary : (row.showCrown ? DS.greenReadable : DS.textPrimary))
+                .foregroundStyle(Self.totalTextColor(row))
                 .fixedSize(horizontal: true, vertical: false)
                 .padding(.trailing, 8)
                 .padding(.vertical, verticalCellPad)
@@ -370,7 +374,7 @@ struct DailyGameStepBoardTable15642: View {
             }
             Text("\(row.totalPoints) points")
                 .font(.subheadline.weight(.semibold).monospacedDigit())
-                .foregroundStyle(DS.textPrimary)
+                .foregroundStyle(Self.totalTextColor(row))
             HStack(spacing: 10) {
                 ForEach(Array(stepNames.enumerated()), id: \.offset) { idx, name in
                     let pts: Int? = row.stepPoints.indices.contains(idx) ? row.stepPoints[idx] : nil

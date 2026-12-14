@@ -428,16 +428,12 @@ describe("#14966 first run, Start-first, and results panel (678, 679: A, 680: A,
     const panel = container!.querySelector('[data-testid="results-more-ways"]');
     expect(panel).not.toBeNull();
     expect(container!.textContent).not.toContain("Make Bain Luck yours");
-    expect(panel!.textContent).toContain("Two more ways to play");
-    expect(panel!.textContent).toContain("Keep going: the Rodeo");
-    expect(panel!.textContent).toContain(
-      "Sliders, one after another. Stay within 20 points and the run goes on.",
-    );
+    expect(panel!.textContent).toContain("More to play");
+    expect(panel!.textContent).toContain("The Rodeo");
+    expect(panel!.textContent).toContain("Stay within 20 points and keep going.");
     expect(panel!.textContent).not.toContain("Your handicap is your average miss: lower is better.");
-    expect(panel!.textContent).toContain("Play it with someone: Showdown");
-    expect(panel!.textContent).toContain(
-      "Ten cards, one phone: closest guess takes each, most cards wins.",
-    );
+    expect(panel!.textContent).toContain("Showdown");
+    expect(panel!.textContent).toContain("Ten cards, one phone. Closest wins.");
     const rodeoDesc = panel!.querySelector('[data-testid="results-way-rodeo"]')?.children[1];
     const showdownDesc = panel!.querySelector('[data-testid="results-way-showdown"]')?.children[1];
     expect(rodeoDesc?.className).toContain("text-text-primary");
@@ -520,7 +516,7 @@ describe("#14966 first run, Start-first, and results panel (678, 679: A, 680: A,
     await flushUi();
 
     const panel = container!.querySelector('[data-testid="results-more-ways"]')!;
-    expect(panel.textContent).toContain("Two more ways to play");
+    expect(panel.textContent).toContain("More to play");
     expect(container!.querySelector('[data-testid="results-sign-in-ask"]')).toBeNull();
     expect(panel.textContent).not.toContain("Add today's answers to your profile.");
     expect(panel.textContent).not.toContain("Sign in");

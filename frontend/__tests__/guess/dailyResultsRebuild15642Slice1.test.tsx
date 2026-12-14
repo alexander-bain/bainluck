@@ -34,7 +34,7 @@ jest.mock("@/lib/firebase", () => ({
 }));
 
 import ChanceGame from "@/app/guess/ChanceGame";
-import { GetAppAskCard } from "@/app/guess/BackTomorrowChecklist";
+import { ComeBackAskCard } from "@/app/guess/BackTomorrowChecklist";
 import { formatAverageScore } from "@/app/guess/SignedInStatsPanel";
 import { findBannedCopy } from "@/lib/copyBans";
 import {
@@ -160,12 +160,22 @@ describe("#15642 Slice 1 + Call 310 + Call 312 item 1 — Daily results rebuild"
     expect(formatAverageScore(87.6)).toBe("88");
   });
 
-  it("omits empty circle next to Get the app when shown alone (Call 310 #2)", async () => {
+  it("omits empty circle next to Tomorrow's game, on your phone when not tapped (Call 310 #2 + #15642 Slice 3)", async () => {
     await act(async () => {
-      root?.render(<GetAppAskCard done={false} onGetApp={() => {}} />);
+      root?.render(
+        <ComeBackAskCard
+          done={false}
+          onGetApp={() => {}}
+          onEmailInstead={() => {}}
+          onNoThanks={() => {}}
+        />,
+      );
     });
-    expect(host.querySelector('[data-testid="results-get-app-mark"]')).toBeNull();
+    expect(host.querySelector('[data-testid="come-back-get-app-mark"]')).toBeNull();
+    expect(host.textContent).toContain("Tomorrow's game, on your phone.");
     expect(host.textContent).toContain("Get the app");
+    expect(host.textContent).toContain("Email me instead");
+    expect(host.textContent).toContain("No thanks");
   });
 
   it("orders Daily results with Send -> Your group (points in all 3 columns + small counts) -> folded details & whole-number topic averages (Call 310 #3, #4, #5 & Call 312 #1)", async () => {

@@ -555,4 +555,159 @@ final class GamePageHoldsStill14341Tests: XCTestCase {
             XCTAssertEqual(img1.size.height, img2.size.height, accuracy: 0.5, "Height drifted for \(cfg.name)")
         }
     }
+
+    func testSoccerDrawPricedWithoutThreeLineSeriesLoadingToLoaded14341() throws {
+        let soccerEvent = try decodeEvent("""
+        {
+          "id": 9143414,
+          "sport": "soccer_spain_la_liga",
+          "home_team": "Harbor Athletic",
+          "away_team": "Coastal United",
+          "commence_time": "2026-11-13T16:30:00Z",
+          "status": "live",
+          "home_score": 1,
+          "away_score": 1,
+          "home_team_data": { "slug": "harbor-athletic", "abbreviation": "HAB", "primary_color": "#0055AA" },
+          "away_team_data": { "slug": "coastal-united", "abbreviation": "COU", "primary_color": "#AA2200" },
+          "current_odds": {
+            "home_probability": 0.40,
+            "away_probability": 0.30,
+            "draw_probability": 0.30
+          },
+          "prematch_odds": {
+            "home_probability": 0.50,
+            "away_probability": 0.25,
+            "draw_probability": 0.25
+          },
+          "win_probability_sources": {
+            "betting": { "value": 0.40, "display_name": "Sportsbooks" },
+            "kalshi": { "value": 0.41, "display_name": "Kalshi" }
+          }
+        }
+        """)
+        let expectation = EventDetailView.loadingChartLegendExpectation14341(for: soccerEvent)
+        XCTAssertTrue(expectation.threeLineSoccer)
+
+        func makeChart(history: EventHistoryResponse?, generation: Int) -> some View {
+            OddsChartView(
+                eventId: soccerEvent.id,
+                commenceTime: soccerEvent.commenceTime,
+                status: soccerEvent.status,
+                homeTeamName: soccerEvent.homeTeam,
+                awayTeamName: soccerEvent.awayTeam,
+                homeTeamAbbrev: soccerEvent.homeTeamData?.abbreviation,
+                awayTeamAbbrev: soccerEvent.awayTeamData?.abbreviation,
+                sportKey: soccerEvent.sport,
+                servedHomeProbability: soccerEvent.currentOdds?.homeProbability,
+                servedAwayProbability: soccerEvent.currentOdds?.awayProbability,
+                preloadedHistory: history,
+                preloadedHistoryGeneration: generation,
+                expectsLegendWhileLoading: expectation.blendSources,
+                expectsThreeLineLegendWhileLoading: expectation.threeLineSoccer
+            )
+            .frame(width: 390)
+        }
+
+        // Case 1: Only one 3-way snapshot ("not enough to draw" emptyChartMessage;
+        // SoccerThreeLineChart211A requires >= 2 points so soccerThreeLine == nil).
+        let onePointSingleSourceHistory = try decodeHistory("""
+        {
+          "event_id": 9143414,
+          "home_team": "Harbor Athletic",
+          "away_team": "Coastal United",
+          "status": "live",
+          "history": [],
+          "win_prob_history": {
+            "kalshi": [
+              { "timestamp": "2026-11-13T16:35:00Z", "home_probability": 0.50, "away_probability": 0.25, "draw_probability": 0.25 }
+            ]
+          },
+          "win_prob_sources": {
+            "kalshi": { "display_name": "Kalshi", "weight": 0.8 }
+          }
+        }
+        """)
+
+        // Case 2: Drawable 2-way single-source history (no draw_probability -> soccerThreeLine == nil,
+        // chart draws one line with no legend row).
+        let twoWaySingleSourceHistory = try decodeHistory("""
+        {
+          "event_id": 9143414,
+          "home_team": "Harbor Athletic",
+          "away_team": "Coastal United",
+          "status": "live",
+          "history": [],
+          "win_prob_history": {
+            "kalshi": [
+              { "timestamp": "2026-11-13T16:35:00Z", "home_probability": 0.50 },
+              { "timestamp": "2026-11-13T17:10:00Z", "home_probability": 0.42 }
+            ]
+          },
+          "win_prob_sources": {
+            "kalshi": { "display_name": "Kalshi", "weight": 0.8 }
+          }
+        }
+        """)
+
+        // Case 3: Drawable 2-way multi-source blend history (no draw_probability -> soccerThreeLine == nil,
+        // chart draws "+ 2 sources" button row at 44pt min height).
+        let twoWayBlendHistory = try decodeHistory("""
+        {
+          "event_id": 9143414,
+          "home_team": "Harbor Athletic",
+          "away_team": "Coastal United",
+          "status": "live",
+          "history": [],
+          "aggregate_line": [
+            { "timestamp": "2026-11-13T16:35:00Z", "home_probability": 0.50 },
+            { "timestamp": "2026-11-13T17:10:00Z", "home_probability": 0.41 }
+          ],
+          "win_prob_history": {
+            "betting": [
+              { "timestamp": "2026-11-13T16:35:00Z", "home_probability": 0.50 },
+              { "timestamp": "2026-11-13T17:10:00Z", "home_probability": 0.40 }
+            ],
+            "kalshi": [
+              { "timestamp": "2026-11-13T16:35:00Z", "home_probability": 0.51 },
+              { "timestamp": "2026-11-13T17:10:00Z", "home_probability": 0.42 }
+            ]
+          },
+          "win_prob_sources": {
+            "betting": { "display_name": "Sportsbooks", "weight": 3.0 },
+            "kalshi": { "display_name": "Kalshi", "weight": 0.8 }
+          }
+        }
+        """)
+
+        // Case 4: Empty history (noReadings -> collapses to compact single-line note).
+        let emptyHistory = try decodeHistory("""
+        {
+          "event_id": 9143414,
+          "home_team": "Harbor Athletic",
+          "away_team": "Coastal United",
+          "status": "live",
+          "history": []
+        }
+        """)
+
+        for size in [DynamicTypeSize.large, .xxxLarge] {
+            let loadingH = try renderedHeight(makeChart(history: nil, generation: 0), size: size)
+            let onePointH = try renderedHeight(makeChart(history: onePointSingleSourceHistory, generation: 1), size: size)
+            let twoWaySingleH = try renderedHeight(makeChart(history: twoWaySingleSourceHistory, generation: 1), size: size)
+            let twoWayBlendH = try renderedHeight(makeChart(history: twoWayBlendHistory, generation: 1), size: size)
+            let emptyH = try renderedHeight(makeChart(history: emptyHistory, generation: 1), size: size)
+
+            print("MEASURE_14341_SOCCER_AFTER size=\(size) loading=\(loadingH) onePoint=\(onePointH) twoWaySingle=\(twoWaySingleH) twoWayBlend=\(twoWayBlendH) empty=\(emptyH)")
+
+            // 1. "Not enough to draw" (1 snapshot, soccerThreeLine == nil && !chartIsDrawable):
+            // Must hold still from loading (was 447.3 -> 424.0, moving up 23.3pt before fix).
+            XCTAssertEqual(loadingH, onePointH, accuracy: 1.0,
+                           "1-point 'not enough to draw' soccer chart jumped from loading (\(loadingH)pt) to loaded (\(onePointH)pt) at \(size)")
+
+            // 2. Fallback / empty cases when history permanently lacks a 3-way or drawable series:
+            XCTAssertGreaterThan(loadingH - twoWaySingleH, 15.0, "2-way single-source fallback drops the unused 3-line legend row")
+            XCTAssertGreaterThan(twoWayBlendH - loadingH, 15.0, "2-way blend fallback shows the 44pt + N sources control")
+            XCTAssertLessThan(emptyH, 80.0, "Empty noReadings state collapses chart chrome under #3410")
+        }
+    }
 }

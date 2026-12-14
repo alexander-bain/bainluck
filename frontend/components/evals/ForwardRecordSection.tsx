@@ -69,7 +69,9 @@ export default function ForwardRecordSection({ state }: { state: ForwardRecordSt
     >
       <div data-forward-status={state.status} className="space-y-4">
         {state.status === "loading" && (
-          <p className="text-caption text-text-secondary">{FORWARD_COPY.loading}</p>
+          <div className="min-h-[718px]" data-testid="evals-forward-loading">
+            <p className="text-caption text-text-secondary">{FORWARD_COPY.loading}</p>
+          </div>
         )}
         {state.status === "unavailable" && (
           <p className="text-caption text-text-secondary" data-testid="evals-forward-unavailable">
