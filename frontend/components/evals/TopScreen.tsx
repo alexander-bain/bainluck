@@ -83,7 +83,10 @@ function TruthCard({ state }: { state: ForwardRecordState }) {
   if (!ready || !curve) {
     return (
       <Card id="truth" title={COPY.truthTitle}>
-        <p className="text-caption text-text-secondary" data-top-status={state.status}>
+        <p
+          className={`text-caption text-text-secondary${state.status === "loading" ? " min-h-[198px]" : ""}`}
+          data-top-status={state.status}
+        >
           {state.status === "loading" ? COPY.truthLoading : COPY.truthUnavailable}
         </p>
       </Card>
@@ -481,9 +484,13 @@ function ProgramTopSection({
         <li
           data-evals-program-row="comes-true"
           data-truth-scope={ready ? ready.truth.kind : undefined}
-          className="rounded-lg border border-surface-border bg-surface-card px-3 py-2 space-y-1"
+          className="rounded-lg border border-surface-border bg-surface-card px-3 py-2 space-y-1 min-h-[168px] md:min-h-[96px]"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div
+            className={`flex flex-wrap items-center justify-between gap-2${
+              forward.status === "loading" ? " min-h-[44px] md:min-h-0" : ""
+            }`}
+          >
             <span className="text-body-strong text-text-primary">
               {renderExampleDigits(PROGRAM_TOP_COPY.calibrationTitle)}
             </span>
