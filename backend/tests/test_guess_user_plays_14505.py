@@ -978,3 +978,229 @@ async def test_me_stats_returns_slice5_comparisons_pure_luck_bias_and_friend_rec
     finally:
         app.dependency_overrides.clear()
         engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_me_stats_all_topic_totals_uses_bounded_window_and_redis_cache(monkeypatch):
+    """Community topic totals on /me/stats only scan the 30-day PT window and reuse the Redis cache."""
+    from datetime import timedelta
+
+    engine, session_factory = _setup_sqlite_db()
+    today = date(2025, 11, 15)
+    in_window_day = today
+    stale_day = today - timedelta(days=35)
+    pack_today = _sample_pack(in_window_day.isoformat(), "ptoday")
+    pack_stale = _sample_pack(stale_day.isoformat(), "pstale")
+
+    with session_factory() as session:
+        maya = User(firebase_uid="uid-cache-maya", email="maya@example.com", display_name="Maya")
+        devon = User(firebase_uid="uid-cache-devon", email="devon@example.com", display_name="Devon")
+        session.add_all([maya, devon])
+        session.add(
+            GuessDailyEdition(
+                day_pt=in_window_day,
+                edition_code=pack_today["code"],
+                frozen_at=datetime(2025, 11, 15, 8, 5, tzinfo=timezone.utc),
+                pack_json=pack_today,
+                source_snapshot=[],
+            )
+        )
+        session.commit()
+        uid_maya = int(maya.id)
+        uid_devon = int(devon.id)
+
+        game_maya = GuessUserGame(
+            user_id=uid_maya,
+            game_kind="daily",
+            day_pt=in_window_day,
+            client_game_id="maya-win",
+            edition_code=pack_today["code"],
+            score=200,
+            correct_count=5,
+            cards_count=5,
+        )
+        game_devon_recent = GuessUserGame(
+            user_id=uid_devon,
+            game_kind="daily",
+            day_pt=in_window_day,
+            client_game_id="devon-win",
+            edition_code=pack_today["code"],
+            score=0,
+            correct_count=0,
+            cards_count=5,
+        )
+        game_devon_stale = GuessUserGame(
+            user_id=uid_devon,
+            game_kind="daily",
+            day_pt=stale_day,
+            client_game_id="devon-stale",
+            edition_code=pack_stale["code"],
+            score=0,
+            correct_count=0,
+            cards_count=20,
+        )
+        session.add_all([game_maya, game_devon_recent, game_devon_stale])
+        session.flush()
+
+        for i in range(5):
+            session.add(
+                GuessUserAnswer(
+                    game_id=int(game_maya.id),
+                    user_id=uid_maya,
+                    game_kind="daily",
+                    day_pt=in_window_day,
+                    card_index=i,
+                    card_id=f"c_m_{i}",
+                    card_kind="side",
+                    topic="Sports",
+                    categories_snapshot=[],
+                    guess_value=1,
+                    answer_value=1,
+                    abs_error=0.0,
+                    signed_bias=None,
+                    is_correct=True,
+                    points=20,
+                )
+            )
+            session.add(
+                GuessUserAnswer(
+                    game_id=int(game_devon_recent.id),
+                    user_id=uid_devon,
+                    game_kind="daily",
+                    day_pt=in_window_day,
+                    card_index=i,
+                    card_id=f"c_d_{i}",
+                    card_kind="side",
+                    topic="Sports",
+                    categories_snapshot=[],
+                    guess_value=0,
+                    answer_value=1,
+                    abs_error=1.0,
+                    signed_bias=None,
+                    is_correct=False,
+                    points=0,
+                )
+            )
+        # Stale >30d answers must NOT inflate all_cards or shift all_accuracy.
+        for i in range(20):
+            session.add(
+                GuessUserAnswer(
+                    game_id=int(game_devon_stale.id),
+                    user_id=uid_devon,
+                    game_kind="daily",
+                    day_pt=stale_day,
+                    card_index=i,
+                    card_id=f"c_old_{i}",
+                    card_kind="side",
+                    topic="Sports",
+                    categories_snapshot=[],
+                    guess_value=0,
+                    answer_value=1,
+                    abs_error=1.0,
+                    signed_bias=None,
+                    is_correct=False,
+                    points=0,
+                )
+            )
+        session.commit()
+
+    redis_store: dict[str, str] = {}
+    set_calls: list[tuple[str, int | None]] = []
+
+    class _FakeRedis:
+        async def get(self, key: str):
+            return redis_store.get(key)
+
+        async def set(self, key: str, value: str, ex: int | None = None):
+            set_calls.append((key, ex))
+            redis_store[key] = value
+
+    monkeypatch.setattr(guess_routes, "_get_async_rl_redis", lambda: _FakeRedis())
+    monkeypatch.setattr(
+        auth_deps,
+        "verify_id_token",
+        lambda token: {"uid": "uid-cache-maya"} if token == "tok-cache-maya" else None,
+    )
+
+    async def _override_db():
+        with session_factory() as session:
+            yield _SyncAsyncSession(session)
+
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[get_db_rw] = _override_db
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            r1 = await client.get("/api/guess/me/stats", headers={"Authorization": "Bearer tok-cache-maya"})
+            assert r1.status_code == 200
+            sports = r1.json()["accuracy_by_topic"]["Sports"]
+            assert sports["all_cards"] == 10  # 5 Maya + 5 Devon recent; 20 stale excluded
+            assert sports["all_accuracy"] == 0.5
+            assert len(set_calls) == 1
+            assert set_calls[0][1] == guess_routes._ALL_TOPIC_TOTALS_CACHE_TTL_S
+
+            # Verify cached entry overrides any subsequent DB query without scanning again.
+            cached_key = set_calls[0][0]
+            redis_store[cached_key] = json.dumps({"Sports": {"cards": 12, "hits": 9}})
+            r2 = await client.get("/api/guess/me/stats", headers={"Authorization": "Bearer tok-cache-maya"})
+            assert r2.status_code == 200
+            assert r2.json()["accuracy_by_topic"]["Sports"]["all_cards"] == 12
+            assert r2.json()["accuracy_by_topic"]["Sports"]["all_accuracy"] == 0.75
+            assert len(set_calls) == 1
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_me_stats_propagates_enrichment_operational_errors(monkeypatch):
+    """Enrichment failures (OperationalError on community/edition queries) fail loudly instead of masking empty data."""
+    from sqlalchemy.exc import OperationalError as SaOperationalError
+
+    engine, session_factory = _setup_sqlite_db()
+    day = date(2025, 11, 15)
+    pack = _sample_pack(day.isoformat(), "perr")
+    with session_factory() as session:
+        maya = User(firebase_uid="uid-err-maya", email="maya@example.com", display_name="Maya")
+        session.add(maya)
+        session.flush()
+        session.add(
+            GuessUserGame(
+                user_id=int(maya.id),
+                game_kind="daily",
+                day_pt=day,
+                client_game_id="maya-err",
+                edition_code=pack["code"],
+                score=100,
+                correct_count=5,
+                cards_count=15,
+            )
+        )
+        session.commit()
+
+    monkeypatch.setattr(guess_routes, "_get_async_rl_redis", lambda: None)
+
+    async def _fail_execute(_stmt, _params=None):
+        raise SaOperationalError("SELECT 1", {}, Exception("simulated enrichment failure"))
+
+    async def _override_db():
+        with session_factory() as session:
+            wrapped = _SyncAsyncSession(session)
+            wrapped.execute = _fail_execute  # type: ignore[method-assign]
+            yield wrapped
+
+    monkeypatch.setattr(
+        auth_deps,
+        "verify_id_token",
+        lambda token: {"uid": "uid-err-maya"} if token == "tok-err-maya" else None,
+    )
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[get_db_rw] = _override_db
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test") as client:
+            resp = await client.get("/api/guess/me/stats", headers={"Authorization": "Bearer tok-err-maya"})
+            assert resp.status_code == 500
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()
