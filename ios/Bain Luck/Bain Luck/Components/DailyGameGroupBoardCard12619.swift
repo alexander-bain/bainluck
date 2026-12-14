@@ -147,6 +147,61 @@ struct DailyGameGroupBoardCard12619: View {
         return formatter.string(from: date)
     }
 
+    static func tableRows15642(
+        rows: [DailyGameGroupBoardLogic12619.AnnotatedRow15024],
+        day: String,
+        groupCode: String,
+        reportController: DailyGameBoardReportController15010,
+        pureLuckRow: DailyGameStepBoardRowModel15642? = nil,
+        selfFallbackSteps: ([Int?], [String])? = nil
+    ) -> [DailyGameStepBoardRowModel15642] {
+        let dotPalette: [Color] = [DS.blueReadable, DS.greenReadable, DS.amber, DS.textSecondaryReadable]
+        let topHumanPoints = rows.map(\.ranked.entry.points).max() ?? Int.min
+        let pureLuckPointsMax = pureLuckRow?.totalPoints ?? Int.min
+        let humanRows: [DailyGameStepBoardRowModel15642] = Array(rows.enumerated()).map { index, row in
+            let entry = row.ranked.entry
+            let isSelf = row.isSelf
+            let canReport = DailyGameBoardReportPayload15010.isReportableRow(
+                isCurrentPlayer: isSelf,
+                isHouseRow: false,
+                entryId: entry.entryId
+            )
+            let usesFallback = isSelf && entry.stepPoints.isEmpty
+            let rawPoints: [Int?] = usesFallback
+                ? (selfFallbackSteps?.0 ?? [])
+                : entry.stepPoints.map { Optional($0) }
+            let rawLabels: [String] = usesFallback
+                ? (selfFallbackSteps?.1 ?? [])
+                : entry.stepLabels
+            return DailyGameStepBoardRowModel15642(
+                id: "group-\(row.id)",
+                displayName: isSelf ? DailyGameCopy12619.selfRowLabel : entry.nickname,
+                subtitle: row.isSender ? DailyGameCopy12619.boardSenderBadge : nil,
+                pillBadge: nil,
+                dotColor: isSelf ? DS.blueReadable : dotPalette[index % dotPalette.count],
+                isSelf: isSelf,
+                isHouse: false,
+                showCrown: rows.count >= 2 && entry.points == topHumanPoints && entry.points >= pureLuckPointsMax,
+                stepPoints: rawPoints,
+                stepLabels: rawLabels,
+                totalPoints: entry.points,
+                accessibilityId: isSelf
+                    ? "dailyGame12619.groupBoard.row.me"
+                    : "dailyGame12619.groupBoard.row.\(entry.entryId)",
+                reportConfig: canReport
+                    ? DailyGameStepBoardRowModel15642.ReportConfig(
+                        day: day,
+                        board: .group,
+                        groupCode: groupCode,
+                        entryId: entry.entryId,
+                        controller: reportController
+                    )
+                    : nil
+            )
+        }
+        return humanRows + (pureLuckRow.map { [$0] } ?? [])
+    }
+
     @ViewBuilder
     private var stateContent: some View {
         switch vm.state {
@@ -204,49 +259,14 @@ struct DailyGameGroupBoardCard12619: View {
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 VStack(alignment: .leading, spacing: 10) {
-                    let dotPalette: [Color] = [DS.blueReadable, DS.greenReadable, DS.amber, DS.textSecondaryReadable]
-                    let builtRows: [DailyGameStepBoardRowModel15642] = Array(rows.enumerated()).map { index, row in
-                        let entry = row.ranked.entry
-                        let isSelf = row.isSelf
-                        let canReport = DailyGameBoardReportPayload15010.isReportableRow(
-                            isCurrentPlayer: isSelf,
-                            isHouseRow: false,
-                            entryId: entry.entryId
-                        )
-                        let usesFallback = isSelf && entry.stepPoints.isEmpty
-                        let rawPoints: [Int?] = usesFallback
-                            ? (selfFallbackSteps?.0 ?? [])
-                            : entry.stepPoints.map { Optional($0) }
-                        let rawLabels: [String] = usesFallback
-                            ? (selfFallbackSteps?.1 ?? [])
-                            : entry.stepLabels
-                        let pureLuckPointsMax = pureLuckRow?.totalPoints ?? Int.min
-                        return DailyGameStepBoardRowModel15642(
-                            id: "group-\(row.id)",
-                            displayName: isSelf ? DailyGameCopy12619.selfRowLabel : entry.nickname,
-                            subtitle: row.isSender ? DailyGameCopy12619.boardSenderBadge : nil,
-                            pillBadge: nil,
-                            dotColor: isSelf ? DS.blueReadable : dotPalette[index % dotPalette.count],
-                            isSelf: isSelf,
-                            isHouse: false,
-                            showCrown: rows.count >= 2 && row.isLeader && entry.points >= pureLuckPointsMax,
-                            stepPoints: rawPoints,
-                            stepLabels: rawLabels,
-                            totalPoints: entry.points,
-                            accessibilityId: isSelf
-                                ? "dailyGame12619.groupBoard.row.me"
-                                : "dailyGame12619.groupBoard.row.\(entry.entryId)",
-                            reportConfig: canReport
-                                ? DailyGameStepBoardRowModel15642.ReportConfig(
-                                    day: response.day,
-                                    board: .group,
-                                    groupCode: response.groupCode,
-                                    entryId: entry.entryId,
-                                    controller: reportController
-                                )
-                                : nil
-                        )
-                    } + (pureLuckRow.map { [$0] } ?? [])
+                    let builtRows = Self.tableRows15642(
+                        rows: rows,
+                        day: response.day,
+                        groupCode: response.groupCode,
+                        reportController: reportController,
+                        pureLuckRow: pureLuckRow,
+                        selfFallbackSteps: selfFallbackSteps
+                    )
 
                     DailyGameStepBoardTable15642(
                         columnTitle: DailyGameCopy12619.groupBoardHeading,

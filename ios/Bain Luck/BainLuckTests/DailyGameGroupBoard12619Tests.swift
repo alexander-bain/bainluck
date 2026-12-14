@@ -243,8 +243,20 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
                 .appendingPathComponent("Bain Luck/Components/DailyGameGroupBoardCard12619.swift"),
             encoding: .utf8
         )
-        XCTAssertTrue(soloSource.contains("rows.count >= 2 && row.isLeader"))
+        XCTAssertTrue(soloSource.contains("rows.count >= 2 && entry.points == topHumanPoints"))
         XCTAssertFalse(soloSource.contains("pts"))
+        let soloTableRows = DailyGameGroupBoardCard12619.tableRows15642(
+            rows: DailyGameGroupBoardLogic12619.annotatedRows(
+                from: soloBoard.entries,
+                currentPlayerEntryId: 1,
+                currentPlayerNickname: "Sam",
+                senderNickname: nil
+            ),
+            day: soloBoard.day,
+            groupCode: soloBoard.groupCode,
+            reportController: .shared
+        )
+        XCTAssertFalse(soloTableRows.contains(where: \.showCrown))
 
         let soloWrapped = soloCard
             .frame(width: 358, alignment: .leading)
