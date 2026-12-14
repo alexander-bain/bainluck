@@ -375,7 +375,7 @@ struct DailyGameStepBoardTable15642: View {
             Text("\(row.totalPoints) points")
                 .font(.subheadline.weight(.semibold).monospacedDigit())
                 .foregroundStyle(Self.totalTextColor(row))
-            HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
                 ForEach(Array(stepNames.enumerated()), id: \.offset) { idx, name in
                     let pts: Int? = row.stepPoints.indices.contains(idx) ? row.stepPoints[idx] : nil
                     let lbl: String = row.stepLabels.indices.contains(idx) ? row.stepLabels[idx] : ""
@@ -385,10 +385,12 @@ struct DailyGameStepBoardTable15642: View {
                         Text("\(name) \(ptsText)")
                             .font(.caption.weight(.semibold).monospacedDigit())
                             .foregroundStyle(DS.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
                         if showCount {
                             Text(lbl)
                                 .font(.caption2.weight(.medium).monospacedDigit())
                                 .foregroundStyle(DS.textSecondaryReadable)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                 }
