@@ -23,7 +23,7 @@ from zoneinfo import ZoneInfo
 from typing import Annotated, Any, Optional, Sequence
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from sqlalchemy import select, and_, or_, union, func, case, cast, any_, literal, Date, Integer, String, literal_column, text, true, false, Interval, exists
+from sqlalchemy import select, and_, or_, union, union_all, func, case, cast, any_, literal, Date, Integer, String, literal_column, text, true, false, Interval, exists
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import contains_eager, selectinload, aliased, load_only, defer
 from sqlalchemy.orm.attributes import set_committed_value
@@ -36271,6 +36271,8 @@ def _build_odds_window_query_pg(
     upper_lt=None,
     upper_le=None,
     limit: Optional[int] = None,
+    _bookmakers=None,
+    _columns_only: bool = False,
 ):
     """Composite-index LATERAL window read for ``odds_snapshots`` on PostgreSQL.
 
@@ -36278,7 +36280,7 @@ def _build_odds_window_query_pg(
     ``(event_id, bookmaker, captured_at)``, avoiding the planner's
     ``ix_odds_snapshots_captured_at`` full-window filter trap on Sunday slates.
     """
-    bookmakers = _odds_bookmakers_cte_pg(event_id)
+    bookmakers = _bookmakers if _bookmakers is not None else _odds_bookmakers_cte_pg(event_id)
     lateral_q = select(OddsSnapshot).where(
         OddsSnapshot.event_id == bookmakers.c.event_id,
         OddsSnapshot.bookmaker == bookmakers.c.bookmaker,
@@ -36294,8 +36296,13 @@ def _build_odds_window_query_pg(
         lateral_q = lateral_q.limit(limit)
     lateral_subq = lateral_q.lateral("odds_window_snap")
     snap = aliased(OddsSnapshot, lateral_subq)
+    base_sel = (
+        select(*[getattr(snap, c.key).label(c.key) for c in OddsSnapshot.__table__.columns])
+        if _columns_only
+        else select(snap)
+    )
     stmt = (
-        select(snap)
+        base_sel
         .select_from(bookmakers)
         .join(lateral_subq, true())
         .where(bookmakers.c.bookmaker.isnot(None))
@@ -36311,9 +36318,11 @@ def _build_odds_boundary_query_pg(
     *,
     before: datetime,
     end_cap=None,
+    _bookmakers=None,
+    _columns_only: bool = False,
 ):
     """Latest pre-window snapshot per bookmaker on PG via D2 dual-LATERAL composite seek."""
-    bookmakers = _odds_bookmakers_cte_pg(event_id)
+    bookmakers = _bookmakers if _bookmakers is not None else _odds_bookmakers_cte_pg(event_id)
     clock_filters = [
         OddsSnapshot.event_id == bookmakers.c.event_id,
         OddsSnapshot.bookmaker == bookmakers.c.bookmaker,
@@ -36343,8 +36352,13 @@ def _build_odds_boundary_query_pg(
         .lateral("odds_boundary_snap")
     )
     snap = aliased(OddsSnapshot, boundary_subq)
+    base_sel = (
+        select(*[getattr(snap, c.key).label(c.key) for c in OddsSnapshot.__table__.columns])
+        if _columns_only
+        else select(snap)
+    )
     return (
-        select(snap)
+        base_sel
         .select_from(bookmakers)
         .join(clock_subq, true())
         .join(boundary_subq, true())
@@ -36357,6 +36371,8 @@ def _build_win_prob_since_start_queries_pg(
     *,
     window_start: datetime,
     end_cap=None,
+    _sources=None,
+    _columns_only: bool = False,
 ):
     """Return ``(in_window_stmt, boundary_stmt)`` for finished ``range=since_start`` PG reads.
 
@@ -36368,7 +36384,7 @@ def _build_win_prob_since_start_queries_pg(
     """
     from app.models.models import WinProbSnapshot
 
-    sources = _wp_sources_cte_pg(event_id)
+    sources = _sources if _sources is not None else _wp_sources_cte_pg(event_id)
     wp_window_start = window_start - _WIN_PROB_SINCE_START_LOOKBACK
 
     in_lateral_q = select(WinProbSnapshot).where(
@@ -36382,8 +36398,13 @@ def _build_win_prob_since_start_queries_pg(
         "wp_window_snap"
     )
     in_snap = aliased(WinProbSnapshot, in_lateral_subq)
+    in_base = (
+        select(*[getattr(in_snap, c.key).label(c.key) for c in WinProbSnapshot.__table__.columns])
+        if _columns_only
+        else select(in_snap)
+    )
     in_window_stmt = (
-        select(in_snap)
+        in_base
         .select_from(sources)
         .join(in_lateral_subq, true())
         .where(sources.c.source.isnot(None))
@@ -36419,14 +36440,100 @@ def _build_win_prob_since_start_queries_pg(
         .lateral("wp_boundary_snap")
     )
     boundary_snap = aliased(WinProbSnapshot, boundary_subq)
+    bd_base = (
+        select(*[getattr(boundary_snap, c.key).label(c.key) for c in WinProbSnapshot.__table__.columns])
+        if _columns_only
+        else select(boundary_snap)
+    )
     boundary_stmt = (
-        select(boundary_snap)
+        bd_base
         .select_from(sources)
         .join(clock_subq, true())
         .join(boundary_subq, true())
         .where(sources.c.source.isnot(None))
     )
     return in_window_stmt, boundary_stmt
+
+
+def _build_odds_since_start_combined_query_pg(
+    event_id: int,
+    *,
+    window_start: datetime,
+    end_cap=None,
+    limit: Optional[int] = EVENT_HISTORY_IN_WINDOW_SNAPSHOT_CAP,
+):
+    """Single-roundtrip shared-CTE UNION ALL of pre-window boundary and in-window odds on PG."""
+    bookmakers = _odds_bookmakers_cte_pg(event_id)
+    boundary_stmt = _build_odds_boundary_query_pg(
+        event_id, before=window_start, end_cap=end_cap, _bookmakers=bookmakers, _columns_only=True
+    )
+    in_stmt = _build_odds_window_query_pg(
+        event_id,
+        lower_bound=window_start,
+        upper_le=end_cap,
+        limit=limit,
+        _bookmakers=bookmakers,
+        _columns_only=True,
+    )
+    return select(OddsSnapshot).from_statement(
+        union_all(boundary_stmt, select(in_stmt.subquery("odds_in_arm")))
+    )
+
+
+def _build_odds_split_budget_combined_query_pg(
+    event_id: int,
+    *,
+    split_at: datetime,
+    end_cap=None,
+    pre_limit: int = EVENT_HISTORY_PRE_WINDOW_SNAPSHOT_CAP,
+    in_limit: int = EVENT_HISTORY_IN_WINDOW_SNAPSHOT_CAP,
+):
+    """Single-roundtrip shared-CTE UNION ALL of pre-split and in-window odds budgets on PG."""
+    bookmakers = _odds_bookmakers_cte_pg(event_id)
+    pre_stmt = _build_odds_window_query_pg(
+        event_id,
+        upper_lt=split_at,
+        upper_le=end_cap,
+        limit=pre_limit,
+        _bookmakers=bookmakers,
+        _columns_only=True,
+    )
+    in_stmt = _build_odds_window_query_pg(
+        event_id,
+        lower_bound=split_at,
+        upper_le=end_cap,
+        limit=in_limit,
+        _bookmakers=bookmakers,
+        _columns_only=True,
+    )
+    return select(OddsSnapshot).from_statement(
+        union_all(
+            select(pre_stmt.subquery("odds_pre_arm")),
+            select(in_stmt.subquery("odds_in_arm")),
+        )
+    )
+
+
+def _build_win_prob_since_start_combined_query_pg(
+    event_id: int,
+    *,
+    window_start: datetime,
+    end_cap=None,
+):
+    """Single-roundtrip shared-CTE UNION ALL of pre-window boundary and in-window win_prob on PG."""
+    from app.models.models import WinProbSnapshot
+
+    sources = _wp_sources_cte_pg(event_id)
+    in_stmt, boundary_stmt = _build_win_prob_since_start_queries_pg(
+        event_id,
+        window_start=window_start,
+        end_cap=end_cap,
+        _sources=sources,
+        _columns_only=True,
+    )
+    return select(WinProbSnapshot).from_statement(
+        union_all(boundary_stmt, select(in_stmt.subquery("wp_in_arm")))
+    )
 
 
 async def _read_odds_since_start_pg(
@@ -36437,18 +36544,14 @@ async def _read_odds_since_start_pg(
     end_cap=None,
 ) -> list:
     """Read in-game odds rows plus one latest pre-window boundary row per bookmaker."""
-    boundary_stmt = _build_odds_boundary_query_pg(
-        event_id, before=window_start, end_cap=end_cap
-    )
-    in_stmt = _build_odds_window_query_pg(
+    combined_stmt = _build_odds_since_start_combined_query_pg(
         event_id,
-        lower_bound=window_start,
-        upper_le=end_cap,
+        window_start=window_start,
+        end_cap=end_cap,
         limit=EVENT_HISTORY_IN_WINDOW_SNAPSHOT_CAP,
     )
-    boundary_rows = (await db.execute(boundary_stmt)).scalars().all()
-    in_rows = (await db.execute(in_stmt)).scalars().all()
-    return sorted([*boundary_rows, *in_rows], key=lambda s: s.captured_at)
+    rows = (await db.execute(combined_stmt)).scalars().all()
+    return sorted(rows, key=lambda s: s.captured_at)
 
 
 async def _read_win_prob_since_start_pg(
@@ -36459,12 +36562,11 @@ async def _read_win_prob_since_start_pg(
     end_cap=None,
 ) -> list:
     """Read in-game + 25m lookback win-prob rows plus 1 older boundary row per source."""
-    in_stmt, boundary_stmt = _build_win_prob_since_start_queries_pg(
+    combined_stmt = _build_win_prob_since_start_combined_query_pg(
         event_id, window_start=window_start, end_cap=end_cap
     )
-    boundary_rows = (await db.execute(boundary_stmt)).scalars().all()
-    in_rows = (await db.execute(in_stmt)).scalars().all()
-    return sorted([*boundary_rows, *in_rows], key=lambda s: s.captured_at)
+    rows = (await db.execute(combined_stmt)).scalars().all()
+    return sorted(rows, key=lambda s: s.captured_at)
 
 
 async def _count_pre_window_venue_win_prob_pg(
@@ -36577,19 +36679,22 @@ async def _snapshots_with_split_budget(
         return list(result.scalars().all())
 
     if use_pg_lateral and pre_window_extra is None:
-        pre_stmt = _build_odds_window_query_pg(
+        combined_stmt = _build_odds_split_budget_combined_query_pg(
             event_id,
-            upper_lt=split_at,
-            upper_le=end_cap,
-            limit=EVENT_HISTORY_PRE_WINDOW_SNAPSHOT_CAP,
+            split_at=split_at,
+            end_cap=end_cap,
+            pre_limit=EVENT_HISTORY_PRE_WINDOW_SNAPSHOT_CAP,
+            in_limit=EVENT_HISTORY_IN_WINDOW_SNAPSHOT_CAP,
         )
-    else:
-        pre_query = base_query.where(OddsSnapshot.captured_at < split_at)
-        if pre_window_extra is not None:
-            pre_query = pre_query.where(pre_window_extra)
-        pre_stmt = pre_query.order_by(OddsSnapshot.captured_at).limit(
-            EVENT_HISTORY_PRE_WINDOW_SNAPSHOT_CAP
-        )
+        rows = (await db.execute(combined_stmt)).scalars().all()
+        return sorted(rows, key=lambda s: s.captured_at)
+
+    pre_query = base_query.where(OddsSnapshot.captured_at < split_at)
+    if pre_window_extra is not None:
+        pre_query = pre_query.where(pre_window_extra)
+    pre_stmt = pre_query.order_by(OddsSnapshot.captured_at).limit(
+        EVENT_HISTORY_PRE_WINDOW_SNAPSHOT_CAP
+    )
     pre_rows = (await db.execute(pre_stmt)).scalars().all()
 
     in_stmt = (
@@ -38336,36 +38441,39 @@ async def get_event_odds_history(
                 _finished_durable_active = True
                 _finished_write_fn = _write_finished_durable
                 _finished_write_source = FINISHED_HISTORY_READ_THROUGH_SOURCE
-                _durable_status = "unavailable"
-                _tables_fp = await _compute_small_tables_fp(
-                    db, event_id, series_event_ids
+                _durable_status, _stored = await _read_finished_durable_status(
+                    db, event_id
                 )
-                if _tables_fp is not None:
-                    _finished_fp = _build_finished_fp(
-                        event, absorbed, series_event_ids, _tables_fp
+                if (
+                    _durable_status == "hit"
+                    and _stored is not None
+                    and isinstance(_stored.get("payload"), dict)
+                ):
+                    _tables_fp = await _compute_small_tables_fp(
+                        db, event_id, series_event_ids
                     )
-                    _durable_status, _stored = await _read_finished_durable_status(
-                        db, event_id
-                    )
-                    if (
-                        _durable_status == "hit"
-                        and _stored is not None
-                        and _stored.get("fingerprint") == _finished_fp
-                        and isinstance(_stored.get("payload"), dict)
-                    ):
-                        _stored_payload = _stored["payload"]
-                        if chart_range == EVENT_HISTORY_RANGE_SINCE_START:
-                            return _derive_finished_since_start(
-                                _stored_payload,
-                                commence_time=event.commence_time,
-                                omit_fn=_omit_pre_kickoff_points,
-                                withhold_fn=_withhold_undrawable_source_series,
-                            )
-                        import copy as _copy
-
-                        return _refresh_finished_win_prob_sources(
-                            _copy.deepcopy(_stored_payload)
+                    if _tables_fp is None:
+                        # If fingerprint computation fails on a stored hit, treat the store
+                        # as unavailable and rebuild in-request rather than as a cold miss.
+                        _durable_status = "unavailable"
+                    else:
+                        _finished_fp = _build_finished_fp(
+                            event, absorbed, series_event_ids, _tables_fp
                         )
+                        if _stored.get("fingerprint") == _finished_fp:
+                            _stored_payload = _stored["payload"]
+                            if chart_range == EVENT_HISTORY_RANGE_SINCE_START:
+                                return _derive_finished_since_start(
+                                    _stored_payload,
+                                    commence_time=event.commence_time,
+                                    omit_fn=_omit_pre_kickoff_points,
+                                    withhold_fn=_withhold_undrawable_source_series,
+                                )
+                            import copy as _copy
+
+                            return _refresh_finished_win_prob_sources(
+                                _copy.deepcopy(_stored_payload)
+                            )
 
                 if _durable_status != "unavailable":
                     _miss_mode = _finished_cold_miss_mode()
@@ -38405,6 +38513,18 @@ async def get_event_odds_history(
                             response.headers["X-History-Range-Fallback"] = (
                                 EVENT_HISTORY_RANGE_SINCE_START
                             )
+                if (
+                    _durable_status != "unavailable"
+                    and chart_range != EVENT_HISTORY_RANGE_SINCE_START
+                    and _finished_fp is None
+                ):
+                    _tables_fp = await _compute_small_tables_fp(
+                        db, event_id, series_event_ids
+                    )
+                    if _tables_fp is not None:
+                        _finished_fp = _build_finished_fp(
+                            event, absorbed, series_event_ids, _tables_fp
+                        )
 
         query = select(OddsSnapshot).where(
             OddsSnapshot.event_id.in_(oriented_series_ids)
