@@ -607,6 +607,16 @@ class ProbabilityPublication(Base):
     __tablename__ = "probability_publications"
     __table_args__ = (
         UniqueConstraint("event_id", "rev", name="uq_probability_publications_event_rev"),
+        # #14074 / Decision 813: covering Index-Only Scan for
+        # `/api/events/{id}/publications` (`WHERE event_id = :id ORDER BY rev`).
+        # Built on production via detached `CREATE INDEX CONCURRENTLY` (gotcha #31);
+        # declared here so future Alembic `--autogenerate` never drops it.
+        Index(
+            "ix_probability_publications_event_rev_cover",
+            "event_id",
+            "rev",
+            postgresql_include=["recorded_at", "blend_probability"],
+        ),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)

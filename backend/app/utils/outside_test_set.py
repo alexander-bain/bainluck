@@ -16,9 +16,12 @@ import copy
 import hashlib
 import json
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Mapping, Sequence
 
-from app.utils.label_batch_mixing import _interleave_spread_indices
+from app.utils.label_batch_mixing import (
+    _interleave_spread_indices,
+    separate_market_repeats,
+)
 
 BATCH_OUTSIDE_TEST_100 = "label-outside-test-100-v1"
 SURFACE_LABEL_OUTSIDE_100 = "label_outside_100"
@@ -595,6 +598,8 @@ def mix_outside_100_items(spec: Mapping[str, Any]) -> list[dict[str, Any]]:
             e_idx += 1
         combined = lead + merged_tail
 
+    combined = separate_market_repeats(combined, keep_first_fixed=True)
+
     positioned: list[dict[str, Any]] = []
     for pos, item in enumerate(combined, start=1):
         entry = copy.deepcopy(dict(item))
@@ -627,6 +632,7 @@ def build_outside_100_batch_spec(
         "question_kind": "discover_single",
         "title": "100 cards",
         "short_label": "100 cards",
+        "used_for": "Your answers measure how good a real day of Discover was: its cards, its groupings and its wording.",
         "intro": (
             "One hundred cards, each shown as it looked on the day we saved it. "
             "Read the question at the top of each card. The three buttons stay in the same place."

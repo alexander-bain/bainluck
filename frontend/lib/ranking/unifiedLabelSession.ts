@@ -390,9 +390,11 @@ export function formatPlainCheckResultLines(checks: CheckPerformance): string[] 
   const lines: string[] = [];
   if (checks.planted_seen > 0) {
     lines.push(
-      `You caught ${checks.planted_caught} of the ${checks.planted_seen} planted ${
-        checks.planted_seen === 1 ? "mistake" : "mistakes"
-      }.`,
+      checks.planted_seen === 1 && checks.planted_caught === 1
+        ? "You caught the 1 planted mistake."
+        : `You caught ${checks.planted_caught} of the ${checks.planted_seen} planted ${
+            checks.planted_seen === 1 ? "mistake" : "mistakes"
+          }.`,
     );
   }
   if (checks.false_alarms > 0) {
