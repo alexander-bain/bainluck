@@ -360,7 +360,8 @@ describe("#15024 promise 2 — auto-board Player NNNN, sender marking, and state
     const renameBox = host.querySelector('[data-testid="unnamed-board-rename"]') as HTMLElement;
     expect(renameBox).not.toBeNull();
     expect(renameBox.textContent).toContain(`You are on this group's board as ${assignedNick}`);
-    expect(renameBox.textContent).toContain("Today's public board assigns a separate name.");
+    expect(renameBox.textContent).toContain("Your name and score show on today's board. Up to 12 characters.");
+    expect(renameBox.textContent).not.toContain("assigns a separate name");
     expect(Boolean(stepTable.compareDocumentPosition(renameBox) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
 
     // 3. B renames to "Devon" -> calls PATCH with entry_key, remembers name, and board shows "Devon" once, not twice.

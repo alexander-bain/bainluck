@@ -372,7 +372,7 @@ describe("#14966 first run, Start-first, and results panel (678, 679: A, 680: A,
     expect(startBtn).not.toBeNull();
     expect(nameLabel?.textContent?.trim()).toBe("Your name on the board (optional)");
     expect(nameInput).not.toBeNull();
-    expect(nameNotice?.textContent?.trim()).toBe("A nickname is fine. Add more names to pass one phone around.");
+    expect(nameNotice?.textContent?.trim()).toBe("Your name and score show on today's board. Up to 12 characters. Add more names to pass one phone around.");
     expect(nameNotice?.className).toContain("text-text-primary");
     expect(nameNotice?.className).not.toContain("text-text-secondary");
     expect(container!.textContent).not.toContain("No name needed.");

@@ -4754,12 +4754,20 @@ export default function ChanceGame({
                           ? "One name to play alone. Add more to take turns."
                           : "One name to play alone. Add more to pass one phone around."
                         : groupCode
-                          ? isDesktop
-                            ? "Finishing adds your score to this group's board. A nickname is fine. Add more names to take turns."
-                            : "Finishing adds your score to this group's board. A nickname is fine. Add more names to pass one phone around."
-                          : isDesktop
-                            ? "A nickname is fine. Add more names to take turns."
-                            : "A nickname is fine. Add more names to pass one phone around."}
+                          ? isToday
+                            ? isDesktop
+                              ? "Finishing adds your score to this group's board. Your name and score show on today's board. Up to 12 characters. Add more names to take turns."
+                              : "Finishing adds your score to this group's board. Your name and score show on today's board. Up to 12 characters. Add more names to pass one phone around."
+                            : isDesktop
+                              ? "Finishing adds your score to this group's board. A nickname is fine. Add more names to take turns."
+                              : "Finishing adds your score to this group's board. A nickname is fine. Add more names to pass one phone around."
+                          : isToday
+                            ? isDesktop
+                              ? "Your name and score show on today's board. Up to 12 characters. Add more names to take turns."
+                              : "Your name and score show on today's board. Up to 12 characters. Add more names to pass one phone around."
+                            : isDesktop
+                              ? "A nickname is fine. Add more names to take turns."
+                              : "A nickname is fine. Add more names to pass one phone around."}
                     </p>
                     {!isLegacyPack && nameDraft.trim().length > 0 && !isAllowedNicknameChars(nameDraft) && (
                       <p className="mt-1 text-xs font-semibold text-accent-danger" data-testid="name-char-hint">
@@ -5819,7 +5827,9 @@ export default function ChanceGame({
                     What should we call you?
                   </p>
                   <p className="mt-0.5 text-xs text-text-secondary">
-                    Your friend sees this on the invite and the group board.
+                    {isToday
+                      ? "Your friend sees this on the invite. Your name and score show on today's board."
+                      : "Your friend sees this on the invite and the group board."}
                   </p>
                   <input
                     value={sendNameDraft}
@@ -5976,7 +5986,9 @@ export default function ChanceGame({
               You are on this group&apos;s board as {boardNickname}
             </p>
             <p className="mt-0.5 text-xs text-text-secondary">
-              {isToday ? "Today's public board" : `${dayPossessive} public board`} assigns a separate name.
+              {isToday
+                ? "Your name and score show on today's board. Up to 12 characters."
+                : `${dayPossessive} public board assigns a separate name.`}
             </p>
             <div className="mt-2 flex gap-2">
               <input

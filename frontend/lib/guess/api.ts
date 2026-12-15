@@ -276,6 +276,7 @@ export async function fetchPublicBoard(
     day,
     page: String(page),
     page_size: String(pageSize),
+    typed_names: "true",
   });
   if (typeof entryId === "number" && Number.isInteger(entryId) && entryId > 0) {
     params.set("entry_id", String(entryId));
