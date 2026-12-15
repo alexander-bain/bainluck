@@ -6,11 +6,11 @@
  * Reuses existing `ranking_grades` storage (no new table, no auth changes).
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
-import UnifiedLabelCard from "@/components/admin/UnifiedLabelCard";
+import UnifiedLabelCard, { formatLabelCardEyebrowDate } from "@/components/admin/UnifiedLabelCard";
 import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
 import { setDiscoverLearningGate } from "@/lib/discoverInteractions";
 import { handleGradeDeckReadError, saveWithOneRetry } from "@/lib/ranking/gradeSession";
@@ -91,6 +91,10 @@ function UnifiedLabelSession() {
   const [guideFromCard, setGuideFromCard] = useState(false);
   const [itemIdx, setItemIdx] = useState(0);
   const [note, setNote] = useState("");
+  const [fixNote, setFixNote] = useState("");
+  const [noteOpen, setNoteOpen] = useState(false);
+  const [pendingFix, setPendingFix] = useState(false);
+  const fixNoteInputRef = useRef<HTMLInputElement | null>(null);
   const [sessionSaved, setSessionSaved] = useState(0);
   const [dailyStatusMessage, setDailyStatusMessage] = useState<string | null>(null);
   const [dailyStreak, setDailyStreak] = useState<number>(0);
@@ -322,6 +326,10 @@ function UnifiedLabelSession() {
         setExampleIdx(0);
         setExamplePick(null);
         setItemIdx(0);
+        setNote("");
+        setFixNote("");
+        setNoteOpen(false);
+        setPendingFix(false);
         setGuideFromCard(false);
         const guideKey = guideSeenStorageKey(detail.batch_id, cleanName);
         const alreadySawGuide = Boolean(guideSeenMap[guideKey] || readSeenGuideMap()[guideKey]);
@@ -397,13 +405,14 @@ function UnifiedLabelSession() {
       setError(null);
       const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
       try {
+        const outgoingNote = answer === "fix" ? fixNote.trim() || note.trim() : note.trim();
         const payloadBody: Record<string, unknown> = {
           batch_id: batchDetail.batch_id,
           expert: effectiveExpert,
           position: item.position,
           item_key: item.item_key,
           answer,
-          note: note.trim() || null,
+          note: outgoingNote || null,
         };
         if (!isAccountLabeler) {
           payloadBody.grader = grader;
@@ -441,6 +450,9 @@ function UnifiedLabelSession() {
           setDailyStreak(answerPayload.daily_streak);
         }
         setNote("");
+        setFixNote("");
+        setNoteOpen(false);
+        setPendingFix(false);
         setSessionSaved((s) => s + 1);
         const nextIdx = itemIdx + 1;
         if (nextIdx >= batchDetail.items.length) {
@@ -463,24 +475,42 @@ function UnifiedLabelSession() {
         setSaving(false);
       }
     },
-    [batchDetail, grader, isAccountLabeler, saving, itemIdx, effectiveExpert, note, secret, startWait, clearNotice, clearSecret, loadSummary],
+    [batchDetail, grader, isAccountLabeler, saving, itemIdx, effectiveExpert, fixNote, note, secret, startWait, clearNotice, clearSecret, loadSummary],
   );
+
+  const handleChoiceTrigger = useCallback(
+    (choiceValue: string) => {
+      // Every labeling batch that offers Fix uses choice value "fix".
+      if (choiceValue === "fix") {
+        setPendingFix(true);
+        return;
+      }
+      void submitAnswer(choiceValue);
+    },
+    [submitAnswer],
+  );
+
+  useEffect(() => {
+    if (!pendingFix) return;
+    fixNoteInputRef.current?.focus();
+  }, [pendingFix]);
 
   useEffect(() => {
     if (stage !== "batch" || !batchDetail) return;
     const activeChoices = batchDetail.items[itemIdx]?.choices ?? batchDetail.choices;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (pendingFix) return;
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
       const idx = CHOICE_KEY_HINTS.indexOf(e.key);
       if (idx >= 0 && idx < activeChoices.length) {
         e.preventDefault();
-        void submitAnswer(activeChoices[idx].value);
+        handleChoiceTrigger(activeChoices[idx].value);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [stage, batchDetail, itemIdx, submitAnswer]);
+  }, [stage, batchDetail, itemIdx, pendingFix, handleChoiceTrigger]);
 
   const cleanName = isAccountLabeler
     ? accountDisplayName
@@ -538,7 +568,9 @@ function UnifiedLabelSession() {
           }`}
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="text-sm font-semibold text-text-primary">{b.title}</span>
+            <span className="text-sm font-semibold text-text-primary">
+              {formatLabelCardEyebrowDate(b.title)}
+            </span>
             <span className="shrink-0 whitespace-nowrap rounded bg-surface-card px-2 py-0.5 text-xs font-medium text-text-secondary-strong border border-surface-border">
               {progressBadge}
             </span>
@@ -768,7 +800,13 @@ function UnifiedLabelSession() {
   if (stage === "guide" && batchDetail) {
     const activeGrader = grader || cleanName;
     const guideKey = activeGrader ? guideSeenStorageKey(batchDetail.batch_id, activeGrader) : "";
-    const remainingCount = batchDetail.items.length > 0 ? batchDetail.items.length : batchDetail.total_items;
+    const activeGuideItem = batchDetail.items[itemIdx] ?? batchDetail.items[0] ?? null;
+    const guideChoices = activeGuideItem?.choices ?? batchDetail.choices;
+    const remainingCount =
+      batchDetail.items.length > 0
+        ? Math.max(0, batchDetail.items.length - itemIdx)
+        : batchDetail.total_items;
+    const answeredCount = batchDetail.already_completed + itemIdx;
 
     return (
       <Shell>
@@ -780,23 +818,23 @@ function UnifiedLabelSession() {
             How to answer
           </p>
           <h1 className="mt-1 text-xl font-semibold text-text-primary">
-            {batchDetail.title}
+            {formatLabelCardEyebrowDate(batchDetail.title)}
           </h1>
           <p className="mt-2 text-sm leading-relaxed text-text-primary">
-            {batchDetail.intro}
+            {formatLabelCardEyebrowDate(batchDetail.intro)}
           </p>
           <p
             data-testid="label-guide-card-count"
             className="mt-2 text-xs font-medium text-text-secondary-strong"
           >
             {remainingCount} {remainingCount === 1 ? "card" : "cards"}
-            {batchDetail.already_completed > 0
+            {answeredCount > 0
               ? ` left (${batchDetail.total_items} total)`
               : " in this set"}
           </p>
 
           <div className="mt-4 space-y-2" data-testid="label-guide-choices">
-            {batchDetail.choices.map((c) => (
+            {guideChoices.map((c) => (
               <div
                 key={c.value}
                 className="rounded-lg border border-surface-border bg-surface-deep px-3 py-2.5"
@@ -891,8 +929,10 @@ function UnifiedLabelSession() {
         </div>
 
         <div className="mb-3 rounded-lg border border-surface-border bg-surface-card px-3 py-2 text-xs text-text-secondary-strong">
-          <span className="font-semibold text-text-primary">{batchDetail.title}:</span>{" "}
-          {batchDetail.intro}
+          <span className="font-semibold text-text-primary">
+            {formatLabelCardEyebrowDate(batchDetail.title)}:
+          </span>{" "}
+          {formatLabelCardEyebrowDate(batchDetail.intro)}
         </div>
 
         <UnifiedLabelCard kind={ex.kind} prompt={ex.prompt} card={ex.card} />
@@ -1015,31 +1055,90 @@ function UnifiedLabelSession() {
 
         <UnifiedLabelCard kind={item.kind} prompt={item.prompt} card={item.card} />
 
-        <input
-          aria-label="Optional note"
-          className="mt-3 w-full rounded-lg border border-surface-border bg-surface-card px-3 py-2 text-sm text-text-primary"
-          placeholder="Optional note (why, or what looks wrong)"
-          value={note}
-          maxLength={300}
-          onChange={(e) => setNote(e.target.value)}
-        />
+        {!pendingFix && (
+          <div className="mt-2.5">
+            {!noteOpen ? (
+              <button
+                type="button"
+                data-testid="label-add-note-link"
+                onClick={() => setNoteOpen(true)}
+                className="text-xs font-medium text-accent-brand hover:underline"
+              >
+                Add a note
+              </button>
+            ) : (
+              <input
+                aria-label="Optional note"
+                className="w-full rounded-lg border border-surface-border bg-surface-card px-3 py-2 text-sm text-text-primary"
+                placeholder="Optional note (why, or what looks wrong)"
+                value={note}
+                maxLength={300}
+                onChange={(e) => setNote(e.target.value)}
+              />
+            )}
+          </div>
+        )}
 
         <div
           data-testid="label-choices-container"
           className={`sticky bottom-16 md:bottom-0 z-10 mt-4 -mx-1 border-t border-surface-border bg-surface-card/95 px-1 pt-3 pb-2 ${
-            useTwoByTwo ? "grid grid-cols-2 gap-2" : "space-y-2.5"
+            pendingFix ? "space-y-2.5" : useTwoByTwo ? "grid grid-cols-2 gap-2" : "space-y-2.5"
           }`}
         >
-          {activeChoices.map((c, idx) => (
-            <ChoiceButton
-              key={c.value}
-              choice={c}
-              shortcut={CHOICE_KEY_HINTS[idx]}
-              compact={useTwoByTwo}
-              disabled={saving}
-              onClick={() => void submitAnswer(c.value)}
-            />
-          ))}
+          {pendingFix ? (
+            <div data-testid="label-fix-note-panel">
+              <p className="text-xs font-medium text-text-primary">
+                What should change? A few words is enough.
+              </p>
+              <input
+                ref={fixNoteInputRef}
+                aria-label="What should change? A few words is enough."
+                placeholder="What should change? A few words is enough."
+                className="mt-2 w-full rounded-lg border border-surface-border bg-surface-base px-3 py-2 text-sm text-text-primary"
+                value={fixNote}
+                maxLength={300}
+                onChange={(e) => setFixNote(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !saving) {
+                    e.preventDefault();
+                    void submitAnswer("fix");
+                  } else if (e.key === "Escape" && !saving) {
+                    e.preventDefault();
+                    setPendingFix(false);
+                  }
+                }}
+              />
+              <div className="mt-2.5 grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void submitAnswer("fix")}
+                  className="min-h-[44px] rounded-xl bg-accent-brand px-4 py-2.5 text-sm font-semibold text-text-inverse disabled:opacity-50"
+                >
+                  Save Fix
+                </button>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => setPendingFix(false)}
+                  className="min-h-[44px] rounded-xl border border-surface-border bg-surface-elevated px-4 py-2.5 text-sm font-semibold text-text-primary disabled:opacity-50"
+                >
+                  Back
+                </button>
+              </div>
+            </div>
+          ) : (
+            activeChoices.map((c, idx) => (
+              <ChoiceButton
+                key={c.value}
+                choice={c}
+                shortcut={CHOICE_KEY_HINTS[idx]}
+                compact={useTwoByTwo}
+                disabled={saving}
+                onClick={() => handleChoiceTrigger(c.value)}
+              />
+            ))
+          )}
         </div>
 
         {notice && (
@@ -1179,7 +1278,7 @@ function UnifiedLabelSession() {
                 }}
                 className="w-full min-h-[50px] rounded-xl bg-accent-brand px-4 py-3 text-base font-semibold text-text-inverse"
               >
-                Next set: {nextWaitingBatch.title}
+                Next set: {formatLabelCardEyebrowDate(nextWaitingBatch.title)}
               </button>
               <button
                 type="button"

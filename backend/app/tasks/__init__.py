@@ -8763,6 +8763,13 @@ def guess_daily_maintenance(self):
     return _tracked_run("guess_daily_maintenance", run_guess_daily_maintenance())
 
 
+@celery_app.task(bind=True, soft_time_limit=120, time_limit=180, name="app.tasks.precheck_tomorrow_guess_daily")
+def precheck_tomorrow_guess_daily(self):
+    """Verify tomorrow's PT /guess set against live markets the night before and alert on any short step."""
+    from app.tasks.guess_daily import run_precheck_tomorrow_guess_daily
+    return _tracked_run("precheck_tomorrow_guess_daily", run_precheck_tomorrow_guess_daily())
+
+
 @celery_app.task(bind=True, soft_time_limit=3600, time_limit=3660, name="app.tasks.write_guess_daily_cards")
 def write_guess_daily_cards(self):
     """Write and stage tomorrow's PT /guess daily card draft (#14482, 574: A)."""
@@ -11659,6 +11666,12 @@ celery_app.conf.beat_schedule = {
         "task": "app.tasks.write_guess_daily_cards",
         "schedule": crontab(minute=7, hour=3),
         "options": {"queue": "heavy"},
+    },
+    # #15141 (c7737226608 item 3): night-before live-market build check for tomorrow's PT /guess pack (7:25 PM & 9:25 PM PT).
+    "precheck-tomorrow-guess-daily": {
+        "task": "app.tasks.precheck_tomorrow_guess_daily",
+        "schedule": crontab(minute=25, hour="3,5"),
+        "options": {"queue": "background"},
     },
     # #14564 / 606: A — compute tomorrow's return forecast weights at 03:15 UTC and grade prior forecast at 15:15 UTC.
     "compute-guess-return-forecast": {
