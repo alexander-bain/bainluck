@@ -1,0 +1,1059 @@
+{
+  "base_url": "https://api.bainluck.com",
+  "date": "2026-12-15",
+  "generated_at": "2026-12-15T06:36:06.040342+00:00",
+  "http_errors": [],
+  "http_errors_count": 0,
+  "list_vs_page": {
+    "disagreements": [
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-15T06:38:33.924650+00:00",
+          "reading_age_seconds": 0.3,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-15T06:38:32.715970+00:00",
+          "summary": "copy 0s (fresh), read 0s"
+        },
+        "detail_value": 73,
+        "event_id": 15362292,
+        "fetch_gap_seconds": 3.6,
+        "field": "headline_percent",
+        "matchup": "Maximus Jones @ Hiroki Moriya",
+        "sport_key": "tennis_other",
+        "surface": "GET /api/events/search",
+        "surface_copy_age": {
+          "cache_status": "hit",
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "fetched_at": "2026-12-15T06:38:30.325122+00:00",
+          "reading_age_seconds": 2.8,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-15T06:38:26.162676+00:00",
+          "summary": "copy ? (hit), read 3s"
+        },
+        "surface_value": 75
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-15T06:38:33.924650+00:00",
+          "reading_age_seconds": 0.3,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-15T06:38:32.715970+00:00",
+          "summary": "copy 0s (fresh), read 0s"
+        },
+        "detail_value": 74,
+        "event_id": 15362292,
+        "fetch_gap_seconds": 3.6,
+        "field": "source.polymarket",
+        "matchup": "Maximus Jones @ Hiroki Moriya",
+        "sport_key": "tennis_other",
+        "surface": "GET /api/events/search",
+        "surface_copy_age": {
+          "cache_status": "hit",
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "fetched_at": "2026-12-15T06:38:30.325122+00:00",
+          "reading_age_seconds": 2.8,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-15T06:38:26.162676+00:00",
+          "summary": "copy ? (hit), read 3s"
+        },
+        "surface_value": 77
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-15T06:38:48.331693+00:00",
+          "reading_age_seconds": 0.0,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-15T06:38:47.156141+00:00",
+          "summary": "copy 0s (fresh), read 0s"
+        },
+        "detail_value": 74,
+        "event_id": 15362292,
+        "fetch_gap_seconds": 3.5,
+        "field": "headline_percent",
+        "matchup": "Maximus Jones @ Hiroki Moriya",
+        "sport_key": "tennis_other",
+        "surface": "GET /api/feed?mode=sports",
+        "surface_copy_age": {
+          "cache_status": "page_base_hit",
+          "copy_age_seconds": 11.5,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-15T06:38:44.847412+00:00",
+          "reading_age_seconds": 11.3,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-15T06:38:32.715970+00:00",
+          "summary": "copy 12s (page_base_hit), read 11s"
+        },
+        "surface_value": 73
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-15T06:38:48.331693+00:00",
+          "reading_age_seconds": 0.0,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-15T06:38:47.156141+00:00",
+          "summary": "copy 0s (fresh), read 0s"
+        },
+        "detail_value": 74,
+        "event_id": 15362292,
+        "fetch_gap_seconds": 3.5,
+        "field": "source.kalshi",
+        "matchup": "Maximus Jones @ Hiroki Moriya",
+        "sport_key": "tennis_other",
+        "surface": "GET /api/feed?mode=sports",
+        "surface_copy_age": {
+          "cache_status": "page_base_hit",
+          "copy_age_seconds": 11.5,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-15T06:38:44.847412+00:00",
+          "reading_age_seconds": 11.3,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-15T06:38:32.715970+00:00",
+          "summary": "copy 12s (page_base_hit), read 11s"
+        },
+        "surface_value": 73
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 20.1,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-15T06:39:13.488596+00:00",
+          "reading_age_seconds": 24.0,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-15T06:38:48.039571+00:00",
+          "summary": "copy 20s (cached), read 24s"
+        },
+        "detail_value": 1,
+        "event_id": 15362453,
+        "fetch_gap_seconds": 3.4,
+        "field": "source.kalshi",
+        "matchup": "Castelnuovo @ Delage",
+        "sport_key": "tennis_atp",
+        "surface": "GET /api/feed?mode=sports",
+        "surface_copy_age": {
+          "cache_status": "page_base_stale_hit",
+          "copy_age_seconds": 36.5,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-15T06:39:10.047936+00:00",
+          "reading_age_seconds": 41.0,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-15T06:38:27.954136+00:00",
+          "summary": "copy 36s (page_base_stale_hit), read 41s"
+        },
+        "surface_value": 2
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 20.1,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-15T06:39:13.488596+00:00",
+          "reading_age_seconds": 24.0,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-15T06:38:48.039571+00:00",
+          "summary": "copy 20s (cached), read 24s"
+        },
+        "detail_value": 0,
+        "event_id": 15362453,
+        "fetch_gap_seconds": 3.4,
+        "field": "source.polymarket",
+        "matchup": "Castelnuovo @ Delage",
+        "sport_key": "tennis_atp",
+        "surface": "GET /api/feed?mode=sports",
+        "surface_copy_age": {
+          "cache_status": "page_base_stale_hit",
+          "copy_age_seconds": 36.5,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-15T06:39:10.047936+00:00",
+          "reading_age_seconds": 41.0,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-15T06:38:27.954136+00:00",
+          "summary": "copy 36s (page_base_stale_hit), read 41s"
+        },
+        "surface_value": 1
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 5.9,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-15T06:39:42.287100+00:00",
+          "reading_age_seconds": 32.3,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-15T06:39:08.744862+00:00",
+          "summary": "copy 6s (cached), read 32s"
+        },
+        "detail_value": 36,
+        "event_id": 15362654,
+        "fetch_gap_seconds": 3.5,
+        "field": "headline_percent",
+        "matchup": "San Antonio Spurs @ Cleveland Cavaliers",
+        "sport_key": "basketball_nba",
+        "surface": "GET /api/events/search",
+        "surface_copy_age": {
+          "cache_status": "hit",
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "fetched_at": "2026-12-15T06:39:38.758440+00:00",
+          "reading_age_seconds": 88.4,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-15T06:38:08.577553+00:00",
+          "summary": "copy ? (hit), read 88s"
+        },
+        "surface_value": 35
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 27.9,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-15T06:40:03.886715+00:00",
+          "reading_age_seconds": 54.3,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-15T06:39:08.744862+00:00",
+          "summary": "copy 28s (cached), read 54s"
+        },
+        "detail_value": 36,
+        "event_id": 15362654,
+        "fetch_gap_seconds": 3.5,
+        "field": "headline_percent",
+        "matchup": "San Antonio Spurs @ Cleveland Cavaliers",
+        "sport_key": "basketball_nba",
+        "surface": "GET /api/leagues/basketball_nba",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": 201.4,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-15T06:40:00.357471+00:00",
+          "reading_age_seconds": null,
+          "reading_age_source": null,
+          "reading_observed_at": null,
+          "summary": "copy 3.4m, read ?"
+        },
+        "surface_value": 35
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 13.3,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-15T06:41:59.090920+00:00",
+          "reading_age_seconds": 16.9,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-15T06:41:41.149472+00:00",
+          "summary": "copy 13s (cached), read 17s"
+        },
+        "detail_value": 59,
+        "event_id": 15362452,
+        "fetch_gap_seconds": 3.4,
+        "field": "headline_percent",
+        "matchup": "Delaney @ Dev",
+        "sport_key": "tennis_atp",
+        "surface": "GET /api/feed?mode=sports",
+        "surface_copy_age": {
+          "cache_status": "page_base_hit",
+          "copy_age_seconds": 19.5,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-15T06:41:55.659681+00:00",
+          "reading_age_seconds": 35.2,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-15T06:41:18.813242+00:00",
+          "summary": "copy 20s (page_base_hit), read 35s"
+        },
+        "surface_value": 58
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 13.3,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-15T06:41:59.090920+00:00",
+          "reading_age_seconds": 16.9,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-15T06:41:41.149472+00:00",
+          "summary": "copy 13s (cached), read 17s"
+        },
+        "detail_value": 60,
+        "event_id": 15362452,
+        "fetch_gap_seconds": 3.4,
+        "field": "source.kalshi",
+        "matchup": "Delaney @ Dev",
+        "sport_key": "tennis_atp",
+        "surface": "GET /api/feed?mode=sports",
+        "surface_copy_age": {
+          "cache_status": "page_base_hit",
+          "copy_age_seconds": 19.5,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-15T06:41:55.659681+00:00",
+          "reading_age_seconds": 35.2,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-15T06:41:18.813242+00:00",
+          "summary": "copy 20s (page_base_hit), read 35s"
+        },
+        "surface_value": 58
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 13.3,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-15T06:41:59.090920+00:00",
+          "reading_age_seconds": 16.9,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-15T06:41:41.149472+00:00",
+          "summary": "copy 13s (cached), read 17s"
+        },
+        "detail_value": 59,
+        "event_id": 15362452,
+        "fetch_gap_seconds": 3.4,
+        "field": "source.polymarket",
+        "matchup": "Delaney @ Dev",
+        "sport_key": "tennis_atp",
+        "surface": "GET /api/feed?mode=sports",
+        "surface_copy_age": {
+          "cache_status": "page_base_hit",
+          "copy_age_seconds": 19.5,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-15T06:41:55.659681+00:00",
+          "reading_age_seconds": 35.2,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-15T06:41:18.813242+00:00",
+          "summary": "copy 20s (page_base_hit), read 35s"
+        },
+        "surface_value": 58
+      }
+    ],
+    "disagreements_count": 11,
+    "games_selected": 60,
+    "games_verified": 60,
+    "live_tick_drifts": [
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 6.1,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-15T06:38:41.086787+00:00",
+          "reading_age_seconds": 7.3,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-15T06:38:32.715970+00:00",
+          "summary": "copy 6s (cached), read 7s"
+        },
+        "event_id": 15362292,
+        "fetch_gap_seconds": 3.5,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-15T06:38:26.959095+00:00",
+              "reading_age_seconds": 0.0,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-15T06:38:26.162676+00:00",
+              "summary": "copy 0s (fresh), read 0s"
+            },
+            "detail_value": 73,
+            "event_id": 15362292,
+            "fetch_gap_seconds": 133.6,
+            "field": "source.kalshi",
+            "matchup": "Maximus Jones @ Hiroki Moriya",
+            "sport_key": "tennis_other",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-15T06:36:13.404546+00:00",
+              "reading_age_seconds": 9.5,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-15T06:36:02.489546+00:00",
+              "summary": "copy ?, read 10s"
+            },
+            "surface_value": 75
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-15T06:38:26.959095+00:00",
+              "reading_age_seconds": 0.0,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-15T06:38:26.162676+00:00",
+              "summary": "copy 0s (fresh), read 0s"
+            },
+            "detail_value": 77,
+            "event_id": 15362292,
+            "fetch_gap_seconds": 133.6,
+            "field": "source.polymarket",
+            "matchup": "Maximus Jones @ Hiroki Moriya",
+            "sport_key": "tennis_other",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-15T06:36:13.404546+00:00",
+              "reading_age_seconds": 9.5,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-15T06:36:02.489546+00:00",
+              "summary": "copy ?, read 10s"
+            },
+            "surface_value": 75
+          }
+        ],
+        "is_live": true,
+        "matchup": "Maximus Jones @ Hiroki Moriya",
+        "sport_key": "tennis_other",
+        "surface": "GET /api/events?status=live",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "fetched_at": "2026-12-15T06:38:37.550480+00:00",
+          "reading_age_seconds": 3.3,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-15T06:38:32.715970+00:00",
+          "summary": "copy ?, read 3s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 6.1,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-15T06:38:59.086529+00:00",
+          "reading_age_seconds": 10.0,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-15T06:38:48.039571+00:00",
+          "summary": "copy 6s (cached), read 10s"
+        },
+        "event_id": 15362453,
+        "fetch_gap_seconds": 3.6,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-15T06:38:51.965072+00:00",
+              "reading_age_seconds": 3.0,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-15T06:38:48.039571+00:00",
+              "summary": "copy 0s (fresh), read 3s"
+            },
+            "detail_value": 1,
+            "event_id": 15362453,
+            "fetch_gap_seconds": 57.5,
+            "field": "headline_percent",
+            "matchup": "Castelnuovo @ Delage",
+            "sport_key": "tennis_atp",
+            "surface": "GET /api/events/search",
+            "surface_copy_age": {
+              "cache_status": "miss",
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-15T06:37:54.471537+00:00",
+              "reading_age_seconds": 6.1,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-15T06:37:47.875534+00:00",
+              "summary": "copy ? (miss), read 6s"
+            },
+            "surface_value": 3
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-15T06:38:51.965072+00:00",
+              "reading_age_seconds": 3.0,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-15T06:38:48.039571+00:00",
+              "summary": "copy 0s (fresh), read 3s"
+            },
+            "detail_value": 1,
+            "event_id": 15362453,
+            "fetch_gap_seconds": 57.5,
+            "field": "source.kalshi",
+            "matchup": "Castelnuovo @ Delage",
+            "sport_key": "tennis_atp",
+            "surface": "GET /api/events/search",
+            "surface_copy_age": {
+              "cache_status": "miss",
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-15T06:37:54.471537+00:00",
+              "reading_age_seconds": 6.1,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-15T06:37:47.875534+00:00",
+              "summary": "copy ? (miss), read 6s"
+            },
+            "surface_value": 4
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-15T06:38:51.965072+00:00",
+              "reading_age_seconds": 3.0,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-15T06:38:48.039571+00:00",
+              "summary": "copy 0s (fresh), read 3s"
+            },
+            "detail_value": 0,
+            "event_id": 15362453,
+            "fetch_gap_seconds": 57.5,
+            "field": "source.polymarket",
+            "matchup": "Castelnuovo @ Delage",
+            "sport_key": "tennis_atp",
+            "surface": "GET /api/events/search",
+            "surface_copy_age": {
+              "cache_status": "miss",
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-15T06:37:54.471537+00:00",
+              "reading_age_seconds": 6.1,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-15T06:37:47.875534+00:00",
+              "summary": "copy ? (miss), read 6s"
+            },
+            "surface_value": 3
+          }
+        ],
+        "is_live": true,
+        "matchup": "Castelnuovo @ Delage",
+        "sport_key": "tennis_atp",
+        "surface": "GET /api/events/search",
+        "surface_copy_age": {
+          "cache_status": "hit",
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "fetched_at": "2026-12-15T06:38:55.535689+00:00",
+          "reading_age_seconds": 6.0,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-15T06:38:48.039571+00:00",
+          "summary": "copy ? (hit), read 6s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 13.1,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-15T06:39:06.286432+00:00",
+          "reading_age_seconds": 17.0,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-15T06:38:48.039571+00:00",
+          "summary": "copy 13s (cached), read 17s"
+        },
+        "event_id": 15362453,
+        "fetch_gap_seconds": 3.6,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-15T06:38:51.965072+00:00",
+              "reading_age_seconds": 3.0,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-15T06:38:48.039571+00:00",
+              "summary": "copy 0s (fresh), read 3s"
+            },
+            "detail_value": 1,
+            "event_id": 15362453,
+            "fetch_gap_seconds": 158.6,
+            "field": "headline_percent",
+            "matchup": "Castelnuovo @ Delage",
+            "sport_key": "tennis_atp",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-15T06:36:13.404546+00:00",
+              "reading_age_seconds": 5.3,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-15T06:36:06.724185+00:00",
+              "summary": "copy ?, read 5s"
+            },
+            "surface_value": 6
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-15T06:38:51.965072+00:00",
+              "reading_age_seconds": 3.0,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-15T06:38:48.039571+00:00",
+              "summary": "copy 0s (fresh), read 3s"
+            },
+            "detail_value": 1,
+            "event_id": 15362453,
+            "fetch_gap_seconds": 158.6,
+            "field": "source.kalshi",
+            "matchup": "Castelnuovo @ Delage",
+            "sport_key": "tennis_atp",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-15T06:36:13.404546+00:00",
+              "reading_age_seconds": 5.3,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-15T06:36:06.724185+00:00",
+              "summary": "copy ?, read 5s"
+            },
+            "surface_value": 6
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-15T06:38:51.965072+00:00",
+              "reading_age_seconds": 3.0,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-15T06:38:48.039571+00:00",
+              "summary": "copy 0s (fresh), read 3s"
+            },
+            "detail_value": 0,
+            "event_id": 15362453,
+            "fetch_gap_seconds": 158.6,
+            "field": "source.polymarket",
+            "matchup": "Castelnuovo @ Delage",
+            "sport_key": "tennis_atp",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-15T06:36:13.404546+00:00",
+              "reading_age_seconds": 5.3,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-15T06:36:06.724185+00:00",
+              "summary": "copy ?, read 5s"
+            },
+            "surface_value": 6
+          }
+        ],
+        "is_live": true,
+        "matchup": "Castelnuovo @ Delage",
+        "sport_key": "tennis_atp",
+        "surface": "GET /api/events?status=live",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "fetched_at": "2026-12-15T06:39:02.710127+00:00",
+          "reading_age_seconds": 13.0,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-15T06:38:48.039571+00:00",
+          "summary": "copy ?, read 13s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 12.9,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-15T06:39:49.484832+00:00",
+          "reading_age_seconds": 39.3,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-15T06:39:08.744862+00:00",
+          "summary": "copy 13s (cached), read 39s"
+        },
+        "event_id": 15362654,
+        "fetch_gap_seconds": 3.6,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-15T06:39:35.107117+00:00",
+              "reading_age_seconds": 25.3,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-15T06:39:08.744862+00:00",
+              "summary": "copy 0s (fresh), read 25s"
+            },
+            "detail_value": 36,
+            "event_id": 15362654,
+            "fetch_gap_seconds": 204.0,
+            "field": "headline_percent",
+            "matchup": "San Antonio Spurs @ Cleveland Cavaliers",
+            "sport_key": "basketball_nba",
+            "surface": "GET /api/events?status=scheduled",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-15T06:36:11.102962+00:00",
+              "reading_age_seconds": 41.4,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-15T06:35:26.626464+00:00",
+              "summary": "copy ?, read 41s"
+            },
+            "surface_value": 35
+          }
+        ],
+        "is_live": false,
+        "matchup": "San Antonio Spurs @ Cleveland Cavaliers",
+        "sport_key": "basketball_nba",
+        "surface": "GET /api/events?status=scheduled",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "fetched_at": "2026-12-15T06:39:45.930111+00:00",
+          "reading_age_seconds": 35.3,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-15T06:39:08.744862+00:00",
+          "summary": "copy ?, read 35s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 20.9,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-15T06:39:56.684999+00:00",
+          "reading_age_seconds": 47.3,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-15T06:39:08.744862+00:00",
+          "summary": "copy 21s (cached), read 47s"
+        },
+        "event_id": 15362654,
+        "fetch_gap_seconds": 3.4,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-15T06:39:35.107117+00:00",
+              "reading_age_seconds": 25.3,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-15T06:39:08.744862+00:00",
+              "summary": "copy 0s (fresh), read 25s"
+            },
+            "detail_value": 36,
+            "event_id": 15362654,
+            "fetch_gap_seconds": 198.0,
+            "field": "headline_percent",
+            "matchup": "San Antonio Spurs @ Cleveland Cavaliers",
+            "sport_key": "basketball_nba",
+            "surface": "GET /api/feed?mode=sports",
+            "surface_copy_age": {
+              "cache_status": "page_base_stale_hit",
+              "copy_age_seconds": 40.4,
+              "copy_age_source": "envelope_built_at",
+              "fetched_at": "2026-12-15T06:36:17.060195+00:00",
+              "reading_age_seconds": 49.4,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-15T06:35:26.626464+00:00",
+              "summary": "copy 40s (page_base_stale_hit), read 49s"
+            },
+            "surface_value": 35
+          }
+        ],
+        "is_live": false,
+        "matchup": "San Antonio Spurs @ Cleveland Cavaliers",
+        "sport_key": "basketball_nba",
+        "surface": "GET /api/feed?mode=sports",
+        "surface_copy_age": {
+          "cache_status": "stale_hit",
+          "copy_age_seconds": 41.4,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-15T06:39:53.246729+00:00",
+          "reading_age_seconds": 43.3,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-15T06:39:08.744862+00:00",
+          "summary": "copy 41s (stale_hit), read 43s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 5.3,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-15T06:41:51.893168+00:00",
+          "reading_age_seconds": 8.9,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-15T06:41:41.149472+00:00",
+          "summary": "copy 5s (cached), read 9s"
+        },
+        "event_id": 15362452,
+        "fetch_gap_seconds": 3.6,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-15T06:41:45.022346+00:00",
+              "reading_age_seconds": 2.9,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-15T06:41:41.149472+00:00",
+              "summary": "copy 0s (fresh), read 3s"
+            },
+            "detail_value": 59,
+            "event_id": 15362452,
+            "fetch_gap_seconds": 331.6,
+            "field": "headline_percent",
+            "matchup": "Delaney @ Dev",
+            "sport_key": "tennis_atp",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-15T06:36:13.404546+00:00",
+              "reading_age_seconds": 23.3,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-15T06:35:48.667719+00:00",
+              "summary": "copy ?, read 23s"
+            },
+            "surface_value": 56
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-15T06:41:45.022346+00:00",
+              "reading_age_seconds": 2.9,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-15T06:41:41.149472+00:00",
+              "summary": "copy 0s (fresh), read 3s"
+            },
+            "detail_value": 60,
+            "event_id": 15362452,
+            "fetch_gap_seconds": 331.6,
+            "field": "source.kalshi",
+            "matchup": "Delaney @ Dev",
+            "sport_key": "tennis_atp",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-15T06:36:13.404546+00:00",
+              "reading_age_seconds": 23.3,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-15T06:35:48.667719+00:00",
+              "summary": "copy ?, read 23s"
+            },
+            "surface_value": 56
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-15T06:41:45.022346+00:00",
+              "reading_age_seconds": 2.9,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-15T06:41:41.149472+00:00",
+              "summary": "copy 0s (fresh), read 3s"
+            },
+            "detail_value": 59,
+            "event_id": 15362452,
+            "fetch_gap_seconds": 331.6,
+            "field": "source.polymarket",
+            "matchup": "Delaney @ Dev",
+            "sport_key": "tennis_atp",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-15T06:36:13.404546+00:00",
+              "reading_age_seconds": 23.3,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-15T06:35:48.667719+00:00",
+              "summary": "copy ?, read 23s"
+            },
+            "surface_value": 56
+          }
+        ],
+        "is_live": true,
+        "matchup": "Delaney @ Dev",
+        "sport_key": "tennis_atp",
+        "surface": "GET /api/events?status=live",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "fetched_at": "2026-12-15T06:41:48.313603+00:00",
+          "reading_age_seconds": 5.9,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-15T06:41:41.149472+00:00",
+          "summary": "copy ?, read 6s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 5.9,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-15T06:43:00.290606+00:00",
+          "reading_age_seconds": 370.3,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-15T06:36:48.704345+00:00",
+          "summary": "copy 6s (cached), read 6.2m"
+        },
+        "event_id": 15360275,
+        "fetch_gap_seconds": 3.6,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-15T06:42:53.119048+00:00",
+              "reading_age_seconds": 363.3,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-15T06:36:48.704345+00:00",
+              "summary": "copy 0s (fresh), read 6.1m"
+            },
+            "detail_value": 71,
+            "event_id": 15360275,
+            "fetch_gap_seconds": 402.0,
+            "field": "headline_percent",
+            "matchup": "HC Fribourg-Gotteron @ Skelleftea AIK",
+            "sport_key": "icehockey_other",
+            "surface": "GET /api/events?status=scheduled",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-15T06:36:11.102962+00:00",
+              "reading_age_seconds": 870.0,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-15T06:21:38.017861+00:00",
+              "summary": "copy ?, read 14.5m"
+            },
+            "surface_value": 72
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-15T06:42:53.119048+00:00",
+              "reading_age_seconds": 363.3,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-15T06:36:48.704345+00:00",
+              "summary": "copy 0s (fresh), read 6.1m"
+            },
+            "detail_value": 71,
+            "event_id": 15360275,
+            "fetch_gap_seconds": 402.0,
+            "field": "source.polymarket",
+            "matchup": "HC Fribourg-Gotteron @ Skelleftea AIK",
+            "sport_key": "icehockey_other",
+            "surface": "GET /api/events?status=scheduled",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-15T06:36:11.102962+00:00",
+              "reading_age_seconds": 870.0,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-15T06:21:38.017861+00:00",
+              "summary": "copy ?, read 14.5m"
+            },
+            "surface_value": 72
+          }
+        ],
+        "is_live": false,
+        "matchup": "HC Fribourg-Gotteron @ Skelleftea AIK",
+        "sport_key": "icehockey_other",
+        "surface": "GET /api/events?status=scheduled",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "fetched_at": "2026-12-15T06:42:56.730942+00:00",
+          "reading_age_seconds": 367.3,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-15T06:36:48.704345+00:00",
+          "summary": "copy ?, read 6.1m"
+        }
+      }
+    ],
+    "live_tick_drifts_count": 7,
+    "sports_covered": [
+      "americanfootball_ncaaf",
+      "basketball_euroleague",
+      "basketball_nba",
+      "basketball_nbl",
+      "basketball_ncaab",
+      "basketball_other",
+      "basketball_wncaab",
+      "boxing_boxing",
+      "cricket_big_bash",
+      "cricket_odi",
+      "cricket_test_match",
+      "esports",
+      "golf_other",
+      "icehockey_ahl",
+      "icehockey_liiga",
+      "icehockey_mestis",
+      "icehockey_nhl",
+      "icehockey_other",
+      "icehockey_pwhl",
+      "icehockey_sweden_allsvenskan",
+      "soccer_australia_aleague",
+      "soccer_england_efl_cup",
+      "soccer_england_league1",
+      "soccer_england_league2",
+      "soccer_greece_super_league",
+      "soccer_italy_coppa_italia",
+      "soccer_japan_j_league",
+      "soccer_other",
+      "soccer_poland_ekstraklasa",
+      "soccer_saudi_arabia_pro_league",
+      "soccer_spain_copa_del_rey",
+      "soccer_uefa_champs_league_women",
+      "tennis_atp",
+      "tennis_other"
+    ],
+    "surface_comparisons": 114,
+    "unconfirmed_disagreements": [],
+    "unconfirmed_disagreements_count": 0
+  },
+  "live_commit": "05dca437",
+  "overall_status": "FAIL",
+  "pace_seconds": 3.6,
+  "requests_made": 112,
+  "schema_version": 1,
+  "stale_sportsbook_census": {
+    "scheduled_total": 467,
+    "scheduled_with_betting": 62,
+    "stale_games": [],
+    "stale_over_threshold_count": 0,
+    "stale_threshold_hours": 72.0
+  },
+  "status_summary": "11 list-vs-page disagreement(s) across 60 game(s) read."
+}
