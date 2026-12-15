@@ -38,6 +38,7 @@ from app.main import app
 from app.routes import feed as feed_route
 from app.routes.feed import PersonalizationContext, apply_discover_display_chain
 from app.services.database import get_db
+from app.services.discover_round import HIDES_KEY
 from app.utils import feed_collections as feed_collections_mod
 from app.utils import request_cache as _rc
 from app.utils import roundup_containers as roundup_mod
@@ -309,6 +310,8 @@ def _install_common_route_fakes(
     *,
     opening_seating: bool = False,
 ):
+    # Both the page and its current owner exclusions are warm.
+    redis_client.store[HIDES_KEY] = "[]"
     db_exec_calls: list[object] = []
 
     async def _fail_if_executed(*_a, **_kw):

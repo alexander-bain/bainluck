@@ -4587,6 +4587,10 @@ def _public_feed_response(handler):
         from app.utils.container_nfl_leaders_cache import filter_week_leader_cards
 
         payload = filter_week_leader_cards(payload, time.time())
+        if str(kwargs.get("mode")).lower() != "sports" and kwargs.get("db") is not None:
+            from app.services.discover_round import apply_owner_hides
+
+            payload = await apply_owner_hides(kwargs["db"], payload)
         return _finish_trade_backed_feed(payload, refresh=not kwargs.get("debug"))
 
     return wrapped
