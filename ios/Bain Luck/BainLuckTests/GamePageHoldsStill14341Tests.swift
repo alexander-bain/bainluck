@@ -983,13 +983,15 @@ final class GamePageHoldsStill14341Tests: XCTestCase {
             print("MEASURE_14341_SOCCER_AFTER size=\(size) loading=\(loadingH) onePoint=\(onePointH) twoWaySingle=\(twoWaySingleH) twoWayBlend=\(twoWayBlendH) empty=\(emptyH)")
 
             // 1. "Not enough to draw" (1 snapshot, soccerThreeLine == nil && !chartIsDrawable):
-            // Must hold still from loading (was 447.3 -> 424.0, moving up 23.3pt before fix).
+            // Must hold still from loading.
             XCTAssertEqual(loadingH, onePointH, accuracy: 1.0,
                            "1-point 'not enough to draw' soccer chart jumped from loading (\(loadingH)pt) to loaded (\(onePointH)pt) at \(size)")
 
-            // 2. Fallback / empty cases when history permanently lacks a 3-way or drawable series:
-            XCTAssertGreaterThan(loadingH - twoWaySingleH, 15.0, "2-way single-source fallback drops the unused 3-line legend row")
-            XCTAssertGreaterThan(twoWayBlendH - loadingH, 15.0, "2-way blend fallback shows the 44pt + N sources control")
+            // 2. Fallback / empty cases when history lacks a 3-way series on a draw-priced game:
+            XCTAssertEqual(loadingH, twoWaySingleH, accuracy: 1.0,
+                           "2-way single-source fallback jumped from loading (\(loadingH)pt) to loaded (\(twoWaySingleH)pt) at \(size)")
+            XCTAssertEqual(loadingH, twoWayBlendH, accuracy: 1.0,
+                           "2-way blend fallback jumped from loading (\(loadingH)pt) to loaded (\(twoWayBlendH)pt) at \(size)")
             XCTAssertLessThan(emptyH, 80.0, "Empty noReadings state collapses chart chrome under #3410")
         }
     }
