@@ -3013,6 +3013,9 @@ def assign_public_board_name(day_iso: str, entry_id: int, used_names: set[str]) 
         suffix += 1
 
 
+TYPED_NAMES_SWITCH_DAY = date(2026, 12, 15)
+
+
 async def build_public_board_snapshot(
     db: AsyncSession,
     edition: GuessDailyEdition,
@@ -3053,9 +3056,11 @@ async def build_public_board_snapshot(
             continue
         seen_games[dedup_key] = row_id
         assigned_name = assign_public_board_name(day_iso, row_id, used_names)
+        typed_name = str(getattr(row, "nickname", None) or "").strip() or f"Player {row_id % 10000:04d}"
         entry_dict = {
             "entry_id": row_id,
             "nickname": assigned_name,
+            "_typed_nickname": typed_name,
             "points": scored["points"],
             "step_points": scored["step_points"],
             "step_labels": scored["step_labels"],
@@ -3097,6 +3102,7 @@ def slice_public_board_page(
     page: int = 1,
     page_size: int = 25,
     entry_id: Optional[int] = None,
+    include_typed_names: bool = False,
 ) -> dict[str, Any]:
     """Slice one page plus optional ``me`` lookup from a cached public board snapshot."""
     entries = list(snapshot.get("entries") or ())
@@ -3105,7 +3111,21 @@ def slice_public_board_page(
     total_pages = max(1, math.ceil(total_count / safe_size)) if total_count > 0 else 1
     safe_page = max(1, min(int(page), total_pages))
     start = (safe_page - 1) * safe_size
-    page_entries = entries[start : start + safe_size]
+
+    try:
+        day_ok = date.fromisoformat(str(snapshot.get("day") or "")) >= TYPED_NAMES_SWITCH_DAY
+    except ValueError:
+        day_ok = False
+    show_typed = bool(include_typed_names and day_ok)
+
+    def _public_row(item: Mapping[str, Any]) -> dict[str, Any]:
+        out = dict(item)
+        typed_val = out.pop("_typed_nickname", None)
+        if show_typed and isinstance(typed_val, str) and typed_val:
+            out["nickname"] = typed_val
+        return out
+
+    page_entries = [_public_row(item) for item in entries[start : start + safe_size]]
 
     me_entry = None
     if entry_id is not None:
@@ -3113,7 +3133,7 @@ def slice_public_board_page(
         target_id = int(aliases.get(str(int(entry_id)), int(entry_id)))
         for item in entries:
             if int(item.get("entry_id") or -1) == target_id:
-                me_entry = item
+                me_entry = _public_row(item)
                 break
 
     return {
