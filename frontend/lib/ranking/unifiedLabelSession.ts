@@ -39,6 +39,7 @@ export interface ClaimTruthCardData {
 
 export interface ComparePairSide {
   label: string;
+  source?: string;
   category?: string;
   eyebrow_date?: string;
   title: string;
