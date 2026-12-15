@@ -43,7 +43,7 @@ jest.mock("@/components/AuthProvider", () => ({
 }));
 
 import UnifiedLabelPage from "@/app/grade/label/page";
-import { RECORD_ONLY_OTHER_GRADING_IDS } from "@/lib/ranking/otherGradingInbox373";
+
 
 async function flushEffects() {
   for (let i = 0; i < 6; i++) {
@@ -61,7 +61,7 @@ const jsonRes = (body: unknown, ok = true, status = 200) =>
     text: async () => JSON.stringify(body),
   }) as unknown as Response;
 
-describe("Call 382 item 1 (#14562): record-only sets sit apart below Waiting/Finished", () => {
+describe("Call 382 item 1 (#14562): record-only sets sit apart between Waiting and Finished", () => {
   const originalFetch = global.fetch;
 
   beforeAll(() => {
@@ -86,12 +86,15 @@ describe("Call 382 item 1 (#14562): record-only sets sit apart below Waiting/Fin
     global.fetch = originalFetch;
   });
 
-  test("lists the five record-only sets under 'Record only: nothing reads these yet' with Open badges while Waiting says 'Nothing waiting right now.'", async () => {
+  test("lists the five record-only sets under 'Nothing reads these yet' with Open badges while Waiting says 'Nothing waiting right now.'", async () => {
     global.fetch = jest.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
       if (url.includes("/api/admin/ranking/label/batches")) {
         return jsonRes({
           grader: "Devon",
+          inbox_order: ["daily_top_n", "containers", "containers-v2", "forms", "game-nuggets", "screens"].map(
+            (id, index) => ({ id, place: index + 1, start_here: false, record_only: index > 0 }),
+          ),
           batches: [
             {
               batch_id: "daily_top_n",
@@ -170,12 +173,12 @@ describe("Call 382 item 1 (#14562): record-only sets sit apart below Waiting/Fin
     expect(waitingEl?.textContent).toContain("Nothing waiting right now.");
     expect(finishedEl?.textContent).toContain("Daily Discover");
     expect(recordOnlyEl).not.toBeNull();
-    expect(container.textContent).toContain("Record only: nothing reads these yet");
+    expect(container.textContent).toContain("Nothing reads these yet");
 
-    // Verify document order: Waiting before Finished before Record only
+    expect(container.textContent).not.toContain("Start here");
     const html = container.innerHTML;
-    expect(html.indexOf("label-inbox-waiting")).toBeLessThan(html.indexOf("label-inbox-finished"));
-    expect(html.indexOf("label-inbox-finished")).toBeLessThan(html.indexOf("label-inbox-record-only"));
+    expect(html.indexOf("label-inbox-waiting")).toBeLessThan(html.indexOf("label-inbox-record-only"));
+    expect(html.indexOf("label-inbox-record-only")).toBeLessThan(html.indexOf("label-inbox-finished"));
 
     const expectedRoutes: Record<string, string> = {
       containers: "/grade/containers",
@@ -184,10 +187,6 @@ describe("Call 382 item 1 (#14562): record-only sets sit apart below Waiting/Fin
       "game-nuggets": "/grade/game-nuggets",
       screens: "/grade/screens",
     };
-
-    expect(Array.from(RECORD_ONLY_OTHER_GRADING_IDS).sort()).toEqual(
-      Object.keys(expectedRoutes).sort(),
-    );
 
     expect(recordOnlyEl?.textContent).toContain("Collections v2");
     expect(recordOnlyEl?.textContent).toContain("Collections blind 20");
