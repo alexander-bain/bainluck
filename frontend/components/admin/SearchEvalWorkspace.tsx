@@ -3,9 +3,11 @@
 import {
   NOTHING_FITS_LABEL,
   NO_CARDS_FOUND_COPY,
+  REFUSED_CARDS_COPY,
   UNCLEAR_LABEL,
   cardKindLabel,
   extractOutcomeCounts,
+  filterPlayableSearchEvalCards,
   formatCardMetaLine,
   formatHeadlineShare,
   formatPassDay,
@@ -25,6 +27,8 @@ export interface SearchEvalWorkspaceProps {
   loading: boolean;
   ownerForbidden: boolean;
   loadError: string | null;
+  refusedQueryNotice?: string | null;
+  withheldCount?: number;
   onRetryLoad: () => void;
   total: number;
   gradedCount: number;
@@ -32,6 +36,7 @@ export interface SearchEvalWorkspaceProps {
   currentItem: SearchEvalItem | null;
   canGoBack: boolean;
   onBackOne: () => void;
+  onSkipRefusedItem?: () => void;
   submitting: boolean;
   submitError: string | null;
   onSubmitAnswer: (answer: SearchEvalAnswer, chosenCardId?: string | null) => void;
@@ -49,6 +54,8 @@ export default function SearchEvalWorkspace({
   loading,
   ownerForbidden,
   loadError,
+  refusedQueryNotice = null,
+  withheldCount = 0,
   onRetryLoad,
   total,
   gradedCount,
@@ -56,6 +63,7 @@ export default function SearchEvalWorkspace({
   currentItem,
   canGoBack,
   onBackOne,
+  onSkipRefusedItem,
   submitting,
   submitError,
   onSubmitAnswer,
@@ -71,6 +79,13 @@ export default function SearchEvalWorkspace({
   const pctDone = safeTotal > 0 ? Math.min(100, Math.round((safeGraded / safeTotal) * 100)) : 0;
   const allComplete = safeTotal > 0 && safeGraded >= safeTotal;
   const passDayLabel = formatPassDay(passDay);
+
+  const playableCards = currentItem ? filterPlayableSearchEvalCards(currentItem.cards) : [];
+  const cardsWereRefused = Boolean(
+    currentItem &&
+      playableCards.length === 0 &&
+      (currentItem.cards.length > 0 || (currentItem.refusedCardCount ?? 0) > 0)
+  );
 
   return (
     <div className="min-h-screen bg-surface-deep px-4 pt-5 pb-36">
@@ -124,6 +139,7 @@ export default function SearchEvalWorkspace({
             allComplete={allComplete}
             gradedCount={safeGraded}
             total={safeTotal}
+            withheldCount={withheldCount}
             scores={scores}
             loading={scoresLoading}
             error={scoresError}
@@ -163,6 +179,16 @@ export default function SearchEvalWorkspace({
               </div>
             )}
 
+            {refusedQueryNotice && (
+              <div
+                role="status"
+                data-testid="search-eval-refused-queries"
+                className="bg-surface-card border border-accent-warning/50 rounded-xl px-4 py-3 text-xs text-text-secondary"
+              >
+                {refusedQueryNotice}
+              </div>
+            )}
+
             {loading ? (
               <div className="bg-surface-card border border-surface-border rounded-xl p-6 text-sm text-text-muted">
                 Loading searches...
@@ -178,12 +204,47 @@ export default function SearchEvalWorkspace({
                   Retry
                 </button>
               </div>
-            ) : total === 0 ? (
+            ) : total === 0 && withheldCount === 0 ? (
               <div className="bg-surface-card border border-surface-border rounded-xl p-6 space-y-1.5">
                 <h2 className="text-sm font-semibold text-text-primary">No search batch loaded yet</h2>
                 <p className="text-sm text-text-secondary">
                   The 200-search batch has not been loaded yet.
                 </p>
+              </div>
+            ) : !currentItem && withheldCount > 0 ? (
+              <div
+                className="bg-surface-card border border-accent-warning/50 rounded-xl p-6 space-y-3"
+                data-testid="search-eval-withheld-complete"
+              >
+                <h2 className="text-base font-semibold text-text-primary">
+                  Graded searches complete ({withheldCount} withheld)
+                </h2>
+                <p className="text-sm text-text-secondary">
+                  {withheldCount} {withheldCount === 1 ? "search" : "searches"} could not be graded
+                  because the query or returned cards had no usable words. Totals cover only the{" "}
+                  {safeGraded} graded {safeGraded === 1 ? "search" : "searches"}.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {safeGraded > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onTabChange("totals")}
+                      className="min-h-[44px] px-4 rounded-lg bg-accent-brand text-text-inverse text-sm font-medium"
+                    >
+                      View totals
+                    </button>
+                  )}
+                  {canGoBack && (
+                    <button
+                      type="button"
+                      onClick={onBackOne}
+                      data-testid="search-eval-back-one-done"
+                      className="min-h-[44px] px-4 rounded-lg border border-surface-border bg-surface-elevated text-sm font-medium text-text-primary"
+                    >
+                      Back one
+                    </button>
+                  )}
+                </div>
               </div>
             ) : !currentItem ? (
               <div
@@ -245,9 +306,9 @@ export default function SearchEvalWorkspace({
                   </div>
                 )}
 
-                {currentItem.cards.length > 0 ? (
+                {playableCards.length > 0 ? (
                   <div className="space-y-2 pb-2" data-testid="search-eval-cards">
-                    {currentItem.cards.map((card, idx) => {
+                    {playableCards.map((card, idx) => {
                       const kindText = cardKindLabel(card);
                       const meta = formatCardMetaLine(card);
                       const outcomes = visibleCardOutcomes(card);
@@ -300,6 +361,25 @@ export default function SearchEvalWorkspace({
                       );
                     })}
                   </div>
+                ) : cardsWereRefused ? (
+                  <div
+                    role="alert"
+                    className="bg-surface-card border border-accent-warning/50 rounded-xl p-4 space-y-3"
+                    data-testid="search-eval-refused-cards"
+                  >
+                    <p className="text-sm text-text-primary">{REFUSED_CARDS_COPY}</p>
+                    {onSkipRefusedItem && (
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={onSkipRefusedItem}
+                        data-testid="search-eval-skip-refused"
+                        className="min-h-[44px] px-4 rounded-lg border border-surface-border bg-surface-elevated hover:bg-surface-hover text-sm font-medium text-text-primary"
+                      >
+                        Next search
+                      </button>
+                    )}
+                  </div>
                 ) : (
                   <div
                     className="bg-surface-card border border-surface-border rounded-xl p-4 text-sm text-text-muted"
@@ -309,37 +389,39 @@ export default function SearchEvalWorkspace({
                   </div>
                 )}
 
-                <div
-                  className="sticky bottom-[calc(57px+env(safe-area-inset-bottom)+var(--consent-banner-height,0px)+8px)] z-40 mt-3 md:bottom-4 rounded-2xl border border-surface-border bg-surface-card p-2 shadow-sm"
-                  data-testid="search-eval-pinned-answers"
-                >
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      disabled={submitting}
-                      onClick={() => onSubmitAnswer("nothing_fits")}
-                      data-testid="search-eval-nothing-fits"
-                      className="min-h-[44px] px-3.5 rounded-xl border border-surface-border bg-surface-elevated hover:bg-surface-hover text-sm font-medium text-text-primary transition-colors disabled:opacity-60 flex items-center justify-between gap-2"
-                    >
-                      <span>{NOTHING_FITS_LABEL}</span>
-                      <span className="text-xs text-text-muted border border-surface-border bg-surface-card rounded px-1.5 py-0.5">
-                        N
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={submitting}
-                      onClick={() => onSubmitAnswer("unclear")}
-                      data-testid="search-eval-unclear"
-                      className="min-h-[44px] px-3.5 rounded-xl border border-surface-border bg-surface-elevated hover:bg-surface-hover text-sm font-medium text-text-primary transition-colors disabled:opacity-60 flex items-center justify-between gap-2"
-                    >
-                      <span>{UNCLEAR_LABEL}</span>
-                      <span className="text-xs text-text-muted border border-surface-border bg-surface-card rounded px-1.5 py-0.5">
-                        C
-                      </span>
-                    </button>
+                {!cardsWereRefused && (
+                  <div
+                    className="sticky bottom-[calc(57px+env(safe-area-inset-bottom)+var(--consent-banner-height,0px)+8px)] z-40 mt-3 md:bottom-4 rounded-2xl border border-surface-border bg-surface-card p-2 shadow-sm"
+                    data-testid="search-eval-pinned-answers"
+                  >
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={() => onSubmitAnswer("nothing_fits")}
+                        data-testid="search-eval-nothing-fits"
+                        className="min-h-[44px] px-3.5 rounded-xl border border-surface-border bg-surface-elevated hover:bg-surface-hover text-sm font-medium text-text-primary transition-colors disabled:opacity-60 flex items-center justify-between gap-2"
+                      >
+                        <span>{NOTHING_FITS_LABEL}</span>
+                        <span className="text-xs text-text-muted border border-surface-border bg-surface-card rounded px-1.5 py-0.5">
+                          N
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={() => onSubmitAnswer("unclear")}
+                        data-testid="search-eval-unclear"
+                        className="min-h-[44px] px-3.5 rounded-xl border border-surface-border bg-surface-elevated hover:bg-surface-hover text-sm font-medium text-text-primary transition-colors disabled:opacity-60 flex items-center justify-between gap-2"
+                      >
+                        <span>{UNCLEAR_LABEL}</span>
+                        <span className="text-xs text-text-muted border border-surface-border bg-surface-card rounded px-1.5 py-0.5">
+                          C
+                        </span>
+                      </button>
+                    </div>
                   </div>
-                </div>
+                )}
               </div>
             )}
           </div>
@@ -353,6 +435,7 @@ function TotalsPanel({
   allComplete,
   gradedCount,
   total,
+  withheldCount = 0,
   scores,
   loading,
   error,
@@ -363,6 +446,7 @@ function TotalsPanel({
   allComplete: boolean;
   gradedCount: number;
   total: number;
+  withheldCount?: number;
   scores: SearchEvalScoresResponse | null;
   loading: boolean;
   error: string | null;
@@ -395,6 +479,16 @@ function TotalsPanel({
 
   return (
     <div className="space-y-4" data-testid="search-eval-totals">
+      {withheldCount > 0 && (
+        <div
+          role="status"
+          data-testid="search-eval-totals-withheld-note"
+          className="bg-surface-card border border-accent-warning/50 rounded-xl px-4 py-3 text-xs text-text-secondary"
+        >
+          Totals cover {gradedCount} graded {gradedCount === 1 ? "search" : "searches"} (
+          {withheldCount} withheld with no usable words).
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <label className="inline-flex items-center gap-2 text-xs text-text-secondary cursor-pointer min-h-[44px]">
           <input
