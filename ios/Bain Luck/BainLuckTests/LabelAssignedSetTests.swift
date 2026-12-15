@@ -102,6 +102,7 @@ final class LabelAssignedSetTests: XCTestCase {
         XCTAssertEqual(model.activeChoices.map(\.value), ["keep", "fix", "dull", "drop", "skip"])
         XCTAssertNil(model.batches.first?.checkScore)
         await model.submit(choice: loaded.choices[2])
+        XCTAssertEqual(model.answerScrollTarget, "finished")
         XCTAssertEqual(model.checkScore?.line, "1 of 1 checks right")
         XCTAssertEqual(model.batches.first?.summaryLine, "Done · 1 answered · 0 skipped · 1 of 1 checks right")
         XCTAssertEqual(model.batches.first?.usedFor, loaded.usedFor)
@@ -109,6 +110,43 @@ final class LabelAssignedSetTests: XCTestCase {
         XCTAssertEqual(state.batches.first?.usedFor, loaded.usedFor)
         XCTAssertEqual(state.batches.first?.remainingCount, 0)
         XCTAssertEqual(state.remainingDailyCount, 0)
+    }
+
+    func testFeedbackTakesPriorityOverNextCardAndCompletionForBothKindsOfSet() async throws {
+        defer { DailyLabelingStore14562.shared.reset() }
+        for id in ["label-cu-example", "label-claim-v1"] {
+            var fields = sample
+            fields["batch_id"] = id
+            fields["question_kind"] = "claim_truth"
+            fields["instructions"] = []
+            fields["examples"] = []
+            fields["already_completed"] = 0
+            fields["total_items"] = 3
+            fields["choices"] = [["value": "true", "label": "True", "hint": "Supported"]]
+            fields["items"] = (1...3).map { position -> [String: Any] in
+                ["item_key": "pier-\(position)", "position": position, "kind": "claim_truth",
+                 "prompt": "Does this match?", "card": ["title": "Ferry stop \(position)", "claim_text": "The ferry stops here."]]
+            }
+            let detail: UnifiedBatchDetailResponse14562 = try decode(fields)
+            let model = DailyLabelingViewModel14562(fetchBatchDetailHandler: { _ in detail }, submitAnswerHandler: { request in
+                let feedback = AnswerCheckFeedback14562(isCheck: true, checkKind: nil, caught: false,
+                                                        expectedAnswer: nil, line: "Check the ferry route.")
+                return .init(status: "ok", batchId: id, surface: detail.surface, itemKey: request.itemKey,
+                             position: request.position, answer: request.answer, grader: "test", expert: false,
+                             checkFeedback: request.position == 2 ? nil : feedback, checkScore: nil, dailyStreak: nil)
+            })
+            try await model.selectBatch(id)
+            let choice = try XCTUnwrap(model.activeChoices.first)
+            await model.submit(choice: choice)
+            XCTAssertEqual(model.currentItem?.id, "pier-2")
+            XCTAssertEqual(model.answerScrollTarget, DailyLabelingViewModel14562.feedbackAnchor)
+            await model.submit(choice: choice)
+            XCTAssertNil(model.lastFeedbackLine)
+            XCTAssertEqual(model.answerScrollTarget, id == "label-cu-example" ? "pier-3" : nil)
+            await model.submit(choice: choice)
+            XCTAssertNil(model.currentItem)
+            XCTAssertEqual(model.answerScrollTarget, DailyLabelingViewModel14562.feedbackAnchor)
+        }
     }
 
     func testSkipChangesOnlySkippedAndLegacyCountsAreNotInvented() throws {
