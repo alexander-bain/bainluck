@@ -24,8 +24,9 @@ describe("ShowdownBoard 390px Player column width", () => {
 
     expect(html).toContain("whitespace-nowrap\">Player</th>");
     expect(html).toContain('class="w-[56px] sm:w-20"');
-    expect(html).toContain('class="w-[48px] sm:w-16"');
     expect(html).toContain('class="w-[62px] sm:w-20"');
+    expect(html).toContain("0 won");
+    expect(html).toContain("Smaller miss is better");
     expect(html).toContain('text-xs font-normal text-text-secondary"><span class="whitespace-nowrap">off by 18</span>');
     expect(html).toContain("text-[11px] sm:text-xs font-normal text-text-primary");
   });

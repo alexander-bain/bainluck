@@ -359,33 +359,33 @@
     {
       "card": {
         "category": "Sports",
-        "date_line": "2025-07-01",
+        "date_line": "2027 Playoffs",
         "footer_note": null,
-        "headline": "Synthetic Contender 9 stands",
+        "headline": "Oklahoma City surged to 48% after",
         "issue_context": "",
-        "layout": "binary",
+        "layout": "rows",
         "outcomes": [
-          "Yes",
-          "No"
+          "Oklahoma City",
+          "Denver"
         ],
         "preview_rows": [
           {
-            "label": "Yes",
-            "percent": 61
+            "label": "Oklahoma City",
+            "percent": 48
           },
           {
-            "label": "No",
-            "percent": 39
+            "label": "Denver",
+            "percent": 24
           }
         ],
         "probability_text": null,
-        "source": "kalshi, polymarket",
-        "title": "Synthetic Contender 9 wins the regional finals?",
+        "source": "",
+        "title": "NBA Western Conference Winner",
         "what_to_check": [
           "Check if title, headline, and printed percentages read cleanly for a casual reader."
         ]
       },
-      "item_key": "triage:2025-04-15:80e97710e812",
+      "item_key": "triage:daily_nba_west_conference",
       "kind": "keep_fix_drop",
       "position": 5,
       "prompt": "Should a reader see this card as-is, fix a detail, or drop it?"
@@ -597,9 +597,9 @@
     {
       "card": {
         "category": "Sports",
-        "date_line": "2025-07-01",
+        "date_line": "Dec 2026",
         "footer_note": null,
-        "headline": "Synthetic Contender 5 stands at 14 percent right now",
+        "headline": "31% chance this week",
         "issue_context": "",
         "layout": "binary",
         "outcomes": [
@@ -609,21 +609,21 @@
         "preview_rows": [
           {
             "label": "Yes",
-            "percent": 61
+            "percent": 31
           },
           {
             "label": "No",
-            "percent": 39
+            "percent": 69
           }
         ],
         "probability_text": null,
-        "source": "kalshi, polymarket",
-        "title": "Synthetic Contender 5 wins the regional finals?",
+        "source": "",
+        "title": "NFL player engagement announcement before Sunday kickoff?",
         "what_to_check": [
           "Check if title, headline, and printed percentages read cleanly for a casual reader."
         ]
       },
-      "item_key": "triage:2025-04-15:d4738b455b46",
+      "item_key": "triage:daily_nfl_sunday_gossip",
       "kind": "keep_fix_drop",
       "position": 12,
       "prompt": "Should a reader see this card as-is, fix a detail, or drop it?"
@@ -871,5 +871,6 @@
   "short_label": "Daily Discover",
   "surface": "label_triage",
   "title": "Today's Discover cards (2025-04-15)",
-  "total_items": 19
+  "total_items": 19,
+  "used_for": "Your answers tell us which of today's Discover cards are good, which need fixing, and which should not be shown."
 }

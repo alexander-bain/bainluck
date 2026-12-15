@@ -245,6 +245,14 @@ POLL_STAMP_COUNTS = {
     # settled reader shows as a result rather than a price, and a fresher stamp
     # can only make `routes/playoffs.py`'s stale-row drop more permissive.
     "app/tasks/ws_open_contracts.py": 1,
+    # Restamps `last_updated` (plus #8265 `volume_24h` + `volume_24h_at` when
+    # present) on unchanged healthy open legs once aged >12h (`UNCHANGED_RESTAMP_AFTER_S`,
+    # <=2 writes/day/leg), without touching price, delta, snapshots, rerank, or
+    # `moved`. Restores #2024's invariant that `last_updated` records "a poll RAN"
+    # so POLLER ALIVE READ_SIDE_CONSUMERS (`playoffs.py`, `guess_daily_writer.py`,
+    # `events.py`, `futures_price_refresh.py`) stop dropping flat quoted legs;
+    # still gated by `fetched_at` against newer writers.
+    "app/tasks/venue_poll_30s.py": 1,
     # #10090 (PR #11719 R1). `enrich_cu_v2_profiles` merged its two UPDATEs of a
     # market into one statement through a table clause, which carries no
     # `onupdate`, so the `updated_at=now()` the ORM UPDATE always added is now

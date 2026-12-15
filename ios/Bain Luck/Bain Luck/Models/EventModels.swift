@@ -139,6 +139,11 @@ nonisolated struct EventDetail: Decodable, Identifiable, Sendable {
     var bestOf: Int? = nil
     var seriesBestOf: Int? = nil
     var seriesWinsIncludeCurrentGame: Bool? = nil
+    /// #14341 Call 365 (#15788) — computed on `GET /api/events/{id}`: whether the event
+    /// (or absorbed twins) holds any odds, win-probability, or ESPN history row.
+    /// `false` lets begun events suppress the chart seat from first paint; `true` holds
+    /// the full seat even if `/history` arrives empty; `nil` preserves legacy fallback.
+    var hasPriceHistory: Bool? = nil
 }
 
 /// Served tennis linescore object (`backend/app/utils/tennis_live_score.py` `attach_tennis_score`),

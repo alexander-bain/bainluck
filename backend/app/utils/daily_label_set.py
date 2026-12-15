@@ -17,7 +17,11 @@ from typing import Any, Iterable, Mapping, Sequence
 import unicodedata
 from zoneinfo import ZoneInfo
 
-from app.utils.label_batch_mixing import mix_batch_items
+from app.utils.label_batch_mixing import (
+    extract_item_market_keys,
+    mix_batch_items,
+    separate_market_repeats,
+)
 
 MAX_DAILY_SLATE_AGE_HOURS = 48
 STALE_SLATE_REFUSAL_MESSAGE = "No fresh cards to check yet"
@@ -50,13 +54,49 @@ DEFAULT_DAILY_CLEAN_LIMIT = 2
 _DAILY_TZ = ZoneInfo("America/Los_Angeles")
 _DATE_BATCH_RE = re.compile(r"^label-triage-daily-(\d{4}-\d{2}-\d{2})$")
 _PLACEHOLDER_TOKEN_RE = re.compile(r"<[^<>]*>")
+_FILLER_LO_CHARS: frozenset[str] = frozenset("\u115f\u1160\u3164\uffa0")
+_PLACEHOLDER_WORDS: frozenset[str] = frozenset(
+    {
+        "tbd",
+        "tba",
+        "tbc",
+        "n/a",
+        "none",
+        "null",
+        "undefined",
+        "nan",
+        "empty",
+        "placeholder",
+        "untitled",
+        "todo",
+        "lorem ipsum",
+    }
+)
 
 
 def is_placeholder_card_text(value: Any) -> bool:
-    """Return True when card text lacks any letter/digit outside '<...>' tokens (Call 372)."""
+    """Return True when card text has no usable words or is a bare placeholder word (Call 377)."""
     raw = str(value or "")
     stripped = _PLACEHOLDER_TOKEN_RE.sub(" ", raw)
-    return not any(unicodedata.category(ch)[0] in ("L", "N") for ch in stripped)
+    cleaned = "".join(
+        ch
+        for ch in stripped
+        if unicodedata.category(ch) != "Cf" and ch not in _FILLER_LO_CHARS
+    )
+    if not any(unicodedata.category(ch)[0] in ("L", "N") for ch in cleaned):
+        return True
+    start = 0
+    end = len(cleaned)
+    while start < end and (
+        cleaned[start].isspace() or unicodedata.category(cleaned[start])[0] == "P"
+    ):
+        start += 1
+    while end > start and (
+        cleaned[end - 1].isspace() or unicodedata.category(cleaned[end - 1])[0] == "P"
+    ):
+        end -= 1
+    normalized = " ".join(cleaned[start:end].lower().split())
+    return normalized in _PLACEHOLDER_WORDS
 
 
 def item_lacks_card_words(item: Mapping[str, Any]) -> bool:
@@ -1172,11 +1212,20 @@ def build_daily_triage_spec(
             real_items.append(card_item)
 
     used_source_keys = {str(item["item_key"]) for item in real_items}
+    used_market_keys: set[str] = set()
+    for item in real_items:
+        used_market_keys.update(extract_item_market_keys(item))
+
     spare_cards = [
-        c for c in all_eligible_cards if str(c["item_key"]) not in used_source_keys
+        c
+        for c in all_eligible_cards
+        if str(c["item_key"]) not in used_source_keys
+        and not (extract_item_market_keys(c) & used_market_keys)
     ]
+    # Never fall back to all_eligible_cards on a thin slate: reusing real_items creates
+    # same-market repeats within 12 cards; static checks supply distinct markets below.
     donor_pool = sorted(
-        spare_cards if len(spare_cards) >= planted_limit else all_eligible_cards,
+        spare_cards,
         key=lambda item: _deterministic_check_rank(day_str, grader, str(item["item_key"])),
     )
 
@@ -1198,9 +1247,10 @@ def build_daily_triage_spec(
             planted_items.append(mutated)
             planted_src_keys.add(src_key)
             used_source_keys.add(src_key)
+            used_market_keys.update(extract_item_market_keys(card_item))
             break
     if len(planted_items) < planted_limit:
-        # Fallback: try either mistake maker over donor pool before static checks
+        # Fallback: try either mistake maker over unused spare donor pool before static checks
         for card_item in donor_pool:
             if len(planted_items) >= planted_limit:
                 break
@@ -1213,10 +1263,14 @@ def build_daily_triage_spec(
                     planted_items.append(mutated)
                     planted_src_keys.add(src_key)
                     used_source_keys.add(src_key)
+                    used_market_keys.update(extract_item_market_keys(card_item))
                     break
     if len(planted_items) < planted_limit:
         eligible_static_planted = [
-            chk for chk in DAILY_TRIAGE_PLANTED_CHECKS if item_matches_allowed_categories(chk, allowed)
+            chk
+            for chk in DAILY_TRIAGE_PLANTED_CHECKS
+            if item_matches_allowed_categories(chk, allowed)
+            and not (extract_item_market_keys(chk) & used_market_keys)
         ]
         # Prefer unused static checks first, then deterministic day-cycled copies so checks never exhaust.
         for chk in sorted(eligible_static_planted, key=lambda c: c["item_key"] in prior_done):
@@ -1225,6 +1279,7 @@ def build_daily_triage_spec(
             cycled = _cycle_static_check(chk, day_str=day_str, prior_done=prior_done)
             if cycled["item_key"] not in {x["item_key"] for x in planted_items}:
                 planted_items.append(cycled)
+                used_market_keys.update(extract_item_market_keys(cycled))
 
     clean_items: list[dict[str, Any]] = []
     eligible_kept = sorted(
@@ -1233,6 +1288,7 @@ def build_daily_triage_spec(
             for c in (owner_kept_cards or ())
             if item_matches_allowed_categories(c, allowed)
             and str(c.get("item_key") or "") not in used_source_keys
+            and not (extract_item_market_keys(c) & used_market_keys)
         ),
         key=lambda item: _deterministic_check_rank(day_str, grader, str(item["item_key"])),
     )
@@ -1243,10 +1299,14 @@ def build_daily_triage_spec(
         if clean_chk["item_key"] not in prior_done:
             clean_items.append(clean_chk)
             used_source_keys.add(str(kept["item_key"]))
+            used_market_keys.update(extract_item_market_keys(kept))
 
     if len(clean_items) < clean_limit:
         eligible_static_clean = [
-            chk for chk in DAILY_TRIAGE_CLEAN_CHECKS if item_matches_allowed_categories(chk, allowed)
+            chk
+            for chk in DAILY_TRIAGE_CLEAN_CHECKS
+            if item_matches_allowed_categories(chk, allowed)
+            and not (extract_item_market_keys(chk) & used_market_keys)
         ]
         for chk in sorted(eligible_static_clean, key=lambda c: c["item_key"] in prior_done):
             if len(clean_items) >= clean_limit:
@@ -1254,6 +1314,7 @@ def build_daily_triage_spec(
             cycled = _cycle_static_check(chk, day_str=day_str, prior_done=prior_done)
             if cycled["item_key"] not in {x["item_key"] for x in clean_items}:
                 clean_items.append(cycled)
+                used_market_keys.update(extract_item_market_keys(cycled))
 
     from app.utils.outside_test_set import KEEP_FIX_DROP_CHOICES, KEEP_FIX_DROP_INSTRUCTIONS
 
@@ -1265,6 +1326,7 @@ def build_daily_triage_spec(
         "question_kind": "keep_fix_drop",
         "title": f"{title_prefix} ({day_str})",
         "short_label": "Daily Discover",
+        "used_for": "Your answers tell us which of today's Discover cards are good, which need fixing, and which should not be shown.",
         "intro": (
             f"{title_prefix} ({day_str}): decide whether each real card should be "
             "kept for readers, needs wording/detail fixed, is dull, or should be dropped."
@@ -1281,13 +1343,17 @@ def build_daily_triage_spec(
 def mix_spec_items(spec: Mapping[str, Any], *, seed_override: str | None = None) -> list[dict[str, Any]]:
     """Deterministically mix any batch spec's real and hidden check cards."""
     batch_id = str(spec["batch_id"])
-    return mix_batch_items(
+    mixed = mix_batch_items(
         spec.get("real_items") or (),
         planted_items=spec.get("planted_items") or (),
         known_clean_items=spec.get("known_clean_items") or (),
         seed=seed_override or f"506a:{batch_id}",
         first_slot_real=True,
     )
+    if spec.get("allow_market_repeats"):
+        return mixed
+    spaced = separate_market_repeats(mixed, keep_first_fixed=True)
+    return [{**item, "position": idx} for idx, item in enumerate(spaced, start=1)]
 
 
 def _dialect_name(db: Any) -> str:

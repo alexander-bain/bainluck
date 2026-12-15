@@ -305,6 +305,9 @@ def test_every_keep_fix_drop_batch_serves_call373_four_choices() -> None:
     for batch_id, spec in UNIFIED_LABEL_BATCHES.items():
         if spec.get("question_kind") == "keep_fix_drop":
             assert spec["choices"] == expected_choices, f"{batch_id} spec missing Call 373 choices"
+            assert "dull" in str(spec.get("intro") or "").lower(), (
+                f"{batch_id} intro must name Dull alongside the other three choices"
+            )
             payload = build_batch_payload(batch_id)
             assert payload["choices"] == expected_choices, f"{batch_id} payload missing Call 373 choices"
 
@@ -315,6 +318,7 @@ def test_every_keep_fix_drop_batch_serves_call373_four_choices() -> None:
     )
     assert daily_spec["question_kind"] == "keep_fix_drop"
     assert daily_spec["choices"] == expected_choices
+    assert "dull" in str(daily_spec.get("intro") or "").lower()
 
     game_cards_spec = build_game_cards_triage_spec(items=[])
     assert game_cards_spec["question_kind"] == "keep_fix_drop"
