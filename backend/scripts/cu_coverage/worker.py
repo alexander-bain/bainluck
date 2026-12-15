@@ -28,7 +28,12 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.llm import _get_client
-from app.services.llm_models import MODELS, cost_upper_bound_usd, resolve_model
+from app.services.llm_models import (
+    LEGACY_MODEL,
+    MODELS,
+    cost_upper_bound_usd,
+    resolve_model,
+)
 from app.services.llm_request import (
     LLMCallRefused,
     LLMBudgetExceeded,
@@ -81,7 +86,8 @@ INPUT = text(
 )
 OUTPUT_TOKENS = 500
 TASK = "cu_v2"
-MODEL = "gpt-4o-mini"
+# The approved one-off must stop if the registry moves off this model or its rates.
+MODEL = LEGACY_MODEL
 RATES = (0.15, 0.60)
 MAX_LEFT_OUT = 10
 MAX_FAILURE_STREAK = 5

@@ -21,7 +21,9 @@ import { adminFetchJSON, isAdminAuthError } from "@/lib/adminFetch";
 import { setDiscoverLearningGate } from "@/lib/discoverInteractions";
 import {
   buildGradePayload,
+  filterPlayableSearchEvalCards,
   keyToSearchEvalAction,
+  sanitizeSearchEvalItems,
   type SearchEvalAnswer,
   type SearchEvalBatchResponse,
   type SearchEvalItem,
@@ -57,6 +59,8 @@ function SearchEvalSession() {
   const [gradedCount, setGradedCount] = useState(0);
   const [passDay, setPassDay] = useState<string | null>(null);
   const [items, setItems] = useState<SearchEvalItem[]>([]);
+  const [refusedQueryCount, setRefusedQueryCount] = useState(0);
+  const [skippedWithheldKeys, setSkippedWithheldKeys] = useState<string[]>([]);
   const [idx, setIdx] = useState(0);
   const answeredKeysRef = useRef<Set<string>>(new Set());
 
@@ -73,16 +77,21 @@ function SearchEvalSession() {
     if (!secret) return;
     setLoading(true);
     setLoadError(null);
+    setRefusedQueryCount(0);
+    setSkippedWithheldKeys([]);
     setOwnerForbidden(false);
     try {
       const res = await adminFetchJSON<SearchEvalBatchResponse>(
         "/api/admin/ranking/search-eval",
         secret
       );
+      const sanitized = sanitizeSearchEvalItems(res.items);
+      const graded = res.graded || 0;
       setTotal(res.total || 0);
-      setGradedCount(res.graded || 0);
+      setGradedCount(graded);
       setPassDay(res.pass_day_pt ?? res.pass_day ?? res.as_of_day ?? res.captured_at ?? null);
-      setItems(Array.isArray(res.items) ? res.items : []);
+      setItems(sanitized.items);
+      setRefusedQueryCount(sanitized.refusedQueryCount);
       setIdx(0);
       answeredKeysRef.current = new Set();
     } catch (err) {
@@ -96,7 +105,15 @@ function SearchEvalSession() {
     }
   }, [secret]);
 
-  const allComplete = total > 0 && gradedCount >= total;
+  const withheldCount = refusedQueryCount + skippedWithheldKeys.length;
+  const effectiveTotal = Math.max(gradedCount, total - withheldCount);
+  const refusedQueryNotice =
+    refusedQueryCount > 0
+      ? `${refusedQueryCount} ${
+          refusedQueryCount === 1 ? "search was" : "searches were"
+        } withheld because the query had no usable words.`
+      : null;
+  const allComplete = effectiveTotal > 0 && gradedCount >= effectiveTotal;
 
   const loadScores = useCallback(
     async (heldBack: boolean) => {
@@ -138,8 +155,21 @@ function SearchEvalSession() {
   const handleBackOne = useCallback(() => {
     if (submittingRef.current || idx <= 0) return;
     setSubmitError(null);
+    const prevItem = items[idx - 1];
+    if (prevItem) {
+      setSkippedWithheldKeys((prev) => prev.filter((k) => k !== prevItem.item_key));
+    }
     setIdx((i) => Math.max(0, i - 1));
-  }, [idx]);
+  }, [idx, items]);
+
+  const handleSkipRefusedItem = useCallback(() => {
+    if (submittingRef.current || !currentItem) return;
+    setSubmitError(null);
+    setSkippedWithheldKeys((prev) =>
+      prev.includes(currentItem.item_key) ? prev : [...prev, currentItem.item_key]
+    );
+    setIdx((i) => i + 1);
+  }, [currentItem]);
 
   const submitAnswer = useCallback(
     async (answer: SearchEvalAnswer, chosenCardId?: string | null) => {
@@ -188,11 +218,18 @@ function SearchEvalSession() {
       ) {
         return;
       }
-      const action = keyToSearchEvalAction(e.key, currentItem.cards.length);
+      const playableCards = filterPlayableSearchEvalCards(currentItem.cards);
+      if (
+        playableCards.length === 0 &&
+        (currentItem.cards.length > 0 || (currentItem.refusedCardCount ?? 0) > 0)
+      ) {
+        return;
+      }
+      const action = keyToSearchEvalAction(e.key, playableCards.length);
       if (!action) return;
       e.preventDefault();
       if (action.answer === "pick") {
-        const chosen = currentItem.cards[action.cardIndex];
+        const chosen = playableCards[action.cardIndex];
         if (chosen) void submitAnswer("pick", chosen.card_id);
       } else {
         void submitAnswer(action.answer);
@@ -209,13 +246,16 @@ function SearchEvalSession() {
       loading={loading}
       ownerForbidden={ownerForbidden}
       loadError={loadError}
+      refusedQueryNotice={refusedQueryNotice}
+      withheldCount={withheldCount}
       onRetryLoad={() => void loadBatch()}
-      total={total}
+      total={effectiveTotal}
       gradedCount={gradedCount}
       passDay={passDay}
       currentItem={currentItem}
       canGoBack={canGoBack}
       onBackOne={handleBackOne}
+      onSkipRefusedItem={handleSkipRefusedItem}
       submitting={submitting}
       submitError={submitError}
       onSubmitAnswer={(answer, chosen) => void submitAnswer(answer, chosen)}

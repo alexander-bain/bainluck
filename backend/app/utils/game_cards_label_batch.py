@@ -356,7 +356,7 @@ def _items_from_ended_daily_editions(
     return machine_items, hand_items
 
 
-def is_excluded_rodeo_label_row(row: GuessRodeoCard) -> bool:
+def is_excluded_rodeo_label_row(row: Any) -> bool:
     """Return True for Rodeo rows that are empty/placeholder or writer-rejected (Call 372)."""
     tags = row.tags if isinstance(row.tags, Mapping) else {}
     return bool(
@@ -369,7 +369,15 @@ def is_excluded_rodeo_label_row(row: GuessRodeoCard) -> bool:
 async def load_excluded_game_card_item_keys(db: AsyncSession) -> set[str]:
     """Return ``rodeo:srv-<id>`` keys excluded by Call 372 when reading back answers."""
     try:
-        rows = (await db.execute(select(GuessRodeoCard))).scalars().all()
+        rows = (
+            await db.execute(
+                select(
+                    GuessRodeoCard.id,
+                    GuessRodeoCard.prompt,
+                    GuessRodeoCard.tags,
+                )
+            )
+        ).all()
     except (OperationalError, DBAPIError) as err:
         if _is_missing_table_error(err):
             return set()

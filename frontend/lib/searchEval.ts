@@ -37,6 +37,7 @@ export interface SearchEvalItem {
   count_band?: string;
   query: string;
   cards: SearchEvalCard[];
+  refusedCardCount?: number;
 }
 
 export interface SearchEvalBatchResponse {
@@ -97,6 +98,53 @@ export type SearchEvalAction =
 export const NOTHING_FITS_LABEL = "Nothing here fits";
 export const UNCLEAR_LABEL = "Can't tell what they wanted";
 export const NO_CARDS_FOUND_COPY = "No cards were found for this search.";
+export const REFUSED_CARDS_COPY =
+  "Returned cards had no usable titles and were withheld.";
+
+const PLACEHOLDER_ONLY_RE = /^<[^>]+>$/;
+const EMBEDDED_PLACEHOLDER_RE = /<[^\s<>]{1,32}>/;
+
+/** Call 372: true when a string has no real words (empty, `<...>`, or embedded `<token>`). */
+export function isBlankOrPlaceholderSearchText(raw?: string | null): boolean {
+  const trimmed = (raw || "").trim();
+  if (!trimmed) return true;
+  return PLACEHOLDER_ONLY_RE.test(trimmed) || EMBEDDED_PLACEHOLDER_RE.test(trimmed);
+}
+
+/** Drop cards with empty or placeholder titles so /grade/search never draws one. */
+export function filterPlayableSearchEvalCards(
+  cards?: readonly SearchEvalCard[] | null
+): SearchEvalCard[] {
+  if (!Array.isArray(cards)) return [];
+  return cards.filter((c) => c && !isBlankOrPlaceholderSearchText(c.title));
+}
+
+export interface SanitizedSearchEvalItems {
+  items: SearchEvalItem[];
+  refusedQueryCount: number;
+}
+
+export function sanitizeSearchEvalItems(
+  items?: readonly SearchEvalItem[] | null
+): SanitizedSearchEvalItems {
+  if (!Array.isArray(items)) return { items: [], refusedQueryCount: 0 };
+  const kept: SearchEvalItem[] = [];
+  let refusedQueryCount = 0;
+  for (const item of items) {
+    if (!item || isBlankOrPlaceholderSearchText(item.query)) {
+      refusedQueryCount += 1;
+      continue;
+    }
+    const rawCards = Array.isArray(item.cards) ? item.cards : [];
+    const playable = filterPlayableSearchEvalCards(rawCards);
+    kept.push({
+      ...item,
+      cards: playable,
+      refusedCardCount: Math.max(0, rawCards.length - playable.length),
+    });
+  }
+  return { items: kept, refusedQueryCount };
+}
 
 export const CARD_KIND_LABELS: Record<string, string> = {
   team: "Team",
