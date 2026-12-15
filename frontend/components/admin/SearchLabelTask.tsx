@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { LocalSearchPost } from "@/lib/ranking/localSearchLabel";
-import type { UnifiedLabelItem } from "@/lib/ranking/unifiedLabelSession";
+import { hasLabelText, type UnifiedLabelItem } from "@/lib/ranking/unifiedLabelSession";
 
 export type SearchPreview = { receipt: string; first_title: string | null };
 type Verdict = "fits" | "nothing" | "miss" | "skip";
@@ -45,7 +45,7 @@ export default function SearchLabelTask({ batchId, item, saving, post, submit, w
       if (!data || data.batch_id !== batchId || data.item_key !== item.item_key ||
           data.position !== item.position || typeof data.receipt !== "string" ||
           !/^[0-9a-f]{64}$/.test(data.receipt) ||
-          (data.first_title !== null && (typeof data.first_title !== "string" || !data.first_title.trim()))) {
+          (data.first_title !== null && !hasLabelText(data.first_title))) {
         throw new Error("Invalid search preview");
       }
       setPreview({ receipt: data.receipt, first_title: data.first_title });
