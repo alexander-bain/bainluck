@@ -84,7 +84,8 @@ export interface UnifiedLabelItem {
 
 /** Match the server's visible-text check even when a cached card predates it. */
 export function hasLabelText(value: unknown): value is string {
-  return typeof value === "string" && /[\p{L}\p{N}]/u.test(value.replace(/<[^<>]*>/g, ""));
+  return typeof value === "string" &&
+    value.split(/<[^<>]*>/).some((part) => /[\p{L}\p{N}]/u.test(part));
 }
 
 export function hasCardWords(item: UnifiedLabelItem | UnifiedLabelExample): boolean {
