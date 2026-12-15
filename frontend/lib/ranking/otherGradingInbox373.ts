@@ -18,6 +18,14 @@ import type { ScreenWeek } from "@/lib/ranking/screenSession";
 import { sizePairsInit, type SizePairsDeck } from "@/lib/ranking/sizePairSession";
 import type { KitContainerPageSpec } from "@/components/collections/KitContainerPageView";
 
+export const RECORD_ONLY_OTHER_GRADING_IDS: ReadonlySet<string> = new Set([
+  "containers",
+  "containers-v2",
+  "forms",
+  "game-nuggets",
+  "screens",
+]);
+
 export interface OtherGradingRow {
   id: string;
   title: string;
@@ -25,6 +33,7 @@ export interface OtherGradingRow {
   href: string;
   remaining: number | null;
   badge: string;
+  recordOnly?: boolean;
 }
 
 export interface OtherGradingLoadResult {
@@ -34,11 +43,16 @@ export interface OtherGradingLoadResult {
 
 export const OTHER_GRADING_PROBE_TIMEOUT_MS = 2000;
 
+interface ProbeTask {
+  promise: Promise<OtherGradingRow | null>;
+  countFailures?: boolean;
+}
+
 function allSettledWithinDeadline(
-  promises: readonly Promise<OtherGradingRow | null>[],
+  tasks: readonly ProbeTask[],
   timeoutMs: number,
 ): Promise<OtherGradingLoadResult> {
-  if (promises.length === 0) {
+  if (tasks.length === 0) {
     return Promise.resolve({ rows: [], failedCount: 0 });
   }
   return new Promise((resolve) => {
@@ -46,8 +60,12 @@ function allSettledWithinDeadline(
       status: "pending" | "fulfilled" | "rejected";
       value?: OtherGradingRow | null;
       reason?: unknown;
-    }> = promises.map(() => ({ status: "pending" }));
-    let remaining = promises.length;
+      countFailures: boolean;
+    }> = tasks.map((t) => ({
+      status: "pending",
+      countFailures: t.countFailures !== false,
+    }));
+    let remaining = tasks.length;
     let finished = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
 
@@ -63,6 +81,8 @@ function allSettledWithinDeadline(
       for (const s of states) {
         if (s.status === "fulfilled") {
           if (s.value) rows.push(s.value);
+        } else if (!s.countFailures) {
+          continue;
         } else if (s.status === "pending") {
           failedCount += 1;
         } else if (!isNotReadyOrNotFoundError(s.reason)) {
@@ -74,17 +94,19 @@ function allSettledWithinDeadline(
 
     timer = setTimeout(finalize, timeoutMs);
 
-    promises.forEach((p, idx) => {
-      p.then(
+    tasks.forEach(({ promise }, idx) => {
+      promise.then(
         (value) => {
           if (finished) return;
-          states[idx] = { status: "fulfilled", value };
+          states[idx].status = "fulfilled";
+          states[idx].value = value;
           remaining -= 1;
           if (remaining === 0) finalize();
         },
         (reason: unknown) => {
           if (finished) return;
-          states[idx] = { status: "rejected", reason };
+          states[idx].status = "rejected";
+          states[idx].reason = reason;
           remaining -= 1;
           if (remaining === 0) finalize();
         },
@@ -121,6 +143,17 @@ function formatProgressRow({
   href: string;
   remaining: number;
 }): OtherGradingRow {
+  if (RECORD_ONLY_OTHER_GRADING_IDS.has(id)) {
+    return {
+      id,
+      title,
+      description,
+      href,
+      remaining: null,
+      badge: "Open",
+      recordOnly: true,
+    };
+  }
   const safeRemaining = Math.max(0, remaining);
   return {
     id,
@@ -129,6 +162,7 @@ function formatProgressRow({
     href,
     remaining: safeRemaining,
     badge: safeRemaining === 0 ? "Done" : `${safeRemaining} left`,
+    recordOnly: false,
   };
 }
 
@@ -537,35 +571,40 @@ export async function loadWaitingAdminGradingRows(
   }
   return allSettledWithinDeadline(
     [
-      probeMorningRoutine(secret, graderName),
-      probePair(secret, graderName),
-      probeGroupings(secret, graderName),
-      probeContainersV2(secret, graderName),
-      probeStaticBlindDeck({
-        id: "containers",
-        title: "Containers blind 20",
-        description: "Container pairs check",
-        href: "/grade/containers",
-        surface: "grade_containers_deck",
-        deckId: CONTAINERS_BLIND_DECK_ID,
-        total: CONTAINERS_BLIND_TOTAL,
-        secret,
-      }),
-      probeFormsDeck(secret),
-      probeGameNuggets(secret, graderName),
-      probeScout(secret),
-      probeScreens(secret, graderName),
-      probeStaticBlindDeck({
-        id: "sets-v2",
-        title: "Sets blind 40",
-        description: "Forty Discover cards blind check",
-        href: "/grade/sets-v2",
-        surface: "grade_sets_v2_deck",
-        deckId: SETS_V2_BLIND_DECK_ID,
-        total: SETS_V2_BLIND_TOTAL,
-        secret,
-      }),
-      probeSizePairs(secret, graderName),
+      { promise: probeMorningRoutine(secret, graderName) },
+      { promise: probePair(secret, graderName) },
+      { promise: probeGroupings(secret, graderName) },
+      { promise: probeScout(secret) },
+      {
+        promise: probeStaticBlindDeck({
+          id: "sets-v2",
+          title: "Sets blind 40",
+          description: "Forty Discover cards blind check",
+          href: "/grade/sets-v2",
+          surface: "grade_sets_v2_deck",
+          deckId: SETS_V2_BLIND_DECK_ID,
+          total: SETS_V2_BLIND_TOTAL,
+          secret,
+        }),
+      },
+      { promise: probeSizePairs(secret, graderName) },
+      { promise: probeContainersV2(secret, graderName), countFailures: false },
+      {
+        promise: probeStaticBlindDeck({
+          id: "containers",
+          title: "Containers blind 20",
+          description: "Container pairs check",
+          href: "/grade/containers",
+          surface: "grade_containers_deck",
+          deckId: CONTAINERS_BLIND_DECK_ID,
+          total: CONTAINERS_BLIND_TOTAL,
+          secret,
+        }),
+        countFailures: false,
+      },
+      { promise: probeFormsDeck(secret), countFailures: false },
+      { promise: probeGameNuggets(secret, graderName), countFailures: false },
+      { promise: probeScreens(secret, graderName), countFailures: false },
     ],
     timeoutMs,
   );
