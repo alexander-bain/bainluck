@@ -15,7 +15,8 @@
       "short_label": "Daily Discover",
       "surface": "label_triage",
       "title": "Today's Discover cards (2025-04-15)",
-      "total_items": 19
+      "total_items": 19,
+      "used_for": "Updates what gets shown in Discover and teaches the card ranker."
     },
     {
       "batch_id": "label-claim-v1",
@@ -26,7 +27,8 @@
       "short_label": "True / False / Can't tell",
       "surface": "label_claim",
       "title": "Check a card claim",
-      "total_items": 3
+      "total_items": 3,
+      "used_for": "Teaches our automated fact-checkers to catch card claims that disagree with their markets."
     },
     {
       "batch_id": "label-compare-v1",
@@ -37,7 +39,8 @@
       "short_label": "Which of two is better",
       "surface": "label_compare",
       "title": "Pick the better card",
-      "total_items": 4
+      "total_items": 4,
+      "used_for": "Trains the card ranker to prefer clearer headlines and details for casual readers."
     },
     {
       "batch_id": "label-triage-v1",
@@ -48,7 +51,8 @@
       "short_label": "Keep / Fix / Drop",
       "surface": "label_triage",
       "title": "Keep, fix, or drop a card",
-      "total_items": 3
+      "total_items": 3,
+      "used_for": "Measures how well Discover cards match reader standards and sharpens our card filters."
     },
     {
       "batch_id": "label-outside-test-100-v1",
@@ -59,18 +63,20 @@
       "short_label": "100 cards",
       "surface": "label_outside_100",
       "title": "100 cards",
-      "total_items": 38
+      "total_items": 38,
+      "used_for": "Benchmarks Discover's mix, groupings, and card wording against real captured feeds."
     },
     {
       "batch_id": "label-rodeo-pair-v1",
       "completed_count": 0,
       "example_count": 0,
-      "intro": "Decide if each Rodeo card is clear, accurate, and fun for players as-is, needs a wording fix, or should be dropped.",
+      "intro": "Some markets appear twice with different wording — judge each card on its own. Decide if each Rodeo card is clear, accurate, and fun for players as-is, needs a wording fix, or should be dropped.",
       "question_kind": "keep_fix_drop",
       "short_label": "Rodeo cards",
       "surface": "label_triage",
       "title": "Rodeo card check",
-      "total_items": 31
+      "total_items": 31,
+      "used_for": "Compares different ways to write Rodeo cards so only clear, fun cards reach players."
     }
   ],
   "daily_status_message": null,
