@@ -603,7 +603,8 @@ async def test_game_cards_batch_never_includes_unended_days_and_draws_cards_whol
     assert [c["hint"] for c in spec["choices"]] == [
         "Good as it is.",
         "Good subject, wrong words. Say what to change in the note.",
-        "Not worth fixing.",
+        "Nothing wrong with it, but not interesting.",
+        "Wrong or broken. Not worth fixing.",
     ]
 
     side_card = by_key["daily:2025-11-14:e1"]["card"]

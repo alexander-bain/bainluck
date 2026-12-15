@@ -66,9 +66,8 @@ final class PlayDoorExamplesStore14966 {
     }
 }
 
-/// Decision `674: A` + `748: A` (#14973, #14919, #15369) — One Play tab door:
-/// - Before the first Daily finishes: Today's game only (`quietSignInButton` if signed out with finished history).
-/// - After Daily finishes or when signed in: Today's game + Rodeo + Showdown open directly (no sign-in gate).
+/// Decision `819` (#15868 item 10, replacing `674: A`): everyone sees all three doors on Play.
+/// Today's Daily stays the promoted primary button, with compact Rodeo and Showdown emoji doors right below it.
 struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent: View>: View {
     let isPlayedToday: Bool
     let hasFinishedAnyGame: Bool
@@ -191,6 +190,8 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
                 heroHeader
                 todayCard(isButtonPinned: isPinned)
 
+                moreWaysSection
+
                 if sharePlayEnabled && (isEligibleForSharePlayOverride ?? sharePlayCoordinator.isEligibleForGroupSession) {
                     ShowdownSharePlayEntryCard15250(
                         errorMessage: sharePlayCoordinator.lastErrorMessage,
@@ -209,10 +210,6 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
 
                 if !isPlayedToday && !isSignedIn && lockedHasFinishedAnyGameForAppearance {
                     quietSignInButton
-                }
-
-                if isPlayedToday || isSignedIn {
-                    moreWaysSection
                 }
 
                 dailyStatsSection
@@ -1024,56 +1021,85 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
     }
 
     private var moreWaysSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(PlayDoorCopy14973.moreWaysHeading.uppercased())
-                .font(.caption.weight(.heavy))
-                .tracking(0.5)
-                .foregroundStyle(DS.textSecondaryReadable)
-                .fixedSize(horizontal: false, vertical: true)
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 10) {
+                    wayRow(
+                        emoji: PlayDoorCopy14973.rodeoEmoji,
+                        title: PlayDoorCopy14973.rodeoShortTitle,
+                        description: PlayDoorCopy14973.rodeoShortLine,
+                        route: .rodeo,
+                        accessibilityId: "playDoor14973.rodeo"
+                    )
 
-            wayRow(
-                title: PlayDoorCopy14973.rodeoTitle,
-                description: PlayDoorCopy14973.rodeoLine,
-                route: .rodeo,
-                accessibilityId: "playDoor14973.rodeo"
-            )
+                    wayRow(
+                        emoji: PlayDoorCopy14973.showdownEmoji,
+                        title: PlayDoorCopy14973.showdownShortTitle,
+                        description: PlayDoorCopy14973.showdownShortLine,
+                        route: .showdown,
+                        accessibilityId: "playDoor14973.showdown"
+                    )
+                }
+            } else {
+                HStack(alignment: .top, spacing: 10) {
+                    wayRow(
+                        emoji: PlayDoorCopy14973.rodeoEmoji,
+                        title: PlayDoorCopy14973.rodeoShortTitle,
+                        description: PlayDoorCopy14973.rodeoShortLine,
+                        route: .rodeo,
+                        accessibilityId: "playDoor14973.rodeo"
+                    )
 
-            wayRow(
-                title: PlayDoorCopy14973.showdownTitle,
-                description: PlayDoorCopy14973.showdownLine,
-                route: .showdown,
-                accessibilityId: "playDoor14973.showdown"
-            )
+                    wayRow(
+                        emoji: PlayDoorCopy14973.showdownEmoji,
+                        title: PlayDoorCopy14973.showdownShortTitle,
+                        description: PlayDoorCopy14973.showdownShortLine,
+                        route: .showdown,
+                        accessibilityId: "playDoor14973.showdown"
+                    )
+                }
+            }
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("playDoor14973.moreWays")
     }
 
     @ViewBuilder
     private func wayRow(
+        emoji: String,
         title: String,
         description: String,
         route: PlayDoorRoute14973,
         accessibilityId: String
     ) -> some View {
-        let cardContent = VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .font(.headline.weight(.bold))
-                .foregroundStyle(DS.textPrimary)
-                .fixedSize(horizontal: false, vertical: true)
+        let cardContent = HStack(alignment: .center, spacing: 8) {
+            Text(emoji)
+                .font(.title3)
+                .accessibilityHidden(true)
 
-            Text(description)
-                .font(.subheadline)
-                .foregroundStyle(DS.textSecondaryReadable)
-                .fixedSize(horizontal: false, vertical: true)
-                .multilineTextAlignment(.leading)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(DS.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .multilineTextAlignment(.leading)
+
+                Text(description)
+                    .font(.caption)
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .multilineTextAlignment(.leading)
+            }
         }
-        .padding(15)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
         .background(
             DS.cardBg,
-            in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .stroke(DS.border, lineWidth: 1.5)
         )
 

@@ -194,17 +194,22 @@
       },
       "choices": [
         {
-          "hint": "Good for readers right now",
+          "hint": "Good as it is.",
           "label": "Keep",
           "value": "keep"
         },
         {
-          "hint": "Worth keeping once wording or detail is fixed",
+          "hint": "Good subject, wrong words. Say what to change in the note.",
           "label": "Fix",
           "value": "fix"
         },
         {
-          "hint": "Does not belong in the feed",
+          "hint": "Nothing wrong with it, but not interesting.",
+          "label": "Dull",
+          "value": "dull"
+        },
+        {
+          "hint": "Wrong or broken. Not worth fixing.",
           "label": "Drop",
           "value": "drop"
         }
@@ -1685,17 +1690,22 @@
       },
       "choices": [
         {
-          "hint": "Good for readers right now",
+          "hint": "Good as it is.",
           "label": "Keep",
           "value": "keep"
         },
         {
-          "hint": "Worth keeping once wording or detail is fixed",
+          "hint": "Good subject, wrong words. Say what to change in the note.",
           "label": "Fix",
           "value": "fix"
         },
         {
-          "hint": "Does not belong in the feed",
+          "hint": "Nothing wrong with it, but not interesting.",
+          "label": "Dull",
+          "value": "dull"
+        },
+        {
+          "hint": "Wrong or broken. Not worth fixing.",
           "label": "Drop",
           "value": "drop"
         }
@@ -2179,17 +2189,22 @@
       },
       "choices": [
         {
-          "hint": "Good for readers right now",
+          "hint": "Good as it is.",
           "label": "Keep",
           "value": "keep"
         },
         {
-          "hint": "Worth keeping once wording or detail is fixed",
+          "hint": "Good subject, wrong words. Say what to change in the note.",
           "label": "Fix",
           "value": "fix"
         },
         {
-          "hint": "Does not belong in the feed",
+          "hint": "Nothing wrong with it, but not interesting.",
+          "label": "Dull",
+          "value": "dull"
+        },
+        {
+          "hint": "Wrong or broken. Not worth fixing.",
           "label": "Drop",
           "value": "drop"
         }
@@ -3298,17 +3313,22 @@
       },
       "choices": [
         {
-          "hint": "Good for readers right now",
+          "hint": "Good as it is.",
           "label": "Keep",
           "value": "keep"
         },
         {
-          "hint": "Worth keeping once wording or detail is fixed",
+          "hint": "Good subject, wrong words. Say what to change in the note.",
           "label": "Fix",
           "value": "fix"
         },
         {
-          "hint": "Does not belong in the feed",
+          "hint": "Nothing wrong with it, but not interesting.",
+          "label": "Dull",
+          "value": "dull"
+        },
+        {
+          "hint": "Wrong or broken. Not worth fixing.",
           "label": "Drop",
           "value": "drop"
         }
@@ -4599,17 +4619,22 @@
       },
       "choices": [
         {
-          "hint": "Good for readers right now",
+          "hint": "Good as it is.",
           "label": "Keep",
           "value": "keep"
         },
         {
-          "hint": "Worth keeping once wording or detail is fixed",
+          "hint": "Good subject, wrong words. Say what to change in the note.",
           "label": "Fix",
           "value": "fix"
         },
         {
-          "hint": "Does not belong in the feed",
+          "hint": "Nothing wrong with it, but not interesting.",
+          "label": "Dull",
+          "value": "dull"
+        },
+        {
+          "hint": "Wrong or broken. Not worth fixing.",
           "label": "Drop",
           "value": "drop"
         }
@@ -5512,17 +5537,22 @@
       },
       "choices": [
         {
-          "hint": "Good for readers right now",
+          "hint": "Good as it is.",
           "label": "Keep",
           "value": "keep"
         },
         {
-          "hint": "Worth keeping once wording or detail is fixed",
+          "hint": "Good subject, wrong words. Say what to change in the note.",
           "label": "Fix",
           "value": "fix"
         },
         {
-          "hint": "Does not belong in the feed",
+          "hint": "Nothing wrong with it, but not interesting.",
+          "label": "Dull",
+          "value": "dull"
+        },
+        {
+          "hint": "Wrong or broken. Not worth fixing.",
           "label": "Drop",
           "value": "drop"
         }
@@ -6244,17 +6274,22 @@
       },
       "choices": [
         {
-          "hint": "Good for readers right now",
+          "hint": "Good as it is.",
           "label": "Keep",
           "value": "keep"
         },
         {
-          "hint": "Worth keeping once wording or detail is fixed",
+          "hint": "Good subject, wrong words. Say what to change in the note.",
           "label": "Fix",
           "value": "fix"
         },
         {
-          "hint": "Does not belong in the feed",
+          "hint": "Nothing wrong with it, but not interesting.",
+          "label": "Dull",
+          "value": "dull"
+        },
+        {
+          "hint": "Wrong or broken. Not worth fixing.",
           "label": "Drop",
           "value": "drop"
         }
