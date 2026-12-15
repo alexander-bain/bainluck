@@ -1495,6 +1495,19 @@ final class GamePageHoldsStill14341Tests: XCTestCase {
             previous?.makeKeyAndVisible()
         }
 
+        let renderDir15858 = URL(fileURLWithPath: "/tmp/renders_15858", isDirectory: true)
+        try FileManager.default.createDirectory(at: renderDir15858, withIntermediateDirectories: true)
+        func saveSnapshot15858(_ name: String) throws {
+            let captureBounds = CGRect(x: 0, y: 0, width: 390, height: 844)
+            let renderer = UIGraphicsImageRenderer(size: captureBounds.size)
+            let img = renderer.image { _ in
+                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            }
+            if let data = img.pngData() {
+                try data.write(to: renderDir15858.appendingPathComponent(name))
+            }
+        }
+
         // 1. As soon as primary event decodes (`!vm.loading`), headline/score/number & chart draw
         //    at once while optional sections are still pending (`!vm.initialRevealSettled`), and the
         //    below-chart stack waits without drawing partial cards.
@@ -1510,6 +1523,7 @@ final class GamePageHoldsStill14341Tests: XCTestCase {
                     elementFrame(identifier: "__none__", labelPrefix: "Game Info", in: host.view),
                     "Below-chart sections must not paint piecemeal before initialRevealSettled"
                 )
+                try saveSnapshot15858("15858-before-decode-390.png")
                 break
             }
             try await Task.sleep(nanoseconds: 10_000_000)
@@ -1553,6 +1567,20 @@ final class GamePageHoldsStill14341Tests: XCTestCase {
             elementFrame(identifier: "__none__", labelPrefix: "Game Info", in: host.view),
             "Expected Game Info after optional sections settled"
         )
+        try saveSnapshot15858("15858-after-settled-390.png")
+        let fullSize = CGSize(width: 390, height: 1700)
+        let prevFrame = window.frame
+        window.frame = CGRect(origin: .zero, size: fullSize)
+        host.view.frame = window.bounds
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        let fullImg = UIGraphicsImageRenderer(size: fullSize).image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        if let fullPng = fullImg.pngData() {
+            try fullPng.write(to: renderDir15858.appendingPathComponent("15858-after-settled-full-390.png"))
+        }
+        window.frame = prevFrame
         XCTAssertNotNil(vm.history, "Expected history to be loaded")
         XCTAssertNotNil(vm.teamProgression, "Expected teamProgression to be loaded")
         XCTAssertNotNil(vm.relatedFutures, "Expected relatedFutures to be loaded")
@@ -1802,6 +1830,20 @@ final class GamePageHoldsStill14341Tests: XCTestCase {
             settledGameInfo.minY,
             accuracy: 1.0,
             "Timed-out optional sections shifted Game Info post-reveal from \(firstGameInfo.minY)pt to \(settledGameInfo.minY)pt"
+        )
+
+        // Manual pull-to-refresh lifts the timeout suppression and draws late-arriving RelatedFuturesView.
+        await vm.load()
+        for _ in 0..<6 {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            try await Task.sleep(nanoseconds: 30_000_000)
+        }
+        XCTAssertNotNil(vm.relatedFutures, "Manual refresh should populate relatedFutures")
+        XCTAssertNotNil(
+            elementFrame(identifier: "__none__", labelPrefix: "Season Futures", in: host.view)
+                ?? elementFrame(identifier: "__none__", labelPrefix: "2027 Harbor Championship", in: host.view),
+            "Manual refresh must draw RelatedFuturesView once preloaded data arrives"
         )
     }
 }

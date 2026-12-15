@@ -1128,6 +1128,7 @@ struct EventDetailView: View {
                         in: vm.relatedFutures?.seriesQuestionMatrix, scope: .series),
                     suppressStandaloneFetchWhenUnpreloaded: vm.initialRevealSettled && vm.relatedFutures == nil
                 )
+                .id("\(event.id)-\(vm.relatedFutures == nil ? 0 : 1)")
                 // League page link
                 leaguePageLink(event)
                 // Related by sport tag — cross-content discovery
