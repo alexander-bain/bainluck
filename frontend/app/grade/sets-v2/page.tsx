@@ -23,7 +23,11 @@ import {
   type ContainerGrade,
   type ContainerGradeEntry,
 } from "@/lib/ranking/blindDeckGrade363a";
-import { isPlaceholderCardText } from "@/lib/ranking/noWordsRule";
+import {
+  filterUsableDeckItems,
+  formatHeldBackNoWordsNotice,
+  isPlaceholderCardText,
+} from "@/lib/ranking/noWordsRule";
 
 interface BlindSetMemberV2 {
   market_id: number;
@@ -85,9 +89,13 @@ export default function GradeSetsV2DeckPage() {
   );
 }
 
-function SetsV2DeckSession() {
+function SetsV2DeckSession({ deck = SETS_V2_DECK }: { deck?: BlindSetsV2Deck }) {
   const { secret, clearSecret } = useAdminAuth();
-  const cards = SETS_V2_DECK.cards;
+  const { usable: cards, heldBackCount } = useMemo(
+    () => filterUsableDeckItems(deck.cards, (c) => isPlaceholderCardText(c.title)),
+    [deck.cards],
+  );
+  const heldBackNotice = formatHeldBackNoWordsNotice(heldBackCount, "card");
 
   const [index, setIndex] = useState(0);
   useScrollTopOnCardChange(index);
@@ -148,7 +156,7 @@ function SetsV2DeckSession() {
     };
   }, [secret]);
 
-  const currentCard = cards[index] ?? cards[0];
+  const currentCard = cards[index] ?? cards[0] ?? null;
 
   useEffect(() => {
     if (!currentCard) return;
@@ -165,12 +173,12 @@ function SetsV2DeckSession() {
     }
     const gradedCountNow = cards.filter((c) => Boolean(grades[c.card_id])).length;
     if (gradedCountNow === cards.length && cards.length > 0) {
-      const canonical = canonicalContainerGradesString(SETS_V2_DECK.deck_id, grades);
+      const canonical = canonicalContainerGradesString(deck.deck_id, grades);
       void computeSha256Hex(canonical).then((hex) => setFrozenSha(hex));
     } else {
       setFrozenSha(null);
     }
-  }, [grades, cards]);
+  }, [grades, cards, deck.deck_id]);
 
   const counts = useMemo(() => {
     const out: Record<ContainerGrade, number> = { Keep: 0, Fix: 0, Drop: 0 };
@@ -204,8 +212,8 @@ function SetsV2DeckSession() {
           notes: trimmedNote || null,
           reviewer: "alex",
           label_metadata: {
-            deck_id: SETS_V2_DECK.deck_id,
-            seed: SETS_V2_DECK.seed,
+            deck_id: deck.deck_id,
+            seed: deck.seed,
             item_id: currentCard.card_id,
             grade,
             note: trimmedNote,
@@ -256,14 +264,19 @@ function SetsV2DeckSession() {
             <Link href="/grade" className="font-semibold text-accent-brand hover:underline">
               ← Grade home
             </Link>
-            <span>Seed {SETS_V2_DECK.seed}</span>
+            <span>Seed {deck.seed}</span>
           </div>
           <h1 className="mt-1.5 text-lg font-bold text-text-primary">
             Sets blind 40 v2 (#13544)
           </h1>
+          {heldBackNotice && (
+            <p data-testid="sets-v2-held-back-notice" className="mt-1.5 text-xs font-medium text-text-secondary">
+              {heldBackNotice}
+            </p>
+          )}
           <div className="mt-2 flex items-center justify-between text-xs font-semibold">
             <span className="text-accent-brand">
-              Set {index + 1} of {cards.length} ({currentCard.card_id})
+              {currentCard ? `Set ${index + 1} of ${cards.length} (${currentCard.card_id})` : `0 of ${cards.length}`}
             </span>
             <span className="text-text-secondary">
               {gradedCount}/{cards.length} · Keep {counts.Keep} · Fix {counts.Fix} · Drop {counts.Drop}
@@ -315,73 +328,77 @@ function SetsV2DeckSession() {
           </section>
         )}
 
-        <section className="rounded-xl border border-surface-border bg-surface-card p-3">
-          <div className="flex items-center justify-between text-xs text-text-muted">
-            <span>
-              Current grade:{" "}
-              <strong className="text-text-primary">
-                {grades[currentCard.card_id]?.grade || "Not graded yet"}
-              </strong>
-            </span>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                disabled={index === 0}
-                onClick={() => setIndex((i) => Math.max(0, i - 1))}
-                className="font-semibold text-accent-brand disabled:opacity-35"
-              >
-                ← Prev
-              </button>
-              <button
-                type="button"
-                disabled={index + 1 >= cards.length}
-                onClick={() => setIndex((i) => Math.min(cards.length - 1, i + 1))}
-                className="font-semibold text-accent-brand disabled:opacity-35"
-              >
-                Next →
-              </button>
-            </div>
-          </div>
-        </section>
+        {currentCard ? (
+          <>
+            <section className="rounded-xl border border-surface-border bg-surface-card p-3">
+              <div className="flex items-center justify-between text-xs text-text-muted">
+                <span>
+                  Current grade:{" "}
+                  <strong className="text-text-primary">
+                    {grades[currentCard.card_id]?.grade || "Not graded yet"}
+                  </strong>
+                </span>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={index === 0}
+                    onClick={() => setIndex((i) => Math.max(0, i - 1))}
+                    className="font-semibold text-accent-brand disabled:opacity-35"
+                  >
+                    ← Prev
+                  </button>
+                  <button
+                    type="button"
+                    disabled={index + 1 >= cards.length}
+                    onClick={() => setIndex((i) => Math.min(cards.length - 1, i + 1))}
+                    className="font-semibold text-accent-brand disabled:opacity-35"
+                  >
+                    Next →
+                  </button>
+                </div>
+              </div>
+            </section>
 
-        <article className="rounded-xl border border-surface-border bg-surface-card p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-wide">
-            <span className="text-accent-brand">{currentCard.kicker}</span>
-            <span className="rounded border border-surface-border bg-surface-elevated px-2 py-0.5 text-[10px] font-semibold text-text-secondary">
-              {currentCard.look}
-            </span>
-          </div>
-          <h2 className="text-base font-bold leading-snug text-text-primary">
-            {currentCard.title}
-          </h2>
-          <p className="text-xs leading-relaxed text-text-secondary">
-            {currentCard.summary}
-          </p>
-          <ul className="divide-y divide-surface-border/70 border-t border-surface-border pt-2">
-            {currentCard.members.map((member) => (
-              <li
-                key={member.market_id}
-                className="py-2 text-xs font-medium leading-snug text-text-primary"
-              >
-                {member.title}
-              </li>
-            ))}
-          </ul>
-        </article>
+            <article className="rounded-xl border border-surface-border bg-surface-card p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-wide">
+                <span className="text-accent-brand">{currentCard.kicker}</span>
+                <span className="rounded border border-surface-border bg-surface-elevated px-2 py-0.5 text-[10px] font-semibold text-text-secondary">
+                  {currentCard.look}
+                </span>
+              </div>
+              <h2 className="text-base font-bold leading-snug text-text-primary">
+                {currentCard.title}
+              </h2>
+              <p className="text-xs leading-relaxed text-text-secondary">
+                {currentCard.summary}
+              </p>
+              <ul className="divide-y divide-surface-border/70 border-t border-surface-border pt-2">
+                {currentCard.members.map((member) => (
+                  <li
+                    key={member.market_id}
+                    className="py-2 text-xs font-medium leading-snug text-text-primary"
+                  >
+                    {member.title}
+                  </li>
+                ))}
+              </ul>
+            </article>
 
-        <ContainerGradeAnswerPanel
-          currentGrade={grades[currentCard.card_id]?.grade}
-          noteInput={noteInput}
-          onNoteChange={setNoteInput}
-          saving={saving}
-          answersDisabled={cardLacksWords}
-          noWordsMessage={
-            cardLacksWords ? "This card has no usable words and cannot be graded." : null
-          }
-          onSubmit={(option) => void submitGrade(option)}
-          statusMsg={statusMsg}
-          errorMsg={errorMsg}
-        />
+            <ContainerGradeAnswerPanel
+              currentGrade={grades[currentCard.card_id]?.grade}
+              noteInput={noteInput}
+              onNoteChange={setNoteInput}
+              saving={saving}
+              answersDisabled={cardLacksWords}
+              noWordsMessage={
+                cardLacksWords ? "This card has no usable words and cannot be graded." : null
+              }
+              onSubmit={(option) => void submitGrade(option)}
+              statusMsg={statusMsg}
+              errorMsg={errorMsg}
+            />
+          </>
+        ) : null}
       </div>
     </main>
   );

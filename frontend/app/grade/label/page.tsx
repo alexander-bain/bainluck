@@ -1104,7 +1104,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
 
   const displayed = stage === "batch" ? batchDetail?.items[itemIdx]
     : stage === "examples" ? batchDetail?.examples[exampleIdx] : undefined;
-  if (displayed && !hasCardWords(displayed)) {
+  if (displayed && (!hasCardWords(displayed) || itemLacksCardWords(displayed))) {
     return (
       <Shell balance={balance}>
         <p role="alert" className="text-sm text-text-primary">This card is missing its wording. Reopen the set to try again.</p>

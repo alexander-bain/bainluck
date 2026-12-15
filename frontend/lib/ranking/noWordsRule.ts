@@ -32,3 +32,39 @@ export function itemLacksCardWords(
   const card = item.card as KeepFixDropCardData;
   return isPlaceholderCardText(card.title) && isPlaceholderCardText(card.headline);
 }
+
+export function sizePairLacksWords(pair: {
+  left?: { title?: string | null } | null;
+  right?: { title?: string | null } | null;
+}): boolean {
+  return (
+    isPlaceholderCardText(pair.left?.title) ||
+    isPlaceholderCardText(pair.right?.title)
+  );
+}
+
+export function filterUsableDeckItems<T>(
+  items: readonly T[],
+  lacksWords: (item: T) => boolean,
+): { usable: T[]; heldBackCount: number } {
+  const usable: T[] = [];
+  let heldBackCount = 0;
+  for (const item of items) {
+    if (lacksWords(item)) {
+      heldBackCount += 1;
+    } else {
+      usable.push(item);
+    }
+  }
+  return { usable, heldBackCount };
+}
+
+export function formatHeldBackNoWordsNotice(
+  heldBackCount: number,
+  noun: "card" | "pair" = "card",
+): string | null {
+  if (heldBackCount <= 0) return null;
+  const word = heldBackCount === 1 ? noun : `${noun}s`;
+  const verb = heldBackCount === 1 ? "was" : "were";
+  return `${heldBackCount} ${word} had no words and ${verb} held back.`;
+}

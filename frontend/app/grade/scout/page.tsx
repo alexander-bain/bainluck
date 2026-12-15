@@ -28,7 +28,11 @@ import {
   SCOUT_DECK_ITEM_TYPE,
   type ScoutMorningDeckResponse,
 } from "@/lib/ranking/scoutMorningDeck13102";
-import { isPlaceholderCardText } from "@/lib/ranking/noWordsRule";
+import {
+  filterUsableDeckItems,
+  formatHeldBackNoWordsNotice,
+  isPlaceholderCardText,
+} from "@/lib/ranking/noWordsRule";
 
 interface SavedScoutJudgmentRow {
   market_name?: string;
@@ -194,7 +198,11 @@ function ScoutDeckSession() {
     }
   }, [draftStorageKey, grades]);
 
-  const items = useMemo(() => deck?.items ?? [], [deck]);
+  const { usable: items, heldBackCount } = useMemo(
+    () => filterUsableDeckItems(deck?.items ?? [], (it) => isPlaceholderCardText(it.title)),
+    [deck],
+  );
+  const heldBackNotice = formatHeldBackNoWordsNotice(heldBackCount, "card");
   const currentCard = items[index] ?? null;
 
   useEffect(() => {
@@ -312,6 +320,11 @@ function ScoutDeckSession() {
           <h1 className="mt-1.5 text-lg font-bold text-text-primary">
             Scout Morning Deck (385: A)
           </h1>
+          {heldBackNotice && (
+            <p data-testid="scout-held-back-notice" className="mt-1.5 text-xs font-medium text-text-secondary">
+              {heldBackNotice}
+            </p>
+          )}
           {deck && items.length > 0 && (
             <>
               <div className="mt-2 flex items-center justify-between text-xs font-semibold">
@@ -362,9 +375,13 @@ function ScoutDeckSession() {
 
         {!loading && !errorMsg && deck && items.length === 0 && (
           <section className="rounded-xl border border-surface-border bg-surface-card p-4 space-y-1.5">
-            <h2 className="text-sm font-bold text-text-primary">No staged sets waiting yet</h2>
+            <h2 className="text-sm font-bold text-text-primary">
+              {heldBackCount > 0 ? "No usable cards in deck" : "No staged sets waiting yet"}
+            </h2>
             <p className="text-xs text-text-secondary">
-              {deck.message || "The nightly scout has not staged sets for this date yet."}
+              {heldBackCount > 0
+                ? "All cards in this deck had no usable words and were held back."
+                : deck.message || "The nightly scout has not staged sets for this date yet."}
             </p>
           </section>
         )}

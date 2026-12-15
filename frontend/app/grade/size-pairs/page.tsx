@@ -11,7 +11,12 @@ import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
 import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
 import { handleGradeDeckReadError, normalizeGraderName, saveWithOneRetry } from "@/lib/ranking/gradeSession";
-import { isPlaceholderCardText } from "@/lib/ranking/noWordsRule";
+import {
+  filterUsableDeckItems,
+  formatHeldBackNoWordsNotice,
+  isPlaceholderCardText,
+  sizePairLacksWords,
+} from "@/lib/ranking/noWordsRule";
 import {
   SIZE_PAIR_CHOICES,
   SIZE_PAIR_CHOICE_LABELS,
@@ -113,14 +118,19 @@ function SizePairsSession() {
     };
   }, [slateParam, secret, activeGrader, clearSecret]);
 
+  const { usable: usablePairs, heldBackCount } = useMemo(
+    () => filterUsableDeckItems(deck?.pairs ?? [], sizePairLacksWords),
+    [deck],
+  );
+
   const currentIdx = useMemo(() => {
     if (!deck) return 0;
-    return nextUngradedPairIndex(deck.pairs, completedIds);
-  }, [deck, completedIds]);
+    return nextUngradedPairIndex(usablePairs, completedIds);
+  }, [deck, usablePairs, completedIds]);
 
-  const currentPair = deck && currentIdx < deck.pairs.length ? deck.pairs[currentIdx] : null;
-  const completedCount = deck ? deck.pairs.filter((p) => completedIds.has(p.id)).length : 0;
-  const allDone = Boolean(deck && deck.pairs.length > 0 && completedCount >= deck.pairs.length);
+  const currentPair = deck && currentIdx < usablePairs.length ? usablePairs[currentIdx] : null;
+  const completedCount = usablePairs.filter((p) => completedIds.has(p.id)).length;
+  const allDone = Boolean(deck && usablePairs.length > 0 && completedCount >= usablePairs.length);
 
   useEffect(() => {
     const cleanGrader = normalizeGraderName(activeGrader);
@@ -297,7 +307,8 @@ function SizePairsSession() {
     );
   }
 
-  const totalPairs = deck.pairs.length;
+  const totalPairs = usablePairs.length;
+  const heldBackNotice = formatHeldBackNoWordsNotice(heldBackCount, "pair");
   const pct = totalPairs > 0 ? Math.round((completedCount / totalPairs) * 100) : 0;
   const pairLacksWords = Boolean(
     currentPair &&
@@ -330,6 +341,11 @@ function SizePairsSession() {
       <p className="mt-1 text-sm text-text-secondary">
         Blind size check across {totalPairs} pairs (games, teams, and markets). Go with your gut — press 1 (Left), 2 (Right), or 3 (Same).
       </p>
+      {heldBackNotice ? (
+        <p data-testid="size-pairs-held-back-notice" className="mt-2 text-xs font-medium text-text-secondary">
+          {heldBackNotice}
+        </p>
+      ) : null}
 
       <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-surface-elevated">
         <div
@@ -413,6 +429,10 @@ function SizePairsSession() {
               </div>
             ) : null}
           </div>
+        </div>
+      ) : totalPairs === 0 ? (
+        <div className="mt-6 rounded-xl border border-surface-border bg-surface-card p-5 text-sm text-text-secondary">
+          No pairs with usable words remain in this deck.
         </div>
       ) : (
         <div className="mt-6 space-y-4">
