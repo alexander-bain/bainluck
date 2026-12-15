@@ -1115,6 +1115,15 @@ struct EventDetailView: View {
                         awayTeamColor: teamColors(event).away
                     )
                 }
+                // League link and Game Info sit above the footer discovery sections so late
+                // footer arrivals at the bottom never shift Game Info or anything above it (#15858).
+                leaguePageLink(event)
+                espnSection(event)
+                if vm.showRelatedByTagAboveFutures15858,
+                   let sport = event.sport,
+                   let cat = sportCategoryForKey(sport) {
+                    relatedByTagFooterSection(event, category: cat)
+                }
                 RelatedFuturesView(
                     eventId: event.id,
                     awayTeamColor: teamColors(event).away,
@@ -1125,28 +1134,25 @@ struct EventDetailView: View {
                     preloadedData: vm.relatedFutures,
                     // #10238 — the same payload the Series section above draws.
                     seriesMarketIdsDrawnAbove: EventQuestionMatrixAdapter.drawnMarketIds(
-                        in: vm.relatedFutures?.seriesQuestionMatrix, scope: .series)
+                        in: vm.relatedFutures?.seriesQuestionMatrix, scope: .series),
+                    suppressStandaloneFetchWhenUnpreloaded: vm.initialRevealSettled && vm.relatedFutures == nil
                 )
-                // League page link
-                leaguePageLink(event)
-                // Related by sport tag — cross-content discovery
-                if let sport = event.sport, let cat = sportCategoryForKey(sport) {
-                    RelatedByTagView(
-                        tags: ["sport:\(cat.key)"],
-                        excludeEventId: event.id,
-                        title: "More \(cat.name)",
-                        limit: 4
-                    )
+                .id("\(event.id)-\(vm.relatedFutures == nil ? 0 : 1)")
+                if !vm.showRelatedByTagAboveFutures15858,
+                   let sport = event.sport,
+                   let cat = sportCategoryForKey(sport) {
+                    relatedByTagFooterSection(event, category: cat)
                 }
-                espnSection(event)
             }
             let scrollContent = stackBoundary12278 {
                 ScrollView {
                     VStack(spacing: 12) {
                         heroAndChartCard
-                        postChartBlock
-                        propsAndMapsBlock
-                        footerMarketsBlock
+                        if previewEventForTest12278 != nil || vm.initialRevealSettled {
+                            postChartBlock
+                            propsAndMapsBlock
+                            footerMarketsBlock
+                        }
                     }
                     .padding(.horizontal)
                     .padding(.bottom)
@@ -3092,6 +3098,25 @@ struct EventDetailView: View {
         }
     }
 
+    @ViewBuilder
+    private func relatedByTagFooterSection(_ event: EventDetail, category cat: EventDetailViewModel.SportCategory) -> some View {
+        if let preloadedRelated = vm.relatedByTagItems {
+            RelatedByTagView(
+                preloadedItems: preloadedRelated,
+                excludeEventId: event.id,
+                title: "More \(cat.name)",
+                limit: 4
+            )
+        } else if !vm.initialRevealSettled {
+            RelatedByTagView(
+                tags: ["sport:\(cat.key)"],
+                excludeEventId: event.id,
+                title: "More \(cat.name)",
+                limit: 4
+            )
+        }
+    }
+
     // MARK: - ESPN
 
     @ViewBuilder
@@ -3979,21 +4004,8 @@ struct EventDetailView: View {
 
     // MARK: - Sport Category Mapping
 
-    private struct SportCategory {
-        let key: String
-        let name: String
-    }
-
-    private func sportCategoryForKey(_ sportKey: String) -> SportCategory? {
-        let key = sportKey.lowercased()
-        if key.hasPrefix("basketball_") { return SportCategory(key: "basketball", name: "Basketball") }
-        if key.hasPrefix("americanfootball_") { return SportCategory(key: "football", name: "Football") }
-        if key.hasPrefix("baseball_") { return SportCategory(key: "baseball", name: "Baseball") }
-        if key.hasPrefix("icehockey_") { return SportCategory(key: "hockey", name: "Hockey") }
-        if key.hasPrefix("soccer_") { return SportCategory(key: "soccer", name: "Soccer") }
-        if key.hasPrefix("mma_") { return SportCategory(key: "mma", name: "MMA") }
-        if key.hasPrefix("golf_") { return SportCategory(key: "golf", name: "Golf") }
-        return nil
+    private func sportCategoryForKey(_ sportKey: String) -> EventDetailViewModel.SportCategory? {
+        EventDetailViewModel.sportCategoryForKey(sportKey)
     }
 
     // MARK: - Helpers

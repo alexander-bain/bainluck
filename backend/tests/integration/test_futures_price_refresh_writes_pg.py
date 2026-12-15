@@ -2682,8 +2682,8 @@ async def test_unchanged_aged_legs_restamp_last_updated_and_volume_without_snaps
     await db.execute(
         text(
             "UPDATE futures_outcomes "
-            "   SET last_updated = now() - interval '13 hours', "
-            "       price_changed_at = now() - interval '13 hours', "
+            "   SET last_updated = now() - interval '25 hours', "
+            "       price_changed_at = now() - interval '25 hours', "
             "       probability_change_24h = 0.05 "
             " WHERE id = :o"
         ),
@@ -2767,8 +2767,8 @@ async def test_unchanged_aged_legs_restamp_last_updated_and_volume_without_snaps
     await db.execute(
         text(
             "UPDATE futures_outcomes "
-            "   SET last_updated = now() - interval '13 hours', "
-            "       price_changed_at = now() - interval '13 hours' "
+            "   SET last_updated = now() - interval '25 hours', "
+            "       price_changed_at = now() - interval '25 hours' "
             " WHERE id = :o"
         ),
         {"o": pm_oid},
