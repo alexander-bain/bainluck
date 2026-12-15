@@ -6,6 +6,24 @@ nonisolated struct OwnerSearchSet: Decodable, Sendable {
     let graded: Int
     let passDayPt: String?
     let items: [Item]
+    var slateId: String? = nil
+
+    // Only the guide acknowledgement is stored locally. Never save a search or result.
+    private func guideKey(_ account: Int) -> String? {
+        guard let slateId, !slateId.isEmpty else { return nil }
+        return "label.search.guide.\(account).\(slateId)"
+    }
+
+    func needsGuide(for account: Int, defaults: UserDefaults = .standard) -> Bool {
+        guard !items.isEmpty else { return false }
+        guard let key = guideKey(account) else { return graded == 0 }
+        return !defaults.bool(forKey: key)
+    }
+
+    func acknowledgeGuide(for account: Int, defaults: UserDefaults = .standard) {
+        guard let key = guideKey(account) else { return }
+        defaults.set(true, forKey: key)
+    }
 
     nonisolated struct Item: Decodable, Sendable {
         let itemKey: String

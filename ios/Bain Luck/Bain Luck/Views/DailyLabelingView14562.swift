@@ -105,6 +105,7 @@ final class DailyLabelingViewModel14562: ObservableObject {
     }
 
     var activeChoices: [LabelChoiceSpec14562] {
+        if currentItem?.hasCardWords == false { return [] }
         if isPlayedTask && !availablePlay { return [] }
         if legacyTextTask { return offeredChoices.filter { $0.value == "skip" } }
         guard isSearchTask else { return offeredChoices }
@@ -129,7 +130,7 @@ final class DailyLabelingViewModel14562: ObservableObject {
     }
 
     var canEditSearch: Bool {
-        hasLocalSearch && isSearchTask && searchPreview == nil && !isPreviewing &&
+        hasLocalSearch && isSearchTask && currentItem?.hasCardWords == true && searchPreview == nil && !isPreviewing &&
             !isSubmitting && !isLoading && selectedBatchId == detail?.batchId
     }
 
@@ -176,7 +177,8 @@ final class DailyLabelingViewModel14562: ObservableObject {
     }
 
     func canSubmit(_ choice: LabelChoiceSpec14562) -> Bool {
-        guard !isSubmitting, !isLoading, currentItem != nil, selectedBatchId == detail?.batchId else { return false }
+        guard !isSubmitting, !isLoading, currentItem?.hasCardWords == true,
+              selectedBatchId == detail?.batchId else { return false }
         guard isInbox else { return true }
         guard activeChoices.contains(where: { $0.value == choice.value }) else { return false }
         if isSearchTask {
@@ -854,8 +856,19 @@ private struct DailyLabelingSession: View {
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
             if allowsProgress, !vm.isLocalInbox, authManager.accessLevel == "owner", authManager.user?.id != nil {
-                OwnerSearchInboxRow(presented: $showingSearches)
-                    .disabled(vm.isSubmitting)
+                let next = vm.batches.first { $0.batchId == vm.selectedBatchId && $0.remainingCount > 0 }
+                    ?? vm.batches.first { $0.remainingCount > 0 }
+                OwnerSearchInboxRow(
+                    presented: $showingSearches,
+                    nextSet: next.map { DailyLabelingView14562.formattedHeadingTitle($0.title) }
+                ) {
+                    guard let next else { return }
+                    Task {
+                        if vm.detail?.batchId != next.batchId { try? await vm.selectBatch(next.batchId) }
+                        if vm.detail?.batchId == next.batchId { openedSet += 1 }
+                    }
+                }
+                .disabled(vm.isSubmitting || vm.isLoading)
             }
         }
     }
@@ -946,7 +959,10 @@ private struct DailyLabelingSession: View {
                         Text(vm.sessionTally)
                             .font(.caption).monospacedDigit().foregroundStyle(DS.textSecondaryReadable)
                     }
-                    if vm.isPlayedTask && !vm.availablePlay {
+                    if !item.hasCardWords {
+                        Text("This card is missing its wording. Pull to refresh or choose another set.")
+                            .accessibilityIdentifier("label-wording-unavailable")
+                    } else if vm.isPlayedTask && !vm.availablePlay {
                         Text("This past card is unavailable.")
                     } else if vm.legacyTextTask {
                         Text("This task is no longer available. Skip to continue.")

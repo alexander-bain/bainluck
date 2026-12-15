@@ -56,6 +56,11 @@ final class OwnerSearchReview: ObservableObject {
 
     private var currentSession: Bool { session == DailyLabelingStore14562.shared.sessionGeneration && !Task.isCancelled }
     var remaining: Int { (batch?.items.count ?? 0) - index }
+    var completedTotal: Int? {
+        guard currentSession, !needsRefresh, let batch, batch.total > 0,
+              remaining == 0, batch.graded + index == batch.total else { return nil }
+        return batch.total
+    }
     var current: OwnerSearchSet.Item? { currentSession && remaining > 0 ? batch?.items[index] : nil }
 
     func load(owner: Bool) async {
@@ -97,6 +102,9 @@ struct OwnerSearchInboxRow: View {
     @Environment(\.scenePhase) private var phase
     @StateObject private var review = OwnerSearchReview()
     @Binding var presented: Bool
+    let nextSet: String?
+    let openNext: () -> Void
+    @State private var showingGuide = false
     @State private var trackedPresentation = false
 
     static func trackAppearance(owner: Bool, tracked: inout Bool) {
@@ -110,7 +118,11 @@ struct OwnerSearchInboxRow: View {
     var body: some View {
         VStack(spacing: 0) {
             if owner, let set = review.batch, set.total > 0 {
-                Button { presented = true } label: {
+                Button {
+                    guard let account = auth.user?.id else { return }
+                    showingGuide = review.current != nil && set.needsGuide(for: account)
+                    presented = true
+                } label: {
                     LabelSetRow(title: "Searches", purpose: "Choose the best first result for each search.",
                                 count: review.remaining == 0 ? "Done" : "\(review.remaining) left", selected: false)
                 }
@@ -129,13 +141,27 @@ struct OwnerSearchInboxRow: View {
                             if review.needsRefresh {
                                 Text("Refresh to see what’s saved.")
                                 Button("Refresh searches") { Task { await review.load(owner: owner) } }
-                            } else if let item = review.current {
-                                OwnerSearchCard(item: item, remaining: review.remaining, day: review.batch?.displayDay) { answer, cardId in
-                                    Task { await review.answer(answer, key: item.itemKey, cardId: cardId, owner: owner) }
+                            } else if let item = review.current, let set = review.batch {
+                                if showingGuide {
+                                    OwnerSearchGuide(total: set.total, remaining: review.remaining) {
+                                        guard let account = auth.user?.id, owner else { return }
+                                        set.acknowledgeGuide(for: account)
+                                        showingGuide = false
+                                    }
+                                } else {
+                                    Button { showingGuide = true } label: {
+                                        Label("How to answer", systemImage: "questionmark.circle")
+                                            .frame(minHeight: 44)
+                                    }
+                                    OwnerSearchCard(item: item, remaining: review.remaining, day: review.batch?.displayDay) { answer, cardId in
+                                        Task { await review.answer(answer, key: item.itemKey, cardId: cardId, owner: owner) }
+                                    }
                                 }
-                            } else {
-                                Label("All searches reviewed", systemImage: "checkmark.circle.fill")
-                                Text("These choices help check which result should come first.")
+                            } else if let total = review.completedTotal {
+                                OwnerSearchFinish(total: total, nextSet: nextSet) {
+                                    presented = false
+                                    if nextSet != nil { openNext() }
+                                }
                             }
                         }
                         .disabled(review.busy)
@@ -143,7 +169,7 @@ struct OwnerSearchInboxRow: View {
                         .padding()
                     }
                 }
-                .id(review.index)
+                .id("\(review.index)-\(showingGuide)")
                 .navigationTitle("Searches")
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {
@@ -158,6 +184,60 @@ struct OwnerSearchInboxRow: View {
         }
     }
 
+}
+
+struct OwnerSearchGuide: View {
+    let total: Int
+    let remaining: Int
+    let start: () -> Void
+
+    var body: some View {
+        Text("Which result should come first?").font(.title2.bold())
+        Text("\(total) in this set · \(remaining) left")
+            .font(.subheadline).foregroundStyle(DS.textSecondaryReadable)
+        VStack(alignment: .leading, spacing: 16) {
+            meaning("Tap a result", "Choose the one that best matches the search.")
+            meaning("Nothing here fits", "You understand the search, but the right result is missing.")
+            meaning("Can’t tell what they wanted", "The search could mean several things.")
+        }
+        .padding(16)
+        .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: 14))
+        Button(action: start) {
+            Text("Show search").frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .buttonStyle(.borderedProminent)
+        .accessibilityIdentifier("label-search-guide-continue")
+    }
+
+    private func meaning(_ title: String, _ detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.headline)
+            Text(detail).font(.subheadline).foregroundStyle(DS.textSecondaryReadable)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct OwnerSearchFinish: View {
+    let total: Int
+    let nextSet: String?
+    let finish: () -> Void
+
+    var body: some View {
+        Label(total == 1 ? "1 search answered" : "\(total) searches answered", systemImage: "checkmark.circle.fill")
+            .font(.title2.bold())
+        Text("Your choices help us check which result Search should show first.")
+        Text("Saved.").foregroundStyle(DS.textSecondaryReadable)
+        Button(action: finish) {
+            Text(nextSet.map { "Next set: \($0)" } ?? "Back to inbox")
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .buttonStyle(.borderedProminent)
+        .accessibilityIdentifier("label-search-finish")
+    }
 }
 
 struct OwnerSearchCard: View {
