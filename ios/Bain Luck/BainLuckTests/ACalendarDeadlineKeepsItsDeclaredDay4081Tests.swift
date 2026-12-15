@@ -180,7 +180,6 @@ final class ACalendarDeadlineKeepsItsDeclaredDay4081Tests: XCTestCase {
             // neighbourhood, not the class.
             "Components/RelatedFuturesView.swift",
             "Views/EntertainmentView.swift",
-            "Views/DiscoverLabelingView.swift",
         ]
 
         for site in sites {

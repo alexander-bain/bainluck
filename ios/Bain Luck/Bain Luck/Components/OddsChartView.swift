@@ -3047,7 +3047,7 @@ struct OddsChartView: View {
                                   reading: source == Self.primarySource(in: dataPoints) ? endReading : nil)
                     }
                 }
-                .frame(minHeight: (!rail && expectsThreeLineLegendWhileLoading) ? 44 : nil, alignment: .topLeading)
+                .frame(minHeight: (!rail && expectsThreeLineLegendWhileLoading) ? 44 : nil, alignment: .leading)
                 .padding(.leading, rail ? 0 : chartTeamGutterWidth)
                 .padding(.top, rail ? 0 : 2)
                 .frame(maxWidth: .infinity, alignment: .leading)

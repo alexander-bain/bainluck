@@ -100,6 +100,7 @@ from app.utils.unified_labeling import (
 from app.utils.game_cards_label_batch import (
     BATCH_GAME_CARDS_TRIAGE,
     _is_missing_table_error,
+    load_excluded_game_card_item_keys,
     load_game_cards_triage_spec,
 )
 from app.utils.label_flagged_list import (
@@ -3542,6 +3543,7 @@ async def _load_owner_kept_triage_cards(
             select(RankingGrade.item_key)
             .where(
                 RankingGrade.surface == SURFACE_LABEL_TRIAGE,
+                RankingGrade.slate_id != BATCH_GAME_CARDS_TRIAGE,
                 RankingGrade.expert.is_(True),
                 RankingGrade.grade == keep_grade,
             )
@@ -4005,6 +4007,12 @@ async def list_unified_label_batches(
                 all_triage_pairs.append((slate_str, item_str))
                 all_triage_grade_rows.append(r)
 
+    excluded_game_keys: set[str] | None = None
+    if (SURFACE_LABEL_TRIAGE, BATCH_GAME_CARDS_TRIAGE) in completed:
+        excluded_game_keys = await load_excluded_game_card_item_keys(db)
+        if excluded_game_keys:
+            completed[(SURFACE_LABEL_TRIAGE, BATCH_GAME_CARDS_TRIAGE)] -= excluded_game_keys
+
     slate_cache: dict[str, dict[str, Any] | None] = {}
     owner_kept_cards = await _load_owner_kept_triage_cards(db, slate_cache=slate_cache)
     daily_spec: dict[str, Any] | None = None
@@ -4128,6 +4136,10 @@ async def get_unified_label_batch(
                 )
             )
         ).scalars().all()
+        if batch_id == BATCH_GAME_CARDS_TRIAGE and rows:
+            excluded_game_keys = await load_excluded_game_card_item_keys(db)
+            if excluded_game_keys:
+                rows = [r for r in rows if str(r.item_key or "") not in excluded_game_keys]
         first_decoded = first_grades(rows, item_kinds_by_key=item_kinds)
         completed_keys = {str(r.item_key) for r in rows}
         answered_map = {str(entry["item_key"]): str(entry["grade"]) for entry in first_decoded}
@@ -4326,6 +4338,10 @@ async def get_unified_label_summary(
             )
         )
     ).scalars().all()
+    if batch_id == BATCH_GAME_CARDS_TRIAGE and rows:
+        excluded_game_keys = await load_excluded_game_card_item_keys(db)
+        if excluded_game_keys:
+            rows = [r for r in rows if str(r.item_key or "") not in excluded_game_keys]
     check_keys = {
         str(chk.get("item_key") or "")
         for chk in (
@@ -4848,6 +4864,12 @@ async def get_unified_label_results(
     extra_owner_specs: dict[str, Any] = dict(daily_specs or {})
     game_cards_spec = await _load_cached_game_cards_triage_spec(db)
     game_card_rows = [r for r in rows if str(r.slate_id or "") == BATCH_GAME_CARDS_TRIAGE]
+    if game_card_rows:
+        excluded_game_keys = await load_excluded_game_card_item_keys(db)
+        if excluded_game_keys:
+            game_card_rows = [
+                r for r in game_card_rows if str(r.item_key or "") not in excluded_game_keys
+            ]
     if game_cards_spec.get("real_items") or game_card_rows:
         rows_by_batch[BATCH_GAME_CARDS_TRIAGE] = grades_for_label_scoring(
             game_card_rows, set(), item_kinds_by_key=None

@@ -677,3 +677,58 @@ async def test_unified_label_http_routes_auth_isolation_and_empty_peer_rate(
         event.remove(RankingGrade, "load", _restore_utc)
         sync_session.close()
         engine.dispose()
+
+
+def test_call372_all_batches_never_emit_empty_or_placeholder_cards() -> None:
+    """Call 372 class guard: fixed and live labeling batches contain no item lacking words."""
+    from app.utils.daily_label_set import build_daily_triage_spec
+    from app.utils.unified_labeling import is_placeholder_card_text, item_lacks_card_words
+
+    def _assert_item_has_words(batch_name: str, item: dict) -> None:
+        card = item.get("card") or {}
+        if "card_a" in card or "card_b" in card:
+            for side_key in ("card_a", "card_b"):
+                side = card[side_key]
+                assert not (
+                    is_placeholder_card_text(side.get("title"))
+                    and is_placeholder_card_text(side.get("headline"))
+                ), f"{batch_name} {item.get('item_key')} {side_key} lacks words"
+        else:
+            assert not item_lacks_card_words(item), (
+                f"{batch_name} {item.get('item_key')} has empty/placeholder title and headline"
+            )
+
+    for batch_id in UNIFIED_LABEL_BATCHES:
+        for item in get_mixed_batch_items(batch_id):
+            _assert_item_has_words(batch_id, item)
+
+    # Synthetic live Daily slate mixing real card and placeholder-only card drops the placeholder.
+    slate = {
+        "candidates": [
+            {
+                "item_key": "discover:real-1",
+                "category": "Sports",
+                "card": {
+                    "type": "futures",
+                    "headline": "Harbor Falcons reach playoffs",
+                    "data": {"id": 1, "name": "Harbor Falcons playoffs", "top_outcomes": [{"name": "Yes", "rendered_percent": 61}]},
+                },
+            },
+            {
+                "item_key": "discover:placeholder-2",
+                "category": "Sports",
+                "card": {
+                    "type": "futures",
+                    "headline": "<empty>",
+                    "data": {"id": 2, "name": "", "top_outcomes": [{"name": "Yes", "rendered_percent": 50}]},
+                },
+            },
+        ],
+        "served_order": ["discover:placeholder-2", "discover:real-1"],
+    }
+    daily_spec = build_daily_triage_spec(slate, day_str="2025-02-01", today_str="2025-02-01")
+    daily_items = get_mixed_batch_items(daily_spec["batch_id"], spec_override=daily_spec)
+    assert "discover:placeholder-2" not in {it["item_key"] for it in daily_items}
+    assert "discover:real-1" in {it["item_key"] for it in daily_items}
+    for item in daily_items:
+        _assert_item_has_words(daily_spec["batch_id"], item)

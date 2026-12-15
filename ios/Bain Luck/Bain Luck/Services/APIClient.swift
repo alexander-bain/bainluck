@@ -2164,6 +2164,19 @@ actor APIClient {
         return try await performGroupBoardRequest12619(request)
     }
 
+    /// Reports one board entry (`POST /api/guess/entries/{entry_id}/report`, Call 366 `807: A`),
+    /// hiding it on served boards immediately and logging to admin moderation.
+    func reportDailyGameBoardEntry15642(
+        entryId: Int,
+        day: String,
+        groupCode: String? = nil
+    ) async throws -> DailyGameGuessEntryReportResponse15642 {
+        try await postEncodable(
+            "/api/guess/entries/\(entryId)/report",
+            body: DailyGameGuessEntryReportRequest15642(day: day, groupCode: groupCode)
+        )
+    }
+
     private func performGroupBoardRequest12619(
         _ request: URLRequest
     ) async throws -> DailyGameGroupBoardResponse12619 {

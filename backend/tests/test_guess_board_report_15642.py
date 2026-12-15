@@ -302,7 +302,7 @@ async def test_deleted_account_hides_typed_board_rows_and_deletes_games(board_re
     ).all()
     assert remaining_games == []
 
-    # Typed board entry is marked hidden, while other entry stays visible
+    # Typed board entry is marked hidden and non-restorable, while other entry stays visible
     refreshed_reported = sync_db.scalar(
         select(GuessGroupEntry).where(GuessGroupEntry.id == reported_entry.id)
     )
@@ -310,4 +310,38 @@ async def test_deleted_account_hides_typed_board_rows_and_deletes_games(board_re
         select(GuessGroupEntry).where(GuessGroupEntry.id == other_entry.id)
     )
     assert refreshed_reported is not None and refreshed_reported.hidden_at is not None
+    assert refreshed_reported.hidden_non_restorable is True
     assert refreshed_other is not None and refreshed_other.hidden_at is None
+    assert not refreshed_other.hidden_non_restorable
+
+    # 809: B — deleted account's hidden row is excluded from admin hidden list and cannot be unhidden
+    day_str = reported_entry.day_pt.isoformat()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        # Also hide other_entry via report (restorable)
+        rep = await client.post(
+            f"/api/guess/entries/{other_entry.id}/report",
+            json={"day": day_str, "group_code": "alpha1111"},
+        )
+        assert rep.status_code == 200
+
+        hidden_res = await client.get(
+            f"/api/guess/admin/hidden?day={day_str}",
+            headers={"Authorization": "Bearer test-admin-secret-15642"},
+        )
+        assert hidden_res.status_code == 200
+        hidden_ids = [e["entry_id"] for e in hidden_res.json()["entries"]]
+        assert reported_entry.id not in hidden_ids
+        assert other_entry.id in hidden_ids
+
+        refused = await client.post(
+            f"/api/guess/admin/entries/{reported_entry.id}/unhide",
+            headers={"Authorization": "Bearer test-admin-secret-15642"},
+        )
+        assert refused.status_code == 409
+        sync_db.expire_all()
+        assert (
+            sync_db.scalar(
+                select(GuessGroupEntry).where(GuessGroupEntry.id == reported_entry.id)
+            ).hidden_at
+            is not None
+        )

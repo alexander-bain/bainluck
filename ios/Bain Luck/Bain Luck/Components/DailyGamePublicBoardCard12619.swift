@@ -64,6 +64,20 @@ struct DailyGamePublicBoardCard12619: View {
         )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dailyGame.publicBoardCard")
+        .onChange(of: reportController.lastReportSuccess15642) { _, event in
+            guard let event,
+                  case .loaded(let board) = vm.state,
+                  board.day == event.day else {
+                return
+            }
+            Task {
+                await vm.load(
+                    day: board.day,
+                    page: vm.currentPage,
+                    entryId: currentPlayerEntryId
+                )
+            }
+        }
     }
 
     @ViewBuilder

@@ -198,3 +198,237 @@ async def test_filter_available_read_time_roundups_skips_container_deepcopy_and_
     finally:
         roundup_containers._roundup_local_cache.pop((p1.slug, "live"), None)
         roundup_containers._roundup_local_cache.pop((p2.slug, "live"), None)
+
+
+def test_try_from_plain_validates_and_rebuilds_in_single_pass():
+    from app.utils import futures_market_snapshot as fms
+
+    m_vals = [None] * len(fms.MARKET_ROW_COLUMNS)
+    m_vals[0] = 101
+    m_vals[1] = "Sample market"
+    o_vals = [None] * len(fms.OUTCOME_ROW_COLUMNS)
+    o_vals[0] = 1001
+    o_vals[1] = "Contender"
+    payload = {"v": fms.SNAPSHOT_SCHEMA_VERSION, "rows": [[m_vals, [o_vals], None]]}
+
+    snaps = fms.try_from_plain(payload)
+    assert snaps is not None
+    assert len(snaps) == 1
+    assert snaps[0].id == 101
+    assert snaps[0].outcomes[0].id == 1001
+    from_plain_snaps = fms.from_plain(payload)
+    assert [(s.id, s.name, [o.id for o in s.outcomes]) for s in snaps] == [
+        (s.id, s.name, [o.id for o in s.outcomes]) for s in from_plain_snaps
+    ]
+
+    assert fms.try_from_plain({"v": fms.SNAPSHOT_SCHEMA_VERSION, "rows": [[m_vals]]}) is None
+    assert fms.try_from_plain({"v": "wrong", "rows": []}) is None
+
+
+def test_normalized_field_comparisons_uses_precomputed_divisor_and_skips_whole_alloc(monkeypatch):
+    from app.utils import futures_market_snapshot as fms
+
+    market = SimpleNamespace(
+        status="open",
+        mutually_exclusive=True,
+        name="Winner of the championship?",
+        _opening_field_complete=True,
+        market_metadata={
+            fms.DATED_BASIS_METADATA_KEY: {
+                "1": [0.40, "2025-01-14T12:00:00Z"],
+                "2": [0.60, "2025-01-14T12:00:00Z"],
+            }
+        },
+        outcomes=[
+            SimpleNamespace(id=1, opening_probability=Decimal("0.42"), probability_change_24h=Decimal("0.04"), opening_captured_at=NOW),
+            SimpleNamespace(id=2, opening_probability=Decimal("0.58"), probability_change_24h=Decimal("-0.04"), opening_captured_at=NOW),
+        ],
+    )
+    outcomes = [
+        {"id": 1, "name": "Alpha", "probability": 0.44, "opening_probability": 0.42, "probability_change_24h": 0.04},
+        {"id": 2, "name": "Beta", "probability": 0.66, "opening_probability": 0.58, "probability_change_24h": -0.04},
+    ]
+
+    divisor_calls = 0
+    orig_divisor = outcome_display.display_probability_divisor
+    seen_allocate_whole: list[bool] = []
+    orig_normalize = outcome_display.normalize_display_probs
+
+    def _counting_divisor(*args, **kwargs):
+        nonlocal divisor_calls
+        divisor_calls += 1
+        return orig_divisor(*args, **kwargs)
+
+    def _Spy_normalize(*args, **kwargs):
+        seen_allocate_whole.append(bool(kwargs.get("allocate_whole", True)))
+        return orig_normalize(*args, **kwargs)
+
+    monkeypatch.setattr(outcome_display, "display_probability_divisor", _counting_divisor)
+    monkeypatch.setattr(outcome_display, "normalize_display_probs", _Spy_normalize)
+
+    comp = fms.normalized_field_comparisons(market, outcomes, field_complete=True, now=NOW)
+    assert comp is not None
+    # current + historical + opening = 3 divisor calls (never 6)
+    assert divisor_calls == 3
+    assert seen_allocate_whole == [False, False, False]
+    assert abs(comp[1]["probability"] - 0.4) < 1e-9
+    assert abs(comp[2]["probability"] - 0.6) < 1e-9
+    assert abs(comp[1]["opening_probability"] - 0.42) < 1e-9
+    assert abs(comp[1]["probability_change_24h"] - 0.0) < 1e-9
+
+
+def test_single_source_mark_and_futures_source_mark_match_multi_path():
+    from app.utils.futures_source_mark import futures_outcome_source_mark
+    from app.utils.source_mark import quote_source_mark
+
+    # Compare 1-element list fast path vs generator multi-path
+    single_list = [{"key": "odds_api", "probability": 0.425, "observed_at": NOW, "count": 4}]
+    fast_mark = quote_source_mark(single_list)
+    slow_mark = quote_source_mark(iter(single_list))
+    assert fast_mark == slow_mark
+
+    market = SimpleNamespace(source="kalshi", status="open")
+    outcome = SimpleNamespace(
+        is_winner=None,
+        resolution_source=None,
+        current_probability=Decimal("0.55"),
+        dated_trade_observed_at=NOW,
+    )
+    assert futures_outcome_source_mark(market, outcome, {"probability": 0.55}) == quote_source_mark(
+        [{"key": "kalshi", "probability": Decimal("0.55"), "observed_at": NOW}]
+    )
+
+
+def test_get_sport_key_from_ticker_bucketed_matches_linear_scan():
+    from app.utils import sport_keys
+
+    for ticker in (
+        "KXNBAMVP-27",
+        "KXLALIGA2GAME-26",
+        "KXPGAAWARDS-27",
+        "KXMLBHRDERBY-26",
+        "KXSERIEAGAME-26",
+        "UNKNOWN-123",
+        "",
+    ):
+        ext_lower = ticker.lower()
+        if not ticker or any(ext_lower.startswith(p) for p in sport_keys.KALSHI_TICKER_PREFIXES_NOT_A_SPORT):
+            expected = None
+        else:
+            expected = None
+            for mapping in (sport_keys.KALSHI_TICKER_TO_SPORT_KEY, sport_keys.KALSHI_FUTURES_TICKER_TO_SPORT_KEY):
+                best = max((p for p in mapping if ext_lower.startswith(p)), key=len, default=None)
+                if best is not None:
+                    expected = mapping[best]
+                    break
+        assert sport_keys.get_sport_key_from_ticker(ticker) == expected
+
+
+def test_decode_shared_payload_bytes_and_fast_decode():
+    payload = {
+        "v": "t",
+        "rows": [[1, "~x", Decimal("0.55"), NOW, date(2025, 1, 15), (7, "k"), {10: "int-key"}]],
+    }
+    encoded = pic.encode_shared_payload(payload)
+    assert pic.decode_shared_payload(encoded.encode("utf-8")) == payload
+
+
+def test_loads_json_and_shared_payload_preserve_out_of_i64_integers_and_narrow_except(monkeypatch):
+    import json
+
+    texts = (
+        "18446744073709551616",
+        "-9223372036854775809",
+        "123456789012345678901234567890",
+    )
+
+    class _FakeDecodeError(ValueError):
+        pass
+
+    class _FakeOrjsonIntFloatCoercer:
+        JSONDecodeError = _FakeDecodeError
+
+        @staticmethod
+        def loads(raw):
+            # Reproduce orjson's lossy int->float coercion past signed/unsigned 64-bit bounds.
+            text = bytes(raw).decode("utf-8") if isinstance(raw, (bytes, bytearray)) else raw
+            def _float_big_int(s: str):
+                return float(s)
+            return json.loads(text, parse_int=lambda s: _float_big_int(s) if abs(int(s)) > 2**63 - 1 else int(s))
+
+    monkeypatch.setattr(pic, "_orjson", _FakeOrjsonIntFloatCoercer())
+
+    for text in texts:
+        expected = int(text)
+        for wire in (text, text.encode("utf-8")):
+            bare = pic._loads_json(wire)
+            assert type(bare) is int and bare == expected
+
+        nested = {"outer": [expected, {"inner": expected}]}
+        encoded = pic.encode_shared_payload(nested)
+        for wire in (encoded, encoded.encode("utf-8")):
+            decoded = pic.decode_shared_payload(wire)
+            assert type(decoded["outer"][0]) is int and decoded["outer"][0] == expected
+            assert type(decoded["outer"][1]["inner"]) is int and decoded["outer"][1]["inner"] == expected
+
+    # Narrow exception handling: unexpected non-decode errors must propagate instead of falling back.
+    class _BrokenOrjson:
+        JSONDecodeError = _FakeDecodeError
+
+        @staticmethod
+        def loads(_raw):
+            raise RuntimeError("unexpected parser bug")
+
+    monkeypatch.setattr(pic, "_orjson", _BrokenOrjson())
+    with pytest.raises(RuntimeError, match="unexpected parser bug"):
+        pic._loads_json('{"ok": 1}')
+
+
+@pytest.mark.asyncio
+async def test_inflated_non_utf8_envelope_counts_as_undecodable_wire(monkeypatch):
+    import zlib
+    from app.utils import request_cache as _rc
+
+    pic.clear_shared_builds()
+    store: dict[str, object] = {}
+
+    class _FakeRedis:
+        async def get(self, key):
+            return store.get(key)
+
+        async def set(self, key, value, ex=None):
+            store[key] = value
+            return True
+
+    async def _get_client():
+        return _FakeRedis()
+
+    async def _build_small():
+        return {"ok": 1}
+
+    monkeypatch.setattr(_rc, "get_shared_async_redis", _get_client)
+    monkeypatch.setenv("FEED_SHARED_CROSS_WORKER_CACHE", "1")
+    key = ("utf8-bad", (), 1)
+    store[pic.redis_key_for("concepts", key)] = zlib.compress(b'\xff\xfe{"v":1}')
+    try:
+        res = await pic.get_or_build("concepts", key, _build_small)
+        assert res == {"ok": 1}
+        reasons = pic.shared_build_stats()["failure_reasons"].get("concepts", {})
+        assert reasons.get(pic.FAIL_UNDECODABLE_WIRE, 0) == 1
+        assert reasons.get(pic.FAIL_BAD_JSON, 0) == 0
+    finally:
+        pic.clear_shared_builds()
+
+
+def test_futures_source_mark_rejects_non_datetime_observed_at_like_master():
+    from app.utils.futures_source_mark import futures_outcome_source_mark
+
+    market = SimpleNamespace(source="kalshi", status="open")
+    bad_outcome = SimpleNamespace(
+        is_winner=None,
+        resolution_source=None,
+        current_probability=Decimal("0.55"),
+        dated_trade_observed_at="2025-01-15T12:00:00Z",
+    )
+    with pytest.raises(AttributeError):
+        futures_outcome_source_mark(market, bad_outcome, {"probability": 0.55})
