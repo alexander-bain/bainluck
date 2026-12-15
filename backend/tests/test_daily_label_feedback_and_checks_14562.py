@@ -359,6 +359,32 @@ def test_unified_check_feedback_wording_defaults():
     assert clean_flagged["line"] == "This card was fine."
 
 
+@pytest.mark.parametrize(
+    ("expected", "alarms", "answer", "caught"),
+    [
+        ("keep", ("fix", "drop"), "keep", True),
+        ("keep", ("fix", "drop"), "dull", True),
+        ("keep", ("fix", "drop"), "fix", False),
+        ("true", ("false",), "cant_tell", True),
+        ("true", ("false",), "true", True),
+        ("tie", ("a", "b"), "tie", True),
+    ],
+)
+def test_clean_feedback_only_says_kept_for_a_keep_vote(expected, alarms, answer, caught):
+    from app.utils.label_batch_mixing import evaluate_single_check_answer
+
+    item = {
+        "check_kind": "known_clean",
+        "expected_answer": expected,
+        "false_alarm_answers": alarms,
+    }
+    feedback = evaluate_single_check_answer(item, answer)
+    assert feedback["caught"] is caught
+    assert feedback["line"] == (
+        "This card was fine, and you kept it." if answer == "keep" else "This card was fine."
+    )
+
+
 @pytest.mark.asyncio
 async def test_first_answer_locks_check_score_and_gap_day_streak_http(monkeypatch):
     sync_db, owner, helper_a, _helper_b = _setup_db(add_categories_column=True)
