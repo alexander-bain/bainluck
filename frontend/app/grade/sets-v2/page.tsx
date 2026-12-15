@@ -12,6 +12,7 @@ import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import ContainerGradeAnswerPanel, {
   useScrollTopOnCardChange,
 } from "@/components/ranking/ContainerGradeAnswerPanel";
+import GradeUsedForNotice from "@/components/ranking/GradeUsedForNotice";
 import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import setsV2DeckRaw from "@/data/fun_scout_blind_40_deck_v2_2026_11_23.json";
 import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
@@ -310,6 +311,7 @@ function SetsV2DeckSession() {
             >
               {copiedSha ? "Copied SHA-256" : "Copy SHA-256"}
             </button>
+            <GradeUsedForNotice surface="sets_v2" />
           </section>
         )}
 

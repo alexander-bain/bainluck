@@ -729,6 +729,7 @@ ENFORCED_TASKS = frozenset({
     "calibration_sentinel",            # terminal + errors
     # #14482 / 574: A: daily /guess nightly card writer + morning freeze/Call 116 fallback.
     "write_guess_daily_cards",         # terminal + reason + cards_written + spend caps
+    "precheck_tomorrow_guess_daily",   # terminal + status + short_steps + refusals
     "guess_daily_maintenance",         # terminal + reason + fallback_used
     # #14515: Discover candidate base + Sports-day upcoming prewarm; a pass where
     # every Sports-day target failed and 0 keys filled must fail loudly, not read GREEN.

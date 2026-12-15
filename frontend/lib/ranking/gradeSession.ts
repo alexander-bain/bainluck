@@ -81,11 +81,11 @@ export function setFromSearch(search: string): string | null {
   return raw && SLATE_REF.test(raw) ? raw : null;
 }
 
-/** The deck request: today's opening ten, or a named slate's deck (with an
- * extra set mixed in when the link names one). */
+/** The deck request: today's opening ten, or a named slate / named extra set
+ * (using the latest captured slate when a link names only `?set=`). */
 export function gradeDeckPath(slate: string | null, set: string | null = null): string {
-  if (!slate) return "/api/admin/ranking/grade-deck";
-  const params: Record<string, string> = { slate };
+  if (!slate && !set) return "/api/admin/ranking/grade-deck";
+  const params: Record<string, string> = { slate: slate || "latest" };
   if (set) params.set = set;
   return `/api/admin/ranking/grade-deck?${new URLSearchParams(params).toString()}`;
 }
