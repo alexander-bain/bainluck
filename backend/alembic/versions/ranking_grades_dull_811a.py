@@ -9,7 +9,7 @@ from typing import Sequence, Union
 from alembic import op
 
 revision: str = "ranking_grades_dull_811a"
-down_revision: Union[str, None] = "apple_grant_removal_15370"
+down_revision: Union[str, None] = "guess_non_restorable_809b"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
