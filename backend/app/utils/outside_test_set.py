@@ -69,21 +69,33 @@ GROUPING_JUDGE_CHOICES: tuple[dict[str, str], ...] = (
     },
 )
 
+KEEP_FIX_DROP_INSTRUCTIONS: tuple[str, ...] = (
+    "Keep: Good as it is.",
+    "Fix: Good subject, wrong words. Say what to change in the note.",
+    "Dull: Nothing wrong with it, but not interesting.",
+    "Drop: Wrong or broken. Not worth fixing.",
+)
+
 KEEP_FIX_DROP_CHOICES: tuple[dict[str, str], ...] = (
     {
         "value": "keep",
         "label": "Keep",
-        "hint": "Good for readers right now",
+        "hint": "Good as it is.",
     },
     {
         "value": "fix",
         "label": "Fix",
-        "hint": "Worth keeping once wording or detail is fixed",
+        "hint": "Good subject, wrong words. Say what to change in the note.",
+    },
+    {
+        "value": "dull",
+        "label": "Dull",
+        "hint": "Nothing wrong with it, but not interesting.",
     },
     {
         "value": "drop",
         "label": "Drop",
-        "hint": "Does not belong in the feed",
+        "hint": "Wrong or broken. Not worth fixing.",
     },
 )
 
@@ -128,6 +140,7 @@ OUTSIDE_KIND_TO_DB: dict[str, dict[str, str]] = {
     "keep_fix_drop": {
         "keep": "shareable",
         "fix": "interesting",
+        "dull": "dull",
         "drop": "neither",
     },
     "compare_pair": {

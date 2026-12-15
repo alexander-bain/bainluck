@@ -228,7 +228,7 @@ describe("Call 371 item 2 & Call 373 item 2 (#14562) — one inbox at /grade", (
           });
         }
         if (url.includes("/api/admin/ranking/grades?")) {
-          return jsonRes({ tally: [{ grader: "Devon", count: 0 }] });
+          return jsonRes({ tally: [{ grader: "Devon", kid: false, today: 0 }] });
         }
         if (url.includes("/api/admin/ranking/pair-picks")) {
           return jsonRes({ slate_id: "2026-12-14", surface: "morning_pair", picks: [] });
@@ -249,7 +249,7 @@ describe("Call 371 item 2 & Call 373 item 2 (#14562) — one inbox at /grade", (
           });
         }
         if (url.includes("/api/admin/ranking/grouping-grades?")) {
-          return jsonRes({ tally: [{ grader: "Devon", count: 1 }] });
+          return jsonRes({ tally: [{ grader: "Devon", kid: false, today: 1 }] });
         }
         if (url.includes("/api/containers/preview/kit-pages")) {
           return jsonRes({
@@ -305,19 +305,22 @@ describe("Call 371 item 2 & Call 373 item 2 (#14562) — one inbox at /grade", (
     });
     await flushEffects();
 
-    // Waiting admin screens show; Groupings (done: 1 of 1) hides; Searches (owner-only) hides for admin.
-    expect(container.querySelector('[data-testid="label-inbox-other-morning"]')?.getAttribute("href")).toBe("/grade?morning=1");
-    expect(container.querySelector('[data-testid="label-inbox-other-morning"]')?.textContent).toContain("2 left");
-    expect(container.querySelector('[data-testid="label-inbox-other-pair"]')?.getAttribute("href")).toBe("/grade/pair");
-    expect(container.querySelector('[data-testid="label-inbox-other-groupings"]')).toBeNull();
-    expect(container.querySelector('[data-testid="label-inbox-other-containers-v2"]')?.textContent).toContain("1 left");
-    expect(container.querySelector('[data-testid="label-inbox-other-containers"]')?.textContent).toContain("20 left");
-    expect(container.querySelector('[data-testid="label-inbox-other-forms"]')?.textContent).toContain("11 left");
-    expect(container.querySelector('[data-testid="label-inbox-other-game-nuggets"]')?.textContent).toContain("3 left");
-    expect(container.querySelector('[data-testid="label-inbox-other-scout"]')?.textContent).toContain("2 left");
-    expect(container.querySelector('[data-testid="label-inbox-other-screens"]')?.textContent).toContain("1 left");
-    expect(container.querySelector('[data-testid="label-inbox-other-sets-v2"]')?.textContent).toContain("40 left");
-    expect(container.querySelector('[data-testid="label-inbox-other-size-pairs"]')?.textContent).toContain("98 left");
+    // Waiting admin screens show under Waiting; Groupings (done: 1 of 1) sits under Finished with Done; Searches (owner-only) hides for admin.
+    const waitingEl = container.querySelector('[data-testid="label-inbox-waiting"]');
+    const finishedEl = container.querySelector('[data-testid="label-inbox-finished"]');
+    expect(waitingEl?.querySelector('[data-testid="label-inbox-other-morning"]')?.getAttribute("href")).toBe("/grade?morning=1");
+    expect(waitingEl?.querySelector('[data-testid="label-inbox-other-morning"]')?.textContent).toContain("2 left");
+    expect(waitingEl?.querySelector('[data-testid="label-inbox-other-pair"]')?.getAttribute("href")).toBe("/grade/pair");
+    expect(waitingEl?.querySelector('[data-testid="label-inbox-other-groupings"]')).toBeNull();
+    expect(finishedEl?.querySelector('[data-testid="label-inbox-other-groupings"]')?.textContent).toContain("Done");
+    expect(waitingEl?.querySelector('[data-testid="label-inbox-other-containers-v2"]')?.textContent).toContain("1 left");
+    expect(waitingEl?.querySelector('[data-testid="label-inbox-other-containers"]')?.textContent).toContain("20 left");
+    expect(waitingEl?.querySelector('[data-testid="label-inbox-other-forms"]')?.textContent).toContain("11 left");
+    expect(waitingEl?.querySelector('[data-testid="label-inbox-other-game-nuggets"]')?.textContent).toContain("3 left");
+    expect(waitingEl?.querySelector('[data-testid="label-inbox-other-scout"]')?.textContent).toContain("2 left");
+    expect(waitingEl?.querySelector('[data-testid="label-inbox-other-screens"]')?.textContent).toContain("1 left");
+    expect(waitingEl?.querySelector('[data-testid="label-inbox-other-sets-v2"]')?.textContent).toContain("40 left");
+    expect(waitingEl?.querySelector('[data-testid="label-inbox-other-size-pairs"]')?.textContent).toContain("98 left");
     expect(container.querySelector('[data-testid="label-inbox-searches-row"]')).toBeNull();
 
     // Switch to owner -> Searches appears too.
@@ -500,7 +503,7 @@ describe("Call 371 item 2 & Call 373 item 2 (#14562) — one inbox at /grade", (
         return jsonRes({ slate_id: "2026-12-14", items: [{ item_key: "g1" }] });
       }
       if (url.includes("/api/admin/ranking/grouping-grades")) {
-        return jsonRes({ tally: [{ grader: "Devon", count: 1 }] });
+        return jsonRes({ tally: [{ grader: "Devon", kid: false, today: 1 }] });
       }
       if (url.includes("/api/containers/preview/kit-pages")) {
         return jsonRes({ status: "ready", deck_id: "kit-v2-test", pages: [{ slug: "a", title: "A", kicker: "K", variants: [] }] });
@@ -546,7 +549,8 @@ describe("Call 371 item 2 & Call 373 item 2 (#14562) — one inbox at /grade", (
     });
     await flushEffects();
 
-    expect(container.querySelectorAll('[data-testid^="label-inbox-other-"]')).toHaveLength(0);
+    expect(container.querySelectorAll('[data-testid="label-inbox-waiting"] [data-testid^="label-inbox-other-"]')).toHaveLength(0);
+    expect(container.querySelectorAll('[data-testid="label-inbox-finished"] [data-testid^="label-inbox-other-"]').length).toBeGreaterThan(0);
     expect(container.querySelector('[data-testid="label-inbox-probe-error"]')).toBeNull();
     expect(container.textContent).toContain("Nothing waiting right now.");
 

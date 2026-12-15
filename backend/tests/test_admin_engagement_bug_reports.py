@@ -7,12 +7,16 @@ from app.routes import admin_engagement
 
 
 class _Result:
-    def __init__(self, row=None, rowcount=None):
+    def __init__(self, row=None, rowcount=None, scalar=None):
         self._row = row
         self.rowcount = rowcount
+        self._scalar = scalar
 
     def first(self):
         return self._row
+
+    def scalar_one_or_none(self):
+        return self._scalar
 
 
 class _ScalarsResult:
@@ -42,7 +46,7 @@ class _Session:
 
 @pytest.fixture(autouse=True)
 def allow_admin_auth(monkeypatch):
-    async def check_admin_auth(secret, request, db):
+    async def check_admin_auth(secret, request, db, allow_readonly=False):
         return True
 
     monkeypatch.setattr(admin_engagement, "_check_admin_auth", check_admin_auth)
@@ -319,3 +323,77 @@ async def test_update_bug_report_enqueues_when_summary_added_after_fixed(sent_ta
             "kwargs": None,
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_get_bug_report_reads_single_report_with_zero_writes_820a():
+    import base64
+    from fastapi import HTTPException
+    from app.services import get_db
+
+    # Confirm the route depends on read-only `get_db`, never `get_db_rw`.
+    route = next(
+        r
+        for r in admin_engagement.router.routes
+        if getattr(r, "path", None) == "/bug-reports/{report_id}"
+        and "GET" in getattr(r, "methods", set())
+    )
+    dep_calls = {dep.call for dep in route.dependant.dependencies}
+    assert get_db in dep_calls
+
+    png_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\nfake-shot").decode("ascii")
+    report = SimpleNamespace(
+        id=339,
+        user_id=99,
+        user_email="private@example.com",
+        session_id="session-secret",
+        description="The chart text is clipped beside the number.",
+        screenshot_base64=png_b64,
+        app_state={"screen": "EventDetail", "event_id": 123},
+        status="new",
+        category=None,
+        admin_notes="internal note",
+        backlog_ref=None,
+        resolution_summary=None,
+        notification_sent_at=None,
+        created_at=datetime(2026, 5, 18, 17, 50, tzinfo=timezone.utc),
+    )
+    db = _Session(_Result(scalar=report))
+
+    payload = await admin_engagement.get_bug_report(
+        report_id=339,
+        request=SimpleNamespace(),
+        secret=None,
+        db=db,
+    )
+
+    # One SELECT only, zero UPDATE/commit, category remains None, no viewed mark/counter.
+    assert len(db.executed) == 1
+    assert db.commit_count == 0
+    assert report.category is None
+    assert payload == {
+        "id": 339,
+        "description": "The chart text is clipped beside the number.",
+        "app_state": {"screen": "EventDetail", "event_id": 123},
+        "status": "new",
+        "category": None,
+        "has_screenshot": True,
+        "screenshot_base64": png_b64,
+        "screenshot_media_type": "image/png",
+        "created_at": "2026-05-18T17:50:00+00:00",
+    }
+    assert "user_email" not in payload
+    assert "user_id" not in payload
+    assert "session_id" not in payload
+    assert "admin_notes" not in payload
+
+    missing_db = _Session(_Result(scalar=None))
+    with pytest.raises(HTTPException) as exc:
+        await admin_engagement.get_bug_report(
+            report_id=999999,
+            request=SimpleNamespace(),
+            secret=None,
+            db=missing_db,
+        )
+    assert exc.value.status_code == 404
+    assert missing_db.commit_count == 0

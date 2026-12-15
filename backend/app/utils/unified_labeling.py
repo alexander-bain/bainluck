@@ -22,10 +22,13 @@ from app.utils.daily_label_set import (
     filter_batch_spec_by_categories,
     is_placeholder_card_text as is_placeholder_card_text,
     item_lacks_card_words as item_lacks_card_words,
+    item_matches_allowed_categories,
     mix_spec_items,
 )
 from app.utils.outside_test_set import (
     BATCH_OUTSIDE_TEST_100,
+    KEEP_FIX_DROP_CHOICES,
+    KEEP_FIX_DROP_INSTRUCTIONS,
     SURFACE_LABEL_OUTSIDE_100,
     build_outside_100_batch_spec,
     choices_for_kind,
@@ -1246,17 +1249,9 @@ UNIFIED_LABEL_BATCHES: dict[str, dict[str, Any]] = {
         "title": "Keep, fix, or drop a card",
         "short_label": "Keep / Fix / Drop",
         "used_for": "Your answers measure how many Discover cards a reader would keep.",
-        "intro": "Decide if a Discover card is ready for readers as-is, needs a headline/detail fix, or should be dropped.",
-        "instructions": [
-            "Keep: clear, accurate, interesting to a casual reader.",
-            "Fix: real topic worth showing, but the headline is broken, cut off, or too vague.",
-            "Drop: personal gossip, spam, or empty filler.",
-        ],
-        "choices": [
-            {"value": "keep", "label": "Keep", "hint": "Good for readers right now"},
-            {"value": "fix", "label": "Fix", "hint": "Worth keeping once wording or detail is fixed"},
-            {"value": "drop", "label": "Drop", "hint": "Does not belong in the feed"},
-        ],
+        "intro": "Decide if a Discover card is ready for readers as-is, needs a headline/detail fix, is dull, or should be dropped.",
+        "instructions": list(KEEP_FIX_DROP_INSTRUCTIONS),
+        "choices": [dict(c) for c in KEEP_FIX_DROP_CHOICES],
         "examples": list(_TRIAGE_EXAMPLES),
         "real_items": list(_TRIAGE_REAL_ITEMS),
         "planted_items": list(_TRIAGE_PLANTED_ITEMS),
@@ -1293,25 +1288,11 @@ def _load_rodeo_h2h_eval_items() -> list[dict[str, Any]]:
 
 _RODEO_DEFAULT_INTRO = (
     "Some markets appear twice with different wording. Judge each card on its own. "
-    "Decide if each Rodeo card is clear, accurate, and fun for players as-is, needs a wording fix, or should be dropped."
+    "Decide if each Rodeo card is clear, accurate, and fun for players as-is, needs a wording fix, is dull, or should be dropped."
 )
 _RODEO_PART2_INTRO = (
     "Some markets appear twice with different wording, and each is graded on its own. "
-    "Decide if each Rodeo card is clear, accurate, and fun for players as-is, needs a wording fix, or should be dropped."
-)
-
-
-_RODEO_KEEP_FIX_DROP_INSTRUCTIONS: tuple[str, ...] = (
-    "Keep: Good as it is.",
-    "Fix: Good subject, wrong words. Say what to change in the note.",
-    "Dull: Nothing wrong with it, but not interesting.",
-    "Drop: Wrong or broken. Not worth fixing.",
-)
-_RODEO_KEEP_FIX_DROP_CHOICES: tuple[dict[str, str], ...] = (
-    {"value": "keep", "label": "Keep", "hint": "Good as it is."},
-    {"value": "fix", "label": "Fix", "hint": "Good subject, wrong words. Say what to change in the note."},
-    {"value": "dull", "label": "Dull", "hint": "Nothing wrong with it, but not interesting."},
-    {"value": "drop", "label": "Drop", "hint": "Wrong or broken. Not worth fixing."},
+    "Decide if each Rodeo card is clear, accurate, and fun for players as-is, needs a wording fix, is dull, or should be dropped."
 )
 
 
@@ -1323,7 +1304,7 @@ def _register_rodeo_h2h_batch(
     intro: str = _RODEO_DEFAULT_INTRO,
     items: list[dict[str, Any]],
 ) -> None:
-    """Register one owner-graded Rodeo keep/fix/drop batch without practice cards."""
+    """Register one owner-graded Rodeo keep/fix/dull/drop batch without practice cards."""
     if not items:
         return
     UNIFIED_LABEL_BATCHES[batch_id] = {
@@ -1335,8 +1316,8 @@ def _register_rodeo_h2h_batch(
         "used_for": "Your answers compare two ways of writing Rodeo cards, so players get the clearer ones.",
         "intro": intro,
         "allow_market_repeats": True,
-        "instructions": list(_RODEO_KEEP_FIX_DROP_INSTRUCTIONS),
-        "choices": [dict(c) for c in _RODEO_KEEP_FIX_DROP_CHOICES],
+        "instructions": list(KEEP_FIX_DROP_INSTRUCTIONS),
+        "choices": [dict(c) for c in KEEP_FIX_DROP_CHOICES],
         "custom_mixer": "sequential",
         "skip_category_filter": True,
         # Call 369: owner-graded Rodeo batches carry no practice step.
@@ -1429,6 +1410,31 @@ def _is_rodeo_card_batch(spec: Mapping[str, Any]) -> bool:
     return False
 
 
+def _visible_examples(
+    spec: Mapping[str, Any], allowed_categories: list[str] | None
+) -> list[dict[str, Any]]:
+    """Practice follows the reviewer's limits, including examples inherited by surface."""
+    examples = _batch_examples(spec)
+    allowed = allowed_categories or spec.get("allowed_categories")
+    if not allowed:
+        return examples
+
+    visible = []
+    for example in examples:
+        if not item_matches_allowed_categories(example, allowed):
+            continue
+        card = example["card"]
+        # One classified side cannot vouch for its unclassified partner.
+        if "card_a" in card or "card_b" in card:
+            if not all(
+                item_matches_allowed_categories({"card": card.get(key)}, allowed)
+                for key in ("card_a", "card_b")
+            ):
+                continue
+        visible.append(example)
+    return visible
+
+
 def _batch_examples(spec: Mapping[str, Any]) -> list[dict[str, Any]]:
     if _is_rodeo_card_batch(spec):
         return []
@@ -1482,7 +1488,7 @@ def build_batch_payload(
         "intro": spec["intro"],
         "instructions": list(spec["instructions"]),
         "choices": list(spec["choices"]),
-        "examples": _batch_examples(spec),
+        "examples": _visible_examples(spec, allowed_categories),
         "allowed_categories": allowed_categories if allowed_categories else spec.get("allowed_categories"),
         "total_items": len(mixed),
         "already_completed": len({item["item_key"] for item in mixed} & done_keys),
@@ -1519,7 +1525,7 @@ def _summarize_dynamic_batch_option(
         "short_label": spec["short_label"],
         "used_for": str(spec.get("used_for") or "").strip(),
         "intro": spec["intro"],
-        "example_count": len(_batch_examples(spec)),
+        "example_count": len(_visible_examples(spec, allowed_categories)),
         "allowed_categories": eff_cats,
         "total_items": len(mixed),
         "completed_count": done,
@@ -1568,7 +1574,7 @@ def list_batches_payload(
                 "short_label": spec["short_label"],
                 "used_for": str(spec.get("used_for") or "").strip(),
                 "intro": spec["intro"],
-                "example_count": len(_batch_examples(spec)),
+                "example_count": len(_visible_examples(spec, allowed_categories)),
                 "total_items": len(mixed),
                 "completed_count": done,
             }
