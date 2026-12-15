@@ -5146,3 +5146,92 @@ async def get_owner_search_eval_scores(
     }
 
 
+def _parse_game_card_answer_meta(slate_id: str, item_key: str) -> dict[str, Any] | None:
+    """Extract `(game, day, card_or_roast, served_or_draft)` for game-card answers (Call 379 #5)."""
+    key = str(item_key or "")
+    bid = str(slate_id or "")
+    game: str | None = None
+    day: str | None = None
+    served_or_draft = "served"
+    if key.startswith("daily-draft:"):
+        game = "daily"
+        served_or_draft = "draft"
+        parts = key.split(":", 2)
+        if len(parts) >= 2 and re.match(r"^\d{4}-\d{2}-\d{2}$", parts[1]):
+            day = parts[1]
+    elif key.startswith("daily:"):
+        game = "daily"
+        parts = key.split(":", 2)
+        if len(parts) >= 2 and re.match(r"^\d{4}-\d{2}-\d{2}$", parts[1]):
+            day = parts[1]
+    elif key.startswith("rodeo:"):
+        game = "rodeo"
+        if not key.startswith("rodeo:srv-"):
+            served_or_draft = "draft"
+    elif key.startswith("showdown:"):
+        game = "showdown"
+    elif bid.startswith("label-triage-daily-"):
+        game = "daily"
+        cand = bid.removeprefix("label-triage-daily-")
+        if re.match(r"^\d{4}-\d{2}-\d{2}$", cand):
+            day = cand
+    else:
+        return None
+    card_or_roast = "roast" if (":roast" in key or "roast" in bid) else "card"
+    return {
+        "game": game,
+        "day": day,
+        "card_or_roast": card_or_roast,
+        "served_or_draft": served_or_draft,
+    }
+
+
+@router.get("/label/answers-export")
+async def export_unified_label_answers_with_keys(
+    request: Request,
+    grader: str | None = Query(None, max_length=120),
+    batch_id: str | None = Query(None, max_length=120),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Owner-only, read-only export of unified labeling answers with stable item keys (Call 379 #5)."""
+    from app.routes.admin_utils import account_access_level, require_owner_account
+
+    if account_access_level(request) is not None:
+        require_owner_account(request)
+    else:
+        _check_admin_secret(None, request=request, allow_readonly=True)
+
+    stmt = select(RankingGrade).where(RankingGrade.surface.in_(LABEL_SURFACES))
+    clean_grader = str(grader or "").strip() or None
+    clean_batch = str(batch_id or "").strip() or None
+    if clean_grader is not None:
+        stmt = stmt.where(func.lower(RankingGrade.grader) == clean_grader.lower())
+    if clean_batch is not None:
+        stmt = stmt.where(RankingGrade.slate_id == clean_batch)
+    stmt = stmt.order_by(RankingGrade.graded_at.asc(), RankingGrade.id.asc())
+    rows = (await db.execute(stmt)).scalars().all()
+
+    exported: list[dict[str, Any]] = []
+    for r in rows:
+        sid = str(r.slate_id or "")
+        ikey = str(r.item_key or "")
+        entry: dict[str, Any] = {
+            "set": sid,
+            "item_key": ikey,
+            "answer": decode_label_grade(r.surface, r.grade, item_kind=None),
+            "time": r.graded_at.isoformat() if r.graded_at else None,
+            "grader": str(r.grader or ""),
+        }
+        game_meta = _parse_game_card_answer_meta(sid, ikey)
+        if game_meta is not None:
+            entry.update(game_meta)
+        exported.append(entry)
+
+    return {
+        "grader": clean_grader,
+        "batch_id": clean_batch,
+        "count": len(exported),
+        "rows": exported,
+    }
+
+

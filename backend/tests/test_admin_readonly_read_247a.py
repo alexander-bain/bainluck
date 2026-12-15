@@ -62,6 +62,7 @@ def test_allowlist_starts_with_exactly_ranking_grades_and_slates():
         "guess_admin_return_counts",
         "guess_admin_quality",
         "funnel_summary",
+        "ranking_label_answers_export",
     ]
     assert paths == [
         "/api/admin/ranking/grades",
@@ -76,6 +77,7 @@ def test_allowlist_starts_with_exactly_ranking_grades_and_slates():
         "/api/guess/admin/return-counts",
         "/api/guess/admin/quality",
         "/api/admin/funnel-summary",
+        "/api/admin/ranking/label/answers-export",
     ]
     assert entries[1]["templates"] == ["/api/admin/ranking/slates/{ref}"]
     assert entries[7]["templates"] == ["/api/admin/celery/task-metrics/{task_name}"]

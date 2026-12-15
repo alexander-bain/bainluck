@@ -60,6 +60,7 @@ PINNED_READONLY_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/admin/funnel-summary"),
         ("GET", "/api/admin/ranking/grouping-deck"),
         ("GET", "/api/admin/ranking/grouping-kind-proposals"),
+        ("GET", "/api/admin/ranking/label/answers-export"),
         ("GET", "/api/admin/ranking/label/flagged"),
         ("GET", "/api/admin/ranking/scout-deck"),
         ("GET", "/api/admin/ranking/size-report"),

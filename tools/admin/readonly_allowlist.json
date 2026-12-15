@@ -80,6 +80,12 @@
       "path": "/api/admin/funnel-summary",
       "templates": [],
       "description": "Read-only daily anonymous funnel step counts once #14583 is live (620, #14353)."
+    },
+    {
+      "name": "ranking_label_answers_export",
+      "path": "/api/admin/ranking/label/answers-export",
+      "templates": [],
+      "description": "Owner-only read-only export of unified labeling answers with item keys and game-card metadata (Call 379 #5, #14562)."
     }
   ]
 }
