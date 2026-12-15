@@ -66,7 +66,6 @@ CARD_WRITER_BUDGET_TASKS: frozenset[str] = frozenset({
     "guess_daily_writer",
     "guess_daily_second_look",
     "guess_rodeo_writer",
-    "discover_card_lines",
 })
 
 
