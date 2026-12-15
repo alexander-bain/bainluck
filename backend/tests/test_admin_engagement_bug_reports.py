@@ -356,7 +356,7 @@ async def test_get_bug_report_reads_single_report_with_zero_writes_820a():
         backlog_ref=None,
         resolution_summary=None,
         notification_sent_at=None,
-        created_at=datetime(2026, 12, 15, 17, 50, tzinfo=timezone.utc),
+        created_at=datetime(2026, 5, 18, 17, 50, tzinfo=timezone.utc),
     )
     db = _Session(_Result(scalar=report))
 
@@ -380,7 +380,7 @@ async def test_get_bug_report_reads_single_report_with_zero_writes_820a():
         "has_screenshot": True,
         "screenshot_base64": png_b64,
         "screenshot_media_type": "image/png",
-        "created_at": "2026-12-15T17:50:00+00:00",
+        "created_at": "2026-05-18T17:50:00+00:00",
     }
     assert "user_email" not in payload
     assert "user_id" not in payload
