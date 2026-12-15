@@ -596,12 +596,10 @@ class TestDeterministicFuturesHeadlines:
             leader_probability=0.31,
             source_count=3,
         )
-        assert headline == "Thunder leads at 31%"
+        assert headline == ""
         # The movement it also has speaks instead, unnamed here only because
         # this fixture passes the generator no mover.
         assert reason == "Big odds movement in NBA Championship"
-        # And the composed served headline — `headline or primary_reason`, the
-        # expression in `routes/feed.py` — never reaches the old string either.
         assert "disagree" not in (headline or result.primary_reason or "").lower()
 
     def test_opening_probability_surprise_gets_named_headline(self):
@@ -892,5 +890,4 @@ class TestFeedReasons:
             leader_name="Celtics",
             leader_probability=0.22,
         )
-        assert "Celtics" in reason
-        assert "22%" in reason
+        assert reason == ""

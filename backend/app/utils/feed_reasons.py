@@ -1100,8 +1100,6 @@ def compose_binary_card_copy(
     if "stale_past_resolution" in reasons:
         return BinaryCardCopy("", "", "")
 
-    pct = _display_pct(affirmative_probability, rendered_affirmative_percent)
-    answer = f"{pct}% chance"
     title = _short_market_name(market_name) if market_name else ""
 
     def composed(headline: str, context: str) -> BinaryCardCopy:
@@ -1112,136 +1110,30 @@ def compose_binary_card_copy(
         "major_movement_24h" in reasons or "moderate_movement_24h" in reasons
     ) and _is_printable_move(top_mover_change)
     if moved_today:
-        direction = "Up" if top_mover_change > 0 else "Down"
-        return composed(
-            f"{direction} {_points(top_mover_change)} today",
-            f"{direction} {_points(top_mover_change)} today — now {answer}",
-        )
+        direction = "up" if top_mover_change > 0 else "down"
+        move_sentence = f"Yes is {direction} {_points(top_mover_change)} today"
+        return composed(move_sentence, move_sentence)
 
     if "resolving_soon_7d" in reasons:
         return composed(
-            RESOLVING_WITHIN_WEEK_HEADLINE, f"{answer}, resolving within a week"
+            RESOLVING_WITHIN_WEEK_HEADLINE, "Resolves within a week"
         )
 
     since = format_baseline_date(top_surprise_opened_at, now=now)
     if since and _is_printable_move(top_surprise_change):
-        direction = "Up" if top_surprise_change > 0 else "Down"
-        move = f"{direction} {_points(top_surprise_change)} since {since}"
-        # D1 clause (a), #4066: a move measured from seven months ago is not why
-        # the card is here this morning. Past the news horizon the caption stops
-        # ASSERTING the move and states the standing answer first, keeping the
-        # move — still dated, never dropped — behind it as context. Inside the
-        # horizon nothing changes: "Down 5 points since Sep 10 — now 58% chance"
-        # is a sentence about this week and leads exactly as it did.
-        #
-        # 🔴 THE HEADLINE IS BYTE-IDENTICAL IN BOTH ARMS, AND THAT IS LOAD-BEARING,
-        # not a stylistic choice. `routes/feed.py` feeds the headline to
-        # `explanation_score_rank`, where `has_specific_explanation` decides
-        # between the card's raw score and a 93/80/60 cap — so a headline that
-        # changed here would move the card's ORDER as well as its words. The
-        # reader-visible string on a binary card is the CONTEXT slot (measured
-        # on production 2026-09-16: the Taiwan card renders "Down 7.7 points
-        # since Feb 19 — now 4% chance" and nothing else), so reordering the
-        # context alone is the whole ship and the ranking input never moves.
-        if _baseline_is_older_than_news(top_surprise_opened_at, now=now):
-            context = f"{answer}, {move[0].lower()}{move[1:]}"
-        else:
-            context = f"{move} — now {answer}"
-        return composed(move, context)
+        direction = "up" if top_surprise_change > 0 else "down"
+        move_sentence = f"Yes is {direction} {_points(top_surprise_change)} since {since}"
+        return composed(move_sentence, move_sentence)
 
-    # #13093 — checked AFTER a dated lifetime move: `stripResolutionWindowClause`
-    # (#7872) + `stripHeroProbabilityRestatement` (#8151) strip `"{answer}, resolves
-    # within a month"` to `""` on a Web Discover binary card because the eyebrow and
-    # hero already print both facts. Putting this ahead of `since` erased the card's
-    # real dated lifetime move inside the 30-day window and left it blank.
     if "resolving_soon_30d" in reasons:
         return composed(
-            RESOLVING_WITHIN_MONTH_HEADLINE, f"{answer}, resolves within a month"
+            RESOLVING_WITHIN_MONTH_HEADLINE, "Resolves within a month"
         )
 
-    # #4056 — nothing about the world is true of this market right now: it has not
-    # moved, it is not resolving, and it has no dated lifetime move. The rung that
-    # used to sit here was `composed(answer, answer)`, which put "42% chance" in the
-    # headline and the context, and "<title>: 42% chance" in the reason — the card's
-    # own number restated as prose, directly beneath a hero already printing it in
-    # 48pt, above a title already asking the question.
-    #
-    # Standing notice 34: a reader sees the number and at most one short caption, and
-    # "if a number cannot be shown honestly, leave the space empty". A bare "42%
-    # chance" above a 42% hero IS the empty case, wearing text.
-    #
-    # Empty is a supported state on both clients and needs no client change (measured
-    # 2026-09-09): web's `feedContextSnippet` returns "" and all three render sites in
-    # `FuturesCard.tsx` are `{contextSnippet && (…)}`; iOS's `contextText` returns nil
-    # and the row is `if let contextText { … }` inside a VStack, which emits no spacing
-    # for an absent child. The precedent is fourteen lines up — `stale_past_resolution`
-    # returns this exact value.
-    #
-    # This does NOT blank the headline outright: `routes/feed.py` composes it as
-    # `generate_futures_headline(...) or highlight_result.primary_reason`, so the card
-    # falls through to a curated signal label (`PRIMARY_REASON_LABELS`) and says
-    # nothing only when there is no signal to name either. That is the design's own
-    # honest terminal, not a new one.
-    #
-    # 🟢 #6470 REMAINDER — EXCEPT WHEN THE BOARD COLLAPSED TO ONE DATED RUNG, where
-    # something about the world IS true and sayable. #6470 gave every deadline board
-    # a level clause, but only on the FIELD path: a Polymarket deadline board whose
-    # sibling rungs have all expired arrives here with exactly ONE outcome, which
-    # `binary_affirmative_outcome` reads as a yes/no question, so the generators
-    # short-circuit into this composer above the level clause and the sentence is
-    # never consulted. Measured on production 2026-09-16 (v4612 `154be569`), three of
-    # #6470's own six cards were still blank for this reason and no other — 113013
-    # `NATO x Russia military clash by...?`, 113016 `Will Ukraine recapture Crimean
-    # territory by...?`, 114077 `European country agrees to give Ukraine security
-    # guarantee by...?` — each serving `reason: ''` / `headline: null` while
-    # `/api/admin/discover-quality/trace/{id}`, which does NOT drop expired rungs,
-    # composed "27% chance by December 31" for the same market in the same minute.
-    #
-    # 🔴 THE PERCENT IS THIS COMPOSER'S OWN `answer`, NOT A PRE-RENDERED CLAUSE.
-    # The field path builds its clause off `leader_probability`/`rendered_leader_percent`
-    # and this path off the AFFIRMATIVE's; on a one-leg board they are the same row, so
-    # handing the finished string across would agree today and drift the moment those two
-    # bases diverge. Taking only the LABEL and reusing `answer` makes the caption and the
-    # hero one number by construction rather than by coincidence.
-    #
-    # The refusals are unchanged and are all upstream of the label: `stale_past_resolution`
-    # returns fourteen lines above, a proven cumulative ladder (#4640) and a title that
-    # elided no "by" both yield no label at all, and a genuine Yes/No pair has no date to
-    # be a bound on. This can only speak where #6470 already ruled the sentence true.
-    if deadline_label:
-        level = f"{answer} {DEADLINE_PREPOSITION} {deadline_label}"
-        return composed(level, level)
-
-    # 🟢 #4842 — THE LAST RUNG BEFORE THE EMPTY TERMINAL, AND ITS HEADLINE IS THE
-    # EMPTY STRING ON PURPOSE.
-    #
-    # A card resolving today is the most time-urgent thing on the page, and days
-    # 0-1 were the one window inside thirty days that could say nothing about it:
-    # `compute_futures_highlight`'s micro-bet suppression is the `if` arm of the
-    # same `if/elif` that owns the resolution codes, so the caption went out with
-    # the -20 beside it. The producer half now emits `resolving_soon_1d` /
-    # `resolving_soon_2d` there; this is where they are spoken.
-    #
-    # TWO decisions, and both are the red note fifty lines above taken literally
-    # ("a headline that changed here would move the card's ORDER as well as its
-    # words"):
-    #
-    #  * The rung is LAST, not up beside its week sibling. Everything above it
-    #    already returns a headline, so placing it there would replace a
-    #    non-generic headline (a dated move) with something else and re-decide
-    #    `has_specific_explanation` for that card. Here, the only card it can
-    #    reach is one whose headline is already `""` — the #4056 terminal — so no
-    #    card's class moves. The editorial cost is stated plainly: a card that has
-    #    both a dated lifetime move and a deadline inside two days keeps leading
-    #    with the move. Re-ordering those two is a ranking decision and is not
-    #    this ship.
-    #  * The headline it composes is `""`, IDENTICAL to the terminal it precedes.
-    #    The reader-visible string on a binary card is the CONTEXT slot (the same
-    #    measurement the red note cites), and that is the slot this fills.
     if "resolving_soon_1d" in reasons:
-        return composed("", f"{answer}, resolving within a day")
+        return composed("", "Resolves within a day")
     if "resolving_soon_2d" in reasons:
-        return composed("", f"{answer}, resolving within two days")
+        return composed("", "Resolves within two days")
 
     return BinaryCardCopy("", "", "")
 
@@ -2524,45 +2416,13 @@ def generate_futures_reason(
     # (#4842 — the day rung. Same shape as the week rung below it, one duration
     # shorter; it speaks only for days 0-1, where nothing spoke before.)
     if "resolving_soon_1d" in reasons:
-        if leader_name and leader_probability is not None:
-            if _no_leader_subject:
-                return f"{_subject_name} resolving within a day"
-            pct = _display_pct(leader_probability, rendered_leader_percent)
-            clause = leader_standing_clause(
-                leader_name, pct, verb=_verb, lead_is_visible=_lead_visible
-            )
-            return f"{_subject_name} resolving within a day, {clause}"
         return f"{_subject_name} resolving within a day"
     if "resolving_soon_2d" in reasons:
-        if leader_name and leader_probability is not None:
-            if _no_leader_subject:
-                return f"{_subject_name} resolving within two days"
-            pct = _display_pct(leader_probability, rendered_leader_percent)
-            clause = leader_standing_clause(
-                leader_name, pct, verb=_verb, lead_is_visible=_lead_visible
-            )
-            return f"{_subject_name} resolving within two days, {clause}"
         return f"{_subject_name} resolving within two days"
     if "resolving_soon_7d" in reasons:
-        if leader_name and leader_probability is not None:
-            if _no_leader_subject:
-                return f"{_subject_name} resolving within a week"
-            pct = _display_pct(leader_probability, rendered_leader_percent)
-            clause = leader_standing_clause(
-                leader_name, pct, verb=_verb, lead_is_visible=_lead_visible
-            )
-            return f"{_subject_name} resolving soon, {clause}"
         return f"{_subject_name} resolving within a week"
     if "resolving_soon_30d" in reasons:
-        if leader_name and leader_probability is not None:
-            if _no_leader_subject:
-                return f"{_subject_name} resolves within a month"
-            pct = _display_pct(leader_probability, rendered_leader_percent)
-            clause = leader_standing_clause(
-                leader_name, pct, verb=_verb, lead_is_visible=_lead_visible
-            )
-            return f"{_subject_name} resolves within a month, {clause}"
-        return f"{_subject_name} resolving within a month"
+        return f"{_subject_name} resolves within a month"
 
     # Lifetime move, DATED and DEMOTED (D1 clause a, #4066).
     #
@@ -2618,25 +2478,6 @@ def generate_futures_reason(
     # `...` there is upstream, in the stored name, so trimming our own chop would not
     # have touched it; returning the name AT ALL is the defect. Empty instead, which
     # both clients render as absent (see the note in `compose_binary_card_copy`).
-    if leader_name and leader_probability is not None:
-        if _no_leader_subject:
-            # #6470 — the label cannot be a SUBJECT, but where the venue's own
-            # title said "by <blank>" it can still be a DEADLINE, and the level
-            # clause is the true sentence this rung was always owed. Empty
-            # whenever that word is absent, i.e. every case that reached here
-            # before. A rung of a "by...?" ladder takes it too (#12428).
-            return _deadline
-        pct = _display_pct(leader_probability, rendered_leader_percent)
-        # #6187 — the only leader template whose subject is followed by the
-        # market rather than by a percent, so it takes "in" where the others
-        # simply drop the verb. `leader_standing_clause` deliberately does not
-        # cover this shape: folding two grammars into one helper is how the
-        # sentence would come back reading "Jordan (9%) Which countries will…".
-        _paren = leader_percent_parenthetical(leader_name, pct)
-        if _lead_visible:
-            return f"{leader_name} {_paren} {_verb} {market_name}"
-        return f"{leader_name} {_paren} in {market_name}"
-
     return ""
 
 
@@ -2808,38 +2649,12 @@ def generate_futures_headline(
     # headline is a ranking input and they are captions. The argument is written
     # out once, at the last rung of `compose_binary_card_copy`.)
     if "resolving_soon_7d" in reasons:
-        if leader_name and leader_probability is not None:
-            if _no_leader_subject and market_name:
-                return f"{_short_market_name(market_name)} resolving soon"
-            clause = leader_standing_clause(
-                leader_name,
-                _display_pct(leader_probability, rendered_leader_percent),
-                verb=_verb,
-                lead_is_visible=_lead_visible,
-            )
-            return f"Resolving soon: {clause}"
-        return "Resolving soon"
+        return RESOLVING_WITHIN_WEEK_HEADLINE
 
     if "resolving_soon_30d" in reasons:
-        if leader_name and leader_probability is not None:
-            if _no_leader_subject and market_name:
-                return f"{_short_market_name(market_name)} resolves within a month"
-            # #6187 — the one leader headline that carries the verb WITHOUT a
-            # percent, so dropping the verb alone would leave "MOUZ; resolves
-            # within a month", a subject with nothing said about it. The tie
-            # form states the standing the reader can check instead.
-            if _lead_visible:
-                return f"{leader_name} {_verb}; resolves within a month"
-            pct = _display_pct(leader_probability, rendered_leader_percent)
-            return f"{leader_name} at {pct}%; resolves within a month"
         return RESOLVING_WITHIN_MONTH_HEADLINE
 
-    # Lifetime move — same demotion and same dating rule as
-    # `generate_futures_reason`; see the comment there. #6219 gates this block
-    # for the same reason and in the same place: this generator produced the
-    # string the reader actually read on the NRL card ("Canberra Raiders down
-    # 46.5 points since Feb 19"), so a fix that reached only the `reason` slot
-    # would have left the defect on screen.
+    # Lifetime move — dated baseline (#4066, Call 383): keep only the mover and move.
     since_opening = format_baseline_date(top_surprise_opened_at, now=now)
     if (
         since_opening
@@ -2853,82 +2668,7 @@ def generate_futures_headline(
             return f"{_short_market_name(market_name)} shifted since {since_opening}"
         subject = _side_label(top_surprise_name)
         move = f"{direction} {_points(top_surprise_change)} since {since_opening}"
-        # #6482's rule, arriving on the multi-outcome board. That ship stated
-        # clause (a) of #4066 — "'from opening' is context, never the headline
-        # reason" — and fixed the BINARY card only, because a binary card's
-        # reader-visible slot is `context_summary` and its headline could be
-        # left byte-identical. Here the headline IS the slot the reader reads
-        # (`generate_futures_context_summary` returns it verbatim once the
-        # leader's name already appears in it), so the same defect needed the
-        # same clause in a different place. Measured on production 2026-09-16,
-        # v4612, in the SERVED feed: 'Democratic Party up 15 points since
-        # Feb 19' over a Senate board printing 55/45, and '5 or more up 40
-        # points since Feb 19' over one printing 52/26 — neither number said in
-        # the caption above it. (Those are the board's own percents. The admin
-        # trace reports the pre-normalization 0.545/0.57 for the same two rows,
-        # and quoting THOSE here would restate #6181 in a comment: the percent
-        # this branch prints is the one `_display_pct` takes from the card.)
-        # Feb 19 is the bulk `opening_captured_at` date covering 57,122
-        # outcomes — the day we first saw the row, not a day anything happened
-        # to it.
-        #
-        # Past the horizon the standing goes first and the move keeps its date
-        # behind it; inside it nothing changes and the move still leads. The
-        # move is never dropped, exactly as in `compose_binary_card_copy`.
-        #
-        # The standing is composed through exactly the call the leader terminal
-        # at the bottom of this generator makes, so this rung inherits both of
-        # that terminal's refusals rather than restating them. They work
-        # differently and the difference is load-bearing: `_no_leader_subject`
-        # (#4640) REFUSES — a cumulative ladder rung has no favorite to be, so
-        # the card keeps today's string rather than gaining a false one — while
-        # `_lead_visible` (#6187) merely drops the comparative, so a tied board
-        # says "5 or more at 52%" and never "leads at". Neither can be lost to
-        # a hand-copied f-string here, which is why there isn't one.
-        if _baseline_is_older_than_news(top_surprise_opened_at, now=now) and (
-            leader_name
-            and leader_probability is not None
-            and not _no_leader_subject
-        ):
-            standing = leader_standing_clause(
-                leader_name,
-                _display_pct(leader_probability, rendered_leader_percent),
-                verb=_verb,
-                lead_is_visible=_lead_visible,
-            )
-            # The mover is usually the leader itself (both live specimens), and
-            # then repeating the name would read "Democratic Party leads at
-            # 55%, Democratic Party up 15 points". Elided on a normalized
-            # compare because `_side_label` may have suffixed the subject.
-            if subject.strip().lower() == leader_name.strip().lower():
-                return f"{standing}, {move}"
-            return f"{standing}, {subject} {move}"
         return f"{subject} {move}"
-
-    # (No `multi_source` branch — see `generate_futures_reason`. "Tracked by 2
-    # sources" held the HEADLINE slot on four of the first twenty cards the
-    # morning this shipped.)
-
-    if leader_name and leader_probability is not None:
-        if _no_leader_subject and market_name:
-            # #4056 — this rung returned the title, chopped, with nothing appended:
-            # the question echoed back as its own answer. The card already prints the
-            # title one line up, so the headline slot said nothing twice. Every OTHER
-            # `_short_market_name` call in this module uses the title as the SUBJECT
-            # of a clause that adds a fact ("… odds up 5 points", "… resolving soon");
-            # this one had no clause. Falls through to the empty terminal below, and
-            # from there to `primary_reason` in `routes/feed.py`.
-            #
-            # #6470 — unless the venue's title named a deadline, in which case the
-            # clause this rung was missing exists after all. Still empty for
-            # every name that carried no "by <blank>".
-            return _deadline
-        return leader_standing_clause(
-            leader_name,
-            _display_pct(leader_probability, rendered_leader_percent),
-            verb=_verb,
-            lead_is_visible=_lead_visible,
-        )
 
     return ""
 
@@ -3030,135 +2770,39 @@ def generate_futures_context_summary(
     if "stale_past_resolution" in reasons:
         return ""
 
-    def leader_clause() -> str:
-        if _even_two_way:
-            return ""
-        if _copy_repeats_market_name(leader_name, market_name):
-            return ""
-        # #4640 — the single gate for this generator: every leader sentence it
-        # can emit is composed here, so a ladder rung is refused once. #6187
-        # rides the same gate: one place to drop the comparative, and the
-        # "resolves within a week/month" suffixes below inherit it.
-        #
-        # #6470 rides it too, on the far side: where the label is unnameable but
-        # the venue's title elided a "by", the level clause replaces the silence
-        # and the suffixes append to it ("60% chance by December 31, 2026;
-        # resolves within a month"). Every other unnameable leader is as empty
-        # as it was.
-        if _leader_is_unnameable(leader_name, leader_is_ladder_rung):
-            # #12428 — except on a ladder rung WHERE A WINDOW SPEAKS. The
-            # suffixes are keyed on the market's one stored date, which on a
-            # date ladder is the EARLIEST rung's (#9782), while the level names
-            # the rung the card leads with. "38% chance by June 30, 2027;
-            # resolves within a week" would be two deadlines in one caption, so
-            # there the caption stays the bare window it was.
-            if leader_is_ladder_rung and reasons & _RESOLUTION_WINDOW_CODES:
-                return ""
-            return _deadline_fallback(
-                leader_name,
-                leader_probability,
-                rendered_leader_percent,
-                leader_is_ladder_rung=leader_is_ladder_rung,
-                leader_deadline_preposition=leader_deadline_preposition,
-                ranking_input=False,
-            )
-        if leader_name and leader_probability is not None:
-            return leader_standing_clause(
-                leader_name,
-                _display_pct(leader_probability, rendered_leader_percent),
-                verb=_verb,
-                lead_is_visible=_lead_visible,
-            )
-        return ""
+    _resolving_generic = headline in (
+        "",
+        RESOLVING_WITHIN_WEEK_HEADLINE,
+        RESOLVING_WITHIN_MONTH_HEADLINE,
+    )
+    _headline_is_bare_leader = bool(
+        headline
+        and re.match(r"^(?:.+\s+leads\s+at\s+\d+%|\d+%\s+chance\b.*)$", headline.strip(), re.IGNORECASE)
+    )
+    _headline_echoes = bool(headline) and _copy_repeats_market_name(headline, market_name)
+    _is_lifetime_move = bool(headline and " since " in headline)
 
-    leader = leader_clause()
+    # Strong fresh signals (leader change, intraday movement) take precedence over resolution windows.
+    if (
+        headline
+        and not _resolving_generic
+        and not _headline_is_bare_leader
+        and not _headline_echoes
+        and not _is_lifetime_move
+    ):
+        return headline
 
     if "resolving_soon_1d" in reasons:
-        return (
-            f"{leader}; resolves within a day" if leader else "Resolves within a day"
-        )
+        return "Resolves within a day"
     if "resolving_soon_2d" in reasons:
-        return (
-            f"{leader}; resolves within two days"
-            if leader
-            else "Resolves within two days"
-        )
+        return "Resolves within two days"
     if "resolving_soon_7d" in reasons:
-        return (
-            f"{leader}; resolves within a week"
-            if leader
-            else "Resolves within a week"
-        )
-    # #8127 — TWO headlines mean "the headline chose the 30d rung", not one.
-    # This gate used to admit only `RESOLVING_WITHIN_MONTH_HEADLINE`, which is
-    # that rung's NO-LEADER fallback. Whenever a leader exists,
-    # `generate_futures_headline` returns its own leader form instead, so the
-    # gate missed and this generator fell through to `if headline: return
-    # headline` — echoing the one string in this module that carries the verb
-    # WITHOUT a percent. Production 2026-09-23, 390px, card 19:
-    #
-    #     Flávio Bolsonaro leads          over a board reading 59 / 41 / 1 / <1
-    #
-    # while `reason` for the same card already said "leads at 59%" and the
-    # `Presidents Cup - Winner` card one slot above said "Jackson Koivun leads
-    # at 6%; resolves within a week". The 1d/2d/7d rungs take no headline gate,
-    # which is exactly why only the 30d cards lost the number.
-    #
-    # RECONSTRUCTED, NOT SUFFIX-MATCHED. `leader_name` and `_verb` here are the
-    # same rebound values (`_answering_side_label`, `leader_agreement_verb`) the
-    # headline composed with, so this matches that one branch and nothing else.
-    # A looser "endswith the suffix" test would also admit the
-    # `_no_leader_subject` headline (`"{market} resolves within a month"`,
-    # #6470's deadline-fallback shape), whose copy this ship did not measure and
-    # deliberately leaves byte-identical. The tie form
-    # (`"{leader} at {pct}%; resolves within a month"`, #6187) is left out for
-    # the same reason and loses nothing: it already states the percent, so the
-    # fall-through echoes the string this branch would have built.
-    _headline_is_month_rung = headline == RESOLVING_WITHIN_MONTH_HEADLINE or (
-        bool(leader) and headline == f"{leader_name} {_verb}; resolves within a month"
-    )
-    if "resolving_soon_30d" in reasons and _headline_is_month_rung:
-        return (
-            f"{leader}; resolves within a month"
-            if leader
-            else "Resolves within a month"
-        )
-    # (No `multi_source` clause. The headline it keyed on — `startswith("Tracked
-    # by")` — is no longer emitted, and " across N sources" is the same inventory
-    # count that D91 puts in the source mark by name.)
+        return "Resolves within a week"
+    if "resolving_soon_30d" in reasons:
+        return "Resolves within a month"
 
-    if headline:
-        if _copy_repeats_market_name(headline, market_name):
-            # (No divergence / source-count rungs here either: when the headline
-            # only restates the question, the honest answer is the leader or the
-            # resolution window, never a number about our own rows.)
-            if "resolving_soon_1d" in reasons:
-                return "Resolves within a day"
-            if "resolving_soon_2d" in reasons:
-                return "Resolves within two days"
-            if "resolving_soon_7d" in reasons:
-                return "Resolves within a week"
-            if "resolving_soon_30d" in reasons:
-                return "Resolves within a month"
-            if leader:
-                return leader
-            # #5329 — the last rung, and it has to be NON-EMPTY. Returning ""
-            # here does not suppress the echo, it promotes it: the caption
-            # chain is `firstMeaningful([context_summary, headline, reason,
-            # hook_description])` on both clients, so an empty context summary
-            # hands the same restated question back through the next link.
-            #
-            # Reached when the outcome label was too weak to name (so the
-            # headline used the market as context) AND there is no leader
-            # clause to swap in, because the leader is that same weak label.
-            # One page-one bundle row in eighteen: the reader saw "Russia x
-            # Ukraine ceasefire agreement by...?" and then, directly beneath
-            # it, "Russia x Ukraine ceasefire agreement by... shifted since
-            # May 14".
-            #
-            # Composed from the timestamp, not sliced off the headline: the
-            # name in there has already been through `_short_market_name`, so
-            # a string strip leaves its ellipsis behind.
+    if headline and not _resolving_generic and not _headline_is_bare_leader:
+        if _headline_echoes:
             since_opening = format_baseline_date(top_surprise_opened_at, now=now)
             if (
                 since_opening
@@ -3166,11 +2810,7 @@ def generate_futures_context_summary(
                 and ("major_surprise" in reasons or "moderate_surprise" in reasons)
             ):
                 return f"Shifted since {since_opening}"
-        if leader and len(headline) < 80:
-            lower_headline = headline.lower()
-            lower_leader = leader_name.lower() if leader_name else ""
-            if lower_leader and lower_leader not in lower_headline:
-                return f"{headline}; {leader}"
+            return ""
         return headline
 
-    return leader
+    return ""
