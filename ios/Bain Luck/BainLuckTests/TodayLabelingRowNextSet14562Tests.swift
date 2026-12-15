@@ -12,7 +12,7 @@ final class TodayLabelingRowNextSet14562Tests: XCTestCase {
         width: CGFloat = 390,
         height: CGFloat = 120
     ) throws -> (UIImage, String) {
-        let host = UIHostingController(rootView: view)
+        let host = hostForMeasurement(view, at: .large)
         let frame = CGRect(x: 0, y: 0, width: width, height: height)
         host.view.frame = frame
 
