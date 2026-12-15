@@ -115,7 +115,7 @@ describe("#14562 guide shows choices and live count left for the active card", (
                 market_id: 901,
                 title: "Meadowlark Owls title odds?",
                 category: "Sports",
-                date_line: "Dec 15, 2026",
+                date_line: "Season Finals",
                 outcomes: ["Yes", "No"],
                 rules_note: "Market settles after finals.",
                 what_to_check: ["Check wording."],
