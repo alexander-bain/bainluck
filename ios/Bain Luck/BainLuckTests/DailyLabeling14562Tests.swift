@@ -1326,6 +1326,314 @@ final class DailyLabeling14562Tests: XCTestCase {
     }
 
 
+    func testCall371Item3IntroShowsOncePerSetAndReopensFromHowToAnswer() throws {
+        let suiteName = "DailyLabelingIntro371Tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let exportDir = "/tmp/bf-call371-item3-renders"
+        let shouldExport = FileManager.default.fileExists(atPath: "\(exportDir)/.capture-after")
+
+        func ocrText(_ image: UIImage) throws -> String {
+            let cg = try XCTUnwrap(image.cgImage)
+            let req = VNRecognizeTextRequest()
+            req.recognitionLevel = .accurate
+            req.usesLanguageCorrection = false
+            try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
+            return (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+        }
+
+        let auth = AuthManager(restoreOnInit: false)
+        auth.setAuthenticatedUserForTest14562(
+            AuthUser(id: 903, email: "helper@example.com", displayName: "Listed Helper", photoUrl: nil, onboardingCompleted: true, createdAt: nil),
+            accessLevel: "labeler"
+        )
+        let base = Self.sampleBatchDetail(itemCount: 2, title: "Discover cards")
+        let freshDetail = UnifiedBatchDetailResponse14562(
+            batchId: base.batchId,
+            surface: base.surface,
+            questionKind: base.questionKind,
+            title: base.title,
+            shortLabel: base.shortLabel,
+            intro: base.intro,
+            instructions: base.instructions,
+            choices: [
+                LabelChoiceSpec14562(value: "keep", label: "Keep", hint: "Good as it is."),
+                LabelChoiceSpec14562(value: "fix", label: "Fix", hint: "Good subject, wrong words."),
+                LabelChoiceSpec14562(value: "drop", label: "Drop", hint: "Wrong or broken."),
+            ],
+            examples: [], // Call 369 sets carry no practice cards and still get the intro screen
+            totalItems: 2,
+            alreadyCompleted: 0,
+            checkScore: nil,
+            dailyStreak: 0,
+            flaggedResolvedCount: 0,
+            flaggedResolvedMessage: nil,
+            items: base.items
+        )
+
+        // 1. Fresh set, never seen by user 903 -> intro screen shows with prompt, choices + lines, card count.
+        XCTAssertTrue(DailyLabelingIntroGate371.shouldShowAutomatically(detail: freshDetail, userId: 903, defaults: defaults))
+        let introView = DailyLabelingView14562(
+            viewModelForTest: DailyLabelingViewModel14562(
+                preloadedDetail: freshDetail,
+                batches: Self.sampleBatchList(remaining: 2).batches
+            ),
+            introDefaultsForTest: defaults
+        )
+        .environmentObject(auth)
+        .frame(width: 390)
+        .background(Color.pageBackground)
+
+        let introImg = renderAt390(root: introView, style: .light, dynamicTypeSize: .large, height: 844)
+        let introText = try ocrText(introImg)
+        for expected in [
+            "Should a casual fan see this card on Discover today?",
+            "Keep cards that are clear, timely, and accurate.",
+            "Fix cards with confusing text or minor wording issues.",
+            "2 cards",
+            "Keep", "Good as it is.",
+            "Fix", "Good subject, wrong words.",
+            "Drop", "Wrong or broken.",
+            "Start cards",
+        ] {
+            XCTAssertTrue(introText.contains(expected), "Intro screen missing '\(expected)': \(introText)")
+        }
+        XCTAssertFalse(introText.contains("Nuggets 62% favorite on the road"), "Card 1 must wait behind Start cards: \(introText)")
+
+        // 2. Marking seen suppresses auto-intro for (user 903, same batchId), shows Card 1 + "How to answer" link.
+        DailyLabelingIntroGate371.markSeen(userId: 903, batchId: freshDetail.batchId, defaults: defaults)
+        XCTAssertFalse(DailyLabelingIntroGate371.shouldShowAutomatically(detail: freshDetail, userId: 903, defaults: defaults))
+        // Other person OR other batch still sees intro once.
+        XCTAssertTrue(DailyLabelingIntroGate371.shouldShowAutomatically(detail: freshDetail, userId: 904, defaults: defaults))
+        let otherBatch = UnifiedBatchDetailResponse14562(
+            batchId: "other-batch-371",
+            surface: freshDetail.surface,
+            questionKind: freshDetail.questionKind,
+            title: freshDetail.title,
+            shortLabel: freshDetail.shortLabel,
+            intro: freshDetail.intro,
+            instructions: [],
+            choices: freshDetail.choices,
+            examples: [],
+            totalItems: 2,
+            alreadyCompleted: 0,
+            checkScore: nil,
+            dailyStreak: 0,
+            flaggedResolvedCount: 0,
+            flaggedResolvedMessage: nil,
+            items: freshDetail.items
+        )
+        XCTAssertTrue(DailyLabelingIntroGate371.shouldShowAutomatically(detail: otherBatch, userId: 903, defaults: defaults))
+
+        let cardView = DailyLabelingView14562(
+            viewModelForTest: DailyLabelingViewModel14562(
+                preloadedDetail: freshDetail,
+                batches: Self.sampleBatchList(remaining: 2).batches
+            ),
+            introDefaultsForTest: defaults
+        )
+        .environmentObject(auth)
+        .frame(width: 390)
+        .background(Color.pageBackground)
+
+        let cardImg = renderAt390(root: cardView, style: .light, dynamicTypeSize: .large, height: 844)
+        let cardText = try ocrText(cardImg)
+        XCTAssertTrue(cardText.contains("Nuggets 62% favorite on the road"), "Expected Card 1 after intro seen: \(cardText)")
+        XCTAssertTrue(cardText.contains("How to answer"), "Expected 'How to answer' link on card: \(cardText)")
+        XCTAssertFalse(cardText.contains("0 worked examples"), "Call 369 empty-examples set must not show 0 worked examples: \(cardText)")
+
+        // 3. Reopening via "How to answer" displays intro with "Back to card".
+        let reopenedView = DailyLabelingView14562(
+            viewModelForTest: DailyLabelingViewModel14562(
+                preloadedDetail: freshDetail,
+                batches: Self.sampleBatchList(remaining: 2).batches
+            ),
+            introDefaultsForTest: defaults,
+            showIntroForTest: true
+        )
+        .environmentObject(auth)
+        .frame(width: 390)
+        .background(Color.pageBackground)
+        let reopenedText = try ocrText(renderAt390(root: reopenedView, style: .light, dynamicTypeSize: .large, height: 844))
+        XCTAssertTrue(reopenedText.contains("Back to card"), "Reopened intro should offer Back to card: \(reopenedText)")
+
+        if shouldExport {
+            try FileManager.default.createDirectory(atPath: exportDir, withIntermediateDirectories: true)
+            try XCTUnwrap(introImg.pngData()).write(to: URL(fileURLWithPath: "\(exportDir)/after-intro-item3-390.png"))
+            try XCTUnwrap(cardImg.pngData()).write(to: URL(fileURLWithPath: "\(exportDir)/after-card-link-item3-390.png"))
+        }
+    }
+
+    func testCall371Item4AndCall373Part3EndScreenOrderUsedForSavedAndNextWaitingSet() async throws {
+        let exportDir = "/tmp/bf-call371-item4-renders"
+        let shouldExport = FileManager.default.fileExists(atPath: "\(exportDir)/.capture-after")
+
+        // 1. Decode optional `used_for` when supplied and allow omission cleanly.
+        let listJSON = """
+        {
+          "grader": "helper",
+          "daily_streak": 4,
+          "batches": [
+            {
+              "batch_id": "label-triage-daily-2026-12-04",
+              "surface": "label_triage",
+              "question_kind": "keep_fix_drop",
+              "title": "Discover cards",
+              "short_label": "Today's set",
+              "intro": "Check cards.",
+              "example_count": 0,
+              "total_items": 5,
+              "completed_count": 5,
+              "used_for": "Trains which market cards appear at the top of Discover."
+            }
+          ]
+        }
+        """
+        let dec = JSONDecoder()
+        dec.keyDecodingStrategy = .convertFromSnakeCase
+        let decodedList = try dec.decode(UnifiedBatchListResponse14562.self, from: Data(listJSON.utf8))
+        XCTAssertEqual(decodedList.batches.first?.usedFor, "Trains which market cards appear at the top of Discover.")
+
+        let auth = AuthManager(restoreOnInit: false)
+        auth.setAuthenticatedUserForTest14562(
+            AuthUser(id: 903, email: "helper@example.com", displayName: "Listed Helper", photoUrl: nil, onboardingCompleted: true, createdAt: nil),
+            accessLevel: "labeler"
+        )
+
+        let baseDone = Self.sampleBatchDetail(itemCount: 0, title: "Discover cards")
+        let doneWithUsedFor = UnifiedBatchDetailResponse14562(
+            batchId: baseDone.batchId,
+            surface: baseDone.surface,
+            questionKind: baseDone.questionKind,
+            title: baseDone.title,
+            shortLabel: baseDone.shortLabel,
+            intro: baseDone.intro,
+            instructions: baseDone.instructions,
+            choices: baseDone.choices,
+            examples: baseDone.examples,
+            totalItems: baseDone.totalItems,
+            alreadyCompleted: baseDone.alreadyCompleted,
+            checkScore: baseDone.checkScore,
+            dailyStreak: baseDone.dailyStreak,
+            flaggedResolvedCount: baseDone.flaggedResolvedCount,
+            flaggedResolvedMessage: "1 card you flagged was changed this week",
+            items: [],
+            usedFor: "Trains which market cards appear at the top of Discover."
+        )
+        let nextWaiting = UnifiedBatchSummaryOption14562(
+            batchId: "label-rodeo-v1",
+            surface: "rodeo",
+            questionKind: "keep_fix_drop",
+            title: "Rodeo cards",
+            shortLabel: "Rodeo",
+            intro: "Check Rodeo picks.",
+            exampleCount: 0,
+            totalItems: 10,
+            completedCount: 3
+        )
+
+        func recognizeObservations(_ image: UIImage) throws -> [(text: String, box: CGRect)] {
+            let cg = try XCTUnwrap(image.cgImage)
+            let req = VNRecognizeTextRequest()
+            req.recognitionLevel = .accurate
+            req.usesLanguageCorrection = false
+            try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
+            return (req.results ?? []).compactMap { obs in
+                guard let top = obs.topCandidates(1).first?.string else { return nil }
+                return (top, obs.boundingBox)
+            }
+        }
+
+        let view = DailyLabelingView14562(
+            viewModelForTest: DailyLabelingViewModel14562(
+                preloadedDetail: doneWithUsedFor,
+                batches: Self.sampleBatchList(remaining: 0).batches + [nextWaiting]
+            )
+        )
+        .environmentObject(auth)
+        .frame(width: 390)
+        .background(Color.pageBackground)
+
+        let image = renderAt390(root: view, style: .light, dynamicTypeSize: .large, height: 844)
+        let obs = try recognizeObservations(image)
+        let joined = obs.map(\.text).joined(separator: " ")
+
+        XCTAssertFalse(joined.contains("Saved under owner"), "Old saved line leaked: \(joined)")
+        XCTAssertFalse(joined.contains("separate helper pool"), "Old saved line leaked: \(joined)")
+
+        func midY(containing needle: String, below upperY: CGFloat = 1.0) throws -> CGFloat {
+            let match = try XCTUnwrap(
+                obs.first(where: { $0.box.midY < upperY && $0.text.contains(needle) }),
+                "Missing '\(needle)' below \(upperY) in end screen: \(obs.map(\.text))"
+            )
+            return match.box.midY
+        }
+
+        // Strict Call 371 item 4 + Call 373 part 3 vertical order (higher Vision midY = higher on screen).
+        let yAnswered = try midY(containing: "You answered 5 of 5 cards.")
+        let yChecks = try midY(containing: "Hidden test cards: 2 of 2 right.", below: yAnswered)
+        let yUsedFor = try midY(containing: "Trains which market cards", below: yAnswered)
+        let yFlags = try midY(containing: "Flags that changed a card:", below: yAnswered)
+        let ySaved = try midY(containing: "Saved.", below: yAnswered)
+        let yNext = try midY(containing: "Next waiting set: Rodeo (7 left)", below: yAnswered)
+
+        XCTAssertGreaterThan(yAnswered, yChecks)
+        XCTAssertGreaterThan(yChecks, yUsedFor)
+        XCTAssertGreaterThan(yUsedFor, yFlags)
+        XCTAssertGreaterThan(yFlags, ySaved)
+        XCTAssertGreaterThan(ySaved, yNext)
+
+        // 2. When `used_for` is absent, show non-blank plain-words fallback; omit next button when no waiting set remains.
+        let fallbackView = DailyLabelingView14562(
+            viewModelForTest: DailyLabelingViewModel14562(
+                preloadedDetail: Self.sampleBatchDetail(itemCount: 0, title: "Discover cards"),
+                batches: Self.sampleBatchList(remaining: 0).batches
+            )
+        )
+        .environmentObject(auth)
+        .frame(width: 390)
+        .background(Color.pageBackground)
+
+        let fallbackJoined = try recognizeObservations(
+            renderAt390(root: fallbackView, style: .light, dynamicTypeSize: .large, height: 844)
+        ).map(\.text).joined(separator: " ")
+        XCTAssertTrue(fallbackJoined.contains("This set does not yet list what it is used for."), "Expected non-blank fallback when used_for is absent: \(fallbackJoined)")
+        XCTAssertFalse(fallbackJoined.contains("Next waiting set:"), "Next waiting set button must not show when no waiting set exists: \(fallbackJoined)")
+
+        // 3. Selecting the next waiting set switches to it cleanly.
+        var selectedBatches: [String] = []
+        let switchVM = DailyLabelingViewModel14562(
+            fetchBatchesHandler: {
+                UnifiedBatchListResponse14562(
+                    grader: "helper",
+                    allowedCategories: nil,
+                    dailyStreak: 4,
+                    flaggedResolvedCount: 0,
+                    flaggedResolvedMessage: nil,
+                    dailyStatusMessage: nil,
+                    batches: Self.sampleBatchList(remaining: 0).batches + [nextWaiting]
+                )
+            },
+            fetchBatchDetailHandler: { batchId in
+                selectedBatches.append(batchId)
+                return batchId == nextWaiting.batchId
+                    ? Self.sampleBatchDetail(itemCount: 1, batchId: nextWaiting.batchId, title: "Rodeo cards")
+                    : doneWithUsedFor
+            }
+        )
+        try await switchVM.selectBatch(nextWaiting.batchId)
+        XCTAssertEqual(selectedBatches, [nextWaiting.batchId])
+        XCTAssertEqual(switchVM.selectedBatchId, nextWaiting.batchId)
+        XCTAssertEqual(switchVM.remainingCount, 1)
+
+        if shouldExport {
+            try FileManager.default.createDirectory(atPath: exportDir, withIntermediateDirectories: true)
+            try XCTUnwrap(image.pngData()).write(to: URL(fileURLWithPath: "\(exportDir)/after-end-screen-390.png"))
+        }
+    }
+
+
     // MARK: - Helpers
 
     private func renderAt390<V: View>(
@@ -1880,5 +2188,122 @@ final class DailyLabeling14562Tests: XCTestCase {
         XCTAssertTrue(joined.contains("No"), "Missing No button: \(joined)")
         XCTAssertFalse(joined.contains("Shareable"), "Drew set-level Shareable instead of card choices: \(joined)")
         XCTAssertFalse(joined.contains("Neither"), "Drew set-level Neither instead of card choices: \(joined)")
+    }
+
+    func test14562WorkedExamplesDisclosureShowsAllFiveExamplesPromisedByHeader() throws {
+        let auth = AuthManager(restoreOnInit: false)
+        auth.setAuthenticatedUserForTest14562(
+            AuthUser(
+                id: 906,
+                email: "helper@example.com",
+                displayName: "Listed Helper",
+                photoUrl: nil,
+                onboardingCompleted: true,
+                createdAt: nil
+            ),
+            accessLevel: "labeler"
+        )
+
+        let exampleSpecs: [(key: String, title: String, answer: String, explanation: String)] = [
+            ("ex-1", "Example Alpha", "keep", "Clear milestone with clean wording."),
+            ("ex-2", "Example Bravo", "fix", "Good match with truncated headline."),
+            ("ex-3", "Example Charlie", "drop", "Duplicate threshold filler card."),
+            ("ex-4", "Example Delta", "keep", "Broad interest with balanced odds."),
+            ("ex-5", "Example Echo", "fix", "Needs clearer date line for readers."),
+        ]
+
+        let examples = exampleSpecs.map { spec in
+            UnifiedLabelExample14562(
+                itemKey: spec.key,
+                kind: "keep_fix_drop",
+                prompt: "Keep, fix, or drop?",
+                card: UnifiedCardPayload14562(
+                    marketId: nil,
+                    title: spec.title,
+                    headline: nil,
+                    source: nil,
+                    category: "Sports",
+                    dateLine: "Dec 12",
+                    layout: "binary",
+                    previewRows: [
+                        ReaderCardRow14562(label: "Yes", percent: 60, displayValue: nil),
+                        ReaderCardRow14562(label: "No", percent: 40, displayValue: nil),
+                    ],
+                    footerNote: nil,
+                    probabilityText: nil,
+                    outcomes: nil,
+                    rulesNote: nil,
+                    claimText: nil,
+                    issueContext: nil,
+                    contextLine: nil,
+                    cardA: nil,
+                    cardB: nil,
+                    whatToCheck: nil
+                ),
+                correctAnswer: spec.answer,
+                ruleTip: "Tip",
+                explanation: spec.explanation
+            )
+        }
+
+        let base = Self.sampleBatchDetail(itemCount: 1, title: "Discover cards")
+        let detail5 = UnifiedBatchDetailResponse14562(
+            batchId: base.batchId,
+            surface: base.surface,
+            questionKind: base.questionKind,
+            title: base.title,
+            shortLabel: base.shortLabel,
+            intro: base.intro,
+            instructions: ["Check headline clarity first."],
+            choices: base.choices,
+            examples: examples,
+            totalItems: base.totalItems,
+            alreadyCompleted: 0,
+            checkScore: nil,
+            dailyStreak: nil,
+            flaggedResolvedCount: 0,
+            flaggedResolvedMessage: nil,
+            items: base.items
+        )
+
+        let summary = UnifiedBatchSummaryOption14562(
+            batchId: detail5.batchId,
+            surface: detail5.surface,
+            questionKind: detail5.questionKind,
+            title: detail5.title,
+            shortLabel: detail5.shortLabel,
+            intro: detail5.intro,
+            exampleCount: examples.count,
+            totalItems: detail5.totalItems,
+            completedCount: 0
+        )
+
+        let vm = DailyLabelingViewModel14562(preloadedDetail: detail5, batches: [summary])
+        vm.showExamples = true
+
+        let view = NavigationStack {
+            DailyLabelingView14562(viewModelForTest: vm, showIntroForTest: false)
+                .environmentObject(auth)
+        }
+        let image = renderAt390(root: view, style: .light, dynamicTypeSize: .large, height: 1120)
+        if FileManager.default.fileExists(atPath: "/tmp/bf-14562-examples-renders/.capture"),
+           let png = image.pngData()
+        {
+            let target = ProcessInfo.processInfo.environment["BF_14562_EXAMPLES_OUT"]
+                ?? "/tmp/bf-14562-examples-renders/after-five-examples-390.png"
+            try png.write(to: URL(fileURLWithPath: target))
+        }
+
+        let cg = try XCTUnwrap(image.cgImage)
+        let req = VNRecognizeTextRequest()
+        req.recognitionLevel = .accurate
+        req.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
+        let joined = (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+
+        XCTAssertTrue(joined.contains("5 worked examples"), "Expected header promising 5 worked examples: \(joined)")
+        for spec in exampleSpecs {
+            XCTAssertTrue(joined.contains(spec.title), "Missing \(spec.title) when 5 worked examples promised: \(joined)")
+        }
     }
 }

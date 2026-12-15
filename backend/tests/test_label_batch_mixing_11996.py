@@ -734,6 +734,45 @@ def test_call372_all_batches_never_emit_empty_or_placeholder_cards() -> None:
         _assert_item_has_words(daily_spec["batch_id"], item)
 
 
+def test_call371_every_batch_declares_used_for_and_has_no_market_repeats_within_12_cards() -> None:
+    """Call 371 item 5: walk every set in UNIFIED_LABEL_BATCHES for `used_for` and 12-card market spacing."""
+    from app.utils.label_batch_mixing import (
+        find_market_repeat_conflicts,
+    )
+    from app.utils.unified_labeling import build_batch_payload, list_batches_payload
+
+    picker = {b["batch_id"]: b for b in list_batches_payload()}
+    assert set(picker) == set(UNIFIED_LABEL_BATCHES)
+
+    for batch_id, spec in UNIFIED_LABEL_BATCHES.items():
+        used_for = str(spec.get("used_for") or "").strip()
+        assert used_for, f"{batch_id} must define non-empty `used_for`"
+        assert used_for[0].isupper() and used_for.endswith("."), (
+            f"{batch_id} `used_for` should be one plain sentence: {used_for!r}"
+        )
+        assert picker[batch_id]["used_for"] == used_for
+
+        payload = build_batch_payload(batch_id)
+        assert payload["used_for"] == used_for
+        assert used_for.startswith("Your "), f"{batch_id} `used_for` should use second person: {used_for!r}"
+        low_used = used_for.lower()
+        for jargon in ("benchmarks", "captured feeds", "card ranker", "sharpens", "teaches", "trains", "automated"):
+            assert jargon not in low_used, f"{batch_id} `used_for` has jargon {jargon!r}: {used_for!r}"
+        if batch_id == "label-rodeo-pair-v1":
+            assert "—" not in str(payload.get("intro") or "")
+
+        conflicts = find_market_repeat_conflicts(payload["items"])
+        if spec.get("allow_market_repeats"):
+            intro_low = str(payload.get("intro") or "").lower()
+            assert "twice" in intro_low or "same market" in intro_low or "repeat" in intro_low, (
+                f"{batch_id} repeats markets within 12 cards without disclosing it in `intro`"
+            )
+        else:
+            assert conflicts == [], (
+                f"{batch_id} shows the same market twice within 12 cards: {conflicts}"
+            )
+
+
 def test_call372_drops_zero_width_punctuation_multi_token_and_empty_examples() -> None:
     """Checker walk follow-up: U+200B, punctuation-only, stacked tokens, and empty examples drop."""
     from app.utils.unified_labeling import build_batch_payload, is_placeholder_card_text
@@ -759,3 +798,114 @@ def test_call372_drops_zero_width_punctuation_multi_token_and_empty_examples() -
     payload = build_batch_payload("label-triage-v1", spec_override=base_spec)
     assert [it["item_key"] for it in payload["items"]] == ["real"]
     assert [ex["item_key"] for ex in payload["examples"]] == ["ex-good"]
+
+
+def test_call377_item5_rejects_placeholder_words_and_unicode_fillers_across_23_cases() -> None:
+    """Call 377 item 5: 13 blank/placeholder subjects rejected, 10 real subjects kept."""
+    from app.utils.unified_labeling import build_batch_payload, is_placeholder_card_text
+
+    blank_or_placeholder = (
+        "",
+        "   \t\n ",
+        "<empty>",
+        "<tbd> <na>",
+        "\u200b\u200c\ufeff",
+        "\u115f\u1160\u3164\uffa0",
+        "... — ?!",
+        "TBD",
+        "  tba! ",
+        "(N/A)",
+        "None",
+        "Lorem ipsum",
+        "<draft> untitled.",
+    )
+    real_subjects = (
+        "TBD vs Riverton",
+        "None of the above teams",
+        "Untitled Harbor Cup",
+        "서울 마라톤 우승",
+        "7",
+        "Game 7",
+        "Harbor Falcons win 2026 Cup",
+        "Will <team> reach the finals?",
+        "Élan",
+        "Northside transit opens on time",
+    )
+    assert len(blank_or_placeholder) == 13
+    assert len(real_subjects) == 10
+
+    for text in blank_or_placeholder:
+        assert is_placeholder_card_text(text), f"expected blank/placeholder refusal for {text!r}"
+    for text in real_subjects:
+        assert not is_placeholder_card_text(text), f"expected real subject kept for {text!r}"
+
+    base_spec = dict(UNIFIED_LABEL_BATCHES["label-triage-v1"])
+    base_spec["planted_items"] = []
+    base_spec["known_clean_items"] = []
+    base_spec["real_items"] = [
+        {"item_key": "bad-tbd", "card": {"title": "TBD", "headline": None, "category": "Sports"}},
+        {"item_key": "bad-filler", "card": {"title": "\u3164", "headline": "\u115f", "category": "Sports"}},
+        {"item_key": "good-tbd-vs", "card": {"title": "TBD vs Riverton", "headline": None, "category": "Sports"}},
+        {"item_key": "good-korean", "card": {"title": "서울 마라톤 우승", "headline": None, "category": "Sports"}},
+    ]
+    payload = build_batch_payload("label-triage-v1", spec_override=base_spec)
+    assert [it["item_key"] for it in payload["items"]] == ["good-tbd-vs", "good-korean"]
+
+
+def test_call371_thin_pool_drops_unspaceable_repeats_and_spaces_sequential_sets() -> None:
+    """Call 371 item 5 review: un-spaceable thin-pool repeats drop; sequential sets enforce spacing."""
+    from app.utils.label_batch_mixing import (
+        find_market_repeat_conflicts,
+        separate_market_repeats,
+    )
+    from app.utils.unified_labeling import build_batch_payload, list_batches_payload
+
+    # 1. Two-card same-market pool drops the later repeat.
+    two = [
+        {"item_key": "futures:880001:a", "card": {"title": "Northside rail first", "market_id": 880001}},
+        {"item_key": "futures:880001:b", "card": {"title": "Northside rail second", "market_id": 880001}},
+    ]
+    spaced_two = separate_market_repeats(two, keep_first_fixed=False)
+    assert [it["item_key"] for it in spaced_two] == ["futures:880001:a"]
+    assert find_market_repeat_conflicts(spaced_two) == []
+
+    # 2. Thin pool: 8 cards across 4 markets cannot sit 12 apart; the 4 repeats drop.
+    thin_eight = [
+        {
+            "item_key": f"m:{m_idx}:{slot}",
+            "card": {"title": f"Fictional cup outcome {m_idx} variant {slot}"},
+            "_market_keys": [f"mid:{890000 + m_idx}"],
+        }
+        for slot in (1, 2)
+        for m_idx in range(4)
+    ]
+    spaced_thin = separate_market_repeats(thin_eight, keep_first_fixed=False)
+    assert len(spaced_thin) == 4
+    assert find_market_repeat_conflicts(spaced_thin) == []
+
+    # 3. Sequential custom batch enforces spacing in build_batch_payload and strips _market_keys.
+    seq_spec = {
+        "batch_id": "label-seq-test-v1",
+        "surface": "label_triage",
+        "question_kind": "keep_fix_drop",
+        "title": "Sequential check",
+        "short_label": "Sequential",
+        "used_for": "Your answers check card spacing.",
+        "intro": "Pick keep, fix, or drop.",
+        "instructions": ["Pick one."],
+        "choices": [{"value": "keep", "label": "Keep", "hint": "Good"}],
+        "custom_mixer": "sequential",
+        "skip_category_filter": True,
+        "real_items": thin_eight,
+        "planted_items": [],
+        "known_clean_items": [],
+    }
+    payload = build_batch_payload("label-seq-test-v1", spec_override=seq_spec)
+    assert len(payload["items"]) == 4
+    assert payload["total_items"] == 4
+    assert all("_market_keys" not in it for it in payload["items"])
+    assert find_market_repeat_conflicts(payload["items"]) == []
+
+    picker_row = list_batches_payload(extra_specs=[seq_spec])[0]
+    assert picker_row["total_items"] == 4
+    assert picker_row["used_for"] == "Your answers check card spacing."

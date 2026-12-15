@@ -9,6 +9,9 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
+import ContainerGradeAnswerPanel, {
+  useScrollTopOnCardChange,
+} from "@/components/ranking/ContainerGradeAnswerPanel";
 import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import setsV2DeckRaw from "@/data/fun_scout_blind_40_deck_v2_2026_11_23.json";
 import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
@@ -86,6 +89,7 @@ function SetsV2DeckSession() {
   const cards = SETS_V2_DECK.cards;
 
   const [index, setIndex] = useState(0);
+  useScrollTopOnCardChange(index);
   const [grades, setGrades] = useState<Record<string, ContainerGradeEntry>>({});
   const [noteInput, setNoteInput] = useState("");
   const [saving, setSaving] = useState(false);
@@ -309,7 +313,7 @@ function SetsV2DeckSession() {
           </section>
         )}
 
-        <section className="rounded-xl border border-surface-border bg-surface-card p-3.5 space-y-2.5">
+        <section className="rounded-xl border border-surface-border bg-surface-card p-3">
           <div className="flex items-center justify-between text-xs text-text-muted">
             <span>
               Current grade:{" "}
@@ -336,43 +340,6 @@ function SetsV2DeckSession() {
               </button>
             </div>
           </div>
-
-          <input
-            type="text"
-            value={noteInput}
-            onChange={(e) => setNoteInput(e.target.value)}
-            maxLength={300}
-            placeholder="Note (optional: what to fix or why drop)"
-            className="w-full rounded-lg border border-surface-border bg-surface-base px-3 py-2 text-xs text-text-primary placeholder:text-text-muted"
-          />
-
-          {cardLacksWords && (
-            <p className="text-xs font-medium text-accent-danger">
-              This card has no usable words and cannot be graded.
-            </p>
-          )}
-          <div className="grid grid-cols-3 gap-2">
-            {(["Keep", "Fix", "Drop"] as const).map((option) => {
-              const selected = grades[currentCard.card_id]?.grade === option;
-              return (
-                <button
-                  key={option}
-                  type="button"
-                  disabled={saving || cardLacksWords}
-                  onClick={() => void submitGrade(option)}
-                  className={`rounded-lg border py-2.5 text-sm font-bold disabled:opacity-50 ${
-                    selected
-                      ? "border-accent-brand bg-accent-brand text-text-inverse"
-                      : "border-surface-border bg-surface-elevated text-text-primary hover:border-accent-brand"
-                  }`}
-                >
-                  {option}
-                </button>
-              );
-            })}
-          </div>
-          {statusMsg && <p className="text-xs font-medium text-accent-live">{statusMsg}</p>}
-          {errorMsg && <p className="text-xs font-medium text-accent-danger">{errorMsg}</p>}
         </section>
 
         <article className="rounded-xl border border-surface-border bg-surface-card p-4 space-y-3">
@@ -399,6 +366,20 @@ function SetsV2DeckSession() {
             ))}
           </ul>
         </article>
+
+        <ContainerGradeAnswerPanel
+          currentGrade={grades[currentCard.card_id]?.grade}
+          noteInput={noteInput}
+          onNoteChange={setNoteInput}
+          saving={saving}
+          answersDisabled={cardLacksWords}
+          noWordsMessage={
+            cardLacksWords ? "This card has no usable words and cannot be graded." : null
+          }
+          onSubmit={(option) => void submitGrade(option)}
+          statusMsg={statusMsg}
+          errorMsg={errorMsg}
+        />
       </div>
     </main>
   );

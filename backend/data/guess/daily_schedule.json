@@ -8185,17 +8185,17 @@
             "id": "m1",
             "kind": "four",
             "topic": "Stars",
-            "emoji": "🎄",
-            "prompt": "José Feliciano’s Feliz Navidad makes the U.S. Hot 100 top ten for the week of January 2, 2027",
-            "short": "Feliz Navidad in the top ten",
-            "context": "The date printed on the chart is a Saturday. It uses the earlier week, from Friday through Thursday.",
+            "emoji": "🎬",
+            "prompt": "The Batman Part II misses the February 18, 2028 deadline for a wide U.S. release",
+            "short": "The Batman Part II misses its U.S. deadline",
+            "context": "It has until the end of that day, Eastern time, to open widely in theaters or on streaming. A festival debut alone won’t do.",
             "extras": [
-              "🎸",
-              "📻"
+              "📅",
+              "🍿"
             ],
             "source": {
-              "market_id": 75136990,
-              "outcome_name": "Feliz Navidad - José Feliciano"
+              "market_id": 56775489,
+              "outcome_name": "Yes"
             },
             "answer_slot": 1
           },
@@ -8491,37 +8491,37 @@
           {
             "id": "sm2",
             "kind": "leader",
-            "topic": "Stars",
-            "emoji": "🎬",
-            "prompt": "Who is most likely to play Britney Spears in Jon M. Chu’s film about her life?",
-            "short": "Britney Spears on screen",
-            "context": "The cutoff is 10 a.m. Eastern on January 1, 2031. An official casting counts even if two actors share the role.",
-            "market_id": 108257,
+            "topic": "Sports",
+            "emoji": "🏀",
+            "prompt": "Which of these teams is most likely to make the NBA’s 2026-27 Western Conference play-in?",
+            "short": "A spot in the NBA West play-in",
+            "context": "A team on the NBA’s official list of qualifiers counts even if it loses every play-in game.",
+            "market_id": 52755709,
             "independent": true,
             "options": [
               {
-                "outcome_name": "Olivia Holt",
-                "label": "Olivia Holt",
-                "short": "Olivia Holt",
-                "emoji": "🎬"
+                "outcome_name": "Portland",
+                "label": "Portland",
+                "short": "Portland",
+                "emoji": "🏀"
               },
               {
-                "outcome_name": "Addison Rae",
-                "label": "Addison Rae",
-                "short": "Addison Rae",
-                "emoji": "🎬"
+                "outcome_name": "Oklahoma City",
+                "label": "Oklahoma City",
+                "short": "Oklahoma City",
+                "emoji": "🏀"
               },
               {
-                "outcome_name": "Millie Bobby Brown",
-                "label": "Millie Bobby Brown",
-                "short": "Millie Bobby Brown",
-                "emoji": "🎬"
+                "outcome_name": "Memphis",
+                "label": "Memphis",
+                "short": "Memphis",
+                "emoji": "🏀"
               },
               {
-                "outcome_name": "Chloë Grace Moretz",
-                "label": "Chloë Grace Moretz",
-                "short": "Chloë Grace Moretz",
-                "emoji": "🎬"
+                "outcome_name": "Minnesota",
+                "label": "Minnesota",
+                "short": "Minnesota",
+                "emoji": "🏀"
               }
             ]
           }
