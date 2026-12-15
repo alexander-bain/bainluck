@@ -44,6 +44,17 @@ nonisolated enum MyStuffLandingLayout13770 {
     }
 }
 
+private struct MyStuffGroupedRowKey15829: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var myStuffGroupedRow15829: Bool {
+        get { self[MyStuffGroupedRowKey15829.self] }
+        set { self[MyStuffGroupedRowKey15829.self] = newValue }
+    }
+}
+
 struct MyStuffLandingView295A: View {
     @ObservedObject var landingVM: MyStuffLandingViewModel295A
     @Binding var path: NavigationPath
@@ -303,7 +314,8 @@ private struct MyStuffLandingBody295A: View {
                         count: landingVM.liveEvents.count,
                         identifier: "myStuff295A.section.liveNow",
                         items: landingVM.liveEvents.map(\.self),
-                        id: \.event.id
+                        id: \.event.id,
+                        groupedSingleColumn: true
                     ) { pair in
                         eventCardButton(pair.event, awayVerified: pair.awayVerified)
                     }
@@ -322,7 +334,8 @@ private struct MyStuffLandingBody295A: View {
                         count: nextEntries.count,
                         identifier: "myStuff295A.section.nextForYou",
                         items: nextEntries,
-                        id: \.id
+                        id: \.id,
+                        groupedSingleColumn: true
                     ) { entry in
                         switch entry {
                         case .event(let event, let awayVerified):
@@ -343,7 +356,8 @@ private struct MyStuffLandingBody295A: View {
                         count: landingVM.movedEntries.count,
                         identifier: "myStuff295A.section.moved",
                         items: landingVM.movedEntries,
-                        id: \.id
+                        id: \.id,
+                        groupedSingleColumn: true
                     ) { entry in
                         movedEntryCard(entry)
                     }
@@ -637,7 +651,7 @@ private struct MyStuffLandingBody295A: View {
 
     @ViewBuilder
     private func pinnedCardsGrid(content: [SavedPin: SavedPinContent]) -> some View {
-        masonryCards(items: SavedPinContent.dedupePins(displayedPinnedPins, content: content), id: \.id) { pin in
+        masonryCards(items: SavedPinContent.dedupePins(displayedPinnedPins, content: content), id: \.id, groupedSingleColumn: false) { pin in
             let state = MyStuffPinnedSlotState14337.resolve(
                 pin: pin,
                 feed: signedInItemsForPins14337,
@@ -784,6 +798,7 @@ private struct MyStuffLandingBody295A: View {
         identifier: String,
         items: [Item],
         id: KeyPath<Item, ID>,
+        groupedSingleColumn: Bool = false,
         @ViewBuilder rowContent: @escaping (Item) -> RowContent
     ) -> some View {
         sectionBlock(
@@ -793,7 +808,12 @@ private struct MyStuffLandingBody295A: View {
             count: count,
             identifier: identifier
         ) {
-            masonryCards(items: items, id: id, rowContent: rowContent)
+            masonryCards(
+                items: items,
+                id: id,
+                groupedSingleColumn: groupedSingleColumn,
+                rowContent: rowContent
+            )
         }
     }
 
@@ -854,6 +874,7 @@ private struct MyStuffLandingBody295A: View {
     private func masonryCards<Item, ID: Hashable, RowContent: View>(
         items: [Item],
         id: KeyPath<Item, ID>,
+        groupedSingleColumn: Bool = true,
         @ViewBuilder rowContent: @escaping (Item) -> RowContent
     ) -> some View {
         let cols = MyStuffLandingLayout13770.columnCount(
@@ -874,6 +895,23 @@ private struct MyStuffLandingBody295A: View {
                     .frame(maxWidth: .infinity)
                 }
             }
+            .environment(\.myStuffGroupedRow15829, false)
+        } else if groupedSingleColumn {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(items.enumerated()), id: \.offset) { idx, item in
+                    rowContent(item)
+                        .id(item[keyPath: id])
+                    if idx + 1 < items.count {
+                        Divider()
+                            .padding(.leading, 16)
+                    }
+                }
+            }
+            .environment(\.myStuffGroupedRow15829, true)
+            .frame(maxWidth: MyStuffLandingLayout13770.singleColumnMaxWidth, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(cardSurface))
+            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .frame(maxWidth: .infinity, alignment: .leading)
         } else {
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(items, id: id) { item in
@@ -881,6 +919,7 @@ private struct MyStuffLandingBody295A: View {
                         .frame(maxWidth: MyStuffLandingLayout13770.singleColumnMaxWidth, alignment: .leading)
                 }
             }
+            .environment(\.myStuffGroupedRow15829, false)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -922,26 +961,66 @@ private struct MyStuffLandingBody295A: View {
 
     // MARK: - Cards (Deterministic Only — Zero Model-Written Text)
 
-    private func eventCardButton(_ event: FeedEventData, awayVerified: Bool) -> some View {
-        Button {
-            path.append(Route.eventDetail(id: event.id))
-        } label: {
-            EventCardView(
-                event: event,
-                reason: nil,
-                personalizationReasons: nil,
-                headline: nil,
-                awayReadingIsServerVerified: awayVerified
-            )
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(cardBorder, lineWidth: 1))
-        }
-        .buttonStyle(.plain)
+    private static func contextMenuFeedItem(for event: FeedEventData) -> FeedItem {
+        FeedItem(
+            type: "event",
+            score: 0,
+            reason: nil,
+            headline: nil,
+            contextSummary: nil,
+            event: event,
+            futures: nil,
+            tournament: nil,
+            concept: nil,
+            bundle: nil,
+            personalized: nil,
+            baseScore: nil,
+            multiplier: nil,
+            personalizationReasons: nil
+        )
     }
 
-    private func marketCardButton(_ market: MyStuffMarketItem295A, movementBanner: String? = nil) -> some View {
+    private func contextMenuPin(forEventId eventId: Int) -> CardContextMenuPin {
+        CardContextMenuPin(
+            isPinned: pinManager.isPinned(type: "event", id: eventId),
+            toggle: { _ = pinManager.togglePin(type: "event", id: eventId) }
+        )
+    }
+
+    private func eventCardButton(
+        _ event: FeedEventData,
+        awayVerified: Bool
+    ) -> some View {
+        Button {
+            AnalyticsService.trackEventCardClick(eventId: event.id, sport: event.sport, status: event.status)
+            path.append(Route.eventDetail(id: event.id))
+        } label: {
+            MyStuffCardRowShell15829(cardSurface: cardSurface, cardBorder: cardBorder) {
+                EventCardView(
+                    event: event,
+                    reason: nil,
+                    personalizationReasons: nil,
+                    headline: nil,
+                    awayReadingIsServerVerified: awayVerified,
+                    showsTeamFollowBar: false
+                )
+            }
+        }
+        .contentShape(Rectangle())
+        .buttonStyle(.plain)
+        .contextMenu {
+            CardContextMenu(
+                item: Self.contextMenuFeedItem(for: event),
+                shareSurface: .menu,
+                pin: contextMenuPin(forEventId: event.id)
+            )
+        }
+    }
+
+    private func marketCardButton(
+        _ market: MyStuffMarketItem295A,
+        movementBanner: String? = nil
+    ) -> some View {
         Button {
             path.append(Route.futuresDetail(id: market.marketId))
         } label: {
@@ -952,6 +1031,7 @@ private struct MyStuffLandingBody295A: View {
                 cardBorder: cardBorder
             )
         }
+        .contentShape(Rectangle())
         .buttonStyle(.plain)
     }
 
@@ -960,28 +1040,36 @@ private struct MyStuffLandingBody295A: View {
         switch entry.payload {
         case .event(let event, let awayVerified):
             Button {
+                AnalyticsService.trackEventCardClick(eventId: event.id, sport: event.sport, status: event.status)
                 path.append(Route.eventDetail(id: event.id))
             } label: {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(entry.movementSummary)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(colorScheme == .dark ? DS.emerald : DS.greenReadable)
-                        .fixedSize(horizontal: false, vertical: true)
+                MyStuffCardRowShell15829(cardSurface: cardSurface, cardBorder: cardBorder) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(entry.movementSummary)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(colorScheme == .dark ? DS.emerald : DS.greenReadable)
+                            .fixedSize(horizontal: false, vertical: true)
 
-                    EventCardView(
-                        event: event,
-                        reason: nil,
-                        personalizationReasons: nil,
-                        headline: nil,
-                        awayReadingIsServerVerified: awayVerified
-                    )
+                        EventCardView(
+                            event: event,
+                            reason: nil,
+                            personalizationReasons: nil,
+                            headline: nil,
+                            awayReadingIsServerVerified: awayVerified,
+                            showsTeamFollowBar: false
+                        )
+                    }
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(cardBorder, lineWidth: 1))
             }
+            .contentShape(Rectangle())
             .buttonStyle(.plain)
+            .contextMenu {
+                CardContextMenu(
+                    item: Self.contextMenuFeedItem(for: event),
+                    shareSurface: .menu,
+                    pin: contextMenuPin(forEventId: event.id)
+                )
+            }
 
         case .market(let market):
             marketCardButton(market, movementBanner: entry.movementSummary)
@@ -1044,14 +1132,37 @@ private struct MyStuffLandingBody295A: View {
             Button {
                 path.append(Route.futuresDetail(id: futures.id))
             } label: {
-                FuturesCardView(futures: futures)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface))
-                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(cardBorder, lineWidth: 1))
+                MyStuffCardRowShell15829(cardSurface: cardSurface, cardBorder: cardBorder) {
+                    FuturesCardView(futures: futures)
+                }
             }
+            .contentShape(Rectangle())
             .buttonStyle(.plain)
         }
+    }
+}
+
+private struct MyStuffCardRowShell15829<Content: View>: View {
+    let cardSurface: Color
+    let cardBorder: Color
+    var verticalPadding: CGFloat = 10
+    @ViewBuilder let content: () -> Content
+    @Environment(\.myStuffGroupedRow15829) private var isGroupedRow
+
+    var body: some View {
+        content()
+            .padding(.horizontal, isGroupedRow ? 16 : 14)
+            .padding(.vertical, verticalPadding)
+            .background {
+                if !isGroupedRow {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface)
+                }
+            }
+            .overlay {
+                if !isGroupedRow {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(cardBorder, lineWidth: 1)
+                }
+            }
     }
 }
 
@@ -1063,9 +1174,13 @@ struct MyStuffMarketRowCardContent15205: View {
     var movementBanner: String? = nil
     var cardSurface: Color = DS.cardBg
     var cardBorder: Color = DS.border
+    var groupedRow: Bool? = nil
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.myStuffGroupedRow15829) private var envGroupedRow
+
+    private var isGroupedRow: Bool { groupedRow ?? envGroupedRow }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -1195,9 +1310,17 @@ struct MyStuffMarketRowCardContent15205: View {
                 }
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(cardBorder, lineWidth: 1))
+        .padding(.horizontal, isGroupedRow ? 16 : 14)
+        .padding(.vertical, isGroupedRow ? 10 : 12)
+        .background {
+            if !isGroupedRow {
+                RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface)
+            }
+        }
+        .overlay {
+            if !isGroupedRow {
+                RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(cardBorder, lineWidth: 1)
+            }
+        }
     }
 }
