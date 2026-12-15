@@ -147,6 +147,7 @@ try:
 except ImportError:  # pragma: no cover
     _orjson = None
 import os
+import re
 import time
 import zlib
 from contextvars import ContextVar
@@ -1026,12 +1027,24 @@ def _encode(node: Any) -> Any:
     raise _CodecRefused(f"{type(node).__name__} is not representable on the wire")
 
 
+_LONG_DIGIT_RUN_RE = re.compile(r"[0-9]{19,}")
+_LONG_DIGIT_RUN_BYTES_RE = re.compile(rb"[0-9]{19,}")
+
+
+def _has_long_digit_run(raw: Any) -> bool:
+    if isinstance(raw, str):
+        return _LONG_DIGIT_RUN_RE.search(raw) is not None
+    if isinstance(raw, (bytes, bytearray, memoryview)):
+        return _LONG_DIGIT_RUN_BYTES_RE.search(raw) is not None
+    return True
+
+
 def _loads_json(raw: str | bytes) -> Any:
-    """Parse JSON via ``orjson`` when available, falling back to ``json.loads``."""
-    if _orjson is not None:
+    """Parse JSON via ``orjson`` when safe, falling back to ``json.loads`` so int types match."""
+    if _orjson is not None and not _has_long_digit_run(raw):
         try:
             return _orjson.loads(raw)
-        except Exception:
+        except (_orjson.JSONDecodeError, TypeError):
             pass
     if isinstance(raw, (bytes, bytearray, memoryview)):
         raw = bytes(raw).decode("utf-8")
@@ -2556,7 +2569,10 @@ async def _read_cross_worker_inner(
 
     try:
         envelope = _loads_json(raw)
-    except (ValueError, TypeError, UnicodeDecodeError):
+    except UnicodeDecodeError:
+        _bump_failure(namespace, FAIL_UNDECODABLE_WIRE)
+        return False, None, 0.0
+    except (ValueError, TypeError):
         _bump_failure(namespace, FAIL_BAD_JSON)
         return False, None, 0.0
     if not isinstance(envelope, dict):

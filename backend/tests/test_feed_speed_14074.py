@@ -331,3 +331,104 @@ def test_decode_shared_payload_bytes_and_fast_decode():
     }
     encoded = pic.encode_shared_payload(payload)
     assert pic.decode_shared_payload(encoded.encode("utf-8")) == payload
+
+
+def test_loads_json_and_shared_payload_preserve_out_of_i64_integers_and_narrow_except(monkeypatch):
+    import json
+
+    texts = (
+        "18446744073709551616",
+        "-9223372036854775809",
+        "123456789012345678901234567890",
+    )
+
+    class _FakeDecodeError(ValueError):
+        pass
+
+    class _FakeOrjsonIntFloatCoercer:
+        JSONDecodeError = _FakeDecodeError
+
+        @staticmethod
+        def loads(raw):
+            # Reproduce orjson's lossy int->float coercion past signed/unsigned 64-bit bounds.
+            text = bytes(raw).decode("utf-8") if isinstance(raw, (bytes, bytearray)) else raw
+            def _float_big_int(s: str):
+                return float(s)
+            return json.loads(text, parse_int=lambda s: _float_big_int(s) if abs(int(s)) > 2**63 - 1 else int(s))
+
+    monkeypatch.setattr(pic, "_orjson", _FakeOrjsonIntFloatCoercer())
+
+    for text in texts:
+        expected = int(text)
+        for wire in (text, text.encode("utf-8")):
+            bare = pic._loads_json(wire)
+            assert type(bare) is int and bare == expected
+
+        nested = {"outer": [expected, {"inner": expected}]}
+        encoded = pic.encode_shared_payload(nested)
+        for wire in (encoded, encoded.encode("utf-8")):
+            decoded = pic.decode_shared_payload(wire)
+            assert type(decoded["outer"][0]) is int and decoded["outer"][0] == expected
+            assert type(decoded["outer"][1]["inner"]) is int and decoded["outer"][1]["inner"] == expected
+
+    # Narrow exception handling: unexpected non-decode errors must propagate instead of falling back.
+    class _BrokenOrjson:
+        JSONDecodeError = _FakeDecodeError
+
+        @staticmethod
+        def loads(_raw):
+            raise RuntimeError("unexpected parser bug")
+
+    monkeypatch.setattr(pic, "_orjson", _BrokenOrjson())
+    with pytest.raises(RuntimeError, match="unexpected parser bug"):
+        pic._loads_json('{"ok": 1}')
+
+
+@pytest.mark.asyncio
+async def test_inflated_non_utf8_envelope_counts_as_undecodable_wire(monkeypatch):
+    import zlib
+    from app.utils import request_cache as _rc
+
+    pic.clear_shared_builds()
+    store: dict[str, object] = {}
+
+    class _FakeRedis:
+        async def get(self, key):
+            return store.get(key)
+
+        async def set(self, key, value, ex=None):
+            store[key] = value
+            return True
+
+    async def _get_client():
+        return _FakeRedis()
+
+    async def _build_small():
+        return {"ok": 1}
+
+    monkeypatch.setattr(_rc, "get_shared_async_redis", _get_client)
+    monkeypatch.setenv("FEED_SHARED_CROSS_WORKER_CACHE", "1")
+    key = ("utf8-bad", (), 1)
+    store[pic.redis_key_for("concepts", key)] = zlib.compress(b'\xff\xfe{"v":1}')
+    try:
+        res = await pic.get_or_build("concepts", key, _build_small)
+        assert res == {"ok": 1}
+        reasons = pic.shared_build_stats()["failure_reasons"].get("concepts", {})
+        assert reasons.get(pic.FAIL_UNDECODABLE_WIRE, 0) == 1
+        assert reasons.get(pic.FAIL_BAD_JSON, 0) == 0
+    finally:
+        pic.clear_shared_builds()
+
+
+def test_futures_source_mark_rejects_non_datetime_observed_at_like_master():
+    from app.utils.futures_source_mark import futures_outcome_source_mark
+
+    market = SimpleNamespace(source="kalshi", status="open")
+    bad_outcome = SimpleNamespace(
+        is_winner=None,
+        resolution_source=None,
+        current_probability=Decimal("0.55"),
+        dated_trade_observed_at="2025-01-15T12:00:00Z",
+    )
+    with pytest.raises(AttributeError):
+        futures_outcome_source_mark(market, bad_outcome, {"probability": 0.55})
