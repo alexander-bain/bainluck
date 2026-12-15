@@ -103,12 +103,44 @@ export const REFUSED_CARDS_COPY =
 
 const PLACEHOLDER_ONLY_RE = /^<[^>]+>$/;
 const EMBEDDED_PLACEHOLDER_RE = /<[^\s<>]{1,32}>/;
+const HAS_LETTER_OR_DIGIT_RE = /[\p{L}\p{N}]/u;
+const ONLY_INVISIBLE_OR_SPACE_RE = /^[\s\p{C}\p{Z}\u2800\u3164]*$/u;
 
-/** Call 372: true when a string has no real words (empty, `<...>`, or embedded `<token>`). */
-export function isBlankOrPlaceholderSearchText(raw?: string | null): boolean {
+function stripSearchPlaceholders(raw?: string | null): string | null {
   const trimmed = (raw || "").trim();
-  if (!trimmed) return true;
-  return PLACEHOLDER_ONLY_RE.test(trimmed) || EMBEDDED_PLACEHOLDER_RE.test(trimmed);
+  if (!trimmed) return null;
+  if (PLACEHOLDER_ONLY_RE.test(trimmed) || EMBEDDED_PLACEHOLDER_RE.test(trimmed)) {
+    return null;
+  }
+  return trimmed;
+}
+
+/**
+ * Call 372 card-title rule: true when a card title is blank, has `<...>`
+ * placeholders, or lacks any Unicode letter or digit (matches #15832 server rule).
+ */
+export function isBlankOrPlaceholderSearchText(raw?: string | null): boolean {
+  const cleaned = stripSearchPlaceholders(raw);
+  if (!cleaned) return true;
+  return !HAS_LETTER_OR_DIGIT_RE.test(cleaned);
+}
+
+/**
+ * Call 372 query rule: refuse `<...>` placeholders and strings made solely of
+ * characters that draw nothing (whitespace / zero-width / format chars), while
+ * keeping punctuation-only queries that a person typed (e.g. `...` or `???`).
+ */
+export function isBlankOrUnusableSearchQuery(raw?: string | null): boolean {
+  const cleaned = stripSearchPlaceholders(raw);
+  if (!cleaned) return true;
+  return ONLY_INVISIBLE_OR_SPACE_RE.test(cleaned);
+}
+
+export function formatPartialWithheldCardsCopy(withheldCount: number): string | null {
+  if (withheldCount <= 0) return null;
+  return withheldCount === 1
+    ? "1 returned card had no title and is not shown."
+    : `${withheldCount} returned cards had no titles and are not shown.`;
 }
 
 /** Drop cards with empty or placeholder titles so /grade/search never draws one. */
@@ -131,7 +163,7 @@ export function sanitizeSearchEvalItems(
   const kept: SearchEvalItem[] = [];
   let refusedQueryCount = 0;
   for (const item of items) {
-    if (!item || isBlankOrPlaceholderSearchText(item.query)) {
+    if (!item || isBlankOrUnusableSearchQuery(item.query)) {
       refusedQueryCount += 1;
       continue;
     }

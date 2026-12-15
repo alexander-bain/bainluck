@@ -10,6 +10,7 @@ import {
   filterPlayableSearchEvalCards,
   formatCardMetaLine,
   formatHeadlineShare,
+  formatPartialWithheldCardsCopy,
   formatPassDay,
   groupLabel,
   orderedGroupEntries,
@@ -81,10 +82,15 @@ export default function SearchEvalWorkspace({
   const passDayLabel = formatPassDay(passDay);
 
   const playableCards = currentItem ? filterPlayableSearchEvalCards(currentItem.cards) : [];
+  const withheldCardCount = currentItem
+    ? currentItem.refusedCardCount ?? Math.max(0, currentItem.cards.length - playableCards.length)
+    : 0;
+  const partialWithheldCopy =
+    playableCards.length > 0 ? formatPartialWithheldCardsCopy(withheldCardCount) : null;
   const cardsWereRefused = Boolean(
     currentItem &&
       playableCards.length === 0 &&
-      (currentItem.cards.length > 0 || (currentItem.refusedCardCount ?? 0) > 0)
+      (currentItem.cards.length > 0 || withheldCardCount > 0)
   );
 
   return (
@@ -360,6 +366,14 @@ export default function SearchEvalWorkspace({
                         </button>
                       );
                     })}
+                    {partialWithheldCopy && (
+                      <p
+                        data-testid="search-eval-partial-withheld"
+                        className="text-xs text-text-secondary px-1 pt-0.5"
+                      >
+                        {partialWithheldCopy}
+                      </p>
+                    )}
                   </div>
                 ) : cardsWereRefused ? (
                   <div
