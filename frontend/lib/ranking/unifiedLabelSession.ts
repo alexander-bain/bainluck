@@ -176,6 +176,7 @@ export interface AnswerCheckFeedback {
 }
 
 export interface UnifiedLabelAnswerResponse {
+  earning_detail?: import("@/components/admin/LabelEarnings").EarningDetail | null;
   status: string;
   batch_id: string;
   surface: string;

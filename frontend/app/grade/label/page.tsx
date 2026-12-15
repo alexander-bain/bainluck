@@ -15,6 +15,7 @@ import UnifiedLabelCard, { formatLabelCardEyebrowDate } from "@/components/admin
 import PlayedCardTask, { isPlayedCard, pastPlay } from "@/components/admin/PlayedCardTask";
 import SearchLabelTask, { type SearchPreview } from "@/components/admin/SearchLabelTask";
 import { sanitizeSearchEvalItems, type SearchEvalBatchResponse } from "@/lib/searchEval";
+import { EarningsStrip, useCardEarnings, validEarning, type EarningsView } from "@/components/admin/LabelEarnings";
 import LabelProgress, { FlagUpdates, LocalLabelProgress } from "@/components/admin/LabelProgress";
 import { useVisibleLabelTime } from "@/lib/ranking/useVisibleLabelTime";
 import { useLocalInbox, type LocalInbox } from "@/lib/ranking/localSearchLabel";
@@ -106,6 +107,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const { secret, mode, email, displayName, accessLevel, clearSecret } = auth;
   const read = local ? local.read : adminFetchJSON;
   const isAccountLabeler = mode === "account";
+  const showEarnings = !local && isAccountLabeler && accessLevel === "labeler";
+  const [earnings, setEarnings] = useState<EarningsView>();
+  const balance = showEarnings ? <EarningsStrip view={earnings} /> : null;
   const accountDisplayName =
     (displayName || "").trim() || (email ? email.split("@")[0] : "") || "Helper";
   const [batches, setBatches] = useState<UnifiedBatchSummaryOption[]>([]);
@@ -122,6 +126,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     : expert;
   const [grader, setGrader] = useState<string | null>(null);
   const [stage, setStage] = useState<Stage>("intro");
+  useCardEarnings(showEarnings && stage !== "intro" && stage !== "summary", secret, earnings, setEarnings);
   const [exampleIdx, setExampleIdx] = useState(0);
   const [examplePick, setExamplePick] = useState<string | null>(null);
   const [examplesDoneMap, setExamplesDoneMap] = useState<Record<string, boolean>>({});
@@ -131,10 +136,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const [itemIdx, setItemIdx] = useState(0);
   const [note, setNote] = useState("");
   const inInbox = batchDetail?.batch_id.startsWith("label-cu-");
-  const activeItem = inInbox && stage === "batch" ? batchDetail?.items[itemIdx] : undefined;
+  const visibleItem = stage === "batch" ? batchDetail?.items[itemIdx] : undefined;
+  const activeItem = inInbox ? visibleItem : undefined;
   const played = isPlayedCard(activeItem);
   const searchTask = activeItem?.choices?.some((choice) => choice.value === "preview");
-  const { elapsed, waitForResult } = useVisibleLabelTime(activeItem?.item_key ?? null);
+  const { elapsed, waitForResult } = useVisibleLabelTime(visibleItem ? `${batchDetail?.batch_id}:${visibleItem.item_key}` : null);
   const [sessionSaved, setSessionSaved] = useState(0);
   const [sessionSkipped, setSessionSkipped] = useState(0);
   const sessionTally = `${sessionSaved} saved${sessionSkipped ? ` · ${sessionSkipped} skipped` : ""}`;
@@ -488,7 +494,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           note: inInbox || answer === "skip" ? null : note.trim() || null,
           ...(played && reason ? { played_reason: reason } : {}),
           ...(searchTask && preview && answer !== "skip" ? { preview_receipt: preview.receipt } : {}),
-          ...(inInbox ? { elapsed_ms: elapsed() } : {}),
+          ...(inInbox || showEarnings ? { elapsed_ms: elapsed() } : {}),
         };
         if (!isAccountLabeler) {
           payloadBody.grader = grader;
@@ -526,6 +532,15 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           setError("Could not verify this answer. Try again or reload the inbox.");
           return;
         }
+        if (showEarnings && answerPayload?.earning_detail != null) {
+          const detail = answerPayload.earning_detail;
+          const matches = answerPayload.status === "ok" && answerPayload.batch_id === batchDetail.batch_id &&
+            answerPayload.item_key === item.item_key && answerPayload.position === item.position && answerPayload.answer === answer;
+          setEarnings(matches && validEarning(detail) ? { detail, amount: detail.since_payment } : null);
+        } else if (showEarnings && answer !== "skip") {
+          // A receipt without the updated total must not leave a stale estimate on screen.
+          setEarnings((current) => current?.detail ? null : current);
+        }
         if (answerPayload?.check_feedback?.is_check && answerPayload.check_feedback.line) {
           setLastCheckFeedback(answerPayload.check_feedback);
         } else {
@@ -561,7 +576,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         setSaving(false);
       }
     },
-    [batchDetail, grader, isAccountLabeler, saving, itemIdx, effectiveExpert, note, secret, startWait, clearNotice, clearSecret, loadSummary, inInbox, elapsed, searchTask, played, local],
+    [batchDetail, grader, isAccountLabeler, saving, itemIdx, effectiveExpert, note, secret, startWait, clearNotice, clearSecret, loadSummary, inInbox, elapsed, searchTask, played, local, showEarnings],
   );
 
   useEffect(() => {
@@ -598,13 +613,14 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const batchHasPractice = Boolean(selectedBatchMeta && selectedBatchMeta.example_count > 0);
 
   // Keep progress in the same position when the set list reloads mid-edit.
-  const progress = local ? <LocalLabelProgress local={local} /> : isAccountLabeler && <LabelProgress />;
+  const progress = local ? <LocalLabelProgress local={local} /> : isAccountLabeler &&
+    <LabelProgress onEarnings={showEarnings ? setEarnings : undefined} />;
   if (
     stage === "intro" &&
     (!initialBatchesLoaded || !otherGradingSettled || !searchEvalSettled)
   ) {
     return (
-      <Shell showOwnerResultsLink={showOwnerResultsLink}>
+      <Shell balance={balance} showOwnerResultsLink={showOwnerResultsLink}>
         {progress}
         <p className="text-sm text-text-secondary-strong">Loading labeling set…</p>
       </Shell>
@@ -653,7 +669,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               {progressBadge}
             </span>
           </div>
-          <p className="mt-1 text-xs text-text-secondary-strong">{b.used_for?.trim() || b.short_label}</p>
+          <p className="mt-1 text-xs text-text-secondary-strong">{b.used_for?.trim() || purposeFor(b.question_kind, b.short_label)}</p>
           {breakdown && <p className="mt-1 text-xs text-text-secondary-strong">{breakdown}</p>}
         </button>
       );
@@ -680,7 +696,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     );
 
     return (
-      <Shell showOwnerResultsLink={showOwnerResultsLink}>
+      <Shell balance={balance} showOwnerResultsLink={showOwnerResultsLink}>
         {progress}
         <div className="rounded-xl border border-surface-border bg-surface-card p-4 shadow-sm">
           <p className="text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
@@ -902,7 +918,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     const answeredCount = batchDetail.already_completed + itemIdx;
 
     return (
-      <Shell>
+      <Shell balance={balance}>
         <div
           data-testid="label-pre-card-guide"
           className="rounded-xl border border-surface-border bg-surface-card p-5 shadow-sm"
@@ -998,7 +1014,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     : stage === "examples" ? batchDetail?.examples[exampleIdx] : undefined;
   if (displayed && !hasCardWords(displayed)) {
     return (
-      <Shell>
+      <Shell balance={balance}>
         <p role="alert" className="text-sm text-text-primary">This card is missing its wording. Reopen the set to try again.</p>
         <button type="button" className="mt-2 min-h-11 text-sm font-semibold" onClick={() => setStage("intro")}>Back to inbox</button>
       </Shell>
@@ -1018,7 +1034,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     const correctChoice = exChoices.find((c) => c.value === ex.correct_answer);
 
     return (
-      <Shell>
+      <Shell balance={balance}>
         <div className="mb-3 flex items-center justify-between text-xs text-text-secondary-strong">
           <span>
             Practice {exampleIdx + 1} of {batchDetail.examples.length}
@@ -1094,7 +1110,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     const item = batchDetail.items[itemIdx];
     if (!item) {
       return (
-        <Shell>
+        <Shell balance={balance}>
           <p className="text-sm text-text-secondary-strong">Loading summary…</p>
         </Shell>
       );
@@ -1104,7 +1120,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     if ((played && (!local || !pastPlay(item))) || (inInbox && choices.length === 0) ||
         (searchTask && (!local || !choices.some((c) => c.value === "skip")))) {
       return (
-        <Shell>
+        <Shell balance={balance}>
           <p role="alert" className="text-sm text-text-primary">These choices are unavailable.</p>
           <button type="button" className="mt-2 min-h-11 text-sm font-semibold" onClick={() => setStage("intro")}>Back to inbox</button>
         </Shell>
@@ -1117,7 +1133,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     const useTwoByTwo = activeChoices.length >= 4;
 
     return (
-      <Shell>
+      <Shell balance={balance}>
         <div className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-text-secondary-strong">
           <span>
             {played ? "Played card" : searchTask ? "Search" : inInbox ? "Search & Discover" : grader} · Card {itemIdx + 1} of {total}
@@ -1238,11 +1254,12 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     ) ?? null;
   const usedForText =
     (summary?.used_for || batchDetail?.used_for || selectedBatchMeta?.used_for || "").trim() ||
-    "What this set is used for is not listed yet; your answers are saved with this set.";
+    purposeFor(batchDetail?.question_kind ?? selectedBatchMeta?.question_kind, selectedBatchMeta?.short_label) +
+      " What this set is used for is not listed yet.";
   const searchesNext = !nextWaitingBatch && secret ? searchRemaining ?? 0 : 0;
 
   return (
-    <Shell>
+    <Shell balance={balance}>
       <div className="rounded-xl border border-surface-border bg-surface-card p-5 shadow-sm">
         <p className="text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
           Finished
@@ -1322,9 +1339,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         {inInbox && summary?.answered_count === undefined && <p role="status" className="mt-2 text-sm text-text-secondary-strong">
           This session · {sessionTally}.
         </p>}
-        {isAccountLabeler && inInbox && (
-          <div className="mt-4">{local ? <LocalLabelProgress local={local} /> : <LabelProgress />}</div>
-        )}
+        {isAccountLabeler && inInbox && <div className="mt-4">{progress}</div>}
         {summary && !inInbox && (
           <div className="mt-3 rounded-lg border border-surface-border bg-surface-deep p-3">
             <p className="text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
@@ -1413,6 +1428,13 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   );
 }
 
+function purposeFor(kind?: string, short?: string) {
+  if (kind === "claim_truth") return "Your answers help us check which claims match the market.";
+  if (kind === "compare_pair") return "Your choices help us see which card is easier to understand.";
+  if (kind === "keep_fix_drop") return "Your answers help us decide which cards to show, fix or leave out.";
+  return short?.trim() || "We use your answers to review which cards need work.";
+}
+
 function ChoiceButton({
   choice,
   shortcut,
@@ -1467,14 +1489,17 @@ function ChoiceButton({
 
 function Shell({
   children,
+  balance,
   showOwnerResultsLink = false,
 }: {
   children: React.ReactNode;
+  balance?: React.ReactNode;
   showOwnerResultsLink?: boolean;
 }) {
   return (
     <div className="min-h-screen bg-surface-deep px-4 pt-5 pb-24">
       <div className="mx-auto max-w-md">
+        {balance}
         {showOwnerResultsLink && (
           <div className="mb-3 flex justify-end">
             <Link

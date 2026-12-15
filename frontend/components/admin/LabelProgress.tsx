@@ -3,6 +3,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useOptionalAuthContext } from "@/components/AuthProvider";
 import LabelTermsEditor, { type TermsEditor, validEditor } from "@/components/admin/LabelTermsEditor";
+import LabelPlanEditor, { type PlanEditor, validPlanEditor } from "@/components/admin/LabelPlanEditor";
+import {
+  OwnerBreakdown, ReviewCatches, money, validAmount, validEarning,
+  type Amount, type Catch, type EarningDetail, type EarningsView, type Hourly,
+} from "@/components/admin/LabelEarnings";
 import { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
 import { hasLabelText, type FlaggedChange } from "@/lib/ranking/unifiedLabelSession";
@@ -42,7 +47,6 @@ export function FlagUpdates({ changes }: { changes: FlaggedChange[] }) {
   );
 }
 
-type Amount = { cents: number };
 type Score = { correct: number; total: number };
 interface Earnings {
   today: Amount;
@@ -66,21 +70,22 @@ export interface ReviewSummary {
   earnings: Earnings | null;
   settlement_id: string | null;
   terms_editor?: TermsEditor;
+  earning_detail?: EarningDetail | null;
+  hourly?: Hourly[];
+  catches?: Catch[];
 }
 
 interface Progress {
   personal: ReviewSummary;
   helpers: ReviewSummary[];
+  plan_editor?: PlanEditor;
 }
 
-const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 const day = new Intl.DateTimeFormat("en-US", {
   month: "short", day: "numeric", year: "numeric", timeZone: "America/Los_Angeles",
 });
-const money = (value: Amount) => usd.format(value.cents / 100);
 const count = (n: number) => Number.isSafeInteger(n) && n >= 0;
 const validScore = (s: Score) => count(s.correct) && count(s.total) && s.correct <= s.total;
-const validAmount = (a: Amount) => count(a.cents);
 
 function validPaidAt(value: string | null) {
   if (value === null) return true;
@@ -94,6 +99,8 @@ function validPaidAt(value: string | null) {
 
 function validReview(r: ReviewSummary) {
   const e = r.earnings;
+  const d = r.earning_detail;
+  if (d != null && !validEarning(d)) return false;
   return typeof r.label === "string" && !!r.label.trim() &&
     validScore(r.facts) && validScore(r.consistency) && count(r.pending) && count(r.held) &&
     Array.isArray(r.effects) && r.effects.every((effect) => typeof effect.text === "string" &&
@@ -101,8 +108,10 @@ function validReview(r: ReviewSummary) {
     (r.settlement_id === null || typeof r.settlement_id === "string") &&
     (e === null || (
       [e.today, e.week, e.all_time, e.since_payment, e.unpaid].every(validAmount) &&
-      validPaidAt(e.last_paid_at) && e.unpaid.cents === e.since_payment.cents &&
-      e.unpaid.cents <= e.all_time.cents &&
+      validPaidAt(e.last_paid_at) && e.since_payment.cents <= e.all_time.cents &&
+      (d ? d.since_payment.cents === e.since_payment.cents &&
+        (e.unpaid.cents === d.ready.cents || e.unpaid.cents === d.since_payment.cents)
+        : e.unpaid.cents === e.since_payment.cents) &&
       Array.isArray(e.by_kind) && e.by_kind.every((row) => typeof row.kind === "string" &&
         count(row.count) && count(row.useful) && row.useful <= row.count && validAmount(row.amount))
     ));
@@ -182,6 +191,7 @@ function BalanceLine({ title, value }: { title: string; value: Amount }) {
 
 function Review({ review, helper = false }: { review: ReviewSummary; helper?: boolean }) {
   const e = review.earnings;
+  const detail = review.earning_detail;
   const verified = review.effects.filter((effect) => effect.stage === "verified");
   const proposed = review.effects.filter((effect) => effect.stage === "proposed");
   const misses = review.facts.total - review.facts.correct;
@@ -235,22 +245,26 @@ function Review({ review, helper = false }: { review: ReviewSummary; helper?: bo
           <>
             <div className="mt-2 rounded-lg bg-surface-elevated px-3 py-2">
               <dl className="font-semibold">
-                <BalanceLine title={e.last_paid_at ? "Since last payment" : "Unpaid balance"} value={e.since_payment} />
+                <BalanceLine title={detail?.provisional ? "Since last payment (estimate)" :
+                  e.last_paid_at ? "Since last payment" : "Unpaid balance"} value={e.since_payment} />
+                {detail && <BalanceLine title="Completed days" value={detail.ready} />}
               </dl>
               <p className="mt-1 text-xs text-text-secondary-strong">
                 {e.last_paid_at ? `Last payment recorded ${day.format(new Date(e.last_paid_at))} PT.` : "No payment recorded yet."}
               </p>
             </div>
             <dl className="mt-2">
-              <BalanceLine title="Today" value={e.today} />
-              <BalanceLine title="This week" value={e.week} />
-              <BalanceLine title="All time" value={e.all_time} />
+              <BalanceLine title={detail?.provisional ? "Today (estimate)" : "Today"} value={e.today} />
+              <BalanceLine title={detail?.provisional ? "This week (estimate)" : "This week"} value={e.week} />
+              <BalanceLine title={detail?.provisional ? "All time (estimate)" : "All time"} value={e.all_time} />
             </dl>
             <details className="mt-1">
               <summary className="cursor-pointer py-3 text-sm font-semibold">How credit works</summary>
               <p className="text-xs leading-relaxed text-text-secondary-strong">
-                Only hidden fact checks affect the accuracy multiplier. A confirmed catch can earn a bonus.
-                The balance shows earnings since the last payment recorded outside the app.
+                Each real answer counts once, including hidden checks. Skips and practice do not count.
+                Recent hidden checks set your pay when the day ends in Pacific time. Until enough checks are in, you get the full rate.
+                After the daily limit, further answers are saved but unpaid. A Fix or Drop with a note can earn a bonus
+                outside that limit when the owner confirms a good catch.
               </p>
             </details>
             {e.by_kind.length > 0 && (
@@ -260,7 +274,7 @@ function Review({ review, helper = false }: { review: ReviewSummary; helper?: bo
                   {e.by_kind.map((result) => (
                     <li className="py-2" key={result.kind}>
                       <dl><BalanceLine title={result.kind} value={result.amount} /></dl>
-                      <span className="text-xs text-text-secondary-strong">{result.useful} of {result.count} labels used</span>
+                      <span className="text-xs text-text-secondary-strong">{detail ? `${result.count} answers saved` : `${result.useful} of ${result.count} labels used`}</span>
                     </li>
                   ))}
                 </ul>
@@ -285,7 +299,7 @@ function RecordPayment({ helper, confirm, blocked, onConfirm, onRefresh }: {
   const id = helper.settlement_id;
   const pending = useRef<AbortController | null>(null);
   useEffect(() => () => pending.current?.abort(), [id]);
-  const balance = helper.earnings?.unpaid;
+  const balance = helper.earning_detail ? helper.earning_detail.ready : helper.earnings?.unpaid;
   if (accessLevel !== "owner" || mode !== "account" || !id || !balance?.cents) return null;
 
   async function save() {
@@ -316,7 +330,8 @@ function RecordPayment({ helper, confirm, blocked, onConfirm, onRefresh }: {
   return confirm ? (
     <div className="mt-3 rounded-lg bg-surface-deep p-3">
       <p className="text-sm">Have you already paid <strong>{helper.label}</strong> the full <strong>{money(balance)}</strong>?</p>
-      <p className="mt-1 text-xs text-text-secondary-strong">This only updates the record. No money moves.</p>
+      <p className="mt-1 text-xs text-text-secondary-strong">This only updates the record. No money moves.
+        {helper.earning_detail && " This covers completed days only."}</p>
       <div className="mt-2 flex flex-wrap gap-2">
         <button type="button" disabled={saving} onClick={() => onConfirm(false)}
           className="min-h-11 rounded-lg border border-surface-border px-3 text-sm font-medium">Cancel</button>
@@ -374,7 +389,10 @@ export function LocalLabelProgress({ local }: { local: LocalInbox }) {
 }
 
 /** Mount only in the account inbox. Discard the prior response on any account change. */
-export default function LabelProgress({ expanded = false }: { expanded?: boolean }) {
+export default function LabelProgress({ expanded = false, onEarnings }: {
+  expanded?: boolean;
+  onEarnings?: (view: EarningsView) => void;
+}) {
   const { mode, accessLevel, secret } = useAdminAuth();
   const uid = useOptionalAuthContext()?.user?.uid;
   const [notice, setNotice] = useState("");
@@ -387,12 +405,13 @@ export default function LabelProgress({ expanded = false }: { expanded?: boolean
     });
     if (!validReview(data.personal) || !Array.isArray(data.helpers) ||
         (owner && !data.helpers.every(validReview))) throw new Error("Invalid progress");
-    return { personal: data.personal, helpers: owner ? data.helpers : [] };
+    return { personal: data.personal, helpers: owner ? data.helpers : [],
+      plan_editor: owner ? data.plan_editor : undefined };
   }, [secret, owner]);
   // A save refreshes every balance. Allow one unfinished action on this
   // snapshot, including during a token renewal for the same signed-in owner.
   const [action, setAction] = useState<{
-    row: number; kind: "settings" | "payment"; uid?: string; read: typeof latestRead;
+    row: number; kind: "settings" | "payment" | "catch"; uid?: string; read: typeof latestRead;
   }>();
   const read = owner && uid && action?.uid === uid ? action.read : latestRead;
   const [result, setResult] = useState<{ read: typeof read; revision: number; data: Progress | null }>();
@@ -404,11 +423,16 @@ export default function LabelProgress({ expanded = false }: { expanded?: boolean
       if (!controller.signal.aborted) {
         setAction(undefined);
         setResult({ read, revision, data });
+        if (onEarnings) {
+          const detail = data?.personal.earning_detail;
+          const amount = data?.personal.earnings?.since_payment;
+          onEarnings(detail ? { detail, amount: detail.since_payment } : amount ? { amount } : null);
+        }
       }
     };
     read(controller.signal).then(finish, () => finish(null));
     return () => controller.abort();
-  }, [eligible, read, revision]);
+  }, [eligible, read, revision, onEarnings]);
 
   // A payment can be recorded on another device while a helper is away.
   // Refresh on return without interrupting an owner's settings or confirmation.
@@ -434,7 +458,7 @@ export default function LabelProgress({ expanded = false }: { expanded?: boolean
 
   if (!eligible) return null;
   const current = result?.read === read && result.revision === revision ? result.data : undefined;
-  const begin = (row: number, kind: "settings" | "payment", active: boolean) => {
+  const begin = (row: number, kind: "settings" | "payment" | "catch", active: boolean) => {
     setNotice("");
     setAction(active ? { row, kind, uid, read } : undefined);
   };
@@ -449,23 +473,32 @@ export default function LabelProgress({ expanded = false }: { expanded?: boolean
       {current && action && <p role="status" className="pt-3 text-sm font-semibold">
         {action.kind === "settings"
           ? "Save or discard your changes before refreshing or updating another balance."
+          : action.kind === "catch" ? "Confirming a catch. Please wait before making other changes."
           : "Confirm or cancel the payment record before making other changes."}
       </p>}
       {current ? (
         <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
-          <summary className="cursor-pointer py-3 text-sm font-semibold">
+          <summary className="min-h-16 cursor-pointer py-3 text-sm font-semibold">
             {owner && current.helpers.length ? "Helper balances and your progress" : "Your progress"}
             <span className="ml-2 text-xs font-normal text-text-secondary-strong">
               {current.personal.facts.total > 0
                 ? `${current.personal.facts.correct} of ${current.personal.facts.total} facts correct`
                 : "No checks on assigned reviews yet"}
               {current.personal.pending > 0 && ` · ${current.personal.pending} pending`}
-              {current.personal.earnings &&
+              {!onEarnings && current.personal.earnings &&
                 ` · ${money(current.personal.earnings.since_payment)} ${current.personal.earnings.last_paid_at ? "since last payment" : "unpaid"}`}
             </span>
           </summary>
           <div className="pb-3">
-            <p className="mb-3 text-xs text-text-secondary-strong">Assigned reviews only. All times Pacific.</p>
+            <p className="mb-3 text-xs text-text-secondary-strong">
+              {current.personal.earning_detail || current.plan_editor ? "Fact checks and preferences are separate." : "Assigned reviews only."} All times Pacific.
+            </p>
+            {owner && current.plan_editor !== undefined && (
+              current.plan_editor && validPlanEditor(current.plan_editor)
+                ? <LabelPlanEditor key={current.plan_editor.revision} editor={current.plan_editor} onRefresh={refresh}
+                    blocked={!!action && action.row !== -1} onChange={(dirty) => begin(-1, "settings", dirty)} />
+                : <p role="status" className="mb-3 text-sm">Shared pay settings unavailable.</p>
+            )}
             {owner && current.helpers.length > 0 && (
               <div className="mt-3 border-t border-surface-border pt-3">
                 <h3 className="mb-2 text-sm font-semibold">Helper balances</h3>
@@ -474,16 +507,20 @@ export default function LabelProgress({ expanded = false }: { expanded?: boolean
                     <summary className="cursor-pointer py-3 text-sm font-medium [overflow-wrap:anywhere]">
                       {helper.label}
                       <span className="ml-2 text-xs font-semibold tabular-nums">
-                        {helper.earnings ? `${money(helper.earnings.unpaid)} ${helper.earnings.last_paid_at ? "since last payment" : "unpaid"}` : "Balance unavailable"}
+                        {helper.earning_detail ? `${money(helper.earning_detail.since_payment)} ${helper.earning_detail.provisional ? "estimated " : ""}since last payment` :
+                          helper.earnings ? `${money(helper.earnings.unpaid)} ${helper.earnings.last_paid_at ? "since last payment" : "unpaid"}` : "Balance unavailable"}
                       </span>
                       {action?.row === i && <span className="ml-2 text-xs font-semibold">
-                        {action.kind === "settings" ? "Unsaved changes" : "Awaiting confirmation"}
+                        {action.kind === "settings" ? "Unsaved changes" : action.kind === "catch" ? "Confirming catch" : "Awaiting confirmation"}
                       </span>}
                     </summary>
+                    {helper.earning_detail && <OwnerBreakdown detail={helper.earning_detail} hourly={helper.hourly} />}
+                    {helper.catches && <ReviewCatches catches={helper.catches} blocked={!!action}
+                      onStart={() => begin(i, "catch", true)} onRefresh={refresh} />}
                     <RecordPayment helper={helper} onRefresh={refresh} blocked={!!action}
                       confirm={action?.row === i && action.kind === "payment"}
                       onConfirm={(active) => begin(i, "payment", active)} />
-                    {helper.terms_editor && (validEditor(helper.terms_editor) ? (
+                    {current.plan_editor === undefined && helper.terms_editor && (validEditor(helper.terms_editor) ? (
                       <LabelTermsEditor editor={helper.terms_editor} onRefresh={refresh}
                         blocked={!!action && (action.row !== i || action.kind !== "settings")}
                         onChange={(dirty) => begin(i, "settings", dirty)} />
@@ -505,7 +542,7 @@ export default function LabelProgress({ expanded = false }: { expanded?: boolean
           </div>
         </details>
       ) : (
-        <div role="status" className="flex flex-wrap items-center justify-between gap-x-3 py-3 text-sm">
+        <div role="status" className="flex min-h-16 flex-wrap items-center justify-between gap-x-3 py-3 text-sm">
           {current === undefined ? "Checking your progress…" : (
             <>Progress unavailable.<button type="button" className="min-h-11 font-semibold" onClick={() => refresh("")}>Try again</button></>
           )}
