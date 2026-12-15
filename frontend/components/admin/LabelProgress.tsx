@@ -408,7 +408,7 @@ export default function LabelProgress({ expanded = false }: { expanded?: boolean
             <span className="ml-2 text-xs font-normal text-text-secondary-strong">
               {current.personal.facts.total > 0
                 ? `${current.personal.facts.correct} of ${current.personal.facts.total} facts correct`
-                : "No checks yet"}
+                : "No checks on assigned reviews yet"}
               {current.personal.pending > 0 && ` · ${current.personal.pending} pending`}
               {current.personal.earnings &&
                 ` · ${money(current.personal.earnings.since_payment)} ${current.personal.earnings.last_paid_at ? "since last payment" : "unpaid"}`}

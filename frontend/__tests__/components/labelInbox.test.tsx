@@ -838,6 +838,38 @@ test.each(["0", "2024-02-31T12:00:00Z", "2024-02-08T00:00:00"])(
   },
 );
 
+test.each([
+  [3, 2, 2, "2 of 2 checks right"],
+  [3, 0, 2, "0 of 2 checks right"],
+  [2, 1, 1, null],
+  [3, 0, 0, null],
+  [3, 1, 4, null],
+  [3, 2, 1, null],
+  [3, -1, 2, null],
+  [3, 1, 1.5, null],
+  [4, 1, 2, null],
+] as const)("only a finished ordinary set shows its own valid hidden checks %#",
+  async (completed_count, checks_correct, checks_total, line) => {
+    const existing = { ...meta, batch_id: "label-claim-v1", title: "Check a claim", completed_count,
+      check_score: { checks_correct, checks_total } };
+    read.mockImplementation(async (path: string) => {
+      if (path === batchesPath(true)) return { batches: mockUid === "first" ? [existing] : [meta] };
+      if (path.endsWith("/progress")) return { personal: { ...review, facts: { correct: 0, total: 0 } }, helpers: [] };
+      throw Error("Unexpected read");
+    });
+    await act(async () => root.render(<LabelPage />));
+    const text = button(existing.title).textContent;
+    if (line) {
+      expect(text).toContain(line);
+      expect(host.querySelector("summary")?.textContent).toContain("No checks on assigned reviews yet");
+    } else expect(text).not.toContain("checks right");
+    mockUid = "second";
+    await act(async () => root.render(<LabelPage />));
+    expect(host.textContent).not.toContain("checks right");
+    expect(write).not.toHaveBeenCalled();
+  },
+);
+
 test("assigned row, final check score and prior flags stay with the signed-in reviewer", async () => {
   const used_for = "Your choices help editors compare collections.";
   const updates = [

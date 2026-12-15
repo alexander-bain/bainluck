@@ -36,6 +36,7 @@ import {
   formatPlainCheckResultLines,
   guideSeenStorageKey,
   hasCardWords,
+  inboxBreakdown,
   labelRequestInit,
   markExamplesCompleted,
   markGuideSeen,
@@ -620,8 +621,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     const renderBatchButton = (b: UnifiedBatchSummaryOption) => {
       const active = b.batch_id === (selectedBatchMeta?.batch_id || selectedBatchId);
       const remaining = Math.max(0, b.total_items - b.completed_count);
-      const breakdown = b.batch_id.startsWith("label-cu-") && b.completed_count > 0
-        ? assignedBreakdown(b, b.completed_count, b.total_items) : null;
+      const breakdown = inboxBreakdown(b);
       const progressBadge =
         b.total_items > 0 && remaining === 0 ? "Done" : `${remaining} left`;
       return (
