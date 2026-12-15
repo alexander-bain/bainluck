@@ -290,6 +290,13 @@ final class DailyLabelingViewModel14562: ObservableObject {
         remainingItems.count
     }
 
+    func nextSearchCount(owner: Bool, remaining: Int?) -> Int? {
+        guard owner, !isLocalInbox, let remaining, remaining > 0,
+              let detail, selectedBatchId == detail.batchId, remainingItems.isEmpty,
+              !batches.contains(where: { $0.remainingCount > 0 }) else { return nil }
+        return remaining
+    }
+
     func load(preferredBatchId: String? = nil) async {
         guard !isLoading, !isSubmitting else { return }
         isLoading = true
@@ -654,6 +661,7 @@ private struct DailyLabelingSession: View {
     @State private var showingProgress = false
     @StateObject private var ownerSearch = OwnerSearchReview()
     @State private var showingSearches = false
+    @State private var showingSearchGuide = false
     @State private var openedSet = 0
     @State private var reminderTime: LabelerDailyReminder14562.ReminderTimeOfDay = .defaultTime
     @State private var reminderPermissionNotGranted = false
@@ -845,6 +853,20 @@ private struct DailyLabelingSession: View {
         allowsProgress && !vm.isLocalInbox && authManager.accessLevel == "owner" && authManager.user?.id != nil
     }
 
+    private var nextSearchCount: Int? {
+        vm.nextSearchCount(owner: showsSearches, remaining: ownerSearch.needsRefresh ? nil : ownerSearch.inboxCount)
+    }
+
+    private func openSearches() {
+        guard showsSearches, scenePhase == .active, !showingProgress,
+              !vm.isLoading, !vm.isSubmitting, !ownerSearch.busy,
+              let account = authManager.user?.id, let set = ownerSearch.batch,
+              ownerSearch.inboxCount != nil else { return }
+        dismissNoteKeyboard()
+        showingSearchGuide = ownerSearch.current != nil && set.needsGuide(for: account)
+        showingSearches = true
+    }
+
     private func openSet(_ id: String) {
         dismissNoteKeyboard()
         Task {
@@ -864,6 +886,8 @@ private struct DailyLabelingSession: View {
                 OwnerSearchInboxRow(
                     review: ownerSearch,
                     presented: $showingSearches,
+                    showingGuide: $showingSearchGuide,
+                    openSearches: openSearches,
                     nextSet: next.map { DailyLabelingView14562.formattedHeadingTitle($0.title) }
                 ) {
                     if let next { openSet(next.batchId) }
@@ -1012,6 +1036,19 @@ private struct DailyLabelingSession: View {
                 .id(item.id)
             } else {
                 completedView(detail: detail).id("finished")
+                if let count = nextSearchCount {
+                    Button {
+                        guard nextSearchCount != nil else { return }
+                        openSearches()
+                    } label: {
+                        Text("Next set: Searches (\(count) left)")
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(vm.isLoading || vm.isSubmitting || ownerSearch.busy)
+                    .accessibilityIdentifier("label-next-searches")
+                }
             }
         } else {
             VStack(alignment: .leading, spacing: 8) {

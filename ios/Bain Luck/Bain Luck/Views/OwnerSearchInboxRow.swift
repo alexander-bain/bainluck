@@ -151,9 +151,10 @@ struct OwnerSearchInboxRow: View {
     @Environment(\.scenePhase) private var phase
     @ObservedObject var review: OwnerSearchReview
     @Binding var presented: Bool
+    @Binding var showingGuide: Bool
+    let openSearches: () -> Void
     let nextSet: String?
     let openNext: () -> Void
-    @State private var showingGuide = false
     @State private var trackedPresentation = false
 
     static func trackAppearance(owner: Bool, tracked: inout Bool) {
@@ -167,11 +168,7 @@ struct OwnerSearchInboxRow: View {
     var body: some View {
         VStack(spacing: 0) {
             if owner, let set = review.batch, set.total > 0 {
-                Button {
-                    guard let account = auth.user?.id else { return }
-                    showingGuide = review.current != nil && set.needsGuide(for: account)
-                    presented = true
-                } label: {
+                Button(action: openSearches) {
                     LabelSetRow(title: "Searches", purpose: "Choose the best first result for each search.",
                                 count: review.remaining == 0 ? "Done" : "\(review.remaining) left", selected: false)
                 }

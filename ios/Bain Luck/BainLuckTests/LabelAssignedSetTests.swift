@@ -322,6 +322,56 @@ final class LabelAssignedSetTests: XCTestCase {
               totalItems: count, completedCount: done, usedFor: purpose)
     }
 
+    func testSearchShortcutOnlyAfterLastSetForOwnerOnFreshAndResumedWork() async throws {
+        defer { DailyLabelingStore14562.shared.reset() }
+        for id in ["label-cu-example", "label-triage-v1"] {
+            for start in [0, 1] {
+                var fields = sample
+                fields["batch_id"] = id
+                fields["instructions"] = []
+                fields["examples"] = []
+                fields["already_completed"] = start
+                fields["total_items"] = 2
+                fields["choices"] = [["value": "keep", "label": "Keep", "hint": ""]]
+                fields["items"] = ((start + 1)...2).map { position -> [String: Any] in
+                    ["item_key": "stop-\(position)", "position": position, "kind": "keep_fix_drop",
+                     "prompt": "Keep?", "card": ["title": "Ferry stop \(position)"]]
+                }
+                let detail: UnifiedBatchDetailResponse14562 = try decode(fields)
+                let row = inboxSet(id, title: "Stops", count: 2, done: start, purpose: nil)
+                let model = DailyLabelingViewModel14562(preloadedDetail: detail, batches: [row])
+                for _ in start..<2 {
+                    XCTAssertNil(model.nextSearchCount(owner: true, remaining: 2))
+                    let choice = try XCTUnwrap(model.activeChoices.first)
+                    await model.submit(choice: choice)
+                }
+                XCTAssertEqual(model.nextSearchCount(owner: true, remaining: 2), 2)
+                XCTAssertNil(model.nextSearchCount(owner: false, remaining: 2))
+                XCTAssertNil(model.nextSearchCount(owner: true, remaining: nil))
+                XCTAssertNil(model.nextSearchCount(owner: true, remaining: 0))
+                model.batches.append(inboxSet("other", title: "Routes", count: 1, done: 0, purpose: nil))
+                XCTAssertNil(model.nextSearchCount(owner: true, remaining: 2))
+            }
+        }
+    }
+
+    func testLocalPracticeCannotOpenOwnerSearchesOnCompletion() async throws {
+        var fields = sample
+        fields["instructions"] = []
+        fields["examples"] = []
+        fields["already_completed"] = 1
+        fields["choices"] = []
+        fields["items"] = []
+        let detail: UnifiedBatchDetailResponse14562 = try decode(fields)
+        let model = DailyLabelingViewModel14562(
+            searchHandlers: .init(preview: { _ in throw URLError(.unsupportedURL) },
+                                  answer: { _ in throw URLError(.unsupportedURL) }),
+            fetchBatchDetailHandler: { _ in detail }
+        )
+        try await model.selectBatch(detail.batchId)
+        XCTAssertNil(model.nextSearchCount(owner: true, remaining: 2))
+    }
+
     func testOneOrdinarySetAndMixedSetsKeepWaitingAndFinishedSeparate() {
         let single = inboxSet("label-triage-v1", title: "Cards", count: 3, done: 1, purpose: nil)
         let only = LabelInboxRows(batches: [single], selectedId: single.id, searchesLeft: nil, open: { _ in }) { EmptyView() }
