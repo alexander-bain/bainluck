@@ -14,6 +14,7 @@ changes:
 
 from __future__ import annotations
 
+import re
 from datetime import date, datetime, timezone
 from typing import Any, Mapping, Sequence
 
@@ -86,9 +87,37 @@ def _clamp_item_key(raw: str) -> str:
     return raw[:120]
 
 
-def rodeo_card_item_key(card_id: int) -> str:
-    """Return canonical bare ``rodeo:srv-<id>`` key for a ``GuessRodeoCard`` row."""
-    return _clamp_item_key(f"rodeo:srv-{int(card_id)}")
+_RODEO_ITEM_KEY_RE = re.compile(r"^rodeo:srv-(\d+)(?::v(\d+))?$")
+
+
+def rodeo_card_item_key(card_id: int, version: int = 1) -> str:
+    """Return ``rodeo:srv-<id>`` at version 1 or ``rodeo:srv-<id>:v<n>`` for ``version >= 2``."""
+    ver = max(1, int(version or 1))
+    suffix = f":v{ver}" if ver >= 2 else ""
+    return _clamp_item_key(f"rodeo:srv-{int(card_id)}{suffix}")
+
+
+def parse_rodeo_item_key(raw: str) -> tuple[int, int | None] | None:
+    """Parse ``(card_id, version_suffix)`` from a Rodeo label key, or ``None``."""
+    match = _RODEO_ITEM_KEY_RE.match(str(raw or "").strip())
+    if match is None:
+        return None
+    card_id = int(match.group(1))
+    ver = int(match.group(2)) if match.group(2) is not None else None
+    return card_id, ver
+
+
+class _CanonicalGradeRow:
+    """Read-only proxy overriding ``item_key`` without mutating a tracked ORM row."""
+
+    __slots__ = ("_row", "item_key")
+
+    def __init__(self, row: Any, *, item_key: str) -> None:
+        self._row = row
+        self.item_key = item_key
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._row, name)
 
 
 def _as_utc(dt: datetime | None) -> datetime | None:
@@ -406,7 +435,14 @@ async def filter_valid_game_card_grade_rows(
     db: AsyncSession,
     rows: Sequence[Any],
 ) -> list[Any]:
-    """Keep only grades on valid Rodeo rows recorded at/after the row's ``updated_at``."""
+    """Keep valid grades by Rodeo card key version, with legacy bare-key fallback (#15824).
+
+    Rules:
+    - Current key (`rodeo:srv-<id>` at v1, `rodeo:srv-<id>:v<n>` at v>=2) ALWAYS counts.
+    - Any older explicit version (`:v<k>` != current version) NEVER counts.
+    - Bare `rodeo:srv-<id>` on `version >= 2` (pre-versioning answers) counts for
+      the current version ONLY when `graded_at >= updated_at`, mapped to `:v<n>`.
+    """
     if not rows:
         return []
     try:
@@ -414,6 +450,7 @@ async def filter_valid_game_card_grade_rows(
             await db.execute(
                 select(
                     GuessRodeoCard.id,
+                    GuessRodeoCard.version,
                     GuessRodeoCard.prompt,
                     GuessRodeoCard.tags,
                     GuessRodeoCard.updated_at,
@@ -425,27 +462,42 @@ async def filter_valid_game_card_grade_rows(
             return list(rows)
         raise
 
-    excluded_keys: set[str] = set()
-    cutoff_by_key: dict[str, datetime] = {}
+    by_id: dict[int, tuple[bool, int, str, datetime | None]] = {}
     for card in card_rows:
-        key = rodeo_card_item_key(int(card.id))
-        if is_excluded_rodeo_label_row(card):
-            excluded_keys.add(key)
-        elif card.updated_at is not None:
-            utc_dt = _as_utc(card.updated_at)
-            if utc_dt is not None:
-                cutoff_by_key[key] = utc_dt
+        cid = int(card.id)
+        cur_ver = max(1, int(getattr(card, "version", 1) or 1))
+        by_id[cid] = (
+            is_excluded_rodeo_label_row(card),
+            cur_ver,
+            rodeo_card_item_key(cid, version=cur_ver),
+            _as_utc(getattr(card, "updated_at", None)),
+        )
 
     valid_rows: list[Any] = []
     for grade_row in rows:
-        key = str(getattr(grade_row, "item_key", "") or "")
-        if key in excluded_keys:
+        raw_key = str(getattr(grade_row, "item_key", "") or "")
+        parsed = parse_rodeo_item_key(raw_key)
+        if parsed is None:
+            valid_rows.append(grade_row)
             continue
-        cutoff = cutoff_by_key.get(key)
-        graded_at = _as_utc(getattr(grade_row, "graded_at", None))
-        if cutoff is not None and graded_at is not None and graded_at < cutoff:
+        card_id, key_ver = parsed
+        info = by_id.get(card_id)
+        if info is None:
             continue
-        valid_rows.append(grade_row)
+        excluded, cur_ver, cur_key, updated_at = info
+        if excluded:
+            continue
+        # Rule 2: answer stored under the row's current key always counts (no clock).
+        if (cur_ver <= 1 and key_ver is None) or (cur_ver >= 2 and key_ver == cur_ver):
+            valid_rows.append(grade_row)
+            continue
+        # Rule 4: legacy bare-key answer on version >= 2 counts iff graded_at >= updated_at.
+        if key_ver is None and cur_ver >= 2:
+            graded_at = _as_utc(getattr(grade_row, "graded_at", None))
+            if updated_at is not None and graded_at is not None and graded_at >= updated_at:
+                valid_rows.append(_CanonicalGradeRow(grade_row, item_key=cur_key))
+            continue
+        # Rule 3: answer under any other explicit version never counts.
     return valid_rows
 
 
@@ -507,8 +559,9 @@ def _items_from_rodeo_cards(
         footer = f"Card {card_id} ({source_word})"
         clean_sub = "" if is_placeholder_card_text(card.sub) else str(card.sub or "")
 
+        card_version = max(1, int(getattr(card, "version", 1) or 1))
         item = _game_card_triage_item(
-            item_key=rodeo_card_item_key(int(card.id)),
+            item_key=rodeo_card_item_key(int(card.id), version=card_version),
             category=f"Rodeo · {card.topic}",
             date_line=f"{card_id} · {source_word}",
             prompt_text=prompt,

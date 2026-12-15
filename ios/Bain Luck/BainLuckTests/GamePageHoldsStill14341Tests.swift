@@ -1048,4 +1048,180 @@ final class GamePageHoldsStill14341Tests: XCTestCase {
             "Legend row is not vertically centered in its 44pt slot: topMargin=\(topMarginPt)pt, bottomMargin=\(bottomMarginPt)pt"
         )
     }
+
+    func testGroupResultGraphsBlockHoldsSameFrameFromLoadingThroughBoardArrival15797() async throws {
+        var cards: [DailyGameCard12619] = []
+        for idx in 0..<5 {
+            cards.append(
+                DailyGameCard12619(
+                    id: "e-\(idx)",
+                    kind: .side,
+                    topic: "Sports",
+                    emoji: "🏀",
+                    prompt: "Card \(idx)",
+                    short: "Card \(idx)",
+                    context: "Context \(idx)",
+                    answer: 0,
+                    tapOptions: [
+                        DailyGameTapOption12619(label: "Yes", short: "Yes", emoji: nil, percent: 60),
+                        DailyGameTapOption12619(label: "No", short: "No", emoji: nil, percent: 40),
+                    ]
+                )
+            )
+        }
+        for idx in 5..<10 {
+            cards.append(
+                DailyGameCard12619(
+                    id: "m-\(idx)",
+                    kind: .versus,
+                    topic: "News",
+                    emoji: "🗞️",
+                    prompt: "Card \(idx)",
+                    short: "Card \(idx)",
+                    context: "Context \(idx)",
+                    answer: 1,
+                    tapOptions: [
+                        DailyGameTapOption12619(label: "A", short: "A", emoji: nil, percent: 40),
+                        DailyGameTapOption12619(label: "B", short: "B", emoji: nil, percent: 30),
+                        DailyGameTapOption12619(label: "C", short: "C", emoji: nil, percent: 20),
+                        DailyGameTapOption12619(label: "D", short: "D", emoji: nil, percent: 10),
+                    ]
+                )
+            )
+        }
+        for idx in 10..<15 {
+            cards.append(
+                DailyGameCard12619(
+                    id: "h-\(idx)",
+                    kind: .chance,
+                    topic: "Tech",
+                    emoji: "💻",
+                    prompt: "Slider \(idx)",
+                    short: "Slider \(idx)",
+                    context: "Context \(idx)",
+                    answer: 70
+                )
+            )
+        }
+        let pack = DailyGamePack12619(
+            id: "2026-12-08",
+            code: "2026-12-08",
+            asOf: "2026-12-08T08:00:00Z",
+            perRound: 5,
+            steps: [
+                DailyGameStepInfo12619(name: "Easy", how: "Pick one"),
+                DailyGameStepInfo12619(name: "Medium", how: "Pick one"),
+                DailyGameStepInfo12619(name: "Hard", how: "Slide"),
+            ],
+            coinTaps: [1, 1, 1, 1, 1, 0, 0, 0, 0, 0, nil, nil, nil, nil, nil],
+            topics: ["Sports", "News", "Tech"],
+            cards: cards
+        )
+
+        let aliceAnswers: [Int?] = [0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 70, 70, 70, 70, 70]
+        let bobAnswers: [Int?] = [0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 55, 60, 65, 70, 75]
+        let carolAnswers: [Int?] = [1, 1, 1, 0, 0, 0, 0, 1, 1, 0, 40, 45, 50, 55, 60]
+        let eightEntries: [DailyGameGroupBoardEntry12619] = (0..<8).map { idx in
+            DailyGameGroupBoardEntry12619(
+                entryId: 300 + idx,
+                nickname: "PlayerName\(idx)X",
+                answers: idx == 0 ? aliceAnswers : (idx.isMultiple(of: 2) ? bobAnswers : carolAnswers),
+                points: 200 - idx * 10,
+                totalTimeSeconds: 40 + idx
+            )
+        }
+
+        func makeBlock(
+            entries: [DailyGameGroupBoardEntry12619],
+            selfId: Int?,
+            status: DailyGameResultGraphsGroupState15797
+        ) -> some View {
+            DailyGameResultGraphsViewCall213(
+                pack: pack,
+                playerAnswers: aliceAnswers,
+                playerName: "PlayerName0X",
+                groupEntries: entries,
+                selfGroupEntryId: selfId,
+                groupBoardStatus: status
+            )
+            .padding(.horizontal, 16)
+            .frame(width: 390)
+        }
+
+        // 1. Rendered height holds identically across loading, 1-player, 3-player, 8-player, and failed states.
+        for size in [DynamicTypeSize.large, .xxxLarge] {
+            let loadingH = try renderedHeight(makeBlock(entries: [], selfId: 300, status: .loading), size: size)
+            let aloneH = try renderedHeight(makeBlock(entries: [eightEntries[0]], selfId: 300, status: .loaded), size: size)
+            let threeH = try renderedHeight(makeBlock(entries: Array(eightEntries.prefix(3)), selfId: 300, status: .loaded), size: size)
+            let eightH = try renderedHeight(makeBlock(entries: eightEntries, selfId: 300, status: .loaded), size: size)
+            let failedH = try renderedHeight(makeBlock(entries: [], selfId: 300, status: .failed), size: size)
+
+            XCTAssertEqual(loadingH, aloneH, accuracy: 1.0, "Group graphs block shifted from loading to alone at \(size)")
+            XCTAssertEqual(loadingH, threeH, accuracy: 1.0, "Group graphs block shifted from loading to 3-player at \(size)")
+            XCTAssertEqual(loadingH, eightH, accuracy: 1.0, "Group graphs block shifted from loading to 8-player at \(size)")
+            XCTAssertEqual(loadingH, failedH, accuracy: 1.0, "Group graphs block shifted from loading to failed at \(size)")
+        }
+
+        // 2. Live hosted window frame check: a card below the graphs holds its exact Y origin
+        //    before and after a made-up 3-player group board arrives.
+        final class HostModel: ObservableObject {
+            @Published var status: DailyGameResultGraphsGroupState15797 = .loading
+            @Published var entries: [DailyGameGroupBoardEntry12619] = []
+        }
+        struct HostedStack: View {
+            @ObservedObject var state: HostModel
+            let pack: DailyGamePack12619
+            let answers: [Int?]
+            var body: some View {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        DailyGameResultGraphsViewCall213(
+                            pack: pack,
+                            playerAnswers: answers,
+                            playerName: "PlayerName0X",
+                            groupEntries: state.entries,
+                            selfGroupEntryId: 300,
+                            groupBoardStatus: state.status
+                        )
+                        Text("Anchor below graphs")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityIdentifier("graphsAnchor15797")
+                    }
+                    .padding(.horizontal, 16)
+                }
+            }
+        }
+
+        let state = HostModel()
+        let hosted = try await hostInWindow(HostedStack(state: state, pack: pack, answers: aliceAnswers))
+        defer {
+            hosted.window.isHidden = true
+            hosted.previous?.makeKeyAndVisible()
+        }
+
+        let beforeFrame = try XCTUnwrap(
+            elementFrame(identifier: "graphsAnchor15797", in: hosted.host.view),
+            "Expected below-graphs anchor while loading"
+        )
+        XCTAssertNotNil(elementFrame(identifier: "dailyGame.resultGraphs.loading", in: hosted.host.view))
+
+        state.entries = Array(eightEntries.prefix(3))
+        state.status = .loaded
+        for _ in 0..<6 {
+            hosted.host.view.setNeedsLayout()
+            hosted.host.view.layoutIfNeeded()
+            try await Task.sleep(nanoseconds: 30_000_000)
+        }
+
+        let afterFrame = try XCTUnwrap(
+            elementFrame(identifier: "graphsAnchor15797", in: hosted.host.view),
+            "Expected below-graphs anchor after board loaded"
+        )
+        XCTAssertEqual(
+            beforeFrame.minY,
+            afterFrame.minY,
+            accuracy: 1.0,
+            "Below-graphs anchor moved from \(beforeFrame.minY)pt to \(afterFrame.minY)pt when board arrived"
+        )
+    }
 }

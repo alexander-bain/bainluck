@@ -626,30 +626,36 @@ export interface BoardNameReportPayload {
 }
 
 /**
- * Report a board entry name through the unauthenticated bug-report route (#15010, Decision 666: A).
- * Sends only `(day, board, group_code, entry_id)` and never includes the reporter's answers.
+ * Report a board entry name through `POST /api/guess/entries/{entry_id}/report` (#15642 Call 366, 807: A).
+ * Immediately hides the entry server-side for everyone and creates an owner BugReport; sends only `day`
+ * and (on a group board) optional `group_code`, never including reporter answers.
  */
 export async function reportGuessBoardName(payload: BoardNameReportPayload): Promise<void> {
-  const cleanGroup = payload.board === "group" && payload.groupCode && isValidGroupCode(payload.groupCode)
-    ? payload.groupCode
-    : null;
-  const res = await fetch(`${API_URL}/api/feedback/bug-report`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      description: "Reported board name",
-      app_state: {
-        kind: "guess_board_name_report",
-        surface: "web",
-        day: payload.day,
-        board: payload.board,
-        group_code: cleanGroup,
-        entry_id: payload.entryId,
-      },
-    }),
-  });
+  const cleanGroup =
+    payload.board === "group" && payload.groupCode && isValidGroupCode(payload.groupCode)
+      ? payload.groupCode
+      : null;
+  const body: { day: string; group_code?: string } = { day: payload.day };
+  if (cleanGroup) {
+    body.group_code = cleanGroup;
+  }
+  const res = await fetch(
+    `${API_URL}/api/guess/entries/${encodeURIComponent(String(payload.entryId))}/report`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    },
+  );
   if (!res.ok) {
     const info = await readErrorInfo(res, "Could not send that report right now. Try again.");
+    if (res.status === 429) {
+      throw new GuessApiError(
+        429,
+        "Too many reports right now. Please try again later.",
+        info.reason ?? "rate_limited",
+      );
+    }
     throw new GuessApiError(res.status, info.detail, info.reason);
   }
 }

@@ -48,6 +48,7 @@ nonisolated enum DailyGameWinChanceA9 {
 
     enum EntryOrigin: Equatable, Sendable {
         case here
+        case server
         case link
         case house
     }

@@ -67,6 +67,7 @@ from app.utils.ranking_slate_capture import snapshot_ranking_slate
 from app.utils.daily_label_set import (
     DAILY_TRIAGE_CLEAN_CHECKS,
     DAILY_TRIAGE_PLANTED_CHECKS,
+    DAILY_TRIAGE_PREFIX,
     MAX_DAILY_SLATE_AGE_HOURS,
     STALE_SLATE_REFUSAL_MESSAGE,
     build_daily_triage_spec,
@@ -3543,7 +3544,10 @@ async def _load_owner_kept_triage_cards(
             select(RankingGrade.item_key)
             .where(
                 RankingGrade.surface == SURFACE_LABEL_TRIAGE,
-                RankingGrade.slate_id != BATCH_GAME_CARDS_TRIAGE,
+                or_(
+                    RankingGrade.slate_id == "label-triage-v1",
+                    RankingGrade.slate_id.like(f"{DAILY_TRIAGE_PREFIX}%"),
+                ),
                 RankingGrade.expert.is_(True),
                 RankingGrade.grade == keep_grade,
             )
@@ -4611,7 +4615,7 @@ async def _helper_flagged_resolution_summary(
                 item_key
                 and item_key not in static_check_keys
                 and not item_key.startswith(("triage:", "chk-"))
-                and grade_str in ("drop", "fix", "neither", "interesting")
+                and grade_str in ("drop", "fix", "neither", "interesting", "dull")
             ):
                 flagged_days.add(day_str)
     if not flagged_days:

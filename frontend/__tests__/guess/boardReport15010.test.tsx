@@ -90,83 +90,95 @@ describe("#15010 (Decision 666: A) — board name Report control on public & gro
     return mine;
   }
 
-  it("shows Report on other rows (not own row or Pure Luck), sends exact anonymous bug-report body without reporter answers, confirms without hiding, and persists on device", async () => {
+  it("shows Report on other rows (not own row or Pure Luck), posts /entries/{id}/report, hides immediately & refreshes boards, and restores if server unhides", async () => {
     const groupCode = "grp15010ab";
     const myAnswers = DAILY_PACK.cards.map((c) => fullGuess(c));
     const myTimes = DAILY_PACK.steps.map((_, idx) => idx + 11.5);
     seedFinishedPlayer(groupCode, myAnswers, myTimes);
 
     const capturedReports: Array<{ url: string; headers: HeadersInit | undefined; body: Record<string, unknown> }> = [];
+    const hiddenServerIds = new Set<number>();
     const friendAnswers = DAILY_PACK.cards.map((c) => fullGuess(c));
 
     globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
       const method = (init?.method ?? "GET").toUpperCase();
       if (url.includes(`/api/guess/groups/${groupCode}`) && method === "GET") {
+        const allGroupEntries = [
+          {
+            entry_id: 101,
+            nickname: "Alex",
+            answers: myAnswers,
+            step_times: myTimes,
+            points: 88,
+            step_points: [28, 30, 30],
+            total_time_seconds: 37.5,
+          },
+          {
+            entry_id: 202,
+            nickname: "Rowdy",
+            answers: friendAnswers,
+            step_times: [8, 9, 10],
+            points: 94,
+            step_points: [32, 31, 31],
+            total_time_seconds: 27,
+          },
+        ].filter((e) => !hiddenServerIds.has(e.entry_id));
         return mockJsonResponse(200, {
           day: DAILY_PACK.id,
           edition_code: DAILY_PACK.code,
           group_code: groupCode,
-          entries: [
-            {
-              entry_id: 101,
-              nickname: "Alex",
-              answers: myAnswers,
-              step_times: myTimes,
-              points: 88,
-              step_points: [28, 30, 30],
-              total_time_seconds: 37.5,
-            },
-            {
-              entry_id: 202,
-              nickname: "Rowdy",
-              answers: friendAnswers,
-              step_times: [8, 9, 10],
-              points: 94,
-              step_points: [32, 31, 31],
-              total_time_seconds: 27,
-            },
-          ],
+          entries: allGroupEntries,
         });
       }
       if (url.includes("/api/guess/board")) {
+        const allPublicEntries = [
+          {
+            entry_id: 202,
+            rank: 1,
+            nickname: "Rowdy",
+            points: 94,
+            step_points: [32, 31, 31],
+            step_labels: ["32", "31", "31"],
+            total_time_seconds: 27,
+          },
+          {
+            entry_id: 101,
+            rank: 2,
+            nickname: "Alex",
+            points: 88,
+            step_points: [28, 30, 30],
+            step_labels: ["28", "30", "30"],
+            total_time_seconds: 37.5,
+          },
+          {
+            entry_id: 303,
+            rank: 3,
+            nickname: "RudeName",
+            points: 75,
+            step_points: [25, 25, 25],
+            step_labels: ["25", "25", "25"],
+            total_time_seconds: 22,
+          },
+          {
+            entry_id: 305,
+            rank: 4,
+            nickname: "Clara",
+            points: 70,
+            step_points: [22, 24, 24],
+            step_labels: ["22", "24", "24"],
+            total_time_seconds: 29,
+          },
+        ].filter((e) => !hiddenServerIds.has(e.entry_id));
         return mockJsonResponse(200, {
           day: DAILY_PACK.id,
           edition_code: DAILY_PACK.code,
           steps: DAILY_PACK.steps.map((s) => ({ name: s.name })),
-          total_count: 3,
+          total_count: allPublicEntries.length,
           page: 1,
           page_size: 20,
           total_pages: 1,
-          entries: [
-            {
-              entry_id: 202,
-              rank: 1,
-              nickname: "Rowdy",
-              points: 94,
-              step_points: [32, 31, 31],
-              step_labels: ["32", "31", "31"],
-              total_time_seconds: 27,
-            },
-            {
-              entry_id: 101,
-              rank: 2,
-              nickname: "Alex",
-              points: 88,
-              step_points: [28, 30, 30],
-              step_labels: ["28", "30", "30"],
-              total_time_seconds: 37.5,
-            },
-            {
-              entry_id: 303,
-              rank: 3,
-              nickname: "RudeName",
-              points: 75,
-              step_points: [25, 25, 25],
-              step_labels: ["25", "25", "25"],
-              total_time_seconds: 22,
-            },
-          ],
+          entries: allPublicEntries,
           me: {
             entry_id: 101,
             rank: 2,
@@ -190,10 +202,13 @@ describe("#15010 (Decision 666: A) — board name Report control on public & gro
       if (url.includes("/api/guess/return-forecast")) {
         return mockJsonResponse(200, { shown: false });
       }
-      if (url.includes("/api/feedback/bug-report") && method === "POST") {
+      const reportMatch = url.match(/\/api\/guess\/entries\/(\d+)\/report/);
+      if (reportMatch && method === "POST") {
+        const entryId = Number(reportMatch[1]);
         const parsed = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
         capturedReports.push({ url, headers: init?.headers, body: parsed });
-        return mockJsonResponse(200, { status: "ok", id: 900 + capturedReports.length, category: "other" });
+        hiddenServerIds.add(entryId);
+        return mockJsonResponse(200, { status: "reported", entry_id: entryId, day: DAILY_PACK.id });
       }
       return mockJsonResponse(404, {});
     }) as typeof fetch;
@@ -242,7 +257,7 @@ describe("#15010 (Decision 666: A) — board name Report control on public & gro
     expect(grpReport202.className).toContain("text-text-secondary-strong");
     expect(findBannedCopy(host.textContent ?? "").length).toBe(0);
 
-    // 2. Public board two-tap flow -> confirm strip -> submit anonymous report without reporter answers.
+    // 2. Public board two-tap flow -> POST /api/guess/entries/303/report with ONLY { day } (no group_code, no answers).
     await act(async () => {
       (host.querySelector('[data-testid="public-row-menu-303"]') as HTMLButtonElement).click();
     });
@@ -258,32 +273,25 @@ describe("#15010 (Decision 666: A) — board name Report control on public & gro
     await act(async () => {
       confirmYes.click();
     });
-    await waitForCondition(() => host.querySelector('[data-testid="public-reported-303"]') !== null);
+    await waitForCondition(() => host.querySelector('[data-testid="public-board-report-confirmed"]') !== null);
 
     expect(capturedReports.length).toBe(1);
     const pubCall = capturedReports[0];
+    expect(pubCall.url).toContain("/api/guess/entries/303/report");
     expect(pubCall.headers).toEqual({ "Content-Type": "application/json" });
-    expect(pubCall.body.description).toBe("Reported board name");
-    expect(pubCall.body.app_state).toEqual({
-      kind: "guess_board_name_report",
-      surface: "web",
-      day: DAILY_PACK.id,
-      board: "public",
-      group_code: null,
-      entry_id: 303,
-    });
+    expect(pubCall.body).toEqual({ day: DAILY_PACK.id });
+    expect(Object.prototype.hasOwnProperty.call(pubCall.body, "group_code")).toBe(false);
     const pubSerialized = JSON.stringify(pubCall.body);
     expect(pubSerialized).not.toContain("guesses");
     expect(pubSerialized).not.toContain("answers");
     expect(pubSerialized).not.toContain("step_times");
     expect(pubSerialized).not.toContain(JSON.stringify(myAnswers));
 
-    // Confirmation shown, control removed for 303, row remains visible (never auto-hidden).
-    expect(host.querySelector('[data-testid="public-reported-303"]')?.textContent).toBe("Reported. Thank you.");
-    expect(host.querySelector('[data-testid="public-report-303"]')).toBeNull();
-    expect(host.querySelector('[data-testid="public-board-row-303"]')?.textContent).toContain("RudeName");
+    // Confirmation shown, row 303 hidden on public board.
+    expect(host.querySelector('[data-testid="public-board-report-confirmed"]')?.textContent).toBe("Reported and hidden.");
+    expect(host.querySelector('[data-testid="public-board-row-303"]')).toBeNull();
 
-    // 3. Group board two-tap flow -> includes group_code and day/entry_id, never answers.
+    // 3. Group board two-tap flow -> POST /api/guess/entries/202/report with { day, group_code }, hides from both boards.
     await act(async () => {
       grpReport202.click();
     });
@@ -292,36 +300,31 @@ describe("#15010 (Decision 666: A) — board name Report control on public & gro
     await act(async () => {
       confirmGroupYes.click();
     });
-    await waitForCondition(() => host.querySelector('[data-testid="group-reported-202"]') !== null);
+    await waitForCondition(() => host.querySelector('[data-testid="group-board-report-confirmed"]') !== null);
 
     expect(capturedReports.length).toBe(2);
-    expect(capturedReports[1].body.description).toBe("Reported board name");
-    expect(String(capturedReports[1].body.description)).not.toContain(groupCode);
-    expect(String(capturedReports[1].body.description)).not.toContain(DAILY_PACK.id);
-    expect(String(capturedReports[1].body.description)).not.toContain("202");
-    expect(capturedReports[1].body.app_state).toEqual({
-      kind: "guess_board_name_report",
-      surface: "web",
-      day: DAILY_PACK.id,
-      board: "group",
-      group_code: groupCode,
-      entry_id: 202,
-    });
-    expect(host.querySelector('[data-testid="group-reported-202"]')?.textContent).toBe("Reported. Thank you.");
-    expect(host.querySelector('[data-testid="group-report-202"]')).toBeNull();
-    expect(host.querySelector('[data-testid="step-table"]')?.textContent).toContain("Rowdy");
+    expect(capturedReports[1].url).toContain("/api/guess/entries/202/report");
+    expect(capturedReports[1].body).toEqual({ day: DAILY_PACK.id, group_code: groupCode });
+    expect(host.querySelector('[data-testid="group-board-report-confirmed"]')?.textContent).toBe("Reported and hidden.");
+    expect(host.querySelector('[data-testid="step-table"]')?.textContent).not.toContain("Rowdy");
+    expect(host.querySelector('[data-testid="public-board-row-202"]')).toBeNull();
 
-    // 4. Persists on device across remount.
+    // 4. Stays hidden on remount while server hides it, and reappears when server restores (/unhide).
     await act(async () => {
-      root?.render(<ChanceGame key="reloaded" pack={DAILY_PACK} initialGroupCode={groupCode} isToday={true} />);
+      root?.render(<ChanceGame key="reloaded-hidden" pack={DAILY_PACK} initialGroupCode={groupCode} isToday={true} />);
     });
-    await waitForCondition(() => host.querySelector('[data-testid="public-reported-303"]') !== null);
-    expect(host.querySelector('[data-testid="public-report-303"]')).toBeNull();
-    expect(host.querySelector('[data-testid="group-report-202"]')).toBeNull();
-    expect(host.querySelector('[data-testid="group-reported-202"]')?.textContent).toBe("Reported. Thank you.");
+    await waitForCondition(() => host.querySelector('[data-testid="public-board-row-me"]') !== null);
+    expect(host.querySelector('[data-testid="public-board-row-303"]')).toBeNull();
+
+    hiddenServerIds.delete(303);
+    await act(async () => {
+      root?.render(<ChanceGame key="reloaded-restored" pack={DAILY_PACK} initialGroupCode={groupCode} isToday={true} />);
+    });
+    await waitForCondition(() => host.querySelector('[data-testid="public-board-row-303"]') !== null);
+    expect(host.querySelector('[data-testid="public-board-row-303"]')?.textContent).toContain("RudeName");
   }, 15_000);
 
-  it("shows a plain retryable error when sending fails and marks reported only after retry succeeds", async () => {
+  it("maps 429 rate-limit and 404/500 errors cleanly without hiding the row and retries cleanly", async () => {
     const groupCode = "grp15010er";
     const myAnswers = DAILY_PACK.cards.map((c) => fullGuess(c));
     seedFinishedPlayer(groupCode, myAnswers, DAILY_PACK.steps.map(() => 5));
@@ -391,12 +394,15 @@ describe("#15010 (Decision 666: A) — board name Report control on public & gro
       if (url.includes("/api/guess/return-forecast")) {
         return mockJsonResponse(200, { shown: false });
       }
-      if (url.includes("/api/feedback/bug-report") && method === "POST") {
+      if (url.includes("/api/guess/entries/404/report") && method === "POST") {
         attempts += 1;
         if (attempts === 1) {
-          return mockJsonResponse(500, { detail: "Internal server error" });
+          return mockJsonResponse(429, { detail: "Too many reports" });
         }
-        return mockJsonResponse(200, { status: "ok", id: 999, category: "other" });
+        if (attempts === 2) {
+          return mockJsonResponse(404, { detail: "Entry not found on that board." });
+        }
+        return mockJsonResponse(200, { status: "reported", entry_id: 404, day: DAILY_PACK.id });
       }
       return mockJsonResponse(404, {});
     }) as typeof fetch;
@@ -414,24 +420,34 @@ describe("#15010 (Decision 666: A) — board name Report control on public & gro
     });
     await waitForCondition(() => host.querySelector('[data-testid="board-report-confirm-yes"]') !== null);
 
-    // First attempt fails -> error alert shown, confirm strip stays open, not marked reported.
+    // First attempt 429 -> shows friendly rate-limit text, keeps confirm open and row visible.
     await act(async () => {
       (host.querySelector('[data-testid="board-report-confirm-yes"]') as HTMLButtonElement).click();
     });
     await waitForCondition(() => host.querySelector('[data-testid="board-report-error"]') !== null);
     expect(host.querySelector('[data-testid="board-report-error"]')?.textContent).toBe(
-      "Could not send that report right now. Try again.",
+      "Too many reports right now. Please try again later.",
     );
-    expect(host.querySelector('[data-testid="public-reported-404"]')).toBeNull();
+    expect(host.querySelector('[data-testid="public-board-row-404"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="board-report-confirm-yes"]')).not.toBeNull();
 
-    // Retry succeeds -> error clears, row shows "Reported. Thank you.".
+    // Second attempt 404 -> shows fallback retry text, row stays visible.
     await act(async () => {
       (host.querySelector('[data-testid="board-report-confirm-yes"]') as HTMLButtonElement).click();
     });
-    await waitForCondition(() => host.querySelector('[data-testid="public-reported-404"]') !== null);
-    expect(attempts).toBe(2);
+    await waitForCondition(
+      () => host.querySelector('[data-testid="board-report-error"]')?.textContent === "Could not send that report right now. Try again.",
+    );
+    expect(host.querySelector('[data-testid="public-board-row-404"]')).not.toBeNull();
+
+    // Third attempt 200 -> clears confirm, removes row, shows "Reported and hidden.".
+    await act(async () => {
+      (host.querySelector('[data-testid="board-report-confirm-yes"]') as HTMLButtonElement).click();
+    });
+    await waitForCondition(() => host.querySelector('[data-testid="public-board-report-confirmed"]') !== null);
+    expect(attempts).toBe(3);
     expect(host.querySelector('[data-testid="board-report-confirm"]')).toBeNull();
-    expect(host.querySelector('[data-testid="public-reported-404"]')?.textContent).toBe("Reported. Thank you.");
+    expect(host.querySelector('[data-testid="public-board-report-confirmed"]')?.textContent).toBe("Reported and hidden.");
+    expect(host.querySelector('[data-testid="public-board-row-404"]')).toBeNull();
   }, 15_000);
 });
