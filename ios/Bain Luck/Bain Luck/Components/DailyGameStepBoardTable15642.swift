@@ -17,7 +17,24 @@ struct DailyGameStepBoardRowModel15642: Identifiable {
         let board: DailyGameBoardReportKind15010
         let groupCode: String?
         let entryId: Int
+        let nickname: String
         let controller: DailyGameBoardReportController15010
+
+        init(
+            day: String,
+            board: DailyGameBoardReportKind15010,
+            groupCode: String?,
+            entryId: Int,
+            nickname: String = "",
+            controller: DailyGameBoardReportController15010
+        ) {
+            self.day = day
+            self.board = board
+            self.groupCode = groupCode
+            self.entryId = entryId
+            self.nickname = nickname
+            self.controller = controller
+        }
     }
 
     let id: String
@@ -203,41 +220,21 @@ struct DailyGameStepBoardTable15642: View {
         if showExpandedActionRow, let cfg = row.reportConfig, let state = reportState {
             HStack(spacing: 8) {
                 if isMenuOpen && state == .idle {
-                    Button(DailyGameCopy12619.boardReportButton) {
-                        openMenuEntryId = nil
-                        cfg.controller.beginConfirm(entryId: cfg.entryId, day: cfg.day)
-                    }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(DS.textPrimary)
-                    .buttonStyle(.plain)
-                    .padding(.horizontal, 10)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .background(DS.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(DS.border, lineWidth: 1))
-                    .contentShape(Rectangle())
-                    .accessibilityLabel("\(DailyGameCopy12619.boardReportButton) name")
-                    .accessibilityIdentifier("dailyGame.boardReport.trigger.\(cfg.entryId)")
-
-                    Button {
-                        openMenuEntryId = nil
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(DS.textSecondaryReadable)
-                    }
-                    .buttonStyle(.plain)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
-                    .accessibilityLabel("Close row actions")
-                    .accessibilityIdentifier("dailyGame.boardReport.menuClose.\(cfg.entryId)")
+                    DailyGameBoardRowActionMenu15642(
+                        controller: cfg.controller,
+                        day: cfg.day,
+                        entryId: cfg.entryId,
+                        nickname: cfg.nickname.isEmpty ? row.displayName : cfg.nickname,
+                        onDismiss: { openMenuEntryId = nil }
+                    )
                 } else {
                     DailyGameBoardReportControl15010(
                         controller: cfg.controller,
                         day: cfg.day,
                         board: cfg.board,
                         groupCode: cfg.groupCode,
-                        entryId: cfg.entryId
+                        entryId: cfg.entryId,
+                        nickname: cfg.nickname.isEmpty ? row.displayName : cfg.nickname
                     )
                 }
                 Spacer(minLength: 0)
@@ -401,7 +398,8 @@ struct DailyGameStepBoardTable15642: View {
                     day: cfg.day,
                     board: cfg.board,
                     groupCode: cfg.groupCode,
-                    entryId: cfg.entryId
+                    entryId: cfg.entryId,
+                    nickname: cfg.nickname.isEmpty ? row.displayName : cfg.nickname
                 )
             }
         }

@@ -179,9 +179,13 @@ def test_unified_batches_satisfy_506a_five_examples_three_question_kinds_and_cle
     assert set(LABEL_SURFACES) == {spec["surface"] for spec in UNIFIED_LABEL_BATCHES.values()}
 
     for batch_id, spec in UNIFIED_LABEL_BATCHES.items():
-        # Exactly 3 answer choices and 5 worked examples per question kind.
+        # Exactly 3 answer choices; Discover batches have 5 worked examples,
+        # while owner-graded Rodeo batches carry no practice examples (Call 369).
         assert len(spec["choices"]) == 3
-        assert len(spec["examples"]) == 5
+        if batch_id == "label-rodeo-pair-v1":
+            assert spec["examples"] == []
+        else:
+            assert len(spec["examples"]) == 5
         valid_values = {c["value"] for c in spec["choices"]}
         for ex in spec["examples"]:
             ex_valid = {c["value"] for c in ex.get("choices") or spec["choices"]}
@@ -402,6 +406,7 @@ async def test_unified_label_http_routes_auth_isolation_and_empty_peer_rate(
                 "label-compare-v1",
                 "label-triage-v1",
                 "label-outside-test-100-v1",
+                "label-rodeo-pair-v1",
             ]
             forbidden = {
                 "check_kind",
@@ -525,6 +530,7 @@ async def test_unified_label_http_routes_auth_isolation_and_empty_peer_rate(
                 "label-compare-v1": 0,
                 "label-triage-v1": 0,
                 "label-outside-test-100-v1": 0,
+                "label-rodeo-pair-v1": 0,
             }
 
             r_rem = await client.get(

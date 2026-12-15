@@ -194,6 +194,7 @@ struct DailyGameGroupBoardCard12619: View {
                         board: .group,
                         groupCode: groupCode,
                         entryId: entry.entryId,
+                        nickname: entry.nickname,
                         controller: reportController
                     )
                     : nil
@@ -227,20 +228,13 @@ struct DailyGameGroupBoardCard12619: View {
             }
 
         case .loaded(let response):
-            let allRows = DailyGameGroupBoardLogic12619.annotatedRows(
+            let rows = reportController.visibleGroupRows(
                 from: response.entries,
+                day: response.day,
                 currentPlayerEntryId: currentPlayerEntryId,
                 currentPlayerNickname: currentPlayerNickname,
                 senderNickname: senderNickname
             )
-            let rows = allRows.filter { row in
-                !reportController.isEntryHidden(
-                    entryId: row.ranked.entry.entryId,
-                    day: response.day,
-                    isCurrentPlayer: row.isSelf,
-                    isHouseRow: false
-                )
-            }
             if reportController.hasConfirmedReport(
                 board: .group,
                 groupCode: response.groupCode,
@@ -252,6 +246,7 @@ struct DailyGameGroupBoardCard12619: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("dailyGame12619.groupBoard.reportConfirmed")
             }
+            DailyGameBoardBlockedBar15642(controller: reportController, board: .group)
             if rows.isEmpty {
                 Text("No scores on this group board yet.")
                     .font(.subheadline)
@@ -274,7 +269,7 @@ struct DailyGameGroupBoardCard12619: View {
                         rows: builtRows
                     )
 
-                    if allRows.count == 1 {
+                    if rows.count == 1 {
                         if isChecklistOpen {
                             Text(DailyGameCopy12619.soloBoardWaitingLine)
                                 .font(.subheadline)

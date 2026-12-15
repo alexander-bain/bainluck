@@ -1705,8 +1705,16 @@ def release_on_demand_claim(event_id: int) -> None:
         )
 
 
+FIRST_VENUE_MARKET_UNSET = object()
+
+
 async def plan_on_demand_fill(
-    session, event, *, served_points: int, allow_claim: bool = True
+    session,
+    event,
+    *,
+    served_points: int,
+    allow_claim: bool = True,
+    prefetched_first_venue_market_at: Any = FIRST_VENUE_MARKET_UNSET,
 ) -> Optional[dict]:
     """A thin chart was just SERVED — decide whether to start filling it.
 
@@ -1735,7 +1743,11 @@ async def plan_on_demand_fill(
     """
     try:
         return await _plan_on_demand_fill(
-            session, event, served_points=served_points, allow_claim=allow_claim
+            session,
+            event,
+            served_points=served_points,
+            allow_claim=allow_claim,
+            prefetched_first_venue_market_at=prefetched_first_venue_market_at,
         )
     except Exception:  # noqa: BLE001 — a chart endpoint never fails on its own
         logger.warning(
@@ -1746,7 +1758,12 @@ async def plan_on_demand_fill(
 
 
 async def _plan_on_demand_fill(
-    session, event, *, served_points: int, allow_claim: bool = True
+    session,
+    event,
+    *,
+    served_points: int,
+    allow_claim: bool = True,
+    prefetched_first_venue_market_at: Any = FIRST_VENUE_MARKET_UNSET,
 ) -> Optional[dict]:
     from sqlalchemy import func, select
 
@@ -1771,14 +1788,20 @@ async def _plan_on_demand_fill(
         # (gotcha #35). Enqueueing here spends a worker to learn nothing.
         return {"enqueue": False, "reason": "beyond_retention_floor"}
 
-    first_seen = (
-        await session.execute(
-            select(func.min(FuturesMarket.created_at)).where(
-                FuturesMarket.event_id == event_id,
-                FuturesMarket.source.in_(("kalshi", "polymarket")),
+    if (
+        prefetched_first_venue_market_at is None
+        or isinstance(prefetched_first_venue_market_at, datetime)
+    ):
+        first_seen = prefetched_first_venue_market_at
+    else:
+        first_seen = (
+            await session.execute(
+                select(func.min(FuturesMarket.created_at)).where(
+                    FuturesMarket.event_id == event_id,
+                    FuturesMarket.source.in_(("kalshi", "polymarket")),
+                )
             )
-        )
-    ).scalar_one_or_none()
+        ).scalar_one_or_none()
     if first_seen is None:
         # No venue market means no venue history. Not every thin chart is one
         # this rail can fix, and saying so is not the same as saying it is fine.

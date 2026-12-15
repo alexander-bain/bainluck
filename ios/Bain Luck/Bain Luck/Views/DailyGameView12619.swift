@@ -1674,7 +1674,13 @@ struct DailyGameView12619: View {
         let selfGroupEntryId = currentPlayerGroupEntryId()
         var players: [DailyGameRoastPlayer14803] = []
         if case .loaded(let board) = groupBoardVM.state, !board.entries.isEmpty {
-            for entry in board.entries where !entry.answers.isEmpty {
+            let visibleEntries = boardReportController.visibleGroupEntries(
+                from: board.entries,
+                day: board.day,
+                currentPlayerEntryId: selfGroupEntryId,
+                currentPlayerNickname: localClean
+            )
+            for entry in visibleEntries where !entry.answers.isEmpty {
                 let entryClean = DailyGameChallengeLink639A.cleanNickname(entry.nickname) ?? "You"
                 if let selfGroupEntryId {
                     if entry.entryId != selfGroupEntryId {
@@ -1798,7 +1804,7 @@ struct DailyGameView12619: View {
             groupStore.hasKnownMultiPlayerGroup(groupCode: $0, dayPT: activeGroupDayKey)
         } ?? false
         let hasStoredSenderForActiveGroup = activeGroupBoardCode.flatMap {
-            groupStore.senderNickname(forGroupCode: $0)
+            boardReportController.visibleSenderNickname(groupStore.senderNickname(forGroupCode: $0))
         } != nil
         let boardAlreadyLoaded = {
             if case .loaded = groupBoardVM.state { return true }
@@ -1957,7 +1963,9 @@ struct DailyGameView12619: View {
                     day: effectiveGroupDay,
                     currentPlayerEntryId: currentPlayerGroupEntryId(for: activeGroupCode, dayPT: effectiveGroupDay),
                     currentPlayerNickname: activeBoardDisplayNickname(for: activeGroupCode),
-                    senderNickname: groupStore.senderNickname(forGroupCode: activeGroupCode),
+                    senderNickname: boardReportController.visibleSenderNickname(
+                        groupStore.senderNickname(forGroupCode: activeGroupCode)
+                    ),
                     addScoreTitle: boardAddScoreTitle(for: activeGroupCode),
                     onAddScore: boardAddScoreAction(for: activeGroupCode),
                     reportController: boardReportController,
@@ -2281,7 +2289,13 @@ struct DailyGameView12619: View {
     private var resolvedGroupHumanEntryIds: Set<Int> {
         var ids: Set<Int> = []
         if case .loaded(let board) = groupBoardVM.state {
-            for entry in board.entries where entry.entryId > 0 {
+            let visibleEntries = boardReportController.visibleGroupEntries(
+                from: board.entries,
+                day: board.day,
+                currentPlayerEntryId: currentPlayerGroupEntryId(for: board.groupCode, dayPT: board.day, boardEntries: board.entries),
+                currentPlayerNickname: activeBoardDisplayNickname(for: board.groupCode)
+            )
+            for entry in visibleEntries where entry.entryId > 0 {
                 ids.insert(entry.entryId)
             }
         }
@@ -2313,9 +2327,11 @@ struct DailyGameView12619: View {
               case .loaded(let board) = groupBoardVM.state else {
             return []
         }
-        return DailyGameGroupBoardLogic12619.annotatedRows(
+        let selfId = currentPlayerGroupEntryId(for: activeGroupCode, dayPT: board.day, boardEntries: board.entries)
+        return boardReportController.visibleGroupRows(
             from: board.entries,
-            currentPlayerEntryId: currentPlayerGroupEntryId(for: activeGroupCode, dayPT: board.day, boardEntries: board.entries),
+            day: board.day,
+            currentPlayerEntryId: selfId,
             currentPlayerNickname: activeBoardDisplayNickname(for: activeGroupCode),
             senderNickname: groupStore.senderNickname(forGroupCode: activeGroupCode)
         )
@@ -2868,10 +2884,17 @@ struct DailyGameView12619: View {
     private var isCurrentBoardWinner: Bool {
         guard case .loaded(let board) = groupBoardVM.state else { return false }
         let boardNickname = activeBoardDisplayNickname(for: board.groupCode)
+        let selfId = currentPlayerGroupEntryId(for: board.groupCode, dayPT: board.day, boardEntries: board.entries)
+        let visibleEntries = boardReportController.visibleGroupEntries(
+            from: board.entries,
+            day: board.day,
+            currentPlayerEntryId: selfId,
+            currentPlayerNickname: boardNickname
+        )
         let hasSubmitted = groupStore.hasSubmitted(groupCode: board.groupCode, dayPT: board.day)
         return DailyGameGroupBoardLogic12619.isCurrentPlayerDayWinner(
-            entries: board.entries,
-            currentPlayerEntryId: currentPlayerGroupEntryId(for: board.groupCode, dayPT: board.day, boardEntries: board.entries),
+            entries: visibleEntries,
+            currentPlayerEntryId: selfId,
             playerNickname: boardNickname,
             hasSubmittedOnThisDevice: hasSubmitted
         )
@@ -2934,15 +2957,17 @@ struct DailyGameView12619: View {
                   targetDay == nil || board.day == targetDay else {
                 return nil
             }
-            let sender = groupStore.senderNickname(forGroupCode: activeGroupCode)?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let sender = boardReportController.visibleSenderNickname(
+                groupStore.senderNickname(forGroupCode: activeGroupCode)
+            )
             let resolvedSelfId = currentPlayerGroupEntryId(
                 for: activeGroupCode,
                 dayPT: targetDay,
                 boardEntries: board.entries
             )
-            let rows = DailyGameGroupBoardLogic12619.annotatedRows(
+            let rows = boardReportController.visibleGroupRows(
                 from: board.entries,
+                day: board.day,
                 currentPlayerEntryId: resolvedSelfId,
                 currentPlayerNickname: activeBoardDisplayNickname(for: activeGroupCode),
                 senderNickname: sender

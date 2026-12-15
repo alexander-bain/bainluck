@@ -205,7 +205,8 @@ async def snapshot_ranking_slate(
     )
     await db.execute(
         delete(RankingSlateSnapshot).where(
-            RankingSlateSnapshot.captured_at < now - timedelta(days=RETENTION_DAYS)
+            RankingSlateSnapshot.captured_at < now - timedelta(days=RETENTION_DAYS),
+            RankingSlateSnapshot.surface != "label_search",
         )
     )
     await db.commit()

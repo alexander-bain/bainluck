@@ -14,6 +14,8 @@ Reuses the existing ``ranking_grades`` table without new schema or auth changes:
 from __future__ import annotations
 
 from datetime import datetime
+import json
+from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from app.utils.daily_label_set import (
@@ -1260,6 +1262,49 @@ UNIFIED_LABEL_BATCHES: dict[str, dict[str, Any]] = {
 }
 
 
+_RODEO_H2H_BATCH_PATH = (
+    Path(__file__).resolve().parents[2] / "data" / "guess" / "rodeo_h2h_eval_batch.json"
+)
+
+
+def _load_rodeo_h2h_eval_items() -> list[dict[str, Any]]:
+    """Load the shuffled blind keep/fix/drop Rodeo comparison batch (#800)."""
+    if not _RODEO_H2H_BATCH_PATH.exists():
+        return []
+    payload = json.loads(_RODEO_H2H_BATCH_PATH.read_text(encoding="utf-8"))
+    items = payload.get("items") if isinstance(payload, Mapping) else None
+    return [dict(it) for it in (items or ()) if isinstance(it, Mapping)]
+
+
+_RODEO_H2H_ITEMS = _load_rodeo_h2h_eval_items()
+if _RODEO_H2H_ITEMS:
+    UNIFIED_LABEL_BATCHES["label-rodeo-pair-v1"] = {
+        "batch_id": "label-rodeo-pair-v1",
+        "surface": SURFACE_LABEL_TRIAGE,
+        "question_kind": "keep_fix_drop",
+        "title": "Rodeo card check",
+        "short_label": "Rodeo cards",
+        "intro": "Decide if each Rodeo card is clear, accurate, and fun for players as-is, needs a wording fix, or should be dropped.",
+        "instructions": [
+            "Keep: Good as it is.",
+            "Fix: Good subject, wrong words. Say what to change in the note.",
+            "Drop: Not worth fixing.",
+        ],
+        "choices": [
+            {"value": "keep", "label": "Keep", "hint": "Good as it is."},
+            {"value": "fix", "label": "Fix", "hint": "Good subject, wrong words. Say what to change in the note."},
+            {"value": "drop", "label": "Drop", "hint": "Not worth fixing."},
+        ],
+        "custom_mixer": "sequential",
+        "skip_category_filter": True,
+        # Call 369: owner-graded Rodeo batches carry no practice step.
+        "examples": [],
+        "real_items": _RODEO_H2H_ITEMS,
+        "planted_items": [],
+        "known_clean_items": [],
+    }
+
+
 def get_batch_spec(batch_id: str) -> dict[str, Any] | None:
     """Return raw batch specification (with check keys) or None if unknown."""
     return UNIFIED_LABEL_BATCHES.get(batch_id)
@@ -1285,10 +1330,26 @@ def get_mixed_batch_items(
     return mix_spec_items(spec, seed_override=f"506a:{batch_id}")
 
 
+def _is_rodeo_card_batch(spec: Mapping[str, Any]) -> bool:
+    """Return True for owner-graded Rodeo batches (Call 369: no practice step)."""
+    if "rodeo" in str(spec.get("batch_id") or "").lower():
+        return True
+    for item in spec.get("real_items") or ():
+        if not isinstance(item, Mapping):
+            continue
+        if str(item.get("item_key") or "").startswith("rh2h-"):
+            return True
+        card = item.get("card")
+        if isinstance(card, Mapping) and str(card.get("category") or "").startswith("Rodeo"):
+            return True
+    return False
+
+
 def _batch_examples(spec: Mapping[str, Any]) -> list[dict[str, Any]]:
-    examples = spec.get("examples")
-    if examples:
-        return list(examples)
+    if _is_rodeo_card_batch(spec):
+        return []
+    if "examples" in spec and spec["examples"] is not None:
+        return list(spec["examples"])
     surface = str(spec.get("surface") or "")
     for static_spec in UNIFIED_LABEL_BATCHES.values():
         if static_spec.get("surface") == surface and static_spec.get("examples"):
