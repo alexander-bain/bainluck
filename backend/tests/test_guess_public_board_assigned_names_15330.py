@@ -173,8 +173,8 @@ async def test_public_board_hides_typed_names_and_keeps_group_boards_and_old_day
 
 
 @pytest.mark.asyncio
-async def test_call376_typed_names_requires_marker_and_switch_day_and_excludes_hidden():
-    """Call 376: typed_names marker + switch day 2026-12-15 gate typed names; hidden rows stay out."""
+async def test_call376_typed_names_requires_marker_and_switch_day_and_excludes_hidden(monkeypatch):
+    """Call 376: typed_names marker + switch day gate typed names; hidden rows stay out."""
     from datetime import date
     from types import SimpleNamespace
 
@@ -184,7 +184,9 @@ async def test_call376_typed_names_requires_marker_and_switch_day_and_excludes_h
         slice_public_board_page,
     )
 
-    assert TYPED_NAMES_SWITCH_DAY == date(2026, 12, 15)
+    assert (TYPED_NAMES_SWITCH_DAY.year, TYPED_NAMES_SWITCH_DAY.month, TYPED_NAMES_SWITCH_DAY.day) == (2026, 12, 15)
+    monkeypatch.setattr(gd_mod, "TYPED_NAMES_SWITCH_DAY", date(2025, 1, 15))
+    monkeypatch.setattr(gd_mod, "today_pt", lambda: date(2025, 1, 15))
 
     class _FakeDB:
         def __init__(self, rows):
@@ -226,9 +228,9 @@ async def test_call376_typed_names_requires_marker_and_switch_day_and_excludes_h
         step_times=[13, 14, 15],
     )
 
-    # 1. Day before switch (2026-12-14): typed_names=True still serves assigned names
+    # 1. Day before switch (2025-01-14): typed_names=True still serves assigned names
     ed_before = SimpleNamespace(
-        day_pt=date(2026, 12, 14),
+        day_pt=date(2025, 1, 14),
         edition_code="pre1",
         pack_json=pack,
     )
@@ -237,9 +239,9 @@ async def test_call376_typed_names_requires_marker_and_switch_day_and_excludes_h
     assert all(e["nickname"] != "Maya Lin" for e in page_before["entries"])
     assert all("_typed_nickname" not in e for e in page_before["entries"])
 
-    # 2. Switch day (2026-12-15): without marker -> assigned names; with marker -> typed + Player XXXX
+    # 2. Switch day (2025-01-15): without marker -> assigned names; with marker -> typed + Player XXXX
     ed_on = SimpleNamespace(
-        day_pt=date(2026, 12, 15),
+        day_pt=date(2025, 1, 15),
         edition_code="sw15",
         pack_json=pack,
     )
