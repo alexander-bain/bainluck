@@ -8,6 +8,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import GradeUsedForNotice from "@/components/ranking/GradeUsedForNotice";
 import Link from "next/link";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
@@ -497,6 +498,7 @@ function FormsPileSortSession() {
                 <p className="text-xs text-text-secondary">
                   Review your piles or use Save in the top bar of Your piles.
                 </p>
+                <GradeUsedForNotice surface="forms" className="mt-3 text-left" />
               </div>
             ) : (
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-1">

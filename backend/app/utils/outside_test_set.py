@@ -16,9 +16,12 @@ import copy
 import hashlib
 import json
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Mapping, Sequence
 
-from app.utils.label_batch_mixing import _interleave_spread_indices
+from app.utils.label_batch_mixing import (
+    _interleave_spread_indices,
+    separate_market_repeats,
+)
 
 BATCH_OUTSIDE_TEST_100 = "label-outside-test-100-v1"
 SURFACE_LABEL_OUTSIDE_100 = "label_outside_100"
@@ -66,21 +69,33 @@ GROUPING_JUDGE_CHOICES: tuple[dict[str, str], ...] = (
     },
 )
 
+KEEP_FIX_DROP_INSTRUCTIONS: tuple[str, ...] = (
+    "Keep: Good as it is.",
+    "Fix: Good subject, wrong words. Say what to change in the note.",
+    "Dull: Nothing wrong with it, but not interesting.",
+    "Drop: Wrong or broken. Not worth fixing.",
+)
+
 KEEP_FIX_DROP_CHOICES: tuple[dict[str, str], ...] = (
     {
         "value": "keep",
         "label": "Keep",
-        "hint": "Good for readers right now",
+        "hint": "Good as it is.",
     },
     {
         "value": "fix",
         "label": "Fix",
-        "hint": "Worth keeping once wording or detail is fixed",
+        "hint": "Good subject, wrong words. Say what to change in the note.",
+    },
+    {
+        "value": "dull",
+        "label": "Dull",
+        "hint": "Nothing wrong with it, but not interesting.",
     },
     {
         "value": "drop",
         "label": "Drop",
-        "hint": "Does not belong in the feed",
+        "hint": "Wrong or broken. Not worth fixing.",
     },
 )
 
@@ -125,6 +140,7 @@ OUTSIDE_KIND_TO_DB: dict[str, dict[str, str]] = {
     "keep_fix_drop": {
         "keep": "shareable",
         "fix": "interesting",
+        "dull": "dull",
         "drop": "neither",
     },
     "compare_pair": {
@@ -595,6 +611,8 @@ def mix_outside_100_items(spec: Mapping[str, Any]) -> list[dict[str, Any]]:
             e_idx += 1
         combined = lead + merged_tail
 
+    combined = separate_market_repeats(combined, keep_first_fixed=True)
+
     positioned: list[dict[str, Any]] = []
     for pos, item in enumerate(combined, start=1):
         entry = copy.deepcopy(dict(item))
@@ -627,6 +645,7 @@ def build_outside_100_batch_spec(
         "question_kind": "discover_single",
         "title": "100 cards",
         "short_label": "100 cards",
+        "used_for": "Your answers measure how good a real day of Discover was: its cards, its groupings and its wording.",
         "intro": (
             "One hundred cards, each shown as it looked on the day we saved it. "
             "Read the question at the top of each card. The three buttons stay in the same place."

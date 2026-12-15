@@ -106,8 +106,11 @@ export function restoreContainerV2Grades(
     if (!slug || !grade || !["Keep", "Fix", "Drop"].includes(grade) || restored[slug]) {
       continue;
     }
-    if (activeReviewer && row.reviewer && row.reviewer !== activeReviewer) {
-      continue;
+    if (activeReviewer) {
+      const rowReviewer = (row.reviewer || "").trim().toLowerCase();
+      if (!rowReviewer || rowReviewer !== activeReviewer.toLowerCase()) {
+        continue;
+      }
     }
     if (activeDeckId && row.label_metadata?.deck_id !== activeDeckId) {
       continue;

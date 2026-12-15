@@ -8,7 +8,12 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import ContainerGradeAnswerPanel, {
+  useScrollTopOnCardChange,
+} from "@/components/ranking/ContainerGradeAnswerPanel";
+import GradeUsedForNotice from "@/components/ranking/GradeUsedForNotice";
 import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
+import { resolveWhoIsGrading } from "@/lib/ranking/whoIsGrading";
 import {
   KitContainerPageView,
   type KitContainerPageSpec,
@@ -63,6 +68,7 @@ function ContainersV2Session() {
   const [coveragePartial, setCoveragePartial] = useState(false);
   const [loading, setLoading] = useState(true);
   const [index, setIndex] = useState(0);
+  useScrollTopOnCardChange(index);
   const [surfaceScheme, setSurfaceScheme] = useState<"light" | "dark">("light");
   const [grades, setGrades] = useState<Record<string, ContainerGradeEntry>>({});
   const [noteInput, setNoteInput] = useState("");
@@ -384,7 +390,7 @@ function ContainersV2Session() {
 
         {!loading && currentPage && (
           <section className="space-y-3">
-            <div className="rounded-xl border border-surface-border bg-surface-card p-3 space-y-2.5">
+            <div className="rounded-xl border border-surface-border bg-surface-card p-3 space-y-2">
               <div className="flex items-center justify-between text-xs font-semibold text-text-secondary">
                 <span data-testid="current-page-meta">
                   Page {index + 1} of {pages.length} · {currentPage.slug}
@@ -396,52 +402,7 @@ function ContainersV2Session() {
                 )}
               </div>
 
-              <input
-                type="text"
-                data-testid="grade-note-input"
-                value={noteInput}
-                onChange={(e) => setNoteInput(e.target.value)}
-                placeholder="Note (optional: what to fix or why drop)"
-                className="w-full rounded-lg border border-surface-border bg-surface-elevated px-3 py-2 text-sm text-text-primary placeholder:text-text-muted focus:border-accent-brand focus:outline-none"
-              />
-
-              <div className="grid grid-cols-3 gap-2">
-                {(["Keep", "Fix", "Drop"] as const).map((grade) => {
-                  const isCurrent = grades[currentPage.slug]?.grade === grade;
-                  const tone =
-                    grade === "Keep"
-                      ? isCurrent
-                        ? "border-accent-brand bg-accent-brand text-text-inverse"
-                        : "border-accent-brand/40 bg-accent-brand/10 text-accent-brand hover:bg-accent-brand/20"
-                      : grade === "Fix"
-                        ? isCurrent
-                          ? "border-accent-warning bg-accent-warning text-text-inverse"
-                          : "border-accent-warning/40 bg-accent-warning/10 text-accent-warning hover:bg-accent-warning/20"
-                        : isCurrent
-                          ? "border-accent-danger bg-accent-danger text-text-inverse"
-                          : "border-accent-danger/40 bg-accent-danger/10 text-accent-danger hover:bg-accent-danger/20";
-                  return (
-                    <button
-                      key={grade}
-                      type="button"
-                      data-testid={`grade-btn-${grade}`}
-                      disabled={saving}
-                      onClick={() => void submitGrade(grade)}
-                      className={`min-h-[44px] rounded-xl border px-3 py-2 text-sm font-bold transition disabled:opacity-50 ${tone}`}
-                    >
-                      {grade}
-                    </button>
-                  );
-                })}
-              </div>
-
-              {statusMsg && (
-                <div data-testid="grade-save-status" className="text-xs font-medium text-accent-brand">
-                  {statusMsg}
-                </div>
-              )}
-
-              <div className="flex items-center justify-between pt-1 text-xs">
+              <div className="flex items-center justify-between text-xs">
                 <button
                   type="button"
                   disabled={index === 0}
@@ -479,10 +440,24 @@ function ContainersV2Session() {
                 >
                   {copiedSha ? "Copied SHA-256" : "Copy SHA-256"}
                 </button>
+                <GradeUsedForNotice surface="containers_v2" />
               </div>
             )}
 
             <KitContainerPageView page={currentPage} surfaceScheme={surfaceScheme} showDebugMeta={false} />
+
+            <ContainerGradeAnswerPanel
+              currentGrade={grades[currentPage.slug]?.grade}
+              noteInput={noteInput}
+              onNoteChange={setNoteInput}
+              saving={saving}
+              onSubmit={(grade) => void submitGrade(grade)}
+              statusMsg={statusMsg}
+              useBrandTones={true}
+              noteTestId="grade-note-input"
+              buttonTestIdPrefix="grade-btn-"
+              statusTestId="grade-save-status"
+            />
           </section>
         )}
       </div>

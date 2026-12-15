@@ -5,7 +5,7 @@
 // Every read and write is guarded. A private window, a blocked store or a full
 // one must leave the game playable with nothing remembered.
 
-import { RODEO_KEPT_PLAYS, RODEO_TOPICS, type RodeoCard, type RodeoPlay } from "./rodeo";
+import { cleanRodeoCardSub, hasRodeoCardWords, RODEO_KEPT_PLAYS, RODEO_TOPICS, type RodeoCard, type RodeoPlay } from "./rodeo";
 
 const RODEO_SLOT = "bainluck:guess:rodeo:v1";
 
@@ -47,6 +47,7 @@ function isCurrent(value: unknown): value is RodeoCardInProgress {
     c &&
       typeof c.id === "string" &&
       typeof c.prompt === "string" &&
+      hasRodeoCardWords(c) &&
       typeof c.sub === "string" &&
       RODEO_TOPICS.includes(c.topic) &&
       Number.isInteger(c.answer) &&
@@ -75,7 +76,15 @@ export function loadRodeo(): RodeoSaved {
       typeof parsed.run === "number" && Number.isSafeInteger(parsed.run) && parsed.run >= 0 && parsed.run <= best
         ? parsed.run
         : undefined;
-    const current = isCurrent(parsed.current) ? parsed.current : undefined;
+    const current = isCurrent(parsed.current)
+      ? {
+          ...parsed.current,
+          card: {
+            ...parsed.current.card,
+            sub: cleanRodeoCardSub(parsed.current.card.sub),
+          },
+        }
+      : undefined;
     return {
       plays: plays.slice(-RODEO_KEPT_PLAYS),
       best,

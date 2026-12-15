@@ -232,14 +232,18 @@ describe("SearchEvalWorkspace & /grade/search page (#15675 Calls 363 & 368)", ()
     expect(layoutSrc).toContain("robots: { index: false, follow: false }");
   });
 
-  test("Call 372: /grade/search refuses empty, <placeholder>, and embedded placeholder cards without masking them as empty search results", () => {
+  test("Call 379: /grade/search uses the shared no-words rule for card titles and refuses placeholder cards without masking them as empty search results", () => {
     expect(isBlankOrPlaceholderSearchText("")).toBe(true);
     expect(isBlankOrPlaceholderSearchText("   ")).toBe(true);
     expect(isBlankOrPlaceholderSearchText("<empty>")).toBe(true);
     expect(isBlankOrPlaceholderSearchText("<skipped>")).toBe(true);
     expect(isBlankOrPlaceholderSearchText("<placeholder>")).toBe(true);
-    expect(isBlankOrPlaceholderSearchText("Hockey Game <empty>")).toBe(true);
-    expect(isBlankOrPlaceholderSearchText("Playoffs <N/A>")).toBe(true);
+    expect(isBlankOrPlaceholderSearchText("T.B.D.")).toBe(true);
+    expect(isBlankOrPlaceholderSearchText("[placeholder]")).toBe(true);
+    expect(isBlankOrPlaceholderSearchText("\uff34\uff22\uff24")).toBe(true);
+    expect(isBlankOrPlaceholderSearchText("TODO: tbd")).toBe(true);
+    expect(isBlankOrPlaceholderSearchText("<b>Owls</b> win")).toBe(false);
+    expect(isBlankOrPlaceholderSearchText("Will <team> reach the finals?")).toBe(false);
     expect(isBlankOrPlaceholderSearchText("Teams < 50%")).toBe(false);
     expect(isBlankOrPlaceholderSearchText("Meadowlark Owls")).toBe(false);
 
@@ -248,7 +252,7 @@ describe("SearchEvalWorkspace & /grade/search page (#15675 Calls 363 & 368)", ()
       cards: [
         { card_id: "bad-1", kind: "market", id: 1, title: "<empty>" },
         { card_id: "bad-2", kind: "market", id: 2, title: "   " },
-        { card_id: "bad-3", kind: "event", id: 3, title: "Hockey Game <skipped>" },
+        { card_id: "bad-3", kind: "event", id: 3, title: "T.B.D." },
         SAMPLE_ITEM.cards[0],
       ],
     };
@@ -257,7 +261,7 @@ describe("SearchEvalWorkspace & /grade/search page (#15675 Calls 363 & 368)", ()
 
     const html = renderWorkspace({ currentItem: dirtyItem });
     expect(html).not.toContain("&lt;empty&gt;");
-    expect(html).not.toContain("&lt;skipped&gt;");
+    expect(html).not.toContain("T.B.D.");
     expect(html).toContain("Meadowlark Cup Winner");
     expect(html).not.toContain('data-testid="search-eval-card-1"');
 
@@ -412,5 +416,34 @@ describe("SearchEvalWorkspace & /grade/search page (#15675 Calls 363 & 368)", ()
       },
     });
     expect(rawPartialHtml).toContain("1 returned card had no title and is not shown.");
+  });
+
+  test("withheld finish states say totals cover gradable searches at 198 and never claim all 200 or 0 graded totals", () => {
+    const partialHtml = renderWorkspace({
+      currentItem: null,
+      gradedCount: 198,
+      total: 198,
+      withheldCount: 2,
+      canGoBack: true,
+    });
+    expect(partialHtml).toContain("Graded searches complete (2 withheld)");
+    expect(partialHtml).toContain("Totals cover only the 198 graded searches.");
+    expect(partialHtml).toContain("from the searches that could be graded");
+    expect(partialHtml).not.toContain("once all 200 are graded");
+    expect(partialHtml).toContain("View totals");
+
+    const allWithheldHtml = renderWorkspace({
+      currentItem: null,
+      gradedCount: 0,
+      total: 0,
+      withheldCount: 200,
+      canGoBack: true,
+    });
+    expect(allWithheldHtml).toContain("Graded searches complete (200 withheld)");
+    expect(allWithheldHtml).toContain("so there are no graded searches to score.");
+    expect(allWithheldHtml).toContain("from the searches that could be graded");
+    expect(allWithheldHtml).not.toContain("0 graded searches.");
+    expect(allWithheldHtml).not.toContain("once all 200 are graded");
+    expect(allWithheldHtml).not.toContain("View totals");
   });
 });

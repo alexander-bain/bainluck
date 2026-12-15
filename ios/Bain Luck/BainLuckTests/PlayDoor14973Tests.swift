@@ -81,17 +81,17 @@ final class PlayDoor14973Tests: XCTestCase {
             fileName: "play-door-signin-first-time-390-light.png",
             dynamicType: .large,
             height: 844,
-            expectedWords: ["Oddly Fun", "A free daily guessing game", "Nothing to bet, nothing to buy.", "Play today's game"],
-            forbiddenWords: ["Just for fun", "Already have an account", "Sign in.", "Keep going: the Rodeo", "Just a fun quiz"],
+            expectedWords: ["Oddly Fun", "A free daily guessing game", "Nothing to bet, nothing to buy.", "Play today's game", "The Rodeo", "Showdown"],
+            forbiddenWords: ["Just for fun", "Already have an account", "Sign in.", "Just a fun quiz"],
             exportEnvKey: "EXPORT_PLAY_DOOR_SIGNIN_DIR"
         )
         try renderAndVerify(
             view: firstTimeSignedOutView,
             fileName: "play-door-signin-first-time-390-ax5-light.png",
             dynamicType: .accessibility5,
-            height: 1750,
-            expectedWords: ["Oddly Fun", "A free daily guessing game", "Play today's game"],
-            forbiddenWords: ["Just for fun", "Already have an account", "Sign in.", "Keep going: the Rodeo", "Just a fun quiz"],
+            height: 2050,
+            expectedWords: ["Oddly Fun", "A free daily guessing game", "Play today's game", "The Rodeo", "Showdown"],
+            forbiddenWords: ["Just for fun", "Already have an account", "Sign in.", "Just a fun quiz"],
             exportEnvKey: "EXPORT_PLAY_DOOR_SIGNIN_DIR"
         )
 
@@ -109,8 +109,8 @@ final class PlayDoor14973Tests: XCTestCase {
             fileName: "play-door-signin-returning-signed-out-390-light.png",
             dynamicType: .large,
             height: 844,
-            expectedWords: ["Oddly Fun", "A free daily guessing game", "Nothing to bet, nothing to buy.", "Play today's game", "Already have an account? Sign in."],
-            forbiddenWords: ["Just for fun", "Keep going: the Rodeo", "Just a fun quiz"],
+            expectedWords: ["Oddly Fun", "A free daily guessing game", "Nothing to bet, nothing to buy.", "Play today's game", "The Rodeo", "Showdown", "Already have an account? Sign in."],
+            forbiddenWords: ["Just for fun", "Just a fun quiz"],
             exportEnvKey: "EXPORT_PLAY_DOOR_SIGNIN_DIR"
         )
 
@@ -130,8 +130,8 @@ final class PlayDoor14973Tests: XCTestCase {
                 "Oddly Fun",
                 "Play today's game",
                 "A new set every day",
-                "Keep going: the Rodeo",
-                "Play it with someone: Showdown",
+                "The Rodeo",
+                "Showdown",
             ],
             forbiddenWords: ["Already have an account", "Sign in."],
             exportEnvKey: "EXPORT_PLAY_DOOR_SIGNIN_DIR"
@@ -141,13 +141,13 @@ final class PlayDoor14973Tests: XCTestCase {
             fileName: "play-door-signin-signed-in-390-ax5-light.png",
             dynamicType: .accessibility5,
             height: 3250,
-            expectedWords: ["Oddly Fun", "Play today's game", "Keep going: the Rodeo", "Showdown"],
+            expectedWords: ["Oddly Fun", "Play today's game", "The Rodeo", "Showdown"],
             forbiddenWords: ["Already have an account", "Sign in."],
             exportEnvKey: "EXPORT_PLAY_DOOR_SIGNIN_DIR"
         )
     }
     func testAllThreeDoorStatesRenderCleanlyAt390DefaultAndAccessibility5() throws {
-        // 1) Before first Daily
+        // 1) Before first Daily (signed out): Ruling 819 shows all three doors without scrolling at 390x664
         let beforeView = PlayDoorView14973(
             isPlayedToday: false,
             isSignedIn: false,
@@ -159,20 +159,60 @@ final class PlayDoor14973Tests: XCTestCase {
             view: beforeView,
             fileName: "door-before-daily-default-390.png",
             dynamicType: .large,
-            height: 844,
-            expectedWords: ["Oddly Fun", "A free daily guessing game", "Beat Pure Luck", "Nothing to bet, nothing to buy.", "Play today's game", "A new set every day"],
-            forbiddenWords: ["Just for fun", "Keep going: the Rodeo", "Play it with someone: Showdown", "Sign in to play", "Just a fun quiz"]
+            height: 664,
+            expectedWords: ["Oddly Fun", "A free daily guessing game", "Beat Pure Luck", "Nothing to bet, nothing to buy.", "Play today's game", "The Rodeo", "Showdown", "A new set every day"],
+            forbiddenWords: ["Just for fun", "Sign in to play", "Just a fun quiz"]
         )
         try renderAndVerify(
             view: beforeView,
             fileName: "door-before-daily-ax5-390.png",
             dynamicType: .accessibility5,
-            height: 2050,
-            expectedWords: ["Oddly Fun", "A free daily guessing game", "Play today's game", "new set every day"],
-            forbiddenWords: ["Just for fun", "Keep going: the Rodeo", "Sign in to play", "Just a fun quiz"]
+            height: 2250,
+            expectedWords: ["Oddly Fun", "A free daily guessing game", "Play today's game", "The Rodeo", "Showdown", "new set every day"],
+            forbiddenWords: ["Just for fun", "Sign in to play", "Just a fun quiz"]
         )
 
-        let beforeWithoutAllEmojis = PlayDoorView14973(
+        // Verify at 390x664 (without examples) that Daily CTA + Rodeo + Showdown emoji doors sit cleanly without scrolling.
+        do {
+            DailyGameAXTreeCall227.ensureAutomationEnabled()
+            let bounds = CGRect(x: 0, y: 0, width: 390, height: 664)
+            let wrapped = NavigationStack {
+                beforeView
+            }
+            .frame(width: 390, height: 664, alignment: .top)
+            .background(DS.surface)
+            .environment(\.colorScheme, .light)
+            .environment(\.horizontalSizeClass, .compact)
+            let host = hostForMeasurement(wrapped, at: .large)
+            host.safeAreaRegions = []
+            host.overrideUserInterfaceStyle = .light
+            host.traitOverrides.horizontalSizeClass = .compact
+            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            let window: UIWindow = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+            window.frame = bounds
+            window.rootViewController = host
+            window.isHidden = false
+            window.makeKeyAndVisible()
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+            }
+            host.view.frame = bounds
+            for _ in 0..<8 {
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+            }
+            let dailyBtn = try XCTUnwrap(Self.findAccessibilityElement(identifier: "playDoor14973.playToday", in: host))
+            let rodeoBtn = try XCTUnwrap(Self.findAccessibilityElement(identifier: "playDoor14973.rodeo", in: host))
+            let showdownBtn = try XCTUnwrap(Self.findAccessibilityElement(identifier: "playDoor14973.showdown", in: host))
+            XCTAssertLessThanOrEqual(dailyBtn.accessibilityFrame.maxY, 664, "Play today's game must fit in 390x664 without scrolling: \(dailyBtn.accessibilityFrame)")
+            XCTAssertLessThanOrEqual(rodeoBtn.accessibilityFrame.maxY, 664, "Rodeo door must fit in 390x664: \(rodeoBtn.accessibilityFrame)")
+            XCTAssertLessThanOrEqual(showdownBtn.accessibilityFrame.maxY, 664, "Showdown door must fit in 390x664: \(showdownBtn.accessibilityFrame)")
+            XCTAssertEqual(rodeoBtn.accessibilityFrame.minY, showdownBtn.accessibilityFrame.minY, accuracy: 2.0, "Rodeo and Showdown sit side-by-side at phone default size")
+        }
+
+        let beforeWithThreeExamples = PlayDoorView14973(
             isPlayedToday: false,
             isSignedIn: false,
             preloadedExamples: [
@@ -185,11 +225,11 @@ final class PlayDoor14973Tests: XCTestCase {
             showdownDestination: { Text("Showdown") }
         )
         try renderAndVerify(
-            view: beforeWithoutAllEmojis,
+            view: beforeWithThreeExamples,
             fileName: "door-before-daily-no-emoji-390.png",
             dynamicType: .large,
             height: 920,
-            expectedWords: ["The world thinks there's", "18%", "27%", "44%", "Harbor City Comets", "Cedar Valley wins Best Picture"],
+            expectedWords: ["The world thinks there's", "18%", "27%", "44%", "Harbor City Comets", "Play today's game", "The Rodeo", "Showdown"],
             forbiddenWords: ["Just for fun"]
         )
 
@@ -208,8 +248,8 @@ final class PlayDoor14973Tests: XCTestCase {
             height: 844,
             expectedWords: [
                 "See today's game",
-                "Keep going: the Rodeo",
-                "Play it with someone: Showdown",
+                "The Rodeo",
+                "Showdown",
             ],
             forbiddenWords: [
                 "Sign in to play the Rodeo and Showdown",
@@ -226,7 +266,7 @@ final class PlayDoor14973Tests: XCTestCase {
             height: 2300,
             expectedWords: [
                 "See today's game",
-                "Keep going: the Rodeo",
+                "The Rodeo",
                 "Showdown",
             ],
             forbiddenWords: [
@@ -252,8 +292,8 @@ final class PlayDoor14973Tests: XCTestCase {
             height: 844,
             expectedWords: [
                 "See today's game",
-                "Keep going: the Rodeo",
-                "Play it with someone: Showdown",
+                "The Rodeo",
+                "Showdown",
             ],
             forbiddenWords: ["Sign in to play the Rodeo and Showdown"]
         )
@@ -264,14 +304,14 @@ final class PlayDoor14973Tests: XCTestCase {
             height: 2300,
             expectedWords: [
                 "See today's game",
-                "Keep going: the Rodeo",
+                "The Rodeo",
                 "Showdown",
             ],
             forbiddenWords: ["Sign in to play the Rodeo and Showdown"]
         )
     }
 
-    func testCall210SignedInShowsRodeoAndShowdownBeforePlayingWhileSignedOutHidesThem() throws {
+    func testRuling819ShowsRodeoAndShowdownBeforePlayingEvenWhenSignedOut() throws {
         let beforeSignedIn = PlayDoorView14973(
             isPlayedToday: false,
             isSignedIn: true,
@@ -286,8 +326,8 @@ final class PlayDoor14973Tests: XCTestCase {
             height: 920,
             expectedWords: [
                 "Play today's game",
-                "Keep going: the Rodeo",
-                "Play it with someone: Showdown",
+                "The Rodeo",
+                "Showdown",
             ],
             forbiddenWords: ["Sign in to play", "Already have an account"]
         )
@@ -304,12 +344,14 @@ final class PlayDoor14973Tests: XCTestCase {
             view: beforeSignedOut,
             fileName: "door-call210-signedout-before-daily-390.png",
             dynamicType: .large,
-            height: 844,
+            height: 664,
             expectedWords: [
                 "Play today's game",
+                "The Rodeo",
+                "Showdown",
                 "Nothing to bet, nothing to buy.",
             ],
-            forbiddenWords: ["Keep going: the Rodeo", "Play it with someone: Showdown", "Already have an account", "Sign in."]
+            forbiddenWords: ["Already have an account", "Sign in."]
         )
     }
 
@@ -380,8 +422,8 @@ final class PlayDoor14973Tests: XCTestCase {
             height: 980,
             expectedWords: [
                 "See today's game",
-                "Keep going: the Rodeo",
-                "Play it with someone: Showdown",
+                "The Rodeo",
+                "Showdown",
             ],
             forbiddenWords: ["Play today's game"]
         )

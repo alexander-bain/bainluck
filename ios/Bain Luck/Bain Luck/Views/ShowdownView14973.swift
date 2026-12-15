@@ -775,6 +775,12 @@ struct ShowdownStandingsBoardView14973: View {
             } else {
                 compactStandingsTable
             }
+
+            Text(ShowdownCopy14973.standingsMissRule)
+                .font(.caption)
+                .foregroundStyle(DS.textSecondaryReadable)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("showdown14973.missRule")
         }
         .padding(16)
         .background(DS.cardBg)
@@ -801,7 +807,7 @@ struct ShowdownStandingsBoardView14973: View {
                         .frame(width: 52, alignment: .trailing)
                 }
                 Text(ShowdownCopy14973.columnCards)
-                    .frame(width: 44, alignment: .trailing)
+                    .frame(width: 54, alignment: .trailing)
                 if cardsRemain {
                     Text(showSecond ? ShowdownCopy14973.columnChance1st : ShowdownCopy14973.columnChanceToWin)
                         .frame(width: showSecond ? 58 : 74, alignment: .trailing)
@@ -841,9 +847,11 @@ struct ShowdownStandingsBoardView14973: View {
                     }
 
                     VStack(alignment: .trailing, spacing: 2) {
-                        Text("\(row.cardsWon)")
+                        Text(ShowdownCopy14973.cardsWonLabel(row.cardsWon))
                             .font(.subheadline.weight(.bold).monospacedDigit())
                             .foregroundStyle(DS.textPrimary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                         if hasPlayedCards {
                             Text(ShowdownCopy14973.totalMissSubline(row.totalMiss))
                                 .font(.caption2.monospacedDigit())
@@ -852,7 +860,7 @@ struct ShowdownStandingsBoardView14973: View {
                                 .fixedSize(horizontal: true, vertical: false)
                         }
                     }
-                    .frame(width: 44, alignment: .trailing)
+                    .frame(width: 54, alignment: .trailing)
 
                     if cardsRemain, let shown = displayedChance(row.seat) {
                         chanceCell(shown: shown, delta: chanceDelta(row.seat), width: showSecond ? 58 : 74)
@@ -896,9 +904,10 @@ struct ShowdownStandingsBoardView14973: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
+            let cardsLabel = ShowdownCopy14973.cardsWonLabel(row.cardsWon)
             let cardsText = hasPlayedCards
-                ? "Cards: \(row.cardsWon) (\(ShowdownCopy14973.totalMissSubline(row.totalMiss)))"
-                : "Cards: \(row.cardsWon)"
+                ? "Cards: \(cardsLabel) (\(ShowdownCopy14973.totalMissSubline(row.totalMiss)))"
+                : "Cards: \(cardsLabel)"
             Text(cardsText)
                 .font(.subheadline.weight(.semibold).monospacedDigit())
                 .foregroundStyle(DS.textPrimary)

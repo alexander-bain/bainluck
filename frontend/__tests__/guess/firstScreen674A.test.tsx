@@ -169,12 +169,16 @@ describe("the first screen under 674: A", () => {
   }
 
   describe("the start page", () => {
-    it("a new visitor is offered today's game and nothing else", async () => {
+    it("Ruling 819: a new visitor is offered today's game plus smaller Rodeo and Showdown doors with emojis", async () => {
       await mount(<StartPage />);
       expect(byTestId(host, "start-today")?.textContent).toBe("Play today's game");
-      expect(byTestId(host, "start-more-ways")).toBeUndefined();
+      expect(byTestId(host, "start-more-ways")).toBeDefined();
       expect(byTestId(host, "start-open-more")).toBeUndefined();
-      expect(host.textContent).not.toMatch(/Rodeo|Showdown|Other ways to play/);
+      expect(byTestId(host, "start-way-rodeo")?.textContent).toContain("🤠");
+      expect(byTestId(host, "start-way-rodeo")?.textContent).toContain("The Rodeo");
+      expect(byTestId(host, "start-way-showdown")?.textContent).toContain("⚔️");
+      expect(byTestId(host, "start-way-showdown")?.textContent).toContain("Showdown");
+      expect(byTestId(host, "start-way-together")).toBeUndefined();
       expect(host.textContent).toContain("Guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.");
       expect(host.textContent).not.toContain("Just for fun");
       expect(host.textContent).toContain("Nothing to bet, nothing to buy.");
@@ -183,7 +187,7 @@ describe("the first screen under 674: A", () => {
       expect(byTestId(host, "start-existing-account-sign-in")).toBeUndefined();
     });
 
-    it("after today's game, a person not signed in sees the Rodeo and Showdown without Sign in chips (#15369 748: A)", async () => {
+    it("after today's game, a person not signed in also sees Today's game together without Sign in chips", async () => {
       finishTodaysGame();
       await mount(<StartPage />);
       expect(byTestId(host, "start-more-ways")).toBeDefined();
@@ -196,7 +200,7 @@ describe("the first screen under 674: A", () => {
       expect(byTestId(host, "start-existing-account-sign-in")?.textContent).toBe("Already have an account? Sign in.");
     });
 
-    it("after today's game, a signed-in person sees the two games with no mark", async () => {
+    it("after today's game, a signed-in person sees all games with no mark", async () => {
       finishTodaysGame();
       mockAuth = auth({ isAuthenticated: true });
       await mount(<StartPage />);
@@ -205,13 +209,14 @@ describe("the first screen under 674: A", () => {
       expect(byTestId(host, "start-way-showdown-sign-in")).toBeUndefined();
     });
 
-    it("Call 210: before today's game is played, a signed-in person sees the Rodeo and Showdown on /guess/start while signed out stays unchanged", async () => {
+    it("Ruling 819: before today's game is played, signed-in and signed-out visitors both see Rodeo and Showdown", async () => {
       mockAuth = auth({ isAuthenticated: true });
       await mount(<StartPage />);
       expect(byTestId(host, "start-today")?.textContent).toBe("Play today's game");
       expect(byTestId(host, "start-more-ways")).toBeDefined();
       expect(byTestId(host, "start-way-rodeo")).toBeDefined();
       expect(byTestId(host, "start-way-showdown")).toBeDefined();
+      expect(byTestId(host, "start-way-together")).toBeDefined();
       expect(byTestId(host, "start-way-rodeo-sign-in")).toBeUndefined();
       expect(byTestId(host, "start-way-showdown-sign-in")).toBeUndefined();
     });
