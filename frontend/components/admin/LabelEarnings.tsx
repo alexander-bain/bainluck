@@ -66,7 +66,7 @@ export function useCardEarnings(active: boolean, secret: string, view: EarningsV
 }
 
 function Accuracy({ detail: d }: { detail: EarningDetail }) {
-  return <>{d.checks_total ? `${d.checks_correct} of ${d.checks_total} recent checks right` : "No checks yet"}
+  return <>{d.checks_total ? `${d.checks_correct} of ${d.checks_total} checks right` : "No checks yet"}
     {!d.accuracy_applies && " · full rate"}</>;
 }
 
@@ -90,7 +90,7 @@ export function EarningsStrip({ view }: { view?: EarningsView }) {
           <p>{detail.pending_catches ? `${detail.pending_catches} ${detail.pending_catches === 1 ? "catch" : "catches"} awaiting review` : "No catches waiting"}
             {detail.unpaid_answers > 0 && ` · ${detail.unpaid_answers} unpaid`}</p>
           {detail.limit_reached ? (
-            <p className="mt-1 rounded bg-accent-warning/10 px-1 py-0.5 font-semibold">Daily limit reached. Further answers today are saved but unpaid.</p>
+            <p className="mt-1 rounded bg-accent-warning/10 px-1 py-0.5 font-semibold">Daily limit reached. More answers today are saved but unpaid.</p>
           ) : (
             <p className="mt-1 text-text-secondary-strong">{detail.provisional
               ? "Today’s pay is final at midnight Pacific."
