@@ -1168,6 +1168,164 @@ final class DailyLabeling14562Tests: XCTestCase {
         }
     }
 
+    func testCall371Item7FormatsRawISODatesAcrossCardKindsInReadersFormat() throws {
+        let exportDir = "/tmp/bf-call371-item7-renders"
+        let shouldExport = FileManager.default.fileExists(atPath: "\(exportDir)/.capture-after")
+
+        XCTAssertEqual(UnifiedLabelCard14562.formattedEyebrowDate("2028-07-26"), "Jul 26, 2028")
+        XCTAssertEqual(UnifiedLabelCard14562.formattedEyebrowDate("2028-07-26T00:00:00Z"), "Jul 26, 2028")
+        XCTAssertEqual(UnifiedLabelCard14562.formattedEyebrowDate("2028-02-30"), "2028-02-30")
+        XCTAssertEqual(UnifiedLabelCard14562.formattedEyebrowDate("Nov 30, 2025"), "Nov 30, 2025")
+        XCTAssertEqual(UnifiedLabelCard14562.formattedEyebrowDate("2026–27 Season"), "2026–27 Season")
+
+        func ocrText(_ image: UIImage) throws -> String {
+            let cg = try XCTUnwrap(image.cgImage)
+            let req = VNRecognizeTextRequest()
+            req.recognitionLevel = .accurate
+            req.usesLanguageCorrection = false
+            try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
+            return (req.results ?? [])
+                .compactMap { $0.topCandidates(1).first?.string }
+                .joined(separator: " ")
+                .replacingOccurrences(of: "•", with: "·")
+        }
+
+        let singleCard = UnifiedLabelCard14562(
+            kind: "keep_fix_drop",
+            prompt: "Worth showing in Discover?",
+            card: UnifiedCardPayload14562(
+                marketId: nil,
+                title: "Will Northbridge Lab open a third studio?",
+                headline: "Northbridge Lab 62% to open a third studio",
+                source: "blended",
+                category: "Tech",
+                dateLine: "2028-07-26",
+                layout: "binary",
+                previewRows: [
+                    ReaderCardRow14562(label: "Yes", percent: 62, displayValue: nil),
+                    ReaderCardRow14562(label: "No", percent: 38, displayValue: nil),
+                ],
+                footerNote: "Blended from prediction markets",
+                probabilityText: nil,
+                outcomes: nil,
+                rulesNote: nil,
+                claimText: nil,
+                issueContext: nil,
+                contextLine: nil,
+                cardA: nil,
+                cardB: nil,
+                whatToCheck: ["Check if a casual reader understands what happens next."]
+            )
+        )
+        .padding(16)
+        .frame(width: 390)
+        .background(Color.pageBackground)
+
+        let singleImage = renderAt390(root: singleCard, style: .light, dynamicTypeSize: .large, height: 420)
+        let singleText = try ocrText(singleImage)
+        XCTAssertFalse(singleText.contains("2028-07-26"), "Raw ISO date leaked in keep_fix_drop: \(singleText)")
+        XCTAssertTrue(singleText.contains("TECH · JUL 26, 2028"), "Expected formatted top line in keep_fix_drop: \(singleText)")
+
+        let claimCard = UnifiedLabelCard14562(
+            kind: "claim_truth",
+            prompt: "Is this claim true?",
+            card: UnifiedCardPayload14562(
+                marketId: 900001,
+                title: "Harbor Cinema weekend opening threshold",
+                headline: nil,
+                source: nil,
+                category: "Entertainment",
+                dateLine: "2028-07-26",
+                layout: nil,
+                previewRows: nil,
+                footerNote: nil,
+                probabilityText: nil,
+                outcomes: ["Yes", "No"],
+                rulesNote: "Counts Friday-Sunday box office.",
+                claimText: "Opens before summer 2029.",
+                issueContext: nil,
+                contextLine: nil,
+                cardA: nil,
+                cardB: nil,
+                whatToCheck: ["Check the summary claim."]
+            )
+        )
+        .padding(16)
+        .frame(width: 390)
+        .background(Color.pageBackground)
+
+        let claimText = try ocrText(renderAt390(root: claimCard, style: .light, dynamicTypeSize: .large, height: 460))
+        XCTAssertFalse(claimText.contains("2028-07-26"), "Raw ISO date leaked in claim_truth: \(claimText)")
+        XCTAssertTrue(claimText.contains("ENTERTAINMENT · JUL 26, 2028"), "Expected formatted top line in claim_truth: \(claimText)")
+
+        let pairCard = UnifiedLabelCard14562(
+            kind: "compare_pair",
+            prompt: "Which framing is clearer?",
+            card: UnifiedCardPayload14562(
+                marketId: nil,
+                title: nil,
+                headline: nil,
+                source: nil,
+                category: nil,
+                dateLine: nil,
+                layout: nil,
+                previewRows: nil,
+                footerNote: nil,
+                probabilityText: nil,
+                outcomes: nil,
+                rulesNote: nil,
+                claimText: nil,
+                issueContext: nil,
+                contextLine: nil,
+                cardA: ComparePairSide14562(
+                    label: "Card A",
+                    category: "Science",
+                    eyebrowDate: "2028-07-26",
+                    title: "Redwood Observatory mirror alignment",
+                    headline: nil,
+                    layout: "binary",
+                    previewRows: [
+                        ReaderCardRow14562(label: "Yes", percent: 71, displayValue: nil),
+                        ReaderCardRow14562(label: "No", percent: 29, displayValue: nil),
+                    ],
+                    footerNote: nil,
+                    subtitle: nil,
+                    bullets: nil
+                ),
+                cardB: ComparePairSide14562(
+                    label: "Card B",
+                    category: "Science",
+                    eyebrowDate: "Nov 30, 2025",
+                    title: "Redwood Observatory test launch",
+                    headline: nil,
+                    layout: "binary",
+                    previewRows: [
+                        ReaderCardRow14562(label: "Yes", percent: 55, displayValue: nil),
+                        ReaderCardRow14562(label: "No", percent: 45, displayValue: nil),
+                    ],
+                    footerNote: nil,
+                    subtitle: nil,
+                    bullets: nil
+                ),
+                whatToCheck: ["Compare which card is clearer on a phone."]
+            )
+        )
+        .padding(16)
+        .frame(width: 390)
+        .background(Color.pageBackground)
+
+        let pairText = try ocrText(renderAt390(root: pairCard, style: .light, dynamicTypeSize: .large, height: 680))
+        XCTAssertFalse(pairText.contains("2028-07-26"), "Raw ISO date leaked in compare_pair: \(pairText)")
+        XCTAssertTrue(pairText.contains("SCIENCE · JUL 26, 2028"), "Expected formatted top line in compare_pair A: \(pairText)")
+        XCTAssertTrue(pairText.contains("SCIENCE · NOV 30, 2025"), "Expected preserved date in compare_pair B: \(pairText)")
+
+        if shouldExport {
+            try FileManager.default.createDirectory(atPath: exportDir, withIntermediateDirectories: true)
+            try XCTUnwrap(singleImage.pngData()).write(to: URL(fileURLWithPath: "\(exportDir)/after-card-date-390.png"))
+        }
+    }
+
+
     // MARK: - Helpers
 
     private func renderAt390<V: View>(
