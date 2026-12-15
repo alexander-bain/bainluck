@@ -38,7 +38,7 @@ def _anonymous_request():
     )
 
 
-async def read_served_discover_deck(db: Any) -> dict:
+async def read_served_discover_deck(db: Any, *, limit: int = MAX_CANDIDATES) -> dict:
     """The Discover deck exactly as an anonymous reader's ``GET /api/feed`` gets
     it: the route function itself, anonymous, no pin, first page wide enough to
     hold the whole deck."""
@@ -49,7 +49,7 @@ async def read_served_discover_deck(db: Any) -> dict:
     return await get_feed(
         response=Response(),
         request=_anonymous_request(),
-        limit=MAX_CANDIDATES,
+        limit=limit,
         offset=0,
         sport=None,
         category=None,
