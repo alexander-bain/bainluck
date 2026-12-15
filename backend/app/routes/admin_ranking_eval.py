@@ -104,6 +104,10 @@ from app.utils.game_cards_label_batch import (
     load_excluded_game_card_item_keys,
     load_game_cards_triage_spec,
 )
+from app.utils.rodeo_in_play_label_batch import (
+    BATCH_RODEO_IN_PLAY,
+    load_rodeo_in_play_spec,
+)
 from app.utils.label_flagged_list import (
     build_daily_flagged_list,
     count_helper_resolved_flags,
@@ -3910,11 +3914,18 @@ async def _resolve_label_batch_spec(
     allowed_categories: list[str] | None,
     owner_kept_cards: list[dict[str, Any]] | None = None,
     slate_cache: dict[str, dict[str, Any] | None] | None = None,
+    include_rodeo_grade_retired: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Return ``(spec, daily_spec_override_or_None)`` for static or daily batches."""
     if batch_id == BATCH_GAME_CARDS_TRIAGE:
         game_spec = await _load_cached_game_cards_triage_spec(db)
         return game_spec, game_spec
+    if batch_id == BATCH_RODEO_IN_PLAY:
+        rodeo_spec = await load_rodeo_in_play_spec(
+            db,
+            include_grade_retired=include_rodeo_grade_retired,
+        )
+        return rodeo_spec, rodeo_spec
 
     static_spec = get_batch_spec(batch_id)
     if static_spec is not None:
@@ -4070,6 +4081,9 @@ async def list_unified_label_batches(
     )
 
     extra_specs: list[dict[str, Any]] = []
+    rodeo_in_play_spec = await load_rodeo_in_play_spec(db)
+    if rodeo_in_play_spec.get("real_items"):
+        extra_specs.append(rodeo_in_play_spec)
     game_cards_spec = await _load_cached_game_cards_triage_spec(db)
     if game_cards_spec.get("real_items"):
         extra_specs.append(game_cards_spec)
@@ -4223,7 +4237,17 @@ async def post_unified_label_answer(
     )
     by_key = {item["item_key"]: item for item in mixed}
     item = by_key.get(body.item_key)
-    if item is None or item["position"] != body.position:
+    if item is None and body.batch_id == BATCH_RODEO_IN_PLAY:
+        fallback_spec = await load_rodeo_in_play_spec(db, include_grade_retired=True)
+        fallback_mixed = get_mixed_batch_items(
+            body.batch_id,
+            spec_override=fallback_spec,
+            allowed_categories=allowed_categories,
+        )
+        item = {it["item_key"]: it for it in fallback_mixed}.get(body.item_key)
+    if item is None or (
+        body.batch_id != BATCH_RODEO_IN_PLAY and item["position"] != body.position
+    ):
         raise HTTPException(status_code=422, detail="that item is not at that position in this batch")
 
     item_kind = str(item.get("kind") or "")
@@ -4330,6 +4354,7 @@ async def get_unified_label_summary(
         allowed_categories=allowed_categories,
         owner_kept_cards=owner_kept_cards,
         slate_cache=slate_cache,
+        include_rodeo_grade_retired=(batch_id == BATCH_RODEO_IN_PLAY),
     )
 
     acct_level = account_access_level(request)
@@ -4866,6 +4891,13 @@ async def get_unified_label_results(
     rows_by_batch.update(daily_decoded)
 
     extra_owner_specs: dict[str, Any] = dict(daily_specs or {})
+    rodeo_in_play_spec = await load_rodeo_in_play_spec(db, include_grade_retired=True)
+    rodeo_in_play_rows = [r for r in rows if str(r.slate_id or "") == BATCH_RODEO_IN_PLAY]
+    if rodeo_in_play_spec.get("real_items") or rodeo_in_play_rows:
+        rows_by_batch[BATCH_RODEO_IN_PLAY] = grades_for_label_scoring(
+            rodeo_in_play_rows, set(), item_kinds_by_key=None
+        )
+        extra_owner_specs[BATCH_RODEO_IN_PLAY] = rodeo_in_play_spec
     game_cards_spec = await _load_cached_game_cards_triage_spec(db)
     game_card_rows = [r for r in rows if str(r.slate_id or "") == BATCH_GAME_CARDS_TRIAGE]
     if game_card_rows:
