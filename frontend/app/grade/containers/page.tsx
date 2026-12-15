@@ -17,6 +17,8 @@ import { setDiscoverLearningGate } from "@/lib/discoverInteractions";
 import {
   canonicalContainerGradesString,
   computeSha256Hex,
+  CONTAINER_GRADE_LINES,
+  CONTAINER_GRADE_OPTIONS,
   type BlindContainersDeck,
   type ContainerGrade,
   type ContainerGradeEntry,
@@ -321,8 +323,8 @@ function ContainersDeckSession() {
             className="w-full rounded-lg border border-surface-border bg-surface-base px-3 py-2 text-xs text-text-primary placeholder:text-text-muted"
           />
 
-          <div className="grid grid-cols-3 gap-2">
-            {(["Keep", "Fix", "Drop"] as const).map((option) => {
+          <div className="space-y-2">
+            {CONTAINER_GRADE_OPTIONS.map((option) => {
               const selected = grades[currentItem.item_id]?.grade === option;
               return (
                 <button
@@ -330,13 +332,20 @@ function ContainersDeckSession() {
                   type="button"
                   disabled={saving}
                   onClick={() => void submitGrade(option)}
-                  className={`rounded-lg border py-2.5 text-sm font-bold disabled:opacity-50 ${
+                  className={`w-full min-h-[44px] rounded-lg border px-3.5 py-2.5 text-left disabled:opacity-50 ${
                     selected
                       ? "border-accent-brand bg-accent-brand text-text-inverse"
                       : "border-surface-border bg-surface-elevated text-text-primary hover:border-accent-brand"
                   }`}
                 >
-                  {option}
+                  <span className="block text-sm font-bold">{option}</span>
+                  <span
+                    className={`mt-0.5 block text-xs font-normal ${
+                      selected ? "text-text-inverse/90" : "text-text-secondary"
+                    }`}
+                  >
+                    {CONTAINER_GRADE_LINES[option]}
+                  </span>
                 </button>
               );
             })}

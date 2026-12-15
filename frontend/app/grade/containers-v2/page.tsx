@@ -20,6 +20,8 @@ import { setDiscoverLearningGate } from "@/lib/discoverInteractions";
 import {
   canonicalContainerGradesString,
   computeSha256Hex,
+  CONTAINER_GRADE_LINES,
+  CONTAINER_GRADE_OPTIONS,
   type ContainerGrade,
   type ContainerGradeEntry,
 } from "@/lib/ranking/blindDeckGrade363a";
@@ -388,8 +390,8 @@ function ContainersV2Session() {
                 className="w-full rounded-lg border border-surface-border bg-surface-elevated px-3 py-2 text-sm text-text-primary placeholder:text-text-muted focus:border-accent-brand focus:outline-none"
               />
 
-              <div className="grid grid-cols-3 gap-2">
-                {(["Keep", "Fix", "Drop"] as const).map((grade) => {
+              <div className="space-y-2">
+                {CONTAINER_GRADE_OPTIONS.map((grade) => {
                   const isCurrent = grades[currentPage.slug]?.grade === grade;
                   const tone =
                     grade === "Keep"
@@ -410,9 +412,16 @@ function ContainersV2Session() {
                       data-testid={`grade-btn-${grade}`}
                       disabled={saving}
                       onClick={() => void submitGrade(grade)}
-                      className={`min-h-[44px] rounded-xl border px-3 py-2 text-sm font-bold transition disabled:opacity-50 ${tone}`}
+                      className={`w-full min-h-[44px] rounded-xl border px-3.5 py-2.5 text-left transition disabled:opacity-50 ${tone}`}
                     >
-                      {grade}
+                      <span className="block text-sm font-bold">{grade}</span>
+                      <span
+                        className={`mt-0.5 block text-xs font-normal ${
+                          isCurrent ? "text-text-inverse/90" : "text-text-secondary"
+                        }`}
+                      >
+                        {CONTAINER_GRADE_LINES[grade]}
+                      </span>
                     </button>
                   );
                 })}
