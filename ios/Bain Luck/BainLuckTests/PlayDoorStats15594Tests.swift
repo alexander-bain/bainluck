@@ -559,8 +559,8 @@ final class PlayDoorStats15594Tests: XCTestCase {
                 RunLoop.current.run(until: Date().addingTimeInterval(0.03))
             }
 
-            guard let rodeoEl = DailyGameAXTreeCall227.element(in: host, matchingLabel: { $0.contains("Keep going: the Rodeo") }),
-                  let showdownEl = DailyGameAXTreeCall227.element(in: host, matchingLabel: { $0.contains("Play it with someone: Showdown") }) else {
+            guard let rodeoEl = DailyGameAXTreeCall227.element(in: host, matchingLabel: { $0.contains("The Rodeo") }),
+                  let showdownEl = DailyGameAXTreeCall227.element(in: host, matchingLabel: { $0.contains("Showdown") }) else {
                 return nil
             }
             return (rodeoEl.accessibilityFrame.minY, showdownEl.accessibilityFrame.minY)
@@ -664,7 +664,7 @@ final class PlayDoorStats15594Tests: XCTestCase {
                 DailyGameAXTreeCall227.element(in: host, matchingLabel: { $0.contains("See today's game") })
             ).accessibilityFrame.minY
             let beforeRodeo = try XCTUnwrap(
-                DailyGameAXTreeCall227.element(in: host, matchingLabel: { $0.contains("Keep going: the Rodeo") })
+                DailyGameAXTreeCall227.element(in: host, matchingLabel: { $0.contains("The Rodeo") })
             ).accessibilityFrame.minY
 
             state.returningSummary = PlayDoorWelcomeBackSummary15310(
@@ -679,7 +679,7 @@ final class PlayDoorStats15594Tests: XCTestCase {
                 DailyGameAXTreeCall227.element(in: host, matchingLabel: { $0.contains("See today's game") })
             ).accessibilityFrame.minY
             let afterRodeo = try XCTUnwrap(
-                DailyGameAXTreeCall227.element(in: host, matchingLabel: { $0.contains("Keep going: the Rodeo") })
+                DailyGameAXTreeCall227.element(in: host, matchingLabel: { $0.contains("The Rodeo") })
             ).accessibilityFrame.minY
 
             XCTAssertEqual(afterSeeToday, beforeSeeToday, accuracy: 0.5, "See today's game shifted on \(label)")
