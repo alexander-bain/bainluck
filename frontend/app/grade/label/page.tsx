@@ -134,6 +134,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const [guideFromCard, setGuideFromCard] = useState(false);
   const [itemIdx, setItemIdx] = useState(0);
   const [note, setNote] = useState("");
+  const [fixNote, setFixNote] = useState("");
+  const [noteOpen, setNoteOpen] = useState(false);
+  const [pendingFix, setPendingFix] = useState(false);
+  const fixNoteInputRef = useRef<HTMLInputElement | null>(null);
   const inInbox = batchDetail?.batch_id.startsWith("label-cu-");
   const visibleItem = stage === "batch" ? batchDetail?.items[itemIdx] : undefined;
   const balance = showEarnings
@@ -410,6 +414,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         setExampleIdx(0);
         setExamplePick(null);
         setItemIdx(0);
+        setNote("");
+        setFixNote("");
+        setNoteOpen(false);
+        setPendingFix(false);
         setGuideFromCard(false);
         const guideKey = guideSeenStorageKey(detail.batch_id, cleanName);
         const alreadySawGuide = Boolean(guideSeenMap[guideKey] || (!local && readSeenGuideMap()[guideKey]));
@@ -487,13 +495,14 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       setError(null);
       const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
       try {
+        const outgoingNote = answer === "fix" ? fixNote.trim() || note.trim() : note.trim();
         const payloadBody: Record<string, unknown> = {
           batch_id: batchDetail.batch_id,
           expert: effectiveExpert,
           position: item.position,
           item_key: item.item_key,
           answer,
-          note: inInbox || answer === "skip" ? null : note.trim() || null,
+          note: inInbox || answer === "skip" ? null : outgoingNote || null,
           ...(played && reason ? { played_reason: reason } : {}),
           ...(searchTask && preview && answer !== "skip" ? { preview_receipt: preview.receipt } : {}),
           ...(inInbox || showEarnings ? { elapsed_ms: elapsed() } : {}),
@@ -555,6 +564,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           setDailyStreak(answerPayload.daily_streak);
         }
         setNote("");
+        setFixNote("");
+        setNoteOpen(false);
+        setPendingFix(false);
         if (inInbox && answer === "skip") setSessionSkipped((s) => s + 1);
         else setSessionSaved((s) => s + 1);
         const nextIdx = itemIdx + 1;
@@ -578,8 +590,26 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         setSaving(false);
       }
     },
-    [batchDetail, grader, isAccountLabeler, saving, itemIdx, effectiveExpert, note, secret, startWait, clearNotice, clearSecret, loadSummary, inInbox, elapsed, searchTask, played, local, showEarnings],
+    [batchDetail, grader, isAccountLabeler, saving, itemIdx, effectiveExpert, fixNote, note, secret, startWait, clearNotice, clearSecret, loadSummary, inInbox, elapsed, searchTask, played, local, showEarnings],
   );
+
+  const handleChoiceTrigger = useCallback(
+    (choiceValue: string) => {
+      // Assigned tasks reject free text. Only ordinary sets can collect a Fix note.
+      if (saving) return;
+      if (!inInbox && choiceValue === "fix") {
+        setPendingFix(true);
+        return;
+      }
+      void submitAnswer(choiceValue);
+    },
+    [inInbox, saving, submitAnswer],
+  );
+
+  useEffect(() => {
+    if (!pendingFix) return;
+    fixNoteInputRef.current?.focus();
+  }, [pendingFix]);
 
   useEffect(() => {
     if (stage !== "batch" || !batchDetail || searchTask || played) return;
@@ -587,18 +617,19 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       ? (batchDetail.items[itemIdx]?.choices ?? []).filter((c) => c.value !== "typed")
       : batchDetail.items[itemIdx]?.choices ?? batchDetail.choices;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (pendingFix) return;
       const target = e.target as HTMLElement | null;
       if (e.repeat || e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
       const idx = CHOICE_KEY_HINTS.indexOf(e.key);
       if (idx >= 0 && idx < activeChoices.length) {
         e.preventDefault();
-        void submitAnswer(activeChoices[idx].value);
+        handleChoiceTrigger(activeChoices[idx].value);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [stage, batchDetail, itemIdx, submitAnswer, inInbox, searchTask, played]);
+  }, [stage, batchDetail, itemIdx, pendingFix, handleChoiceTrigger, inInbox, searchTask, played]);
 
   const cleanName = isAccountLabeler
     ? accountDisplayName
@@ -1202,38 +1233,94 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           />
         ) : (
           <>
-            {!inInbox && <label className="mt-3 block text-sm font-medium text-text-primary">
-              {typing ? "What would you type in Search?" : "Optional note"}
-              <input
-                key={item.item_key}
-                aria-label={typing ? "What would you type in Search?" : "Optional note"}
-                className="mt-1 min-h-11 w-full rounded-lg border border-surface-border bg-surface-card px-3 py-2 text-base font-normal text-text-primary"
-                placeholder={typing ? "Use your own words" : "What looks wrong?"}
-                value={note}
-                autoComplete="off"
-                maxLength={typing ? 150 : 300}
-                onChange={(e) => { setNote(e.target.value); setError(null); }}
-              />
-            </label>}
+            {!inInbox && !pendingFix && (
+              <div className="mt-2.5">
+                {!noteOpen && !typing ? (
+                  <button
+                    type="button"
+                    data-testid="label-add-note-link"
+                    onClick={() => setNoteOpen(true)}
+                    className="text-xs font-medium text-accent-brand hover:underline"
+                  >
+                    Add a note
+                  </button>
+                ) : (
+                  <input
+                    key={item.item_key}
+                    aria-label={typing ? "What would you type in Search?" : "Optional note"}
+                    className="mt-1 min-h-11 w-full rounded-lg border border-surface-border bg-surface-card px-3 py-2 text-base font-normal text-text-primary"
+                    placeholder={typing ? "Use your own words" : "What looks wrong?"}
+                    value={note}
+                    autoComplete="off"
+                    maxLength={typing ? 150 : 300}
+                    onChange={(e) => { setNote(e.target.value); setError(null); }}
+                  />
+                )}
+              </div>
+            )}
 
-        <div
-          data-testid="label-choices-container"
-          className={`sticky bottom-16 md:bottom-0 z-10 mt-4 -mx-1 border-t border-surface-border bg-surface-card/95 px-1 pt-3 pb-2 ${
-            useTwoByTwo ? "grid grid-cols-2 gap-2" : "space-y-2.5"
-          }`}
-        >
-          {activeChoices.map((c, idx) => (
-            <ChoiceButton
-              key={c.value}
-              choice={c}
-              shortcut={CHOICE_KEY_HINTS[idx]}
-              compact={useTwoByTwo}
-              fullWidth={inInbox && c.value === "skip" && activeChoices.length === 5}
-              disabled={saving || (c.value === "typed" && !note.trim())}
-              onClick={() => void submitAnswer(c.value)}
-            />
-          ))}
-        </div>
+            <div
+              data-testid="label-choices-container"
+              className={`sticky bottom-16 md:bottom-0 z-10 mt-4 -mx-1 border-t border-surface-border bg-surface-card/95 px-1 pt-3 pb-2 ${
+                pendingFix ? "space-y-2.5" : useTwoByTwo ? "grid grid-cols-2 gap-2" : "space-y-2.5"
+              }`}
+            >
+              {pendingFix ? (
+                <div data-testid="label-fix-note-panel">
+                  <p className="text-xs font-medium text-text-primary">
+                    What should change? A few words is enough.
+                  </p>
+                  <input
+                    ref={fixNoteInputRef}
+                    aria-label="What should change? A few words is enough."
+                    placeholder="What should change? A few words is enough."
+                    className="mt-2 w-full rounded-lg border border-surface-border bg-surface-base px-3 py-2 text-sm text-text-primary"
+                    value={fixNote}
+                    maxLength={300}
+                    onChange={(e) => setFixNote(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !saving) {
+                        e.preventDefault();
+                        void submitAnswer("fix");
+                      } else if (e.key === "Escape" && !saving) {
+                        e.preventDefault();
+                        setPendingFix(false);
+                      }
+                    }}
+                  />
+                  <div className="mt-2.5 grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => void submitAnswer("fix")}
+                      className="min-h-[44px] rounded-xl bg-accent-brand px-4 py-2.5 text-sm font-semibold text-text-inverse disabled:opacity-50"
+                    >
+                      Save Fix
+                    </button>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => setPendingFix(false)}
+                      className="min-h-[44px] rounded-xl border border-surface-border bg-surface-elevated px-4 py-2.5 text-sm font-semibold text-text-primary disabled:opacity-50"
+                    >
+                      Back
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                activeChoices.map((c, idx) => (
+                  <ChoiceButton
+                    key={c.value}
+                    choice={c}
+                    shortcut={CHOICE_KEY_HINTS[idx]}
+                    compact={useTwoByTwo}
+                    fullWidth={inInbox && c.value === "skip" && activeChoices.length === 5}
+                    disabled={saving || (c.value === "typed" && !note.trim())}
+                    onClick={() => handleChoiceTrigger(c.value)}
+                  />
+                ))
+              )}
+            </div>
           </>
         )}
 

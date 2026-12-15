@@ -296,6 +296,26 @@ async function helpers() {
   });
   await act(async () => root.render(<LabelPage />));
 }
+test("opening Fix earns nothing until Save Fix, then the next card has the new balance", async () => {
+  await helpers();
+  await click("Start cards");
+  if (host.querySelector('[data-testid="label-pre-card-guide"]')) await click("Start cards");
+  const header = strip();
+  await click("fix");
+  expect(host.querySelector('[data-testid="label-fix-note-panel"]')).not.toBeNull();
+  expect(write).not.toHaveBeenCalled();
+  expect(header?.textContent).toContain("8 counted");
+  await click("Save Fix");
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(String(write.mock.calls[0][2]?.body))).toMatchObject({
+    item_key: "first", answer: "fix", note: null, elapsed_ms: expect.any(Number),
+  });
+  expect(strip()).toBe(header);
+  expect(header?.textContent).toContain("9 counted");
+  expect(host.textContent).toContain("Card 2 of 2");
+  expect(host.querySelector('[data-testid="label-fix-note-panel"]')).toBeNull();
+});
+
 test("an answer without a rate advances and explains why it was unpaid", async () => {
   await helpers();
   await click("Start cards");

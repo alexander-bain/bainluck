@@ -51,7 +51,15 @@ export interface PileBucket {
   item_ids: string[];
 }
 
-export type ContainerGrade = "Keep" | "Fix" | "Drop";
+export const CONTAINER_GRADE_OPTIONS = ["Keep", "Fix", "Drop"] as const;
+export type ContainerGrade = (typeof CONTAINER_GRADE_OPTIONS)[number];
+
+/** Call 373 / Call 377 item 6 (#14562) one-line choice descriptions. */
+export const CONTAINER_GRADE_LINES: Record<ContainerGrade, string> = {
+  Keep: "Good as it is.",
+  Fix: "Good subject, wrong words. Say what to change in the note.",
+  Drop: "Wrong or broken. Not worth fixing.",
+};
 
 export interface ContainerGradeEntry {
   grade: ContainerGrade;

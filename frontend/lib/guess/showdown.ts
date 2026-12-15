@@ -126,6 +126,9 @@ export function luckPool(answers: number[]): number[] {
 export const SHOWDOWN_CARD_RULE_LINE =
   "Closest guess wins each card. Most cards of ten wins (smaller total miss breaks ties).";
 
+export const PURE_LUCK_SETUP_LINE =
+  `${PURE_LUCK} plays too: a random whole number from 0 to 100 on every card, and it never sees the answer.`;
+
 /** Ruling 742 plain draw: one integer in [0, 100], never reading any card's answer. */
 export function drawPureLuckGuess(random: () => number = Math.random): number {
   return Math.max(0, Math.min(100, Math.floor(random() * 101)));

@@ -1003,7 +1003,7 @@ test("assigned row, final check score and prior flags stay with the signed-in re
   expect(write).not.toHaveBeenCalled();
 });
 
-test("Dull is submitted as a distinct collection choice and Skip stays separate", async () => {
+test.each(["fix", "dull"])("assigned %s sends no text and Skip stays separate", async (answer) => {
   const options = ["keep", "fix", "dull", "drop", "skip"].map(choice);
   read.mockImplementation(async (path: string) => {
     if (path === batchesPath(true)) return { batches: [meta] };
@@ -1013,13 +1013,16 @@ test("Dull is submitted as a distinct collection choice and Skip stays separate"
     };
     throw Error("Unexpected read");
   });
-  write.mockResolvedValue(saved("dull"));
+  write.mockResolvedValue(saved(answer));
   await act(async () => root.render(<LabelPage />));
   await click("Start labeling");
   if (host.querySelector('[data-testid="label-pre-card-guide"]')) await click("Start cards");
   expect(button("skip").className).toContain("col-span-2");
-  await click("dull");
-  expect(JSON.parse(write.mock.calls[0][2].body)).toMatchObject({ answer: "dull", note: null });
+  expect(host.querySelector('[data-testid="label-add-note-link"]')).toBeNull();
+  await click(answer);
+  expect(host.querySelector('[data-testid="label-fix-note-panel"]')).toBeNull();
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(write.mock.calls[0][2].body)).toMatchObject({ answer, note: null });
 });
 
 test("unpaid must match the amount since payment and cannot exceed the lifetime total", async () => {
@@ -1069,7 +1072,11 @@ test.each([
 test.each([
   { query: "<empty>", titles: [], held: true },
   { query: "When is <missing> due?", titles: [], held: true },
-  { query: "Harbor arrival", titles: ["Arrival of <missing>"], held: true },
+  // Count the same playable titles as the Searches page after it strips the markers.
+  { query: "Harbor arrival", titles: ["Arrival of <missing>"], held: false },
+  { query: "Harbor arrival", titles: ["<missing> T.B.D."], held: true },
+  { query: "Harbor arrival", titles: ["ＴＢＤ"], held: true },
+  { query: "Harbor arrival", titles: ["TBD Harbor opens"], held: false },
   { query: "Harbor arrival", titles: ["<skipped>"], held: true },
   { query: "Harbor arrival", titles: ["Mist forecast", "<skipped>"], held: false },
   { query: "Harbor arrival", titles: [], held: false },
