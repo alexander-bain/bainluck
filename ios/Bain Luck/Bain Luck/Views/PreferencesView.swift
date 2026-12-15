@@ -1009,9 +1009,10 @@ struct PreferencesView: View {
                     DailyLabelingView14562()
                 } label: {
                     TodayLabelingRow14562(
-                        remainingCount: dailyLabelingStore14562.remainingDailyCount,
+                        remainingCount: dailyLabelingStore14562.nextOpenRemainingCount,
                         dailyStreak: dailyLabelingStore14562.dailyStreak,
-                        surfaceStyle: .card
+                        surfaceStyle: .card,
+                        nextSetLabel: dailyLabelingStore14562.nextOpenNonDailyLabel
                     )
                 }
                 .buttonStyle(.plain)
