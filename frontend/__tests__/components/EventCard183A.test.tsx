@@ -683,4 +683,60 @@ describe("EventCard183A unified web game card (#12616, Rulings 199, 200-B, 201)"
     expect(host.textContent).toContain("28.4%");
     expect(host.textContent).toContain("71.6%");
   });
+
+  it("Ruling 815: A — keeps Proj. with em-dash on pregame NFL/NBA/soccer when missing, leaves other sports and live/final untouched", () => {
+    const missingBase: UnifiedGameCardData = {
+      ...BASE_CARD,
+      status: "scheduled",
+      home_score: null,
+      away_score: null,
+      pregame_projected_home: null,
+      pregame_projected_away: null,
+      projected_home: null,
+      projected_away: null,
+    };
+
+    for (const [sport, sportName] of [
+      ["americanfootball_nfl", "NFL"],
+      ["basketball_nba", "NBA"],
+      ["soccer_epl", "EPL"],
+    ] as const) {
+      render(<EventCard183A card={{ ...missingBase, sport, sport_name: sportName }} surface="standard" />);
+      expect(byTestId("col-header-proj")?.textContent).toBe("Proj.");
+      expect(byTestId("proj-score-away")?.textContent).toBe("—");
+      expect(byTestId("proj-score-home")?.textContent).toBe("—");
+    }
+
+    render(
+      <EventCard183A
+        card={{
+          ...missingBase,
+          sport: "americanfootball_nfl",
+          sport_name: "NFL",
+          projected_away: 24,
+          projected_home: 27,
+        }}
+        surface="standard"
+      />,
+    );
+    expect(byTestId("col-header-proj")?.textContent).toBe("Proj.");
+    expect(byTestId("proj-score-away")?.textContent).toBe("24");
+    expect(byTestId("proj-score-home")?.textContent).toBe("27");
+
+    for (const patch of [
+      { sport: "americanfootball_nfl", status: "live" as const, away_score: 10, home_score: 14, live_clock_label: "Q2 8:12" },
+      { sport: "americanfootball_nfl", status: "completed" as const, away_score: 20, home_score: 24 },
+      { sport: "baseball_mlb", sport_name: "MLB" },
+      { sport: "icehockey_nhl", sport_name: "NHL" },
+      { sport: "tennis_atp_us_open", sport_name: "US Open" },
+      { sport: "mma_mixed_martial_arts", sport_name: "UFC" },
+      { sport: "boxing_boxing", sport_name: "Boxing" },
+      { sport: "golf_pga_championship", sport_name: "PGA" },
+    ]) {
+      render(<EventCard183A card={{ ...missingBase, ...patch }} surface="standard" />);
+      expect(byTestId("col-header-proj")).toBeNull();
+      expect(byTestId("proj-score-away")).toBeNull();
+      expect(byTestId("proj-score-home")).toBeNull();
+    }
+  });
 });

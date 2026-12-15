@@ -386,7 +386,7 @@ def evaluate_single_check_answer(
         caught = ans not in alarm_set
         line = (
             "This card was fine, and you kept it."
-            if caught
+            if caught and ans == "keep"
             else "This card was fine."
         )
 

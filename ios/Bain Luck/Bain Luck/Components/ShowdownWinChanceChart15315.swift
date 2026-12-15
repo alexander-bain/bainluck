@@ -21,8 +21,8 @@ struct ShowdownWinChanceSeries15315: Identifiable, Equatable {
     var points: [ShowdownWinChancePoint15315] {
         values.enumerated().map { idx, pct in
             ShowdownWinChancePoint15315(
-                id: "seat-\(seatIndex)-card-\(idx + 1)",
-                cardNumber: idx + 1,
+                id: "seat-\(seatIndex)-card-\(idx)",
+                cardNumber: idx,
                 value: pct,
                 seriesName: name,
                 isPureLuck: isPureLuck
@@ -40,15 +40,13 @@ nonisolated struct ShowdownWinChanceChartModel15315: Equatable {
         seats: [ShowdownSeat14919],
         history: [[Double]]
     ) -> ShowdownWinChanceChartModel15315? {
-        guard !seats.isEmpty else { return nil }
-        let perCard = Array(history.dropFirst())
-        guard !perCard.isEmpty else { return nil }
+        guard !seats.isEmpty, history.count >= 2 else { return nil }
 
         let ordered = ShowdownRules14919.standingsByCards(seats)
         let series: [ShowdownWinChanceSeries15315] = ordered.compactMap { row in
             guard row.seat >= 0 && row.seat < seats.count else { return nil }
             let seat = seats[row.seat]
-            let values = perCard.map { snap in
+            let values = history.map { snap in
                 let raw = row.seat < snap.count ? snap[row.seat] : 0.0
                 return min(100.0, max(0.0, raw))
             }
@@ -60,7 +58,7 @@ nonisolated struct ShowdownWinChanceChartModel15315: Equatable {
             )
         }
         guard !series.isEmpty else { return nil }
-        return ShowdownWinChanceChartModel15315(cardCount: perCard.count, series: series)
+        return ShowdownWinChanceChartModel15315(cardCount: history.count - 1, series: series)
     }
 }
 
@@ -79,14 +77,11 @@ struct ShowdownWinChanceChart15315: View {
 
     private var xAxisTicks: [Int] {
         let count = model.cardCount
-        guard count > 0 else { return [] }
+        guard count > 0 else { return [0] }
         if count >= 10 {
-            return [1, 5, count]
+            return [0, 5, count]
         }
-        if count == 1 {
-            return [1]
-        }
-        return [1, count]
+        return [0, count]
     }
 
     var body: some View {
@@ -116,7 +111,7 @@ struct ShowdownWinChanceChart15315: View {
                     }
                 }
             }
-            .chartXScale(domain: 1...max(2, model.cardCount))
+            .chartXScale(domain: 0...max(1, model.cardCount))
             .chartYScale(domain: 0...100)
             .chartXAxis {
                 AxisMarks(values: xAxisTicks) { value in
@@ -126,9 +121,9 @@ struct ShowdownWinChanceChart15315: View {
                         AxisValueLabel(
                             anchor: card == model.cardCount
                                 ? .topTrailing
-                                : (card == 1 ? .topLeading : .top)
+                                : (card == 0 ? .topLeading : .top)
                         ) {
-                            Text("card \(card)")
+                            Text(card == 0 ? "start" : "card \(card)")
                                 .font(.caption2.monospacedDigit())
                                 .foregroundStyle(DS.textSecondaryReadable)
                                 .padding(.top, 2)

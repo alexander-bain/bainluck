@@ -1,0 +1,348 @@
+import Combine
+import SwiftUI
+
+struct LabelSetRow: View {
+    let title: String
+    let purpose: String?
+    let count: String
+    let selected: Bool
+
+    var purposeLine: String {
+        guard let purpose, LabelDisplay.hasText(purpose) else { return "No purpose listed for this set yet." }
+        return purpose
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                ViewThatFits(in: .horizontal) {
+                    HStack {
+                        Text(title).font(.subheadline.bold()).fixedSize()
+                        Spacer(minLength: 6)
+                        Text(count).font(.caption.bold()).fixedSize()
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(title).font(.subheadline.bold())
+                        Text(count).font(.caption.bold())
+                    }
+                }
+                Text(purposeLine).font(.caption).foregroundStyle(DS.textSecondaryReadable)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Image(systemName: selected ? "chevron.down" : "chevron.right")
+                .font(.subheadline).foregroundStyle(selected ? Color.accentColor : DS.textSecondaryReadable)
+        }
+        .padding(14)
+        .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(selected ? Color.accentColor : Color.barTrack.opacity(0.45)))
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct LabelInboxRows<SearchRow: View>: View {
+    let batches: [UnifiedBatchSummaryOption14562]
+    let selectedId: String?
+    let searchesLeft: Int?
+    var searchesHeld = 0
+    let open: (String) -> Void
+    @ViewBuilder let searches: () -> SearchRow
+
+    var waiting: [UnifiedBatchSummaryOption14562] { batches.filter { $0.remainingCount > 0 } }
+    var finished: [UnifiedBatchSummaryOption14562] { batches.filter { $0.remainingCount == 0 } }
+    var hasWaiting: Bool { !waiting.isEmpty || (searchesLeft ?? 0) > 0 }
+    var onlyHeldSearches: Bool { searchesLeft == 0 && searchesHeld > 0 }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if hasWaiting { Text("Waiting for you").font(.headline).accessibilityAddTraits(.isHeader) }
+            ForEach(waiting) { batch in row(batch) }
+            // Keep the Search sheet mounted through its last answer. Move the
+            // heading around the row so finishing does not reopen the deck.
+            if onlyHeldSearches {
+                Text("On hold").font(.headline).accessibilityAddTraits(.isHeader)
+                    .padding(.top, hasWaiting ? 8 : 0)
+            } else if searchesLeft == 0 { finishedHeading }
+            searches()
+            if (searchesLeft != 0 || onlyHeldSearches) && !finished.isEmpty { finishedHeading }
+            ForEach(finished) { batch in row(batch) }
+        }
+    }
+
+    private var finishedHeading: some View {
+        Text("Finished").font(.headline).accessibilityAddTraits(.isHeader)
+            .padding(.top, hasWaiting ? 8 : 0)
+    }
+
+    private func row(_ batch: UnifiedBatchSummaryOption14562) -> some View {
+        let selected = batch.batchId == selectedId
+        return Button { open(batch.batchId) } label: {
+            LabelSetRow(
+                title: DailyLabelingView14562.formattedHeadingTitle(batch.title),
+                purpose: LabelDisplay.useSentence(batch.usedFor, surface: batch.surface, kind: batch.questionKind),
+                count: batch.summaryLine, selected: selected
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+@MainActor
+final class OwnerSearchReview: ObservableObject {
+    @Published private(set) var batch: OwnerSearchSet?
+    @Published private(set) var index = 0
+    @Published private(set) var busy = false
+    @Published private(set) var needsRefresh = false
+    private var readable: [OwnerSearchSet.Item] = []
+
+    private let session = DailyLabelingStore14562.shared.sessionGeneration
+    private let read: () async throws -> OwnerSearchSet
+    private let write: (OwnerSearchGrade) async throws -> OwnerSearchReceipt
+
+    init(read: @escaping () async throws -> OwnerSearchSet = { try await APIClient.shared.fetchOwnerSearchSet() },
+         write: @escaping (OwnerSearchGrade) async throws -> OwnerSearchReceipt = { try await APIClient.shared.gradeOwnerSearch($0) }) {
+        self.read = read
+        self.write = write
+    }
+
+    private var currentSession: Bool { session == DailyLabelingStore14562.shared.sessionGeneration && !Task.isCancelled }
+    var remaining: Int { readable.count - index }
+    var held: Int { (batch?.items.count ?? 0) - readable.count }
+    var inboxCount: Int? {
+        guard currentSession, let batch, batch.total > 0 else { return nil }
+        return remaining
+    }
+    var answeredAtEnd: Int? {
+        guard currentSession, !needsRefresh, let batch, batch.total > 0,
+              remaining == 0, batch.graded + index + held == batch.total else { return nil }
+        return batch.graded + index
+    }
+    var countLine: String {
+        if needsRefresh { return "Refresh needed" }
+        if held == 0 { return remaining == 0 ? "Done" : "\(remaining) left" }
+        let active = answeredAtEnd.map { "\($0) answered" } ?? "\(remaining) left"
+        return "\(active) · \(held) on hold"
+    }
+    var current: OwnerSearchSet.Item? { currentSession && remaining > 0 ? readable[index] : nil }
+
+    func load(owner: Bool) async {
+        guard owner, currentSession, !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let fresh = try await read()
+            guard currentSession else { return }
+            guard fresh.hasValidStructure else { throw URLError(.cannotParseResponse) }
+            index = 0
+            readable = fresh.items.filter(\.valid)
+            batch = fresh
+            needsRefresh = false
+        } catch {
+            if currentSession { needsRefresh = true }
+        }
+    }
+
+    // Capture the key at tap time. A double tap must never answer the next search.
+    func answer(_ answer: OwnerSearchGrade.Answer, key: String, cardId: String? = nil, owner: Bool) async {
+        guard owner, !busy, !needsRefresh, let item = current, item.itemKey == key,
+              let grade = OwnerSearchGrade(item: item, answer: answer, cardId: cardId) else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let receipt = try await write(grade)
+            guard currentSession else { return }
+            guard receipt.confirms(grade) else { throw URLError(.badServerResponse) }
+            index += 1
+        } catch {
+            // A lost acknowledgement is not permission to repeat a write.
+            if currentSession { needsRefresh = true }
+        }
+    }
+}
+
+struct OwnerSearchInboxRow: View {
+    @EnvironmentObject private var auth: AuthManager
+    @Environment(\.scenePhase) private var phase
+    @ObservedObject var review: OwnerSearchReview
+    @Binding var presented: Bool
+    @Binding var showingGuide: Bool
+    let openSearches: () -> Void
+    let nextSet: String?
+    let openNext: () -> Void
+    @State private var trackedPresentation = false
+
+    static func trackAppearance(owner: Bool, tracked: inout Bool) {
+        guard owner, !tracked else { return }
+        tracked = true
+        AnalyticsService.trackScreen(name: "labeling_searches", type: "labeling")
+    }
+
+    private var owner: Bool { auth.accessLevel == "owner" && auth.user?.id != nil }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if owner, let set = review.batch, set.total > 0 {
+                Button(action: openSearches) {
+                    LabelSetRow(title: "Searches", purpose: "Choose the best first result for each search.",
+                                count: review.countLine, selected: false)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("label-owner-searches")
+            } else if owner, review.needsRefresh {
+                Button("Reload searches") { Task { await review.load(owner: owner) } }
+            }
+        }
+        .task { await review.load(owner: owner) }
+        .sheet(isPresented: $presented, onDismiss: { trackedPresentation = false }) {
+            NavigationStack {
+                ScrollView {
+                    if owner, phase == .active {
+                        VStack(alignment: .leading, spacing: 16) {
+                            if review.needsRefresh {
+                                Text("Refresh to see what’s saved.")
+                                Button("Refresh searches") { Task { await review.load(owner: owner) } }
+                            } else if let item = review.current, let set = review.batch {
+                                if showingGuide {
+                                    OwnerSearchGuide(total: set.total, countLine: review.countLine) {
+                                        guard let account = auth.user?.id, owner else { return }
+                                        set.acknowledgeGuide(for: account)
+                                        showingGuide = false
+                                    }
+                                } else {
+                                    Button { showingGuide = true } label: {
+                                        Label("How to answer", systemImage: "questionmark.circle")
+                                            .frame(minHeight: 44)
+                                    }
+                                    OwnerSearchCard(item: item, countLine: review.countLine, day: review.batch?.displayDay) { answer, cardId in
+                                        Task { await review.answer(answer, key: item.itemKey, cardId: cardId, owner: owner) }
+                                    }
+                                }
+                            } else if let answered = review.answeredAtEnd {
+                                OwnerSearchFinish(answered: answered, held: review.held, nextSet: nextSet) {
+                                    presented = false
+                                    if nextSet != nil { openNext() }
+                                }
+                            }
+                        }
+                        .disabled(review.busy)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding()
+                    }
+                }
+                .id("\(review.index)-\(showingGuide)")
+                .navigationTitle("Searches")
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(review.held > 0 ? "Close" : "Done") { presented = false }.disabled(review.busy)
+                    }
+                }
+            }
+            // Keep this on the sheet, outside the card that changes identity after every answer.
+            .onAppear { Self.trackAppearance(owner: owner, tracked: &trackedPresentation) }
+            .privacySensitive()
+            .interactiveDismissDisabled(review.busy)
+        }
+    }
+
+}
+
+struct OwnerSearchGuide: View {
+    let total: Int
+    let countLine: String
+    let start: () -> Void
+
+    var body: some View {
+        Text("Which result should come first?").font(.title2.bold())
+        Text("\(total) in this set · \(countLine)")
+            .font(.subheadline).foregroundStyle(DS.textSecondaryReadable)
+        VStack(alignment: .leading, spacing: 16) {
+            meaning("Tap a result", "Choose the one that best matches the search.")
+            meaning("Nothing here fits", "You understand the search, but the right result is missing.")
+            meaning("Can’t tell what they wanted", "The search could mean several things.")
+        }
+        .padding(16)
+        .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: 14))
+        Button(action: start) {
+            Text("Show search").frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .buttonStyle(.borderedProminent)
+        .accessibilityIdentifier("label-search-guide-continue")
+    }
+
+    private func meaning(_ title: String, _ detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.headline)
+            Text(detail).font(.subheadline).foregroundStyle(DS.textSecondaryReadable)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct OwnerSearchFinish: View {
+    let answered: Int
+    let held: Int
+    let nextSet: String?
+    let finish: () -> Void
+
+    var body: some View {
+        Label(answered == 1 ? "1 search answered" : "\(answered) searches answered",
+              systemImage: held > 0 ? "pause.circle" : "checkmark.circle.fill")
+            .font(.title2.bold())
+        if held > 0 {
+            Text("\(held) on hold. The search or a result is missing text.")
+        }
+        if answered > 0 {
+            Text("Your choices help us check which result Search should show first.")
+        }
+        if held == 0 { Text("Saved.").foregroundStyle(DS.textSecondaryReadable) }
+        Button(action: finish) {
+            Text(nextSet.map { "Next set: \($0)" } ?? "Back to inbox")
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .buttonStyle(.borderedProminent)
+        .accessibilityIdentifier("label-search-finish")
+    }
+}
+
+struct OwnerSearchCard: View {
+    let item: OwnerSearchSet.Item
+    let countLine: String
+    let day: String?
+    let answer: (OwnerSearchGrade.Answer, String?) -> Void
+
+    var body: some View {
+        Text(countLine).font(.caption.weight(.semibold))
+        Text(item.query).font(.title2.bold())
+        if let day {
+            Text("Results as of \(day)").font(.caption).foregroundStyle(DS.textSecondaryReadable)
+        }
+        if item.cards.isEmpty {
+            Text("No cards were found for this search.")
+        } else {
+            Text("Which result should come first?").font(.headline)
+            ForEach(item.cards, id: \.cardId) { candidate in
+                Button {
+                    answer(.pick, candidate.cardId)
+                } label: {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(candidate.context).font(.caption).foregroundStyle(DS.textSecondaryReadable)
+                        Text(candidate.title).font(.body.weight(.medium))
+                        if !candidate.options.isEmpty { Text(candidate.options).font(.subheadline) }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .padding(12)
+                    .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: 14))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        Button("Nothing here fits") { answer(.nothingFits, nil) }
+            .buttonStyle(.bordered).frame(minHeight: 44)
+        Button("Can’t tell what they wanted") { answer(.unclear, nil) }
+            .buttonStyle(.bordered).frame(minHeight: 44)
+    }
+}
