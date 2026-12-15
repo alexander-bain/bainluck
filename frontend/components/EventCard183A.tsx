@@ -27,15 +27,17 @@ import { renderedThreeWayPercents } from "@/lib/renderedPercent";
 import {
   admittedLiveProjection,
   cardProjectedFinal,
+  hasSportsbookPricingForMissingProj,
   isPreGameProjectedFinalConflict,
   liveCardProjectedFinal,
   projectedFinalFormat,
   projectedPairConflictsWithChance,
-  projectsPreGameFinalScore,
+  showsMissingPreGameProjDash,
   sportsbookProjectedPair,
   type ProjectedChancePair,
   type SportsbookProjectionFields,
 } from "@/lib/projectedFinalPair";
+import type { WinProbabilitySources } from "@/lib/probabilityEvidence";
 import {
   PREGAME_BASIS_CONSENSUS_SPREAD_TOTAL,
   PREGAME_KIND_LAST_BEFORE_SCHEDULED_START,
@@ -113,6 +115,8 @@ export interface UnifiedGameCardData {
   projected_home: number | string | null;
   projected_away: number | string | null;
   projected_suppressed_by_conflict?: boolean;
+  has_sportsbook_pricing?: boolean;
+  win_probability_sources?: WinProbabilitySources;
   live_clock_label: string | null;
   stoppage_label?: string | null;
   source_stoppage_label?: string | null;
@@ -1357,6 +1361,9 @@ export function buildUnifiedCardFromEvent(event: Event): UnifiedGameCardData {
         event.sport,
         cardChance,
       ),
+    has_sportsbook_pricing: hasSportsbookPricingForMissingProj(
+      event.win_probability_sources,
+    ),
     live_clock_label: clockLabel,
     stoppage_label: authorityStoppageLabel(event.espn?.period),
     source_stoppage_label: authoritySourceStoppageLabel(event.espn?.period),
@@ -1525,6 +1532,9 @@ export function buildUnifiedCardFromFeed(
         data.sport,
         cardChance,
       ),
+    has_sportsbook_pricing: hasSportsbookPricingForMissingProj(
+      data.win_probability_sources,
+    ),
     live_clock_label: clockLabel,
     stoppage_label: authorityStoppageLabel(data.espn?.period),
     source_stoppage_label: authoritySourceStoppageLabel(data.espn?.period),
@@ -1680,6 +1690,10 @@ export function buildUnifiedCardFromTeamGame(
     pregame_projected_away: null,
     projected_home: null,
     projected_away: null,
+    has_sportsbook_pricing: hasSportsbookPricingForMissingProj(
+      (game as { win_probability_sources?: WinProbabilitySources })
+        .win_probability_sources,
+    ),
     live_clock_label: game.status === "live" ? resolveLiveClock(game, game.sport_key) : null,
     stoppage_label: authorityStoppageLabel(game.stoppage),
     source_stoppage_label: authoritySourceStoppageLabel(game.stoppage),
@@ -1865,7 +1879,10 @@ export default function EventCard183A({
     !isLive &&
     !isDone &&
     !isSuspended &&
-    projectsPreGameFinalScore(card.sport);
+    showsMissingPreGameProjDash(card.sport, {
+      hasSportsbookPricing: card.has_sportsbook_pricing,
+      winProbabilitySources: card.win_probability_sources,
+    });
   const showProjCol = hasProjectedScore || showMissingPregameProjDash;
 
   const livePregameLine =
