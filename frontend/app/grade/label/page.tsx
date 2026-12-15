@@ -12,6 +12,7 @@ import Link from "next/link";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import UnifiedLabelCard, { formatLabelCardEyebrowDate } from "@/components/admin/UnifiedLabelCard";
+import DiscoverRound, { DiscoverRow } from "@/components/admin/DiscoverRound";
 import PlayedCardTask, { isPlayedCard, pastPlay } from "@/components/admin/PlayedCardTask";
 import SearchLabelTask, { type SearchPreview } from "@/components/admin/SearchLabelTask";
 import { sanitizeSearchEvalItems, type SearchEvalBatchResponse } from "@/lib/searchEval";
@@ -170,6 +171,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const [lastCheckFeedback, setLastCheckFeedback] = useState<AnswerCheckFeedback | null>(null);
   const [loading, setLoading] = useState(true);
   const [initialBatchesLoaded, setInitialBatchesLoaded] = useState(false);
+  const [discoverOpen, setDiscoverOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [searchEvalCounts, setSearchEvalCounts] = useState<{
@@ -679,6 +681,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   // Keep progress in the same position when the set list reloads mid-edit.
   const progress = local ? <LocalLabelProgress local={local} /> : isAccountLabeler &&
     <LabelProgress onEarnings={showEarnings ? setEarnings : undefined} />;
+  // Background set probes can temporarily replace the list on token renewal.
+  // Keep the active round outside the list, scoped to this owner session.
+  const canReviewDiscover = !local && isAccountLabeler && accessLevel === "owner" && Boolean(secret);
+  const discover = canReviewDiscover && discoverOpen && <DiscoverRound close={() => setDiscoverOpen(false)} />;
   if (
     stage === "intro" &&
     (!initialBatchesLoaded || !otherGradingSettled || !searchEvalSettled)
@@ -686,6 +692,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     return (
       <Shell balance={balance} showOwnerResultsLink={showOwnerResultsLink}>
         {progress}
+        {discover}
         <p className="text-sm text-text-secondary-strong">Loading labeling set…</p>
       </Shell>
     );
@@ -717,7 +724,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     const hasWaitingSearches = searchRemaining !== null && searchRemaining > 0;
     const hasFinishedSearches = searchRemaining === 0 && !searchHeld;
     const hasAnyWaiting =
-      waitingBatches.length > 0 || hasWaitingSearches || waitingOtherRows.length > 0;
+      canReviewDiscover || waitingBatches.length > 0 || hasWaitingSearches || waitingOtherRows.length > 0;
     const hasAnyFinished =
       finishedBatches.length > 0 || hasFinishedSearches || finishedOtherRows.length > 0;
 
@@ -792,6 +799,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     return (
       <Shell balance={balance} showOwnerResultsLink={showOwnerResultsLink}>
         {progress}
+        {discover}
         <div className="rounded-xl border border-surface-border bg-surface-card p-4 shadow-sm">
           <p className="text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
             Labeling
@@ -876,6 +884,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           </p>
           <div className="mt-2 space-y-2" data-testid="label-inbox-waiting">
             {waitingBatches.map(renderBatchButton)}
+            {canReviewDiscover && <DiscoverRow open={() => setDiscoverOpen(true)} />}
             {hasWaitingSearches && renderSearchesRow()}
             {waitingOtherRows.map(renderOtherGradingRow)}
             {(() => {
