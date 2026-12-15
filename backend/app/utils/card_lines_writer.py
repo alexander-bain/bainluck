@@ -33,7 +33,7 @@ from app.utils.unified_labeling import (
 BATCH_CARD_LINES_PAIR = "label-card-lines-pair-v1"
 CARD_LINES_PROMPT = "Keep, fix, dull, or drop this Discover card?"
 CARD_LINES_WHAT_TO_CHECK = (
-    "Are the name line and second line clear, accurate, and worth reading together?"
+    "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
 )
 
 _CARD_LEAK_TERMS: tuple[str, ...] = (
@@ -429,16 +429,20 @@ def normalize_today_second_line(
     if "new favorite" in low:
         return raw
 
-    # Move + trailing standing ("Rock at 68%, down 11 points since Feb 18")
+    # Move + trailing standing ("Rock at 68%, down 11 points since Feb 18") or a
+    # leader-percent prefix ahead of a named mover ("Leader leads at 94%, Mover
+    # down 33 points since Aug 18").
     m_prefix_stand = re.match(
-        r"^(.{1,90}?)\s+(?:leads?\s+)?at\s+\d+(?:\.\d+)?%\s*,\s*((?:up|down)\s+\d+(?:\.\d+)?\s+points?\s+.+)$",
+        r"^(.{1,90}?)\s+(?:leads?\s+)?at\s+\d+(?:\.\d+)?%\s*,\s*((?:.{1,90}?\s+)?(?:up|down)\s+\d+(?:\.\d+)?\s+points?\s+.+)$",
         raw,
         re.IGNORECASE,
     )
     if m_prefix_stand:
-        mover = m_prefix_stand.group(1).strip()
+        prefix_name = m_prefix_stand.group(1).strip()
         move_rest = m_prefix_stand.group(2).strip()
-        return f"{mover} {move_rest[0].lower()}{move_rest[1:]}"
+        if re.match(r"^(?:up|down)\b", move_rest, re.IGNORECASE):
+            return f"{prefix_name} {move_rest[0].lower()}{move_rest[1:]}"
+        return move_rest
 
     # Binary dated/today move without mover ("Up 86 points since Dec 8 — now 93% chance")
     clean_move = re.sub(r"\s*—\s*now\s+\d+(?:\.\d+)?%\s+chance\.?$", "", raw, flags=re.IGNORECASE)
@@ -754,7 +758,8 @@ def load_card_lines_pair_spec(path: Path | None = None) -> dict[str, Any] | None
         ),
         "intro": (
             "Some markets appear twice with different wording. Judge each Discover card on "
-            "its own: Keep, Fix, Dull, or Drop."
+            "its own: Keep, Fix, Dull, or Drop. Some cards have no second line. That is on "
+            "purpose."
         ),
         "allow_market_repeats": True,
         "instructions": list(KEEP_FIX_DROP_INSTRUCTIONS),

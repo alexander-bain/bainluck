@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
+import re
 
 import httpx
 import pytest
@@ -132,6 +133,13 @@ def test_normalize_today_second_line_and_response_validation() -> None:
     assert (
         normalize_today_second_line(
             market_name="Harbor City wins Championship",
+            context_summary="Harbor City leads at 94%, Silver Lake down 33 points since Aug 18",
+        )
+        == "Silver Lake down 33 points since Aug 18"
+    )
+    assert (
+        normalize_today_second_line(
+            market_name="Harbor City wins Championship",
             context_summary="Harbor City leads at 44%",
         )
         == ""
@@ -239,10 +247,30 @@ def test_shipped_card_lines_pair_batch_is_blind_80_items_and_discover_faced() ->
     payload = build_batch_payload(BATCH_CARD_LINES_PAIR, spec_override=spec)
     assert payload["examples"] == []
     assert payload["total_items"] == 80
+    assert "Some cards have no second line. That is on purpose." in payload["intro"]
+    expected_check = (
+        "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+    )
+    empty_second_count = 0
+    restatement_patterns = (
+        re.compile(r"\bleads?\s+at\s+\d+(?:\.\d+)?%", re.IGNORECASE),
+        re.compile(r"\bleads?\b.*\bby\s+\d+(?:\.\d+)?\s+points?", re.IGNORECASE),
+        re.compile(r"\b\d+(?:\.\d+)?%\s+chance\b", re.IGNORECASE),
+        re.compile(r"^(?:up|down)\s+\d+(?:\.\d+)?\s+points?\b", re.IGNORECASE),
+        re.compile(r"\bat\s+\d+(?:\.\d+)?%\s*,", re.IGNORECASE),
+    )
     for it in payload["items"]:
         assert it["item_key"].startswith("cl2l-")
         assert it["card"]["source"] == ""
         assert not it["card"]["category"].lower().startswith("rodeo")
+        assert it["card"]["what_to_check"] == [expected_check]
+        second = str(it["card"].get("headline") or "").strip()
+        if not second:
+            empty_second_count += 1
+        else:
+            for pat in restatement_patterns:
+                assert not pat.search(second), (it["item_key"], second)
+    assert empty_second_count == 17
 
 
 @pytest.mark.asyncio

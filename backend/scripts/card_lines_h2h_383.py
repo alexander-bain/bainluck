@@ -33,6 +33,7 @@ if str(BACKEND_ROOT) not in sys.path:
 
 from app.services import llm_request  # noqa: E402
 from app.services.llm_request import JobBudget, MemoryBudgetLedger, complete_chat_detailed  # noqa: E402
+from app.utils.agent_origin import tagged  # noqa: E402
 from app.utils.card_lines_writer import (  # noqa: E402
     BATCH_CARD_LINES_PAIR,
     build_blind_card_lines_batch,
@@ -73,7 +74,7 @@ def fetch_public_feed_markets(api_base: str, *, need_count: int) -> list[dict[st
     seen_ids: set[int] = set()
     for offset in (0, 80, 160):
         url = f"{api_base.rstrip('/')}/api/feed?limit=80&offset={offset}"
-        req = urllib.request.Request(url, headers={"User-Agent": "bainluck-eval/1.0"})
+        req = urllib.request.Request(url, headers=tagged(url, {"User-Agent": "bainluck-eval/1.0"}))
         with urllib.request.urlopen(req, timeout=20) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
         items = payload.get("items") or []
