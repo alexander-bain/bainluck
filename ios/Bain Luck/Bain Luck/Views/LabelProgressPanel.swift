@@ -171,13 +171,13 @@ struct LabelProgressPanel: View {
                     .foregroundStyle(Color.accentColor)
                     .imageScale(.large)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(local ? "View local progress" : "Search and Discover progress")
+                    Text(local ? "View local progress" : "Assigned reviews and earnings")
                         .font(.subheadline.weight(.semibold))
                     if local {
                         Text("Practice only · Checks, feedback and earnings")
                             .font(.caption).foregroundStyle(DS.textSecondaryReadable)
                     } else if let progress = model.data?.personal {
-                        Text(summary(progress))
+                        Text(Self.summary(progress))
                             .font(.caption)
                             .monospacedDigit()
                             .fixedSize(horizontal: false, vertical: true)
@@ -212,9 +212,9 @@ struct LabelProgressPanel: View {
         }
     }
 
-    private func summary(_ review: LabelReviewProgress.Summary) -> String {
-        let accuracy = review.facts.ratio.map { "\($0) checks right" } ?? "No checks scored yet"
-        return review.pending > 0 ? "\(accuracy) · \(review.pending) pending" : "\(accuracy) · See impact"
+    static func summary(_ review: LabelReviewProgress.Summary) -> String {
+        let accuracy = review.facts.ratio.map { "\($0) fact checks right" } ?? "No assigned checks scored yet"
+        return review.pending > 0 ? "\(accuracy) · \(review.pending) pending" : accuracy
     }
 }
 
@@ -328,7 +328,7 @@ private struct LabelProgressDetails: View {
                     .font(.subheadline)
             }
         } header: {
-            Text(local ? "Inbox checks" : "Search and Discover checks")
+            Text(local ? "Inbox checks" : "Checks in assigned reviews")
         } footer: {
             Text("Only facts have a right answer. Repeated choices show how often your preferences matched.")
         }
@@ -347,13 +347,13 @@ private struct LabelProgressDetails: View {
 
     @ViewBuilder
     private func effectsSection(_ row: Summary) -> some View {
-        Section("What your answers helped with") { effects(row) }
+        Section("How your assigned reviews helped") { effects(row) }
     }
 
     @ViewBuilder
     private func effects(_ row: Summary) -> some View {
         if row.effects.isEmpty {
-            Text("No changes reported yet.").foregroundStyle(DS.textSecondaryReadable)
+            Text("No updates on assigned reviews yet.").foregroundStyle(DS.textSecondaryReadable)
         }
         if let status = row.reviewLine {
             Text(status).font(.subheadline).foregroundStyle(DS.textSecondaryReadable)
@@ -426,8 +426,9 @@ private struct LabelProgressDetails: View {
                 .id(revision)
                 .disabled(model.recording || model.loading)
             }
+            Text("Checks in assigned reviews").font(.subheadline.weight(.semibold))
             scores(row)
-            DisclosureGroup("What these answers helped with") { effects(row) }
+            DisclosureGroup("How these assigned reviews helped") { effects(row) }
         }
     }
 }
