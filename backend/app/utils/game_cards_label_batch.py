@@ -445,6 +445,13 @@ async def filter_valid_game_card_grade_rows(
     """
     if not rows:
         return []
+    parsed_rows = [
+        (grade_row, parse_rodeo_item_key(str(getattr(grade_row, "item_key", "") or "")))
+        for grade_row in rows
+    ]
+    card_ids = {parsed[0] for _row, parsed in parsed_rows if parsed is not None}
+    if not card_ids:
+        return list(rows)
     try:
         card_rows = (
             await db.execute(
@@ -454,7 +461,7 @@ async def filter_valid_game_card_grade_rows(
                     GuessRodeoCard.prompt,
                     GuessRodeoCard.tags,
                     GuessRodeoCard.updated_at,
-                )
+                ).where(GuessRodeoCard.id.in_(card_ids))
             )
         ).all()
     except (OperationalError, DBAPIError) as err:
@@ -474,9 +481,7 @@ async def filter_valid_game_card_grade_rows(
         )
 
     valid_rows: list[Any] = []
-    for grade_row in rows:
-        raw_key = str(getattr(grade_row, "item_key", "") or "")
-        parsed = parse_rodeo_item_key(raw_key)
+    for grade_row, parsed in parsed_rows:
         if parsed is None:
             valid_rows.append(grade_row)
             continue
