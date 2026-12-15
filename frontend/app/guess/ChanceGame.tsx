@@ -194,7 +194,6 @@ import {
   loadLastPlayerName,
   loadOrCreateDeviceDefaultPlayerName,
   loadOwnBoardEntryIds,
-  loadReportedBoardEntryIds,
   loadSavedDailySubmission,
   markSendNameAskAnswered,
   normalizeBlockedBoardName,
@@ -205,7 +204,6 @@ import {
   saveGuessLastSignedIn,
   saveLastPlayerName,
   saveOwnBoardEntryId,
-  saveReportedBoardEntryId,
   saveSavedDailySubmission,
   buildDailySubmissionFingerprint,
   withSavedGroupBoardEntry,
@@ -847,6 +845,7 @@ interface BoardReportTarget {
 interface BoardReportProps {
   reportedEntryIds: Set<number>;
   confirmTarget: BoardReportTarget | null;
+  confirmedBoard: "group" | "public" | null;
   busy: boolean;
   error: string | null;
   onRequestReport: (target: BoardReportTarget) => void;
@@ -1028,6 +1027,9 @@ function StepTable({
   for (const row of rows) {
     const isMineRow = !row.earlier && !row.isHouse;
     const nameKey = normalizeBlockedBoardName(row.name);
+    if (!row.isHouse && !isMineRow && row.entryId !== null && boardReport?.reportedEntryIds.has(row.entryId)) {
+      continue;
+    }
     if (!row.isHouse && !isMineRow && nameKey && boardBlock?.blockedKeySet.has(nameKey)) {
       if (!hiddenSeenKeys.has(nameKey)) {
         hiddenSeenKeys.add(nameKey);
@@ -1060,6 +1062,15 @@ function StepTable({
             onCancel={boardReport.onCancelReport}
           />
         </div>
+      )}
+      {boardReport?.confirmedBoard === "group" && (
+        <p
+          className="mb-2 rounded-2xl border border-surface-border bg-surface-elevated px-3 py-2 text-xs font-semibold text-text-primary"
+          role="status"
+          data-testid="group-board-report-confirmed"
+        >
+          Reported and hidden.
+        </p>
       )}
       <table className="w-full text-left">
         <thead>
@@ -1536,6 +1547,9 @@ function PublicBoardPanel({
     let inserted = false;
     for (const entry of entries) {
       const isMine = effectiveMyEntryIds.has(entry.entry_id);
+      if (!isMine && boardReport?.reportedEntryIds.has(entry.entry_id)) {
+        continue;
+      }
       const nameKey = normalizeBlockedBoardName(entry.nickname);
       if (!isMine && nameKey && boardBlock?.blockedKeySet.has(nameKey)) {
         if (!hiddenKeys.has(nameKey)) {
@@ -1559,7 +1573,7 @@ function PublicBoardPanel({
       items.push({ kind: "pure_luck", entry: pureLuck });
     }
     return { visibleBoardRows: items, hiddenBlockedNames: hiddenNames };
-  }, [readyBoard, effectiveMyEntryIds, boardBlock]);
+  }, [readyBoard, effectiveMyEntryIds, boardBlock, boardReport]);
   return (
     <section className="rounded-3xl border-2 border-surface-border bg-surface-card p-2.5 sm:p-4 space-y-2.5" data-testid="public-board">
       <div className="flex items-baseline justify-between gap-2">
@@ -1589,6 +1603,15 @@ function PublicBoardPanel({
           onConfirm={boardReport.onConfirmReport}
           onCancel={boardReport.onCancelReport}
         />
+      )}
+      {boardReport?.confirmedBoard === "public" && (
+        <p
+          className="rounded-2xl border border-surface-border bg-surface-elevated px-3 py-2 text-xs font-semibold text-text-primary"
+          role="status"
+          data-testid="public-board-report-confirmed"
+        >
+          Reported and hidden.
+        </p>
       )}
 
       {placeSummary && (
@@ -2122,13 +2145,12 @@ export default function ChanceGame({
   const [hideBusy, setHideBusy] = useState(false);
   const [unhideBusyId, setUnhideBusyId] = useState<number | null>(null);
   const [moderationError, setModerationError] = useState<string | null>(null);
-  const [reportedEntryIds, setReportedEntryIds] = useState<number[]>(() =>
-    isLegacyPack ? [] : loadReportedBoardEntryIds(pack.id),
-  );
+  const [reportedEntryIds, setReportedEntryIds] = useState<number[]>([]);
   const [ownBoardEntryIds, setOwnBoardEntryIds] = useState<number[]>(() =>
     isLegacyPack ? [] : loadOwnBoardEntryIds(pack.id),
   );
   const [pendingReport, setPendingReport] = useState<BoardReportTarget | null>(null);
+  const [reportConfirmedBoard, setReportConfirmedBoard] = useState<"group" | "public" | null>(null);
   const [reportBusy, setReportBusy] = useState(false);
   const [reportError, setReportError] = useState<string | null>(null);
   const [blockedNames, setBlockedNames] = useState<string[]>(() =>
@@ -3830,10 +3852,11 @@ export default function ChanceGame({
   );
 
   useEffect(() => {
-    setReportedEntryIds(isLegacyPack ? [] : loadReportedBoardEntryIds(pack.id));
+    setReportedEntryIds([]);
     setOwnBoardEntryIds(isLegacyPack ? [] : loadOwnBoardEntryIds(pack.id));
     setBlockedNames(isLegacyPack ? [] : loadBlockedBoardNames());
     setPendingReport(null);
+    setReportConfirmedBoard(null);
     setReportError(null);
   }, [pack.id, isLegacyPack]);
 
@@ -3866,21 +3889,26 @@ export default function ChanceGame({
     setReportBusy(true);
     setReportError(null);
     try {
+      const target = pendingReport;
       await reportGuessBoardName({
         day: pack.id,
-        board: pendingReport.board,
-        entryId: pendingReport.entryId,
-        groupCode: pendingReport.board === "group" ? groupCode : null,
+        board: target.board,
+        entryId: target.entryId,
+        groupCode: target.board === "group" ? groupCode : null,
       });
-      const updated = saveReportedBoardEntryId(pack.id, pendingReport.entryId);
-      setReportedEntryIds(updated);
+      setReportedEntryIds((prev) => (prev.includes(target.entryId) ? prev : [...prev, target.entryId]));
+      setReportConfirmedBoard(target.board);
       setPendingReport(null);
+      setPublicRefreshTick((prev) => prev + 1);
+      if (groupCode) {
+        void loadBoard(groupCode);
+      }
     } catch (err) {
       setReportError(readerSafeBoardError(err, "Could not send that report right now. Try again."));
     } finally {
       setReportBusy(false);
     }
-  }, [pendingReport, pack.id, groupCode]);
+  }, [pendingReport, pack.id, groupCode, loadBoard]);
 
   // If the stored board already contains this phone's identical answers, no add button is needed.
   useEffect(() => {
@@ -4509,10 +4537,12 @@ export default function ChanceGame({
         ? {
             reportedEntryIds: reportedEntryIdSet,
             confirmTarget: pendingReport,
+            confirmedBoard: reportConfirmedBoard,
             busy: reportBusy,
             error: reportError,
             onRequestReport: (target) => {
               setReportError(null);
+              setReportConfirmedBoard(null);
               setPendingReport(target);
             },
             onConfirmReport: () => void handleConfirmReport(),
@@ -4522,7 +4552,15 @@ export default function ChanceGame({
             },
           }
         : undefined,
-    [isLegacyPack, reportedEntryIdSet, pendingReport, reportBusy, reportError, handleConfirmReport],
+    [
+      isLegacyPack,
+      reportedEntryIdSet,
+      pendingReport,
+      reportConfirmedBoard,
+      reportBusy,
+      reportError,
+      handleConfirmReport,
+    ],
   );
 
   const boardBlock = useMemo<BoardBlockProps | undefined>(

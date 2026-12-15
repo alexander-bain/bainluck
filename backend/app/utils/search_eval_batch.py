@@ -305,7 +305,7 @@ def load_catalog_snapshot_items(
                 if not title and (home or away):
                     title = f"{away} @ {home}" if away and home else (home or away)
                 league = _sport_display_name(
-                    str(row.get("sport_key") or ""),
+                    str(row.get("sport_key") or row.get("sport") or ""),
                     str(row.get("sport_name") or row.get("league") or ""),
                 )
                 status_label = _format_game_status(row.get("status"))
@@ -457,8 +457,8 @@ def _card_from_served_team(
     if tid is None or not name:
         return None
     league = _sport_display_name(
-        str(team.get("sport_key") or ""),
-        str(team.get("league") or team.get("sport_name") or team.get("sport") or ""),
+        str(team.get("sport_key") or team.get("sport") or ""),
+        str(team.get("league") or team.get("sport_name") or ""),
         sports_by_key=sports_by_key,
     )
     return {
@@ -529,8 +529,8 @@ def _card_from_served_event(
     if not title:
         return None
     league = _sport_display_name(
-        str(ev.get("sport_key") or ""),
-        str(ev.get("sport_name") or ev.get("league") or ev.get("sport") or ""),
+        str(ev.get("sport_key") or ev.get("sport") or ""),
+        str(ev.get("sport_name") or ev.get("league") or ""),
         sports_by_key=sports_by_key,
     )
     status_label = _format_game_status(ev.get("status"))

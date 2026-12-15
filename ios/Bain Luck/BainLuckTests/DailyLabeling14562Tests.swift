@@ -762,6 +762,212 @@ final class DailyLabeling14562Tests: XCTestCase {
         }
     }
 
+    func testCall373Part1FourChoicesRender2x2AtPhoneWidthAndAcceptDynamicServerChoices() async throws {
+        let exportDir = "/tmp/bf-call373-part1-renders"
+        let shouldExport = FileManager.default.fileExists(atPath: "\(exportDir)/.capture-after")
+
+        let auth = AuthManager(restoreOnInit: false)
+        auth.setAuthenticatedUserForTest14562(
+            AuthUser(id: 903, email: "helper@example.com", displayName: "Listed Helper", photoUrl: nil, onboardingCompleted: true, createdAt: nil),
+            accessLevel: "labeler"
+        )
+        let base = Self.sampleBatchDetail(itemCount: 1, title: "Discover cards")
+        let fourChoices = [
+            LabelChoiceSpec14562(value: "keep", label: "Keep", hint: "Good as it is."),
+            LabelChoiceSpec14562(value: "fix", label: "Fix", hint: "Good subject, wrong words. Say what to change in the note."),
+            LabelChoiceSpec14562(value: "dull", label: "Dull", hint: "Nothing wrong with it, but not interesting."),
+            LabelChoiceSpec14562(value: "drop", label: "Drop", hint: "Wrong or broken. Not worth fixing."),
+        ]
+        let detail4 = UnifiedBatchDetailResponse14562(
+            batchId: base.batchId,
+            surface: base.surface,
+            questionKind: base.questionKind,
+            title: base.title,
+            shortLabel: base.shortLabel,
+            intro: base.intro,
+            instructions: base.instructions,
+            choices: fourChoices,
+            examples: [],
+            totalItems: base.totalItems,
+            alreadyCompleted: base.alreadyCompleted,
+            checkScore: base.checkScore,
+            dailyStreak: base.dailyStreak,
+            flaggedResolvedCount: 0,
+            flaggedResolvedMessage: nil,
+            items: base.items
+        )
+
+        func recognizeObservations(_ image: UIImage) throws -> [(text: String, box: CGRect)] {
+            let cg = try XCTUnwrap(image.cgImage)
+            let req = VNRecognizeTextRequest()
+            req.recognitionLevel = .accurate
+            req.usesLanguageCorrection = false
+            try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
+            return (req.results ?? []).compactMap { obs in
+                guard let top = obs.topCandidates(1).first?.string else { return nil }
+                return (top, obs.boundingBox)
+            }
+        }
+
+        let phoneView = DailyLabelingView14562(
+            viewModelForTest: DailyLabelingViewModel14562(
+                preloadedDetail: detail4,
+                batches: Self.sampleBatchList(remaining: 1).batches
+            )
+        )
+        .environmentObject(auth)
+        .frame(width: 390)
+        .background(Color.pageBackground)
+
+        let phoneImage = renderAt390(root: phoneView, style: .light, dynamicTypeSize: .large, height: 844)
+        let obs = try recognizeObservations(phoneImage)
+        let lines = obs.map(\.text)
+        let joined = lines.joined(separator: " ")
+        XCTAssertFalse(lines.contains { $0.contains("…") || $0.contains("...") }, "Truncated 2x2 choice copy: \(joined)")
+        for expected in ["Keep", "Fix", "Dull", "Drop", "Good as it is.", "Not worth fixing."] {
+            XCTAssertTrue(joined.contains(expected), "Missing '\(expected)' in 4-button render: \(joined)")
+        }
+
+        let keepBox = try XCTUnwrap(obs.first(where: { $0.text == "Keep" })?.box, "Missing Keep label box: \(lines)")
+        let fixBox = try XCTUnwrap(obs.first(where: { $0.text == "Fix" })?.box, "Missing Fix label box: \(lines)")
+        let dullBox = try XCTUnwrap(obs.first(where: { $0.text == "Dull" })?.box, "Missing Dull label box: \(lines)")
+        let dropBox = try XCTUnwrap(obs.first(where: { $0.text == "Drop" })?.box, "Missing Drop label box: \(lines)")
+        // Vision normalized coords: y=0 bottom, y=1 top. Top row: Keep | Fix; bottom row: Dull | Drop.
+        XCTAssertLessThan(abs(keepBox.midY - fixBox.midY), 0.04, "Keep and Fix must share top row: \(keepBox) vs \(fixBox)")
+        XCTAssertLessThan(abs(dullBox.midY - dropBox.midY), 0.04, "Dull and Drop must share bottom row: \(dullBox) vs \(dropBox)")
+        XCTAssertLessThan(keepBox.midX, fixBox.midX, "Keep should sit left of Fix")
+        XCTAssertLessThan(dullBox.midX, dropBox.midX, "Dull should sit left of Drop")
+        XCTAssertGreaterThan(keepBox.midY, dullBox.midY + 0.05, "Keep/Fix row should sit above Dull/Drop row: \(keepBox) vs \(dullBox)")
+
+        // AX5: scroll to bottom of viewport and assert the stacked choices render cleanly with zero truncation.
+        let ax5Height: CGFloat = 1400
+        let ax5Host = hostForMeasurement(phoneView, at: .accessibility5)
+        ax5Host.view.frame = CGRect(x: 0, y: 0, width: 390, height: ax5Height)
+        let ax5Scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let ax5Window: UIWindow = ax5Scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: ax5Host.view.frame)
+        ax5Window.frame = ax5Host.view.frame
+        ax5Window.overrideUserInterfaceStyle = .light
+        ax5Window.rootViewController = ax5Host
+        ax5Window.isHidden = false
+        ax5Window.makeKeyAndVisible()
+        defer {
+            ax5Window.isHidden = true
+            ax5Window.rootViewController = nil
+        }
+        for _ in 0..<4 {
+            ax5Host.view.setNeedsLayout()
+            ax5Host.view.layoutIfNeeded()
+            try? await Task.sleep(nanoseconds: 30_000_000)
+        }
+        func findScroll(in root: UIView) -> UIScrollView? {
+            if let s = root as? UIScrollView { return s }
+            for sub in root.subviews {
+                if let found = findScroll(in: sub) { return found }
+            }
+            return nil
+        }
+        if let scroll = findScroll(in: ax5Host.view) {
+            let maxY = max(0, scroll.contentSize.height - scroll.bounds.height)
+            scroll.setContentOffset(CGPoint(x: 0, y: maxY), animated: false)
+            for _ in 0..<4 {
+                ax5Host.view.setNeedsLayout()
+                ax5Host.view.layoutIfNeeded()
+                try? await Task.sleep(nanoseconds: 30_000_000)
+            }
+        }
+        let ax5Fmt = UIGraphicsImageRendererFormat()
+        ax5Fmt.scale = 2.0
+        ax5Fmt.opaque = true
+        let ax5Image = UIGraphicsImageRenderer(size: CGSize(width: 390, height: ax5Height), format: ax5Fmt).image { _ in
+            ax5Host.view.drawHierarchy(in: ax5Host.view.bounds, afterScreenUpdates: true)
+        }
+        let ax5Lines = try recognizeObservations(ax5Image).map(\.text)
+        let ax5Joined = ax5Lines.joined(separator: " ")
+        XCTAssertFalse(
+            ax5Lines.contains { !$0.contains("Optional note") && ($0.contains("…") || $0.contains("...")) },
+            "AX5 truncated choice copy: \(ax5Joined)"
+        )
+        for expected in [
+            "Keep", "Good as it is.",
+            "Fix", "Say what to change in the note.",
+            "Dull", "Nothing wrong with it, but not interesting.",
+            "Drop", "Wrong or broken. Not worth fixing.",
+        ] {
+            XCTAssertTrue(ax5Joined.contains(expected), "AX5 missing '\(expected)': \(ax5Joined)")
+        }
+
+        // Dynamic server-driven choices (proving no button text is hardcoded in the view).
+        let customChoices = [
+            LabelChoiceSpec14562(value: "keep", label: "Bravo", hint: "Custom line one."),
+            LabelChoiceSpec14562(value: "fix", label: "Revise", hint: "Custom line two."),
+            LabelChoiceSpec14562(value: "dull", label: "Muted", hint: "Custom line three."),
+            LabelChoiceSpec14562(value: "drop", label: "Cut", hint: "Custom line four."),
+        ]
+        let customDetail = UnifiedBatchDetailResponse14562(
+            batchId: base.batchId,
+            surface: base.surface,
+            questionKind: base.questionKind,
+            title: base.title,
+            shortLabel: base.shortLabel,
+            intro: base.intro,
+            instructions: [],
+            choices: customChoices,
+            examples: [],
+            totalItems: base.totalItems,
+            alreadyCompleted: base.alreadyCompleted,
+            checkScore: nil,
+            dailyStreak: 0,
+            flaggedResolvedCount: 0,
+            flaggedResolvedMessage: nil,
+            items: base.items
+        )
+        let customView = DailyLabelingView14562(
+            viewModelForTest: DailyLabelingViewModel14562(preloadedDetail: customDetail, batches: [])
+        )
+        .environmentObject(auth)
+        .frame(width: 390)
+        .background(Color.pageBackground)
+
+        let customJoined = try recognizeObservations(
+            renderAt390(root: customView, style: .light, dynamicTypeSize: .large, height: 844)
+        ).map(\.text).joined(separator: " ")
+        for expected in ["Bravo", "Revise", "Muted", "Cut"] {
+            XCTAssertTrue(customJoined.contains(expected), "Expected server choice '\(expected)': \(customJoined)")
+        }
+        XCTAssertFalse(customJoined.contains("Dull"), "View must draw server choice labels, not hardcoded text: \(customJoined)")
+
+        // Wire value submission: tapping Dull sends `"dull"`.
+        var submittedAnswers: [String] = []
+        let submitVM = DailyLabelingViewModel14562(
+            fetchBatchesHandler: { Self.sampleBatchList(remaining: 1) },
+            fetchBatchDetailHandler: { _ in detail4 },
+            submitAnswerHandler: { req in
+                submittedAnswers.append(req.answer)
+                return UnifiedLabelAnswerResponse14562(
+                    status: "ok",
+                    batchId: req.batchId,
+                    surface: detail4.surface,
+                    itemKey: req.itemKey,
+                    position: req.position,
+                    answer: req.answer,
+                    grader: "helper",
+                    expert: false,
+                    checkFeedback: nil,
+                    checkScore: detail4.checkScore,
+                    dailyStreak: 4
+                )
+            }
+        )
+        await submitVM.load()
+        await submitVM.submit(choice: fourChoices[2])
+        XCTAssertEqual(submittedAnswers, ["dull"])
+
+        if shouldExport {
+            try FileManager.default.createDirectory(atPath: exportDir, withIntermediateDirectories: true)
+            try XCTUnwrap(phoneImage.pngData()).write(to: URL(fileURLWithPath: "\(exportDir)/after-4buttons-390.png"))
+        }
+    }
+
     func testCall373OneLabelingRowAndNoDiscoverLabelingForAnyone() async throws {
         let exportDir = "/tmp/bf-call371-item6-renders"
         let shouldExport = FileManager.default.fileExists(atPath: "\(exportDir)/.capture-after")
@@ -961,6 +1167,164 @@ final class DailyLabeling14562Tests: XCTestCase {
             _ = host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
         }
     }
+
+    func testCall371Item7FormatsRawISODatesAcrossCardKindsInReadersFormat() throws {
+        let exportDir = "/tmp/bf-call371-item7-renders"
+        let shouldExport = FileManager.default.fileExists(atPath: "\(exportDir)/.capture-after")
+
+        XCTAssertEqual(UnifiedLabelCard14562.formattedEyebrowDate("2028-07-26"), "Jul 26, 2028")
+        XCTAssertEqual(UnifiedLabelCard14562.formattedEyebrowDate("2028-07-26T00:00:00Z"), "Jul 26, 2028")
+        XCTAssertEqual(UnifiedLabelCard14562.formattedEyebrowDate("2028-02-30"), "2028-02-30")
+        XCTAssertEqual(UnifiedLabelCard14562.formattedEyebrowDate("Nov 30, 2025"), "Nov 30, 2025")
+        XCTAssertEqual(UnifiedLabelCard14562.formattedEyebrowDate("2026–27 Season"), "2026–27 Season")
+
+        func ocrText(_ image: UIImage) throws -> String {
+            let cg = try XCTUnwrap(image.cgImage)
+            let req = VNRecognizeTextRequest()
+            req.recognitionLevel = .accurate
+            req.usesLanguageCorrection = false
+            try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
+            return (req.results ?? [])
+                .compactMap { $0.topCandidates(1).first?.string }
+                .joined(separator: " ")
+                .replacingOccurrences(of: "•", with: "·")
+        }
+
+        let singleCard = UnifiedLabelCard14562(
+            kind: "keep_fix_drop",
+            prompt: "Worth showing in Discover?",
+            card: UnifiedCardPayload14562(
+                marketId: nil,
+                title: "Will Northbridge Lab open a third studio?",
+                headline: "Northbridge Lab 62% to open a third studio",
+                source: "blended",
+                category: "Tech",
+                dateLine: "2028-07-26",
+                layout: "binary",
+                previewRows: [
+                    ReaderCardRow14562(label: "Yes", percent: 62, displayValue: nil),
+                    ReaderCardRow14562(label: "No", percent: 38, displayValue: nil),
+                ],
+                footerNote: "Blended from prediction markets",
+                probabilityText: nil,
+                outcomes: nil,
+                rulesNote: nil,
+                claimText: nil,
+                issueContext: nil,
+                contextLine: nil,
+                cardA: nil,
+                cardB: nil,
+                whatToCheck: ["Check if a casual reader understands what happens next."]
+            )
+        )
+        .padding(16)
+        .frame(width: 390)
+        .background(Color.pageBackground)
+
+        let singleImage = renderAt390(root: singleCard, style: .light, dynamicTypeSize: .large, height: 420)
+        let singleText = try ocrText(singleImage)
+        XCTAssertFalse(singleText.contains("2028-07-26"), "Raw ISO date leaked in keep_fix_drop: \(singleText)")
+        XCTAssertTrue(singleText.contains("TECH · JUL 26, 2028"), "Expected formatted top line in keep_fix_drop: \(singleText)")
+
+        let claimCard = UnifiedLabelCard14562(
+            kind: "claim_truth",
+            prompt: "Is this claim true?",
+            card: UnifiedCardPayload14562(
+                marketId: 900001,
+                title: "Harbor Cinema weekend opening threshold",
+                headline: nil,
+                source: nil,
+                category: "Entertainment",
+                dateLine: "2028-07-26",
+                layout: nil,
+                previewRows: nil,
+                footerNote: nil,
+                probabilityText: nil,
+                outcomes: ["Yes", "No"],
+                rulesNote: "Counts Friday-Sunday box office.",
+                claimText: "Opens before summer 2029.",
+                issueContext: nil,
+                contextLine: nil,
+                cardA: nil,
+                cardB: nil,
+                whatToCheck: ["Check the summary claim."]
+            )
+        )
+        .padding(16)
+        .frame(width: 390)
+        .background(Color.pageBackground)
+
+        let claimText = try ocrText(renderAt390(root: claimCard, style: .light, dynamicTypeSize: .large, height: 460))
+        XCTAssertFalse(claimText.contains("2028-07-26"), "Raw ISO date leaked in claim_truth: \(claimText)")
+        XCTAssertTrue(claimText.contains("ENTERTAINMENT · JUL 26, 2028"), "Expected formatted top line in claim_truth: \(claimText)")
+
+        let pairCard = UnifiedLabelCard14562(
+            kind: "compare_pair",
+            prompt: "Which framing is clearer?",
+            card: UnifiedCardPayload14562(
+                marketId: nil,
+                title: nil,
+                headline: nil,
+                source: nil,
+                category: nil,
+                dateLine: nil,
+                layout: nil,
+                previewRows: nil,
+                footerNote: nil,
+                probabilityText: nil,
+                outcomes: nil,
+                rulesNote: nil,
+                claimText: nil,
+                issueContext: nil,
+                contextLine: nil,
+                cardA: ComparePairSide14562(
+                    label: "Card A",
+                    category: "Science",
+                    eyebrowDate: "2028-07-26",
+                    title: "Redwood Observatory mirror alignment",
+                    headline: nil,
+                    layout: "binary",
+                    previewRows: [
+                        ReaderCardRow14562(label: "Yes", percent: 71, displayValue: nil),
+                        ReaderCardRow14562(label: "No", percent: 29, displayValue: nil),
+                    ],
+                    footerNote: nil,
+                    subtitle: nil,
+                    bullets: nil
+                ),
+                cardB: ComparePairSide14562(
+                    label: "Card B",
+                    category: "Science",
+                    eyebrowDate: "Nov 30, 2025",
+                    title: "Redwood Observatory test launch",
+                    headline: nil,
+                    layout: "binary",
+                    previewRows: [
+                        ReaderCardRow14562(label: "Yes", percent: 55, displayValue: nil),
+                        ReaderCardRow14562(label: "No", percent: 45, displayValue: nil),
+                    ],
+                    footerNote: nil,
+                    subtitle: nil,
+                    bullets: nil
+                ),
+                whatToCheck: ["Compare which card is clearer on a phone."]
+            )
+        )
+        .padding(16)
+        .frame(width: 390)
+        .background(Color.pageBackground)
+
+        let pairText = try ocrText(renderAt390(root: pairCard, style: .light, dynamicTypeSize: .large, height: 680))
+        XCTAssertFalse(pairText.contains("2028-07-26"), "Raw ISO date leaked in compare_pair: \(pairText)")
+        XCTAssertTrue(pairText.contains("SCIENCE · JUL 26, 2028"), "Expected formatted top line in compare_pair A: \(pairText)")
+        XCTAssertTrue(pairText.contains("SCIENCE · NOV 30, 2025"), "Expected preserved date in compare_pair B: \(pairText)")
+
+        if shouldExport {
+            try FileManager.default.createDirectory(atPath: exportDir, withIntermediateDirectories: true)
+            try XCTUnwrap(singleImage.pngData()).write(to: URL(fileURLWithPath: "\(exportDir)/after-card-date-390.png"))
+        }
+    }
+
 
     // MARK: - Helpers
 
