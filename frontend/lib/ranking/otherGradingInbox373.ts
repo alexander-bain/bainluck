@@ -1,4 +1,4 @@
-import { adminFetchJSON } from "@/lib/adminFetch";
+import { AdminApiError, adminFetchJSON } from "@/lib/adminFetch";
 import type { AdminAccessLevel } from "@/lib/adminAccountSession";
 import { isPostFixFormsJudgmentRow } from "@/lib/ranking/blindDeckGrade363a";
 import {
@@ -25,6 +25,26 @@ export interface OtherGradingRow {
   href: string;
   remaining: number | null;
   badge: string;
+}
+
+export interface OtherGradingLoadResult {
+  rows: OtherGradingRow[];
+  failedCount: number;
+}
+
+interface PairPickRow {
+  pair?: string;
+  grader?: string | null;
+}
+
+interface ScreenGradesRow {
+  n?: number;
+  id?: string;
+  grades?: Record<string, string>;
+}
+
+function isNotFoundError(err: unknown): boolean {
+  return err instanceof AdminApiError && err.status === 404;
 }
 
 interface JudgmentRowLike {
@@ -84,7 +104,8 @@ async function probeMorningRoutine(secret: string, graderName: string): Promise<
         secret,
       );
       done = tallyCountForGrader(g?.tally, graderName);
-    } catch {
+    } catch (err) {
+      if (!isNotFoundError(err)) throw err;
       done = 0;
     }
   }
@@ -100,18 +121,34 @@ async function probeMorningRoutine(secret: string, graderName: string): Promise<
   };
 }
 
-async function probePair(secret: string): Promise<OtherGradingRow | null> {
+async function probePair(secret: string, graderName: string): Promise<OtherGradingRow | null> {
   const deck = await adminFetchJSON<PairDeck>("/api/admin/ranking/pair", secret);
-  if (!deck || !Array.isArray(deck.left) || !Array.isArray(deck.right)) return null;
+  if (!deck || !Array.isArray(deck.left) || !Array.isArray(deck.right)) {
+    throw new Error("Unexpected /api/admin/ranking/pair payload");
+  }
   if (deck.left.length === 0 || deck.right.length === 0) return null;
   if (deck.captured_at && !isCapturedTodayPt(deck.captured_at)) return null;
+  const picksRes = await adminFetchJSON<{ picks?: PairPickRow[] }>(
+    `/api/admin/ranking/pair-picks?slate_id=${encodeURIComponent(deck.slate_id)}&days=7`,
+    secret,
+  );
+  if (!picksRes || !Array.isArray(picksRes.picks)) {
+    throw new Error("Unexpected /api/admin/ranking/pair-picks payload");
+  }
+  const targetGrader = graderName.trim().toLowerCase();
+  const alreadyPicked = picksRes.picks.some(
+    (p) =>
+      p.pair === deck.pair &&
+      (!targetGrader || (p.grader || "").trim().toLowerCase() === targetGrader),
+  );
+  if (alreadyPicked) return null;
   return {
     id: "pair",
     title: "Side-by-side pairs",
     description: "Pick the better morning first ten",
     href: "/grade/pair",
-    remaining: null,
-    badge: "Waiting",
+    remaining: 1,
+    badge: "1 left",
   };
 }
 
@@ -126,7 +163,8 @@ async function probeGroupings(secret: string, graderName: string): Promise<Other
         secret,
       );
       done = tallyCountForGrader(g?.tally, graderName);
-    } catch {
+    } catch (err) {
+      if (!isNotFoundError(err)) throw err;
       done = 0;
     }
   }
@@ -152,7 +190,10 @@ async function probeContainersV2(secret: string): Promise<OtherGradingRow | null
     adminFetchJSON<unknown>(
       `/api/admin/ranking-judgments?surface=${CONTAINERS_V2_SURFACE}&limit=100`,
       secret,
-    ).catch(() => null),
+    ).catch((err) => {
+      if (isNotFoundError(err)) return [];
+      throw err;
+    }),
   ]);
   const pages = Array.isArray(previewRes?.pages) ? previewRes.pages : [];
   if (previewRes?.status !== "ready" && pages.length === 0) return null;
@@ -200,7 +241,9 @@ async function probeStaticBlindDeck({
     secret,
   );
   const rows = extractJudgmentRows(raw);
-  if (!rows) return null;
+  if (!rows) {
+    throw new Error(`Unexpected judgments payload for ${surface}`);
+  }
   const gradedIds = new Set<string>();
   for (const r of rows) {
     const rowDeck = r.label_metadata?.deck_id;
@@ -226,7 +269,9 @@ async function probeFormsDeck(secret: string): Promise<OtherGradingRow | null> {
     secret,
   );
   const rows = extractJudgmentRows(raw);
-  if (!rows) return null;
+  if (!rows) {
+    throw new Error("Unexpected judgments payload for grade_forms_deck");
+  }
   let maxSorted = 0;
   for (const r of rows) {
     if (!isPostFixFormsJudgmentRow(r, null, FORMS_BLIND_DECK_ID)) continue;
@@ -290,7 +335,10 @@ async function probeScout(secret: string): Promise<OtherGradingRow | null> {
   const judgmentsRaw = await adminFetchJSON<unknown>(
     `/api/admin/ranking-judgments?surface=${SCOUT_DECK_DEFAULT_SURFACE}&limit=100`,
     secret,
-  ).catch(() => null);
+  ).catch((err) => {
+    if (isNotFoundError(err)) return [];
+    throw err;
+  });
   const rows = extractJudgmentRows(judgmentsRaw) ?? [];
   const itemIds = new Set(deck.items.map((it) => it.item_id));
   const gradedIds = new Set<string>();
@@ -312,16 +360,36 @@ async function probeScout(secret: string): Promise<OtherGradingRow | null> {
   };
 }
 
-async function probeScreens(secret: string): Promise<OtherGradingRow | null> {
+async function probeScreens(secret: string, graderName: string): Promise<OtherGradingRow | null> {
   const week = await adminFetchJSON<ScreenWeek>("/api/admin/ranking/screens", secret);
-  if (!week || !Array.isArray(week.screens) || week.screens.length === 0) return null;
+  if (!week || !Array.isArray(week.screens)) {
+    throw new Error("Unexpected /api/admin/ranking/screens payload");
+  }
+  if (week.screens.length === 0) return null;
+  const gradesRes = await adminFetchJSON<{ screens?: ScreenGradesRow[] }>(
+    `/api/admin/ranking/screen-grades?week=${encodeURIComponent(week.week)}`,
+    secret,
+  );
+  if (!gradesRes || !Array.isArray(gradesRes.screens)) {
+    throw new Error("Unexpected /api/admin/ranking/screen-grades payload");
+  }
+  const targetGrader = graderName.trim().toLowerCase();
+  let remaining = 0;
+  for (const s of gradesRes.screens) {
+    const keys = Object.keys(s.grades ?? {});
+    const doneByGrader = targetGrader
+      ? keys.some((k) => k.trim().toLowerCase() === targetGrader)
+      : keys.length > 0;
+    if (!doneByGrader) remaining += 1;
+  }
+  if (remaining <= 0) return null;
   return {
     id: "screens",
     title: "Screens",
     description: "Weekly phone screen feel check",
     href: "/grade/screens",
-    remaining: week.screens.length,
-    badge: `${week.screens.length} left`,
+    remaining,
+    badge: `${remaining} left`,
   };
 }
 
@@ -353,13 +421,13 @@ export async function loadWaitingAdminGradingRows(
   secret: string,
   accessLevel: AdminAccessLevel | null | undefined,
   graderName: string,
-): Promise<OtherGradingRow[]> {
+): Promise<OtherGradingLoadResult> {
   if (!secret || (accessLevel !== "admin" && accessLevel !== "owner")) {
-    return [];
+    return { rows: [], failedCount: 0 };
   }
   const results = await Promise.allSettled([
     probeMorningRoutine(secret, graderName),
-    probePair(secret),
+    probePair(secret, graderName),
     probeGroupings(secret, graderName),
     probeContainersV2(secret),
     probeStaticBlindDeck({
@@ -375,7 +443,7 @@ export async function loadWaitingAdminGradingRows(
     probeFormsDeck(secret),
     probeGameNuggets(secret),
     probeScout(secret),
-    probeScreens(secret),
+    probeScreens(secret, graderName),
     probeStaticBlindDeck({
       id: "sets-v2",
       title: "Sets blind 40",
@@ -389,10 +457,13 @@ export async function loadWaitingAdminGradingRows(
     probeSizePairs(secret, graderName),
   ]);
   const rows: OtherGradingRow[] = [];
+  let failedCount = 0;
   for (const r of results) {
-    if (r.status === "fulfilled" && r.value) {
-      rows.push(r.value);
+    if (r.status === "fulfilled") {
+      if (r.value) rows.push(r.value);
+    } else if (!isNotFoundError(r.reason)) {
+      failedCount += 1;
     }
   }
-  return rows;
+  return { rows, failedCount };
 }
