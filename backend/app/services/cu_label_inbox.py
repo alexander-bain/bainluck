@@ -126,6 +126,10 @@ async def option(
     ):
         return None
     details = inbox.spec(book, text_enabled=_TEXT_STORAGE_APPROVED)
+    # Reopening the inbox should restore the same breakdown as the last card.
+    # round_summary withholds the fact score until the set is complete.
+    counts = inbox.round_summary(book)
+    completed = counts.pop("done_count")
     return {
         **{
             k: details[k]
@@ -140,8 +144,9 @@ async def option(
             )
         },
         "example_count": 0,
-        "completed_count": len(book["active"]["done"]),
+        "completed_count": completed,
         "total_items": len(details["real_items"]),
+        **(counts if completed else {}),
     }
 
 

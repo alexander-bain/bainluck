@@ -376,6 +376,13 @@ async def test_monday_flagged_cards_on_tuesday_list_and_helper_banner_http(monke
             )
             assert r_ans3.status_code == 200
 
+            # SQLite fills graded_at with the real wall clock independently
+            # of the fake slate clock. Put the votes between the captures.
+            sync_db.query(RankingGrade).filter_by(grader=f"user:{helper_a.id}").update(
+                {RankingGrade.graded_at: datetime(2025, 3, 10, 18, tzinfo=timezone.utc)}
+            )
+            sync_db.commit()
+
             # Advance to Tuesday: owner sees Monday's flagged list; helper sees fixed banner; non-owner rejected.
             _freeze_clock(monkeypatch, datetime(2025, 3, 11, 18, 0, tzinfo=timezone.utc))
 
@@ -524,6 +531,7 @@ async def test_helper_banner_and_owner_flagged_lookbacks_are_bounded(monkeypatch
             item_key=c_rec["item_key"],
             grade="interesting",
             note="Recent fix note",
+            graded_at=datetime(2025, 3, 27, 18, tzinfo=timezone.utc),
         ),
     ])
     sync_db.execute(
@@ -566,9 +574,10 @@ def test_flag_feedback_reports_only_own_visible_edits_or_departures(empty_title)
     earlier, later, today = "2025-03-10", "2025-03-11", "2025-03-12"
     grader = "user:501"
 
-    def flag(card, grade, who=grader):
+    def flag(card, grade, who=grader, day=earlier):
         return {
             "grader": who,
+            "graded_at": f"{day}T18:00:00Z",
             "item_key": card["item_key"],
             "grade": grade,
             "note": "This stays private",
@@ -596,7 +605,10 @@ def test_flag_feedback_reports_only_own_visible_edits_or_departures(empty_title)
         placeholder,
         price_only,
     ]
-    prior = {earlier: {"candidates": cards}, later: {"candidates": [edited]}}
+    prior = {
+        earlier: {"candidates": cards, "captured_at": f"{earlier}T15:00:00Z"},
+        later: {"candidates": [edited], "captured_at": f"{later}T15:00:00Z"},
+    }
     grades = {
         earlier: [
             flag(edited, "drop"),
@@ -610,13 +622,13 @@ def test_flag_feedback_reports_only_own_visible_edits_or_departures(empty_title)
             flag(price_only, "fix"),
             flag(missing, "drop"),
         ],
-        later: [flag(edited, "interesting")],
+        later: [flag(edited, "interesting", day=later)],
     }
     corrected = _make_rich_cand(1, cat="sports")
     corrected["card"]["data"]["name"] = "Corrected tournament title"
     moved = _make_rich_cand(9, cat="sports")
     moved["card"]["headline"] = moved["card"]["headline"].replace("62", "64")
-    current = {"candidates": [corrected, moved]}
+    current = {"candidates": [corrected, moved], "captured_at": f"{today}T15:00:00Z"}
     result = count_helper_resolved_flags(
         grades,
         prior,
@@ -650,13 +662,18 @@ def test_owner_queue_alias_does_not_turn_a_taste_vote_into_a_personal_flag(monke
     other = _make_rich_cand(2, cat="sports")
     day = "2025-03-10"
     grader = "user:501"
-    vote = {"grader": grader, "item_key": card["item_key"], "grade": " Dull "}
+    vote = {
+        "grader": grader,
+        "item_key": card["item_key"],
+        "grade": " Dull ",
+        "graded_at": f"{day}T18:00:00Z",
+    }
     assert flags.normalize_triage_flag_answer(vote["grade"]) == "drop"
 
     result = count_helper_resolved_flags(
         {day: [vote]},
-        {day: {"candidates": [card]}},
-        {"candidates": [other]},
+        {day: {"candidates": [card], "captured_at": f"{day}T15:00:00Z"}},
+        {"candidates": [other], "captured_at": "2025-03-11T15:00:00Z"},
         latest_day="2025-03-11",
         grader=grader,
     )
@@ -670,15 +687,22 @@ def test_flag_feedback_requires_a_real_original_and_a_newer_capture():
     latest = _make_rich_cand(1, cat="sports")
     latest["card"]["headline"] = "New headline"
     grades = {
-        day: [{"grader": "user:501", "item_key": card["item_key"], "grade": "fix"}]
+        day: [
+            {
+                "grader": "user:501",
+                "item_key": card["item_key"],
+                "grade": "fix",
+                "graded_at": f"{day}T18:00:00Z",
+            }
+        ]
     }
-    original = {"candidates": [card]}
-    current = {"candidates": [latest]}
+    original = {"candidates": [card], "captured_at": f"{day}T15:00:00Z"}
+    current = {"candidates": [latest], "captured_at": f"{today}T15:00:00Z"}
     for before, after, as_of in (
         (None, current, today),
-        (original, current, day),
+        (original, dict(current, captured_at=original["captured_at"]), day),
         (original, None, today),
-        (original, {"candidates": []}, today),
+        (original, dict(current, candidates=[]), today),
     ):
         result = count_helper_resolved_flags(
             grades, {day: before}, after, latest_day=as_of, grader="user:501"
@@ -713,12 +737,18 @@ def test_flag_feedback_distinguishes_title_price_moves_from_edits(
         return {"candidates": [card], "served_order": [card["item_key"]]}
 
     original = slate(before, 50)
+    original["captured_at"] = "2025-03-10T15:00:00Z"
     day, grader = "2025-03-10", "user:501"
-    flag = {"item_key": original["served_order"][0], "grader": grader, "grade": "fix"}
+    flag = {
+        "item_key": original["served_order"][0],
+        "grader": grader,
+        "grade": "fix",
+        "graded_at": f"{day}T18:00:00Z",
+    }
     result = count_helper_resolved_flags(
         {day: [flag]},
         {day: original},
-        slate(after, 51),
+        dict(slate(after, 51), captured_at="2025-03-11T15:00:00Z"),
         latest_day="2025-03-11",
         grader=grader,
     )
@@ -728,3 +758,89 @@ def test_flag_feedback_distinguishes_title_price_moves_from_edits(
         if changed
         else []
     )
+
+
+@pytest.mark.parametrize("removed", [False, True])
+def test_personal_change_must_follow_the_vote_on_a_fallback_set(removed):
+    day, grader = "2025-03-10", "user:501"
+    card = _make_rich_cand(1, cat="sports")
+    original = {"candidates": [card], "captured_at": f"{day}T15:00:00Z"}
+    latest = _make_rich_cand(2 if removed else 1, cat="sports")
+    latest["card"]["headline"] = "A new headline"
+
+    def feedback(graded_at, captured_at, source=original):
+        flag = dict(
+            grader=grader, grade="fix", item_key=card["item_key"], graded_at=graded_at
+        )
+        return count_helper_resolved_flags(
+            {day: [flag]},
+            {day: source},
+            dict(candidates=[latest], captured_at=captured_at),
+            latest_day="2025-03-12",
+            grader=grader,
+        )
+
+    # The reader used Monday's set late Tuesday in Pacific time.
+    vote = "2025-03-12T06:30:00Z"
+    after = "2025-03-12T09:00:00+00:00"
+    for invalid in (
+        feedback(vote, "2025-03-12T06:29:59Z"),
+        feedback(vote, "2025-03-11T23:30:00-07:00"),
+        feedback(vote, None),
+        feedback(vote, "2025-03-12"),
+        feedback(None, after),
+        feedback("2025-03-11", after),
+        feedback("not a date", after),
+        feedback("2025-03-12T06:30:00", after),
+        feedback(vote, after, dict(original, captured_at=None)),
+        feedback(vote, after, dict(original, captured_at=day)),
+        feedback(vote, after, dict(original, captured_at=f"{day}T15:00:00")),
+        feedback("2025-03-10T13:00:00Z", after),
+    ):
+        assert invalid["flagged_changes"] == []
+        assert invalid["fixed_count"] == invalid["removed_count"] == 0
+        assert invalid["banner_message"] is None
+    assert feedback(vote, after)["flagged_changes"] == [
+        {
+            "title": card["title"],
+            "day": "2025-03-11",
+            "action": "fix",
+            "change": "removed" if removed else "changed",
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    "before, after, changed",
+    [
+        ("Rain stands at 62%", "Rain stands at 64%", False),
+        ("Rain at 62 percent", "Rain at 64 percent", False),
+        ("Rain by May 2, 2025?", "Rain by May 3, 2025?", True),
+        ("At least 2 inches", "At least 3 inches", True),
+        ("Above 62% humidity?", "Above 64% humidity?", True),
+        ("Above 62% humidity at 62%", "Above 62% humidity at 64%", False),
+        ("Humidity ≥ 62% at 62%", "Humidity ≥ 64% at 64%", True),
+        ("Rain by May 2, 2025 at 62%", "Rain by May 3, 2025 at 64%", True),
+    ],
+)
+def test_personal_headline_keeps_dates_and_thresholds(before, after, changed):
+    day, grader = "2025-03-10", "user:501"
+    card = _make_rich_cand(1, cat="weather")
+    card["card"]["headline"] = before
+    revised = _make_rich_cand(1, cat="weather")
+    revised["card"]["headline"] = after
+    revised["card"]["data"]["top_outcomes"][0]["rendered_percent"] = 64
+    original = dict(candidates=[card], captured_at=f"{day}T15:00:00Z")
+    latest = dict(candidates=[revised], captured_at="2025-03-11T15:00:00Z")
+    flag = dict(
+        grader=grader, grade="fix", item_key=card["item_key"], graded_at=f"{day}T18:00:00Z"
+    )
+    result = count_helper_resolved_flags(
+        {day: [flag]}, {day: original}, latest, latest_day="2025-03-11", grader=grader
+    )
+    assert bool(result["flagged_changes"]) is changed
+    assert result["fixed_count"] == int(changed)
+    owner = build_daily_flagged_list(
+        day, [flag], original, latest, latest_day="2025-03-11"
+    )
+    assert owner["items"][0]["status"] == "still_live"

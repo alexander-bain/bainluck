@@ -648,6 +648,37 @@ async def test_purpose_and_fact_score_reach_assigned_set_endpoints(monkeypatch):
     )
 
 
+@pytest.mark.asyncio
+async def test_returning_to_inbox_preserves_skip_counts_and_only_final_facts(monkeypatch):
+    book = inbox.new_book()
+    tasks = [task(1, "group"), task(2, "fact"), task(3, "identity")]
+    inbox.assign(book, UID, tasks, START, reserved=set())
+
+    async def load(*_):
+        return deepcopy(book), 1
+
+    monkeypatch.setattr(service, "load", load)
+    monkeypatch.setattr(service, "account", lambda _: UID)
+    monkeypatch.setattr(service, "account_access_level", lambda _: "labeler")
+    monkeypatch.setattr(service, "utc_now", lambda: START + timedelta(minutes=1))
+    initial = await service.option(None, None, None)
+    assert "check_score" not in initial and "answered_count" not in initial
+    submit(book, 1, "skip", START + timedelta(seconds=3))
+    submit(book, 2, "true", START + timedelta(seconds=6))
+    partial = await service.option(None, None, None)
+    assert partial["completed_count"] == 2
+    assert partial["answered_count"] == partial["skipped_count"] == 1
+    assert "check_score" not in partial
+    submit(book, 3, "false", START + timedelta(seconds=9))
+    final = await service.option(None, None, None)
+    assert final["completed_count"] == final["total_items"] == 3
+    assert final["answered_count"] == 2 and final["skipped_count"] == 1
+    assert final["check_score"] == dict(
+        checks_total=1, checks_correct=1, accuracy_pct=100
+    )
+    assert "expected" not in str(final) and "items" not in final
+
+
 def test_a_hidden_fact_and_an_ungraded_match_have_the_same_visible_instructions():
     identity = task(7, "identity").item("test", 1, False)
     fact = task(7, "fact").item("test", 1, False)
