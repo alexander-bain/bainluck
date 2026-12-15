@@ -82,6 +82,23 @@ export interface UnifiedLabelItem {
   card: ClaimTruthCardData | ComparePairCardData | KeepFixDropCardData;
 }
 
+/** Match the server's visible-text check even when a cached card predates it. */
+export function hasLabelText(value: unknown): value is string {
+  return typeof value === "string" && /[\p{L}\p{N}]/u.test(value.replace(/<[^<>]*>/g, ""));
+}
+
+export function hasCardWords(item: UnifiedLabelItem | UnifiedLabelExample): boolean {
+  const { card } = item;
+  if (!card) return false;
+  if (item.kind === "compare_pair") {
+    return "card_a" in card && [card.card_a, card.card_b].every(
+      (side) => hasLabelText(side?.title) || hasLabelText(side?.headline),
+    );
+  }
+  return "title" in card && (hasLabelText(card.title) ||
+    ("headline" in card && hasLabelText(card.headline)));
+}
+
 export interface UnifiedLabelExample {
   item_key: string;
   kind: QuestionKind;

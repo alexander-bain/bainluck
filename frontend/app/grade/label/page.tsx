@@ -34,6 +34,7 @@ import {
   formatPeerMatchLine,
   formatPlainCheckResultLines,
   guideSeenStorageKey,
+  hasCardWords,
   labelRequestInit,
   markExamplesCompleted,
   markGuideSeen,
@@ -434,7 +435,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     async (answer: string, preview?: SearchPreview, reason?: string) => {
       if (!batchDetail || !grader || saving) return;
       const item = batchDetail.items[itemIdx];
-      if (!item) return;
+      if (!item || !hasCardWords(item)) return;
       const choices = inInbox ? item.choices ?? [] : item.choices ?? batchDetail.choices;
       if (played && (!local || !pastPlay(item))) return;
       if (answer === "preview" || (inInbox && answer === "typed") || (searchTask && !local)) return;
@@ -941,6 +942,17 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             )}
           </div>
         </div>
+      </Shell>
+    );
+  }
+
+  const displayed = stage === "batch" ? batchDetail?.items[itemIdx]
+    : stage === "examples" ? batchDetail?.examples[exampleIdx] : undefined;
+  if (displayed && !hasCardWords(displayed)) {
+    return (
+      <Shell showAdminFooterLinks={showAdminFooterLinks}>
+        <p role="alert" className="text-sm text-text-primary">This card is missing its wording. Reopen the set to try again.</p>
+        <button type="button" className="mt-2 min-h-11 text-sm font-semibold" onClick={() => setStage("intro")}>Back to inbox</button>
       </Shell>
     );
   }

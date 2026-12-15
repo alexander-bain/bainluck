@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import LabelTermsEditor, { type TermsEditor, validEditor } from "@/components/admin/LabelTermsEditor";
 import { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
-import type { FlaggedChange } from "@/lib/ranking/unifiedLabelSession";
+import { hasLabelText, type FlaggedChange } from "@/lib/ranking/unifiedLabelSession";
 import type { LocalInbox } from "@/lib/ranking/localSearchLabel";
 
 const reviewDay = new Intl.DateTimeFormat("en-US", {
@@ -14,8 +14,7 @@ const reviewDay = new Intl.DateTimeFormat("en-US", {
 // The snapshots establish sequence only. A card can leave Discover for other reasons.
 export function FlagUpdates({ changes }: { changes: FlaggedChange[] }) {
   const rows = Array.isArray(changes) ? changes.filter((row) =>
-    row && typeof row.title === "string" && row.title.trim() &&
-    !/^(?:<[^<>]*>\s*)+$/.test(row.title.trim()) &&
+    row && hasLabelText(row.title) &&
     (row.action === "fix" || row.action === "drop") &&
     (row.change === "changed" || row.change === "removed") &&
     typeof row.day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(row.day) &&

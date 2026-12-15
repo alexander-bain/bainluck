@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import LabelPage from "@/app/grade/label/page";
 import LabelProgress from "@/components/admin/LabelProgress";
 import { adminFetchJSON, adminFetch } from "@/lib/adminFetch";
-import { batchesPath } from "@/lib/ranking/unifiedLabelSession";
+import { batchesPath, hasLabelText } from "@/lib/ranking/unifiedLabelSession";
 import { LocalSearchSession } from "@/lib/ranking/localSearchLabel";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -471,6 +471,7 @@ test("rejects bad previews and stale receipts without showing error bodies or sa
   for (const response of [
     error, ok({ ...preview, item_key: "other" }), ok({ ...preview, position: 2 }),
     ok({ ...preview, batch_id: "other" }), ok({ ...preview, receipt: "bad" }),
+    ok({ ...preview, first_title: "\u200b" }), ok({ ...preview, first_title: "<empty><missing>" }),
     ok({ ...preview, first_title: undefined }), ok({ ...preview, first_title: " " }),
   ]) {
     write.mockResolvedValueOnce(response);
@@ -718,6 +719,8 @@ test("assigned row, final check score and prior flags stay with the signed-in re
     { title: "Ferry delays", day: "2024-03-01", action: "drop", change: "removed" },
     { title: "Invalid date", day: "2024-02-31", action: "fix", change: "changed" },
     { title: "Invalid flag", day: "2024-03-01", action: "dull", change: "changed" },
+    { title: "\u200b", day: "2024-03-01", action: "drop", change: "removed" },
+    { title: "...", day: "2024-03-01", action: "fix", change: "removed" },
     { title: "<missing>", day: "2024-03-01", action: "fix", change: "removed" },
   ];
   const assigned = { ...meta, used_for, completed_count: 3 };
@@ -874,4 +877,34 @@ test("unpaid must match the amount since payment and cannot exceed the lifetime 
     expect(host.textContent).toContain("Progress unavailable");
     expect(host.textContent).not.toContain("Record as paid");
   }
+});
+
+
+test("readable non-English titles and threshold choices are retained", () => {
+  expect(hasLabelText("海岸に雨が降る？")).toBe(true);
+  expect(hasLabelText("<1%")).toBe(true);
+  expect(hasLabelText("<hidden> rain")).toBe(true);
+});
+
+test.each([
+  { kind: "keep_fix_drop", card: { title: "\u200b", headline: "..." } },
+  { kind: "compare_pair", card: { card_a: side, card_b: { title: "<empty>\u200b<missing>" } } },
+  { kind: "compare_pair", card: { card_a: { title: "..." }, card_b: side } },
+])("a stale card with no words cannot be answered by a tap or shortcut %#", async ({ kind, card }) => {
+  read.mockImplementation(async (path: string) => {
+    if (path === batchesPath(true)) return { batches: [meta] };
+    if (path.endsWith("/progress")) return progress;
+    if (path.includes("/batch/")) return {
+      ...batch, items: [{ ...batch.items[0], kind, card: { ...card, what_to_check: [], outcomes: [] }, choices: [choice("keep")] }],
+    };
+    throw Error("Unexpected read");
+  });
+  await act(async () => root.render(<LabelPage />));
+  await click("Start labeling");
+  await press("1");
+  expect(write).not.toHaveBeenCalled();
+  expect(host.textContent).toContain("This card is missing its wording");
+  expect(host.textContent).not.toContain("<empty>");
+  await click("Back to inbox");
+  expect(host.textContent).toContain(meta.title);
 });
