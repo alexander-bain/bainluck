@@ -377,6 +377,13 @@ def repeat_ready(book: dict, task: Exercise) -> bool:
     )
 
 
+def _prior_evidence(book: dict) -> set[str]:
+    # A hidden fact needs independent evidence, even if the earlier item was
+    # skipped or the same source now has another ID. Older checks may only
+    # have a market key. Deliberate preference repeats are handled separately.
+    return set(book["exposed"]) | {f"m{ref}" for ref in book["checks"]}
+
+
 def followup(
     book: dict,
     pool: list[Exercise],
@@ -387,6 +394,7 @@ def followup(
 ) -> list[Exercise]:
     """Pick from screened producer records only. Never manufacture a fact or its key."""
     seen = set(book["seen"])
+    prior_evidence = _prior_evidence(book)
     blocked = {f"m{i}" for i in reserved}
     today = now.astimezone(PT).date()
     checks = sum(r["role"] == "check" for r in book["period"])
@@ -420,7 +428,7 @@ def followup(
                     continue
                 role = "repeat"
             elif task.purpose == "fact":
-                if str(task.refs[0]) in book["checks"]:
+                if prior_evidence.intersection(task.evidence()):
                     continue
                 role = "check"
             else:
@@ -451,24 +459,23 @@ def assign(
     if len(set(ids)) != len(tasks):
         raise ValueError("Repeated task in round")
     prior = set(book["seen"])
+    prior_evidence = _prior_evidence(book)
     used = set()
     day = now.astimezone(PT).date()
     rows = []
     for i, (task, cid) in enumerate(zip(tasks, ids, strict=True), 1):
-        refs = set(task.refs)
+        evidence = set(task.evidence())
         if (
-            set(task.evidence()) & (used | {f"m{ref}" for ref in reserved})
+            evidence & (used | {f"m{ref}" for ref in reserved})
             or date.fromisoformat(task.source_day) > day
             or (task.purpose == "played" and date.fromisoformat(task.source_day) == day)
         ):
             raise ValueError("Unavailable source")
-        used.update(task.evidence())
+        used.update(evidence)
         previous = book["signals"].get(cid)
         if cid in prior and not repeat_ready(book, task):
             raise ValueError("Already answered or changed on repeat")
-        if task.purpose == "fact" and any(
-            ref in book["checks"] for ref in map(str, refs)
-        ):
+        if task.purpose == "fact" and prior_evidence.intersection(evidence):
             raise ValueError("Repeated fact source")
         raw = task.model_dump()
         key = fingerprint([uid, len(book["history"]), i, cid])
@@ -741,16 +748,20 @@ def answer(
     return code
 
 
-def _trial_counts(book: dict) -> dict[str, int]:
-    """Read each frozen test once. Never run a trial or grant credit on a read."""
+def _trial_feedback(book: dict) -> tuple[dict[str, int], set[str]]:
+    """Count frozen tests and retire comparisons that no trial still needs."""
     counts = dict(kept=0, discarded=0, waiting=0, excluded=0)
+    discarded: set[str] = set()
+    waiting: set[str] = set()
     for key, trial in book.get("trials", {}).items():
-        if fingerprint(trial["spec"]) != key:
-            # A changed specification cannot substantiate any progress claim.
-            return {}
+        spec = trial["spec"]
+        if fingerprint(spec) != key:
+            # A changed specification cannot substantiate a progress claim.
+            return {}, set()
         result = trial.get("result")
         if result is None:
             counts["waiting"] += 1
+            waiting.update(spec["votes"])
         elif result.get("decision") == "keep":
             counts["kept"] += 1
         elif result.get("decision") == "discard":
@@ -758,9 +769,15 @@ def _trial_counts(book: dict) -> dict[str, int]:
                 counts["excluded"] += 1
             else:
                 counts["discarded"] += 1
+            # Collection work and requests to review both alternatives can
+            # still be pending independently of a ranking experiment.
+            if spec["kind"] in ("search", "visual"):
+                discarded.update(
+                    cid for cid, vote in spec["votes"].items() if vote != "neither"
+                )
         else:
-            return {}
-    return counts
+            return {}, set()
+    return counts, discarded - waiting
 
 
 def progress(
@@ -795,7 +812,8 @@ def progress(
                 [uid, label, estimate["all_time"], estimate["unpaid"], last]
             )
     verified = [x for x in book["effects"] if x["stage"] == "verified"]
-    done = {x["id"] for x in verified}
+    counts, discarded = _trial_feedback(book)
+    done = {x["id"] for x in verified} | discarded
     planned = [
         x
         for x in book["effects"]
@@ -827,10 +845,8 @@ def progress(
     blocks = book.get("fact_blocks", {}).get("complete", [])
     if not can_record and len(blocks) == 2:
         result["fact_windows"] = dict(previous=blocks[0], recent=blocks[1])
-    if not can_record and book.get("trials"):
-        counts = _trial_counts(book)
-        if counts:
-            result["trial_counts"] = counts
+    if not can_record and book.get("trials") and counts:
+        result["trial_counts"] = counts
     return result
 
 

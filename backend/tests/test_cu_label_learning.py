@@ -106,6 +106,48 @@ def test_no_skip_credit_or_accidental_wrong_check_and_no_key_in_ids():
         )
 
 
+@pytest.mark.parametrize("choice", ["true", "false", "skip"])
+@pytest.mark.parametrize(
+    "first_aliases,next_aliases",
+    [(["m2"], []), ([], ["m1"]), (["same-source"], ["same-source"])],
+)
+def test_fact_sources_are_independent_across_sets(choice, first_aliases, next_aliases):
+    b = inbox.new_book()
+    respond(b, [example(1, "fact", aliases=first_aliases)], START, choice)
+    later = START + timedelta(days=1)
+    duplicate = example(2, "fact", aliases=next_aliases)
+    fresh = task(3, "fact")
+    before = deepcopy(b)
+    assert inbox.followup(b, [duplicate, fresh], later, reserved=set()) == [fresh]
+    with pytest.raises(ValueError, match="Repeated fact source"):
+        inbox.assign(b, UID, [duplicate], later, reserved=set())
+    assert b == before
+    respond(b, [fresh], later, "true")
+    assert inbox.progress(b, UID, "Test", later.date())["facts"] == dict(
+        correct=1 + int(choice == "true"), total=1 + int(choice != "skip")
+    )
+
+
+def test_legacy_check_key_also_protects_its_alias():
+    b = inbox.new_book()
+    b["checks"]["7"] = False
+    duplicate = example(9, "fact", aliases=["m7"])
+    assert inbox.followup(b, [duplicate], START, reserved=set()) == []
+    with pytest.raises(ValueError, match="Repeated fact source"):
+        inbox.assign(b, UID, [duplicate], START, reserved=set())
+
+
+def test_previously_shown_market_is_not_a_blind_fact_check():
+    b = inbox.new_book()
+    respond(b, [example(1, "group", aliases=["earlier"])], START, "keep")
+    check = example(2, "fact", aliases=["earlier"])
+    later = START + timedelta(days=1)
+    assert not inbox.followup(b, [check], later, reserved=set())
+    with pytest.raises(ValueError, match="Repeated fact source"):
+        inbox.assign(b, UID, [check], later, reserved=set())
+    assert not b["checks"]
+
+
 def test_failed_check_blocks_downstream_and_rushed_original_cannot_repeat():
     assert learn.work(play(miss=True)) == []
     b = inbox.new_book()
@@ -219,6 +261,53 @@ def test_personal_trial_counts_are_per_test_read_only_and_independent_of_credit(
     assert before == book
     book["trials"][trials[0]]["spec"]["step"] = 25
     assert "trial_counts" not in progress()
+
+
+@pytest.mark.parametrize("kind, preference", [("search", "date"), ("visual", "bars")])
+def test_discarded_preferences_leave_the_waiting_list(kind, preference):
+    b = inbox.new_book()
+    respond(b, [task(i, kind) for i in range(1, 11)], START, preference)
+    respond(
+        b, [task(i, "fact") for i in range(11, 21)], START + timedelta(hours=1), "true"
+    )
+    respond(
+        b, [task(i, kind) for i in range(1, 4)], START + timedelta(hours=2), preference
+    )
+    (key,) = learn.propose(b, START.date())
+    assert inbox.progress(b, UID, "Test", START.date())["effects"]
+    checked_rows(b, kind, [30], 1, "tie", aliases=["m1"])
+    assert learn.verdict(b, key)["reason"] == "reused source or alias"
+    before = deepcopy(b)
+    report = inbox.progress(b, UID, "Test", START.date())
+    assert report["trial_counts"]["excluded"] == 1
+    assert report["effects"] == []
+    assert b == before
+    # If a new trial actually reopens the preference it can be pending again.
+    checked_rows(b, kind, [31, 32], 2, preference)
+    later = START.date() + timedelta(days=2)
+    assert learn.propose(b, later)
+    assert inbox.progress(b, UID, "Test", later)["effects"]
+
+
+def test_failed_ranking_test_keeps_independent_editorial_work():
+    b = inbox.new_book()
+    checked_rows(b, "visual", range(1, 5), 0, "bars")
+    checked_rows(b, "visual", [5], 0, "neither")
+    checked_rows(b, "group", range(6, 11), 0, "keep")
+    for cid, signal in b["signals"].items():
+        b["effects"].append(dict(id=cid, stage="proposed", text=signal["vote"]))
+    trials = learn.propose(b, START.date())
+    assert len(trials) == 2
+    for day in [1, 2]:
+        checked_rows(b, "visual", range(100 * day, 100 * day + 10), day, "rows")
+    checked_rows(
+        b, "group", [11], 1, "keep", slate="old", rank=1, slate_size=1, aliases=["m6"]
+    )
+    for trial in trials:
+        assert learn.verdict(b, trial)["decision"] == "discard"
+    for owner in [True, False]:
+        report = inbox.progress(b, UID, "Test", START.date(), can_record=owner)
+        assert {e["text"] for e in report["effects"]} == {"neither", "keep"}
 
 
 def test_no_reuse_or_changed_policy():

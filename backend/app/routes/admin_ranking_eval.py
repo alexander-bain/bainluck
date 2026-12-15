@@ -4028,6 +4028,62 @@ async def preview_label_search(
     )
 
 
+def _add_finished_check_scores(
+    batches: list[dict[str, Any]],
+    rows: Sequence[Any],
+    *,
+    dynamic_specs: dict[str, dict[str, Any]],
+    allowed_categories: list[str] | None,
+) -> None:
+    """Use only this account's already loaded grades. Leave unfinished sets opaque."""
+    finished = {
+        (b["surface"], b["batch_id"]): b
+        for b in batches
+        if b["total_items"] and b["completed_count"] == b["total_items"]
+    }
+    if not finished:
+        return
+    grouped: dict[tuple[str, str], list[Any]] = {}
+    for row in rows:
+        key = row.surface, row.slate_id
+        if key in finished:
+            grouped.setdefault(key, []).append(row)
+
+    for (surface, batch_id), grades in grouped.items():
+        mixed = get_mixed_batch_items(
+            batch_id,
+            spec_override=dynamic_specs.get(batch_id),
+            allowed_categories=allowed_categories,
+        )
+        checks = {
+            item["item_key"]: item
+            for item in mixed
+            if item.get("check_kind") in ("planted", "known_clean")
+        }
+        if not checks:
+            continue
+        kinds = {key: item.get("kind", "") for key, item in checks.items()}
+        # Never substitute a retry for an unrecognizable first answer.
+        scored = [r for r in grades if r.item_key in checks]
+        if any(
+            encode_label_grade(
+                surface,
+                decode_label_grade(surface, r.grade, item_kind=kinds[r.item_key]),
+                item_kind=kinds[r.item_key],
+            ) != r.grade
+            for r in scored
+        ):
+            continue
+        answers = {
+            entry["item_key"]: entry["grade"]
+            for entry in first_grades(scored, item_kinds_by_key=kinds)
+        }
+        if answers.keys() == checks.keys():
+            finished[(surface, batch_id)]["check_score"] = compute_check_score(
+                score_labeler_checks(answers, checks)
+            )
+
+
 @router.get("/label/batches")
 async def list_unified_label_batches(
     request: Request,
@@ -4054,6 +4110,7 @@ async def list_unified_label_batches(
     completed: dict[tuple[str, str], set[str]] = {}
     all_triage_pairs: list[tuple[str, str]] = []
     all_triage_grade_rows: list[Any] = []
+    rows: Sequence[Any] = ()
 
     if clean_grader:
         rows = (
@@ -4156,6 +4213,16 @@ async def list_unified_label_batches(
         allowed_categories=allowed_categories,
     )
     if cu_inbox is True:
+        if clean_grader and account_access_level(request) is not None:
+            dynamic_specs = {spec["batch_id"]: spec for spec in extra_specs}
+            if daily_spec is not None:
+                dynamic_specs[daily_spec["batch_id"]] = daily_spec
+            _add_finished_check_scores(
+                batches,
+                rows,
+                dynamic_specs=dynamic_specs,
+                allowed_categories=allowed_categories,
+            )
         option = await cu_inbox_service.option(db, request, allowed_categories)
         if option:
             batches.insert(int(daily_spec is not None), option)

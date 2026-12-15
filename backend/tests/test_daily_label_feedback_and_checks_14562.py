@@ -94,7 +94,12 @@ def test_dynamic_checks_never_exhaust_for_single_category_helper_over_many_days(
 
 @pytest.mark.asyncio
 async def test_immediate_check_feedback_score_streak_and_owner_results(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.routes import admin_ranking_eval as routes
+
     sync_db, owner, helper_a, _helper_b = _setup_db(add_categories_column=True)
+    monkeypatch.setattr(routes.cu_inbox_service, "option", AsyncMock(return_value=None))
     day_prev = "2025-03-09"
     day_curr = "2025-03-10"
     _freeze_clock(monkeypatch, datetime(2025, 3, 10, 18, 0, tzinfo=timezone.utc))
@@ -247,6 +252,23 @@ async def test_immediate_check_feedback_score_streak_and_owner_results(monkeypat
                 "accuracy_pct": 100,
             }
 
+            async def daily_row(actor, query):
+                response = await client.get(
+                    "/api/admin/ranking/label/batches" + query,
+                    headers={"Authorization": f"Bearer {actor}"},
+                )
+                assert response.status_code == 200
+                return next(row for row in response.json()["batches"] if row["batch_id"] == summary["batch_id"])
+
+            finished = await daily_row("tok-helper", "?cu_inbox=1")
+            assert finished["check_score"] == summary["check_score"]
+            assert not {"items", "check_kind", "expected_answer"} & finished.keys()
+            assert "check_score" not in await daily_row("tok-helper", "")
+            impersonation = f"?cu_inbox=1&grader=user:{helper_a.id}"
+            assert "check_score" not in await daily_row("tok-owner", impersonation)
+            monkeypatch.setenv("ADMIN_TOKEN", "local-fixture")
+            assert "check_score" not in await daily_row("local-fixture", impersonation)
+
             r_owner = await client.get(
                 "/api/admin/ranking/label/results",
                 headers={"Authorization": "Bearer tok-owner"},
@@ -259,6 +281,58 @@ async def test_immediate_check_feedback_score_streak_and_owner_results(monkeypat
     finally:
         app.dependency_overrides.clear()
         sync_db.close()
+
+
+def test_finished_checks_respect_mixed_choices_scope_and_first_answer(monkeypatch):
+    from app.routes import admin_ranking_eval as routes
+    from app.utils import unified_labeling as labels
+
+    mixed = dict(
+        batch_id="sample", surface=labels.SURFACE_LABEL_OUTSIDE_100, custom_mixer="outside_100",
+        real_items=[dict(item_key="regular", card={"title": "Island fog", "category": "weather"})],
+        planted_items=[
+            dict(item_key="check", kind="compare_pair", accepted_catch_answers=["b"],
+                 card={"title": "Morning fog", "category": "weather"}),
+            dict(item_key="hidden", accepted_catch_answers=["drop"],
+                 card={"title": "Town match", "category": "sports"}),
+        ],
+    )
+    extra = dict(
+        batch_id="extra", surface=labels.SURFACE_LABEL_TRIAGE,
+        known_clean_items=[dict(item_key="check", false_alarm_answers=["drop"],
+                                card={"title": "Rainfall", "category": "weather"})],
+    )
+    monkeypatch.setattr(labels, "UNIFIED_LABEL_BATCHES", {"sample": mixed})
+
+    def answer(batch, index, code, key="check"):
+        return RankingGrade(
+            id=index, surface=batch["surface"], slate_id=batch["batch_id"], grader="user:1",
+            expert=False, position=1, item_key=key, grade=code,
+            graded_at=datetime(2025, 3, 10, tzinfo=timezone.utc),
+        )
+
+    def score(batch, total, grades, done=None):
+        row = dict(batch_id=batch["batch_id"], surface=batch["surface"],
+                   total_items=total, completed_count=total if done is None else done)
+        routes._add_finished_check_scores(
+            [row], grades, dynamic_specs={"extra": extra}, allowed_categories=["weather"]
+        )
+        return row.get("check_score")
+
+    grades = [
+        answer(mixed, 1, "neither"),  # B in the comparison, Drop on a triage card.
+        answer(mixed, 2, "shareable"),  # Retry.
+        answer(mixed, 3, "shareable", "hidden"),
+        answer(extra, 4, "neither"),
+    ]
+    assert score(mixed, 2, grades, done=1) is None
+    grades.append(answer(mixed, 5, "shareable", "regular"))
+    assert score(mixed, 2, grades) == {"checks_total": 1, "checks_correct": 1, "accuracy_pct": 100}
+    assert score(extra, 1, grades) == {"checks_total": 1, "checks_correct": 0, "accuracy_pct": 0}
+    assert score(extra, 1, [answer(extra, 0, "unknown"), *grades]) is None
+    assert score(extra, 1, []) is None
+    extra["known_clean_items"] = []
+    assert score(extra, 1, grades) is None
 
 
 def test_every_fixed_and_generated_check_uses_real_card_what_to_check_sentence():
