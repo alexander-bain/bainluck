@@ -93,6 +93,8 @@ describe("Call 379 item 3 (#14562): all 12 website-only grading pages explain wh
         const sentence = CALL379_USED_FOR_COPY[surface];
         expect(sentence).toMatch(/^Your\b/);
         expect(sentence).not.toMatch(/[—–]/);
+        expect(sentence.toLowerCase()).not.toContain("checksum");
+        expect(sentence.toLowerCase()).not.toContain("judgments log");
 
         const src = fs.readFileSync(path.resolve(__dirname, "../..", relPath), "utf8");
         expect(src).toContain(`surface="${surface}"`);

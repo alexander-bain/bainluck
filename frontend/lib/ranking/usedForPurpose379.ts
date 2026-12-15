@@ -1,7 +1,8 @@
 /**
- * Call 379 item 3 (#14562): one second-person "Used for" sentence for each of
- * the twelve website-only grading pages outside the seven unified `/grade/label`
- * sets, matching the actual backend route/export reader that consumes each table.
+ * Call 379 item 3 (#14562): one plain second-person sentence for each of the
+ * twelve website-only grading pages outside the seven unified `/grade/label`
+ * sets, stating what each set's answers are for (and noting plainly where
+ * nothing reads them automatically yet).
  */
 
 export type GradeUsedForSurface =
@@ -18,29 +19,30 @@ export type GradeUsedForSurface =
   | "sets_v2"
   | "size_pairs";
 
+const SCOUT_DEDUPE_SENTENCE =
+  "Your answers tell the nightly scout which sets you have already judged, so it brings you new ones and not repeats.";
+
 export const CALL379_USED_FOR_COPY: Record<GradeUsedForSurface, string> = {
   morning:
-    "Your answers go into the Morning ranking scorecard via the grades export to compare Discover opening-ten slates across days.",
+    "Your answers score each day's first ten Discover cards, so we can tell whether the feed opens with better cards than it did before.",
   pair:
-    "Your choices are tallied by slate and pair on the admin pair-picks report to see which opening ten won blind.",
+    "Your picks say which of two ways of ordering the first ten cards is better, with the labels hidden, so we know which to ship.",
   groupings:
-    "Your answers are exported to compare proposed grouped cards against their best single member and measure grader agreement.",
-  containers:
-    "Your answers are stored on the judgments log with a frozen SHA-256 export checksum for manual container-page audits.",
-  containers_v2:
-    "Your answers are saved on the judgments log with a frozen SHA-256 export checksum to review proposed Kit container pages.",
-  forms:
-    "Your pile placements are stored on the judgments log and exported as JSON for manual Discover card-form audits.",
-  game_nuggets:
-    "Your repeat grades are saved per game and date in the nuggets grades report to review pre-game story cards.",
-  scout:
-    "Your Keep, Fix, and Drop answers are read by the nightly Fun Scout task so future candidate sets do not repeat already-graded sets.",
-  screens:
-    "Your Fun, Fine, and Wall-of-numbers ratings are stored by screen and date on the admin screen-grades report.",
+    "Your answers tell us when a group of markets reads better as one card than its best single market, so groups show only where they help.",
+  scout: SCOUT_DEDUPE_SENTENCE,
+  sets_v2: SCOUT_DEDUPE_SENTENCE,
   search:
-    "Your answers are scored by query group in the owner Search evaluation report once all 200 searches are graded.",
-  sets_v2:
-    "Your Keep, Fix, and Drop answers are read by the nightly Fun Scout task alongside manual SHA-256 set exports.",
+    "Your answers score Search by kind of search once all 200 are graded, so we know which kinds to fix first.",
   size_pairs:
-    "Your picks are saved against the frozen size-pairs slate on the admin size-pairs report to measure judged size calibration.",
+    "Your picks check whether a card's size on screen matches how big its story is, so sizing can be tuned.",
+  containers:
+    "Your answers are a record of which collection pages read well. Nothing changes from them automatically yet.",
+  containers_v2:
+    "Your answers are a record of which proposed collection pages read well. Nothing changes from them automatically yet.",
+  forms:
+    "Your piles record which card layout suits which kind of market. Nothing changes from them automatically yet.",
+  game_nuggets:
+    "Your grades record which pre-game story cards are worth showing. Nothing changes from them automatically yet.",
+  screens:
+    "Your ratings record which screens are fun and which are a wall of numbers. Nothing changes from them automatically yet.",
 };

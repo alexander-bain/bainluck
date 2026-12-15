@@ -211,7 +211,7 @@ function ScreensSession() {
 
 function Shell({ children }: { children: React.ReactNode }) {
   return (
-    <div className="min-h-screen bg-surface-deep px-3 py-4">
+    <div className="min-h-screen bg-surface-deep px-3 pt-4 pb-24 md:pb-6">
       <div className="mx-auto max-w-[820px]">{children}</div>
     </div>
   );
