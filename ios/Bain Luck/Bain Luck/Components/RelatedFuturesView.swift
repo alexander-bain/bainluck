@@ -12,12 +12,16 @@ final class RelatedFuturesViewModel: ObservableObject {
     @Published var error: String?
 
     let eventId: Int
+    private let suppressUnpreloadedFetch: Bool
     private var refreshTimer: Timer?
 
-    init(eventId: Int, preloaded: RelatedFuturesResponse? = nil) {
+    init(eventId: Int, preloaded: RelatedFuturesResponse? = nil, suppressUnpreloadedFetch: Bool = false) {
         self.eventId = eventId
+        self.suppressUnpreloadedFetch = suppressUnpreloadedFetch
         if let preloaded {
             self.relatedFutures = preloaded
+            self.loading = false
+        } else if suppressUnpreloadedFetch {
             self.loading = false
         }
     }
@@ -28,8 +32,8 @@ final class RelatedFuturesViewModel: ObservableObject {
 
     @MainActor
     func load() async {
-        guard relatedFutures == nil else {
-            configureAutoRefresh()
+        guard relatedFutures == nil, !suppressUnpreloadedFetch else {
+            if relatedFutures != nil { configureAutoRefresh() }
             return
         }
         loading = true
@@ -494,7 +498,8 @@ struct RelatedFuturesView: View {
          homeTeam: String = "",
          sportKey: String? = nil,
          preloadedData: RelatedFuturesResponse? = nil,
-         seriesMarketIdsDrawnAbove: Set<Int> = []) {
+         seriesMarketIdsDrawnAbove: Set<Int> = [],
+         suppressStandaloneFetchWhenUnpreloaded: Bool = false) {
         self.eventId = eventId
         self.seriesMarketIdsDrawnAbove = seriesMarketIdsDrawnAbove
         self.awayTeamColor = awayTeamColor
@@ -502,7 +507,13 @@ struct RelatedFuturesView: View {
         self.awayTeam = awayTeam
         self.homeTeam = homeTeam
         self.sportKey = sportKey
-        _vm = StateObject(wrappedValue: RelatedFuturesViewModel(eventId: eventId, preloaded: preloadedData))
+        _vm = StateObject(
+            wrappedValue: RelatedFuturesViewModel(
+                eventId: eventId,
+                preloaded: preloadedData,
+                suppressUnpreloadedFetch: suppressStandaloneFetchWhenUnpreloaded
+            )
+        )
     }
 
     var body: some View {

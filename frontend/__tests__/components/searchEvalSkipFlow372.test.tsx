@@ -99,7 +99,7 @@ describe("Call 372: /grade/search end-to-end skip-to-end with withheld items", (
                 query: "crimson owls playoffs",
                 cards: [
                   { card_id: "bad-1", kind: "market", id: 1, title: "<empty>" },
-                  { card_id: "bad-2", kind: "market", id: 2, title: "Hockey Game <N/A>" },
+                  { card_id: "bad-2", kind: "market", id: 2, title: "T.B.D." },
                 ],
               },
             ],
