@@ -16,7 +16,7 @@
       "surface": "label_triage",
       "title": "Today's Discover cards (2025-04-15)",
       "total_items": 19,
-      "used_for": "Updates what gets shown in Discover and teaches the card ranker."
+      "used_for": "Your answers tell us which of today's Discover cards are good, which need fixing, and which should not be shown."
     },
     {
       "batch_id": "label-claim-v1",
@@ -28,7 +28,7 @@
       "surface": "label_claim",
       "title": "Check a card claim",
       "total_items": 3,
-      "used_for": "Teaches our automated fact-checkers to catch card claims that disagree with their markets."
+      "used_for": "Your checks measure how well we catch a card that says something its market does not."
     },
     {
       "batch_id": "label-compare-v1",
@@ -40,7 +40,7 @@
       "surface": "label_compare",
       "title": "Pick the better card",
       "total_items": 4,
-      "used_for": "Trains the card ranker to prefer clearer headlines and details for casual readers."
+      "used_for": "Your picks show which way of writing a card is clearer to a reader."
     },
     {
       "batch_id": "label-triage-v1",
@@ -52,7 +52,7 @@
       "surface": "label_triage",
       "title": "Keep, fix, or drop a card",
       "total_items": 3,
-      "used_for": "Measures how well Discover cards match reader standards and sharpens our card filters."
+      "used_for": "Your answers measure how many Discover cards a reader would keep."
     },
     {
       "batch_id": "label-outside-test-100-v1",
@@ -64,19 +64,19 @@
       "surface": "label_outside_100",
       "title": "100 cards",
       "total_items": 38,
-      "used_for": "Benchmarks Discover's mix, groupings, and card wording against real captured feeds."
+      "used_for": "Your answers measure how good a real day of Discover was: its cards, its groupings and its wording."
     },
     {
       "batch_id": "label-rodeo-pair-v1",
       "completed_count": 0,
       "example_count": 0,
-      "intro": "Some markets appear twice with different wording — judge each card on its own. Decide if each Rodeo card is clear, accurate, and fun for players as-is, needs a wording fix, or should be dropped.",
+      "intro": "Some markets appear twice with different wording. Judge each card on its own. Decide if each Rodeo card is clear, accurate, and fun for players as-is, needs a wording fix, or should be dropped.",
       "question_kind": "keep_fix_drop",
       "short_label": "Rodeo cards",
       "surface": "label_triage",
       "title": "Rodeo card check",
       "total_items": 31,
-      "used_for": "Compares different ways to write Rodeo cards so only clear, fun cards reach players."
+      "used_for": "Your answers compare two ways of writing Rodeo cards, so players get the clearer ones."
     }
   ],
   "daily_status_message": null,

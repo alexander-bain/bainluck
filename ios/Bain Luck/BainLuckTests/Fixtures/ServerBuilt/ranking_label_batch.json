@@ -866,5 +866,5 @@
   "surface": "label_triage",
   "title": "Today's Discover cards (2025-04-15)",
   "total_items": 19,
-  "used_for": "Updates what gets shown in Discover and teaches the card ranker."
+  "used_for": "Your answers tell us which of today's Discover cards are good, which need fixing, and which should not be shown."
 }

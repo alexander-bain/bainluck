@@ -17,6 +17,7 @@ _CHECK_SECRET_FIELDS: tuple[str, ...] = (
     "accepted_catch_answers",
     "false_alarm_answers",
     "check_explanation",
+    "_market_keys",
 )
 
 
@@ -70,6 +71,9 @@ def extract_item_market_keys(item: Mapping[str, Any]) -> set[str]:
                 _walk(elem, parent_key)
 
     _walk(item)
+    for raw_key in item.get("_market_keys") or ():
+        if raw_key:
+            keys.add(str(raw_key))
 
     item_key = str(item.get("item_key") or "").strip()
     if item_key:
@@ -140,23 +144,28 @@ def separate_market_repeats(
     min_distance: int = MIN_MARKET_REPEAT_DISTANCE,
     keep_first_fixed: bool = True,
 ) -> list[dict[str, Any]]:
-    """Deterministically swap items so no shared market appears within ``min_distance`` slots."""
+    """Deterministically swap items so no shared market appears within ``min_distance`` slots.
+
+    When a conflicting card cannot be placed at least ``min_distance`` slots away
+    from an earlier card on the same market (such as a thin pool), the later card
+    is dropped rather than served as a repeat.
+    """
     out = [dict(it) for it in items]
-    n = len(out)
-    if n <= 2 or min_distance <= 1:
+    if len(out) <= 1 or min_distance <= 1:
         return out
     key_sets = [extract_item_market_keys(it) for it in out]
     start_idx = 1 if keep_first_fixed else 0
 
-    for i in range(start_idx, n):
+    i = start_idx
+    while i < len(out):
         ki = key_sets[i]
-        if not ki:
-            continue
-        if not any(
+        if not ki or not any(
             ki & key_sets[prev]
             for prev in range(max(0, i - (min_distance - 1)), i)
         ):
+            i += 1
             continue
+        n = len(out)
         # Search nearest valid swap partner (first forward, then any distance).
         best_j: int | None = None
         for offset in range(1, n):
@@ -176,6 +185,10 @@ def separate_market_repeats(
         if best_j is not None:
             out[i], out[best_j] = out[best_j], out[i]
             key_sets[i], key_sets[best_j] = key_sets[best_j], key_sets[i]
+            i += 1
+        else:
+            out.pop(i)
+            key_sets.pop(i)
     return out
 
 

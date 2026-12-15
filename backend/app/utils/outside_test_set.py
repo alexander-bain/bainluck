@@ -632,7 +632,7 @@ def build_outside_100_batch_spec(
         "question_kind": "discover_single",
         "title": "100 cards",
         "short_label": "100 cards",
-        "used_for": "Benchmarks Discover's mix, groupings, and card wording against real captured feeds.",
+        "used_for": "Your answers measure how good a real day of Discover was: its cards, its groupings and its wording.",
         "intro": (
             "One hundred cards, each shown as it looked on the day we saved it. "
             "Read the question at the top of each card. The three buttons stay in the same place."

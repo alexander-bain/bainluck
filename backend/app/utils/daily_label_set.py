@@ -1324,7 +1324,7 @@ def build_daily_triage_spec(
         "question_kind": "keep_fix_drop",
         "title": f"{title_prefix} ({day_str})",
         "short_label": "Daily Discover",
-        "used_for": "Updates what gets shown in Discover and teaches the card ranker.",
+        "used_for": "Your answers tell us which of today's Discover cards are good, which need fixing, and which should not be shown.",
         "intro": (
             f"{title_prefix} ({day_str}): decide whether each real card should be "
             "kept for readers, needs wording/detail fixed, or dropped."
