@@ -2700,8 +2700,9 @@ async def test_unchanged_aged_legs_restamp_last_updated_and_volume_without_snaps
     )
     await db.commit()
 
-    before = dict(
-        (
+    before = {
+        row[0]: row
+        for row in (
             await db.execute(
                 text(
                     "SELECT id, last_updated, price_changed_at FROM futures_outcomes "
@@ -2710,7 +2711,7 @@ async def test_unchanged_aged_legs_restamp_last_updated_and_volume_without_snaps
                 {"a": old_id, "b": new_id},
             )
         ).fetchall()
-    )
+    }
     stats = {"unknown_outcomes": 0, "errors": []}
     poll = await _vp_poll(
         db, ids.values(), fetched_at=datetime.now(timezone.utc) + timedelta(seconds=5)
