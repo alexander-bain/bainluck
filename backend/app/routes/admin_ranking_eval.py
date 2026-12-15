@@ -3992,10 +3992,8 @@ def _label_owner(request: Request) -> int:
 async def save_label_terms(
     request: Request, response: Response, db: AsyncSession = Depends(get_db_rw)
 ) -> dict[str, str]:
-    from app.services.cu_label_terms import save_terms
-
     response.headers["Cache-Control"] = "private, no-store"
-    return await save_terms(db, request, _label_owner(request))
+    return await cu_inbox_service.save_terms(db, request, _label_owner(request))
 
 
 @router.post("/label/paid")

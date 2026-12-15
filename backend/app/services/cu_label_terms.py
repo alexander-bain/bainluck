@@ -7,15 +7,12 @@ not set active terms, calculate credit or modify any prior work.
 
 from __future__ import annotations
 
-import hmac
 import json
 import re
 from decimal import Decimal
 
 from fastapi import HTTPException, Request
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services import cu_label_inbox as inbox
 from app.utils.durable_state import checksum_payload
 
 _FIELDS = {
@@ -27,7 +24,7 @@ _FIELDS = {
 }
 _DECIMAL = re.compile(r"(?:0|[1-9][0-9]*)(?:\.[0-9]+)?")
 _REVISION = re.compile(r"[0-9a-f]{64}")
-_PRIVATE = {"Cache-Control": "private, no-store"}
+PRIVATE_HEADERS = {"Cache-Control": "private, no-store"}
 
 
 def _valid(values: object) -> bool:
@@ -44,7 +41,9 @@ def editor(uid: int, label: str, book: dict, version: int | None) -> dict:
     """Return a detached copy for this owner's editor only."""
     values = book.get("terms_draft")
     if values is not None and not _valid(values):
-        raise HTTPException(503, "Draft settings are unavailable.", headers=_PRIVATE)
+        raise HTTPException(
+            503, "Draft settings are unavailable.", headers=PRIVATE_HEADERS
+        )
     return {
         "revision": checksum_payload(["label-terms", uid, label, version, values]),
         "values": values.copy() if values is not None else None,
@@ -58,7 +57,7 @@ def _unique(keys: list[tuple[str, object]]) -> dict:
     return data
 
 
-async def _read(request: Request) -> tuple[str, dict[str, str]]:
+async def read_draft(request: Request) -> tuple[str, dict[str, str]]:
     # A body model would echo rejected inputs in FastAPI's validation response.
     mime = request.headers.get("content-type", "").partition(";")[0].strip().lower()
     try:
@@ -80,46 +79,5 @@ async def _read(request: Request) -> tuple[str, dict[str, str]]:
         return revision, data["values"]
     except (ValueError, RecursionError):
         raise HTTPException(
-            422, "Check the draft settings.", headers=_PRIVATE
+            422, "Check the draft settings.", headers=PRIVATE_HEADERS
         ) from None
-
-
-async def save_terms(db: AsyncSession, request: Request, owner: int) -> dict:
-    """Save an exact draft after the route authenticates the owner's account."""
-    revision, values = await _read(request)
-    stale = HTTPException(
-        409, "Settings changed. Refresh and try again.", headers=_PRIVATE
-    )
-    async for uid, label in inbox.helper_accounts(db):
-        if uid == owner:
-            continue
-        book, version = await inbox.load(db, uid)
-        if not hmac.compare_digest(
-            editor(uid, label, book, version)["revision"], revision
-        ):
-            continue
-        try:
-            await inbox.save(
-                db,
-                uid,
-                {**book, "terms_draft": values},
-                version,
-                inbox.utc_now(),
-                helper_only=True,
-            )
-            await db.commit()
-        except Exception as exc:
-            # Database errors can carry the snapshot as a bound parameter.
-            try:
-                await db.rollback()
-            except Exception:
-                raise HTTPException(
-                    503, "Could not save draft settings.", headers=_PRIVATE
-                ) from None
-            if isinstance(exc, HTTPException) and exc.status_code == 409:
-                raise stale from None
-            raise HTTPException(
-                503, "Could not save draft settings.", headers=_PRIVATE
-            ) from None
-        return {"status": "ok"}
-    raise stale

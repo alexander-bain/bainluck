@@ -110,7 +110,7 @@ async def test_draft_changes_only_the_selected_account_and_cannot_replay(records
             values["minimum_multiplier"] = values["maximum_multiplier"]
             values["daily_cap"] = values["daily_cap"].partition(".")[0]
         body = dict(shown, values=values)
-        assert await terms.save_terms(db, _request(body), OWNER) == {"status": "ok"}
+        assert await inbox.save_terms(db, _request(body), OWNER) == {"status": "ok"}
         assert books[FIRST] == before[FIRST]
         assert books[SECOND] == dict(before[SECOND], terms_draft=values)
         assert (
@@ -118,7 +118,7 @@ async def test_draft_changes_only_the_selected_account_and_cannot_replay(records
             == values
         )
         with pytest.raises(HTTPException) as error:
-            await terms.save_terms(db, _request(body), OWNER)
+            await inbox.save_terms(db, _request(body), OWNER)
         assert error.value.status_code == 409
     assert db.commit.await_count == inbox.save.await_count == 2
 
@@ -133,7 +133,7 @@ async def test_wrong_target_or_stale_snapshot_is_never_written(records):
         body = terms.editor(target, LABEL, books[FIRST], version)
         body["values"] = _values("private")
         with pytest.raises(HTTPException) as error:
-            await terms.save_terms(db, _request(body), OWNER)
+            await inbox.save_terms(db, _request(body), OWNER)
         assert error.value.status_code == 409
     inbox.save.assert_not_awaited()
     db.commit.assert_not_awaited()
@@ -190,7 +190,7 @@ async def test_invalid_input_never_reaches_storage_or_echoes(records, caplog):
         invalid.append(_request(dict(body, values=dict(values, rate=bad))))
     for request in invalid:
         with pytest.raises(HTTPException) as error:
-            await terms.save_terms(db, request, OWNER)
+            await inbox.save_terms(db, request, OWNER)
         assert error.value.status_code == 422
         assert "no-store" in error.value.headers["Cache-Control"]
         trace = "".join(traceback.format_exception(error.value))
@@ -215,7 +215,7 @@ async def test_write_failure_rolls_back_without_leaking_inputs(
         if failure == "rollback":
             db.rollback.side_effect = RuntimeError(values["rate"])
     with pytest.raises(HTTPException) as error:
-        await terms.save_terms(db, _request(body), OWNER)
+        await inbox.save_terms(db, _request(body), OWNER)
     db.rollback.assert_awaited_once()
     assert error.value.status_code == (409 if failure == "conflict" else 503)
     trace = "".join(traceback.format_exception(error.value))

@@ -6,6 +6,7 @@ Only owners can draft private settings. No client supplies an earned balance.
 
 from __future__ import annotations
 
+import hmac
 from datetime import datetime, timezone
 from typing import Any
 
@@ -16,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.models import RankingGrade, User
 from app.routes.admin_utils import account_access_level, account_user_id
 from app.services import cu_label_search_local as practice
+from app.services import cu_label_terms as terms
 from app.services.durable_snapshots import publish_cas_snapshot_in_txn, read_snapshot
 from app.utils import cu_label_inbox as inbox
 from app.utils.durable_state import DurableEnvelope, generation_for
@@ -340,16 +342,55 @@ async def report(
         return dict(personal=personal, helpers=[])
     helpers = []
     if account_access_level(request) == "owner":
-        from app.services.cu_label_terms import editor
-
         async for other, label in helper_accounts(db):
             if other == uid:
                 continue
             book, version = await load(db, other)
             summary = inbox.progress(book, other, label, today, can_record=True)
-            summary["terms_editor"] = editor(other, label, book, version)
+            summary["terms_editor"] = terms.editor(other, label, book, version)
             helpers.append(summary)
     return dict(personal=personal, helpers=helpers)
+
+
+async def save_terms(db: AsyncSession, request: Request, owner: int) -> dict:
+    """Save an exact draft after the route authenticates the owner's account."""
+    revision, values = await terms.read_draft(request)
+    stale = HTTPException(
+        409, "Settings changed. Refresh and try again.", headers=terms.PRIVATE_HEADERS
+    )
+    async for uid, label in helper_accounts(db):
+        if uid == owner:
+            continue
+        book, version = await load(db, uid)
+        if not hmac.compare_digest(
+            terms.editor(uid, label, book, version)["revision"], revision
+        ):
+            continue
+        try:
+            await save(
+                db,
+                uid,
+                {**book, "terms_draft": values},
+                version,
+                utc_now(),
+                helper_only=True,
+            )
+            await db.commit()
+        except Exception as exc:
+            # Database errors can carry the snapshot as a bound parameter.
+            try:
+                await db.rollback()
+            except Exception:
+                raise HTTPException(
+                    503, "Could not save draft settings.", headers=terms.PRIVATE_HEADERS
+                ) from None
+            if isinstance(exc, HTTPException) and exc.status_code == 409:
+                raise stale from None
+            raise HTTPException(
+                503, "Could not save draft settings.", headers=terms.PRIVATE_HEADERS
+            ) from None
+        return {"status": "ok"}
+    raise stale
 
 
 async def record_paid(db: AsyncSession, owner: int, receipt: str) -> dict[str, str]:
