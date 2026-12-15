@@ -47,12 +47,13 @@ enum DevSourcesOverlay11920 {
     nonisolated static func badgeText(for mark: SourceMark) -> String {
         switch mark.state {
         case .settled:
-            return "✓"
+            return "Settled"
         case .blend, .single:
             if let total = mark.dev?.of, total > 0 {
-                return "\(mark.sources.count)/\(total)"
+                return "\(mark.sources.count) of \(total) sources"
             }
-            return "\(mark.sources.count)s"
+            let noun = mark.sources.count == 1 ? "source" : "sources"
+            return "\(mark.sources.count) \(noun)"
         case .none, .unknown:
             return ""
         }
@@ -60,13 +61,9 @@ enum DevSourcesOverlay11920 {
 
     nonisolated static func sheetSummaryLines(for mark: SourceMark) -> [String] {
         var out: [String] = []
-        if mark.state == .settled {
-            out.append("Dev · settled result")
-        } else if let total = mark.dev?.of, total > 0 {
-            out.append("Dev · \(mark.sources.count) of \(total) source families contributing")
-        } else {
-            let noun = mark.sources.count == 1 ? "source" : "sources"
-            out.append("Dev · \(mark.sources.count) contributing \(noun)")
+        let label = badgeText(for: mark)
+        if !label.isEmpty {
+            out.append(label)
         }
         if let missing = mark.dev?.missing, !missing.isEmpty {
             let named = missing.map { SourceLabels.label(for: $0) ?? $0 }
@@ -147,27 +144,14 @@ struct SourceMarkButton: View {
     }
 
     var body: some View {
-        let devActive = isDevOverlayActive
-        let devBadge = devActive ? DevSourcesOverlay11920.badgeText(for: mark) : ""
         Button { open = true } label: {
-            HStack(spacing: 2) {
-                Image(systemName: "info.circle")
-                    .font(.system(size: numberSize * Self.ringScale))
-                    .foregroundStyle(Color.secondary.opacity(0.55))
-                if !devBadge.isEmpty {
-                    Text(devBadge)
-                        .font(.system(size: max(9, numberSize * 0.56), weight: .semibold).monospacedDigit())
-                        .foregroundStyle(Color.secondary.opacity(0.75))
-                        .padding(.horizontal, 3)
-                        .padding(.vertical, 1)
-                        .background(Color.secondary.opacity(0.12), in: Capsule())
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-            }
-            // A 44pt tap target around a ring that stays quiet (compact rows keep
-            // visual height tight and extend hit testing via negative inset).
-            .frame(minWidth: compactRow ? 22 : 28, minHeight: compactRow ? 20 : 44)
-            .contentShape(Rectangle().inset(by: compactRow ? -10 : 0))
+            Image(systemName: "info.circle")
+                .font(.system(size: numberSize * Self.ringScale))
+                .foregroundStyle(Color.secondary.opacity(0.55))
+                // A 44pt tap target around a ring that stays quiet (compact rows keep
+                // visual height tight and extend hit testing via negative inset).
+                .frame(minWidth: compactRow ? 22 : 28, minHeight: compactRow ? 20 : 44)
+                .contentShape(Rectangle().inset(by: compactRow ? -10 : 0))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(SourceMarkButton.accessibilityLabelText(for: mark))
@@ -387,7 +371,7 @@ struct SourceMarkSheet: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 ForEach(devLines, id: \.self) { line in
                                     Text(line)
-                                        .font(.caption.monospacedDigit())
+                                        .font(.caption)
                                         .foregroundStyle(.secondary)
                                         .fixedSize(horizontal: false, vertical: true)
                                 }

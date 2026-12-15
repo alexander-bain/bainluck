@@ -4714,7 +4714,6 @@ struct NativeGroupCard: View {
 
     private func compactRow(_ data: FeedFuturesData) -> some View {
         let summary = DiscoverGroupRows.compactSummary(for: data)
-        let hasMark = summary.sourceMark?.draws == true
         let isAX = dynamicTypeSize.isAccessibilitySize
         let rowLayout = isAX
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
@@ -4737,23 +4736,11 @@ struct NativeGroupCard: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             if let probability = summary.probability {
                 VStack(alignment: isAX ? .leading : .trailing, spacing: 4) {
-                    HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Text(formatProbability(probability, renderedPercent: summary.renderedPercent))
-                            .font(.title2.weight(.bold).monospacedDigit())
-                            .foregroundStyle(primaryInk)
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                        if let mark = SourceMarkButton(
-                            summary.sourceMark,
-                            number: summary.sourceMark?.state == .settled ? nil : probability,
-                            renderedPercent: summary.sourceMark?.state == .settled ? nil : summary.renderedPercent,
-                            subject: summary.label,
-                            numberSize: 18,
-                            compactRow: true
-                        ) {
-                            mark.buttonStyle(.borderless)
-                        }
-                    }
+                    Text(formatProbability(probability, renderedPercent: summary.renderedPercent))
+                        .font(.title2.weight(.bold).monospacedDigit())
+                        .foregroundStyle(primaryInk)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                     MovementBadge(movement: summary.movement)
                 }
                 .frame(minWidth: 58, alignment: isAX ? .leading : .trailing)
@@ -4772,7 +4759,7 @@ struct NativeGroupCard: View {
                 navigationPath.append(route)
             }
         }
-        .accessibilityElement(children: hasMark ? .contain : .combine)
+        .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier(NativeCompactFuturesRow.rowIdentifier)
     }
