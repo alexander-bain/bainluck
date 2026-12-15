@@ -796,3 +796,110 @@ async def test_scheduled_day_freeze_failure_tries_written_draft_before_bank_1557
             "scheduled_freeze_failed:"
         )
         break
+
+
+@pytest.mark.asyncio
+async def test_scheduled_day_short_by_one_or_two_keeps_remaining_written_cards_and_fills_from_bank(
+    auto_bank_env, monkeypatch
+):
+    """#15843 Fault 4: short scheduled steps fill only the missing slots from the Call 116 bank."""
+    import copy
+
+    client, clock, sched, details_override = auto_bank_env
+    target_day = next(
+        d
+        for d in sorted(date.fromisoformat(dk) for dk in sched["days"])
+        if any(len(v) >= 5 for v in gd_mod._extract_schedule_bank(sched, before_day=d)[0].values())
+    )
+    day_key = target_day.isoformat()
+    orig_day_entry = copy.deepcopy(sched["days"][day_key])
+    clock["now"] = datetime(
+        target_day.year, target_day.month, target_day.day, 17, 0, tzinfo=timezone.utc
+    )
+
+    try:
+        day_entry = sched["days"][day_key]
+        day_entry["spares"] = {"easy": [], "medium": [], "hard": []}
+
+        details = _build_full_bank_details(
+            sched, stamp=(clock["now"] - timedelta(hours=1)).isoformat()
+        )
+        dead_mid = 999_888_401
+        details[dead_mid] = {"id": dead_mid, "status": "closed", "outcomes": []}
+
+        # Break m2 and m4 (indices 1 and 3), keeping all other 13 written cards playable.
+        def _set_card_market(obj, mid):
+            if isinstance(obj, dict):
+                if "market_id" in obj:
+                    obj["market_id"] = mid
+                for v in obj.values():
+                    _set_card_market(v, mid)
+            elif isinstance(obj, list):
+                for v in obj:
+                    _set_card_market(v, mid)
+
+        kept_prompts_by_slot: dict[int, str] = {}
+        for step_idx, step_key in enumerate(("easy", "medium", "hard")):
+            for card_idx, card in enumerate(day_entry["step_cards"][step_key]):
+                global_idx = step_idx * 5 + card_idx
+                if step_key == "medium" and card_idx in (1, 3):
+                    _set_card_market(card, dead_mid)
+                else:
+                    kept_prompts_by_slot[global_idx] = str(card["prompt"])
+
+        details_override["custom"] = details
+        res = await client.get("/api/guess/today")
+        assert res.status_code == 200
+        cards = res.json()["pack"]["cards"]
+        assert len(cards) == 15
+
+        # The 13 healthy written slots stay intact; only the 2 dead medium slots draw `b_m_*`.
+        for idx, expected_prompt in kept_prompts_by_slot.items():
+            assert cards[idx]["prompt"] == expected_prompt
+            assert not str(cards[idx]["id"]).startswith("b_")
+        assert str(cards[6]["id"]).startswith("b_m_")
+        assert str(cards[8]["id"]).startswith("b_m_")
+
+        async for db in app.dependency_overrides[get_db_rw]():
+            edition = (
+                await db.execute(
+                    select(GuessDailyEdition).where(GuessDailyEdition.day_pt == target_day)
+                )
+            ).scalar_one()
+            meta = [
+                item
+                for item in (edition.source_snapshot or [])
+                if isinstance(item, dict) and item.get("_writer_meta")
+            ]
+            assert meta and meta[-1].get("fallback_used") is True
+            assert str(meta[-1].get("fallback_reason") or "").startswith(
+                "scheduled_freeze_failed:short_slot_bank_fill:"
+            )
+
+            # Exercise `market_details=None` incremental bank loading cleanly on the same day.
+            from sqlalchemy import delete as sa_delete
+
+            await db.execute(
+                sa_delete(GuessDailyEdition).where(GuessDailyEdition.day_pt == target_day)
+            )
+            await db.commit()
+            loaded_batches: list[list[int]] = []
+
+            async def _fake_load_site_market_details(_db, mids):
+                loaded_batches.append(list(mids))
+                return {int(mid): details[int(mid)] for mid in mids if int(mid) in details}
+
+            monkeypatch.setattr(gd_mod, "load_site_market_details", _fake_load_site_market_details)
+            fresh_edition = await gd_mod.get_or_freeze_daily_edition(
+                db,
+                requested_day=target_day,
+                now_utc=clock["now"],
+                schedule=sched,
+                market_details=None,
+            )
+            assert len(loaded_batches) == 2
+            assert str(fresh_edition.pack_json["cards"][6]["id"]).startswith("b_m_")
+            assert str(fresh_edition.pack_json["cards"][8]["id"]).startswith("b_m_")
+            break
+    finally:
+        sched["days"][day_key] = orig_day_entry
