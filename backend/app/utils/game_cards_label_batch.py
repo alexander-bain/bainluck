@@ -86,6 +86,14 @@ def _clamp_item_key(raw: str) -> str:
     return raw[:120]
 
 
+def rodeo_card_item_key(card_id: int, version: int | None = 1) -> str:
+    """Return versioned ``rodeo:srv-<id>`` key so in-place rewrites are never masked by old grades."""
+    ver = int(version or 1)
+    if ver <= 1:
+        return _clamp_item_key(f"rodeo:srv-{int(card_id)}")
+    return _clamp_item_key(f"rodeo:srv-{int(card_id)}:v{ver}")
+
+
 def _card_render_fields(prompt_text: str, sub_text: str) -> tuple[str | None, str]:
     """Place prompt prominently as bold headline when sub is non-empty, or as title alone."""
     clean_prompt = prompt_text.strip()
@@ -356,7 +364,7 @@ def _items_from_ended_daily_editions(
     return machine_items, hand_items
 
 
-def is_excluded_rodeo_label_row(row: GuessRodeoCard) -> bool:
+def is_excluded_rodeo_label_row(row: Any) -> bool:
     """Return True for Rodeo rows that are empty/placeholder or writer-rejected (Call 372)."""
     tags = row.tags if isinstance(row.tags, Mapping) else {}
     return bool(
@@ -367,18 +375,33 @@ def is_excluded_rodeo_label_row(row: GuessRodeoCard) -> bool:
 
 
 async def load_excluded_game_card_item_keys(db: AsyncSession) -> set[str]:
-    """Return ``rodeo:srv-<id>`` keys excluded by Call 372 when reading back answers."""
+    """Return excluded and superseded ``rodeo:srv-<id>`` keys when reading back answers."""
     try:
-        rows = (await db.execute(select(GuessRodeoCard))).scalars().all()
+        rows = (
+            await db.execute(
+                select(
+                    GuessRodeoCard.id,
+                    GuessRodeoCard.version,
+                    GuessRodeoCard.prompt,
+                    GuessRodeoCard.tags,
+                )
+            )
+        ).all()
     except (OperationalError, DBAPIError) as err:
         if _is_missing_table_error(err):
             return set()
         raise
-    return {
-        _clamp_item_key(f"rodeo:srv-{int(row.id)}")
-        for row in rows
-        if is_excluded_rodeo_label_row(row)
-    }
+    excluded: set[str] = set()
+    for row in rows:
+        cid = int(row.id)
+        ver = max(int(getattr(row, "version", 1) or 1), 1)
+        if is_excluded_rodeo_label_row(row):
+            for v in range(1, ver + 1):
+                excluded.add(rodeo_card_item_key(cid, v))
+        elif ver > 1:
+            for v in range(1, ver):
+                excluded.add(rodeo_card_item_key(cid, v))
+    return excluded
 
 
 def _items_from_rodeo_cards(
@@ -440,7 +463,7 @@ def _items_from_rodeo_cards(
         clean_sub = "" if is_placeholder_card_text(card.sub) else str(card.sub or "")
 
         item = _game_card_triage_item(
-            item_key=f"rodeo:{card_id}",
+            item_key=rodeo_card_item_key(int(card.id), getattr(card, "version", 1)),
             category=f"Rodeo · {card.topic}",
             date_line=f"{card_id} · {source_word}",
             prompt_text=prompt,

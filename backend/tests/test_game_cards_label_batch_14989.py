@@ -66,6 +66,11 @@ class _AsyncSessionAdapter:
             return self._s.execute(statement, params)
         return self._s.execute(statement)
 
+    async def scalar(self, statement, params=None):
+        if params is not None:
+            return self._s.scalar(statement, params)
+        return self._s.scalar(statement)
+
     def add(self, obj):
         self._s.add(obj)
 
@@ -964,3 +969,131 @@ async def test_call372_excludes_rejected_and_placeholder_cards_and_ignores_their
             .all()
         )
         assert {r.item_key for r in stored} == {"rodeo:srv-502", "rodeo:srv-507"}
+
+
+@pytest.mark.asyncio
+async def test_call372_in_place_rodeo_rewrite_is_never_masked_by_prior_grade_and_drops_zwsp(game_cards_env):
+    """Checker walk follow-up: v2 in-place rewrite stays gradable and U+200B/punctuation cards drop."""
+    from app.utils.guess_rodeo_bank import _upsert_proposed_card
+
+    SessionLocal = game_cards_env
+    now = datetime(2025, 2, 1, 18, 0, tzinfo=timezone.utc)
+    # Mark every existing Game-cards row excluded/active=True except our test rewrite + zwsp card.
+    with SessionLocal() as seed:
+        for row in seed.query(GuessRodeoCard).all():
+            if row.id in (501, 506):
+                row.active = True
+                row.tags = {"source": "machine"}
+        seed.add_all(
+            [
+                GuessRodeoCard(
+                    id=510,
+                    card_kind="single_outcome",
+                    market_id=8001,
+                    outcome_id=9010,
+                    card_key="rodeo:510",
+                    prompt="\u200b",
+                    sub="",
+                    topic="Sports",
+                    tags={"source": "machine"},
+                    active=False,
+                    version=1,
+                ),
+                GuessRodeoCard(
+                    id=511,
+                    card_kind="single_outcome",
+                    market_id=8001,
+                    outcome_id=9011,
+                    card_key="rodeo:511",
+                    prompt="...",
+                    sub="<empty> <skipped>",
+                    topic="Sports",
+                    tags={"source": "machine"},
+                    active=False,
+                    version=1,
+                ),
+                GuessRodeoCard(
+                    id=512,
+                    card_kind="single_outcome",
+                    market_id=8001,
+                    outcome_id=9012,
+                    card_key="rodeo:512",
+                    prompt="<empty>",
+                    sub="",
+                    topic="Sports",
+                    tags={"source": "machine"},
+                    active=False,
+                    version=1,
+                ),
+                RankingGrade(
+                    slate_id=BATCH_GAME_CARDS_TRIAGE,
+                    surface="label_triage",
+                    grader="user:101",
+                    expert=True,
+                    position=1,
+                    item_key="rodeo:srv-512",
+                    grade="neither",
+                    note="Legacy answer before rewrite",
+                ),
+            ]
+        )
+        seed.commit()
+
+        # Run in-place replacement (increments version to 2), then set inactive to re-enter labeling.
+        unreached: dict[int, str] = {512: "Sports"}
+        async_s = _AsyncSessionAdapter(seed)
+        await _upsert_proposed_card(
+            async_s,
+            existing_id=512,
+            unreached_kept_topics=unreached,
+            market_id=8001,
+            outcome_id=9012,
+            prompt="Fictional Metro Rail reaches Airport before 2027",
+            sub="Clean rewritten subtitle",
+            topic="Sports",
+            tags={"source": "machine"},
+            active=False,
+            now=now,
+        )
+        seed.commit()
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        r_detail = await client.get(
+            f"/api/admin/ranking/label/batch/{BATCH_GAME_CARDS_TRIAGE}",
+            headers={"Authorization": "Bearer tok-owner"},
+        )
+        assert r_detail.status_code == 200
+        detail = r_detail.json()
+        item_keys = [it["item_key"] for it in detail["items"]]
+        assert "rodeo:srv-510" not in item_keys
+        assert "rodeo:srv-511" not in item_keys
+        assert "rodeo:srv-512:v2" in item_keys
+        assert detail["already_completed"] == 0
+
+        r_sum = await client.get(
+            "/api/admin/ranking/label/summary",
+            params={"batch_id": BATCH_GAME_CARDS_TRIAGE},
+            headers={"Authorization": "Bearer tok-owner"},
+        )
+        assert r_sum.status_code == 200
+        assert r_sum.json()["done_count"] == 0
+
+        r_batches = await client.get(
+            "/api/admin/ranking/label/batches",
+            headers={"Authorization": "Bearer tok-owner"},
+        )
+        assert r_batches.status_code == 200
+        gc_opt = next(b for b in r_batches.json()["batches"] if b["batch_id"] == BATCH_GAME_CARDS_TRIAGE)
+        assert gc_opt["completed_count"] == 0
+
+        r_res = await client.get(
+            "/api/admin/ranking/label/results",
+            headers={"Authorization": "Bearer tok-owner"},
+        )
+        assert r_res.status_code == 200
+        gc_res = next(b for b in r_res.json()["batches"] if b["batch_id"] == BATCH_GAME_CARDS_TRIAGE)
+        rewritten = next(c for c in gc_res["cards"] if c["item_key"] == "rodeo:srv-512:v2")
+        assert rewritten["answers"] == []
+        assert not any(c["item_key"] == "rodeo:srv-512" for c in gc_res["cards"])
