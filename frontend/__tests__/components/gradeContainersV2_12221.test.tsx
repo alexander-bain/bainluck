@@ -112,7 +112,7 @@ describe("Decision 386: A (#12221) — /grade/containers-v2", () => {
       expect(payload.item_type.length).toBeLessThanOrEqual(20);
       expect(payload.label).toBe(grade);
       expect(payload.label.length).toBeLessThanOrEqual(10);
-      expect(payload.reviewer.length).toBeLessThanOrEqual(100);
+      expect(payload.reviewer).toBeUndefined();
       expect(payload.market_name).toBe(targetPage.slug);
       expect(payload.card_fingerprint).toBe(`deadbeef0000000${idx}`);
       expect(payload.notes).toBe(`Note for ${grade}`);

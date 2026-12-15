@@ -34,7 +34,7 @@ export interface ContainerV2JudgmentPayload {
   card_fingerprint: string | null;
   label: ContainerGrade;
   notes: string | null;
-  reviewer: string;
+  reviewer?: string;
   label_metadata: {
     ui_version: 2;
     deck_id: string | null;
@@ -59,7 +59,7 @@ export function buildContainerV2JudgmentPayload(
   reviewer?: string | null,
 ): ContainerV2JudgmentPayload {
   const trimmedNote = note.trim();
-  const resolvedReviewer = (reviewer || "").trim() || "alex";
+  const resolvedReviewer = (reviewer || "").trim();
   const pageFingerprint = page.page_fingerprint ?? page.family_fingerprint ?? null;
   return {
     surface: CONTAINERS_V2_SURFACE,
@@ -68,7 +68,7 @@ export function buildContainerV2JudgmentPayload(
     card_fingerprint: pageFingerprint,
     label: grade,
     notes: trimmedNote || null,
-    reviewer: resolvedReviewer,
+    ...(resolvedReviewer ? { reviewer: resolvedReviewer } : {}),
     label_metadata: {
       ui_version: 2,
       deck_id: deckId ?? null,

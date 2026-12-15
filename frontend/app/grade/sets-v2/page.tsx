@@ -19,6 +19,11 @@ import {
   type ContainerGrade,
   type ContainerGradeEntry,
 } from "@/lib/ranking/blindDeckGrade363a";
+import {
+  matchesGradingReviewerRow,
+  resolveGradingPostReviewer,
+  scopedDraftStorageKey,
+} from "@/lib/ranking/reviewerIdentity";
 
 interface BlindSetMemberV2 {
   market_id: number;
@@ -49,6 +54,7 @@ interface BlindSetsV2Deck {
 
 interface SavedSetJudgmentRow {
   market_name?: string;
+  reviewer?: string | null;
   label?: string;
   notes?: string | null;
   created_at?: string;
@@ -81,7 +87,13 @@ export default function GradeSetsV2DeckPage() {
 }
 
 function SetsV2DeckSession() {
-  const { secret, clearSecret } = useAdminAuth();
+  const { secret, mode, email, accessLevel, clearSecret } = useAdminAuth();
+  const reviewerCtx = useMemo(
+    () => ({ mode, accessLevel, email }),
+    [mode, accessLevel, email],
+  );
+  const draftStorageKey = scopedDraftStorageKey(SETS_V2_DRAFT_SLOT, reviewerCtx);
+  const postReviewer = resolveGradingPostReviewer(reviewerCtx);
   const cards = SETS_V2_DECK.cards;
 
   const [index, setIndex] = useState(0);
@@ -95,7 +107,7 @@ function SetsV2DeckSession() {
 
   useEffect(() => {
     try {
-      const raw = localStorage.getItem(SETS_V2_DRAFT_SLOT);
+      const raw = localStorage.getItem(draftStorageKey);
       if (raw) {
         const parsed = JSON.parse(raw) as Record<string, ContainerGradeEntry>;
         if (parsed && typeof parsed === "object") {
@@ -105,7 +117,7 @@ function SetsV2DeckSession() {
     } catch {
       // storage unavailable
     }
-  }, []);
+  }, [draftStorageKey]);
 
   useEffect(() => {
     if (!secret) return;
@@ -119,6 +131,7 @@ function SetsV2DeckSession() {
         if (cancelled) return;
         const restored: Record<string, ContainerGradeEntry> = {};
         for (const row of res.judgments || []) {
+          if (!matchesGradingReviewerRow(row.reviewer, reviewerCtx)) continue;
           const itemId = row.label_metadata?.item_id || row.market_name;
           const grade = (row.label_metadata?.grade || row.label) as ContainerGrade | undefined;
           if (!itemId || !grade || !["Keep", "Fix", "Drop"].includes(grade) || restored[itemId]) {
@@ -140,7 +153,7 @@ function SetsV2DeckSession() {
     return () => {
       cancelled = true;
     };
-  }, [secret]);
+  }, [secret, reviewerCtx]);
 
   const currentCard = cards[index] ?? cards[0];
 
@@ -153,7 +166,7 @@ function SetsV2DeckSession() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(SETS_V2_DRAFT_SLOT, JSON.stringify(grades));
+      localStorage.setItem(draftStorageKey, JSON.stringify(grades));
     } catch {
       // ignore
     }
@@ -164,7 +177,7 @@ function SetsV2DeckSession() {
     } else {
       setFrozenSha(null);
     }
-  }, [grades, cards]);
+  }, [grades, cards, draftStorageKey]);
 
   const counts = useMemo(() => {
     const out: Record<ContainerGrade, number> = { Keep: 0, Fix: 0, Drop: 0 };
@@ -194,7 +207,7 @@ function SetsV2DeckSession() {
           market_name: currentCard.card_id,
           label: grade,
           notes: trimmedNote || null,
-          reviewer: "alex",
+          ...(postReviewer ? { reviewer: postReviewer } : {}),
           label_metadata: {
             deck_id: SETS_V2_DECK.deck_id,
             seed: SETS_V2_DECK.seed,
