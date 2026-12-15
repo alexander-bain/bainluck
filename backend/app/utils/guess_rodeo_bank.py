@@ -2611,6 +2611,7 @@ async def load_served_rodeo_cards(
     limit: int = 120,
     include_all: bool = False,
     include_grade_retired: bool = False,
+    include_waiting_reasons: bool = False,
 ) -> dict[str, Any]:
     """Load active Rodeo cards paired with market-route whole percents and live status."""
     now = _as_utc(now_utc) or datetime.now(timezone.utc)
@@ -2689,11 +2690,12 @@ async def load_served_rodeo_cards(
         if not include_all
         else set()
     )
-    grade_block_entries = (
+    floor_grade_entries = (
         await _load_grade_block_entries(db, [card for card, _ in rows])
-        if not include_all and not include_grade_retired
+        if not include_all and (not include_grade_retired or include_waiting_reasons)
         else {}
     )
+    grade_block_entries = floor_grade_entries if not include_grade_retired else {}
     candidate_entries: list[tuple[int, str, dict[str, Any]]] = []
     base_by_topic: dict[str, int] = {topic: 0 for topic in RODEO_TOPICS}
 
@@ -2793,16 +2795,44 @@ async def load_served_rodeo_cards(
             )
         )
 
-    floor_blocked_ids = (
-        _apply_grade_block_floor(
-            [(cid, topic) for cid, topic, _ in candidate_entries],
-            grade_block_entries,
-            total_count=len(candidate_entries),
-            topic_counts=base_by_topic,
-        )
-        if grade_block_entries and candidate_entries
-        else set()
-    )
+    waiting_behind_floor: dict[int, str] = {}
+    retired_by_grade: dict[int, str] = {}
+    floor_blocked_ids: set[int] = set()
+    if floor_grade_entries and candidate_entries:
+        if not include_grade_retired:
+            floor_blocked_ids = _apply_grade_block_floor(
+                [(cid, topic) for cid, topic, _ in candidate_entries],
+                grade_block_entries,
+                total_count=len(candidate_entries),
+                topic_counts=base_by_topic,
+            )
+            if include_waiting_reasons:
+                for cid, _topic, _ in candidate_entries:
+                    entry = floor_grade_entries.get(int(cid))
+                    if entry is not None and entry[0] in ("dull", "fix") and cid not in floor_blocked_ids:
+                        waiting_behind_floor[int(cid)] = entry[0]
+        elif include_waiting_reasons:
+            live_candidates: list[tuple[int, str]] = []
+            live_topic_counts: dict[str, int] = {t: 0 for t in RODEO_TOPICS}
+            for cid, topic, _ in candidate_entries:
+                entry = floor_grade_entries.get(int(cid))
+                if entry is not None and entry[0] == "drop":
+                    retired_by_grade[int(cid)] = "drop"
+                    continue
+                live_candidates.append((cid, topic))
+                live_topic_counts[topic] += 1
+            acted_ids = _apply_grade_block_floor(
+                live_candidates,
+                floor_grade_entries,
+                total_count=len(live_candidates),
+                topic_counts=live_topic_counts,
+            )
+            for cid in acted_ids:
+                retired_by_grade[int(cid)] = floor_grade_entries[int(cid)][0]
+            for cid, _topic in live_candidates:
+                entry = floor_grade_entries.get(int(cid))
+                if entry is not None and entry[0] in ("dull", "fix") and cid not in acted_ids:
+                    waiting_behind_floor[int(cid)] = entry[0]
     cards: list[dict[str, Any]] = []
     by_topic: dict[str, int] = {topic: 0 for topic in RODEO_TOPICS}
     for cid, topic, payload in candidate_entries:
@@ -2819,7 +2849,7 @@ async def load_served_rodeo_cards(
     ready_for_switch = len(cards) >= RODEO_MIN_LIVE_CARDS and all(
         by_topic[t] >= RODEO_MIN_PER_TOPIC for t in RODEO_TOPICS
     )
-    return {
+    result: dict[str, Any] = {
         "cards": cards,
         "read_at": now.isoformat(),
         "count": len(cards),
@@ -2828,3 +2858,12 @@ async def load_served_rodeo_cards(
         "max_percent": RODEO_MAX_PERCENT,
         "ready_for_switch": ready_for_switch,
     }
+    if include_waiting_reasons:
+        served_cids = {int(c["card_id"]) for c in cards if c.get("card_id") is not None}
+        result["waiting_behind_floor"] = {
+            cid: reason for cid, reason in waiting_behind_floor.items() if cid in served_cids
+        }
+        result["retired_by_grade"] = {
+            cid: reason for cid, reason in retired_by_grade.items() if cid in served_cids
+        }
+    return result
