@@ -995,4 +995,57 @@ final class GamePageHoldsStill14341Tests: XCTestCase {
             XCTAssertLessThan(emptyH, 80.0, "Empty noReadings state collapses chart chrome under #3410")
         }
     }
+
+    func testSoccerLegendCenteredVerticallyIn44ptRow15775() throws {
+        // #15775 follow-up: the 3-line legend sits centered vertically inside its 44pt slot
+        // (`alignment: .leading`), matching the vertical center of `+ N sources`.
+        let legend = SoccerThreeLineLegendView211A(
+            homeLabel: "Harbor",
+            awayLabel: "Coastal",
+            homeColor: .blue,
+            awayColor: .red,
+            rail: false
+        )
+        .frame(width: 390, alignment: .leading)
+        .background(Color.white)
+
+        let renderer = rendererForMeasurement(legend, at: .large)
+        renderer.scale = 3
+        let img = try XCTUnwrap(renderer.uiImage, "Expected rendered legend image")
+        XCTAssertGreaterThanOrEqual(img.size.height, 45.5, "Expected 44pt slot plus 2pt top padding")
+
+        guard let cgImage = img.cgImage, let data = cgImage.dataProvider?.data, let ptr = CFDataGetBytePtr(data) else {
+            return XCTFail("Missing pixel data for legend render")
+        }
+        let width = cgImage.width
+        let height = cgImage.height
+        let bpp = cgImage.bitsPerPixel / 8
+        let bpr = cgImage.bytesPerRow
+        let scale = img.scale
+        // Skip the 2pt top padding (`padding(.top, 2)`) to measure vertical ink bounds inside the 44pt row itself.
+        let slotTopPx = Int((2.0 * scale).rounded())
+        var minInkY = height
+        var maxInkY = -1
+        for y in slotTopPx..<height {
+            for x in 0..<width {
+                let offset = y * bpr + x * bpp
+                let r = ptr[offset]
+                let g = ptr[offset + 1]
+                let b = ptr[offset + 2]
+                if r < 245 || g < 245 || b < 245 {
+                    if y < minInkY { minInkY = y }
+                    if y > maxInkY { maxInkY = y }
+                }
+            }
+        }
+        XCTAssertLessThan(minInkY, maxInkY, "Expected legend ink pixels in rendered 44pt slot")
+        let topMarginPt = CGFloat(minInkY - slotTopPx) / scale
+        let bottomMarginPt = CGFloat((height - 1) - maxInkY) / scale
+        let asymmetryPt = abs(topMarginPt - bottomMarginPt)
+        XCTAssertLessThanOrEqual(
+            asymmetryPt,
+            3.5,
+            "Legend row is not vertically centered in its 44pt slot: topMargin=\(topMarginPt)pt, bottomMargin=\(bottomMarginPt)pt"
+        )
+    }
 }
