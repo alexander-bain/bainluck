@@ -213,6 +213,7 @@ enum DiscoverSingleGameCard190C {
             commenceTime: event.commenceTime?.asDate,
             sportKey: event.sport,
             odds: event.currentOdds,
+            winProbabilitySources: event.winProbabilitySources,
             hasAdmittedProjection: scheduledProjection != nil,
             now: now
         )

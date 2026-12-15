@@ -912,10 +912,11 @@ enum EventSportHeadlines12472 {
                         commenceTime: event.commenceTime?.asDate,
                         sportKey: event.sport,
                         odds: event.currentOdds,
+                        winProbabilitySources: event.winProbabilitySources,
                         hasAdmittedProjection: false,
                         now: now
                     )
-                ) ? ScheduledCardProjectedFinal12616.pendingNoticeText815A : nil,
+                ) ? ScheduledCardProjectedFinal12616.pendingNoticeText(for: event.sport) : nil,
                 showsEkg: true,
                 sourceMark: event.sourceMark,
                 confidenceTier: confidenceTier
@@ -1021,10 +1022,11 @@ enum EventSportHeadlines12472 {
                 commenceTime: event.commenceTime?.asDate,
                 sportKey: event.sport,
                 odds: event.currentOdds,
+                winProbabilitySources: event.winProbabilitySources,
                 hasAdmittedProjection: false,
                 now: now
             )
-        ) ? ScheduledCardProjectedFinal12616.pendingNoticeText815A : nil
+        ) ? ScheduledCardProjectedFinal12616.pendingNoticeText(for: event.sport) : nil
 
         let awayRow = CompetitorRow(
             role: .away,

@@ -527,6 +527,18 @@ enum ScheduledCardProjectedFinal12616 {
     /// in a projected-final league has no spread and total posted yet.
     nonisolated static let pendingNoticeText815A = "No projected final yet. It arrives when a spread and total are posted, usually the day before."
 
+    /// Call 386 rule 3 — outside NFL/NBA, the server polls spreads/totals within
+    /// two hours of kickoff, so soccer drops the "usually the day before." clause.
+    nonisolated static let pendingNoticeTextSoccerCall386 = "No projected final yet. It arrives when a spread and total are posted."
+
+    nonisolated static func pendingNoticeText(for sportKey: String?) -> String {
+        let lower = (sportKey ?? "").lowercased()
+        if lower == "soccer" || lower.hasPrefix("soccer_") {
+            return pendingNoticeTextSoccerCall386
+        }
+        return pendingNoticeText815A
+    }
+
     /// Sports/leagues where we project a final score once sportsbook spread and
     /// total lines exist (football, basketball, soccer). Baseball (run line),
     /// hockey (puck line), tennis, fighting/MMA, golf, cricket and undeclared
@@ -534,6 +546,26 @@ enum ScheduledCardProjectedFinal12616 {
     nonisolated static func sportSupportsProjectedFinal(_ sportKey: String?) -> Bool {
         guard FinalForecastComparison11296.unit(forSport: sportKey) != nil else { return false }
         return SportVocab.forSport(sportKey).sportsbookSpreadIsAMargin
+    }
+
+    /// Call 386 rule 1 — a game only expects a projected final when either a
+    /// sportsbook prices it (`betting` entry or `betting_book_count > 0` in
+    /// `win_probability_sources`) or the sport key is `americanfootball_nfl` /
+    /// `basketball_nba` (`SCHEDULED_FULL_MARKET_SPORTS`).
+    nonisolated static func expectsProjectedFinalForPricing(
+        sportKey: String?,
+        winProbabilitySources: [String: WinProbSource]?
+    ) -> Bool {
+        let lower = (sportKey ?? "").lowercased()
+        if lower == "americanfootball_nfl" || lower == "basketball_nba" {
+            return true
+        }
+        guard let sources = winProbabilitySources else { return false }
+        if sources["betting"] != nil { return true }
+        if let count = sources["betting_book_count"]?.value?.doubleValue, count > 0 {
+            return true
+        }
+        return false
     }
 
     nonisolated static func hasRawPositiveProjectedScorePair(odds: CurrentOdds?) -> Bool {
@@ -550,6 +582,7 @@ enum ScheduledCardProjectedFinal12616 {
         commenceTime: Date?,
         sportKey: String?,
         odds: CurrentOdds?,
+        winProbabilitySources: [String: WinProbSource]?,
         hasAdmittedProjection: Bool,
         now: Date = Date()
     ) -> Bool {
@@ -562,7 +595,11 @@ enum ScheduledCardProjectedFinal12616 {
             return false
         }
         guard sportSupportsProjectedFinal(sportKey) else { return false }
-        return !hasRawPositiveProjectedScorePair(odds: odds)
+        guard !hasRawPositiveProjectedScorePair(odds: odds) else { return false }
+        return expectsProjectedFinalForPricing(
+            sportKey: sportKey,
+            winProbabilitySources: winProbabilitySources
+        )
     }
 
     nonisolated static func card(_ event: FeedEventData) -> Pair? {

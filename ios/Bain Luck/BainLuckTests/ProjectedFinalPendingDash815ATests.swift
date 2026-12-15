@@ -106,7 +106,8 @@ final class ProjectedFinalPendingDash815ATests: XCTestCase {
         projectedHomeScore: Double? = nil,
         awayProb: Double = 0.42,
         homeProb: Double = 0.58,
-        drawProb: Double? = nil
+        drawProb: Double? = nil,
+        winProbabilitySourcesJSON: String? = nil
     ) -> String {
         let scoreFields: String = {
             var parts: [String] = []
@@ -121,6 +122,7 @@ final class ProjectedFinalPendingDash815ATests: XCTestCase {
             return parts.isEmpty ? "" : ", " + parts.joined(separator: ", ")
         }()
         let drawField = drawProb.map { #", "draw_probability": \#($0)"# } ?? ""
+        let sourcesField = winProbabilitySourcesJSON.map { #", "win_probability_sources": \#($0)"# } ?? ""
         return """
         {
           "id": \(id),
@@ -143,7 +145,7 @@ final class ProjectedFinalPendingDash815ATests: XCTestCase {
           },
           "hero_probability": \(homeProb),
           "hero_probability_away": \(awayProb),
-          "hero_probability_source": "kalshi"
+          "hero_probability_source": "kalshi"\(sourcesField)
         }
         """
     }
@@ -152,15 +154,20 @@ final class ProjectedFinalPendingDash815ATests: XCTestCase {
 
     func testScheduledCardKeepsProjColumnWithDashOnlyForProjectedLeagues() throws {
         // Football, basketball, soccer -> project once lines arrive; dash before kickoff while missing.
-        for (sport, name) in [
-            ("basketball_nba", "NBA"),
-            ("americanfootball_nfl", "NFL"),
-            ("soccer_epl", "Premier League"),
+        for (sport, name, sourcesJSON) in [
+            ("basketball_nba", "NBA", nil as String?),
+            ("americanfootball_nfl", "NFL", nil as String?),
+            ("soccer_epl", "Premier League", #"{"betting":{"value":0.58,"display_name":"Sportsbooks"}}"#),
         ] {
             XCTAssertTrue(ScheduledCardProjectedFinal12616.sportSupportsProjectedFinal(sport), sport)
             let pendingEvent = try decodeSnake(
                 FeedEventData.self,
-                projectedGameJSON(sport: sport, sportName: name, commenceTime: "2026-11-15T19:00:00Z")
+                projectedGameJSON(
+                    sport: sport,
+                    sportName: name,
+                    commenceTime: "2026-11-15T19:00:00Z",
+                    winProbabilitySourcesJSON: sourcesJSON
+                )
             )
             let pendingModel = DiscoverSingleGameCard190C.build(
                 event: pendingEvent,
@@ -247,6 +254,182 @@ final class ProjectedFinalPendingDash815ATests: XCTestCase {
         )
         let finishedModel = DiscoverSingleGameCard190C.build(event: finishedNBA, prematch: nil, now: fixedNow)
         XCTAssertNil(finishedModel.headers.pregame)
+    }
+
+    /// Call 386 rule 4 — pins all five made-up games plus compact VoiceOver labels.
+    func testCall386PricingAndSoccerNoticeWithFiveMadeUpGames() throws {
+        // 1. Sportsbook-priced non-NBA/NFL game (`betting` or `betting_book_count > 0`) -> dash + full notice.
+        let pricedNCAABJSON = projectedGameJSON(
+            id: 9815201,
+            sport: "basketball_ncaab",
+            sportName: "NCAAB",
+            commenceTime: "2026-11-15T19:00:00Z",
+            winProbabilitySourcesJSON: #"{"betting":{"value":0.58,"display_name":"Sportsbooks"}}"#
+        )
+        let pricedNCAABFeed = try decodeSnake(FeedEventData.self, pricedNCAABJSON)
+        let pricedNCAABDetail = try decodeSnake(EventDetail.self, pricedNCAABJSON)
+        let pricedModel = DiscoverSingleGameCard190C.build(event: pricedNCAABFeed, prematch: nil, now: fixedNow)
+        XCTAssertEqual(pricedModel.headers.pregame, "Proj.")
+        XCTAssertEqual(pricedModel.rows.first(where: { $0.kind == .away })?.pregameText, absentProbabilityMarker)
+        XCTAssertEqual(
+            EventSportHeadlines12472.resolve(
+                event: pricedNCAABDetail, awayFullName: pricedNCAABDetail.awayTeam, homeFullName: pricedNCAABDetail.homeTeam,
+                liveStatusText: nil, hasScore: false, numberStreams: false, now: fixedNow
+            ).projectedFinalUnavailableNotice,
+            "No projected final yet. It arrives when a spread and total are posted, usually the day before."
+        )
+
+        let bookCountOnlyJSON = projectedGameJSON(
+            id: 9815206,
+            sport: "basketball_ncaab",
+            sportName: "NCAAB",
+            commenceTime: "2026-11-15T19:00:00Z",
+            winProbabilitySourcesJSON: #"{"betting_book_count":{"value":6,"display_name":"betting_book_count"}}"#
+        )
+        let bookCountOnlyFeed = try decodeSnake(FeedEventData.self, bookCountOnlyJSON)
+        XCTAssertEqual(
+            DiscoverSingleGameCard190C.build(event: bookCountOnlyFeed, prematch: nil, now: fixedNow).headers.pregame,
+            "Proj."
+        )
+
+        // 2. Prediction market only (`kalshi` / `polymarket`, no sportsbook) -> no column, no sentence.
+        let pmOnlyJSON = projectedGameJSON(
+            id: 9815202,
+            sport: "basketball_ncaab",
+            sportName: "NCAAB",
+            commenceTime: "2026-11-15T19:00:00Z",
+            winProbabilitySourcesJSON: #"{"kalshi":{"value":0.58,"display_name":"Kalshi"},"betting_book_count":{"value":0}}"#
+        )
+        let pmOnlyFeed = try decodeSnake(FeedEventData.self, pmOnlyJSON)
+        let pmOnlyDetail = try decodeSnake(EventDetail.self, pmOnlyJSON)
+        let pmOnlyModel = DiscoverSingleGameCard190C.build(event: pmOnlyFeed, prematch: nil, now: fixedNow)
+        XCTAssertNil(pmOnlyModel.headers.pregame)
+        XCTAssertNil(pmOnlyModel.rows.first(where: { $0.kind == .away })?.pregameText)
+        XCTAssertNil(
+            EventSportHeadlines12472.resolve(
+                event: pmOnlyDetail, awayFullName: pmOnlyDetail.awayTeam, homeFullName: pmOnlyDetail.homeTeam,
+                liveStatusText: nil, hasScore: false, numberStreams: false, now: fixedNow
+            ).projectedFinalUnavailableNotice
+        )
+
+        // 3. `basketball_other` -> no column, no sentence.
+        let otherBasketballJSON = projectedGameJSON(
+            id: 9815203,
+            sport: "basketball_other",
+            sportName: "Basketball",
+            commenceTime: "2026-11-15T19:00:00Z",
+            winProbabilitySourcesJSON: #"{"kalshi":{"value":0.58,"display_name":"Kalshi"}}"#
+        )
+        let otherBasketFeed = try decodeSnake(FeedEventData.self, otherBasketballJSON)
+        let otherBasketDetail = try decodeSnake(EventDetail.self, otherBasketballJSON)
+        XCTAssertNil(DiscoverSingleGameCard190C.build(event: otherBasketFeed, prematch: nil, now: fixedNow).headers.pregame)
+        XCTAssertNil(
+            EventSportHeadlines12472.resolve(
+                event: otherBasketDetail, awayFullName: otherBasketDetail.awayTeam, homeFullName: otherBasketDetail.homeTeam,
+                liveStatusText: nil, hasScore: false, numberStreams: false, now: fixedNow
+            ).projectedFinalUnavailableNotice
+        )
+
+        // 4. NBA game with no source yet (`basketball_nba` in SCHEDULED_FULL_MARKET_SPORTS) -> dash + full notice.
+        let nbaNoSourceJSON = projectedGameJSON(
+            id: 9815204,
+            sport: "basketball_nba",
+            sportName: "NBA",
+            commenceTime: "2026-11-15T19:00:00Z"
+        )
+        let nbaNoSourceFeed = try decodeSnake(FeedEventData.self, nbaNoSourceJSON)
+        let nbaNoSourceDetail = try decodeSnake(EventDetail.self, nbaNoSourceJSON)
+        XCTAssertEqual(
+            DiscoverSingleGameCard190C.build(event: nbaNoSourceFeed, prematch: nil, now: fixedNow).headers.pregame,
+            "Proj."
+        )
+        XCTAssertEqual(
+            EventSportHeadlines12472.resolve(
+                event: nbaNoSourceDetail, awayFullName: nbaNoSourceDetail.awayTeam, homeFullName: nbaNoSourceDetail.homeTeam,
+                liveStatusText: nil, hasScore: false, numberStreams: false, now: fixedNow
+            ).projectedFinalUnavailableNotice,
+            "No projected final yet. It arrives when a spread and total are posted, usually the day before."
+        )
+
+        // 5. Soccer priced by sportsbook -> dash on card + short sentence on game page (no "usually the day before").
+        let pricedSoccerJSON = projectedGameJSON(
+            id: 9815205,
+            sport: "soccer_epl",
+            sportName: "Premier League",
+            commenceTime: "2026-11-15T19:00:00Z",
+            winProbabilitySourcesJSON: #"{"betting":{"value":0.58,"display_name":"Sportsbooks"}}"#
+        )
+        let pricedSoccerFeed = try decodeSnake(FeedEventData.self, pricedSoccerJSON)
+        let pricedSoccerDetail = try decodeSnake(EventDetail.self, pricedSoccerJSON)
+        let pricedSoccerModel = DiscoverSingleGameCard190C.build(event: pricedSoccerFeed, prematch: nil, now: fixedNow)
+        XCTAssertEqual(pricedSoccerModel.headers.pregame, "Proj.")
+        XCTAssertEqual(pricedSoccerModel.rows.first(where: { $0.kind == .away })?.pregameText, absentProbabilityMarker)
+        XCTAssertEqual(
+            EventSportHeadlines12472.resolve(
+                event: pricedSoccerDetail, awayFullName: pricedSoccerDetail.awayTeam, homeFullName: pricedSoccerDetail.homeTeam,
+                liveStatusText: nil, hasScore: false, numberStreams: false, now: fixedNow
+            ).projectedFinalUnavailableNotice,
+            "No projected final yet. It arrives when a spread and total are posted."
+        )
+
+        // Unpriced soccer stays off.
+        let unpricedSoccerFeed = try decodeSnake(
+            FeedEventData.self,
+            projectedGameJSON(id: 9815207, sport: "soccer_epl", sportName: "Premier League", commenceTime: "2026-11-15T19:00:00Z")
+        )
+        XCTAssertNil(DiscoverSingleGameCard190C.build(event: unpricedSoccerFeed, prematch: nil, now: fixedNow).headers.pregame)
+
+        // Compact card VoiceOver strings:
+        // - Both regular and accessibility-arm helpers speak "No projected final yet" for a pending dash
+        //   (never "Projected No projected final yet").
+        // - At .large, the rendered AX tree carries "No projected final yet"; at .accessibility2, the
+        //   scheduled Proj. column is hidden cleanly just like a real projected final.
+        let futureCommence = ISO8601DateFormatter().string(from: Date().addingTimeInterval(27 * 3600))
+        let liveNBAFutureFeed = try decodeSnake(
+            FeedEventData.self,
+            projectedGameJSON(id: 9815208, sport: "basketball_nba", sportName: "NBA", commenceTime: futureCommence)
+        )
+        XCTAssertEqual(
+            DiscoverCompactSingleGameCard190CView<EmptyView, EmptyView>.pregameSpokenLabel190C(
+                absentProbabilityMarker, isProjColumn: true, isAccessibilityArm: false
+            ),
+            "No projected final yet"
+        )
+        XCTAssertEqual(
+            DiscoverCompactSingleGameCard190CView<EmptyView, EmptyView>.pregameSpokenLabel190C(
+                absentProbabilityMarker, isProjColumn: true, isAccessibilityArm: true
+            ),
+            "No projected final yet"
+        )
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
+        for dt in [DynamicTypeSize.large, DynamicTypeSize.accessibility2] {
+            let compactHost = hostForMeasurement(
+                DiscoverCompactSingleGameCard190CView(
+                    event: liveNBAFutureFeed,
+                    prematch: nil,
+                    awayColor: .blue,
+                    homeColor: .green,
+                    projectionAndSuspendedLines: { EmptyView() },
+                    footerRow: { EmptyView() }
+                )
+                .frame(width: 334),
+                at: dt
+            )
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 350, height: 320))
+            window.rootViewController = compactHost
+            window.makeKeyAndVisible()
+            compactHost.view.frame = CGRect(x: 0, y: 0, width: 350, height: 320)
+            compactHost.view.layoutIfNeeded()
+            let axJoined = DailyGameAXTreeCall227.strings(in: compactHost.view).joined(separator: " | ")
+            window.isHidden = true
+            window.rootViewController = nil
+            XCTAssertFalse(axJoined.contains("Projected No projected final yet"), "Unexpected 'Projected No projected final yet' at \(dt): \(axJoined)")
+            if dt == .large {
+                XCTAssertTrue(axJoined.contains("No projected final yet"), "Missing 'No projected final yet' at \(dt): \(axJoined)")
+            } else {
+                XCTAssertFalse(axJoined.contains("Proj."), "AX2 hides scheduled Proj. column: \(axJoined)")
+            }
+        }
     }
 
     func testGamePageShowsPendingNoticeOnlyBeforeKickoffForProjectedLeagues() throws {

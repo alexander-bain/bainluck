@@ -654,6 +654,7 @@ struct EventCardView: View {
             commenceTime: event.commenceTime?.asDate,
             sportKey: event.sport,
             odds: event.currentOdds,
+            winProbabilitySources: event.winProbabilitySources,
             hasAdmittedProjection: scheduledProjection12616 != nil
         )
     }

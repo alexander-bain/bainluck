@@ -413,12 +413,6 @@ struct DiscoverCompactSingleGameCard190CView<ProjectionLines: View, FooterRow: V
                 if model.headers.pregame != nil {
                     let isProjColumn = model.headers.pregame == "Proj."
                     let preText = row.pregameText ?? ""
-                    let preSpoken: String = {
-                        if isProjColumn && preText == absentProbabilityMarker {
-                            return "No projected final yet"
-                        }
-                        return spokenProbabilityText(preText)
-                    }()
                     Text(preText)
                         .font(HeadlineStyleTable199.secondNumbers(
                             .card,
@@ -431,7 +425,7 @@ struct DiscoverCompactSingleGameCard190CView<ProjectionLines: View, FooterRow: V
                         .frame(width: effectivePregameWidth, alignment: .trailing)
                         .padding(.leading, model.headers.score != nil ? scoreToPregameGutter : 0)
                         .accessibilityHidden(preText.isEmpty)
-                        .accessibilityLabel(preSpoken)
+                        .accessibilityLabel(Self.pregameSpokenLabel190C(preText, isProjColumn: isProjColumn, isAccessibilityArm: false))
                 }
 
                 if model.headers.primary != nil {
@@ -506,11 +500,8 @@ struct DiscoverCompactSingleGameCard190CView<ProjectionLines: View, FooterRow: V
         }
         if model.headers.pregame != nil {
             let isProjColumn = model.headers.pregame == "Proj."
-            let preSpoken: String = row.pregameText.map { text in
-                if isProjColumn && text == absentProbabilityMarker {
-                    return "Projected No projected final yet"
-                }
-                return isProjColumn ? "Projected \(spokenProbabilityText(text))" : "Pregame \(spokenProbabilityText(text))"
+            let preSpoken = row.pregameText.map {
+                Self.pregameSpokenLabel190C($0, isProjColumn: isProjColumn, isAccessibilityArm: true)
             } ?? ""
             Text(row.pregameText ?? "")
                 .font(HeadlineStyleTable199.secondNumbers(
@@ -554,6 +545,20 @@ struct DiscoverCompactSingleGameCard190CView<ProjectionLines: View, FooterRow: V
         case .none:
             return ""
         }
+    }
+
+    nonisolated static func pregameSpokenLabel190C(
+        _ text: String,
+        isProjColumn: Bool,
+        isAccessibilityArm: Bool
+    ) -> String {
+        if isProjColumn && text == absentProbabilityMarker {
+            return "No projected final yet"
+        }
+        if isAccessibilityArm {
+            return isProjColumn ? "Projected \(spokenProbabilityText(text))" : "Pregame \(spokenProbabilityText(text))"
+        }
+        return spokenProbabilityText(text)
     }
 
     @ViewBuilder
