@@ -129,7 +129,8 @@ nonisolated struct LabelPlan: Codable, Sendable, Equatable {
 
     func validationMessage(for kinds: [LabelPlanOffer.Kind]) -> String? {
         func decimal(_ text: String) -> Bool {
-            text.range(of: #"\A(?:0|[1-9][0-9]*)(?:\.[0-9]+)?\z"#, options: .regularExpression) != nil
+            text.utf8.count <= 32 &&
+                text.range(of: #"\A(?:0|[1-9][0-9]{0,8})(?:\.[0-9]+)?\z"#, options: .regularExpression) != nil
         }
         guard !kinds.isEmpty, Set(rates.keys) == Set(kinds.map(\.key)), rates.values.allSatisfy(decimal) else {
             return "Enter a rate for every kind of card."
@@ -137,7 +138,7 @@ nonisolated struct LabelPlan: Codable, Sendable, Equatable {
         guard decimal(catchBonus) else { return "Enter the bonus for a good catch." }
         guard dailyCap.map(decimal) != false else { return "Enter a daily limit or leave it blank." }
         guard [minimumChecks, recentChecks].allSatisfy({
-            $0.range(of: #"\A[1-9][0-9]*\z"#, options: .regularExpression) != nil
+            $0.range(of: #"\A[1-9][0-9]{0,8}\z"#, options: .regularExpression) != nil
         }) else { return "Use positive whole numbers for the check counts." }
         func parts(_ text: String) -> (Int, String)? {
             guard decimal(text) else { return nil }

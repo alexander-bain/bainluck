@@ -48,9 +48,10 @@ struct LabelEarningStrip: View {
                 }
             } icon: {
                 Image(systemName: detail?.limitReached == true ? "exclamationmark.circle.fill" : "info.circle")
+                    .foregroundStyle(detail?.limitReached == true ? Color.orange : DS.textSecondaryReadable)
             }
             .font(.caption.weight(.semibold))
-            .foregroundStyle(detail?.limitReached == true ? Color.orange : DS.textSecondaryReadable)
+            .foregroundStyle(detail?.limitReached == true ? Color.primary : DS.textSecondaryReadable)
             .accessibilityIdentifier("label-earnings-status")
         }
         .font(.caption)
