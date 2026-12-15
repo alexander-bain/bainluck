@@ -921,28 +921,18 @@ async def get_finished_showdown_rounds_stats(
         num_cards = len(answers)
 
         finished_seats = [s for s in seats if len(s.guesses_json or ()) == num_cards]
-        score = _score_round_743a(cards, luck_guesses, finished_seats)
 
         competitors: dict[str, Sequence[int]] = {"pure_luck": luck_guesses}
         for s in finished_seats:
             competitors[str(int(s.seat_number))] = s.guesses_json
 
-        wins: dict[str, int] = {
-            str(int(r["seat_number"])): int(r["cards_won"])
-            for r in score["rankings"]
-        }
-        pure_luck_wins = 0
+        wins: dict[str, int] = {k: 0 for k in competitors}
         for idx, ans in enumerate(answers):
-            pl_err = abs(int(luck_guesses[idx]) - ans)
-            if not finished_seats:
-                pure_luck_wins += 1
-            else:
-                best_human_err = min(
-                    abs(int(s.guesses_json[idx]) - ans) for s in finished_seats
-                )
-                if pl_err <= best_human_err:
-                    pure_luck_wins += 1
-        wins["pure_luck"] = pure_luck_wins
+            errs = {k: abs(int(g[idx]) - ans) for k, g in competitors.items()}
+            best = min(errs.values())
+            for k, err in errs.items():
+                if err == best:
+                    wins[k] += 1
 
         misses: dict[str, list[int]] = {}
         miss_per_card: dict[str, float] = {}

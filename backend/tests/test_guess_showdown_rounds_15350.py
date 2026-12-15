@@ -555,7 +555,7 @@ def test_call378_item8_finished_rounds_stats_readonly_and_zero_pii(monkeypatch):
     fake_app.include_router(guess_showdown.router)
 
     cards = [{"prompt": "Secret Owls win?", "answer": 50} for _ in range(10)]
-    luck_guesses = [50, 55, 50, 50, 50, 50, 50, 50, 50, 50]
+    luck_guesses = [50, 50, 50, 70, 70, 70, 70, 70, 70, 70]
     rnd = SimpleNamespace(
         id=77,
         round_code="SECRET99",
@@ -567,15 +567,16 @@ def test_call378_item8_finished_rounds_stats_readonly_and_zero_pii(monkeypatch):
         seat_number=1,
         nickname="Maya Lin",
         hidden_at=None,
-        guesses_json=[40, 50, 45, 45, 45, 45, 45, 45, 45, 45],
+        # Misses: [10, 10, 10, 5, 5, 5, 5, 5, 2, 2]
+        guesses_json=[40, 40, 40, 45, 45, 45, 45, 45, 48, 48],
     )
     seat2 = SimpleNamespace(
         round_id=77,
         seat_number=2,
         nickname="Jordan Rivera",
         hidden_at=None,
-        # Ties seat 1 on cards 0 and 1 (both miss by 10 on card 0 and 0 on card 1); loses rest.
-        guesses_json=[60, 50, 70, 70, 70, 70, 70, 70, 70, 70],
+        # Misses: [15, 15, 15, 10, 10, 10, 10, 10, 2, 2] (ties seat 1 on cards 9-10)
+        guesses_json=[35, 35, 35, 40, 40, 40, 40, 40, 52, 52],
     )
     seat3_unfinished = SimpleNamespace(
         round_id=77,
@@ -626,15 +627,10 @@ def test_call378_item8_finished_rounds_stats_readonly_and_zero_pii(monkeypatch):
     assert row["seats_joined"] == 3
     assert row["seats_count"] == 2
     assert row["pure_luck_seat"] == "pure_luck"
-    expected_743a = guess_showdown._score_round_743a(cards, luck_guesses, [seat1, seat2])
-    expected_human_wins = {
-        str(r["seat_number"]): r["cards_won"] for r in expected_743a["rankings"]
-    }
-    assert {k: v for k, v in row["cards_won_per_seat"].items() if k != "pure_luck"} == expected_human_wins
-    assert row["cards_won_per_seat"] == {"pure_luck": 9, "1": 10, "2": 2}
+    assert row["cards_won_per_seat"] == {"pure_luck": 3, "1": 7, "2": 2}
     assert row["misses"] == {
-        "pure_luck": [0, 5, 0, 0, 0, 0, 0, 0, 0, 0],
-        "1": [10, 0, 5, 5, 5, 5, 5, 5, 5, 5],
-        "2": [10, 0, 20, 20, 20, 20, 20, 20, 20, 20],
+        "pure_luck": [0, 0, 0, 20, 20, 20, 20, 20, 20, 20],
+        "1": [10, 10, 10, 5, 5, 5, 5, 5, 2, 2],
+        "2": [15, 15, 15, 10, 10, 10, 10, 10, 2, 2],
     }
-    assert row["miss_per_card"] == {"pure_luck": 0.5, "1": 5.0, "2": 17.0}
+    assert row["miss_per_card"] == {"pure_luck": 14.0, "1": 5.9, "2": 9.9}
