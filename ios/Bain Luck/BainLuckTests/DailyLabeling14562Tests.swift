@@ -1939,6 +1939,7 @@ final class DailyLabeling14562Tests: XCTestCase {
             case ("grouping_judge", "no"): return "neither"
             case ("keep_fix_drop", "keep"): return "shareable"
             case ("keep_fix_drop", "fix"): return "interesting"
+            case ("keep_fix_drop", "dull"): return "dull"
             case ("keep_fix_drop", "drop"): return "neither"
             case ("compare_pair", "a"): return "shareable"
             case ("compare_pair", "tie"): return "interesting"
