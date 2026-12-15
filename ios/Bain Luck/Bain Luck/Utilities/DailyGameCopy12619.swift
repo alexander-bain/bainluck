@@ -409,7 +409,7 @@ enum DailyGameCopy12619 {
 
     // MARK: - Group Board Name Prompt & Actions (`654: B` + `#15024` promise 2)
     static let boardNameSheetTitle = "Choose your board name"
-    static let boardNameSheetBody = "Your name and score show on today's board."
+    static let boardNameSheetBody = "Your name and score show on today's board. Up to 12 characters."
     static let boardNameFieldPlaceholder = "Your name"
     static let boardNameCancelCTA = "Cancel"
     static let boardAddMyScoreCTA = "Add my score"
@@ -525,7 +525,7 @@ enum DailyGameCopy12619 {
 
     // MARK: - Name Asked at Send (`#15642` Slice 4, Call 312 item 2)
     static let sendNameHeading = "What should we call you?"
-    static let sendNameBody = "Your name and score show on today's board."
+    static let sendNameBody = "Your friend sees this on the invite. Your name and score show on today's board."
     static let sendNamePlaceholder = "Your name"
     static let sendNameSaveCTA = "Save and send"
     static let sendNameSkipCTA = "Skip"

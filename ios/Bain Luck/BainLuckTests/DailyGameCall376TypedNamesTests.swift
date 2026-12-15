@@ -8,7 +8,7 @@ import UIKit
 #endif
 
 /// Guards Call 376 (#15642): the public board request carries `typed_names=true`,
-/// both Daily board name boxes display `"Your name and score show on today's board."`,
+/// both Daily board name prompts carry their required notices,
 /// and typed-name public board rows expose Report/Block while excluding blocked names.
 @MainActor
 final class DailyGameCall376TypedNamesTests: XCTestCase {
@@ -152,9 +152,10 @@ final class DailyGameCall376TypedNamesTests: XCTestCase {
     }
 
     func testNameBoxCopySaysNameAndScoreShowOnTodaysBoardCall376() throws {
-        let expected = "Your name and score show on today's board."
-        XCTAssertEqual(DailyGameCopy12619.sendNameBody, expected)
-        XCTAssertEqual(DailyGameCopy12619.boardNameSheetBody, expected)
+        let expectedSend = "Your friend sees this on the invite. Your name and score show on today's board."
+        let expectedSheet = "Your name and score show on today's board. Up to 12 characters."
+        XCTAssertEqual(DailyGameCopy12619.sendNameBody, expectedSend)
+        XCTAssertEqual(DailyGameCopy12619.boardNameSheetBody, expectedSheet)
         for str in [DailyGameCopy12619.sendNameBody, DailyGameCopy12619.boardNameSheetBody] {
             XCTAssertFalse(str.contains("\u{2014}") || str.contains("\u{2013}") || str.contains("--"))
             let lower = str.lowercased()
@@ -178,11 +179,11 @@ final class DailyGameCall376TypedNamesTests: XCTestCase {
                 .padding(16)
                 .background(DS.surface),
                 dynamicType: size,
-                height: size.isAccessibilitySize ? 460 : 280,
+                height: size.isAccessibilitySize ? 460 : 300,
                 fileName: name
             )
             let joined = rendered.strings.joined(separator: " | ")
-            XCTAssertTrue(joined.contains(expected), "Rendered send-name box (\(name)) missing expected notice: \(joined)")
+            XCTAssertTrue(joined.contains(expectedSend), "Rendered send-name box (\(name)) missing expected notice: \(joined)")
         }
         #endif
     }
