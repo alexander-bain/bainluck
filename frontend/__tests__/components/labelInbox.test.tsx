@@ -736,6 +736,72 @@ test("personal progress shows verification, misses, and unpaid work without assu
   expect(host.textContent).not.toContain("Record as paid");
 });
 
+test.each(["visibility", "history"])("returning by %s refreshes a helper's balance without a write", async (kind) => {
+  const before = { ...helper, settlement_id: null };
+  const cleared = sample("");
+  const after = {
+    ...before, earnings: { ...before.earnings, unpaid: cleared, since_payment: cleared },
+  };
+  read.mockResolvedValueOnce({ personal: before, helpers: [] })
+    .mockResolvedValueOnce({ personal: after, helpers: [] })
+    .mockRejectedValue(new Error("offline"));
+  await act(async () => root.render(<LabelProgress expanded />));
+  const heading = () => host.querySelector("summary")?.textContent;
+  expect(heading()).toContain(payment);
+  const visibility = jest.spyOn(document, "visibilityState", "get");
+  const returnToInbox = async () => {
+    visibility.mockReturnValue("hidden");
+    await act(async () => {
+      if (kind === "history") window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+      else document.dispatchEvent(new Event("visibilitychange"));
+    });
+    visibility.mockReturnValue("visible");
+    await act(async () => {
+      if (kind === "history") window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+  };
+  await returnToInbox();
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(heading()).not.toContain(payment);
+  expect(heading()).toContain(new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" })
+    .format(cleared.cents / 100));
+  expect(host.textContent).not.toContain("Record as paid");
+  await returnToInbox();
+  expect(host.textContent).toContain("Progress unavailable");
+  expect(heading()).toBeUndefined();
+  expect(write).not.toHaveBeenCalled();
+});
+
+test("returning to the owner tab preserves a confirmation and never records it", async () => {
+  mockAccess = "owner";
+  read.mockResolvedValue(progress);
+  await act(async () => root.render(<LabelProgress expanded />));
+  await click("Record as paid");
+  await act(async () => {
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+  });
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(button("Yes, record payment")).toBeTruthy();
+  expect(write).not.toHaveBeenCalled();
+});
+
+test("a flag update can coexist with no results from assigned work", async () => {
+  read.mockImplementation(async (path: string) => {
+    if (path.endsWith("/progress")) return { personal: { ...review, effects: [] }, helpers: [] };
+    if (path === batchesPath(true)) return { batches: [meta], flagged_changes: [
+      { title: "Rain at the harbor", day: "2024-02-29", action: "fix", change: "changed" },
+    ] };
+    throw Error("Unexpected read");
+  });
+  await act(async () => root.render(<LabelPage />));
+  expect(host.textContent).toContain("The card changed later.");
+  expect(host.textContent).toContain("No changes to report from assigned reviews yet.");
+  expect(host.textContent).not.toContain("No changes to report yet.");
+  expect(write).not.toHaveBeenCalled();
+});
+
 test("a real zero is distinct from unknown and empty history", async () => {
   const personal = {
     ...review, facts: { correct: 0, total: 2 }, consistency: { correct: 0, total: 0 },
