@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+
+import pytest
 
 from app.routes.events import _dedupe_team_name_lookup, _format_event, _format_team_data
 from app.routes.teams import _format_event_brief
+from app.utils.hero_probability import resolve_hero
+from app.utils.settled_hero import apply_settled_current_odds
 from app.utils.unified_game_read import UnifiedGameRead
 
 
-def test_team_brief_matches_feed_event_fields_15829() -> None:
+@pytest.mark.parametrize("game_state", ["scheduled", "live", "finished"])
+def test_team_brief_matches_feed_event_fields_15829(game_state: str) -> None:
     """Brief and feed event built from the same made-up game agree on card fields."""
     sport = SimpleNamespace(key="basketball_nba", name="NBA")
     home_team = SimpleNamespace(
@@ -51,6 +56,27 @@ def test_team_brief_matches_feed_event_fields_15829() -> None:
         abbreviation="RHK",
         standings_data=None,
     )
+
+    now = datetime.now(timezone.utc)
+    if game_state == "scheduled":
+        commence_time = now + timedelta(hours=4)
+        completed_at = None
+        status = "scheduled"
+        home_score, away_score = None, None
+        period, game_clock = None, None
+    elif game_state == "live":
+        commence_time = now - timedelta(hours=1)
+        completed_at = None
+        status = "in_progress"
+        home_score, away_score = 84, 79
+        period, game_clock = "3", "4:18"
+    else:
+        commence_time = now - timedelta(hours=5)
+        completed_at = now - timedelta(hours=2)
+        status = "completed"
+        home_score, away_score = 112, 101
+        period, game_clock = "4", "0:00"
+
     event = SimpleNamespace(
         id=55501,
         external_id="ext-55501",
@@ -61,14 +87,14 @@ def test_team_brief_matches_feed_event_fields_15829() -> None:
         away_team_id=20,
         home_team_name="Harbor Owls",
         away_team_name="Riverton Hawks",
-        home_score=84,
-        away_score=79,
-        status="in_progress",
-        commence_time=datetime(2025, 1, 15, 23, 0, tzinfo=timezone.utc),
-        completed_at=None,
+        home_score=home_score,
+        away_score=away_score,
+        status=status,
+        commence_time=commence_time,
+        completed_at=completed_at,
         espn_id="401700001",
-        period="3",
-        game_clock="4:18",
+        period=period,
+        game_clock=game_clock,
         broadcast_info="ESPN",
         espn_win_prob_home=0.64,
         win_probability_sources={"espn": {"value": 0.64}, "betting": {"value": 0.61}},
@@ -126,7 +152,15 @@ def test_team_brief_matches_feed_event_fields_15829() -> None:
         event,
         team_lookup=team_lookup,
     )
-    feed_event["current_odds"] = dict(odds_data)
+    feed_odds = dict(odds_data)
+    if game_state == "finished":
+        feed_odds = apply_settled_current_odds(
+            feed_odds,
+            resolve_hero(event),
+            sport_key="basketball_nba",
+            include_rendered=True,
+        )
+    feed_event["current_odds"] = feed_odds
 
     assert brief["current_odds"] == feed_event["current_odds"]
     assert brief["espn"] == feed_event["espn"]

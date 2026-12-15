@@ -1111,7 +1111,7 @@ async def _folded_briefs(
             ).scalars().all()
             teams_by_id = {int(t.id): t for t in team_rows}
         except Exception:
-            logger.debug("team page: batch team lookup failed", exc_info=True)
+            logger.warning("GET /api/teams/{slug}: batch team lookup failed", exc_info=True)
 
     return [
         [
@@ -1213,6 +1213,7 @@ def _format_event_brief(
     from app.utils.source_mark import headline_source_marks
 
     _bk_count = None
+    _uc = None
     if unified_read is not None:
         from app.utils.unified_game_read import resolve_unified_card_chance
 
@@ -1349,6 +1350,7 @@ def _format_event_brief(
     )
     from app.utils.card_projected_pair import withhold_live_projected_score
     from app.utils.game_state import normalize_live_game_state
+    from app.utils.hero_probability import resolve_hero
     from app.utils.settled_hero import apply_settled_current_odds
 
     espn_data: dict[str, Any] = {}
@@ -1385,7 +1387,13 @@ def _format_event_brief(
         if sportsbooks_sitting_out_live_blend(event, status):
             withhold_live_projected_score(current_odds)
         if is_finished_status(status):
-            current_odds = apply_settled_current_odds(current_odds, sport_key=sport_key)
+            _settled_hero = _uc.hero if _uc is not None else resolve_hero(event)
+            current_odds = apply_settled_current_odds(
+                current_odds,
+                _settled_hero,
+                sport_key=sport_key,
+                include_rendered=True,
+            )
 
     tmap = teams_by_id or {}
     home_team_obj = tmap.get(getattr(event, "home_team_id", None))
