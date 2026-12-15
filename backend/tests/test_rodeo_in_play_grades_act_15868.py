@@ -978,9 +978,14 @@ async def test_rodeo_grade_floor_topic_limit_and_drops_below_floor(rodeo_in_play
         status_2 = next(
             r["display_value"] for r in by_key["rodeo:srv-2"]["card"]["preview_rows"] if r["label"] == "Card status"
         )
-        assert status_1 == "In play · Waiting behind 60/10 floor (Dull) · machine"
-        assert status_5 == "In play · Waiting behind 60/10 floor (Fix) · machine"
-        assert status_2 == "In play · machine"
+        assert status_1 == "In play · your Dull is saved"
+        assert status_5 == "In play · your Fix is saved"
+        assert status_2 == "In play"
+        assert (
+            by_key["rodeo:srv-1"]["card"]["footer_note"]
+            == "Card srv-1 (machine) · Rodeo keeps at least 60 cards in play and 10 in each topic, so this card stays until more are added."
+        )
+        assert by_key["rodeo:srv-2"]["card"]["footer_note"] == "Card srv-2 (machine)"
 
         # Route with include_completed=true surfaces that waiting status to the owner too.
         async with httpx.AsyncClient(
@@ -997,9 +1002,9 @@ async def test_rodeo_grade_floor_topic_limit_and_drops_below_floor(rodeo_in_play
         route_status_1 = next(
             r["display_value"] for r in route_items["rodeo:srv-1"]["card"]["preview_rows"] if r["label"] == "Card status"
         )
-        assert route_status_1 == "In play · Waiting behind 60/10 floor (Dull) · machine"
+        assert route_status_1 == "In play · your Dull is saved"
 
-        # With include_grade_retired=True, waiting cards keep waiting text while retired Drop cards read Retired.
+        # With include_grade_retired=True, waiting cards keep saved text while retired cards read Out of play.
         spec_all = await load_rodeo_in_play_spec(async_s, now_utc=now, include_grade_retired=True)
         all_by_key = {it["item_key"]: it for it in spec_all["real_items"]}
         all_status_1 = next(
@@ -1008,5 +1013,72 @@ async def test_rodeo_grade_floor_topic_limit_and_drops_below_floor(rodeo_in_play
         all_status_9 = next(
             r["display_value"] for r in all_by_key["rodeo:srv-9"]["card"]["preview_rows"] if r["label"] == "Card status"
         )
-        assert all_status_1 == "In play · Waiting behind 60/10 floor (Dull) · machine"
-        assert all_status_9 == "Retired (Drop) · machine"
+        assert all_status_1 == "In play · your Dull is saved"
+        assert all_status_9 == "Out of play · you chose Drop"
+
+
+def test_rodeo_in_play_status_and_footer_copy_avoid_jargon():
+    """Pin all three Card status strings, waiting footer, and choice wording (#15897)."""
+    from app.utils.guess_rodeo_bank import RODEO_MIN_LIVE_CARDS, RODEO_MIN_PER_TOPIC
+    from app.utils.rodeo_in_play_label_batch import (
+        RODEO_IN_PLAY_CHOICES,
+        RODEO_IN_PLAY_INSTRUCTIONS,
+        RODEO_IN_PLAY_INTRO,
+        RODEO_IN_PLAY_USED_FOR,
+        _item_from_served_rodeo_card,
+    )
+
+    sample = {
+        "card_id": 42,
+        "id": "srv-42",
+        "version": 2,
+        "source": "machine",
+        "topic": "Sports",
+        "prompt": "Will Harbor City win more than 9 games?",
+        "sub": "Regular season total.",
+        "answer": 55,
+    }
+    in_play = _item_from_served_rodeo_card(sample)
+    waiting_dull = _item_from_served_rodeo_card(sample, waiting_reason="dull")
+    waiting_fix = _item_from_served_rodeo_card(sample, waiting_reason="fix")
+    retired_dull = _item_from_served_rodeo_card(sample, retired_reason="dull")
+    retired_fix = _item_from_served_rodeo_card(sample, retired_reason="fix")
+    retired_drop = _item_from_served_rodeo_card(sample, retired_reason="drop")
+
+    def _status(it):
+        return next(r["display_value"] for r in it["card"]["preview_rows"] if r["label"] == "Card status")
+
+    assert _status(in_play) == "In play"
+    assert _status(waiting_dull) == "In play · your Dull is saved"
+    assert _status(waiting_fix) == "In play · your Fix is saved"
+    assert _status(retired_dull) == "Out of play · you chose Dull"
+    assert _status(retired_fix) == "Out of play · you chose Fix"
+    assert _status(retired_drop) == "Out of play · you chose Drop"
+
+    expected_footer_sentence = (
+        f"Rodeo keeps at least {RODEO_MIN_LIVE_CARDS} cards in play "
+        f"and {RODEO_MIN_PER_TOPIC} in each topic, so this card stays until more are added."
+    )
+    assert in_play["card"]["footer_note"] == "Card srv-42 v2 (machine)"
+    assert retired_drop["card"]["footer_note"] == "Card srv-42 v2 (machine)"
+    assert waiting_dull["card"]["footer_note"] == f"Card srv-42 v2 (machine) · {expected_footer_sentence}"
+    assert waiting_fix["card"]["footer_note"] == f"Card srv-42 v2 (machine) · {expected_footer_sentence}"
+
+    # Neither internal jargon ("floor", "60/10") nor raw version tokens sneak back into status/copy.
+    assert "floor" not in RODEO_IN_PLAY_USED_FOR.lower()
+    assert "floor" not in RODEO_IN_PLAY_INTRO.lower()
+    for line in RODEO_IN_PLAY_INSTRUCTIONS:
+        assert "floor" not in line.lower()
+    for ch in RODEO_IN_PLAY_CHOICES:
+        assert "floor" not in ch["hint"].lower()
+    for it in (in_play, waiting_dull, waiting_fix, retired_dull, retired_fix, retired_drop):
+        s_low = _status(it).lower()
+        assert "floor" not in s_low and "60/10" not in s_low and "machine" not in s_low and "v2" not in s_low
+        assert "floor" not in (it["card"]["footer_note"] or "").lower()
+        assert "60/10" not in (it["card"]["footer_note"] or "")
+
+    assert "takes it out of play once Rodeo has enough cards without it" in RODEO_IN_PLAY_USED_FOR or "take a card out of play once Rodeo has enough cards without it" in RODEO_IN_PLAY_USED_FOR
+    fix_choice = next(c for c in RODEO_IN_PLAY_CHOICES if c["value"] == "fix")
+    dull_choice = next(c for c in RODEO_IN_PLAY_CHOICES if c["value"] == "dull")
+    assert "takes it out of play once Rodeo has enough cards without it" in fix_choice["hint"]
+    assert "takes it out of play once Rodeo has enough cards without it" in dull_choice["hint"]

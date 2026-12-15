@@ -35,18 +35,19 @@ RODEO_IN_PLAY_QUESTION_KIND = "keep_fix_drop"
 RODEO_IN_PLAY_BATCH_TITLE = "Rodeo cards in play"
 RODEO_IN_PLAY_BATCH_SHORT_LABEL = "Rodeo in play"
 RODEO_IN_PLAY_USED_FOR = (
-    "Your answers change what stays in Rodeo: Drop, Dull, and Fix take a card out of play, "
-    "and Keep leaves it in. Fix notes go to the card writer review."
+    "Your answers change what stays in Rodeo: Drop takes a card out of play, Dull and Fix "
+    "take a card out of play once Rodeo has enough cards without it, and Keep leaves it in. "
+    "Fix notes go to the card writer review."
 )
 RODEO_IN_PLAY_INTRO = (
     "Cards players can be dealt in Rodeo right now. Judge each card on its own: "
-    "Keep leaves it in play, and Fix, Dull, or Drop takes it out of play "
-    "(Fix notes go to the card writer review)."
+    "Keep leaves it in play, Drop takes it out of play, and Fix or Dull takes it out of "
+    "play once Rodeo has enough cards without it (Fix notes go to the card writer review)."
 )
 RODEO_IN_PLAY_INSTRUCTIONS: tuple[str, ...] = (
     "Keep: Good as it is; leaves the card in play.",
-    "Fix: Good subject, wrong words. Takes the card out of play; say what to change in the note for the card writer.",
-    "Dull: Accurate, not fun or surprising enough to play; takes it out of play.",
+    "Fix: Good subject, wrong words. Takes it out of play once Rodeo has enough cards without it; say what to change in the note for the card writer.",
+    "Dull: Accurate, not fun or surprising enough to play; takes it out of play once Rodeo has enough cards without it.",
     "Drop: Wrong, broken, or not worth fixing; takes it out of play.",
 )
 RODEO_IN_PLAY_CHOICES: tuple[dict[str, str], ...] = (
@@ -54,12 +55,12 @@ RODEO_IN_PLAY_CHOICES: tuple[dict[str, str], ...] = (
     {
         "value": "fix",
         "label": "Fix",
-        "hint": "Good subject, wrong words; takes it out of play and logs your note.",
+        "hint": "Good subject, wrong words; takes it out of play once Rodeo has enough cards without it and logs your note.",
     },
     {
         "value": "dull",
         "label": "Dull",
-        "hint": "Not fun or surprising enough; takes it out of play.",
+        "hint": "Not fun or surprising enough; takes it out of play once Rodeo has enough cards without it.",
     },
     {"value": "drop", "label": "Drop", "hint": "Not worth fixing; takes it out of play."},
 )
@@ -72,22 +73,27 @@ def _is_missing_table_error(exc: Exception) -> bool:
 
 
 def _card_status_display(
-    source_word: str,
-    ver_tag: str,
     *,
     waiting_reason: str | None = None,
     retired_reason: str | None = None,
 ) -> str:
     if waiting_reason in ("dull", "fix"):
         grade_word = "Dull" if waiting_reason == "dull" else "Fix"
-        return (
-            f"In play · Waiting behind {RODEO_MIN_LIVE_CARDS}/{RODEO_MIN_PER_TOPIC} "
-            f"floor ({grade_word}) · {source_word}{ver_tag}"
-        )
+        return f"In play · your {grade_word} is saved"
     if retired_reason in ("drop", "dull", "fix"):
         grade_word = retired_reason.capitalize()
-        return f"Retired ({grade_word}) · {source_word}{ver_tag}"
-    return f"In play · {source_word}{ver_tag}"
+        return f"Out of play · you chose {grade_word}"
+    return "In play"
+
+
+def _waiting_footer_note(card_slug: str, ver_tag: str, source_word: str, *, waiting_reason: str | None) -> str:
+    base = f"Card {card_slug}{ver_tag} ({source_word})"
+    if waiting_reason in ("dull", "fix"):
+        return (
+            f"{base} · Rodeo keeps at least {RODEO_MIN_LIVE_CARDS} cards in play "
+            f"and {RODEO_MIN_PER_TOPIC} in each topic, so this card stays until more are added."
+        )
+    return base
 
 
 def _item_from_served_rodeo_card(
@@ -122,8 +128,6 @@ def _item_from_served_rodeo_card(
             "label": "Card status",
             "percent": None,
             "display_value": _card_status_display(
-                source_word,
-                ver_tag,
                 waiting_reason=waiting_reason,
                 retired_reason=retired_reason,
             ),
@@ -137,7 +141,12 @@ def _item_from_served_rodeo_card(
         prompt_text=prompt,
         sub_text=clean_sub,
         preview_rows=preview_rows,
-        footer_note=f"Card {card_slug}{ver_tag} ({source_word})",
+        footer_note=_waiting_footer_note(
+            card_slug,
+            ver_tag,
+            source_word,
+            waiting_reason=waiting_reason,
+        ),
         source=f"guess_rodeo:{source}",
         issue_context=f"rodeo_id={card_slug}",
         market_ids=[int(market_id)] if market_id is not None else (),
