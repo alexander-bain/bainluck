@@ -26,6 +26,7 @@ from app.models.models import FuturesOutcome, GuessDailyEdition, GuessRodeoCard
 from app.utils.daily_label_set import is_placeholder_card_text, item_lacks_card_words
 from app.utils.graded_card import rendered_percent as site_rendered_percent
 from app.utils.guess_daily import PT_TZ, _is_draft_edition
+from app.utils.guess_rodeo_bank import rodeo_card_item_key
 from app.utils.owner_card_ratings import is_owner_rated_statement
 from app.utils.outside_test_set import KEEP_FIX_DROP_CHOICES, KEEP_FIX_DROP_INSTRUCTIONS
 
@@ -81,13 +82,6 @@ def _clamp_item_key(raw: str) -> str:
 
 
 _RODEO_ITEM_KEY_RE = re.compile(r"^rodeo:srv-(\d+)(?::v(\d+))?$")
-
-
-def rodeo_card_item_key(card_id: int, version: int = 1) -> str:
-    """Return ``rodeo:srv-<id>`` at version 1 or ``rodeo:srv-<id>:v<n>`` for ``version >= 2``."""
-    ver = max(1, int(version or 1))
-    suffix = f":v{ver}" if ver >= 2 else ""
-    return _clamp_item_key(f"rodeo:srv-{int(card_id)}{suffix}")
 
 
 def parse_rodeo_item_key(raw: str) -> tuple[int, int | None] | None:

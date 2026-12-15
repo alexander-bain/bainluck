@@ -1220,7 +1220,7 @@ async def test_call372_current_version_key_survives_sweep_updated_at_move_714(ga
                 GuessRodeoCard(
                     id=715,
                     card_kind="single_outcome",
-                    market_id=8001,
+                    market_id=8003,
                     outcome_id=9015,
                     card_key="rodeo:715",
                     prompt="Fictional Coastal Bridge tolls drop before 2028",
