@@ -687,10 +687,16 @@ async def test_player_props_and_props_script_tiebreak_deterministically_across_t
             if "FROM futures_markets" in s:
                 captured_sql.append(s)
                 rows = list(reversed(markets_asc)) if reverse_scan else list(markets_asc)
+                if "ORDER BY futures_markets.id ASC" in s:
+                    rows.sort(key=lambda m: m.id)
                 return _mock_result(rows=rows)
             if "FROM futures_outcomes" in s:
                 captured_sql.append(s)
                 rows = list(reversed(outcomes_raw)) if reverse_scan else list(outcomes_raw)
+                if "ORDER BY futures_outcomes.current_probability DESC NULLS LAST, futures_outcomes.id ASC" in s:
+                    rows.sort(key=lambda o: (-o.current_probability, o.id))
+                elif "ORDER BY futures_outcomes.current_probability DESC NULLS LAST" in s:
+                    rows.sort(key=lambda o: -o.current_probability)
                 return _mock_result(rows=rows)
             if "FROM teams" in s:
                 return _mock_result(all_rows=[])

@@ -29335,18 +29335,6 @@ def _stable_int_id(value: Any) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
-def _game_market_outcome_sort_key(outcome: Any) -> tuple[int, float, int]:
-    """Order outcomes by current_probability DESC NULLS LAST with id ASC tiebreak."""
-    raw = getattr(outcome, "current_probability", None)
-    oid = _stable_int_id(getattr(outcome, "id", None))
-    if isinstance(raw, bool) or raw is None:
-        return (1, 0.0, oid)
-    try:
-        return (0, -float(raw), oid)
-    except (TypeError, ValueError):
-        return (1, 0.0, oid)
-
-
 def _prop_row_tie_id(row: dict[str, Any]) -> tuple[int, int]:
     """Deterministic `(market_id, first_outcome_id)` tiebreak for prop rows (#14341)."""
     oids = row.get("contributor_outcome_ids") or ()
@@ -29472,10 +29460,7 @@ async def _build_game_markets(
         .order_by(FuturesMarket.id.asc())
     )
     market_result = await db.execute(linked_query)
-    markets = sorted(
-        market_result.scalars().all(),
-        key=lambda m: _stable_int_id(getattr(m, "id", None)),
-    )
+    markets = list(market_result.scalars().all())
 
     # Defense-in-depth against foreign-prop mislinks: the linked query trusts
     # event_id, but a matching-pass gap can set it to a DIFFERENT game's event
@@ -29594,10 +29579,7 @@ async def _build_game_markets(
                     )
                     .order_by(FuturesMarket.id.asc())
                 )
-                for sub in sorted(
-                    poly_sub_result.scalars().all(),
-                    key=lambda m: _stable_int_id(getattr(m, "id", None)),
-                ):
+                for sub in poly_sub_result.scalars().all():
                     if sub.id not in existing_ids:
                         markets.append(sub)
                         existing_ids.add(sub.id)
@@ -29633,10 +29615,7 @@ async def _build_game_markets(
                 if sport_key and sport_key.startswith("baseball_")
                 else set()
             )
-            for m in sorted(
-                unlinked_result.scalars().all(),
-                key=lambda m: _stable_int_id(getattr(m, "id", None)),
-            ):
+            for m in unlinked_result.scalars().all():
                 if m.id in linked_ids:
                     continue
                 # Extra safety: if the ticker encodes a game date, require it
@@ -29680,10 +29659,7 @@ async def _build_game_markets(
         .where(FuturesOutcome.market_id.in_(market_ids))
         .order_by(FuturesOutcome.current_probability.desc().nullslast(), FuturesOutcome.id.asc())
     )
-    outcomes = sorted(
-        outcomes_result.scalars().all(),
-        key=_game_market_outcome_sort_key,
-    )
+    outcomes = outcomes_result.scalars().all()
 
     # 4b. WHEN each of those prices was last actually OBSERVED (#4970 / D132).
     #
