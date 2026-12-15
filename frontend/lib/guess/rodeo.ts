@@ -15,7 +15,32 @@
 // off (`engine.ts`), so it pays nothing past 20. "Safe" here is "would have
 // scored in the daily game": one idea, two games.
 
+import { isPlaceholderCardText } from "../text/noWordsRule";
 import { COIN_NAME } from "./engine";
+
+/** True when a card's title (`prompt`) holds real words under the Call 378 rule. */
+export function hasRodeoCardWords(card: Pick<RodeoCard, "prompt"> | null | undefined): boolean {
+  return Boolean(card && !isPlaceholderCardText(card.prompt));
+}
+
+/** Blank a card's second line when it fails the no-words rule; preserve clean text otherwise. */
+export function cleanRodeoCardSub(sub: unknown): string {
+  const text = typeof sub === "string" ? sub.trim() : "";
+  return isPlaceholderCardText(text) ? "" : text;
+}
+
+/** Keep unique cards whose title passes the no-words rule, blanking invalid second lines. */
+export function sanitizeRodeoBank(cards: readonly RodeoCard[]): RodeoCard[] {
+  const seen = new Set<string>();
+  const valid: RodeoCard[] = [];
+  for (const card of cards) {
+    if (!card || !card.id || seen.has(card.id) || !hasRodeoCardWords(card)) continue;
+    seen.add(card.id);
+    const cleanedSub = cleanRodeoCardSub(card.sub);
+    valid.push(cleanedSub === card.sub ? card : { ...card, sub: cleanedSub });
+  }
+  return valid;
+}
 
 /** How far off a guess may be and still keep the run going. Never tightens. */
 export const RODEO_WINDOW = 20;

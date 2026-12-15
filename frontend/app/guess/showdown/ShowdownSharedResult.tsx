@@ -198,7 +198,7 @@ export function ShowdownBoard({
         <colgroup>
           <col />
           {said && <col className="w-[56px] sm:w-20" />}
-          <col className="w-[48px] sm:w-16" />
+          <col className="w-[56px] sm:w-20" />
           {cardsRemain && <col className="w-[62px] sm:w-20" />}
           {showSecond && <col className="w-[62px] sm:w-20" />}
         </colgroup>
@@ -252,7 +252,7 @@ export function ShowdownBoard({
                   </td>
                 )}
                 <td className="py-1.5 pl-1 text-right font-bold whitespace-nowrap">
-                  {row.cardsWon}
+                  {row.cardsWon} won
                   {hasPlayedCards && (
                     <span className="block text-xs font-normal text-text-secondary whitespace-nowrap">
                       miss {row.totalMiss}
@@ -296,6 +296,45 @@ export function ShowdownBoard({
           })}
         </tbody>
       </table>
+      {hasPlayedCards && (
+        <p className="border-t border-surface-border pt-2 text-xs text-text-secondary" data-testid="showdown-miss-rule">
+          Smaller miss is better: closest wins each card, and lower total miss breaks ties.
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** Build unsmoothed per-seat win-chance series starting before card 1 through every played card. */
+export function buildShowdownChanceSeries(history: number[][], seats: Seat[]): ChartSeries[] {
+  if (history.length <= 1 || seats.length === 0) return [];
+  const ordered = standingsByCards(seats);
+  return ordered.map((row) => {
+    const seat = seats[row.seat];
+    return {
+      name: seat.name,
+      values: history.map((snap) => snap[row.seat] ?? 0),
+      color: seat.isLuck ? SHOWDOWN_HOUSE_LINE : SHOWDOWN_LINES[row.seat % SHOWDOWN_LINES.length],
+      dashed: seat.isLuck,
+    };
+  });
+}
+
+export function ShowdownChanceChart({ series }: { series: ChartSeries[] }) {
+  if (series.length === 0) return null;
+  const len = series[0].values.length;
+  return (
+    <div data-testid="showdown-end-chart">
+      <LineChart
+        title="Chance of winning, card by card"
+        note="Our estimate before card 1 and after each card."
+        series={series}
+        yMax={100}
+        yLabel={(v) => `${Math.round(v)}%`}
+        roundAt={0}
+        xTicks={len >= 11 ? [0, 5, len - 1] : undefined}
+        xLabel={(i) => (i === 0 ? "start" : `card ${i}`)}
+      />
     </div>
   );
 }
@@ -342,20 +381,10 @@ export function ShowdownSharedResult({
     });
   }, [round.round_code, round.share_path]);
 
-  const chanceSeries = useMemo<ChartSeries[]>(() => {
-    const perCard = history.slice(1);
-    if (perCard.length === 0) return [];
-    const ordered = standingsByCards(seats);
-    return ordered.map((row) => {
-      const seat = seats[row.seat];
-      return {
-        name: seat.name,
-        values: perCard.map((snap) => snap[row.seat] ?? 0),
-        color: seat.isLuck ? SHOWDOWN_HOUSE_LINE : SHOWDOWN_LINES[row.seat % SHOWDOWN_LINES.length],
-        dashed: seat.isLuck,
-      };
-    });
-  }, [history, seats]);
+  const chanceSeries = useMemo<ChartSeries[]>(
+    () => buildShowdownChanceSeries(history, seats),
+    [history, seats],
+  );
 
   const handleSendToFriend = useCallback(async () => {
     const canNativeShare =
@@ -577,24 +606,7 @@ export function ShowdownSharedResult({
         cardsRemain={false}
       />
 
-      {chanceSeries.length > 0 && (
-        <div data-testid="showdown-end-chart">
-          <LineChart
-            title="Chance of winning, card by card"
-            note="Our estimate after each card, from the cards played so far."
-            series={chanceSeries}
-            yMax={100}
-            yLabel={(v) => `${Math.round(v)}%`}
-            roundAt={0}
-            xTicks={
-              chanceSeries[0].values.length >= 10
-                ? [0, 4, chanceSeries[0].values.length - 1]
-                : undefined
-            }
-            xLabel={(i) => `card ${i + 1}`}
-          />
-        </div>
-      )}
+      <ShowdownChanceChart series={chanceSeries} />
 
       <div className={`${SHOWDOWN_PANEL} space-y-3`} data-testid="showdown-card-breakdown">
         <p className="text-sm font-black uppercase tracking-wide text-text-secondary">Card by card</p>
