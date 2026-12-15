@@ -340,7 +340,7 @@ def test_rodeo_card_batches_carry_no_discover_practice_examples() -> None:
 
 
 def test_rodeo_pair_part2_batch_is_blind_non_overlapping_and_script_flags_work(tmp_path) -> None:
-    """Call 364 Part 2 batch is blind, non-overlapping on item keys/schedule, and script handles dict spares."""
+    """Call 364 Part 2 batch is blind, non-overlapping on item keys/schedule, spaced >=12 apart, and discloses duplicates."""
     import sys
 
     assert "label-rodeo-pair-v2" in UNIFIED_LABEL_BATCHES
@@ -348,8 +348,11 @@ def test_rodeo_pair_part2_batch_is_blind_non_overlapping_and_script_flags_work(t
     assert spec["examples"] == []
     payload = build_batch_payload("label-rodeo-pair-v2")
     assert payload["examples"] == []
+    assert payload["intro"].startswith(
+        "Some markets appear twice with different wording, and each is graded on its own."
+    )
     items = payload["items"]
-    assert len(items) == 64
+    assert len(items) == 63
 
     serialized_items = json.dumps(items).lower()
     for term in _CARD_MODEL_LEAK_TERMS:
@@ -357,6 +360,7 @@ def test_rodeo_pair_part2_batch_is_blind_non_overlapping_and_script_flags_work(t
 
     p1_keys = {it["item_key"] for it in build_batch_payload("label-rodeo-pair-v1")["items"]}
     seen_keys = set()
+    pair_positions: dict[tuple[object, ...], list[int]] = {}
     for idx, it in enumerate(items, start=1):
         assert it["position"] == idx
         assert it["item_key"].startswith("rh2h2-")
@@ -369,6 +373,16 @@ def test_rodeo_pair_part2_batch_is_blind_non_overlapping_and_script_flags_work(t
         assert card["headline"]
         assert card["title"]
         assert card["preview_rows"]
+        sig = (
+            card.get("footer_note"),
+            card.get("date_line"),
+            tuple((r.get("label"), r.get("display_value"), r.get("percent")) for r in card["preview_rows"]),
+        )
+        pair_positions.setdefault(sig, []).append(idx - 1)
+
+    for idxs in pair_positions.values():
+        for pos_a, pos_b in zip(idxs, idxs[1:]):
+            assert pos_b - pos_a >= 12
 
     scripts_dir = Path(__file__).resolve().parents[1] / "scripts"
     if str(scripts_dir) not in sys.path:
@@ -390,3 +404,37 @@ def test_rodeo_pair_part2_batch_is_blind_non_overlapping_and_script_flags_work(t
         encoding="utf-8",
     )
     assert h2h._scheduled_market_ids_from(sched_file, from_day="2025-02-01") == {111, 222}
+
+    # Repeated-market pairs built by _build_blind_batch_from_results respect min_pair_gap >= 12.
+    synthetic_results = []
+    for mid in range(1, 35):
+        writers: dict[str, dict[str, str]] = {
+            "current": {"status": "written", "prompt": f"Headline {mid} A", "sub": f"Sub {mid} A"}
+        }
+        if mid <= 20:
+            writers["challenger"] = {"status": "written", "prompt": f"Headline {mid} B", "sub": f"Sub {mid} B"}
+        synthetic_results.append(
+            {
+                "candidate": {
+                    "market_id": 900000 + mid,
+                    "rendered_percent": 40 + (mid % 20),
+                    "outcome_id": 800000 + mid,
+                    "name": f"Synthetic Question {mid}",
+                    "outcome_name": "Yes",
+                    "topic": "Sports",
+                    "resolution_date": "2025-02-01",
+                },
+                "writers": writers,
+            }
+        )
+    for test_seed in (1, 7, 42):
+        built_items, key_map, _ = h2h._build_blind_batch_from_results(
+            synthetic_results, seed=test_seed, min_pair_gap=12
+        )
+        pos_by_mid: dict[int, list[int]] = {}
+        for idx, it in enumerate(built_items):
+            mid = int(key_map[it["item_key"]]["market_id"])
+            pos_by_mid.setdefault(mid, []).append(idx)
+        for mid, idxs in pos_by_mid.items():
+            for pos_a, pos_b in zip(idxs, idxs[1:]):
+                assert pos_b - pos_a >= 12, f"market {mid} too close at {pos_a} and {pos_b} (seed={test_seed})"

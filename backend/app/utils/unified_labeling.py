@@ -1284,11 +1284,21 @@ def _load_rodeo_h2h_eval_items() -> list[dict[str, Any]]:
     return _load_rodeo_h2h_items(_RODEO_H2H_BATCH_PATH)
 
 
+_RODEO_DEFAULT_INTRO = (
+    "Decide if each Rodeo card is clear, accurate, and fun for players as-is, needs a wording fix, or should be dropped."
+)
+_RODEO_PART2_INTRO = (
+    "Some markets appear twice with different wording, and each is graded on its own. "
+    + _RODEO_DEFAULT_INTRO
+)
+
+
 def _register_rodeo_h2h_batch(
     *,
     batch_id: str,
     title: str,
     short_label: str,
+    intro: str = _RODEO_DEFAULT_INTRO,
     items: list[dict[str, Any]],
 ) -> None:
     """Register one owner-graded Rodeo keep/fix/drop batch without practice cards."""
@@ -1300,7 +1310,7 @@ def _register_rodeo_h2h_batch(
         "question_kind": "keep_fix_drop",
         "title": title,
         "short_label": short_label,
-        "intro": "Decide if each Rodeo card is clear, accurate, and fun for players as-is, needs a wording fix, or should be dropped.",
+        "intro": intro,
         "instructions": [
             "Keep: Good as it is.",
             "Fix: Good subject, wrong words. Say what to change in the note.",
@@ -1334,6 +1344,7 @@ _register_rodeo_h2h_batch(
     batch_id="label-rodeo-pair-v2",
     title="Rodeo card check (Part 2)",
     short_label="Rodeo Part 2",
+    intro=_RODEO_PART2_INTRO,
     items=_RODEO_H2H_PART2_ITEMS,
 )
 
