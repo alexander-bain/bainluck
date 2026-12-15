@@ -3996,6 +3996,29 @@ async def save_label_terms(
     return await cu_inbox_service.save_terms(db, request, _label_owner(request))
 
 
+@router.post("/label/plan")
+async def set_label_plan(
+    request: Request, response: Response, db: AsyncSession = Depends(get_db_rw)
+) -> dict[str, str]:
+    _label_owner(request)
+    response.headers["Cache-Control"] = "private, no-store"
+    return await cu_inbox_service.save_plan(db, request)
+
+
+class LabelCatch(BaseModel):
+    receipt: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+    model_config = {"extra": "forbid"}
+
+
+@router.post("/label/catch")
+async def accept_label_catch(
+    request: Request, response: Response, body: LabelCatch, db: AsyncSession = Depends(get_db_rw)
+) -> dict[str, str]:
+    response.headers["Cache-Control"] = "private, no-store"
+    return await cu_inbox_service.confirm_catch(db, _label_owner(request), body.receipt)
+
+
 @router.post("/label/paid")
 async def record_label_payment(
     request: Request, response: Response, body: LabelSettlement, db: AsyncSession = Depends(get_db_rw)
@@ -4082,6 +4105,18 @@ def _add_finished_check_scores(
             finished[(surface, batch_id)]["check_score"] = compute_check_score(
                 score_labeler_checks(answers, checks)
             )
+
+
+def _label_use(batch_id: str, kind: str) -> str:
+    if batch_id in {BATCH_GAME_CARDS_TRIAGE, "label-rodeo-pair-v1"}:
+        return "Your answers help writers find game cards that need clearer wording."
+    if batch_id == BATCH_OUTSIDE_TEST_100:
+        return "Your answers help us compare ways to show markets and group related stories."
+    if kind == "claim_truth":
+        return "Your checks help us spot claims that do not match the record."
+    if kind == "compare_pair":
+        return "Your choices show which version of a card is easier to understand."
+    return "Your answers help editors find Discover cards to fix or remove."
 
 
 @router.get("/label/batches")
@@ -4212,6 +4247,8 @@ async def list_unified_label_batches(
         extra_specs=extra_specs or None,
         allowed_categories=allowed_categories,
     )
+    for option in batches:
+        option.setdefault("used_for", _label_use(option["batch_id"], option["question_kind"]))
     if cu_inbox is True:
         if clean_grader and account_access_level(request) is not None:
             dynamic_specs = {spec["batch_id"]: spec for spec in extra_specs}
@@ -4311,6 +4348,7 @@ async def get_unified_label_batch(
         spec_override=spec_override,
         allowed_categories=allowed_categories,
     )
+    payload["used_for"] = _label_use(batch_id, spec["question_kind"])
     # Only summarize checks that this helper ALREADY answered (never reveal un-answered checks).
     answered_check_specs = {
         item["item_key"]: item
@@ -4405,19 +4443,19 @@ async def post_unified_label_answer(
         else bool(body.expert)
     )
 
-    db.add(
-        RankingGrade(
-            slate_id=body.batch_id,
-            surface=surface,
-            grader=grader,
-            expert=is_expert,
-            position=body.position,
-            item_key=body.item_key,
-            grade=encoded_grade,
-            note=(body.note or "").strip() or None,
-        )
+    grade = RankingGrade(
+        slate_id=body.batch_id,
+        surface=surface,
+        grader=grader,
+        expert=is_expert,
+        position=body.position,
+        item_key=body.item_key,
+        grade=encoded_grade,
+        note=(body.note or "").strip() or None,
     )
-    await db.commit()
+    credit = await cu_inbox_service.ordinary_credit(db, request, body, item, grade)
+    db.add(grade)
+    await cu_inbox_service.commit_answer(db)
 
     item_kinds = (
         {str(it["item_key"]): str(it.get("kind") or "") for it in mixed}
@@ -4464,6 +4502,7 @@ async def post_unified_label_answer(
         "grader": grader,
         "expert": is_expert,
         "check_feedback": check_feedback,
+        **credit,
         "check_score": running_score,
         "daily_streak": daily_streak,
     }
@@ -4545,6 +4584,7 @@ async def get_unified_label_summary(
         spec_override=spec_override,
         allowed_categories=allowed_categories,
     )
+    out["used_for"] = _label_use(batch_id, spec["question_kind"])
     out["daily_streak"] = (
         await _compute_helper_daily_streak(
             db,

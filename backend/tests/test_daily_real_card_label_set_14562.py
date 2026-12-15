@@ -129,7 +129,19 @@ def _setup_db(*, add_categories_column: bool = True):
     return sync_db, owner, helper_a, helper_b
 
 
+def _install_empty_label_store(monkeypatch):
+    """These SQLite fixtures have no durable PostgreSQL snapshots."""
+    from app.utils.durable_state import EnvelopeRead
+
+    async def missing(*args, **kwargs):
+        return EnvelopeRead("missing", "durable")
+
+    monkeypatch.setattr("app.services.cu_label_inbox.read_snapshot", missing)
+
+
 def _install_auth_and_db(monkeypatch, sync_db: Session, users_by_tok: dict[str, User]):
+    _install_empty_label_store(monkeypatch)
+
     async def _override_db():
         yield _AsyncSessionAdapter(sync_db)
 

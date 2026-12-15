@@ -1,19 +1,20 @@
-"""Owner-only draft settings in the helper's existing private inbox snapshot.
+"""Validate owner-entered settings without echoing private values.
 
-The route verifies the owner and disables caching. A revision selects a current
-helper from that owner's list. It never authorizes access by itself. Drafts do
-not set active terms, calculate credit or modify any prior work.
+Shared plans activate prospectively. Earlier per-account drafts cannot set
+a rate or change a credit. Revisions only detect stale edits.
 """
 
 from __future__ import annotations
 
 import json
 import re
+from datetime import date
 from decimal import Decimal
 
 from fastapi import HTTPException, Request
 
 from app.utils.durable_state import checksum_payload
+from app.utils.label_ledger import KINDS
 
 _FIELDS = {
     "rate",
@@ -57,7 +58,7 @@ def _unique(keys: list[tuple[str, object]]) -> dict:
     return data
 
 
-async def read_draft(request: Request) -> tuple[str, dict[str, str]]:
+async def read_draft(request: Request, *, shared: bool = False) -> tuple[str, dict]:
     # A body model would echo rejected inputs in FastAPI's validation response.
     mime = request.headers.get("content-type", "").partition(";")[0].strip().lower()
     try:
@@ -74,10 +75,67 @@ async def read_draft(request: Request) -> tuple[str, dict[str, str]]:
         revision = data["revision"]
         if not isinstance(revision, str) or not _REVISION.fullmatch(revision):
             raise ValueError
-        if not _valid(data["values"]):
+        validate = valid_plan if shared else _valid
+        if not validate(data["values"]):
             raise ValueError
         return revision, data["values"]
     except (ValueError, RecursionError):
         raise HTTPException(
-            422, "Check the draft settings.", headers=PRIVATE_HEADERS
+            422,
+            "Check the settings." if shared else "Check the draft settings.",
+            headers=PRIVATE_HEADERS,
         ) from None
+
+
+def valid_plan(values: object) -> bool:
+    """Validate a complete owner-entered schedule. No implicit rates or dates."""
+    if not isinstance(values, dict) or values.keys() != {
+        "rates",
+        "catch_bonus",
+        "daily_cap",
+        "minimum_checks",
+        "recent_checks",
+        "zero_percent",
+        "full_percent",
+        "start_day",
+    }:
+        return False
+    rates = values["rates"]
+    if not isinstance(rates, dict) or rates.keys() != KINDS.keys():
+        return False
+    amounts = [
+        *rates.values(),
+        values["catch_bonus"],
+        values["zero_percent"],
+        values["full_percent"],
+    ]
+    if values["daily_cap"] is not None:
+        amounts.append(values["daily_cap"])
+    if not all(
+        isinstance(x, str)
+        and len(x) <= 32
+        and _DECIMAL.fullmatch(x)
+        and len(x.partition(".")[0]) <= 9
+        for x in amounts
+    ):
+        return False
+    if not Decimal(values["zero_percent"]) < Decimal(values["full_percent"]) <= 100:
+        return False
+    for key in ("minimum_checks", "recent_checks"):
+        value = values[key]
+        if not isinstance(value, str) or not re.fullmatch(r"[1-9][0-9]{0,8}", value):
+            return False
+    try:
+        return (
+            date.fromisoformat(values["start_day"]).isoformat() == values["start_day"]
+        )
+    except (TypeError, ValueError):
+        return False
+
+
+def plan_editor(version: int | None, values: dict | None) -> dict:
+    return {
+        "revision": checksum_payload(["shared-label-terms", version, values]),
+        "kinds": [dict(key=key, label=label) for key, label in KINDS.items()],
+        "values": values,
+    }

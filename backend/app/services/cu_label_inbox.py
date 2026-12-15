@@ -1,7 +1,7 @@
 """Labeling inbox integration. One server-owned working document per assigned account.
 
 The same transaction stores the ordinary ranking grade and advances completion.
-Only owners can draft private settings. No client supplies an earned balance.
+Only owners can change shared settings. No client supplies an earned balance.
 """
 
 from __future__ import annotations
@@ -20,7 +20,9 @@ from app.services import cu_label_search_local as practice
 from app.services import cu_label_terms as terms
 from app.services.durable_snapshots import publish_cas_snapshot_in_txn, read_snapshot
 from app.utils import cu_label_inbox as inbox
+from app.utils import label_ledger as ledger
 from app.utils.durable_state import DurableEnvelope, generation_for
+from app.utils.label_batch_mixing import score_labeler_checks
 from app.utils.unified_labeling import build_batch_payload, summarize_batch_rows
 
 ROOT = inbox.ROOT
@@ -271,9 +273,33 @@ async def submit(
     except ValueError:
         # Keep private task validation details out of request error traces.
         raise HTTPException(422, "Check the answer or reload the assignment.") from None
+    extra = {}
+    task = book["active"]["items"][body.position - 1]["task"]
+    if not expert and practice.catalog(request) is None:
+        plan, _ = await read_plan(db, saving=True)
+        now = utc_now()
+        day = now.astimezone(inbox.PT).date()
+        if ledger.applicable(plan, day):
+            if new_grade is not None and value != "skip":
+                purpose = task["purpose"]
+                checked = purpose == "fact"
+                kind = "identity" if checked else purpose
+                correct = book["checks"][str(task["refs"][0])] if checked else None
+                ledger.record(
+                    book,
+                    identity=inbox.Exercise.model_validate(task).canonical_id(),
+                    kind=kind,
+                    correct=correct,
+                    now=now,
+                    plan=plan,
+                    elapsed_ms=body.elapsed_ms,
+                )
+            extra["earning_detail"] = ledger.summary(
+                book, uid, "You", day, False, current=plan
+            )["earning_detail"]
     if new_grade is not None:
         surface, grade = new_grade
-        await save(db, uid, book, version, now)
+        await save(db, uid, book, version, now, helper_only=not expert)
         db.add(
             RankingGrade(
                 slate_id=body.batch_id,
@@ -296,7 +322,6 @@ async def submit(
     if local:
         local.finish(uid, body.item_key)
     feedback = None
-    task = book["active"]["items"][body.position - 1]["task"]
     if task["purpose"] == "fact" and value != "skip":
         correct = book["checks"][str(task["refs"][0])]
         evidence = "supports" if task["expected"] == "true" else "contradicts"
@@ -310,6 +335,7 @@ async def submit(
         )
     return dict(
         check_feedback=feedback,
+        **extra,
         status="ok",
         batch_id=body.batch_id,
         surface=inbox.SURFACE,
@@ -341,20 +367,37 @@ async def report(
     today = utc_now().astimezone(inbox.PT).date()
     book, _ = await load(db, uid)
     personal = inbox.progress(book, uid, "You", today)
+    role = account_access_level(request)
+    local = practice.catalog(request) is not None
+    if role == "labeler" and not local:
+        plan, _ = await read_plan(db)
+        if book.get("work") or (not book["credits"] and ledger.applicable(plan, today)):
+            personal.update(
+                ledger.summary(book, uid, "You", today, False, current=plan)
+            )
     # Avoid reading other accounts at all on the personal screen. Local
     # practice also stays private when an older client omits the flag.
-    if personal_only or practice.catalog(request) is not None:
+    if personal_only or local:
         return dict(personal=personal, helpers=[])
     helpers = []
-    if account_access_level(request) == "owner":
+    extra = {}
+    if role == "owner":
+        plan, generation = await read_plan(db)
+        extra["plan_editor"] = terms.plan_editor(generation, plan)
         async for other, label in helper_accounts(db):
             if other == uid:
                 continue
             book, version = await load(db, other)
             summary = inbox.progress(book, other, label, today, can_record=True)
             summary["terms_editor"] = terms.editor(other, label, book, version)
+            if book.get("work") or (
+                not book["credits"] and ledger.applicable(plan, today)
+            ):
+                earned = ledger.summary(book, other, label, today, True, current=plan)
+                earned["catches"] = await _pending_notes(db, other, earned["catches"])
+                summary.update(earned)
             helpers.append(summary)
-    return dict(personal=personal, helpers=helpers)
+    return dict(personal=personal, helpers=helpers, **extra)
 
 
 async def save_terms(db: AsyncSession, request: Request, owner: int) -> dict:
@@ -405,12 +448,13 @@ async def record_paid(db: AsyncSession, owner: int, receipt: str) -> dict[str, s
             continue
         book, version = await load(db, uid)
         try:
-            changed = inbox.settle(book, uid, label, receipt, owner, now)
+            settle = ledger.settle if book.get("work") else inbox.settle
+            changed = settle(book, uid, label, receipt, owner, now)
         except ValueError:
             continue
         if changed:
             await save(db, uid, book, version, now, helper_only=True)
-            await db.commit()
+            await commit_answer(db)
         return {"status": "ok"}
     raise HTTPException(
         409, "Balance changed. Refresh and confirm the current balance."
@@ -495,3 +539,182 @@ async def review(db: AsyncSession, uid: int, *, offline_first=None) -> dict:
         lookup=learn.lookup_counts(book),
         played=learn.played_digest(book, now.astimezone(inbox.PT).date()),
     )
+
+
+_PLAN_KEY = "label-inbox:shared-terms"
+_PLAN_VERSION = "label-plan/v1"
+
+
+async def read_plan(
+    db: AsyncSession, *, writing: bool = False, saving: bool = False
+) -> tuple[dict | None, int | None]:
+    # Serialize plan changes with answers, including the first time an owner
+    # activates the schedule. Different helpers can still answer concurrently.
+    if writing or saving:
+        await db.execute(
+            select(User.id)
+            .where(User.access_level == "owner")
+            .order_by(User.id)
+            .with_for_update(read=not writing)
+        )
+    row = await read_snapshot(
+        db, _PLAN_KEY, expected_version=_PLAN_VERSION, max_age_s=float("inf")
+    )
+    if row.missing:
+        return None, None
+    if (
+        not row.ok
+        or row.envelope is None
+        or row.envelope.identity != _PLAN_KEY
+        or not terms.valid_plan(row.envelope.payload)
+    ):
+        raise HTTPException(
+            503, "Earnings settings are unavailable.", headers=terms.PRIVATE_HEADERS
+        )
+    return row.envelope.payload, row.generation
+
+
+async def save_plan(db: AsyncSession, request: Request) -> dict:
+    revision, values = await terms.read_draft(request, shared=True)
+    before, version = await read_plan(db, writing=True)
+    stale = HTTPException(
+        409, "Settings changed. Refresh and try again.", headers=terms.PRIVATE_HEADERS
+    )
+    if not hmac.compare_digest(
+        terms.plan_editor(version, before)["revision"], revision
+    ):
+        raise stale
+    now = utc_now()
+    envelope = DurableEnvelope.build(
+        identity=_PLAN_KEY,
+        schema_version=_PLAN_VERSION,
+        source="labeling",
+        generated_at=now,
+        generation=max(generation_for(now), (version or 0) + 1),
+        payload=values,
+    )
+    result = await publish_cas_snapshot_in_txn(
+        db, envelope, expected_generation=version
+    )
+    if result["status"] == "cas-miss":
+        raise stale
+    if result["status"] != "ok":
+        raise HTTPException(
+            503, "Could not save the settings.", headers=terms.PRIVATE_HEADERS
+        )
+    await commit_answer(db)
+    return {"status": "ok"}
+
+
+async def commit_answer(db: AsyncSession) -> None:
+    try:
+        await db.commit()
+    except Exception:
+        # Database exception text can contain private bound parameters.
+        raise HTTPException(
+            503, "Could not save. Refresh and try again.", headers=terms.PRIVATE_HEADERS
+        ) from None
+
+
+async def _pending_notes(db, uid, cards):
+    # Do not copy notes into a second store. Reuse the exact saved grade.
+    if not cards:
+        return []
+    rows = (
+        await db.execute(
+            select(RankingGrade.id, RankingGrade.note).where(
+                RankingGrade.grader == f"user:{uid}",
+                RankingGrade.expert.is_(False),
+                RankingGrade.id.in_([x["grade"] for x in cards]),
+            )
+        )
+    ).all()
+    notes = {key: text for key, text in rows if text and text.strip()}
+    return [
+        dict(
+            receipt=x["receipt"],
+            answer=x["answer"],
+            kind=x["kind"],
+            day=x["day"],
+            note=notes[x["grade"]],
+        )
+        for x in cards
+        if x["grade"] in notes
+    ]
+
+
+async def confirm_catch(db: AsyncSession, owner: int, receipt: str) -> dict:
+    async for uid, _ in helper_accounts(db):
+        if uid == owner:
+            continue
+        book, version = await load(db, uid)
+        now = utc_now()
+        try:
+            changed = ledger.confirm(book, uid, receipt, now)
+        except ValueError:
+            continue
+        if changed:
+            await save(db, uid, book, version, now, helper_only=True)
+            await commit_answer(db)
+        return {"status": "ok"}
+    raise HTTPException(409, "Review unavailable. Refresh the list.")
+
+
+async def ordinary_credit(db, request, body, item, grade) -> dict:
+    """Called only after validating the offered item. Both writes commit together."""
+    if (
+        account_access_level(request) != "labeler"
+        or practice.catalog(request) is not None
+    ):
+        return {}
+    uid = account(request)
+    plan, _ = await read_plan(db, saving=True)
+    now = utc_now()
+    today = now.astimezone(inbox.PT).date()
+    if not ledger.applicable(plan, today):
+        return {}
+    book, version = await load(db, uid)
+    prior = (
+        await db.execute(
+            select(RankingGrade.id)
+            .where(
+                RankingGrade.grader == grade.grader,
+                RankingGrade.slate_id == grade.slate_id,
+                RankingGrade.surface == grade.surface,
+                RankingGrade.item_key == grade.item_key,
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if prior is None:
+        answer = body.answer.strip().lower()
+        kind = ledger.BY_KIND.get(item.get("kind"))
+        if not kind:
+            raise HTTPException(409, "This review needs a rate before you can save.")
+        correct = None
+        if item.get("check_kind") in {"planted", "known_clean"}:
+            facts = score_labeler_checks({body.item_key: answer}, {body.item_key: item})
+            correct = bool(
+                facts["planted_caught"]
+                or (facts["known_clean_seen"] and not facts["false_alarms"])
+            )
+        # Preserve the original note on the grade, never in the earnings snapshot.
+        catch = None
+        if answer in {"fix", "drop"} and grade.note:
+            db.add(grade)
+            await db.flush()
+            catch = dict(grade=grade.id, answer=answer)
+        identity = inbox.fingerprint([grade.surface, grade.slate_id, grade.item_key])
+        if ledger.record(
+            book,
+            identity=identity,
+            kind=kind,
+            correct=correct,
+            now=now,
+            plan=plan,
+            elapsed_ms=body.elapsed_ms,
+            catch=catch,
+        ):
+            await save(db, uid, book, version, now, helper_only=True)
+    info = ledger.summary(book, uid, "You", today, False, current=plan)
+    return {"earning_detail": info["earning_detail"]}
