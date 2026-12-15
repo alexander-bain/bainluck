@@ -84,6 +84,7 @@ export interface HeadlineModel199 {
   bottomBar: HeadlineBottomBar199 | null;
   livePregameSummary: HeadlineLivePregameSummary199 | null;
   scoreUnavailableNotice?: string | null;
+  projectedMissingNotice?: string | null;
   colors: {
     away: string;
     home: string;
@@ -109,6 +110,8 @@ export const HEADLINE_STYLE_199 = {
 
 export const NO_PROBABILITY_YET_250A = "No probability yet";
 export const NO_RECENT_PROBABILITY_250A = "No recent probability";
+export const NO_PROJECTED_FINAL_YET_815A =
+  "No projected final yet. It arrives when a spread and total are posted, usually the day before.";
 
 export function isUnavailableProbabilityCellText250A(text: string): boolean {
   return text === NO_PROBABILITY_YET_250A || text === NO_RECENT_PROBABILITY_250A;
