@@ -7,8 +7,18 @@ nonisolated enum DailyGameResultGraphsCopyCall213 {
     static let pointsTitle = "Points, card by card"
     static let winChanceTitle = "Chance of winning, card by card"
     static let winChanceNote = "Our estimate after each card, from the cards played so far."
-    static let aloneOnBoardNote = "Nobody else on the board has played yet."
+    static let aloneOnBoardNote = "Nobody else in your group has played yet."
+    static let loadingGroupGraphsNote = "Loading group graphs."
     static let pureLuckLabel = "Pure Luck"
+}
+
+/// Group-board load state controlling when the result graphs hold a loading seat,
+/// draw group lines, and show the alone-in-group line (`#15797`).
+nonisolated enum DailyGameResultGraphsGroupState15797: Equatable, Sendable {
+    case noGroup
+    case loading
+    case loaded
+    case failed
 }
 
 /// One plotted point along either cumulative points or win-chance history.
@@ -67,6 +77,7 @@ nonisolated struct DailyGameResultGraphsModelCall213: Equatable, Sendable {
     let completedCount: Int
     let perRound: Int
     let roundDividerIndices: [Int]
+    let groupBoardStatus: DailyGameResultGraphsGroupState15797
     let hasOtherGroupPlayers: Bool
     let coinOn: Bool
     let series: [DailyGameResultGraphSeriesCall213]
@@ -75,6 +86,10 @@ nonisolated struct DailyGameResultGraphsModelCall213: Equatable, Sendable {
     let topPoints: Int
     let playerWinChancePct: [Double]
     let pureLuckWinChancePct: [Double]
+
+    var showsAloneInGroupNote: Bool {
+        groupBoardStatus == .loaded && !hasOtherGroupPlayers
+    }
 
     var playerPointMarks: [DailyGameResultGraphPointCall213] {
         series.first(where: { $0.isSelf })?.pointMarks ?? []
@@ -126,7 +141,8 @@ nonisolated struct DailyGameResultGraphsModelCall213: Equatable, Sendable {
         completedCount: Int? = nil,
         groupEntries: [DailyGameGroupBoardEntry12619] = [],
         selfGroupEntryId: Int? = nil,
-        blockedNicknames: Set<String> = []
+        blockedNicknames: Set<String> = [],
+        groupBoardStatus: DailyGameResultGraphsGroupState15797 = .noGroup
     ) -> DailyGameResultGraphsModelCall213 {
         let trimmedName = playerName.trimmingCharacters(in: .whitespacesAndNewlines)
         let isSelfGenerated = {
@@ -325,6 +341,7 @@ nonisolated struct DailyGameResultGraphsModelCall213: Equatable, Sendable {
             completedCount: resolvedDone,
             perRound: pack.perRound,
             roundDividerIndices: dividers,
+            groupBoardStatus: groupBoardStatus,
             hasOtherGroupPlayers: hasOtherGroupPlayers,
             coinOn: coinOn,
             series: builtSeries,
@@ -362,7 +379,8 @@ struct DailyGameResultGraphsViewCall213: View {
         completedCount: Int? = nil,
         groupEntries: [DailyGameGroupBoardEntry12619] = [],
         selfGroupEntryId: Int? = nil,
-        blockedNicknames: Set<String> = []
+        blockedNicknames: Set<String> = [],
+        groupBoardStatus: DailyGameResultGraphsGroupState15797 = .noGroup
     ) {
         self.model = DailyGameResultGraphsModelCall213.build(
             pack: pack,
@@ -372,7 +390,8 @@ struct DailyGameResultGraphsViewCall213: View {
             completedCount: completedCount,
             groupEntries: groupEntries,
             selfGroupEntryId: selfGroupEntryId,
-            blockedNicknames: blockedNicknames
+            blockedNicknames: blockedNicknames,
+            groupBoardStatus: groupBoardStatus
         )
     }
 
@@ -386,6 +405,16 @@ struct DailyGameResultGraphsViewCall213: View {
         return Self.seriesPalette[idx % Self.seriesPalette.count]
     }
 
+    private var groupSeatHeight: CGFloat {
+        if dynamicTypeSize.isAccessibilitySize {
+            return 960
+        }
+        if dynamicTypeSize >= .xxLarge {
+            return 720
+        }
+        return 620
+    }
+
     private var xAxisTicks: [Int] {
         var ticks = [0]
         ticks.append(contentsOf: model.roundDividerIndices)
@@ -396,6 +425,25 @@ struct DailyGameResultGraphsViewCall213: View {
     }
 
     var body: some View {
+        Group {
+            if model.groupBoardStatus == .noGroup {
+                graphsContent
+            } else {
+                ZStack(alignment: .top) {
+                    if model.groupBoardStatus == .loading {
+                        groupLoadingSeat
+                    } else {
+                        graphsContent
+                    }
+                }
+                .frame(height: groupSeatHeight, alignment: .top)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("dailyGame.resultGraphs")
+    }
+
+    private var graphsContent: some View {
         VStack(alignment: .leading, spacing: 14) {
             graphCard(
                 title: DailyGameResultGraphsCopyCall213.pointsTitle,
@@ -415,7 +463,7 @@ struct DailyGameResultGraphsViewCall213: View {
                 accessibilityId: "dailyGame.resultWinChanceGraph"
             )
 
-            if !model.hasOtherGroupPlayers {
+            if model.showsAloneInGroupNote {
                 Text(DailyGameResultGraphsCopyCall213.aloneOnBoardNote)
                     .font(.caption)
                     .foregroundStyle(DS.textSecondaryReadable)
@@ -423,8 +471,27 @@ struct DailyGameResultGraphsViewCall213: View {
                     .accessibilityIdentifier("dailyGame.resultGraphs.aloneNote")
             }
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("dailyGame.resultGraphs")
+    }
+
+    private var groupLoadingSeat: some View {
+        VStack(spacing: 10) {
+            Spacer()
+            ProgressView()
+            Text(DailyGameResultGraphsCopyCall213.loadingGroupGraphsNote)
+                .font(.caption)
+                .foregroundStyle(DS.textSecondaryReadable)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(DS.cardBg)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(DS.border, lineWidth: 1)
+        )
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("dailyGame.resultGraphs.loading")
     }
 
     @ViewBuilder

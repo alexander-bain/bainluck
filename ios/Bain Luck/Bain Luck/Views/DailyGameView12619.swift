@@ -906,10 +906,7 @@ struct DailyGameView12619: View {
                         ?? groupStore.boardName
                         ?? "You",
                     coinSliders: pack.coinSliders,
-                    completedCount: scoreboard.completedCount,
-                    groupEntries: activeResultGraphEntries15797(forPackId: pack.id),
-                    selfGroupEntryId: resolvedResultGraphSelfEntryId15797(forPackId: pack.id),
-                    blockedNicknames: Set(boardReportController.blockedEntries.map(\.key))
+                    completedCount: scoreboard.completedCount
                 )
             }
         }
@@ -1766,10 +1763,7 @@ struct DailyGameView12619: View {
                     ?? groupStore.boardName
                     ?? "You",
                 coinSliders: pack.coinSliders,
-                completedCount: completedCards,
-                groupEntries: activeResultGraphEntries15797(forPackId: pack.id),
-                selfGroupEntryId: resolvedResultGraphSelfEntryId15797(forPackId: pack.id),
-                blockedNicknames: Set(boardReportController.blockedEntries.map(\.key))
+                completedCount: completedCards
             )
 
             if let nextStep {
@@ -2217,7 +2211,8 @@ struct DailyGameView12619: View {
                         coinSliders: pack.coinSliders,
                         groupEntries: activeResultGraphEntries15797(forPackId: pack.id),
                         selfGroupEntryId: resolvedResultGraphSelfEntryId15797(forPackId: pack.id),
-                        blockedNicknames: Set(boardReportController.blockedEntries.map(\.key))
+                        blockedNicknames: Set(boardReportController.blockedEntries.map(\.key)),
+                        groupBoardStatus: resultGraphBoardStatus15797(forPackId: pack.id)
                     )
 
                     switch publicBoardVM.state {
@@ -2336,6 +2331,20 @@ struct DailyGameView12619: View {
             return false
         }
         return dayHumanEntries.allSatisfy { groupHumanEntryIds.contains($0.entryId) }
+    }
+
+    private func resultGraphBoardStatus15797(forPackId packId: String) -> DailyGameResultGraphsGroupState15797 {
+        guard activeGroupBoardCode != nil else {
+            return .noGroup
+        }
+        switch groupBoardVM.state {
+        case .idle, .loading:
+            return .loading
+        case .loaded(let board):
+            return board.day == packId ? .loaded : .loading
+        case .failed:
+            return .failed
+        }
     }
 
     private func activeResultGraphEntries15797(forPackId packId: String) -> [DailyGameGroupBoardEntry12619] {

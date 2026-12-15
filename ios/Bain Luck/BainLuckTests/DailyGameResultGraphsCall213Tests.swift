@@ -279,12 +279,42 @@ final class DailyGameResultGraphsCall213Tests: XCTestCase {
             playerName: "Taylor"
         )
         XCTAssertEqual(namedModel.playerName, "Taylor")
+        XCTAssertEqual(namedModel.groupBoardStatus, .noGroup)
         XCTAssertFalse(namedModel.hasOtherGroupPlayers)
+        XCTAssertFalse(namedModel.showsAloneInGroupNote, "A player in no group must never see the alone-in-group line")
         XCTAssertTrue(namedModel.coinOn)
         XCTAssertEqual(
             DailyGameResultGraphsCopyCall213.aloneOnBoardNote,
-            "Nobody else on the board has played yet."
+            "Nobody else in your group has played yet."
         )
+
+        let loadingModel = DailyGameResultGraphsModelCall213.build(
+            pack: pack,
+            playerAnswers: answers,
+            playerName: "Taylor",
+            groupBoardStatus: .loading
+        )
+        XCTAssertFalse(loadingModel.showsAloneInGroupNote, "While group board is loading, show no alone-in-group line")
+
+        let failedModel = DailyGameResultGraphsModelCall213.build(
+            pack: pack,
+            playerAnswers: answers,
+            playerName: "Taylor",
+            groupBoardStatus: .failed
+        )
+        XCTAssertFalse(failedModel.showsAloneInGroupNote, "On a failed group board read, carry no line about others")
+
+        let loadedAloneModel = DailyGameResultGraphsModelCall213.build(
+            pack: pack,
+            playerAnswers: answers,
+            playerName: "Taylor",
+            groupEntries: [
+                DailyGameGroupBoardEntry12619(entryId: 99, nickname: "Taylor", answers: answers, points: 100, totalTimeSeconds: 30)
+            ],
+            selfGroupEntryId: 99,
+            groupBoardStatus: .loaded
+        )
+        XCTAssertTrue(loadedAloneModel.showsAloneInGroupNote, "Alone-in-group line appears only when loaded in a group with no other players")
     }
 
     func testThreeBoardPlayersDrawThreeNamedLinesAndOmitPureLuck15797() {
@@ -304,10 +334,12 @@ final class DailyGameResultGraphsCall213Tests: XCTestCase {
             playerAnswers: aliceAnswers,
             playerName: "Alice",
             groupEntries: groupEntries,
-            selfGroupEntryId: 101
+            selfGroupEntryId: 101,
+            groupBoardStatus: .loaded
         )
 
         XCTAssertTrue(model.hasOtherGroupPlayers)
+        XCTAssertFalse(model.showsAloneInGroupNote)
         XCTAssertFalse(model.coinOn, "Website coinOn = people.length <= 2 omits Pure Luck with 3 players")
         XCTAssertGreaterThanOrEqual(model.series.count, 3, "Three board players must yield at least three named lines")
         XCTAssertEqual(Set(model.series.map(\.name)), Set(["Alice", "Bob", "Carol"]))
@@ -326,9 +358,11 @@ final class DailyGameResultGraphsCall213Tests: XCTestCase {
             playerAnswers: aliceAnswers,
             playerName: "Alice",
             groupEntries: Array(groupEntries.prefix(2)),
-            selfGroupEntryId: 101
+            selfGroupEntryId: 101,
+            groupBoardStatus: .loaded
         )
         XCTAssertTrue(twoPlayerModel.hasOtherGroupPlayers)
+        XCTAssertFalse(twoPlayerModel.showsAloneInGroupNote)
         XCTAssertTrue(twoPlayerModel.coinOn)
         XCTAssertEqual(Set(twoPlayerModel.series.map(\.name)), Set(["Alice", "Bob", "Pure Luck"]))
     }
@@ -352,7 +386,8 @@ final class DailyGameResultGraphsCall213Tests: XCTestCase {
             playerName: "Alice",
             groupEntries: groupEntries,
             selfGroupEntryId: 201,
-            blockedNicknames: [" blockedben "]
+            blockedNicknames: [" blockedben "],
+            groupBoardStatus: .loaded
         )
 
         XCTAssertFalse(model.series.contains(where: { $0.name.localizedCaseInsensitiveContains("BlockedBen") }))
@@ -377,10 +412,30 @@ final class DailyGameResultGraphsCall213Tests: XCTestCase {
                 try? data.write(to: dirURL.appendingPathComponent("15797-after-3player-390.png"))
             }
 
+            let loadingModel = DailyGameResultGraphsModelCall213.build(
+                pack: pack,
+                playerAnswers: aliceAnswers,
+                playerName: "Alice",
+                groupBoardStatus: .loading
+            )
+            let loadingView = DailyGameResultGraphsViewCall213(model: loadingModel)
+                .padding(16)
+                .frame(width: 390)
+                .background(DS.surface)
+            let loadingRenderer = rendererForMeasurement(loadingView)
+            loadingRenderer.proposedSize = ProposedViewSize(width: 390, height: nil)
+            loadingRenderer.scale = 2.0
+            if let data = loadingRenderer.uiImage?.pngData() {
+                try? data.write(to: dirURL.appendingPathComponent("15797-after-loading-390.png"))
+            }
+
             let aloneModel = DailyGameResultGraphsModelCall213.build(
                 pack: pack,
                 playerAnswers: aliceAnswers,
-                playerName: "Alice"
+                playerName: "Alice",
+                groupEntries: [groupEntries[0]],
+                selfGroupEntryId: 201,
+                groupBoardStatus: .loaded
             )
             let aloneView = DailyGameResultGraphsViewCall213(model: aloneModel)
                 .padding(16)
@@ -400,6 +455,7 @@ final class DailyGameResultGraphsCall213Tests: XCTestCase {
                 completedCount: aloneModel.completedCount,
                 perRound: aloneModel.perRound,
                 roundDividerIndices: aloneModel.roundDividerIndices,
+                groupBoardStatus: .noGroup,
                 hasOtherGroupPlayers: true,
                 coinOn: true,
                 series: aloneModel.series,
