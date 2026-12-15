@@ -1,4 +1,6 @@
 /** @jest-environment jsdom */
+import fs from "node:fs";
+import path from "node:path";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
@@ -24,7 +26,12 @@ jest.mock("@/components/AuthProvider", () => ({
 }));
 
 import ChanceGame from "@/app/guess/ChanceGame";
-import { fetchPublicBoard } from "@/lib/guess/api";
+import {
+  fetchPublicBoard,
+  TYPED_NAMES_SWITCH_DAY,
+  typedNamesNoticeScope,
+  typedNamesVisibilitySentence,
+} from "@/lib/guess/api";
 import { emptyEntry, fullGuess } from "@/lib/guess/engine";
 import { saveGame } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
@@ -143,6 +150,48 @@ describe("Call 376 (#15642) — typed_names marker on GET /api/guess/board and n
       if (ask) {
         expect(ask.textContent).toContain("Your friend sees this on the invite. Your name and score show on today's board.");
       }
+    }
+  });
+
+  it("uses 'that day's board' for earlier days on or after switch day and keeps old sentences before switch day", async () => {
+    expect(TYPED_NAMES_SWITCH_DAY).toBe("2026-12-15");
+    expect(typedNamesNoticeScope("2026-12-15", false)).toBe("that_day");
+    expect(typedNamesVisibilitySentence("that_day")).toBe("Your name and score show on that day's board.");
+    expect(typedNamesNoticeScope("2026-12-14", false)).toBe("assigned");
+    expect(typedNamesVisibilitySentence("assigned")).toBeNull();
+
+    globalThis.fetch = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ entries: [] }),
+    })) as unknown as typeof fetch;
+
+    const onOrAfterPack: GamePack = { ...GUESS_PACK, id: "2026-12-15", code: "p150" };
+    await act(async () => {
+      root?.render(<ChanceGame pack={onOrAfterPack} isToday={false} />);
+    });
+    await flushUi();
+    expect(host.querySelector('[data-testid="name-board-notice"]')?.textContent?.trim()).toBe(
+      "Your name and score show on that day's board. Up to 12 characters. Add more names to pass one phone around.",
+    );
+
+    const beforeSwitchPack: GamePack = { ...GUESS_PACK, id: "2026-12-14", code: "p149" };
+    await act(async () => {
+      root?.render(<ChanceGame pack={beforeSwitchPack} isToday={false} />);
+    });
+    await flushUi();
+    expect(host.querySelector('[data-testid="name-board-notice"]')?.textContent?.trim()).toBe(
+      "A nickname is fine. Add more names to pass one phone around.",
+    );
+  });
+
+  it("matches server TYPED_NAMES_SWITCH_DAY in backend/app/utils/guess_daily.py when present", () => {
+    const serverPath = path.resolve(__dirname, "../../../backend/app/utils/guess_daily.py");
+    const pySrc = fs.readFileSync(serverPath, "utf8");
+    const match = pySrc.match(/TYPED_NAMES_SWITCH_DAY\s*=\s*date\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)/);
+    if (match) {
+      const serverDay = `${match[1]}-${match[2].padStart(2, "0")}-${match[3].padStart(2, "0")}`;
+      expect(serverDay).toBe(TYPED_NAMES_SWITCH_DAY);
     }
   });
 });

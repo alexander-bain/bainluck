@@ -6,6 +6,22 @@ import { API_URL } from "../api";
 import type { GamePack, PlayerEntry } from "./types";
 
 export const GROUP_CODE_RE = /^[a-z0-9]{8,24}$/;
+export const TYPED_NAMES_SWITCH_DAY = "2026-12-15";
+
+export type TypedNamesNoticeScope = "today" | "that_day" | "assigned";
+
+export function typedNamesNoticeScope(day: string, isToday: boolean): TypedNamesNoticeScope {
+  if (isToday) return "today";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(day) && day >= TYPED_NAMES_SWITCH_DAY) return "that_day";
+  return "assigned";
+}
+
+export function typedNamesVisibilitySentence(scope: TypedNamesNoticeScope): string | null {
+  if (scope === "today") return "Your name and score show on today's board.";
+  if (scope === "that_day") return "Your name and score show on that day's board.";
+  return null;
+}
+
 const CODE_CHARS = "0123456789abcdefghijklmnopqrstuvwxyz";
 
 export interface DailyEditionResponse {
