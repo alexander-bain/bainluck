@@ -1,7 +1,7 @@
 # `#14074` / Decision `813` — Detached index build: `ix_probability_publications_event_rev_cover`
 
-**PILLAR:** DISCOVER / INFRASTRUCTURE  
-**SHIP:** Long game `/api/events/{id}/publications` cold first reads answer via an `Index Only Scan` over `(event_id, rev) INCLUDE (recorded_at, blend_probability)` in ~40–71 ms instead of reading thousands of interleaved 11 GB heap pages in 2–11 seconds.
+**PILLAR:** DISCOVER  
+**SHIP:** A long game's chart (`/api/events/{id}/publications`) answers its first cold read in ~40–71 ms (well inside 512: A's two-second bar) instead of scanning 11 GB of heap pages in 2–11 seconds.
 
 Why detached `CREATE INDEX CONCURRENTLY` (gotcha #31): `probability_publications` holds `6,943,766` rows (`12 GB` total / `11 GB` heap) on production. `CREATE INDEX CONCURRENTLY` cannot run inside an Alembic transaction and must not hold Heroku's ~5-minute release phase; a plain `CREATE INDEX` takes an `ACCESS EXCLUSIVE` lock against live publication inserts.
 

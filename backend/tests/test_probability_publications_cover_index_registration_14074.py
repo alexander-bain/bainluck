@@ -30,12 +30,7 @@ EXPECTED_PG_DDL = (
 )
 
 BACKEND = Path(__file__).resolve().parents[1]
-RUNBOOK = (
-    BACKEND.parent
-    / "artifacts"
-    / "speed-index-14074"
-    / "RUNBOOK-ix_probability_publications_event_rev_cover.md"
-)
+RUNBOOK = BACKEND.parent / "docs" / "probability-publications-cover-index-runbook.md"
 
 
 def _the_index():
