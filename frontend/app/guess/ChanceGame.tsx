@@ -4406,7 +4406,7 @@ export default function ChanceGame({
     setGame((g) => ({ ...g, here: g.here.map((p, i) => (i === 0 ? { ...p, fun: p.fun === which ? 0 : which } : p)) }));
   }, []);
 
-  const shareablePeople = visiblePeople.filter(
+  const shareablePeople = people.filter(
     (p) => p.from === "house" || p.name.trim().toLowerCase() !== "you",
   );
   const hashPart = shareablePeople.some((p) => p.from !== "house" && p.guesses.some((g) => g !== null))
@@ -4453,7 +4453,7 @@ export default function ChanceGame({
     const overrideClean = senderNameOverride ? cleanDraftName(senderNameOverride) : "";
     const hasOverride = overrideClean.length > 0 && overrideClean.toLowerCase() !== "you";
     const effectivePeople = hasOverride
-      ? visiblePeople.map((p) => (p.from === "here" && p.name.trim().toLowerCase() === "you" ? { ...p, name: overrideClean } : p))
+      ? people.map((p) => (p.from === "here" && p.name.trim().toLowerCase() === "you" ? { ...p, name: overrideClean } : p))
       : shareablePeople;
     const effectiveHashPart = effectivePeople.some((p) => p.from !== "house" && p.guesses.some((g) => g !== null))
       ? `#${encodeGroup(pack, effectivePeople)}`

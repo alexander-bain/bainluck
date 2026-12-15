@@ -375,8 +375,19 @@ describe("#15642 (Decision 806: A / Call 366) — device-only Block on board row
         <ChanceGame pack={DAY_ONE_PACK} isToday={true} initialGroupCode={groupCode} />,
       );
     });
+    const visibleUiText = (rootEl: HTMLElement): string => {
+      const clone = rootEl.cloneNode(true) as HTMLElement;
+      clone.querySelectorAll('[data-testid$="-send-game"], [data-testid="share"]').forEach((el) => el.remove());
+      return (clone.textContent ?? "").toLowerCase();
+    };
+
     await waitForCondition(() => Boolean(host.querySelector('[data-testid="start-button"]')));
-    expect((host.textContent ?? "").toLowerCase()).not.toContain("maya");
+    expect(
+      (
+        host.querySelector('[data-testid="home-send-game-panel-text"]') as HTMLTextAreaElement | null
+      )?.value?.toLowerCase() ?? "",
+    ).toContain("maya");
+    expect(visibleUiText(host)).not.toContain("maya");
 
     await act(async () => {
       (host.querySelector('[data-testid="start-button"]') as HTMLButtonElement).click();
@@ -396,7 +407,7 @@ describe("#15642 (Decision 806: A / Call 366) — device-only Block on board row
 
     for (let cardIdx = 0; cardIdx < DAY_ONE_PACK.cards.length; cardIdx += 1) {
       await waitForCondition(() => Boolean(host.querySelector('[data-testid="card"]')));
-      expect((host.textContent ?? "").toLowerCase()).not.toContain("maya");
+      expect(visibleUiText(host)).not.toContain("maya");
 
       if (cardIdx === 1) {
         const graphToggle = host.querySelector('[data-testid="board-chip-toggle"]') as HTMLButtonElement | null;
@@ -408,7 +419,7 @@ describe("#15642 (Decision 806: A / Call 366) — device-only Block on board row
         }
         if (host.querySelector('[data-testid="board-graphs-panel"]')) {
           inPlayGraphsCount += 1;
-          expect((host.textContent ?? "").toLowerCase()).not.toContain("maya");
+          expect(visibleUiText(host)).not.toContain("maya");
         }
       }
 
@@ -426,7 +437,7 @@ describe("#15642 (Decision 806: A / Call 366) — device-only Block on board row
       if (host.querySelector('[data-testid="tap-note"]')) {
         tapNoteCount += 1;
       }
-      expect((host.textContent ?? "").toLowerCase()).not.toContain("maya");
+      expect(visibleUiText(host)).not.toContain("maya");
 
       await act(async () => {
         (host.querySelector('[data-testid="next-button"]') as HTMLButtonElement).click();
@@ -437,7 +448,7 @@ describe("#15642 (Decision 806: A / Call 366) — device-only Block on board row
         if (host.querySelector('[data-testid="step-end-graphs"]')) {
           stepEndGraphsCount += 1;
         }
-        expect((host.textContent ?? "").toLowerCase()).not.toContain("maya");
+        expect(visibleUiText(host)).not.toContain("maya");
         await act(async () => {
           (host.querySelector('[data-testid="round-button"]') as HTMLButtonElement).click();
         });
@@ -446,7 +457,7 @@ describe("#15642 (Decision 806: A / Call 366) — device-only Block on board row
     }
 
     await waitForCondition(() => Boolean(host.querySelector('[data-testid="step-table"]')));
-    expect((host.textContent ?? "").toLowerCase()).not.toContain("maya");
+    expect(visibleUiText(host)).not.toContain("maya");
     expect(host.querySelector('[data-testid="step-table"]')!.textContent).toContain("Jordan");
 
     const moreBtn = host.querySelector('[data-testid="results-more-details-toggle"]') as HTMLButtonElement | null;
@@ -456,7 +467,7 @@ describe("#15642 (Decision 806: A / Call 366) — device-only Block on board row
       });
       await waitForCondition(() => Boolean(host.querySelector('[data-testid="public-board-table"]')));
     }
-    expect((host.textContent ?? "").toLowerCase()).not.toContain("maya");
+    expect(visibleUiText(host)).not.toContain("maya");
     expect(tapNoteCount).toBeGreaterThan(0);
     expect(inPlayGraphsCount).toBeGreaterThan(0);
     expect(stepEndGraphsCount).toBeGreaterThan(0);
