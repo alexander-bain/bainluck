@@ -230,6 +230,13 @@ def rodeo_in_play_env(monkeypatch):
                     display_name="Maya Lin",
                     access_level="reader",
                 ),
+                User(
+                    id=104,
+                    firebase_uid="uid-admin",
+                    email="jordan.cole@example.com",
+                    display_name="Jordan Cole",
+                    access_level="admin",
+                ),
             ]
         )
         # Seed 16 cards; cards 1 and 2 share market 7001 so 12-card market spacing is verified.
@@ -559,6 +566,10 @@ async def test_game_cards_batch_grades_and_expert_precedence_also_act(rodeo_in_p
             )
         )
         # Helper drops card 5, then owner (expert=True) keeps card 5 -> owner wins!
+        # Plus Call 378 item 3 addendum cases:
+        # - card 6: single helper Drop with NO owner answer -> stays in play
+        # - card 7: two helpers Keep then Drop with NO owner answer -> stays in play
+        # - card 8: non-owner admin Drop (expert=True on admin User) -> stays in play
         sync_s.add_all(
             [
                 RankingGrade(
@@ -581,6 +592,46 @@ async def test_game_cards_batch_grades_and_expert_precedence_also_act(rodeo_in_p
                     grade="shareable",
                     graded_at=now + timedelta(minutes=1),
                 ),
+                RankingGrade(
+                    slate_id=BATCH_RODEO_IN_PLAY,
+                    surface="label_triage",
+                    grader="user:102",
+                    expert=False,
+                    position=6,
+                    item_key="rodeo:srv-6",
+                    grade="neither",
+                    graded_at=now + timedelta(minutes=1),
+                ),
+                RankingGrade(
+                    slate_id=BATCH_RODEO_IN_PLAY,
+                    surface="label_triage",
+                    grader="user:102",
+                    expert=False,
+                    position=7,
+                    item_key="rodeo:srv-7",
+                    grade="shareable",
+                    graded_at=now + timedelta(minutes=1),
+                ),
+                RankingGrade(
+                    slate_id=BATCH_RODEO_IN_PLAY,
+                    surface="label_triage",
+                    grader="helper-two",
+                    expert=False,
+                    position=7,
+                    item_key="rodeo:srv-7",
+                    grade="neither",
+                    graded_at=now + timedelta(minutes=2),
+                ),
+                RankingGrade(
+                    slate_id=BATCH_RODEO_IN_PLAY,
+                    surface="label_triage",
+                    grader="user:104",
+                    expert=True,
+                    position=8,
+                    item_key="rodeo:srv-8",
+                    grade="neither",
+                    graded_at=now + timedelta(minutes=1),
+                ),
             ]
         )
         sync_s.commit()
@@ -589,9 +640,9 @@ async def test_game_cards_batch_grades_and_expert_precedence_also_act(rodeo_in_p
         served = await bank_mod.load_served_rodeo_cards(async_s, now_utc=now, limit=100)
         served_ids = {int(c["card_id"]) for c in served["cards"]}
         assert 16 not in served_ids
-        assert 5 in served_ids
+        assert {5, 6, 7, 8} <= served_ids
 
         spec = await load_rodeo_in_play_spec(async_s, now_utc=now)
         spec_keys = {it["item_key"] for it in spec["real_items"]}
         assert "rodeo:srv-16" not in spec_keys
-        assert "rodeo:srv-5" in spec_keys
+        assert {"rodeo:srv-5", "rodeo:srv-6", "rodeo:srv-7", "rodeo:srv-8"} <= spec_keys

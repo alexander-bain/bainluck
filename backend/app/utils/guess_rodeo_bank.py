@@ -36,6 +36,7 @@ from app.models.models import (
     GuessDailyEdition,
     GuessRodeoCard,
     RankingGrade,
+    User,
 )
 from app.services.llm_request import complete_chat_detailed
 from app.utils.daily_label_set import is_placeholder_card_text
@@ -185,6 +186,7 @@ async def _load_grade_retired_rodeo_cards(
 
     stmt = select(RankingGrade).where(
         RankingGrade.surface == "label_triage",
+        RankingGrade.expert.is_(True),
         RankingGrade.item_key.like("rodeo:srv-%"),
     )
     try:
@@ -199,8 +201,38 @@ async def _load_grade_retired_rodeo_cards(
             return {}
         raise
 
+    if not grade_rows:
+        return {}
+
+    # Call 378 item 3 addendum: only the owner's answers change what stays in play.
+    # Ignore any expert=True row tied to a non-owner User (e.g. admin before #15853).
+    non_owner_graders: set[str] = set()
+    try:
+        u_stmt = select(User)
+        if hasattr(db, "begin_nested"):
+            async with db.begin_nested():
+                user_rows = await _db_scalars_all(db, u_stmt)
+        else:
+            user_rows = await _db_scalars_all(db, u_stmt)
+        for u in user_rows:
+            if str(getattr(u, "access_level", "") or "").strip().lower() != "owner":
+                if getattr(u, "id", None) is not None:
+                    non_owner_graders.add(f"user:{int(u.id)}")
+                disp = " ".join(str(getattr(u, "display_name", "") or "").split()).lower()
+                if disp:
+                    non_owner_graders.add(disp)
+    except (OperationalError, ProgrammingError) as exc:
+        msg = str(exc).lower()
+        if "no such table" not in msg and "does not exist" not in msg and "undefinedtable" not in msg:
+            raise
+
     by_card: dict[int, list[tuple[Any, int | None]]] = {}
     for row in grade_rows:
+        if not bool(getattr(row, "expert", False)):
+            continue
+        grader_norm = " ".join(str(getattr(row, "grader", "") or "").split()).lower()
+        if grader_norm in non_owner_graders:
+            continue
         match = _RODEO_GRADE_ITEM_KEY_RE.match(str(getattr(row, "item_key", "") or "").strip())
         if not match:
             continue
@@ -213,10 +245,8 @@ async def _load_grade_retired_rodeo_cards(
     retired: dict[int, str] = {}
     epoch_min = datetime.min.replace(tzinfo=timezone.utc)
     for cid, pairs in by_card.items():
-        expert_pairs = [p for p in pairs if bool(getattr(p[0], "expert", False))]
-        pool = expert_pairs or pairs
         latest_row, latest_ver = max(
-            pool,
+            pairs,
             key=lambda p: (
                 _as_utc(getattr(p[0], "graded_at", None)) or epoch_min,
                 int(getattr(p[0], "id", 0) or 0),

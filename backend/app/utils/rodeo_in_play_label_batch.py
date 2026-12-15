@@ -33,32 +33,33 @@ RODEO_IN_PLAY_QUESTION_KIND = "keep_fix_drop"
 RODEO_IN_PLAY_BATCH_TITLE = "Rodeo cards in play"
 RODEO_IN_PLAY_BATCH_SHORT_LABEL = "Rodeo in play"
 RODEO_IN_PLAY_USED_FOR = (
-    "Your answers change what stays in Rodeo: Drop and Dull remove a card at once, "
-    "Fix hides it until rewritten, and Keep leaves it in play."
+    "Your answers change what stays in Rodeo: Drop, Dull, and Fix take a card out of play, "
+    "and Keep leaves it in. Fix notes go to the card writer review."
 )
 RODEO_IN_PLAY_INTRO = (
     "Cards players can be dealt in Rodeo right now. Judge each card on its own: "
-    "Keep leaves it in play, Fix hides it until rewritten, and Dull or Drop removes it at once."
+    "Keep leaves it in play, and Fix, Dull, or Drop takes it out of play "
+    "(Fix notes go to the card writer review)."
 )
 RODEO_IN_PLAY_INSTRUCTIONS: tuple[str, ...] = (
     "Keep: Good as it is; leaves the card in play.",
-    "Fix: Good subject, wrong words. Hides the card until rewritten; say what to change in the note.",
-    "Dull: Accurate, not fun or surprising enough to play; removes it at once.",
-    "Drop: Wrong, broken, or not worth fixing; removes it at once.",
+    "Fix: Good subject, wrong words. Takes the card out of play; say what to change in the note for the card writer.",
+    "Dull: Accurate, not fun or surprising enough to play; takes it out of play.",
+    "Drop: Wrong, broken, or not worth fixing; takes it out of play.",
 )
 RODEO_IN_PLAY_CHOICES: tuple[dict[str, str], ...] = (
     {"value": "keep", "label": "Keep", "hint": "Good as it is; leaves it in play."},
     {
         "value": "fix",
         "label": "Fix",
-        "hint": "Good subject, wrong words; hides it until rewritten.",
+        "hint": "Good subject, wrong words; takes it out of play and logs your note.",
     },
     {
         "value": "dull",
         "label": "Dull",
-        "hint": "Not fun or surprising enough; removes it at once.",
+        "hint": "Not fun or surprising enough; takes it out of play.",
     },
-    {"value": "drop", "label": "Drop", "hint": "Not worth fixing; removes it at once."},
+    {"value": "drop", "label": "Drop", "hint": "Not worth fixing; takes it out of play."},
 )
 RODEO_IN_PLAY_MAX_ITEMS = 120
 
