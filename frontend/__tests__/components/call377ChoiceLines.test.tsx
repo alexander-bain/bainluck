@@ -113,7 +113,7 @@ describe("Call 377 item 6 choice descriptions", () => {
           status: 200,
           json: async () => ({
             switch_on: true,
-            slate_id: "2026-12-15",
+            slate_id: capturedAt.slice(0, 10),
             surface: "morning_opening",
             captured_at: capturedAt,
             ranker_version: "v1",
@@ -169,7 +169,7 @@ describe("Call 377 item 6 choice descriptions", () => {
           json: async () => ({
             status: "ready",
             deck_id: "kit-v2-test",
-            snapshot_at: "2026-12-15T06:00:00Z",
+            snapshot_at: new Date().toISOString(),
             coverage_partial: false,
             pages: [
               {
@@ -194,7 +194,7 @@ describe("Call 377 item 6 choice descriptions", () => {
           status: 200,
           json: async () => ({
             status: "ready",
-            deck_date: "2026-12-15",
+            deck_date: new Date().toISOString().slice(0, 10),
             staged_count: 1,
             decoy_count: 1,
             total_count: 2,
