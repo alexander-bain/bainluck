@@ -27,6 +27,7 @@ import { renderedThreeWayPercents } from "@/lib/renderedPercent";
 import {
   admittedLiveProjection,
   cardProjectedFinal,
+  isPreGameProjectedFinalConflict,
   liveCardProjectedFinal,
   projectedFinalFormat,
   projectedPairConflictsWithChance,
@@ -111,6 +112,7 @@ export interface UnifiedGameCardData {
   pregame_projected_away?: string | null;
   projected_home: number | string | null;
   projected_away: number | string | null;
+  projected_suppressed_by_conflict?: boolean;
   live_clock_label: string | null;
   stoppage_label?: string | null;
   source_stoppage_label?: string | null;
@@ -1346,6 +1348,15 @@ export function buildUnifiedCardFromEvent(event: Event): UnifiedGameCardData {
     pregame_projected_away: preProj?.away ?? null,
     projected_home: proj?.home ?? null,
     projected_away: proj?.away ?? null,
+    projected_suppressed_by_conflict:
+      !isLive &&
+      event.status !== "completed" &&
+      proj == null &&
+      isPreGameProjectedFinalConflict(
+        event.current_odds as SportsbookProjectionFields | undefined,
+        event.sport,
+        cardChance,
+      ),
     live_clock_label: clockLabel,
     stoppage_label: authorityStoppageLabel(event.espn?.period),
     source_stoppage_label: authoritySourceStoppageLabel(event.espn?.period),
@@ -1505,6 +1516,15 @@ export function buildUnifiedCardFromFeed(
     pregame_projected_away: preProj?.away ?? null,
     projected_home: proj?.home ?? null,
     projected_away: proj?.away ?? null,
+    projected_suppressed_by_conflict:
+      !isLive &&
+      data.status !== "completed" &&
+      proj == null &&
+      isPreGameProjectedFinalConflict(
+        data.current_odds as SportsbookProjectionFields | undefined,
+        data.sport,
+        cardChance,
+      ),
     live_clock_label: clockLabel,
     stoppage_label: authorityStoppageLabel(data.espn?.period),
     source_stoppage_label: authoritySourceStoppageLabel(data.espn?.period),
@@ -1841,6 +1861,7 @@ export default function EventCard183A({
     card.projected_home !== "";
   const showMissingPregameProjDash =
     !hasProjectedScore &&
+    !card.projected_suppressed_by_conflict &&
     !isLive &&
     !isDone &&
     !isSuspended &&

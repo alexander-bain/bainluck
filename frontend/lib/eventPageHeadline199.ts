@@ -1036,6 +1036,7 @@ export function resolveEventPageHeadline199(
         nowMs,
       });
       if (snap.openShares) {
+        let projectedWithheldByConflict = false;
         if (
           printedBeforePair &&
           projectedPairConflictsWithChance(
@@ -1046,10 +1047,12 @@ export function resolveEventPageHeadline199(
         ) {
           awayProjCell = "";
           homeProjCell = "";
+          projectedWithheldByConflict = true;
         }
         const showPreGameMissingProj =
           hasProjCol &&
           !isStoppedBeforePlay &&
+          !projectedWithheldByConflict &&
           (!awayProjCell || !homeProjCell) &&
           projectsPreGameFinalScore(event.sport);
         if (showPreGameMissingProj) {
@@ -1155,6 +1158,7 @@ export function resolveEventPageHeadline199(
       }
     }
 
+    let projectedWithheldByConflict = false;
     if (
       printedBeforePair &&
       projectedPairConflictsWithChance(
@@ -1165,10 +1169,12 @@ export function resolveEventPageHeadline199(
     ) {
       awayProjCell = "";
       homeProjCell = "";
+      projectedWithheldByConflict = true;
     }
     const showPreGameMissingProj =
       hasProjCol &&
       !isStoppedBeforePlay &&
+      !projectedWithheldByConflict &&
       (!awayProjCell || !homeProjCell) &&
       projectsPreGameFinalScore(event.sport);
     if (showPreGameMissingProj) {
