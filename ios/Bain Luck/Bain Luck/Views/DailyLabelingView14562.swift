@@ -528,23 +528,33 @@ struct DailyLabelingView14562: View {
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                             ForEach(detail.examples) { ex in
-                                VStack(alignment: .leading, spacing: 4) {
+                                let answerLabel = Self.exampleAnswerLabel(for: ex, detail: detail)
+                                let answerTint = choiceColor(for: ex.correctAnswer)
+                                VStack(alignment: .leading, spacing: 8) {
                                     HStack(spacing: 6) {
-                                        Text(ex.correctAnswer.uppercased())
+                                        Text(answerLabel)
                                             .font(.caption2.weight(.bold))
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(Capsule().fill(Color.accentColor.opacity(0.14)))
-                                            .foregroundStyle(Color.accentColor)
-                                        Text(ex.card.title ?? ex.prompt)
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundStyle(.primary)
-                                            .fixedSize(horizontal: false, vertical: true)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 3)
+                                            .background(Capsule().fill(answerTint.opacity(colorScheme == .dark ? 0.24 : 0.14)))
+                                            .overlay(Capsule().stroke(answerTint.opacity(colorScheme == .dark ? 0.65 : 0.45), lineWidth: 1))
+                                            .foregroundStyle(answerTint)
                                     }
+                                    UnifiedLabelCard14562(
+                                        kind: ex.kind,
+                                        prompt: ex.prompt,
+                                        card: ex.card
+                                    )
                                     Text(ex.explanation)
-                                        .font(.caption2)
+                                        .font(.caption)
                                         .foregroundStyle(DS.textSecondaryReadable)
                                         .fixedSize(horizontal: false, vertical: true)
+                                    if !ex.ruleTip.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                        Text("Rule: \(ex.ruleTip)")
+                                            .font(.caption2.weight(.medium))
+                                            .foregroundStyle(DS.textSecondaryReadable)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
                                 }
                                 .padding(.top, 4)
                             }
@@ -786,6 +796,27 @@ struct DailyLabelingView14562: View {
         }
     }
 
+    /// Maps a worked example's internal answer key to the matching choice's reader label.
+    nonisolated static func exampleAnswerLabel(
+        for ex: UnifiedLabelExample14562,
+        detail: UnifiedBatchDetailResponse14562
+    ) -> String {
+        let target = ex.correctAnswer.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let pool = (ex.choices?.isEmpty == false ? ex.choices : nil) ?? detail.choices
+        if let match = pool.first(where: {
+            $0.value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == target
+        }) {
+            let label = match.label.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !label.isEmpty {
+                return label
+            }
+        }
+        let spaced = ex.correctAnswer
+            .replacingOccurrences(of: "_", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return spaced.isEmpty ? ex.correctAnswer : spaced.localizedCapitalized
+    }
+
     /// Formats any `YYYY-MM-DD` calendar date inside a Daily Labeling heading as `"Fri Dec 4"`.
     nonisolated static func formattedHeadingTitle(_ rawTitle: String) -> String {
         guard let regex = try? NSRegularExpression(pattern: "\\b(\\d{4}-\\d{2}-\\d{2})\\b") else {
@@ -902,12 +933,16 @@ struct DailyLabelingView14562: View {
     }
 
     private func introScreen(detail: UnifiedBatchDetailResponse14562, reopenedFromCard: Bool) -> some View {
-        let promptText = vm.currentItem?.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        let headingPrompt = (promptText?.isEmpty == false ? promptText! : detail.intro)
+        let activePrompt = vm.currentItem.map {
+            detail.effectivePrompt(for: $0).trimmingCharacters(in: .whitespacesAndNewlines)
+        } ?? ""
+        let headingPrompt = activePrompt.isEmpty ? detail.intro : activePrompt
         let cardCountWord = detail.totalItems == 1 ? "card" : "cards"
-        let countLabel = detail.alreadyCompleted > 0
+        let hasProgress = vm.completedCount > 0 || vm.remainingCount < detail.totalItems
+        let countLabel = hasProgress
             ? "\(vm.remainingCount) left of \(detail.totalItems) \(cardCountWord)"
             : "\(detail.totalItems) \(cardCountWord)"
+        let activeChoices = vm.currentItem.map { detail.effectiveChoices(for: $0) } ?? detail.choices
 
         return VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -950,7 +985,7 @@ struct DailyLabelingView14562: View {
             }
 
             VStack(alignment: .leading, spacing: 8) {
-                ForEach(detail.choices) { choice in
+                ForEach(activeChoices) { choice in
                     let tint = choiceColor(for: choice.value)
                     HStack(alignment: .top, spacing: 10) {
                         Text(choice.label)

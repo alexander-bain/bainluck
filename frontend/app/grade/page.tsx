@@ -14,6 +14,7 @@
  */
 
 import { Suspense, useCallback, useEffect, useState } from "react";
+import GradeUsedForNotice from "@/components/ranking/GradeUsedForNotice";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
@@ -321,6 +322,7 @@ function GradeSession() {
           </p>
         )}
         {leftOut && <p className="mt-1 text-sm text-text-secondary">{leftOut}.</p>}
+        <GradeUsedForNotice surface="morning" className="mt-3" />
         <button className="mt-4 text-sm font-semibold text-accent-brand hover:underline" onClick={() => setGrader(null)}>
           Next grader
         </button>
