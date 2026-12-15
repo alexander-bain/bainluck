@@ -23,6 +23,14 @@ on:
 jobs:
   run-social-ground-truth:
     runs-on: ubuntu-latest
+    # The extraction request now reserves budget in Redis before contacting
+    # the provider. This runner has no access to the application ledger.
+    services:
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
     defaults:
       run:
         working-directory: backend

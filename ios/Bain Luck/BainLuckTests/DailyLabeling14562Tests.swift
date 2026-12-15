@@ -600,20 +600,20 @@ final class DailyLabeling14562Tests: XCTestCase {
             accessLevel: "labeler"
         )
 
+        let model = DailyLabelingViewModel14562(
+            preloadedDetail: Self.sampleBatchDetail(
+                itemCount: 2,
+                title: "Today's Discover cards (2026-12-04)"
+            ),
+            batches: Self.sampleBatchList(remaining: 2).batches
+        )
+        XCTAssertEqual(model.activeChoices.map(\.label), ["Keep", "Fix", "Drop"])
         let view = VStack(spacing: 12) {
             TodayLabelingRow14562(remainingCount: 3, dailyStreak: 4, surfaceStyle: .card)
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
-            DailyLabelingView14562(
-                viewModelForTest: DailyLabelingViewModel14562(
-                    preloadedDetail: Self.sampleBatchDetail(
-                        itemCount: 2,
-                        title: "Today's Discover cards (2026-12-04)"
-                    ),
-                    batches: Self.sampleBatchList(remaining: 2).batches
-                )
-            )
-            .environmentObject(auth)
+            DailyLabelingView14562(viewModelForTest: model)
+                .environmentObject(auth)
         }
         .background(Color.pageBackground)
 
@@ -634,13 +634,17 @@ final class DailyLabeling14562Tests: XCTestCase {
             let root = view.frame(width: 390)
             let image = renderAt390(root: root, style: style, dynamicTypeSize: dynSize, height: height)
             XCTAssertGreaterThan(image.size.width, 380)
-            if slug.hasSuffix("-default"), let cg = image.cgImage {
+            if slug.hasSuffix("-default") {
                 let req = VNRecognizeTextRequest()
+                // Read the same screenshot we export. Check spelling separately on the model above.
+                req.recognitionLanguages = ["en-US"]
                 req.recognitionLevel = .accurate
-                req.usesLanguageCorrection = false
-                try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
+                req.usesLanguageCorrection = true
+                try VNImageRequestHandler(data: XCTUnwrap(image.pngData()), options: [:]).perform([req])
                 let lines = (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }
                 let text = lines.joined(separator: " ")
+                XCTAssertTrue(text.localizedCaseInsensitiveContains("Waiting for you"),
+                              "A single ordinary set needs a visible inbox row.")
                 XCTAssertTrue(text.contains("Fri Dec 4"), "Expected 'Fri Dec 4' in [\(slug)]: \(text)")
                 XCTAssertFalse(text.contains("2026-12-04"), "ISO date leaked in [\(slug)]: \(text)")
                 XCTAssertTrue(text.contains("Keep") && text.contains("Fix") && text.contains("Drop"),
@@ -783,7 +787,7 @@ final class DailyLabeling14562Tests: XCTestCase {
             surface: base.surface,
             questionKind: base.questionKind,
             title: base.title,
-            shortLabel: base.shortLabel,
+            shortLabel: "Mixed cards",
             intro: base.intro,
             instructions: base.instructions,
             choices: fourChoices,
@@ -908,7 +912,7 @@ final class DailyLabeling14562Tests: XCTestCase {
             surface: base.surface,
             questionKind: base.questionKind,
             title: base.title,
-            shortLabel: base.shortLabel,
+            shortLabel: "Mixed cards",
             intro: base.intro,
             instructions: [],
             choices: customChoices,
@@ -1326,6 +1330,314 @@ final class DailyLabeling14562Tests: XCTestCase {
     }
 
 
+    func testCall371Item3IntroShowsOncePerSetAndReopensFromHowToAnswer() throws {
+        let suiteName = "DailyLabelingIntro371Tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let exportDir = "/tmp/bf-call371-item3-renders"
+        let shouldExport = FileManager.default.fileExists(atPath: "\(exportDir)/.capture-after")
+
+        func ocrText(_ image: UIImage) throws -> String {
+            let cg = try XCTUnwrap(image.cgImage)
+            let req = VNRecognizeTextRequest()
+            req.recognitionLevel = .accurate
+            req.usesLanguageCorrection = false
+            try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
+            return (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+        }
+
+        let auth = AuthManager(restoreOnInit: false)
+        auth.setAuthenticatedUserForTest14562(
+            AuthUser(id: 903, email: "helper@example.com", displayName: "Listed Helper", photoUrl: nil, onboardingCompleted: true, createdAt: nil),
+            accessLevel: "labeler"
+        )
+        let base = Self.sampleBatchDetail(itemCount: 2, title: "Discover cards")
+        let freshDetail = UnifiedBatchDetailResponse14562(
+            batchId: base.batchId,
+            surface: base.surface,
+            questionKind: base.questionKind,
+            title: base.title,
+            shortLabel: "Mixed cards",
+            intro: base.intro,
+            instructions: base.instructions,
+            choices: [
+                LabelChoiceSpec14562(value: "keep", label: "Keep", hint: "Good as it is."),
+                LabelChoiceSpec14562(value: "fix", label: "Fix", hint: "Good subject, wrong words."),
+                LabelChoiceSpec14562(value: "drop", label: "Drop", hint: "Wrong or broken."),
+            ],
+            examples: [], // Call 369 sets carry no practice cards and still get the intro screen
+            totalItems: 2,
+            alreadyCompleted: 0,
+            checkScore: nil,
+            dailyStreak: 0,
+            flaggedResolvedCount: 0,
+            flaggedResolvedMessage: nil,
+            items: base.items
+        )
+
+        // 1. Fresh set, never seen by user 903 -> intro screen shows with prompt, choices + lines, card count.
+        XCTAssertTrue(DailyLabelingIntroGate371.shouldShowAutomatically(detail: freshDetail, userId: 903, defaults: defaults))
+        let introView = DailyLabelingView14562(
+            viewModelForTest: DailyLabelingViewModel14562(
+                preloadedDetail: freshDetail,
+                batches: Self.sampleBatchList(remaining: 2).batches
+            ),
+            introDefaultsForTest: defaults
+        )
+        .environmentObject(auth)
+        .frame(width: 390)
+        .background(Color.pageBackground)
+
+        let introImg = renderAt390(root: introView, style: .light, dynamicTypeSize: .large, height: 844)
+        let introText = try ocrText(introImg)
+        for expected in [
+            "Should a casual fan see this card on Discover today?",
+            "Keep cards that are clear, timely, and accurate.",
+            "Fix cards with confusing text or minor wording issues.",
+            "2 cards",
+            "Keep", "Good as it is.",
+            "Fix", "Good subject, wrong words.",
+            "Drop", "Wrong or broken.",
+            "Start cards",
+        ] {
+            XCTAssertTrue(introText.contains(expected), "Intro screen missing '\(expected)': \(introText)")
+        }
+        XCTAssertFalse(introText.contains("Nuggets 62% favorite on the road"), "Card 1 must wait behind Start cards: \(introText)")
+
+        // 2. Marking seen suppresses auto-intro for (user 903, same batchId), shows Card 1 + "How to answer" link.
+        DailyLabelingIntroGate371.markSeen(userId: 903, batchId: freshDetail.batchId, defaults: defaults)
+        XCTAssertFalse(DailyLabelingIntroGate371.shouldShowAutomatically(detail: freshDetail, userId: 903, defaults: defaults))
+        // Other person OR other batch still sees intro once.
+        XCTAssertTrue(DailyLabelingIntroGate371.shouldShowAutomatically(detail: freshDetail, userId: 904, defaults: defaults))
+        let otherBatch = UnifiedBatchDetailResponse14562(
+            batchId: "other-batch-371",
+            surface: freshDetail.surface,
+            questionKind: freshDetail.questionKind,
+            title: freshDetail.title,
+            shortLabel: freshDetail.shortLabel,
+            intro: freshDetail.intro,
+            instructions: [],
+            choices: freshDetail.choices,
+            examples: [],
+            totalItems: 2,
+            alreadyCompleted: 0,
+            checkScore: nil,
+            dailyStreak: 0,
+            flaggedResolvedCount: 0,
+            flaggedResolvedMessage: nil,
+            items: freshDetail.items
+        )
+        XCTAssertTrue(DailyLabelingIntroGate371.shouldShowAutomatically(detail: otherBatch, userId: 903, defaults: defaults))
+
+        let cardView = DailyLabelingView14562(
+            viewModelForTest: DailyLabelingViewModel14562(
+                preloadedDetail: freshDetail,
+                batches: Self.sampleBatchList(remaining: 2).batches
+            ),
+            introDefaultsForTest: defaults
+        )
+        .environmentObject(auth)
+        .frame(width: 390)
+        .background(Color.pageBackground)
+
+        let cardImg = renderAt390(root: cardView, style: .light, dynamicTypeSize: .large, height: 844)
+        let cardText = try ocrText(cardImg)
+        XCTAssertTrue(cardText.contains("Nuggets 62% favorite on the road"), "Expected Card 1 after intro seen: \(cardText)")
+        XCTAssertTrue(cardText.contains("How to answer"), "Expected 'How to answer' link on card: \(cardText)")
+        XCTAssertFalse(cardText.contains("0 worked examples"), "Call 369 empty-examples set must not show 0 worked examples: \(cardText)")
+
+        // 3. Reopening via "How to answer" displays intro with "Back to card".
+        let reopenedView = DailyLabelingView14562(
+            viewModelForTest: DailyLabelingViewModel14562(
+                preloadedDetail: freshDetail,
+                batches: Self.sampleBatchList(remaining: 2).batches
+            ),
+            introDefaultsForTest: defaults,
+            showIntroForTest: true
+        )
+        .environmentObject(auth)
+        .frame(width: 390)
+        .background(Color.pageBackground)
+        let reopenedText = try ocrText(renderAt390(root: reopenedView, style: .light, dynamicTypeSize: .large, height: 844))
+        XCTAssertTrue(reopenedText.contains("Back to card"), "Reopened intro should offer Back to card: \(reopenedText)")
+
+        if shouldExport {
+            try FileManager.default.createDirectory(atPath: exportDir, withIntermediateDirectories: true)
+            try XCTUnwrap(introImg.pngData()).write(to: URL(fileURLWithPath: "\(exportDir)/after-intro-item3-390.png"))
+            try XCTUnwrap(cardImg.pngData()).write(to: URL(fileURLWithPath: "\(exportDir)/after-card-link-item3-390.png"))
+        }
+    }
+
+    func testCall371Item4AndCall373Part3EndScreenOrderUsedForSavedAndNextWaitingSet() async throws {
+        let exportDir = "/tmp/bf-call371-item4-renders"
+        let shouldExport = FileManager.default.fileExists(atPath: "\(exportDir)/.capture-after")
+
+        // 1. Decode optional `used_for` when supplied and allow omission cleanly.
+        let listJSON = """
+        {
+          "grader": "helper",
+          "daily_streak": 4,
+          "batches": [
+            {
+              "batch_id": "label-triage-daily-2026-12-04",
+              "surface": "label_triage",
+              "question_kind": "keep_fix_drop",
+              "title": "Discover cards",
+              "short_label": "Today's set",
+              "intro": "Check cards.",
+              "example_count": 0,
+              "total_items": 5,
+              "completed_count": 5,
+              "used_for": "Trains which market cards appear at the top of Discover."
+            }
+          ]
+        }
+        """
+        let dec = JSONDecoder()
+        dec.keyDecodingStrategy = .convertFromSnakeCase
+        let decodedList = try dec.decode(UnifiedBatchListResponse14562.self, from: Data(listJSON.utf8))
+        XCTAssertEqual(decodedList.batches.first?.usedFor, "Trains which market cards appear at the top of Discover.")
+
+        let auth = AuthManager(restoreOnInit: false)
+        auth.setAuthenticatedUserForTest14562(
+            AuthUser(id: 903, email: "helper@example.com", displayName: "Listed Helper", photoUrl: nil, onboardingCompleted: true, createdAt: nil),
+            accessLevel: "labeler"
+        )
+
+        let baseDone = Self.sampleBatchDetail(itemCount: 0, title: "Discover cards")
+        let doneWithUsedFor = UnifiedBatchDetailResponse14562(
+            batchId: baseDone.batchId,
+            surface: baseDone.surface,
+            questionKind: baseDone.questionKind,
+            title: baseDone.title,
+            shortLabel: baseDone.shortLabel,
+            intro: baseDone.intro,
+            instructions: baseDone.instructions,
+            choices: baseDone.choices,
+            examples: baseDone.examples,
+            totalItems: baseDone.totalItems,
+            alreadyCompleted: baseDone.alreadyCompleted,
+            checkScore: baseDone.checkScore,
+            dailyStreak: baseDone.dailyStreak,
+            flaggedResolvedCount: baseDone.flaggedResolvedCount,
+            flaggedResolvedMessage: "1 card you flagged was changed this week",
+            items: [],
+            usedFor: "Trains which market cards appear at the top of Discover."
+        )
+        let nextWaiting = UnifiedBatchSummaryOption14562(
+            batchId: "label-rodeo-v1",
+            surface: "rodeo",
+            questionKind: "keep_fix_drop",
+            title: "Rodeo cards",
+            shortLabel: "Rodeo",
+            intro: "Check Rodeo picks.",
+            exampleCount: 0,
+            totalItems: 10,
+            completedCount: 3
+        )
+
+        func recognizeObservations(_ image: UIImage) throws -> [(text: String, box: CGRect)] {
+            let cg = try XCTUnwrap(image.cgImage)
+            let req = VNRecognizeTextRequest()
+            req.recognitionLevel = .accurate
+            req.usesLanguageCorrection = false
+            try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
+            return (req.results ?? []).compactMap { obs in
+                guard let top = obs.topCandidates(1).first?.string else { return nil }
+                return (top, obs.boundingBox)
+            }
+        }
+
+        let view = DailyLabelingView14562(
+            viewModelForTest: DailyLabelingViewModel14562(
+                preloadedDetail: doneWithUsedFor,
+                batches: Self.sampleBatchList(remaining: 0).batches + [nextWaiting]
+            )
+        )
+        .environmentObject(auth)
+        .frame(width: 390)
+        .background(Color.pageBackground)
+
+        let image = renderAt390(root: view, style: .light, dynamicTypeSize: .large, height: 844)
+        let obs = try recognizeObservations(image)
+        let joined = obs.map(\.text).joined(separator: " ")
+
+        XCTAssertFalse(joined.contains("Saved under owner"), "Old saved line leaked: \(joined)")
+        XCTAssertFalse(joined.contains("separate helper pool"), "Old saved line leaked: \(joined)")
+
+        func midY(containing needle: String, below upperY: CGFloat = 1.0) throws -> CGFloat {
+            let match = try XCTUnwrap(
+                obs.first(where: { $0.box.midY < upperY && $0.text.contains(needle) }),
+                "Missing '\(needle)' below \(upperY) in end screen: \(obs.map(\.text))"
+            )
+            return match.box.midY
+        }
+
+        // Strict Call 371 item 4 + Call 373 part 3 vertical order (higher Vision midY = higher on screen).
+        let yAnswered = try midY(containing: "You answered 5 of 5 cards.")
+        let yChecks = try midY(containing: "Hidden test cards: 2 of 2 right.", below: yAnswered)
+        let yUsedFor = try midY(containing: "Trains which market cards", below: yAnswered)
+        let yFlags = try midY(containing: "Flags that changed a card:", below: yAnswered)
+        let ySaved = try midY(containing: "Saved.", below: yAnswered)
+        let yNext = try midY(containing: "Next waiting set: Rodeo (7 left)", below: yAnswered)
+
+        XCTAssertGreaterThan(yAnswered, yChecks)
+        XCTAssertGreaterThan(yChecks, yUsedFor)
+        XCTAssertGreaterThan(yUsedFor, yFlags)
+        XCTAssertGreaterThan(yFlags, ySaved)
+        XCTAssertGreaterThan(ySaved, yNext)
+
+        // 2. When `used_for` is absent, show non-blank plain-words fallback; omit next button when no waiting set remains.
+        let fallbackView = DailyLabelingView14562(
+            viewModelForTest: DailyLabelingViewModel14562(
+                preloadedDetail: Self.sampleBatchDetail(itemCount: 0, title: "Discover cards"),
+                batches: Self.sampleBatchList(remaining: 0).batches
+            )
+        )
+        .environmentObject(auth)
+        .frame(width: 390)
+        .background(Color.pageBackground)
+
+        let fallbackJoined = try recognizeObservations(
+            renderAt390(root: fallbackView, style: .light, dynamicTypeSize: .large, height: 844)
+        ).map(\.text).joined(separator: " ")
+        XCTAssertTrue(fallbackJoined.contains("This set does not yet list what it is used for."), "Expected non-blank fallback when used_for is absent: \(fallbackJoined)")
+        XCTAssertFalse(fallbackJoined.contains("Next waiting set:"), "Next waiting set button must not show when no waiting set exists: \(fallbackJoined)")
+
+        // 3. Selecting the next waiting set switches to it cleanly.
+        var selectedBatches: [String] = []
+        let switchVM = DailyLabelingViewModel14562(
+            fetchBatchesHandler: {
+                UnifiedBatchListResponse14562(
+                    grader: "helper",
+                    allowedCategories: nil,
+                    dailyStreak: 4,
+                    flaggedResolvedCount: 0,
+                    flaggedResolvedMessage: nil,
+                    dailyStatusMessage: nil,
+                    batches: Self.sampleBatchList(remaining: 0).batches + [nextWaiting]
+                )
+            },
+            fetchBatchDetailHandler: { batchId in
+                selectedBatches.append(batchId)
+                return batchId == nextWaiting.batchId
+                    ? Self.sampleBatchDetail(itemCount: 1, batchId: nextWaiting.batchId, title: "Rodeo cards")
+                    : doneWithUsedFor
+            }
+        )
+        try await switchVM.selectBatch(nextWaiting.batchId)
+        XCTAssertEqual(selectedBatches, [nextWaiting.batchId])
+        XCTAssertEqual(switchVM.selectedBatchId, nextWaiting.batchId)
+        XCTAssertEqual(switchVM.remainingCount, 1)
+
+        if shouldExport {
+            try FileManager.default.createDirectory(atPath: exportDir, withIntermediateDirectories: true)
+            try XCTUnwrap(image.pngData()).write(to: URL(fileURLWithPath: "\(exportDir)/after-end-screen-390.png"))
+        }
+    }
+
+
     // MARK: - Helpers
 
     private func renderAt390<V: View>(
@@ -1612,5 +1924,739 @@ final class DailyLabeling14562Tests: XCTestCase {
         XCTAssertEqual(listFetches, 2)
         XCTAssertEqual(vm.selectedBatchId, "label-triage-daily-2026-12-06")
         XCTAssertEqual(vm.detail?.batchId, "label-triage-daily-2026-12-06")
+    }
+
+    func test14562Outside100WalksAll126CardsWithValidPerCardChoicesAndPrompts() async throws {
+        // Exact mirror of backend/app/utils/outside_test_set.py OUTSIDE_KIND_TO_DB / encode_outside_grade.
+        let encodeOutsideGrade: (String, String) -> String? = { kind, answer in
+            let norm = answer.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            switch (kind, norm) {
+            case ("discover_single", "shareable"): return "shareable"
+            case ("discover_single", "interesting"): return "interesting"
+            case ("discover_single", "neither"): return "neither"
+            case ("grouping_judge", "amazing"): return "shareable"
+            case ("grouping_judge", "fine"): return "interesting"
+            case ("grouping_judge", "no"): return "neither"
+            case ("keep_fix_drop", "keep"): return "shareable"
+            case ("keep_fix_drop", "fix"): return "interesting"
+            case ("keep_fix_drop", "dull"): return "dull"
+            case ("keep_fix_drop", "drop"): return "neither"
+            case ("compare_pair", "a"): return "shareable"
+            case ("compare_pair", "tie"): return "interesting"
+            case ("compare_pair", "b"): return "neither"
+            default: return nil
+            }
+        }
+
+        let fixtureURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .appendingPathComponent("Fixtures")
+            .appendingPathComponent("outside_100_batch_payload_14562.json")
+        let data = try Data(contentsOf: fixtureURL)
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let detail = try decoder.decode(UnifiedBatchDetailResponse14562.self, from: data)
+
+        XCTAssertEqual(detail.batchId, "label-outside-test-100-v1")
+        XCTAssertEqual(detail.items.count, 126, "100-cards fixture should hold all 126 cards")
+
+        let summary = UnifiedBatchSummaryOption14562(
+            batchId: detail.batchId,
+            surface: detail.surface,
+            questionKind: detail.questionKind,
+            title: detail.title,
+            shortLabel: detail.shortLabel,
+            intro: detail.intro,
+            exampleCount: detail.examples.count,
+            totalItems: detail.totalItems,
+            completedCount: detail.alreadyCompleted
+        )
+
+        let listResponse = UnifiedBatchListResponse14562(
+            grader: "helper",
+            allowedCategories: nil,
+            dailyStreak: detail.dailyStreak,
+            flaggedResolvedCount: detail.flaggedResolvedCount,
+            flaggedResolvedMessage: detail.flaggedResolvedMessage,
+            dailyStatusMessage: nil,
+            batches: [summary]
+        )
+
+        var submittedKinds: [String: Int] = [:]
+        var submittedCount = 0
+
+        let vm = DailyLabelingViewModel14562(
+            fetchBatchesHandler: { listResponse },
+            fetchBatchDetailHandler: { _ in detail },
+            submitAnswerHandler: { req in
+                guard let matching = detail.items.first(where: { $0.itemKey == req.itemKey }) else {
+                    throw NSError(domain: "Outside100Mock", code: 404, userInfo: [NSLocalizedDescriptionKey: "unknown item"])
+                }
+                guard encodeOutsideGrade(matching.kind, req.answer) != nil else {
+                    throw NSError(
+                        domain: "Outside100Mock",
+                        code: 422,
+                        userInfo: [
+                            NSLocalizedDescriptionKey: "Refused pos \(req.position) (\(matching.itemKey), kind=\(matching.kind)): invalid answer '\(req.answer)'",
+                        ]
+                    )
+                }
+                submittedKinds[matching.kind, default: 0] += 1
+                submittedCount += 1
+                return UnifiedLabelAnswerResponse14562(
+                    // The route stores the encoded grade but echoes the submitted choice.
+                    status: "ok",
+                    batchId: req.batchId,
+                    surface: detail.surface,
+                    itemKey: req.itemKey,
+                    position: req.position,
+                    answer: req.answer,
+                    grader: req.grader ?? "helper",
+                    expert: req.expert,
+                    checkFeedback: nil,
+                    checkScore: nil,
+                    dailyStreak: nil
+                )
+            }
+        )
+        await vm.load(preferredBatchId: detail.batchId)
+
+        for step in 1...126 {
+            let item = try XCTUnwrap(vm.currentItem, "Expected item at step \(step)")
+            let prompt = detail.effectivePrompt(for: item)
+            XCTAssertFalse(
+                prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                "Card \(item.position) (\(item.itemKey)) prompt/question resolved blank"
+            )
+            let choices = detail.effectiveChoices(for: item)
+            XCTAssertEqual(vm.activeChoices, choices)
+            for stale in detail.choices where !choices.contains(where: { $0.value == stale.value }) {
+                XCTAssertFalse(vm.canSubmit(stale))
+            }
+            XCTAssertFalse(choices.isEmpty, "Card \(item.position) (\(item.itemKey)) resolved empty choices")
+            for choice in choices {
+                XCTAssertNotNil(
+                    encodeOutsideGrade(item.kind, choice.value),
+                    "Card \(item.position) (\(item.itemKey), kind=\(item.kind)) choice '\(choice.value)' would be refused by encode_label_grade"
+                )
+            }
+            await vm.submit(choice: choices[0])
+            XCTAssertNil(
+                vm.errorMessage,
+                "Submit failed at card \(item.position) (\(item.itemKey), kind=\(item.kind)): \(vm.errorMessage ?? "")"
+            )
+        }
+
+        XCTAssertEqual(submittedCount, 126)
+        XCTAssertEqual(vm.completedCount, 126)
+        XCTAssertEqual(vm.remainingCount, 0)
+        XCTAssertNil(vm.currentItem)
+        XCTAssertEqual(submittedKinds["discover_single"], 108)
+        XCTAssertEqual(submittedKinds["grouping_judge"], 8)
+        XCTAssertEqual(submittedKinds["keep_fix_drop"], 6)
+        XCTAssertEqual(submittedKinds["compare_pair"], 4)
+
+        // Fallback & question-only coverage: nil/empty choices fall back to set choices,
+        // and omitted prompt or blank prompt falls back to item.question.
+        let questionOnlyJSON = """
+        {
+          "item_key": "fallback-q-only",
+          "position": 999,
+          "kind": "discover_single",
+          "question": "Fallback question text?",
+          "card": { "title": "Fallback Card" }
+        }
+        """.data(using: .utf8)!
+        let decodedQOnly = try decoder.decode(UnifiedLabelItem14562.self, from: questionOnlyJSON)
+        XCTAssertEqual(detail.effectivePrompt(for: decodedQOnly), "Fallback question text?")
+        XCTAssertEqual(detail.effectiveChoices(for: decodedQOnly), detail.choices)
+
+        let blankPromptEmptyChoices = UnifiedLabelItem14562(
+            itemKey: "fallback-empty",
+            position: 1000,
+            kind: "discover_single",
+            prompt: "   ",
+            question: "Question when prompt blank?",
+            card: UnifiedCardPayload14562(
+                marketId: nil, title: "Blank Prompt", headline: nil, source: nil, category: nil,
+                dateLine: nil, layout: nil, previewRows: nil, footerNote: nil, probabilityText: nil,
+                outcomes: nil, rulesNote: nil, claimText: nil, issueContext: nil, contextLine: nil,
+                cardA: nil, cardB: nil, whatToCheck: nil
+            ),
+            choices: []
+        )
+        XCTAssertEqual(detail.effectivePrompt(for: blankPromptEmptyChoices), "Question when prompt blank?")
+        XCTAssertEqual(detail.effectiveChoices(for: blankPromptEmptyChoices), detail.choices)
+    }
+
+    func test14562GroupingJudgeCardRendersPerCardChoicesAndQuestion() throws {
+        let auth = AuthManager(restoreOnInit: false)
+        auth.setAuthenticatedUserForTest14562(
+            AuthUser(
+                id: 902,
+                email: "helper@example.com",
+                displayName: "Listed Helper",
+                photoUrl: nil,
+                onboardingCompleted: true,
+                createdAt: nil
+            ),
+            accessLevel: "labeler"
+        )
+        let groupingChoices = [
+            LabelChoiceSpec14562(value: "amazing", label: "Amazing", hint: "Fit cleanly together"),
+            LabelChoiceSpec14562(value: "fine", label: "Fine", hint: "Reasonable grouping"),
+            LabelChoiceSpec14562(value: "no", label: "No", hint: "Mismatched markets"),
+        ]
+        let setChoices = [
+            LabelChoiceSpec14562(value: "shareable", label: "Shareable", hint: "Send to a friend"),
+            LabelChoiceSpec14562(value: "interesting", label: "Interesting", hint: "Worth showing"),
+            LabelChoiceSpec14562(value: "neither", label: "Neither", hint: "Skip this card"),
+        ]
+        let item = UnifiedLabelItem14562(
+            itemKey: "fictional-grouping-8",
+            position: 8,
+            kind: "grouping_judge",
+            prompt: "",
+            question: "Do these items belong together as one card?",
+            card: UnifiedCardPayload14562(
+                marketId: nil,
+                title: "Midwest Rail Milestones",
+                headline: "Three regional transit milestones grouped together",
+                source: nil,
+                category: "Tech",
+                dateLine: "Nov 24",
+                layout: "rows",
+                previewRows: [
+                    ReaderCardRow14562(label: "Lakeshore line opens before 2029", percent: 62, displayValue: nil),
+                    ReaderCardRow14562(label: "River bridge upgrade funded", percent: 78, displayValue: nil),
+                ],
+                footerNote: nil,
+                probabilityText: nil,
+                outcomes: nil,
+                rulesNote: nil,
+                claimText: nil,
+                issueContext: nil,
+                contextLine: nil,
+                cardA: nil,
+                cardB: nil,
+                whatToCheck: nil
+            ),
+            choices: groupingChoices
+        )
+        let detail = UnifiedBatchDetailResponse14562(
+            batchId: "fictional-100-set",
+            surface: "label_outside_100",
+            questionKind: "discover_single",
+            title: "100 cards",
+            shortLabel: "100 cards",
+            intro: "Set intro fallback",
+            instructions: [],
+            choices: setChoices,
+            examples: [],
+            totalItems: 10,
+            alreadyCompleted: 7,
+            checkScore: nil,
+            dailyStreak: nil,
+            flaggedResolvedCount: nil,
+            flaggedResolvedMessage: nil,
+            items: [item]
+        )
+        let summary = UnifiedBatchSummaryOption14562(
+            batchId: detail.batchId,
+            surface: detail.surface,
+            questionKind: detail.questionKind,
+            title: detail.title,
+            shortLabel: detail.shortLabel,
+            intro: detail.intro,
+            exampleCount: 0,
+            totalItems: detail.totalItems,
+            completedCount: detail.alreadyCompleted
+        )
+        let vm = DailyLabelingViewModel14562(preloadedDetail: detail, batches: [summary])
+        let root = NavigationStack {
+            DailyLabelingView14562(viewModelForTest: vm)
+                .environmentObject(auth)
+        }
+        let image = renderAt390(root: root, style: .light, dynamicTypeSize: .large, height: 740)
+        if FileManager.default.fileExists(atPath: "/tmp/bf-14562-renders/.capture"),
+           let png = image.pngData()
+        {
+            let target = ProcessInfo.processInfo.environment["BF_14562_RENDER_OUT"]
+                ?? "/tmp/bf-14562-renders/after-per-card-choices-390.png"
+            try png.write(to: URL(fileURLWithPath: target))
+        }
+        let cg = try XCTUnwrap(image.cgImage)
+        let bandHeight = max(1, cg.height / 2)
+        let stepY = max(1, cg.height / 4)
+        var ocrTokens: [String] = []
+        var y = 0
+        while y < cg.height {
+            let rect = CGRect(x: 0, y: y, width: cg.width, height: min(bandHeight, cg.height - y))
+            if let slice = cg.cropping(to: rect) {
+                let req = VNRecognizeTextRequest()
+                req.recognitionLevel = .accurate
+                req.usesLanguageCorrection = false
+                try VNImageRequestHandler(cgImage: slice, options: [:]).perform([req])
+                ocrTokens.append(contentsOf: (req.results ?? []).compactMap { $0.topCandidates(1).first?.string })
+            }
+            if y + bandHeight >= cg.height { break }
+            y += stepY
+        }
+        let joined = ocrTokens.joined(separator: " ")
+
+        XCTAssertTrue(joined.contains("Do these items belong together as one card?"), "Missing per-card question: \(joined)")
+        XCTAssertTrue(joined.contains("Amazing"), "Missing Amazing button: \(joined)")
+        XCTAssertTrue(joined.contains("Fine"), "Missing Fine button: \(joined)")
+        XCTAssertTrue(joined.contains("No"), "Missing No button: \(joined)")
+        XCTAssertFalse(joined.contains("Shareable"), "Drew set-level Shareable instead of card choices: \(joined)")
+        XCTAssertFalse(joined.contains("Neither"), "Drew set-level Neither instead of card choices: \(joined)")
+    }
+
+    func test14562WorkedExamplesDisclosureShowsAllFiveExamplesPromisedByHeader() throws {
+        let auth = AuthManager(restoreOnInit: false)
+        auth.setAuthenticatedUserForTest14562(
+            AuthUser(
+                id: 906,
+                email: "helper@example.com",
+                displayName: "Listed Helper",
+                photoUrl: nil,
+                onboardingCompleted: true,
+                createdAt: nil
+            ),
+            accessLevel: "labeler"
+        )
+
+        let exampleSpecs: [(key: String, title: String, answer: String, explanation: String)] = [
+            ("ex-1", "Example Alpha", "keep", "Clear milestone with clean wording."),
+            ("ex-2", "Example Bravo", "fix", "Good match with truncated headline."),
+            ("ex-3", "Example Charlie", "drop", "Duplicate threshold filler card."),
+            ("ex-4", "Example Delta", "keep", "Broad interest with balanced odds."),
+            ("ex-5", "Example Echo", "fix", "Needs clearer date line for readers."),
+        ]
+
+        let examples = exampleSpecs.map { spec in
+            UnifiedLabelExample14562(
+                itemKey: spec.key,
+                kind: "keep_fix_drop",
+                prompt: "Keep, fix, or drop?",
+                card: UnifiedCardPayload14562(
+                    marketId: nil,
+                    title: spec.title,
+                    headline: nil,
+                    source: nil,
+                    category: "Sports",
+                    dateLine: "Dec 12",
+                    layout: "binary",
+                    previewRows: [
+                        ReaderCardRow14562(label: "Yes", percent: 60, displayValue: nil),
+                        ReaderCardRow14562(label: "No", percent: 40, displayValue: nil),
+                    ],
+                    footerNote: nil,
+                    probabilityText: nil,
+                    outcomes: nil,
+                    rulesNote: nil,
+                    claimText: nil,
+                    issueContext: nil,
+                    contextLine: nil,
+                    cardA: nil,
+                    cardB: nil,
+                    whatToCheck: nil
+                ),
+                correctAnswer: spec.answer,
+                ruleTip: "Tip",
+                explanation: spec.explanation
+            )
+        }
+
+        let base = Self.sampleBatchDetail(itemCount: 1, title: "Discover cards")
+        let detail5 = UnifiedBatchDetailResponse14562(
+            batchId: base.batchId,
+            surface: base.surface,
+            questionKind: base.questionKind,
+            title: base.title,
+            shortLabel: "Mixed cards",
+            intro: base.intro,
+            instructions: ["Check headline clarity first."],
+            choices: base.choices,
+            examples: examples,
+            totalItems: base.totalItems,
+            alreadyCompleted: 0,
+            checkScore: nil,
+            dailyStreak: nil,
+            flaggedResolvedCount: 0,
+            flaggedResolvedMessage: nil,
+            items: base.items
+        )
+
+        let summary = UnifiedBatchSummaryOption14562(
+            batchId: detail5.batchId,
+            surface: detail5.surface,
+            questionKind: detail5.questionKind,
+            title: detail5.title,
+            shortLabel: detail5.shortLabel,
+            intro: detail5.intro,
+            exampleCount: examples.count,
+            totalItems: detail5.totalItems,
+            completedCount: 0
+        )
+
+        let vm = DailyLabelingViewModel14562(preloadedDetail: detail5, batches: [summary])
+        vm.showExamples = true
+
+        let view = NavigationStack {
+            DailyLabelingView14562(viewModelForTest: vm, showIntroForTest: false)
+                .environmentObject(auth)
+        }
+        let image = renderAt390(root: view, style: .light, dynamicTypeSize: .large, height: 2650)
+        if FileManager.default.fileExists(atPath: "/tmp/bf-14562-examples-renders/.capture"),
+           let png = image.pngData()
+        {
+            let target = ProcessInfo.processInfo.environment["BF_14562_EXAMPLES_OUT"]
+                ?? "/tmp/bf-14562-examples-renders/after-five-examples-390.png"
+            try png.write(to: URL(fileURLWithPath: target))
+        }
+
+        let cg = try XCTUnwrap(image.cgImage)
+        let bandHeight = max(1, cg.height / 2)
+        let stepY = max(1, cg.height / 4)
+        var ocrTokens: [String] = []
+        var y = 0
+        while y < cg.height {
+            let rect = CGRect(x: 0, y: y, width: cg.width, height: min(bandHeight, cg.height - y))
+            if let slice = cg.cropping(to: rect) {
+                let req = VNRecognizeTextRequest()
+                req.recognitionLevel = .accurate
+                req.usesLanguageCorrection = false
+                try VNImageRequestHandler(cgImage: slice, options: [:]).perform([req])
+                ocrTokens.append(contentsOf: (req.results ?? []).compactMap { $0.topCandidates(1).first?.string })
+            }
+            if y + bandHeight >= cg.height { break }
+            y += stepY
+        }
+        let joined = ocrTokens.joined(separator: " ")
+
+        XCTAssertTrue(joined.contains("5 worked examples"), "Expected header promising 5 worked examples: \(joined)")
+        for spec in exampleSpecs {
+            XCTAssertTrue(joined.contains(spec.title), "Missing \(spec.title) when 5 worked examples promised: \(joined)")
+        }
+    }
+
+    func test14562WorkedExamplesRenderClaimBothPairSidesAndHumanChoiceLabel() throws {
+        let auth = AuthManager(restoreOnInit: false)
+        auth.setAuthenticatedUserForTest14562(
+            AuthUser(
+                id: 912,
+                email: "helper@example.com",
+                displayName: "Listed Helper",
+                photoUrl: nil,
+                onboardingCompleted: true,
+                createdAt: nil
+            ),
+            accessLevel: "labeler"
+        )
+
+        let claimChoices = [
+            LabelChoiceSpec14562(value: "supported", label: "Supported", hint: "Evidence backs the claim."),
+            LabelChoiceSpec14562(value: "not_supported", label: "Not supported", hint: "Evidence disagrees or is missing."),
+        ]
+        let pairChoices = [
+            LabelChoiceSpec14562(value: "card_a", label: "Card A", hint: "Left framing is clearer."),
+            LabelChoiceSpec14562(value: "tie", label: "Tie", hint: "Both read equally well."),
+            LabelChoiceSpec14562(value: "card_b", label: "Card B", hint: "Right framing is clearer."),
+        ]
+
+        let claimExample = UnifiedLabelExample14562(
+            itemKey: "ex-claim-1",
+            kind: "claim_truth",
+            prompt: "Does the source back this claim?",
+            card: UnifiedCardPayload14562(
+                marketId: nil,
+                title: "Metro Rail Schedule Market",
+                headline: nil,
+                source: nil,
+                category: "Transit",
+                dateLine: "Jun 15, 2027",
+                layout: nil,
+                previewRows: nil,
+                footerNote: nil,
+                probabilityText: nil,
+                outcomes: ["Yes", "No"],
+                rulesNote: "Checks opening revenue service date.",
+                claimText: "Metro rail Phase 2 opens in spring 2027.",
+                issueContext: nil,
+                contextLine: nil,
+                cardA: nil,
+                cardB: nil,
+                whatToCheck: nil
+            ),
+            choices: claimChoices,
+            correctAnswer: "not_supported",
+            ruleTip: "Check exact dates in rules.",
+            explanation: "Official rules list fall instead of spring."
+        )
+
+        let pairExample = UnifiedLabelExample14562(
+            itemKey: "ex-pair-2",
+            kind: "compare_pair",
+            prompt: "Which framing is clearer?",
+            card: UnifiedCardPayload14562(
+                marketId: nil,
+                title: nil,
+                headline: nil,
+                source: nil,
+                category: nil,
+                dateLine: nil,
+                layout: nil,
+                previewRows: nil,
+                footerNote: nil,
+                probabilityText: nil,
+                outcomes: nil,
+                rulesNote: nil,
+                claimText: nil,
+                issueContext: nil,
+                contextLine: nil,
+                cardA: ComparePairSide14562(
+                    label: "Card A",
+                    category: "Transit",
+                    eyebrowDate: "Jul 10",
+                    title: "Harbor Ferry Express",
+                    headline: nil,
+                    layout: "binary",
+                    previewRows: [
+                        ReaderCardRow14562(label: "Yes", percent: 68, displayValue: nil),
+                        ReaderCardRow14562(label: "No", percent: 32, displayValue: nil),
+                    ],
+                    footerNote: nil,
+                    subtitle: nil,
+                    bullets: nil
+                ),
+                cardB: ComparePairSide14562(
+                    label: "Card B",
+                    category: "Transit",
+                    eyebrowDate: "Jul 10",
+                    title: "Harbor Ferry Local",
+                    headline: nil,
+                    layout: "binary",
+                    previewRows: [
+                        ReaderCardRow14562(label: "Yes", percent: 41, displayValue: nil),
+                        ReaderCardRow14562(label: "No", percent: 59, displayValue: nil),
+                    ],
+                    footerNote: nil,
+                    subtitle: nil,
+                    bullets: nil
+                ),
+                whatToCheck: nil
+            ),
+            choices: pairChoices,
+            correctAnswer: "card_a",
+            ruleTip: "Prefer the plainest rider wording.",
+            explanation: "Card A states the route name clearly."
+        )
+
+        let base = Self.sampleBatchDetail(itemCount: 1, title: "Mixed examples set")
+        let detail = UnifiedBatchDetailResponse14562(
+            batchId: "mixed-examples-guide-guard",
+            surface: "label_triage",
+            questionKind: "claim_truth",
+            title: "Mixed examples set",
+            shortLabel: "Mixed examples",
+            intro: base.intro,
+            instructions: ["Check the claim or both cards before grading."],
+            choices: claimChoices,
+            examples: [claimExample, pairExample],
+            totalItems: 4,
+            alreadyCompleted: 1,
+            checkScore: nil,
+            dailyStreak: nil,
+            flaggedResolvedCount: 0,
+            flaggedResolvedMessage: nil,
+            items: base.items
+        )
+        let summary = UnifiedBatchSummaryOption14562(
+            batchId: detail.batchId,
+            surface: detail.surface,
+            questionKind: detail.questionKind,
+            title: detail.title,
+            shortLabel: detail.shortLabel,
+            intro: detail.intro,
+            exampleCount: detail.examples.count,
+            totalItems: detail.totalItems,
+            completedCount: detail.alreadyCompleted
+        )
+        let vm = DailyLabelingViewModel14562(preloadedDetail: detail, batches: [summary])
+        vm.showExamples = true
+
+        let view = NavigationStack {
+            DailyLabelingView14562(viewModelForTest: vm, showIntroForTest: false)
+                .environmentObject(auth)
+        }
+        let image = renderAt390(root: view, style: .light, dynamicTypeSize: .large, height: 1700)
+        if FileManager.default.fileExists(atPath: "/tmp/bf-14562-examples-guide-renders/.capture"),
+           let png = image.pngData()
+        {
+            let target = ProcessInfo.processInfo.environment["BF_14562_EXAMPLES_RENDER_OUT"]
+                ?? "/tmp/bf-14562-examples-guide-renders/after-examples-claim-pair-390.png"
+            try png.write(to: URL(fileURLWithPath: target))
+        }
+
+        let cg = try XCTUnwrap(image.cgImage)
+        let bandHeight = max(1, cg.height / 2)
+        let stepY = max(1, cg.height / 4)
+        var ocrTokens: [String] = []
+        var y = 0
+        while y < cg.height {
+            let rect = CGRect(x: 0, y: y, width: cg.width, height: min(bandHeight, cg.height - y))
+            if let slice = cg.cropping(to: rect) {
+                let req = VNRecognizeTextRequest()
+                req.recognitionLevel = .accurate
+                req.usesLanguageCorrection = false
+                try VNImageRequestHandler(cgImage: slice, options: [:]).perform([req])
+                ocrTokens.append(contentsOf: (req.results ?? []).compactMap { $0.topCandidates(1).first?.string })
+            }
+            if y + bandHeight >= cg.height { break }
+            y += stepY
+        }
+        let joined = ocrTokens.joined(separator: " ")
+
+        XCTAssertTrue(joined.contains("Metro rail Phase 2 opens in spring 2027"), "Claim example omitted claimText: \(joined)")
+        XCTAssertTrue(joined.contains("Not supported"), "Expected human choice label 'Not supported': \(joined)")
+        XCTAssertFalse(joined.contains("NOT_SUPPORTED"), "Raw internal underscore value leaked: \(joined)")
+        XCTAssertFalse(joined.contains("CARD_A"), "Raw internal underscore value leaked: \(joined)")
+        XCTAssertFalse(joined.contains("_"), "Underscore leaked in example answer: \(joined)")
+        XCTAssertTrue(joined.contains("Harbor Ferry Express"), "Compare example omitted Card A title: \(joined)")
+        XCTAssertTrue(joined.contains("Harbor Ferry Local"), "Compare example omitted Card B title: \(joined)")
+    }
+
+    func test14562ReopenedGuideOnMixedSetShowsCurrentCardChoicesQuestionAndLiveCountLeft() throws {
+        let auth = AuthManager(restoreOnInit: false)
+        auth.setAuthenticatedUserForTest14562(
+            AuthUser(
+                id: 913,
+                email: "helper@example.com",
+                displayName: "Listed Helper",
+                photoUrl: nil,
+                onboardingCompleted: true,
+                createdAt: nil
+            ),
+            accessLevel: "labeler"
+        )
+
+        let setChoices = [
+            LabelChoiceSpec14562(value: "shareable", label: "Shareable", hint: "Send to a friend."),
+            LabelChoiceSpec14562(value: "interesting", label: "Interesting", hint: "Worth showing."),
+            LabelChoiceSpec14562(value: "neither", label: "Neither", hint: "Skip this card."),
+        ]
+        let groupingChoices = [
+            LabelChoiceSpec14562(value: "amazing", label: "Amazing", hint: "Cleanly belong together."),
+            LabelChoiceSpec14562(value: "fine", label: "Fine", hint: "Reasonable grouping."),
+            LabelChoiceSpec14562(value: "no", label: "No", hint: "Mismatched markets."),
+        ]
+
+        let remainingItems = (3...10).map { pos in
+            UnifiedLabelItem14562(
+                itemKey: "mixed-item-\(pos)",
+                position: pos,
+                kind: "grouping_judge",
+                prompt: "",
+                question: "Do these items belong together as one card?",
+                card: UnifiedCardPayload14562(
+                    marketId: nil,
+                    title: "Midwest Rail Bundle \(pos)",
+                    headline: nil,
+                    source: nil,
+                    category: "Transit",
+                    dateLine: "Nov 24",
+                    layout: "rows",
+                    previewRows: [
+                        ReaderCardRow14562(label: "Lakeshore extension opens", percent: 62, displayValue: nil),
+                        ReaderCardRow14562(label: "River bridge funded", percent: 78, displayValue: nil),
+                    ],
+                    footerNote: nil,
+                    probabilityText: nil,
+                    outcomes: nil,
+                    rulesNote: nil,
+                    claimText: nil,
+                    issueContext: nil,
+                    contextLine: nil,
+                    cardA: nil,
+                    cardB: nil,
+                    whatToCheck: nil
+                ),
+                choices: groupingChoices
+            )
+        }
+
+        let detail = UnifiedBatchDetailResponse14562(
+            batchId: "mixed-100-guide-guard",
+            surface: "label_outside_100",
+            questionKind: "discover_single",
+            title: "100 cards",
+            shortLabel: "100 cards",
+            intro: "Set level fallback intro.",
+            instructions: ["Judge the card currently on screen."],
+            choices: setChoices,
+            examples: [],
+            totalItems: 10,
+            alreadyCompleted: 0,
+            checkScore: nil,
+            dailyStreak: nil,
+            flaggedResolvedCount: 0,
+            flaggedResolvedMessage: nil,
+            items: remainingItems
+        )
+        let summary = UnifiedBatchSummaryOption14562(
+            batchId: detail.batchId,
+            surface: detail.surface,
+            questionKind: detail.questionKind,
+            title: detail.title,
+            shortLabel: detail.shortLabel,
+            intro: detail.intro,
+            exampleCount: 0,
+            totalItems: detail.totalItems,
+            completedCount: 2
+        )
+        let vm = DailyLabelingViewModel14562(preloadedDetail: detail, batches: [summary])
+
+        let view = DailyLabelingView14562(viewModelForTest: vm, showIntroForTest: true)
+            .environmentObject(auth)
+            .frame(width: 390)
+            .background(Color.pageBackground)
+
+        let image = renderAt390(root: view, style: .light, dynamicTypeSize: .large, height: 844)
+        if FileManager.default.fileExists(atPath: "/tmp/bf-14562-examples-guide-renders/.capture"),
+           let png = image.pngData()
+        {
+            let target = ProcessInfo.processInfo.environment["BF_14562_GUIDE_RENDER_OUT"]
+                ?? "/tmp/bf-14562-examples-guide-renders/after-reopened-mixed-guide-390.png"
+            try png.write(to: URL(fileURLWithPath: target))
+        }
+
+        let cg = try XCTUnwrap(image.cgImage)
+        let bandHeight = max(1, cg.height / 2)
+        let stepY = max(1, cg.height / 4)
+        var ocrTokens: [String] = []
+        var y = 0
+        while y < cg.height {
+            let rect = CGRect(x: 0, y: y, width: cg.width, height: min(bandHeight, cg.height - y))
+            if let slice = cg.cropping(to: rect) {
+                let req = VNRecognizeTextRequest()
+                req.recognitionLevel = .accurate
+                req.usesLanguageCorrection = false
+                try VNImageRequestHandler(cgImage: slice, options: [:]).perform([req])
+                ocrTokens.append(contentsOf: (req.results ?? []).compactMap { $0.topCandidates(1).first?.string })
+            }
+            if y + bandHeight >= cg.height { break }
+            y += stepY
+        }
+        let joined = ocrTokens.joined(separator: " ")
+
+        XCTAssertTrue(joined.contains("8 left of 10 cards"), "Expected live remaining count in reopened guide: \(joined)")
+        XCTAssertTrue(joined.contains("Do these items belong together as one card?"), "Expected active card question: \(joined)")
+        XCTAssertTrue(joined.contains("Amazing"), "Missing active card choice Amazing: \(joined)")
+        XCTAssertTrue(joined.contains("Fine"), "Missing active card choice Fine: \(joined)")
+        XCTAssertTrue(joined.contains("No"), "Missing active card choice No: \(joined)")
+        XCTAssertFalse(joined.contains("Shareable"), "Reopened guide leaked default set choices Shareable: \(joined)")
+        XCTAssertFalse(joined.contains("Interesting"), "Reopened guide leaked default set choices Interesting: \(joined)")
+        XCTAssertFalse(joined.contains("Neither"), "Reopened guide leaked default set choices Neither: \(joined)")
     }
 }

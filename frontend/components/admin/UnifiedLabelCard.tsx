@@ -53,6 +53,8 @@ interface UnifiedLabelCardProps {
 
 function kindBadgeText(kind: QuestionKind): string {
   switch (kind) {
+    case "assigned_card":
+      return "Assigned review";
     case "discover_single":
       return "Discover card";
     case "grouping_judge":
@@ -80,9 +82,11 @@ export default function UnifiedLabelCard({ kind, prompt, card }: UnifiedLabelCar
       <h2 className="text-xl font-bold leading-snug text-text-primary">{prompt}</h2>
 
       {kind === "claim_truth" && <ClaimTruthBody card={card as ClaimTruthCardData} />}
-      {kind === "compare_pair" && <ComparePairBody card={card as ComparePairCardData} />}
-      {(kind === "keep_fix_drop" || kind === "discover_single" || kind === "grouping_judge") && (
-        <KeepFixDropBody card={card as KeepFixDropCardData} />
+      {kind === "compare_pair" && (
+        <ComparePairBody prompt={prompt} card={card as ComparePairCardData} />
+      )}
+      {(kind === "assigned_card" || kind === "keep_fix_drop" || kind === "discover_single" || kind === "grouping_judge") && (
+        <KeepFixDropBody prompt={prompt} card={card as KeepFixDropCardData} />
       )}
 
       {checkSentence && (
@@ -135,7 +139,31 @@ function ClaimTruthBody({ card }: { card: ClaimTruthCardData }) {
   );
 }
 
-function ComparePairBody({ card }: { card: ComparePairCardData }) {
+function isGameCardLabelFace({
+  prompt,
+  source,
+  category,
+}: {
+  prompt?: string | null;
+  source?: string | null;
+  category?: string | null;
+}): boolean {
+  const cleanSource = (source ?? "").trim().toLowerCase();
+  if (cleanSource.startsWith("guess")) return true;
+  const cleanPrompt = (prompt ?? "").trim().toLowerCase();
+  if (cleanPrompt.includes("game card") || cleanPrompt.includes("rodeo card")) return true;
+  const cleanCategory = (category ?? "").trim().toLowerCase();
+  if (
+    cleanCategory === "rodeo" ||
+    cleanCategory.startsWith("rodeo ·") ||
+    cleanCategory.startsWith("rodeo ")
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function ComparePairBody({ prompt, card }: { prompt: string; card: ComparePairCardData }) {
   const sides: ComparePairSide[] = [card.card_a, card.card_b];
   return (
     <div className="mt-3 space-y-3">
@@ -145,6 +173,8 @@ function ComparePairBody({ card }: { card: ComparePairCardData }) {
             {side.label}
           </span>
           <DiscoverReaderCard
+            prompt={prompt}
+            source={side.source}
             category={side.category || ""}
             eyebrowDate={side.eyebrow_date || ""}
             title={side.title}
@@ -159,10 +189,12 @@ function ComparePairBody({ card }: { card: ComparePairCardData }) {
   );
 }
 
-function KeepFixDropBody({ card }: { card: KeepFixDropCardData }) {
+function KeepFixDropBody({ prompt, card }: { prompt: string; card: KeepFixDropCardData }) {
   return (
     <div className="mt-3">
       <DiscoverReaderCard
+        prompt={prompt}
+        source={card.source}
         category={card.category}
         eyebrowDate={card.date_line}
         title={card.title}
@@ -180,6 +212,8 @@ function formatCardPercent(percent: number): string {
 }
 
 function DiscoverReaderCard({
+  prompt,
+  source,
   category,
   eyebrowDate,
   title,
@@ -188,6 +222,8 @@ function DiscoverReaderCard({
   rows,
   footerNote,
 }: {
+  prompt?: string;
+  source?: string;
   category: string;
   eyebrowDate: string;
   title: string;
@@ -198,6 +234,9 @@ function DiscoverReaderCard({
 }) {
   const eyebrow = [category, formatLabelCardEyebrowDate(eyebrowDate)].filter(Boolean).join(" · ");
   const hasHeadline = Boolean(headline && headline.trim());
+  const gameCard = isGameCardLabelFace({ prompt, source, category });
+  const primaryLine = gameCard && hasHeadline ? headline! : title;
+  const secondaryLine = gameCard ? (hasHeadline ? title : null) : hasHeadline ? headline! : null;
   const firstRow = rows[0];
   const secondRow = rows[1];
 
@@ -209,19 +248,13 @@ function DiscoverReaderCard({
         </div>
       )}
 
-      {hasHeadline ? (
-        <>
-          <h2 className="mt-1 text-base font-bold leading-snug text-text-primary">
-            {headline}
-          </h2>
-          <p className="mt-0.5 text-xs leading-snug text-text-secondary-strong">
-            {title}
-          </p>
-        </>
-      ) : (
-        <h2 className="mt-1 text-base font-bold leading-snug text-text-primary">
-          {title}
-        </h2>
+      <h2 className="mt-1 text-base font-bold leading-snug text-text-primary">
+        {primaryLine}
+      </h2>
+      {secondaryLine && secondaryLine.trim() && (
+        <p className="mt-0.5 text-xs leading-snug text-text-secondary-strong">
+          {secondaryLine}
+        </p>
       )}
 
       {cardStyle === "binary" && firstRow && (
@@ -261,14 +294,14 @@ function DiscoverReaderCard({
         </div>
       )}
 
-      {cardStyle === "rows" && rows.length > 0 && (
+      {(cardStyle === "rows" || cardStyle === "bars") && rows.length > 0 && (
         <div className="mt-3 space-y-1.5">
           {rows.map((r) => (
             <div
               key={r.label}
-              className="flex items-center justify-between gap-2 rounded-lg border border-surface-border/70 bg-surface-card px-2.5 py-1.5"
+              className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-lg border border-surface-border/70 bg-surface-card px-2.5 py-1.5"
             >
-              <span className="truncate text-xs font-medium text-text-primary">
+              <span className="text-sm font-medium text-text-primary [overflow-wrap:anywhere]">
                 {r.label}
               </span>
               {typeof r.percent === "number" ? (
@@ -280,6 +313,12 @@ function DiscoverReaderCard({
               ) : (
                 <span className="inline-flex min-w-[3.5rem] justify-end rounded-md border border-surface-border bg-surface-elevated px-2 py-0.5 text-xs font-semibold tabular-nums text-text-primary">
                   {r.display_value ?? ""}
+                </span>
+              )}
+              {cardStyle === "bars" && typeof r.percent === "number" && (
+                <span aria-hidden="true" className="col-span-2 h-1.5 overflow-hidden rounded-full bg-surface-elevated">
+                  <span className="block h-full rounded-full bg-accent-brand"
+                    style={{ width: `${Math.max(0, Math.min(r.percent, 100))}%` }} />
                 </span>
               )}
             </div>

@@ -524,3 +524,62 @@ async def test_stale_slate_titled_by_own_day_refused_over_48h_and_db_errors_503(
     finally:
         app.dependency_overrides.clear()
         sync_db.close()
+
+
+def test_call371_thin_daily_discover_set_declares_used_for_and_avoids_12_card_repeats() -> None:
+    """Call 371 item 5 / 10:32 PM: a thin Daily Discover set never repeats a market within 12 cards."""
+    from app.utils.daily_label_set import build_daily_triage_spec, mix_spec_items
+    from app.utils.label_batch_mixing import (
+        extract_item_market_keys,
+        find_market_repeat_conflicts,
+    )
+
+    thin_candidates = [
+        {
+            "item_key": f"futures:{910001 + idx}",
+            "type": "futures",
+            "headline": f"Metro Team {idx} leads fictional bracket at {40 + idx}%",
+            "data": {
+                "id": 910001 + idx,
+                "name": f"Fictional Championship Market {idx}",
+                "llm_sport_category": "sports",
+                "top_outcomes": [
+                    {"name": "Yes", "probability": (40 + idx) / 100.0},
+                    {"name": "No", "probability": (60 - idx) / 100.0},
+                ],
+            },
+        }
+        for idx in range(3)
+    ]
+    thin_slate = {
+        "candidates": thin_candidates,
+        "served_order": [c["item_key"] for c in thin_candidates],
+    }
+
+    spec = build_daily_triage_spec(
+        thin_slate,
+        day_str="2025-01-15",
+        today_str="2025-01-15",
+        grader="user:102",
+        allowed_categories=["sports"],
+        owner_kept_cards=[
+            {
+                "item_key": "futures:910001",
+                "card": {
+                    "title": "Fictional Championship Market 0",
+                    "category": "Sports",
+                    "headline": "Metro Team 0 leads fictional bracket at 40%",
+                    "preview_rows": [{"label": "Yes", "percent": 40}],
+                },
+            }
+        ],
+    )
+    assert spec["used_for"]
+    mixed = mix_spec_items(spec)
+    assert len(mixed) == 7
+    assert find_market_repeat_conflicts(mixed) == []
+    real_keys = set()
+    for it in spec["real_items"]:
+        real_keys.update(extract_item_market_keys(it))
+    for chk in (*spec["planted_items"], *spec["known_clean_items"]):
+        assert not (extract_item_market_keys(chk) & real_keys)

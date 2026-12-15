@@ -304,22 +304,22 @@ def test_rodeo_card_batches_carry_no_discover_practice_examples() -> None:
             assert payload["examples"] == [], f"{batch_id} leaked practice examples"
             assert batches_by_id[batch_id]["example_count"] == 0
 
-    # Part two (or any Rodeo-card batch without an explicit examples list) must
-    # not fall back to the Discover triage practice examples by surface.
-    part2_spec = {
-        "batch_id": "label-rodeo-pair-v2",
+    # Part three / synthetic Rodeo-card batch without an explicit examples list
+    # must not fall back to the Discover triage practice examples by surface.
+    part3_spec = {
+        "batch_id": "label-rodeo-pair-v3",
         "surface": SURFACE_LABEL_TRIAGE,
         "question_kind": "keep_fix_drop",
         "title": "Rodeo card check",
         "short_label": "Rodeo cards",
-        "intro": "Part two blind check",
+        "intro": "Part three blind check",
         "instructions": ["Keep", "Fix", "Drop"],
         "choices": UNIFIED_LABEL_BATCHES["label-rodeo-pair-v1"]["choices"],
         "custom_mixer": "sequential",
         "skip_category_filter": True,
         "real_items": [
             {
-                "item_key": "rh2h-part2-001",
+                "item_key": "rh2h-part3-001",
                 "prompt": "Sample Rodeo item",
                 "card": {
                     "category": "Rodeo · Sports",
@@ -333,11 +333,112 @@ def test_rodeo_card_batches_carry_no_discover_practice_examples() -> None:
             }
         ],
     }
-    part2_payload = build_batch_payload("label-rodeo-pair-v2", spec_override=part2_spec)
-    assert part2_payload["examples"] == []
-    part2_summary = list_batches_payload(extra_specs=[part2_spec])
-    part2_meta = next(b for b in part2_summary if b["batch_id"] == "label-rodeo-pair-v2")
-    assert part2_meta["example_count"] == 0
+    part3_payload = build_batch_payload("label-rodeo-pair-v3", spec_override=part3_spec)
+    assert part3_payload["examples"] == []
+    part3_summary = list_batches_payload(extra_specs=[part3_spec])
+    part3_meta = next(b for b in part3_summary if b["batch_id"] == "label-rodeo-pair-v3")
+    assert part3_meta["example_count"] == 0
 
     # Discover batch still keeps its 5 practice examples.
     assert len(build_batch_payload("label-triage-v1")["examples"]) == len(_TRIAGE_EXAMPLES) == 5
+
+
+def test_rodeo_pair_part2_batch_is_blind_non_overlapping_and_script_flags_work(tmp_path) -> None:
+    """Call 364 Part 2 batch is blind, non-overlapping on item keys/schedule, spaced >=12 apart, and discloses duplicates."""
+    import sys
+
+    assert "label-rodeo-pair-v2" in UNIFIED_LABEL_BATCHES
+    spec = UNIFIED_LABEL_BATCHES["label-rodeo-pair-v2"]
+    assert spec["examples"] == []
+    payload = build_batch_payload("label-rodeo-pair-v2")
+    assert payload["examples"] == []
+    assert payload["intro"].startswith(
+        "Some markets appear twice with different wording, and each is graded on its own."
+    )
+    items = payload["items"]
+    assert len(items) == 63
+
+    serialized_items = json.dumps(items).lower()
+    for term in _CARD_MODEL_LEAK_TERMS:
+        assert term not in serialized_items, f"writer/model hint leaked in part 2 items: {term!r}"
+
+    p1_keys = {it["item_key"] for it in build_batch_payload("label-rodeo-pair-v1")["items"]}
+    seen_keys = set()
+    pair_positions: dict[tuple[object, ...], list[int]] = {}
+    for idx, it in enumerate(items, start=1):
+        assert it["position"] == idx
+        assert it["item_key"].startswith("rh2h2-")
+        assert it["item_key"] not in seen_keys
+        assert it["item_key"] not in p1_keys
+        seen_keys.add(it["item_key"])
+        card = it["card"]
+        assert card["source"] == ""
+        assert card["issue_context"] == ""
+        assert card["headline"]
+        assert card["title"]
+        assert card["preview_rows"]
+        sig = (
+            card.get("footer_note"),
+            card.get("date_line"),
+            tuple((r.get("label"), r.get("display_value"), r.get("percent")) for r in card["preview_rows"]),
+        )
+        pair_positions.setdefault(sig, []).append(idx - 1)
+
+    for idxs in pair_positions.values():
+        for pos_a, pos_b in zip(idxs, idxs[1:]):
+            assert pos_b - pos_a >= 12
+
+    scripts_dir = Path(__file__).resolve().parents[1] / "scripts"
+    if str(scripts_dir) not in sys.path:
+        sys.path.insert(0, str(scripts_dir))
+    import rodeo_head_to_head_800 as h2h  # noqa: E402
+
+    sched_file = tmp_path / "sched.json"
+    sched_file.write_text(
+        json.dumps(
+            {
+                "days": {
+                    "2025-02-01": {
+                        "step_cards": {"easy": [{"source": {"market_id": 111}}]},
+                        "spares": {"easy": [{"source": {"market_id": 222}}]},
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert h2h._scheduled_market_ids_from(sched_file, from_day="2025-02-01") == {111, 222}
+
+    # Repeated-market pairs built by _build_blind_batch_from_results respect min_pair_gap >= 12.
+    synthetic_results = []
+    for mid in range(1, 35):
+        writers: dict[str, dict[str, str]] = {
+            "current": {"status": "written", "prompt": f"Headline {mid} A", "sub": f"Sub {mid} A"}
+        }
+        if mid <= 20:
+            writers["challenger"] = {"status": "written", "prompt": f"Headline {mid} B", "sub": f"Sub {mid} B"}
+        synthetic_results.append(
+            {
+                "candidate": {
+                    "market_id": 900000 + mid,
+                    "rendered_percent": 40 + (mid % 20),
+                    "outcome_id": 800000 + mid,
+                    "name": f"Synthetic Question {mid}",
+                    "outcome_name": "Yes",
+                    "topic": "Sports",
+                    "resolution_date": "2025-02-01",
+                },
+                "writers": writers,
+            }
+        )
+    for test_seed in (1, 7, 42):
+        built_items, key_map, _ = h2h._build_blind_batch_from_results(
+            synthetic_results, seed=test_seed, min_pair_gap=12
+        )
+        pos_by_mid: dict[int, list[int]] = {}
+        for idx, it in enumerate(built_items):
+            mid = int(key_map[it["item_key"]]["market_id"])
+            pos_by_mid.setdefault(mid, []).append(idx)
+        for mid, idxs in pos_by_mid.items():
+            for pos_a, pos_b in zip(idxs, idxs[1:]):
+                assert pos_b - pos_a >= 12, f"market {mid} too close at {pos_a} and {pos_b} (seed={test_seed})"

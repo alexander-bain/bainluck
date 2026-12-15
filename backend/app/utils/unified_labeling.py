@@ -27,6 +27,8 @@ from app.utils.daily_label_set import (
 )
 from app.utils.outside_test_set import (
     BATCH_OUTSIDE_TEST_100,
+    KEEP_FIX_DROP_CHOICES,
+    KEEP_FIX_DROP_INSTRUCTIONS,
     SURFACE_LABEL_OUTSIDE_100,
     build_outside_100_batch_spec,
     choices_for_kind,
@@ -40,6 +42,7 @@ from app.utils.label_batch_mixing import (
     evaluate_single_check_answer as evaluate_single_check_answer,
     is_signed_in_grader,
     score_labeler_checks,
+    separate_market_repeats,
     strip_check_answers,
 )
 
@@ -1201,6 +1204,7 @@ UNIFIED_LABEL_BATCHES: dict[str, dict[str, Any]] = {
         "question_kind": "claim_truth",
         "title": "Check a card claim",
         "short_label": "True / False / Can't tell",
+        "used_for": "Your checks measure how well we catch a card that says something its market does not.",
         "intro": "Read the market card and decide whether the claim underneath matches what is printed on the card.",
         "instructions": [
             "Judge strictly from what is printed on the card — never look up dates or facts elsewhere.",
@@ -1222,6 +1226,7 @@ UNIFIED_LABEL_BATCHES: dict[str, dict[str, Any]] = {
         "question_kind": "compare_pair",
         "title": "Pick the better card",
         "short_label": "Which of two is better",
+        "used_for": "Your picks show which way of writing a card is clearer to a reader.",
         "intro": "Compare Card A and Card B as a casual reader seeing them on a phone, and pick which one is clearer.",
         "instructions": [
             "Prefer plain English, exact context (dates, seats, contenders), and clean ordering.",
@@ -1243,17 +1248,10 @@ UNIFIED_LABEL_BATCHES: dict[str, dict[str, Any]] = {
         "question_kind": "keep_fix_drop",
         "title": "Keep, fix, or drop a card",
         "short_label": "Keep / Fix / Drop",
-        "intro": "Decide if a Discover card is ready for readers as-is, needs a headline/detail fix, or should be dropped.",
-        "instructions": [
-            "Keep: clear, accurate, interesting to a casual reader.",
-            "Fix: real topic worth showing, but the headline is broken, cut off, or too vague.",
-            "Drop: personal gossip, spam, or empty filler.",
-        ],
-        "choices": [
-            {"value": "keep", "label": "Keep", "hint": "Good for readers right now"},
-            {"value": "fix", "label": "Fix", "hint": "Worth keeping once wording or detail is fixed"},
-            {"value": "drop", "label": "Drop", "hint": "Does not belong in the feed"},
-        ],
+        "used_for": "Your answers measure how many Discover cards a reader would keep.",
+        "intro": "Decide if a Discover card is ready for readers as-is, needs a headline/detail fix, is dull, or should be dropped.",
+        "instructions": list(KEEP_FIX_DROP_INSTRUCTIONS),
+        "choices": [dict(c) for c in KEEP_FIX_DROP_CHOICES],
         "examples": list(_TRIAGE_EXAMPLES),
         "real_items": list(_TRIAGE_REAL_ITEMS),
         "planted_items": list(_TRIAGE_PLANTED_ITEMS),
@@ -1269,49 +1267,102 @@ UNIFIED_LABEL_BATCHES: dict[str, dict[str, Any]] = {
 _RODEO_H2H_BATCH_PATH = (
     Path(__file__).resolve().parents[2] / "data" / "guess" / "rodeo_h2h_eval_batch.json"
 )
+_RODEO_H2H_PART2_BATCH_PATH = (
+    Path(__file__).resolve().parents[2] / "data" / "guess" / "rodeo_h2h_eval_part2_batch.json"
+)
 
 
-def _load_rodeo_h2h_eval_items() -> list[dict[str, Any]]:
-    """Load the shuffled blind keep/fix/drop Rodeo comparison batch (#800)."""
-    if not _RODEO_H2H_BATCH_PATH.exists():
+def _load_rodeo_h2h_items(path: Path) -> list[dict[str, Any]]:
+    """Load a shuffled blind keep/fix/drop Rodeo comparison batch (#800 / Call 364)."""
+    if not path.exists():
         return []
-    payload = json.loads(_RODEO_H2H_BATCH_PATH.read_text(encoding="utf-8"))
+    payload = json.loads(path.read_text(encoding="utf-8"))
     items = payload.get("items") if isinstance(payload, Mapping) else None
     return [dict(it) for it in (items or ()) if isinstance(it, Mapping)]
 
 
-_RODEO_H2H_ITEMS = _load_rodeo_h2h_eval_items()
-if _RODEO_H2H_ITEMS:
-    UNIFIED_LABEL_BATCHES["label-rodeo-pair-v1"] = {
-        "batch_id": "label-rodeo-pair-v1",
+def _load_rodeo_h2h_eval_items() -> list[dict[str, Any]]:
+    """Load Part 1 of the shuffled blind keep/fix/drop Rodeo comparison batch (#800)."""
+    return _load_rodeo_h2h_items(_RODEO_H2H_BATCH_PATH)
+
+
+_RODEO_DEFAULT_INTRO = (
+    "Some markets appear twice with different wording. Judge each card on its own. "
+    "Decide if each Rodeo card is clear, accurate, and fun for players as-is, needs a wording fix, is dull, or should be dropped."
+)
+_RODEO_PART2_INTRO = (
+    "Some markets appear twice with different wording, and each is graded on its own. "
+    "Decide if each Rodeo card is clear, accurate, and fun for players as-is, needs a wording fix, is dull, or should be dropped."
+)
+
+
+def _register_rodeo_h2h_batch(
+    *,
+    batch_id: str,
+    title: str,
+    short_label: str,
+    intro: str = _RODEO_DEFAULT_INTRO,
+    items: list[dict[str, Any]],
+) -> None:
+    """Register one owner-graded Rodeo keep/fix/dull/drop batch without practice cards."""
+    if not items:
+        return
+    UNIFIED_LABEL_BATCHES[batch_id] = {
+        "batch_id": batch_id,
         "surface": SURFACE_LABEL_TRIAGE,
         "question_kind": "keep_fix_drop",
-        "title": "Rodeo card check",
-        "short_label": "Rodeo cards",
-        "intro": "Decide if each Rodeo card is clear, accurate, and fun for players as-is, needs a wording fix, or should be dropped.",
-        "instructions": [
-            "Keep: Good as it is.",
-            "Fix: Good subject, wrong words. Say what to change in the note.",
-            "Drop: Not worth fixing.",
-        ],
-        "choices": [
-            {"value": "keep", "label": "Keep", "hint": "Good as it is."},
-            {"value": "fix", "label": "Fix", "hint": "Good subject, wrong words. Say what to change in the note."},
-            {"value": "drop", "label": "Drop", "hint": "Not worth fixing."},
-        ],
+        "title": title,
+        "short_label": short_label,
+        "used_for": "Your answers compare two ways of writing Rodeo cards, so players get the clearer ones.",
+        "intro": intro,
+        "allow_market_repeats": True,
+        "instructions": list(KEEP_FIX_DROP_INSTRUCTIONS),
+        "choices": [dict(c) for c in KEEP_FIX_DROP_CHOICES],
         "custom_mixer": "sequential",
         "skip_category_filter": True,
         # Call 369: owner-graded Rodeo batches carry no practice step.
         "examples": [],
-        "real_items": _RODEO_H2H_ITEMS,
+        "real_items": items,
         "planted_items": [],
         "known_clean_items": [],
     }
 
 
+_RODEO_H2H_ITEMS = _load_rodeo_h2h_eval_items()
+_register_rodeo_h2h_batch(
+    batch_id="label-rodeo-pair-v1",
+    title="Rodeo card check",
+    short_label="Rodeo cards",
+    items=_RODEO_H2H_ITEMS,
+)
+
+_RODEO_H2H_PART2_ITEMS = _load_rodeo_h2h_items(_RODEO_H2H_PART2_BATCH_PATH)
+_register_rodeo_h2h_batch(
+    batch_id="label-rodeo-pair-v2",
+    title="Rodeo card check (Part 2)",
+    short_label="Rodeo Part 2",
+    intro=_RODEO_PART2_INTRO,
+    items=_RODEO_H2H_PART2_ITEMS,
+)
+
+
 def get_batch_spec(batch_id: str) -> dict[str, Any] | None:
     """Return raw batch specification (with check keys) or None if unknown."""
     return UNIFIED_LABEL_BATCHES.get(batch_id)
+
+
+def _enforce_market_spacing(
+    items: Sequence[Mapping[str, Any]],
+    spec: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    """Space same-market items at least 12 cards apart unless repeats are declared."""
+    if spec.get("allow_market_repeats"):
+        return [dict(item) for item in items]
+    spaced = separate_market_repeats(
+        items,
+        keep_first_fixed=(spec.get("custom_mixer") != "sequential"),
+    )
+    return [{**item, "position": idx} for idx, item in enumerate(spaced, start=1)]
 
 
 def get_mixed_batch_items(
@@ -1333,13 +1384,15 @@ def get_mixed_batch_items(
                 it for it in spec[bucket] if not item_lacks_card_words(it)
             ]
     if spec.get("custom_mixer") == "sequential":
-        return [
+        mixed = [
             {**item, "position": idx + 1}
             for idx, item in enumerate((spec.get("real_items") or ())[:500])
         ]
-    if spec.get("custom_mixer") == "outside_100":
-        return mix_outside_100_items(spec)
-    return mix_spec_items(spec, seed_override=f"506a:{batch_id}")
+    elif spec.get("custom_mixer") == "outside_100":
+        mixed = mix_outside_100_items(spec)
+    else:
+        mixed = mix_spec_items(spec, seed_override=f"506a:{batch_id}")
+    return _enforce_market_spacing(mixed, spec)
 
 
 def _is_rodeo_card_batch(spec: Mapping[str, Any]) -> bool:
@@ -1407,10 +1460,13 @@ def build_batch_payload(
 ) -> dict[str, Any]:
     """Build client-safe payload for ``GET /api/admin/ranking/label/batch/{batch_id}``."""
     spec = spec_override if spec_override is not None else UNIFIED_LABEL_BATCHES[batch_id]
-    mixed = get_mixed_batch_items(
-        batch_id,
-        spec_override=spec,
-        allowed_categories=allowed_categories,
+    mixed = _enforce_market_spacing(
+        get_mixed_batch_items(
+            batch_id,
+            spec_override=spec,
+            allowed_categories=allowed_categories,
+        ),
+        spec,
     )
     done_keys = completed_keys or set()
     visible_raw = (
@@ -1428,6 +1484,7 @@ def build_batch_payload(
         "question_kind": spec["question_kind"],
         "title": spec["title"],
         "short_label": spec["short_label"],
+        "used_for": str(spec.get("used_for") or "").strip(),
         "intro": spec["intro"],
         "instructions": list(spec["instructions"]),
         "choices": list(spec["choices"]),
@@ -1466,6 +1523,7 @@ def _summarize_dynamic_batch_option(
         "question_kind": spec["question_kind"],
         "title": spec["title"],
         "short_label": spec["short_label"],
+        "used_for": str(spec.get("used_for") or "").strip(),
         "intro": spec["intro"],
         "example_count": len(_visible_examples(spec, allowed_categories)),
         "allowed_categories": eff_cats,
@@ -1514,6 +1572,7 @@ def list_batches_payload(
                 "question_kind": spec["question_kind"],
                 "title": spec["title"],
                 "short_label": spec["short_label"],
+                "used_for": str(spec.get("used_for") or "").strip(),
                 "intro": spec["intro"],
                 "example_count": len(_visible_examples(spec, allowed_categories)),
                 "total_items": len(mixed),
@@ -1612,10 +1671,13 @@ def summarize_batch_rows(
 ) -> dict[str, Any]:
     """Summarize completion, peer agreement, check metrics, and expert-vs-helper split."""
     spec = spec_override if spec_override is not None else UNIFIED_LABEL_BATCHES[batch_id]
-    mixed = get_mixed_batch_items(
-        batch_id,
-        spec_override=spec,
-        allowed_categories=allowed_categories,
+    mixed = _enforce_market_spacing(
+        get_mixed_batch_items(
+            batch_id,
+            spec_override=spec,
+            allowed_categories=allowed_categories,
+        ),
+        spec,
     )
     mixed_by_key = {item["item_key"]: item for item in mixed}
     check_specs = {
@@ -1701,6 +1763,7 @@ def summarize_batch_rows(
         "surface": spec["surface"],
         "question_kind": spec["question_kind"],
         "title": spec["title"],
+        "used_for": str(spec.get("used_for") or "").strip(),
         "total_items": len(mixed),
         "grader": focus_grader,
         "grader_expert": focus_expert,

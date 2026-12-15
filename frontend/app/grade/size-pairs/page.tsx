@@ -6,6 +6,7 @@
  */
 
 import { useEffect, useMemo, useState } from "react";
+import GradeUsedForNotice from "@/components/ranking/GradeUsedForNotice";
 import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
 import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
@@ -447,6 +448,8 @@ function SizePairsSession() {
                 </div>
               </div>
             ) : null}
+
+            <GradeUsedForNotice surface="size_pairs" className="mt-4" />
           </div>
 
           {results ? (

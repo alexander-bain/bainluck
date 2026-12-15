@@ -107,6 +107,10 @@ from app.utils.game_cards_label_batch import (
     load_excluded_game_card_item_keys,
     load_game_cards_triage_spec,
 )
+from app.utils.rodeo_in_play_label_batch import (
+    BATCH_RODEO_IN_PLAY,
+    load_rodeo_in_play_spec,
+)
 from app.utils.label_flagged_list import (
     build_daily_flagged_list,
     count_helper_resolved_flags,
@@ -3913,11 +3917,18 @@ async def _resolve_label_batch_spec(
     allowed_categories: list[str] | None,
     owner_kept_cards: list[dict[str, Any]] | None = None,
     slate_cache: dict[str, dict[str, Any] | None] | None = None,
+    include_rodeo_grade_retired: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Return ``(spec, daily_spec_override_or_None)`` for static or daily batches."""
     if batch_id == BATCH_GAME_CARDS_TRIAGE:
         game_spec = await _load_cached_game_cards_triage_spec(db)
         return game_spec, game_spec
+    if batch_id == BATCH_RODEO_IN_PLAY:
+        rodeo_spec = await load_rodeo_in_play_spec(
+            db,
+            include_grade_retired=include_rodeo_grade_retired,
+        )
+        return rodeo_spec, rodeo_spec
 
     static_spec = get_batch_spec(batch_id)
     if static_spec is not None:
@@ -4107,18 +4118,6 @@ def _add_finished_check_scores(
             )
 
 
-def _label_use(batch_id: str, kind: str) -> str:
-    if batch_id in {BATCH_GAME_CARDS_TRIAGE, "label-rodeo-pair-v1"}:
-        return "Your answers help writers find game cards that need clearer wording."
-    if batch_id == BATCH_OUTSIDE_TEST_100:
-        return "Your answers help us compare ways to show markets and group related stories."
-    if kind == "claim_truth":
-        return "Your checks help us spot claims that do not match the record."
-    if kind == "compare_pair":
-        return "Your choices show which version of a card is easier to understand."
-    return "Your answers help editors find Discover cards to fix or remove."
-
-
 @router.get("/label/batches")
 async def list_unified_label_batches(
     request: Request,
@@ -4237,6 +4236,12 @@ async def list_unified_label_batches(
     )
 
     extra_specs: list[dict[str, Any]] = []
+    from app.routes.admin_utils import account_access_level
+
+    if account_access_level(request) == "owner":
+        rodeo_in_play_spec = await load_rodeo_in_play_spec(db)
+        if rodeo_in_play_spec.get("real_items"):
+            extra_specs.append(rodeo_in_play_spec)
     game_cards_spec = await _load_cached_game_cards_triage_spec(db)
     if game_cards_spec.get("real_items"):
         extra_specs.append(game_cards_spec)
@@ -4247,13 +4252,16 @@ async def list_unified_label_batches(
         extra_specs=extra_specs or None,
         allowed_categories=allowed_categories,
     )
+    dynamic_specs = {spec["batch_id"]: spec for spec in extra_specs}
+    if daily_spec is not None:
+        dynamic_specs[daily_spec["batch_id"]] = daily_spec
     for option in batches:
-        option.setdefault("used_for", _label_use(option["batch_id"], option["question_kind"]))
+        key = option["batch_id"]
+        source = dynamic_specs.get(key) or get_batch_spec(key)
+        if source and source.get("used_for"):
+            option["used_for"] = source["used_for"]
     if cu_inbox is True:
         if clean_grader and account_access_level(request) is not None:
-            dynamic_specs = {spec["batch_id"]: spec for spec in extra_specs}
-            if daily_spec is not None:
-                dynamic_specs[daily_spec["batch_id"]] = daily_spec
             _add_finished_check_scores(
                 batches,
                 rows,
@@ -4287,7 +4295,7 @@ async def get_unified_label_batch(
     response: Response = None,
 ) -> dict[str, Any]:
     """Return instructions, 5 worked examples, and check-mixed cards for one 506: A or daily batch."""
-    if batch_id == "search-first-200-v1":
+    if batch_id in ("search-first-200-v1", BATCH_RODEO_IN_PLAY):
         _check_admin_secret(secret, request=request, min_level="owner")
     else:
         _check_admin_secret(secret, request=request, min_level="labeler")
@@ -4348,7 +4356,8 @@ async def get_unified_label_batch(
         spec_override=spec_override,
         allowed_categories=allowed_categories,
     )
-    payload["used_for"] = _label_use(batch_id, spec["question_kind"])
+    if spec.get("used_for"):
+        payload["used_for"] = spec["used_for"]
     # Only summarize checks that this helper ALREADY answered (never reveal un-answered checks).
     answered_check_specs = {
         item["item_key"]: item
@@ -4393,7 +4402,10 @@ async def post_unified_label_answer(
     db: AsyncSession = Depends(get_db_rw),
 ) -> dict[str, Any]:
     """Save one unified 506: A or daily #14562 labeling answer to ``ranking_grades``."""
-    _check_admin_secret(secret, request=request, min_level="labeler")
+    if body.batch_id in ("search-first-200-v1", BATCH_RODEO_IN_PLAY):
+        _check_admin_secret(secret, request=request, min_level="owner")
+    else:
+        _check_admin_secret(secret, request=request, min_level="labeler")
     grader = _resolve_label_grader(request, body.grader)
     if not grader:
         raise HTTPException(status_code=422, detail="grader needs a name")
@@ -4426,7 +4438,17 @@ async def post_unified_label_answer(
     )
     by_key = {item["item_key"]: item for item in mixed}
     item = by_key.get(body.item_key)
-    if item is None or item["position"] != body.position:
+    if item is None and body.batch_id == BATCH_RODEO_IN_PLAY:
+        fallback_spec = await load_rodeo_in_play_spec(db, include_grade_retired=True)
+        fallback_mixed = get_mixed_batch_items(
+            body.batch_id,
+            spec_override=fallback_spec,
+            allowed_categories=allowed_categories,
+        )
+        item = {it["item_key"]: it for it in fallback_mixed}.get(body.item_key)
+    if item is None or (
+        body.batch_id != BATCH_RODEO_IN_PLAY and item["position"] != body.position
+    ):
         raise HTTPException(status_code=422, detail="that item is not at that position in this batch")
 
     item_kind = str(item.get("kind") or "")
@@ -4520,7 +4542,7 @@ async def get_unified_label_summary(
     """Return batch completion, peer match rate, check metrics, and expert-vs-helper split."""
     from app.routes.admin_utils import account_access_level
 
-    if batch_id == "search-first-200-v1":
+    if batch_id in ("search-first-200-v1", BATCH_RODEO_IN_PLAY):
         _check_admin_secret(secret, request=request, min_level="owner")
     else:
         _check_admin_secret(secret, request=request, min_level="labeler")
@@ -4539,6 +4561,7 @@ async def get_unified_label_summary(
         allowed_categories=allowed_categories,
         owner_kept_cards=owner_kept_cards,
         slate_cache=slate_cache,
+        include_rodeo_grade_retired=(batch_id == BATCH_RODEO_IN_PLAY),
     )
 
     acct_level = account_access_level(request)
@@ -4584,7 +4607,8 @@ async def get_unified_label_summary(
         spec_override=spec_override,
         allowed_categories=allowed_categories,
     )
-    out["used_for"] = _label_use(batch_id, spec["question_kind"])
+    if spec.get("used_for"):
+        out["used_for"] = spec["used_for"]
     out["daily_streak"] = (
         await _compute_helper_daily_streak(
             db,
@@ -5087,6 +5111,13 @@ async def get_unified_label_results(
     rows_by_batch.update(daily_decoded)
 
     extra_owner_specs: dict[str, Any] = dict(daily_specs or {})
+    rodeo_in_play_spec = await load_rodeo_in_play_spec(db, include_grade_retired=True)
+    rodeo_in_play_rows = [r for r in rows if str(r.slate_id or "") == BATCH_RODEO_IN_PLAY]
+    if rodeo_in_play_spec.get("real_items") or rodeo_in_play_rows:
+        rows_by_batch[BATCH_RODEO_IN_PLAY] = grades_for_label_scoring(
+            rodeo_in_play_rows, set(), item_kinds_by_key=None
+        )
+        extra_owner_specs[BATCH_RODEO_IN_PLAY] = rodeo_in_play_spec
     game_cards_spec = await _load_cached_game_cards_triage_spec(db)
     game_card_rows = [r for r in rows if str(r.slate_id or "") == BATCH_GAME_CARDS_TRIAGE]
     if game_card_rows:

@@ -40,14 +40,18 @@ def _money(value: Fraction) -> dict[str, int]:
 
 
 def _accuracy(checks, terms):
-    recent = checks[-int(terms["recent_checks"]) :]
-    applies = len(checks) >= int(terms["minimum_checks"])
+    # Historical schedules are read without going through today's form.
+    # Without a usable sample and two ordered points, leave the rate alone.
+    window = int(terms["recent_checks"])
+    minimum = int(terms["minimum_checks"])
+    recent = checks[-window:] if window > 0 else []
+    low, high = Fraction(terms["zero_percent"]), Fraction(terms["full_percent"])
+    applies = bool(recent) and 0 < minimum <= len(checks) and low < high
     facts = dict(
         checks_correct=sum(recent), checks_total=len(recent), accuracy_applies=applies
     )
     if not applies:
         return Fraction(1), facts
-    low, high = Fraction(terms["zero_percent"]), Fraction(terms["full_percent"])
     score = Fraction(100 * sum(recent), len(recent))
     factor = (score - low) / (high - low)
     return min(Fraction(1), max(Fraction(), factor)), facts
@@ -90,6 +94,17 @@ def applicable(plan: dict | None, day: date) -> bool:
     return bool(plan and day.isoformat() >= plan["start_day"])
 
 
+def _posting_day(book: dict, day: date) -> date:
+    """A slower server must not reopen yesterday after another has advanced."""
+    if book.get("work"):
+        day = max(day, date.fromisoformat(book["work"][-1]["day"]))
+    if book.get("payments"):
+        closed = book["payments"][-1].get("closed_day")
+        if closed:
+            day = max(day, date.fromisoformat(closed) + timedelta(days=1))
+    return day
+
+
 def record(
     book: dict,
     *,
@@ -101,7 +116,7 @@ def record(
     elapsed_ms: int | None,
     catch: dict | None = None,
 ) -> bool:
-    day = now.astimezone(PT).date()
+    day = _posting_day(book, now.astimezone(PT).date())
     if not applicable(plan, day):
         return False
     if any(r["id"] == identity for r in book.get("work", ())):
@@ -112,8 +127,6 @@ def record(
         raise ValueError("Unsupported correction")
     stamp = checksum_payload(plan)
     previous = book.get("work", [])
-    if previous and day.isoformat() < previous[-1]["day"]:
-        raise ValueError("Save out of order")
     cap = _cap(plan)
     over = False
     if cap is not None:
@@ -153,7 +166,7 @@ def confirm(book: dict, uid: int, receipt: str, now: datetime) -> bool:
         if row["catch"] and catch_receipt(uid, row) == receipt:
             if row.get("confirmed"):
                 return False
-            row["confirmed"] = now.astimezone(PT).date().isoformat()
+            row["confirmed"] = _posting_day(book, now.astimezone(PT).date()).isoformat()
             return True
     raise ValueError("Unknown catch")
 
@@ -168,6 +181,7 @@ def summary(
     current: dict | None = None,
 ) -> dict:
     """Use the answers and rules in force at the time. Never reprice a prior day."""
+    today = _posting_day(book, today)
     last = book["payments"][-1] if book["payments"] else {}
     through = last.get("closed_day", "")
     start = today - timedelta(days=today.weekday())
@@ -306,7 +320,7 @@ def settle(
         raise ValueError("Invalid payment")
     if any(row["receipt"] == token for row in book["payments"]):
         return False
-    day = now.astimezone(PT).date()
+    day = _posting_day(book, now.astimezone(PT).date())
     state = summary(book, uid, label, day, True)
     if state["settlement_id"] != token:
         raise ValueError("Refresh before confirming")

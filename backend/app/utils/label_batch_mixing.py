@@ -8,7 +8,8 @@ and one set of catch-rate / false-alarm-rate / peer-agreement calculations.
 from __future__ import annotations
 
 import hashlib
-from typing import Any, Iterable, Mapping
+import re
+from typing import Any, Iterable, Mapping, Sequence
 
 _CHECK_SECRET_FIELDS: tuple[str, ...] = (
     "check_kind",
@@ -16,6 +17,7 @@ _CHECK_SECRET_FIELDS: tuple[str, ...] = (
     "accepted_catch_answers",
     "false_alarm_answers",
     "check_explanation",
+    "_market_keys",
 )
 
 
@@ -41,6 +43,160 @@ def _interleave_spread_indices(total_slots: int, check_count: int) -> list[int]:
         used.add(idx)
         indices.append(idx)
     return sorted(indices)
+
+
+MIN_MARKET_REPEAT_DISTANCE = 13
+_STRUCTURED_MARKET_ITEM_KEY_RE = re.compile(
+    r"^(?:outside:)?(?:claim|triage|compare|futures|market):(\d+)(?:$|:)"
+)
+_BUNDLE_MARKET_IDS_RE = re.compile(r"^bundle:(?:[^:]+:)+(\d+(?:-\d+)*)$")
+
+
+def extract_item_market_keys(item: Mapping[str, Any]) -> set[str]:
+    """Return normalized market identity tokens referenced by one labeling item."""
+    keys: set[str] = set()
+
+    def _walk(node: Any, parent_key: str = "") -> None:
+        if isinstance(node, Mapping):
+            for k, v in node.items():
+                if k in ("market_id", "source_market_id", "original_market_id") and v is not None:
+                    keys.add(f"mid:{v}")
+                elif k == "market_ids" and isinstance(v, (list, tuple)):
+                    for mid in v:
+                        if mid is not None:
+                            keys.add(f"mid:{mid}")
+                elif k == "id" and parent_key == "data" and str(node.get("type") or "") != "event" and v is not None:
+                    keys.add(f"mid:{v}")
+                else:
+                    _walk(v, str(k))
+        elif isinstance(node, (list, tuple)):
+            for elem in node:
+                _walk(elem, parent_key)
+
+    _walk(item)
+    for raw_key in item.get("_market_keys") or ():
+        if raw_key:
+            keys.add(str(raw_key))
+
+    item_key = str(item.get("item_key") or "").strip()
+    if item_key:
+        if item_key.startswith("rodeo:srv-"):
+            srv_id = item_key[len("rodeo:srv-") :].split(":", 1)[0]
+            if srv_id:
+                keys.add(f"rodeo_srv:{srv_id}")
+        elif not any(k.startswith(("mid:", "rodeo_srv:")) for k in keys):
+            m_key = _STRUCTURED_MARKET_ITEM_KEY_RE.match(item_key)
+            if m_key:
+                keys.add(f"mid:{m_key.group(1)}")
+            else:
+                m_bundle = _BUNDLE_MARKET_IDS_RE.match(item_key)
+                if m_bundle:
+                    for mid_str in m_bundle.group(1).split("-"):
+                        keys.add(f"mid:{mid_str}")
+
+    card = item.get("card")
+    if isinstance(card, Mapping) and not keys:
+        title = " ".join(str(card.get("title") or "").split()).strip().lower()
+        if len(title) >= 12:
+            keys.add(f"title:{title}")
+
+    return keys
+
+
+def find_market_repeat_conflicts(
+    items: Sequence[Mapping[str, Any]],
+    *,
+    min_distance: int = MIN_MARKET_REPEAT_DISTANCE,
+) -> list[tuple[int, int, str]]:
+    """Return ``(i, j, key)`` pairs where two items share a market within ``min_distance`` slots."""
+    if min_distance <= 1 or len(items) <= 1:
+        return []
+    key_sets = [extract_item_market_keys(it) for it in items]
+    conflicts: list[tuple[int, int, str]] = []
+    for i in range(len(items)):
+        ki = key_sets[i]
+        if not ki:
+            continue
+        upper = min(len(items), i + min_distance)
+        for j in range(i + 1, upper):
+            overlap = sorted(ki & key_sets[j])
+            if overlap:
+                conflicts.append((i, j, overlap[0]))
+    return conflicts
+
+
+def _slot_conflicts(
+    key_sets: Sequence[set[str]],
+    candidate_keys: set[str],
+    slot: int,
+    *,
+    min_distance: int,
+    skip_index: int | None = None,
+) -> bool:
+    if not candidate_keys:
+        return False
+    lo = max(0, slot - (min_distance - 1))
+    hi = min(len(key_sets), slot + min_distance)
+    for idx in range(lo, hi):
+        if idx == slot or idx == skip_index:
+            continue
+        if candidate_keys & key_sets[idx]:
+            return True
+    return False
+
+
+def separate_market_repeats(
+    items: Sequence[Mapping[str, Any]],
+    *,
+    min_distance: int = MIN_MARKET_REPEAT_DISTANCE,
+    keep_first_fixed: bool = True,
+) -> list[dict[str, Any]]:
+    """Deterministically swap items so no shared market appears within ``min_distance`` slots.
+
+    When a conflicting card cannot be placed at least ``min_distance`` slots away
+    from an earlier card on the same market (such as a thin pool), the later card
+    is dropped rather than served as a repeat.
+    """
+    out = [dict(it) for it in items]
+    if len(out) <= 1 or min_distance <= 1:
+        return out
+    key_sets = [extract_item_market_keys(it) for it in out]
+    start_idx = 1 if keep_first_fixed else 0
+
+    i = start_idx
+    while i < len(out):
+        ki = key_sets[i]
+        if not ki or not any(
+            ki & key_sets[prev]
+            for prev in range(max(0, i - (min_distance - 1)), i)
+        ):
+            i += 1
+            continue
+        n = len(out)
+        # Search nearest valid swap partner (first forward, then any distance).
+        best_j: int | None = None
+        for offset in range(1, n):
+            for j in (i + offset, i - offset):
+                if j < start_idx or j >= n or j == i:
+                    continue
+                kj = key_sets[j]
+                if abs(i - j) < min_distance and (ki & kj):
+                    continue
+                if not _slot_conflicts(key_sets, ki, j, min_distance=min_distance, skip_index=i) and not _slot_conflicts(
+                    key_sets, kj, i, min_distance=min_distance, skip_index=j
+                ):
+                    best_j = j
+                    break
+            if best_j is not None:
+                break
+        if best_j is not None:
+            out[i], out[best_j] = out[best_j], out[i]
+            key_sets[i], key_sets[best_j] = key_sets[best_j], key_sets[i]
+            i += 1
+        else:
+            out.pop(i)
+            key_sets.pop(i)
+    return out
 
 
 def mix_batch_items(

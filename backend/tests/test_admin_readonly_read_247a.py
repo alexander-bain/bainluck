@@ -62,6 +62,7 @@ def test_allowlist_starts_with_exactly_ranking_grades_and_slates():
         "guess_admin_return_counts",
         "guess_admin_quality",
         "funnel_summary",
+        "bug_report_detail",
     ]
     assert paths == [
         "/api/admin/ranking/grades",
@@ -76,9 +77,11 @@ def test_allowlist_starts_with_exactly_ranking_grades_and_slates():
         "/api/guess/admin/return-counts",
         "/api/guess/admin/quality",
         "/api/admin/funnel-summary",
+        None,
     ]
     assert entries[1]["templates"] == ["/api/admin/ranking/slates/{ref}"]
     assert entries[7]["templates"] == ["/api/admin/celery/task-metrics/{task_name}"]
+    assert entries[12]["templates"] == ["/api/admin/bug-reports/{report_id}"]
 
 
 @pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])
@@ -423,3 +426,21 @@ def test_celery_task_metrics_allows_valid_task_names(address):
 def test_celery_task_metrics_refuses_slash_dotdot_and_bare_root(address):
     with pytest.raises(rr.ReadOnlyRefusedError):
         rr.validate_request(address)
+
+
+def test_bug_report_detail_allows_single_report_and_refuses_list_screenshot_and_patch():
+    path, query = rr.validate_request("/api/admin/bug-reports/339")
+    assert path == "/api/admin/bug-reports/339"
+    assert query == ""
+
+    for refused in (
+        "/api/admin/bug-reports",
+        "/api/admin/bug-reports/",
+        "/api/admin/bug-reports/339/screenshot",
+        "/api/admin/bug-reports/../dashboard",
+    ):
+        with pytest.raises(rr.ReadOnlyRefusedError):
+            rr.validate_request(refused)
+
+    with pytest.raises(rr.ReadOnlyRefusedError):
+        rr.validate_request("/api/admin/bug-reports/339", method="PATCH")

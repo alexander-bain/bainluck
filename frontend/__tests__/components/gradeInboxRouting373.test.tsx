@@ -207,7 +207,12 @@ describe("Call 371 item 2 & Call 373 item 2 (#14562) — one inbox at /grade", (
       global.fetch = jest.fn(async (input: RequestInfo | URL) => {
         const url = typeof input === "string" ? input : input.toString();
         const jsonRes = (body: unknown, ok = true, status = 200) =>
-          ({ ok, status, json: async () => body }) as unknown as Response;
+          ({
+            ok,
+            status,
+            json: async () => body,
+            text: async () => JSON.stringify(body),
+          }) as unknown as Response;
         if (url.includes("/api/admin/ranking/label/batches")) {
           return jsonRes({ grader: "Devon", batches: [] });
         }
@@ -228,7 +233,7 @@ describe("Call 371 item 2 & Call 373 item 2 (#14562) — one inbox at /grade", (
           });
         }
         if (url.includes("/api/admin/ranking/grades?")) {
-          return jsonRes({ tally: [{ grader: "Devon", count: 0 }] });
+          return jsonRes({ tally: [{ grader: "Devon", kid: false, today: 0 }] });
         }
         if (url.includes("/api/admin/ranking/pair-picks")) {
           return jsonRes({ slate_id: "2026-12-14", surface: "morning_pair", picks: [] });
@@ -249,7 +254,7 @@ describe("Call 371 item 2 & Call 373 item 2 (#14562) — one inbox at /grade", (
           });
         }
         if (url.includes("/api/admin/ranking/grouping-grades?")) {
-          return jsonRes({ tally: [{ grader: "Devon", count: 1 }] });
+          return jsonRes({ tally: [{ grader: "Devon", kid: false, today: 1 }] });
         }
         if (url.includes("/api/containers/preview/kit-pages")) {
           return jsonRes({
@@ -305,19 +310,35 @@ describe("Call 371 item 2 & Call 373 item 2 (#14562) — one inbox at /grade", (
     });
     await flushEffects();
 
-    // Waiting admin screens show; Groupings (done: 1 of 1) hides; Searches (owner-only) hides for admin.
-    expect(container.querySelector('[data-testid="label-inbox-other-morning"]')?.getAttribute("href")).toBe("/grade?morning=1");
-    expect(container.querySelector('[data-testid="label-inbox-other-morning"]')?.textContent).toContain("2 left");
-    expect(container.querySelector('[data-testid="label-inbox-other-pair"]')?.getAttribute("href")).toBe("/grade/pair");
-    expect(container.querySelector('[data-testid="label-inbox-other-groupings"]')).toBeNull();
-    expect(container.querySelector('[data-testid="label-inbox-other-containers-v2"]')?.textContent).toContain("1 left");
-    expect(container.querySelector('[data-testid="label-inbox-other-containers"]')?.textContent).toContain("20 left");
-    expect(container.querySelector('[data-testid="label-inbox-other-forms"]')?.textContent).toContain("11 left");
-    expect(container.querySelector('[data-testid="label-inbox-other-game-nuggets"]')?.textContent).toContain("3 left");
-    expect(container.querySelector('[data-testid="label-inbox-other-scout"]')?.textContent).toContain("2 left");
-    expect(container.querySelector('[data-testid="label-inbox-other-screens"]')?.textContent).toContain("1 left");
-    expect(container.querySelector('[data-testid="label-inbox-other-sets-v2"]')?.textContent).toContain("40 left");
-    expect(container.querySelector('[data-testid="label-inbox-other-size-pairs"]')?.textContent).toContain("98 left");
+    // Waiting admin screens show under Waiting; Groupings (done: 1 of 1) sits under Finished with Done; record-only sets sit under Record only with Open; Searches (owner-only) hides for admin.
+    const waitingEl = container.querySelector('[data-testid="label-inbox-waiting"]');
+    const finishedEl = container.querySelector('[data-testid="label-inbox-finished"]');
+    const recordOnlyEl = container.querySelector('[data-testid="label-inbox-record-only"]');
+    expect(waitingEl?.querySelector('[data-testid="label-inbox-other-morning"]')?.getAttribute("href")).toBe("/grade?morning=1");
+    expect(waitingEl?.querySelector('[data-testid="label-inbox-other-morning"]')?.textContent).toContain("2 left");
+    expect(waitingEl?.querySelector('[data-testid="label-inbox-other-pair"]')?.getAttribute("href")).toBe("/grade/pair");
+    expect(waitingEl?.querySelector('[data-testid="label-inbox-other-groupings"]')).toBeNull();
+    expect(finishedEl?.querySelector('[data-testid="label-inbox-other-groupings"]')?.textContent).toContain("Done");
+    expect(waitingEl?.querySelector('[data-testid="label-inbox-other-containers-v2"]')).toBeNull();
+    expect(finishedEl?.querySelector('[data-testid="label-inbox-other-containers-v2"]')).toBeNull();
+    expect(waitingEl?.querySelector('[data-testid="label-inbox-other-containers"]')).toBeNull();
+    expect(waitingEl?.querySelector('[data-testid="label-inbox-other-forms"]')).toBeNull();
+    expect(waitingEl?.querySelector('[data-testid="label-inbox-other-game-nuggets"]')).toBeNull();
+    expect(waitingEl?.querySelector('[data-testid="label-inbox-other-screens"]')).toBeNull();
+    expect(recordOnlyEl?.querySelector('[data-testid="label-inbox-other-containers-v2"]')?.getAttribute("href")).toBe("/grade/containers-v2");
+    expect(recordOnlyEl?.querySelector('[data-testid="label-inbox-other-containers-v2"]')?.textContent).toContain("Open");
+    expect(recordOnlyEl?.querySelector('[data-testid="label-inbox-other-containers-v2"]')?.textContent).not.toContain("left");
+    expect(recordOnlyEl?.querySelector('[data-testid="label-inbox-other-containers"]')?.getAttribute("href")).toBe("/grade/containers");
+    expect(recordOnlyEl?.querySelector('[data-testid="label-inbox-other-containers"]')?.textContent).toContain("Open");
+    expect(recordOnlyEl?.querySelector('[data-testid="label-inbox-other-forms"]')?.getAttribute("href")).toBe("/grade/forms");
+    expect(recordOnlyEl?.querySelector('[data-testid="label-inbox-other-forms"]')?.textContent).toContain("Open");
+    expect(recordOnlyEl?.querySelector('[data-testid="label-inbox-other-game-nuggets"]')?.getAttribute("href")).toBe("/grade/game-nuggets");
+    expect(recordOnlyEl?.querySelector('[data-testid="label-inbox-other-game-nuggets"]')?.textContent).toContain("Open");
+    expect(recordOnlyEl?.querySelector('[data-testid="label-inbox-other-screens"]')?.getAttribute("href")).toBe("/grade/screens");
+    expect(recordOnlyEl?.querySelector('[data-testid="label-inbox-other-screens"]')?.textContent).toContain("Open");
+    expect(waitingEl?.querySelector('[data-testid="label-inbox-other-scout"]')?.textContent).toContain("2 left");
+    expect(waitingEl?.querySelector('[data-testid="label-inbox-other-sets-v2"]')?.textContent).toContain("40 left");
+    expect(waitingEl?.querySelector('[data-testid="label-inbox-other-size-pairs"]')?.textContent).toContain("98 left");
     expect(container.querySelector('[data-testid="label-inbox-searches-row"]')).toBeNull();
 
     // Switch to owner -> Searches appears too.
@@ -472,7 +493,12 @@ describe("Call 371 item 2 & Call 373 item 2 (#14562) — one inbox at /grade", (
       clearSecret: jest.fn(),
     };
     const jsonRes = (body: unknown, ok = true, status = 200) =>
-      ({ ok, status, json: async () => body }) as unknown as Response;
+      ({
+        ok,
+        status,
+        json: async () => body,
+        text: async () => JSON.stringify(body),
+      }) as unknown as Response;
 
     global.fetch = jest.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
@@ -500,7 +526,7 @@ describe("Call 371 item 2 & Call 373 item 2 (#14562) — one inbox at /grade", (
         return jsonRes({ slate_id: "2026-12-14", items: [{ item_key: "g1" }] });
       }
       if (url.includes("/api/admin/ranking/grouping-grades")) {
-        return jsonRes({ tally: [{ grader: "Devon", count: 1 }] });
+        return jsonRes({ tally: [{ grader: "Devon", kid: false, today: 1 }] });
       }
       if (url.includes("/api/containers/preview/kit-pages")) {
         return jsonRes({ status: "ready", deck_id: "kit-v2-test", pages: [{ slug: "a", title: "A", kicker: "K", variants: [] }] });
@@ -546,7 +572,8 @@ describe("Call 371 item 2 & Call 373 item 2 (#14562) — one inbox at /grade", (
     });
     await flushEffects();
 
-    expect(container.querySelectorAll('[data-testid^="label-inbox-other-"]')).toHaveLength(0);
+    expect(container.querySelectorAll('[data-testid="label-inbox-waiting"] [data-testid^="label-inbox-other-"]')).toHaveLength(0);
+    expect(container.querySelectorAll('[data-testid="label-inbox-finished"] [data-testid^="label-inbox-other-"]').length).toBeGreaterThan(0);
     expect(container.querySelector('[data-testid="label-inbox-probe-error"]')).toBeNull();
     expect(container.textContent).toContain("Nothing waiting right now.");
 
@@ -589,10 +616,15 @@ describe("Call 371 item 2 & Call 373 item 2 (#14562) — one inbox at /grade", (
     };
 
     const jsonRes = (body: unknown, ok = true, status = 200) =>
-      ({ ok, status, json: async () => body }) as unknown as Response;
+      ({
+        ok,
+        status,
+        json: async () => body,
+        text: async () => JSON.stringify(body),
+      }) as unknown as Response;
 
-    let resolveScreens!: (res: Response) => void;
-    let resolveGameNuggets!: (res: Response) => void;
+    let resolveScout!: (res: Response) => void;
+    let resolveSizePairs!: (res: Response) => void;
 
     global.fetch = jest.fn((input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
@@ -627,19 +659,17 @@ describe("Call 371 item 2 & Call 373 item 2 (#14562) — one inbox at /grade", (
           }),
         );
       }
-      if (url.includes("/api/admin/ranking/screens")) {
+      if (url.includes("/api/admin/ranking/scout-deck")) {
         return new Promise<Response>((r) => {
-          resolveScreens = r;
+          resolveScout = r;
         });
       }
-      if (url.includes("/api/admin/ranking/screen-grades")) {
-        return Promise.resolve(
-          jsonRes({ week: "2026-w50", surface: "screens", screens: [{ n: 1, id: "s1", grades: {} }] }),
-        );
+      if (url.includes("surface=grade_scout_morning_deck")) {
+        return Promise.resolve(jsonRes([]));
       }
-      if (url.includes("/api/admin/ranking/game-nuggets/deck")) {
+      if (url.includes("/api/admin/ranking/size-pairs")) {
         return new Promise<Response>((r) => {
-          resolveGameNuggets = r;
+          resolveSizePairs = r;
         });
       }
       return Promise.resolve(jsonRes({}, false, 404));
@@ -657,9 +687,9 @@ describe("Call 371 item 2 & Call 373 item 2 (#14562) — one inbox at /grade", (
     expect(container.querySelector('[data-testid="label-inbox-waiting"]')).toBeNull();
     expect(container.textContent).toContain("Loading labeling set");
 
-    // Resolve Screens within the 2s window, leaving Game nuggets still pending past 2s.
+    // Resolve Scout within the 2s window, leaving Size pairs still pending past 2s.
     await act(async () => {
-      resolveScreens(jsonRes({ week: "2026-w50", screens: [{ n: 1, image: "/a.png" }] }));
+      resolveScout(jsonRes({ status: "ready", deck_date: "2026-12-14", items: [{ item_id: "sc-1" }] }));
       await Promise.resolve();
     });
     await flushEffects();
@@ -672,29 +702,23 @@ describe("Call 371 item 2 & Call 373 item 2 (#14562) — one inbox at /grade", (
     });
     await flushEffects();
 
-    // Drawn once at 2s: Open Batch + Screens in Waiting, Finished Batch in Finished, and 1 probe timeout warning.
+    // Drawn once at 2s: Open Batch + Scout in Waiting, Finished Batch in Finished, and 1 probe timeout warning.
     const snapshotOrder = Array.from(
       container.querySelectorAll('[data-testid="label-inbox-waiting"] > *, [data-testid="label-inbox-finished"] > *'),
     ).map((el) => el.textContent);
-    expect(container.querySelector('[data-testid="label-inbox-other-screens"]')?.textContent).toContain("1 left");
+    expect(container.querySelector('[data-testid="label-inbox-other-scout"]')?.textContent).toContain("1 left");
     expect(container.querySelector('[data-testid="label-inbox-probe-error"]')?.textContent).toContain("Couldn't check 1");
 
     // Late check resolves after 2s: must NEVER enter the inbox or move any row on this visit.
     await act(async () => {
-      resolveGameNuggets(
-        jsonRes({
-          slate_id: "s1",
-          surface: "game_nuggets",
-          games_count: 1,
-          games: [{ event_id: 1, nugget_count: 3, graded_count: 0 }],
-          summary: { graded_count: 0 },
-        }),
+      resolveSizePairs(
+        jsonRes({ slate_id: "size-pairs-v1", surface: "size_pairs", pass_threshold: 90, total_pairs: 100, graded_ids: [], pairs: [] }),
       );
       await Promise.resolve();
     });
     await flushEffects();
 
-    expect(container.querySelector('[data-testid="label-inbox-other-game-nuggets"]')).toBeNull();
+    expect(container.querySelector('[data-testid="label-inbox-other-size-pairs"]')).toBeNull();
     const afterLateOrder = Array.from(
       container.querySelectorAll('[data-testid="label-inbox-waiting"] > *, [data-testid="label-inbox-finished"] > *'),
     ).map((el) => el.textContent);
