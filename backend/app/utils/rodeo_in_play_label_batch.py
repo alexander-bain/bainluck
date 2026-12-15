@@ -22,6 +22,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.utils.daily_label_set import is_placeholder_card_text, item_lacks_card_words
 from app.utils.game_cards_label_batch import _game_card_triage_item
 from app.utils.guess_rodeo_bank import (
+    RODEO_MIN_LIVE_CARDS,
+    RODEO_MIN_PER_TOPIC,
     RodeoBankUnavailableError,
     load_served_rodeo_cards,
     rodeo_card_item_key,
@@ -69,7 +71,31 @@ def _is_missing_table_error(exc: Exception) -> bool:
     return "no such table" in msg or "undefinedtable" in msg or "does not exist" in msg
 
 
-def _item_from_served_rodeo_card(card: Mapping[str, Any]) -> dict[str, Any] | None:
+def _card_status_display(
+    source_word: str,
+    ver_tag: str,
+    *,
+    waiting_reason: str | None = None,
+    retired_reason: str | None = None,
+) -> str:
+    if waiting_reason in ("dull", "fix"):
+        grade_word = "Dull" if waiting_reason == "dull" else "Fix"
+        return (
+            f"In play · Waiting behind {RODEO_MIN_LIVE_CARDS}/{RODEO_MIN_PER_TOPIC} "
+            f"floor ({grade_word}) · {source_word}{ver_tag}"
+        )
+    if retired_reason in ("drop", "dull", "fix"):
+        grade_word = retired_reason.capitalize()
+        return f"Retired ({grade_word}) · {source_word}{ver_tag}"
+    return f"In play · {source_word}{ver_tag}"
+
+
+def _item_from_served_rodeo_card(
+    card: Mapping[str, Any],
+    *,
+    waiting_reason: str | None = None,
+    retired_reason: str | None = None,
+) -> dict[str, Any] | None:
     prompt = str(card.get("prompt") or "").strip()
     if is_placeholder_card_text(prompt):
         return None
@@ -95,7 +121,12 @@ def _item_from_served_rodeo_card(card: Mapping[str, Any]) -> dict[str, Any] | No
         {
             "label": "Card status",
             "percent": None,
-            "display_value": f"In play · {source_word}{ver_tag}",
+            "display_value": _card_status_display(
+                source_word,
+                ver_tag,
+                waiting_reason=waiting_reason,
+                retired_reason=retired_reason,
+            ),
         },
     ]
     market_id = card.get("market_id")
@@ -147,6 +178,8 @@ async def load_rodeo_in_play_spec(
 ) -> dict[str, Any]:
     """Build ``label-rodeo-in-play-v1`` directly from live served Rodeo cards."""
     cards: list[dict[str, Any]] = []
+    waiting_by_card: dict[int, str] = {}
+    retired_by_card: dict[int, str] = {}
     try:
         if hasattr(db, "begin_nested"):
             async with db.begin_nested():
@@ -156,6 +189,7 @@ async def load_rodeo_in_play_spec(
                     limit=limit,
                     include_all=False,
                     include_grade_retired=include_grade_retired,
+                    include_waiting_reasons=True,
                 )
         else:
             payload = await load_served_rodeo_cards(
@@ -164,8 +198,15 @@ async def load_rodeo_in_play_spec(
                 limit=limit,
                 include_all=False,
                 include_grade_retired=include_grade_retired,
+                include_waiting_reasons=True,
             )
         cards = list(payload.get("cards") or ())
+        waiting_by_card = {
+            int(k): str(v) for k, v in (payload.get("waiting_behind_floor") or {}).items()
+        }
+        retired_by_card = {
+            int(k): str(v) for k, v in (payload.get("retired_by_grade") or {}).items()
+        }
     except RodeoBankUnavailableError:
         cards = []
     except (OperationalError, DBAPIError) as exc:
@@ -175,7 +216,13 @@ async def load_rodeo_in_play_spec(
 
     items: list[dict[str, Any]] = []
     for card in cards:
-        item = _item_from_served_rodeo_card(card)
+        cid_raw = card.get("card_id")
+        cid = int(cid_raw) if cid_raw is not None else None
+        item = _item_from_served_rodeo_card(
+            card,
+            waiting_reason=waiting_by_card.get(cid) if cid is not None else None,
+            retired_reason=retired_by_card.get(cid) if cid is not None else None,
+        )
         if item is not None:
             items.append(item)
     return build_rodeo_in_play_spec(items)

@@ -964,3 +964,49 @@ async def test_rodeo_grade_floor_topic_limit_and_drops_below_floor(rodeo_in_play
         assert {9, 13, 37, 41}.isdisjoint(after_drop_ids)
         # Because Sports is now 8 (< 10) and total is 59 (< 60), card 5 (Fix) and card 1 (Dull) wait in play!
         assert {1, 5} <= after_drop_ids
+        assert "waiting_behind_floor" not in served_after_drops
+
+        # Card 1 (Dull) and Card 5 (Fix) say they are waiting behind the 60/10 floor on their cards in the set.
+        spec_waiting = await load_rodeo_in_play_spec(async_s, now_utc=now)
+        by_key = {it["item_key"]: it for it in spec_waiting["real_items"]}
+        status_1 = next(
+            r["display_value"] for r in by_key["rodeo:srv-1"]["card"]["preview_rows"] if r["label"] == "Card status"
+        )
+        status_5 = next(
+            r["display_value"] for r in by_key["rodeo:srv-5"]["card"]["preview_rows"] if r["label"] == "Card status"
+        )
+        status_2 = next(
+            r["display_value"] for r in by_key["rodeo:srv-2"]["card"]["preview_rows"] if r["label"] == "Card status"
+        )
+        assert status_1 == "In play · Waiting behind 60/10 floor (Dull) · machine"
+        assert status_5 == "In play · Waiting behind 60/10 floor (Fix) · machine"
+        assert status_2 == "In play · machine"
+
+        # Route with include_completed=true surfaces that waiting status to the owner too.
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://testserver",
+        ) as client:
+            resp = await client.get(
+                f"/api/admin/ranking/label/batch/{BATCH_RODEO_IN_PLAY}",
+                params={"include_completed": "true"},
+                headers={"Authorization": "Bearer tok-owner"},
+            )
+        assert resp.status_code == 200
+        route_items = {it["item_key"]: it for it in resp.json()["items"]}
+        route_status_1 = next(
+            r["display_value"] for r in route_items["rodeo:srv-1"]["card"]["preview_rows"] if r["label"] == "Card status"
+        )
+        assert route_status_1 == "In play · Waiting behind 60/10 floor (Dull) · machine"
+
+        # With include_grade_retired=True, waiting cards keep waiting text while retired Drop cards read Retired.
+        spec_all = await load_rodeo_in_play_spec(async_s, now_utc=now, include_grade_retired=True)
+        all_by_key = {it["item_key"]: it for it in spec_all["real_items"]}
+        all_status_1 = next(
+            r["display_value"] for r in all_by_key["rodeo:srv-1"]["card"]["preview_rows"] if r["label"] == "Card status"
+        )
+        all_status_9 = next(
+            r["display_value"] for r in all_by_key["rodeo:srv-9"]["card"]["preview_rows"] if r["label"] == "Card status"
+        )
+        assert all_status_1 == "In play · Waiting behind 60/10 floor (Dull) · machine"
+        assert all_status_9 == "Retired (Drop) · machine"
