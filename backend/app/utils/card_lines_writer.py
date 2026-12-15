@@ -243,7 +243,6 @@ _MONTH_RE = re.compile(
 )
 _QUOTED_RE = re.compile(r'"([^"]{2,})"')
 _CAPITALIZED_WORD_RE = re.compile(r"\b[A-Z0-9][A-Za-z0-9&'.+-]*\b")
-_PAREN_ACRONYM_RE = re.compile(r"\(([A-Z0-9]{2,8})\)")
 
 _LEAD_RESTATEMENT_RE = re.compile(
     r"^(?:.{1,90}?\s+leads?\s+at\s+\d+(?:\.\d+)?%|\d+(?:\.\d+)?%\s+chance\b|"
