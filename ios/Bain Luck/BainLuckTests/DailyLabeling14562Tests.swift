@@ -2282,7 +2282,7 @@ final class DailyLabeling14562Tests: XCTestCase {
         vm.showExamples = true
 
         let view = NavigationStack {
-            DailyLabelingView14562(viewModelForTest: vm)
+            DailyLabelingView14562(viewModelForTest: vm, showIntroForTest: false)
                 .environmentObject(auth)
         }
         let image = renderAt390(root: view, style: .light, dynamicTypeSize: .large, height: 1120)
