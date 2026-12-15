@@ -691,6 +691,20 @@ describe("Call 371 item 2 & Call 373 item 2 (#14562) — one inbox at /grade", (
     ).map((el) => el.textContent);
     expect(afterLateOrder).toEqual(snapshotOrder);
 
+    // Tapping a second batch row after the first draw keeps the inbox mounted and never blanks to loading text.
+    const finishedBtn = Array.from(
+      container.querySelectorAll('[data-testid="label-inbox-finished"] button'),
+    ).find((b) => b.textContent?.includes("Finished Batch")) as HTMLButtonElement | undefined;
+    expect(finishedBtn).toBeTruthy();
+    await act(async () => {
+      finishedBtn?.click();
+    });
+    expect(container.textContent).not.toContain("Loading labeling set");
+    expect(container.querySelector('[data-testid="label-inbox-waiting"]')).not.toBeNull();
+    await flushEffects();
+    expect(container.textContent).not.toContain("Loading labeling set");
+    expect(container.querySelector('[data-testid="label-inbox-waiting"]')).not.toBeNull();
+
     await act(async () => {
       root.unmount();
     });
