@@ -126,7 +126,11 @@ async def _commit(db: AsyncSession, label: str) -> None:
 
 
 async def _feed_hides(db: AsyncSession) -> frozenset[int]:
-    """Keep a cached page usable even when both stores are unavailable."""
+    """Use this process's last good hide list if both stores are unavailable.
+
+    Without a saved list, serve the deck as built so Discover stays usable.
+    A card the owner hid may reappear until the next successful read.
+    """
     global _last_hides
     previous = _last_hides
     try:
