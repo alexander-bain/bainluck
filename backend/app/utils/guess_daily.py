@@ -2684,7 +2684,7 @@ async def get_or_freeze_daily_edition(
             )
         if not isinstance(day_entry, Mapping):
             logger.warning(
-                "Guess auto-daily fallback for %s PT: resolved=0/15; bank could not form 5 cards per step.",
+                "Guess auto-daily fallback for %s PT: stock bank could not form 5 cards per step.",
                 day.isoformat(),
             )
             raise GuessEditionUnscheduledError(

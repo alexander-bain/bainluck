@@ -903,3 +903,27 @@ async def test_scheduled_day_short_by_one_or_two_keeps_remaining_written_cards_a
             break
     finally:
         sched["days"][day_key] = orig_day_entry
+
+
+async def test_unscheduled_insufficient_bank_log_has_no_hardcoded_zero_of_fifteen(
+    auto_bank_env, monkeypatch, caplog
+):
+    """#15843 Fault 1 follow-up: unscheduled bank failure must not log fabricated 'resolved=0/15'."""
+    client, clock, sched, _details_override = auto_bank_env
+    last_day = max(date.fromisoformat(k) for k in sched["days"])
+    unsched_day = last_day + timedelta(days=1)
+    clock["now"] = datetime(
+        unsched_day.year, unsched_day.month, unsched_day.day, 17, 0, tzinfo=timezone.utc
+    )
+    monkeypatch.setattr(gd_mod, "synthesize_daily_schedule_day", lambda *_a, **_k: None)
+
+    with caplog.at_level(logging.WARNING, logger="app.utils.guess_daily"):
+        res = await client.get("/api/guess/today")
+
+    assert res.status_code == 503
+    warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert any(
+        unsched_day.isoformat() in msg and "stock bank could not form 5 cards per step" in msg
+        for msg in warnings
+    )
+    assert all("resolved=0/15" not in msg for msg in warnings)
