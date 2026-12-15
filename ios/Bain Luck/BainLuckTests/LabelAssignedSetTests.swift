@@ -579,6 +579,38 @@ final class LabelAssignedSetTests: XCTestCase {
         XCTAssertEqual(rows(0).finished.map(\.id), [main.id, daily.id])
     }
 
+    func testEmptyMessageNeedsSuccessfulListAndAnyLinkedSearchRead() async throws {
+        defer { DailyLabelingStore14562.shared.reset() }
+        let empty: UnifiedBatchListResponse14562 = try decode(["batches": []])
+        let inbox = DailyLabelingViewModel14562(fetchBatchesHandler: { empty })
+        var offline = true
+        let searches = OwnerSearchReview(read: {
+            if offline { throw URLError(.timedOut) }
+            return OwnerSearchSet(total: 0, graded: 0, passDayPt: nil, items: [])
+        })
+        func showsEmpty(_ linked: OwnerSearchReview?) -> Bool {
+            LabelInboxRows(batches: inbox.batches, selectedId: nil, searchesLeft: linked?.inboxCount,
+                           countsReady: inbox.hasInboxCounts(searches: linked), open: { _ in }) { EmptyView() }
+                .showsEmptyMessage
+        }
+        XCTAssertFalse(showsEmpty(nil))
+        XCTAssertFalse(showsEmpty(searches))
+        await inbox.load()
+        XCTAssertTrue(showsEmpty(nil))
+        XCTAssertFalse(showsEmpty(searches))
+        await searches.load(owner: true)
+        XCTAssertTrue(searches.needsRefresh)
+        XCTAssertFalse(showsEmpty(searches))
+        offline = false
+        await searches.load(owner: true)
+        XCTAssertTrue(showsEmpty(searches))
+        inbox.isLoading = true
+        XCTAssertFalse(showsEmpty(nil))
+        inbox.isLoading = false
+        inbox.errorMessage = "Read failed"
+        XCTAssertFalse(showsEmpty(nil))
+    }
+
     func testStartingSetsAt390Points() throws {
         for owner in [true, false] {
             for waiting in [true, false] {

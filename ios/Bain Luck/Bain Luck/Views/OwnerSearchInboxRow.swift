@@ -46,6 +46,7 @@ struct LabelInboxRows<SearchRow: View>: View {
     let searchesLeft: Int?
     var searchesHeld = 0
     var searchSlot: LabelInboxSlot? = nil
+    var countsReady = true
     let open: (String) -> Void
     @ViewBuilder let searches: () -> SearchRow
 
@@ -57,6 +58,7 @@ struct LabelInboxRows<SearchRow: View>: View {
     }
     var recordOnly: [UnifiedBatchSummaryOption14562] { batches.filter { $0.recordOnly == true } }
     var hasWaiting: Bool { !waiting.isEmpty || (searchesLeft ?? 0) > 0 }
+    var showsEmptyMessage: Bool { countsReady && !hasWaiting }
     var onlyHeldSearches: Bool { searchesLeft == 0 && searchesHeld > 0 }
 
     // A completed set moves immediately. Keep the relative order the server sent.
@@ -80,7 +82,7 @@ struct LabelInboxRows<SearchRow: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Waiting for you").font(.headline).accessibilityAddTraits(.isHeader)
-            if !hasWaiting { Text("Nothing waiting right now.").foregroundStyle(DS.textSecondaryReadable) }
+            if showsEmptyMessage { Text("Nothing waiting right now.").foregroundStyle(DS.textSecondaryReadable) }
             ForEach(beforeSearch) { batch in row(batch) }
             // Keep the Search sheet at one stable position in the view tree,
             // even as the last answer moves its row into Finished.

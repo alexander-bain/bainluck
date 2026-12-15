@@ -40,6 +40,12 @@ final class DailyLabelingViewModel14562: ObservableObject {
     private var previewGeneration: UInt64 = 0
     private let pacificDayProvider: () -> String
     private(set) var loadedDayPT: String?
+    // The owner's linked read starts before load(). Idle alone doesn't mean empty.
+    func hasInboxCounts(searches: OwnerSearchReview?) -> Bool {
+        guard loadedDayPT != nil, !isLoading, errorMessage == nil else { return false }
+        guard let searches else { return true }
+        return searches.batch != nil && !searches.busy && !searches.needsRefresh
+    }
     private var selectGeneration: UInt64 = 0
     // Includes acknowledged skips. Keep this event counter monotonic for scrolling.
     @Published private(set) var savedAnswers: UInt64 = 0
@@ -923,7 +929,9 @@ private struct DailyLabelingSession: View {
         }
 
         if !vm.isLocalInbox && reminderPermissionNotGranted { reminderOptInCard }
-        if !vm.batches.isEmpty || showsSearches || (!vm.isLoading && vm.errorMessage == nil) { reviewRows }
+        if !vm.batches.isEmpty || inboxCountsReady || (showsSearches && (ownerSearch.batch != nil || ownerSearch.needsRefresh)) {
+            reviewRows
+        }
 
         if let dailyNotice = vm.dailyStatusMessage, !dailyNotice.isEmpty {
             bannerBox(text: dailyNotice, icon: "clock.badge.exclamationmark", tint: .orange)
@@ -940,6 +948,10 @@ private struct DailyLabelingSession: View {
 
     private var showsSearches: Bool {
         allowsProgress && !vm.isLocalInbox && authManager.accessLevel == "owner" && authManager.user?.id != nil
+    }
+
+    private var inboxCountsReady: Bool {
+        vm.hasInboxCounts(searches: showsSearches ? ownerSearch : nil)
     }
 
     private var linkedSearchCount: Int? {
@@ -981,7 +993,7 @@ private struct DailyLabelingSession: View {
         LabelInboxRows(batches: vm.batches, selectedId: vm.selectedBatchId,
                        searchesLeft: showsSearches ? ownerSearch.inboxCount : nil,
                        searchesHeld: showsSearches ? ownerSearch.held : 0,
-                       searchSlot: vm.searchSlot, open: openSet) {
+                       searchSlot: vm.searchSlot, countsReady: inboxCountsReady, open: openSet) {
             if showsSearches {
                 let next = vm.batches.first { $0.batchId == vm.selectedBatchId && $0.remainingCount > 0 }
                     ?? vm.batches.first { $0.remainingCount > 0 }
@@ -1016,7 +1028,7 @@ private struct DailyLabelingSession: View {
                 .id(DailyLabelingViewModel14562.feedbackAnchor)
         }
 
-        if vm.isLoading && vm.detail == nil {
+        if vm.detail == nil && (vm.isLoading || (vm.loadedDayPT == nil && vm.errorMessage == nil)) {
             ProgressView("Loading today's cards...")
                 .frame(maxWidth: .infinity, minHeight: 160)
         } else if let detail = vm.detail {
@@ -1026,7 +1038,7 @@ private struct DailyLabelingSession: View {
             } else {
                 reviewContent(detail: detail)
             }
-        } else {
+        } else if inboxCountsReady && (linkedSearchCount ?? 0) == 0 {
             VStack(alignment: .leading, spacing: 8) {
                 Text("No labeling set ready right now")
                     .font(.headline)
