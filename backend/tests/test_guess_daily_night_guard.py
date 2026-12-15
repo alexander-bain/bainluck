@@ -123,8 +123,8 @@ async def test_precheck_tomorrow_short_medium_step_alarms_with_slot_ids_only(
 
 @pytest.mark.asyncio
 async def test_run_precheck_tomorrow_targets_tomorrow_pt(monkeypatch):
-    # 2026-12-15 03:25 UTC = 2026-12-14 19:25 PT -> checks 2026-12-15 PT.
-    now = datetime(2026, 12, 15, 3, 25, tzinfo=timezone.utc)
+    # 2025-11-15 03:25 UTC = 2025-11-14 19:25 PT -> checks 2025-11-15 PT.
+    now = datetime(2025, 11, 15, 3, 25, tzinfo=timezone.utc)
     seen: dict[str, date] = {}
 
     async def _fake_precheck(db, *, target_day=None, now_utc=None, file_issues=True):
@@ -138,8 +138,8 @@ async def test_run_precheck_tomorrow_targets_tomorrow_pt(monkeypatch):
     monkeypatch.setattr(precheck_mod, "precheck_tomorrow_daily_pack", _fake_precheck)
 
     res = await guess_tasks.run_precheck_tomorrow_guess_daily(now_utc=now, file_issues=False)
-    assert seen["target_day"] == date(2026, 12, 15)
-    assert res["day_pt"] == "2026-12-15"
+    assert seen["target_day"] == date(2025, 11, 15)
+    assert res["day_pt"] == "2025-11-15"
 
 
 def test_precheck_tomorrow_celery_beat_and_verdict_wiring():
