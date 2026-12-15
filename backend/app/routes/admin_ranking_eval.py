@@ -111,6 +111,7 @@ from app.utils.rodeo_in_play_label_batch import (
     BATCH_RODEO_IN_PLAY,
     load_rodeo_in_play_spec,
 )
+from app.utils.label_inbox_order import inbox_list
 from app.utils.label_flagged_list import (
     build_daily_flagged_list,
     count_helper_resolved_flags,
@@ -4126,6 +4127,8 @@ async def list_unified_label_batches(
     secret: str = Query(None),
     db: AsyncSession = Depends(get_db),
     response: Response = None,
+    waiting_links: str = Query("", max_length=256),
+    finished_links: str = Query("", max_length=256),
 ) -> dict[str, Any]:
     """List the daily Discover card set (when captured) plus static 506: A sets (#11996, #14562)."""
     _check_admin_secret(secret, request=request, min_level="labeler")
@@ -4139,7 +4142,7 @@ async def list_unified_label_batches(
     # Rehearsals need only the assigned inbox. Never open unrelated decks.
     if cu_inbox is True and cu_label_search_local.catalog(request) is not None:
         option = await cu_inbox_service.option(db, request, allowed_categories)
-        return {"grader": clean_grader, "batches": [option] if option else []}
+        return {"grader": clean_grader, **inbox_list([option] if option else [], "labeler")}
 
     completed: dict[tuple[str, str], set[str]] = {}
     all_triage_pairs: list[tuple[str, str]] = []
@@ -4236,9 +4239,8 @@ async def list_unified_label_batches(
     )
 
     extra_specs: list[dict[str, Any]] = []
-    from app.routes.admin_utils import account_access_level
-
-    if account_access_level(request) == "owner":
+    access = account_access_level(request)
+    if access == "owner":
         rodeo_in_play_spec = await load_rodeo_in_play_spec(db)
         if rodeo_in_play_spec.get("real_items"):
             extra_specs.append(rodeo_in_play_spec)
@@ -4270,7 +4272,7 @@ async def list_unified_label_batches(
             )
         option = await cu_inbox_service.option(db, request, allowed_categories)
         if option:
-            batches.insert(int(daily_spec is not None), option)
+            batches.append(option)
 
     return {
         "grader": clean_grader or None,
@@ -4280,7 +4282,16 @@ async def list_unified_label_batches(
         "flagged_resolved_message": resolved_summary["banner_message"],
         "flagged_changes": resolved_summary.get("flagged_changes", []),
         "daily_status_message": STALE_SLATE_REFUSAL_MESSAGE if refused_stale else None,
-        "batches": batches,
+        **(
+            inbox_list(
+                batches,
+                access,
+                waiting_links=waiting_links,
+                finished_links=finished_links,
+            )
+            if cu_inbox is True
+            else {"batches": batches}
+        ),
     }
 
 
