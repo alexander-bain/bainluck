@@ -40,6 +40,48 @@ nonisolated struct LabelChoiceSpec14562: Codable, Sendable, Equatable, Identifia
     var id: String { value }
 }
 
+/// Call 380 item 3 (#15876, parity with web `frontend/lib/ranking/fixReasons.ts` PR #15884):
+/// three one-tap Fix reasons prefixed onto the existing labeling `note` field.
+nonisolated struct FixReasonOption14562: Sendable, Equatable, Identifiable {
+    let id: String
+    let tag: String
+    let label: String
+}
+
+nonisolated enum DailyLabelFixReasons14562 {
+    static let options: [FixReasonOption14562] = [
+        FixReasonOption14562(id: "name", tag: "[name]", label: "Name unclear"),
+        FixReasonOption14562(id: "second", tag: "[second]", label: "Second line unclear"),
+        FixReasonOption14562(id: "fact", tag: "[fact]", label: "Wrong fact"),
+    ]
+
+    static let maxNoteLength = 300
+    private static let longestTagPrefixLength = (options.map(\.tag.count).max() ?? 0) + 1 // "[second] " = 9
+    static let maxFixNoteInputLength = 150
+    static let maxOptionalNoteInputLength = maxNoteLength - longestTagPrefixLength - maxFixNoteInputLength - 1 // 140
+
+    static func formatFixReasonNote(
+        reasonTag: String?,
+        fixText: String?,
+        optionalText: String? = nil
+    ) -> String {
+        let cleanTag = (reasonTag ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanFix = (fixText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanOptional = (optionalText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var parts: [String] = []
+        if !cleanTag.isEmpty, !cleanFix.hasPrefix(cleanTag) {
+            parts.append(cleanTag)
+        }
+        if !cleanFix.isEmpty {
+            parts.append(cleanFix)
+        }
+        if !cleanOptional.isEmpty {
+            parts.append(cleanOptional)
+        }
+        return String(parts.joined(separator: " ").prefix(maxNoteLength))
+    }
+}
+
 nonisolated struct ReaderCardRow14562: Codable, Sendable, Equatable {
     let label: String
     let percent: Int?
@@ -48,6 +90,7 @@ nonisolated struct ReaderCardRow14562: Codable, Sendable, Equatable {
 
 nonisolated struct ComparePairSide14562: Codable, Sendable, Equatable {
     let label: String
+    let source: String?
     let category: String?
     let eyebrowDate: String?
     let title: String
@@ -57,6 +100,32 @@ nonisolated struct ComparePairSide14562: Codable, Sendable, Equatable {
     let footerNote: String?
     let subtitle: String?
     let bullets: [String]?
+
+    init(
+        label: String,
+        source: String? = nil,
+        category: String?,
+        eyebrowDate: String?,
+        title: String,
+        headline: String?,
+        layout: String?,
+        previewRows: [ReaderCardRow14562]?,
+        footerNote: String?,
+        subtitle: String?,
+        bullets: [String]?
+    ) {
+        self.label = label
+        self.source = source
+        self.category = category
+        self.eyebrowDate = eyebrowDate
+        self.title = title
+        self.headline = headline
+        self.layout = layout
+        self.previewRows = previewRows
+        self.footerNote = footerNote
+        self.subtitle = subtitle
+        self.bullets = bullets
+    }
 }
 
 /// Union card payload decoding `claim_truth`, `compare_pair`, and `keep_fix_drop`.

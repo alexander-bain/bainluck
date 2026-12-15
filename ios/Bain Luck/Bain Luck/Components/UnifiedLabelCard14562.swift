@@ -98,6 +98,8 @@ struct UnifiedLabelCard14562: View {
 
     private var keepFixDropBody: some View {
         discoverPreviewCard(
+            prompt: prompt,
+            source: card.source,
             category: card.category ?? "",
             eyebrowDate: card.dateLine ?? "",
             title: card.title ?? "",
@@ -129,6 +131,8 @@ struct UnifiedLabelCard14562: View {
                         )
 
                     discoverPreviewCard(
+                        prompt: prompt,
+                        source: side.source,
                         category: side.category ?? "",
                         eyebrowDate: side.eyebrowDate ?? "",
                         title: side.title,
@@ -220,7 +224,54 @@ struct UnifiedLabelCard14562: View {
 
     // MARK: - Shared Discover Preview Card
 
+    /// Call 380 item 2 (#15876, parity with web `UnifiedLabelCard.tsx` PR #15881):
+    /// distinguishes Rodeo / Daily game cards from regular market cards.
+    nonisolated static func isGameCardLabelFace(
+        prompt: String?,
+        source: String?,
+        category: String?
+    ) -> Bool {
+        let cleanSource = (source ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if cleanSource.hasPrefix("guess") { return true }
+        let cleanPrompt = (prompt ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if cleanPrompt.contains("game card") || cleanPrompt.contains("rodeo card") { return true }
+        let cleanCategory = (category ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return cleanCategory == "rodeo"
+            || cleanCategory.hasPrefix("rodeo ·")
+            || cleanCategory.hasPrefix("rodeo ")
+    }
+
+    /// Market cards lead with the plain market name (`title`) and put `headline` second;
+    /// game cards keep the game statement (`headline`) first and `title` second (#15876).
+    nonisolated static func orderedCardLines(
+        prompt: String?,
+        source: String?,
+        category: String?,
+        title: String,
+        headline: String?
+    ) -> (primary: String, secondary: String?) {
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedHeadline = headline?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let gameCard = isGameCardLabelFace(prompt: prompt, source: source, category: category)
+
+        if gameCard {
+            let primary = trimmedHeadline.isEmpty ? trimmedTitle : trimmedHeadline
+            let secondary = (!trimmedHeadline.isEmpty && !trimmedTitle.isEmpty && trimmedTitle != primary)
+                ? trimmedTitle
+                : nil
+            return (primary, secondary)
+        }
+
+        let primary = trimmedTitle.isEmpty ? trimmedHeadline : trimmedTitle
+        let secondary = (!trimmedHeadline.isEmpty && !trimmedTitle.isEmpty && trimmedHeadline != primary)
+            ? trimmedHeadline
+            : nil
+        return (primary, secondary)
+    }
+
     private func discoverPreviewCard(
+        prompt: String,
+        source: String?,
         category: String,
         eyebrowDate: String,
         title: String,
@@ -230,7 +281,13 @@ struct UnifiedLabelCard14562: View {
         footerNote: String?
     ) -> some View {
         let eyebrow = [category, Self.formattedEyebrowDate(eyebrowDate)].filter { !$0.isEmpty }.joined(separator: " · ")
-        let hasHeadline = headline.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
+        let lines = Self.orderedCardLines(
+            prompt: prompt,
+            source: source,
+            category: category,
+            title: title,
+            headline: headline
+        )
 
         return VStack(alignment: .leading, spacing: 8) {
             if !eyebrow.isEmpty {
@@ -240,19 +297,16 @@ struct UnifiedLabelCard14562: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            if hasHeadline, let headline {
-                Text(headline)
+            if !lines.primary.isEmpty {
+                Text(lines.primary)
                     .font(.body.weight(.bold))
                     .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
-                Text(title)
+            }
+            if let secondary = lines.secondary, !secondary.isEmpty {
+                Text(secondary)
                     .font(.caption)
                     .foregroundStyle(DS.textSecondaryReadable)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else if !title.isEmpty {
-                Text(title)
-                    .font(.body.weight(.bold))
-                    .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 

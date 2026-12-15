@@ -1935,6 +1935,7 @@ final class DailyLabeling14562Tests: XCTestCase {
             case ("grouping_judge", "no"): return "neither"
             case ("keep_fix_drop", "keep"): return "shareable"
             case ("keep_fix_drop", "fix"): return "interesting"
+            case ("keep_fix_drop", "dull"): return "dull"
             case ("keep_fix_drop", "drop"): return "neither"
             case ("compare_pair", "a"): return "shareable"
             case ("compare_pair", "tie"): return "interesting"
@@ -2648,5 +2649,278 @@ final class DailyLabeling14562Tests: XCTestCase {
         XCTAssertFalse(joined.contains("Shareable"), "Reopened guide leaked default set choices Shareable: \(joined)")
         XCTAssertFalse(joined.contains("Interesting"), "Reopened guide leaked default set choices Interesting: \(joined)")
         XCTAssertFalse(joined.contains("Neither"), "Reopened guide leaked default set choices Neither: \(joined)")
+    }
+
+    func test15876Call380MarketCardShowsTitleFirstAndGameCardKeepsPromptFirst() throws {
+        let marketLines = UnifiedLabelCard14562.orderedCardLines(
+            prompt: "Should a reader see this card as-is, fix a detail, or drop it?",
+            source: "polymarket, kalshi",
+            category: "Weather",
+            title: "Meadowlark County Annual Snowfall Winner",
+            headline: "North Ridge leads at 58%; resolves end of season"
+        )
+        XCTAssertEqual(marketLines.primary, "Meadowlark County Annual Snowfall Winner")
+        XCTAssertEqual(marketLines.secondary, "North Ridge leads at 58%; resolves end of season")
+
+        let dedupMarket = UnifiedLabelCard14562.orderedCardLines(
+            prompt: "Should a reader see this card as-is?",
+            source: "polymarket",
+            category: "Weather",
+            title: "Meadowlark County Annual Snowfall Winner",
+            headline: "Meadowlark County Annual Snowfall Winner"
+        )
+        XCTAssertEqual(dedupMarket.primary, "Meadowlark County Annual Snowfall Winner")
+        XCTAssertNil(dedupMarket.secondary)
+
+        let gameLines = UnifiedLabelCard14562.orderedCardLines(
+            prompt: "Keep, fix, or drop this game card?",
+            source: "guess_rodeo:machine",
+            category: "Rodeo · Sports",
+            title: "Settled by official league standings at end of season.",
+            headline: "Harbor Falcons clinch the regional championship"
+        )
+        XCTAssertEqual(gameLines.primary, "Harbor Falcons clinch the regional championship")
+        XCTAssertEqual(gameLines.secondary, "Settled by official league standings at end of season.")
+
+        let marketCard = UnifiedLabelCard14562(
+            kind: "keep_fix_drop",
+            prompt: "Should a reader see this card as-is, fix a detail, or drop it?",
+            card: UnifiedCardPayload14562(
+                marketId: nil,
+                title: "Meadowlark County Annual Snowfall Winner",
+                headline: "North Ridge leads at 58%; resolves end of season",
+                source: "polymarket, kalshi",
+                category: "Weather",
+                dateLine: "Season Finals",
+                layout: "binary",
+                previewRows: [
+                    ReaderCardRow14562(label: "Yes", percent: 58, displayValue: nil),
+                    ReaderCardRow14562(label: "No", percent: 42, displayValue: nil),
+                ],
+                footerNote: "Blended from prediction markets",
+                probabilityText: nil,
+                outcomes: nil,
+                rulesNote: nil,
+                claimText: nil,
+                issueContext: nil,
+                contextLine: nil,
+                cardA: nil,
+                cardB: nil,
+                whatToCheck: ["Check whether a reader can scan this quickly."]
+            )
+        )
+        .padding(16)
+        .frame(width: 390)
+        .background(Color.pageBackground)
+
+        let gameCard = UnifiedLabelCard14562(
+            kind: "keep_fix_drop",
+            prompt: "Keep, fix, or drop this game card?",
+            card: UnifiedCardPayload14562(
+                marketId: nil,
+                title: "Settled by official league standings at end of season.",
+                headline: "Harbor Falcons clinch the regional championship",
+                source: "guess_rodeo:machine",
+                category: "Rodeo · Sports",
+                dateLine: "srv-101 · machine candidate",
+                layout: "rows",
+                previewRows: [
+                    ReaderCardRow14562(label: "The answer", percent: 61, displayValue: nil),
+                ],
+                footerNote: nil,
+                probabilityText: nil,
+                outcomes: nil,
+                rulesNote: nil,
+                claimText: nil,
+                issueContext: nil,
+                contextLine: nil,
+                cardA: nil,
+                cardB: nil,
+                whatToCheck: ["Check whether the statement is clear."]
+            )
+        )
+        .padding(16)
+        .frame(width: 390)
+        .background(Color.pageBackground)
+
+        func ocrJoined(_ image: UIImage) throws -> String {
+            let cg = try XCTUnwrap(image.cgImage)
+            let req = VNRecognizeTextRequest()
+            req.recognitionLevel = .accurate
+            req.usesLanguageCorrection = false
+            try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
+            return (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+        }
+
+        let marketImage = renderAt390(root: marketCard, style: .light, dynamicTypeSize: .large, height: 420)
+        let gameImage = renderAt390(root: gameCard, style: .light, dynamicTypeSize: .large, height: 420)
+
+        if FileManager.default.fileExists(atPath: "/tmp/bf-call380-card-renders/.capture") {
+            if let png = marketImage.pngData() {
+                try png.write(to: URL(fileURLWithPath: "/tmp/bf-call380-card-renders/market-card-title-first-390.png"))
+            }
+            if let png = gameImage.pngData() {
+                try png.write(to: URL(fileURLWithPath: "/tmp/bf-call380-card-renders/game-card-prompt-first-390.png"))
+            }
+        }
+
+        let marketText = try ocrJoined(marketImage)
+        let titlePos = try XCTUnwrap(marketText.range(of: "Meadowlark County Annual Snowfall Winner")?.lowerBound, "Missing market title: \(marketText)")
+        let capPos = try XCTUnwrap(marketText.range(of: "North Ridge leads at 58%")?.lowerBound, "Missing market caption: \(marketText)")
+        XCTAssertLessThan(titlePos, capPos, "Expected market title before caption: \(marketText)")
+
+        let gameText = try ocrJoined(gameImage)
+        let promptPos = try XCTUnwrap(gameText.range(of: "Harbor Falcons clinch the regional championship")?.lowerBound, "Missing game prompt: \(gameText)")
+        let descPos = try XCTUnwrap(gameText.range(of: "Settled by official league standings")?.lowerBound, "Missing game secondary line: \(gameText)")
+        XCTAssertLessThan(promptPos, descPos, "Expected game statement before secondary line: \(gameText)")
+    }
+
+    @MainActor
+    func test15876Call380FixPanelReasonOptionsFormattingAndNoteIsolation() async throws {
+        XCTAssertEqual(DailyLabelFixReasons14562.options.map(\.label), [
+            "Name unclear",
+            "Second line unclear",
+            "Wrong fact",
+        ])
+        XCTAssertEqual(DailyLabelFixReasons14562.options.map(\.tag), [
+            "[name]",
+            "[second]",
+            "[fact]",
+        ])
+        XCTAssertEqual(DailyLabelFixReasons14562.maxNoteLength, 300)
+        XCTAssertEqual(DailyLabelFixReasons14562.maxFixNoteInputLength, 150)
+        XCTAssertEqual(DailyLabelFixReasons14562.maxOptionalNoteInputLength, 140)
+        XCTAssertEqual(DailyLabelFixReasons14562.formatFixReasonNote(reasonTag: "[name]", fixText: "", optionalText: nil), "[name]")
+        XCTAssertEqual(DailyLabelFixReasons14562.formatFixReasonNote(reasonTag: "[second]", fixText: "Too vague", optionalText: "Seen in card"), "[second] Too vague Seen in card")
+        XCTAssertEqual(DailyLabelFixReasons14562.formatFixReasonNote(reasonTag: "[fact]", fixText: "[fact] Already tagged", optionalText: nil), "[fact] Already tagged")
+        XCTAssertEqual(DailyLabelFixReasons14562.formatFixReasonNote(reasonTag: nil, fixText: "  Custom fix  ", optionalText: "Extra"), "Custom fix Extra")
+        let fullLength = DailyLabelFixReasons14562.formatFixReasonNote(
+            reasonTag: "[second]",
+            fixText: String(repeating: "f", count: 150),
+            optionalText: String(repeating: "o", count: 140)
+        )
+        XCTAssertEqual(fullLength.count, 300)
+        XCTAssertTrue(fullLength.hasPrefix("[second] "))
+
+        // Verify Fix tap opens in place, Back isolates fixNoteText, and Keep never leaks it.
+        var submitted: [(answer: String, note: String?)] = []
+        let detail = Self.sampleBatchDetail(itemCount: 2, title: "Discover cards")
+        let summary = UnifiedBatchSummaryOption14562(
+            batchId: detail.batchId,
+            surface: detail.surface,
+            questionKind: detail.questionKind,
+            title: detail.title,
+            shortLabel: detail.shortLabel,
+            intro: detail.intro,
+            exampleCount: detail.examples.count,
+            totalItems: detail.totalItems,
+            completedCount: 0
+        )
+        let vm = DailyLabelingViewModel14562(
+            fetchBatchesHandler: {
+                UnifiedBatchListResponse14562(
+                    grader: "tester",
+                    allowedCategories: nil,
+                    dailyStreak: 0,
+                    flaggedResolvedCount: 0,
+                    flaggedResolvedMessage: nil,
+                    dailyStatusMessage: nil,
+                    batches: [summary]
+                )
+            },
+            fetchBatchDetailHandler: { _ in detail },
+            submitAnswerHandler: { req in
+                submitted.append((req.answer, req.note))
+                return UnifiedLabelAnswerResponse14562(
+                    status: "ok",
+                    batchId: req.batchId,
+                    surface: "daily_triage",
+                    itemKey: req.itemKey,
+                    position: req.position,
+                    answer: req.answer,
+                    grader: "tester",
+                    expert: false,
+                    checkFeedback: nil,
+                    checkScore: nil,
+                    dailyStreak: nil
+                )
+            }
+        )
+        await vm.load()
+
+        let keepChoice = LabelChoiceSpec14562(value: "keep", label: "Keep", hint: "Good.")
+        let fixChoice = LabelChoiceSpec14562(value: "fix", label: "Fix", hint: "Needs work.")
+
+        vm.noteText = "Keep-side note"
+        await vm.triggerChoice(fixChoice)
+        XCTAssertEqual(vm.pendingFixChoice?.value, "fix", "Tapping Fix should open note prompt in place without submitting")
+        XCTAssertTrue(submitted.isEmpty)
+
+        vm.fixNoteText = "Fix-only draft"
+        vm.cancelFixPrompt()
+        XCTAssertNil(vm.pendingFixChoice)
+        await vm.triggerChoice(keepChoice)
+        XCTAssertEqual(submitted.count, 1)
+        XCTAssertEqual(submitted[0].answer, "keep")
+        XCTAssertEqual(submitted[0].note, "Keep-side note", "Backing out of Fix must never leak fixNoteText into Keep")
+
+        await vm.triggerChoice(fixChoice)
+        XCTAssertEqual(vm.pendingFixChoice?.value, "fix")
+        vm.noteText = "Header unclear"
+        vm.fixNoteText = "Needs team name"
+        let taggedNote = DailyLabelFixReasons14562.formatFixReasonNote(
+            reasonTag: "[name]",
+            fixText: vm.fixNoteText,
+            optionalText: vm.noteText
+        )
+        await vm.submit(choice: fixChoice, noteOverride: taggedNote)
+        XCTAssertEqual(submitted.count, 2)
+        XCTAssertEqual(submitted[1].answer, "fix")
+        XCTAssertEqual(submitted[1].note, "[name] Needs team name Header unclear")
+        XCTAssertNil(vm.pendingFixChoice)
+        XCTAssertEqual(vm.fixNoteText, "")
+        XCTAssertEqual(vm.noteText, "")
+
+        // Rendered Fix panel snapshot & OCR check at 390pt.
+        let renderVM = DailyLabelingViewModel14562(preloadedDetail: detail, batches: [summary])
+        renderVM.noteText = "Header unclear"
+        renderVM.pendingFixChoice = fixChoice
+        let auth = AuthManager(restoreOnInit: false)
+        auth.setAuthenticatedUserForTest14562(
+            AuthUser(
+                id: 915,
+                email: "helper@example.com",
+                displayName: "Listed Helper",
+                photoUrl: nil,
+                onboardingCompleted: true,
+                createdAt: nil
+            ),
+            accessLevel: "labeler"
+        )
+        let view = NavigationStack {
+            DailyLabelingView14562(viewModelForTest: renderVM, showIntroForTest: false)
+                .environmentObject(auth)
+        }
+        let image = renderAt390(root: view, style: .light, dynamicTypeSize: .large, height: 1180)
+        if FileManager.default.fileExists(atPath: "/tmp/bf-call380-card-renders/.capture"),
+           let png = image.pngData()
+        {
+            try png.write(to: URL(fileURLWithPath: "/tmp/bf-call380-card-renders/fix-panel-reasons-390.png"))
+        }
+
+        let cg = try XCTUnwrap(image.cgImage)
+        let req = VNRecognizeTextRequest()
+        req.recognitionLevel = .accurate
+        req.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
+        let joined = (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+
+        XCTAssertTrue(joined.contains("Header unclear"), "Optional note should stay visible while Fix panel is open: \(joined)")
+        XCTAssertTrue(joined.contains("Tap a reason to save, or write your own."), "Missing Fix heading: \(joined)")
+        XCTAssertTrue(joined.contains("Name unclear"), "Missing Name unclear button: \(joined)")
+        XCTAssertTrue(joined.contains("Second line unclear"), "Missing Second line unclear button: \(joined)")
+        XCTAssertTrue(joined.contains("Wrong fact"), "Missing Wrong fact button: \(joined)")
+        XCTAssertTrue(joined.contains("Back"), "Missing Back button: \(joined)")
+        XCTAssertTrue(joined.contains("Save Fix"), "Missing Save Fix button: \(joined)")
     }
 }
