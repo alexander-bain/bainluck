@@ -16,14 +16,9 @@ from app.utils.label_flagged_list import _ANSWER_ALIASES, normalize_triage_flag_
 from app.utils.ranking_eval import grading_sheet
 from app.utils.sibling_family_exam import GROUPING_GRADE_TO_EXAM_BUCKET, normalize_exam_human_grade
 from app.utils.unified_labeling import (
-    DB_TO_DISCOVER_SINGLE_ANSWER,
-    DB_TO_TRIAGE_ANSWER,
     _ANSWER_REVIEW_PRIORITY,
-    _DISCOVER_SINGLE_TO_DB,
-    _TRIAGE_TO_DB,
     compute_owner_agreement,
     decode_label_grade,
-    encode_label_grade,
 )
 
 REPO_BACKEND = Path(__file__).resolve().parents[1]
@@ -62,10 +57,6 @@ def _assert_every_reader_knows(grade_values: set[str]) -> None:
         "ranking_eval.grading_sheet.grades_allowed": set(
             grading_sheet({"candidates": [], "served_order": []})["grades_allowed"]
         ),
-        "unified_labeling._TRIAGE_TO_DB": set(_TRIAGE_TO_DB.values()),
-        "unified_labeling.DB_TO_TRIAGE_ANSWER": set(DB_TO_TRIAGE_ANSWER),
-        "unified_labeling._DISCOVER_SINGLE_TO_DB": set(_DISCOVER_SINGLE_TO_DB.values()),
-        "unified_labeling.DB_TO_DISCOVER_SINGLE_ANSWER": set(DB_TO_DISCOVER_SINGLE_ANSWER),
         "unified_labeling._ANSWER_REVIEW_PRIORITY": set(_ANSWER_REVIEW_PRIORITY),
         "label_flagged_list._ANSWER_ALIASES": set(_ANSWER_ALIASES),
         "sibling_family_exam.GROUPING_GRADE_TO_EXAM_BUCKET": set(GROUPING_GRADE_TO_EXAM_BUCKET),
@@ -75,6 +66,11 @@ def _assert_every_reader_knows(grade_values: set[str]) -> None:
         diff = grade_values - known
         if diff:
             missing[name] = diff
+    for val in grade_values:
+        if decode_label_grade("label_triage", val) not in {"keep", "fix", "drop", "dull"}:
+            missing.setdefault("unified_labeling.decode_label_grade(label_triage)", set()).add(val)
+        if decode_label_grade("label_outside_100", val) not in {"shareable", "interesting", "neither", "dull"}:
+            missing.setdefault("unified_labeling.decode_label_grade(label_outside_100)", set()).add(val)
     assert not missing, f"Readers missing ck_ranking_grades_grade values: {missing}"
 
 
@@ -91,9 +87,7 @@ def test_ck_ranking_grades_accepts_dull_and_every_reader_knows_all_values():
 
 
 def test_dull_round_trips_through_readers():
-    assert encode_label_grade("label_triage", "dull") == "dull"
     assert decode_label_grade("label_triage", "dull") == "dull"
-    assert encode_label_grade("label_outside_100", "dull") == "dull"
     assert decode_label_grade("label_outside_100", "dull") == "dull"
 
     class _Row:
