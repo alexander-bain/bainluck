@@ -583,7 +583,15 @@ def cmd_score(args: argparse.Namespace) -> None:
         "current": {"keep": 0, "fix": 0, "drop": 0},
         "challenger": {"keep": 0, "fix": 0, "drop": 0},
     }
-    grade_norm = {"shareable": "keep", "keep": "keep", "interesting": "fix", "fix": "fix", "neither": "drop", "drop": "drop"}
+    grade_norm = {
+        "shareable": "keep",
+        "keep": "keep",
+        "interesting": "fix",
+        "fix": "fix",
+        "neither": "drop",
+        "drop": "drop",
+        "dull": "drop",
+    }
     for row in rows or ():
         if args.batch_id and row.get("slate_id") != args.batch_id:
             continue

@@ -411,6 +411,6 @@ def grading_sheet(slate: Mapping[str, Any], *, top: int = 10) -> dict[str, Any]:
         "surface": slate.get("surface"),
         "captured_at": slate.get("captured_at"),
         "ranker_version": slate.get("ranker_version"),
-        "grades_allowed": ["shareable", "interesting", "neither"],
+        "grades_allowed": ["shareable", "interesting", "neither", "dull"],
         "items": items,
     }

@@ -334,7 +334,7 @@ def test_grading_sheet_is_the_opening_ten_with_empty_grades():
     assert sheet["items"][0] == {
         "position": 1, "item_key": "futures:1", "title": "Market 1", "probability": 0.4, "grade": None, "note": "",
     }
-    assert sheet["grades_allowed"] == ["shareable", "interesting", "neither"]
+    assert sheet["grades_allowed"] == ["shareable", "interesting", "neither", "dull"]
 
 
 # ── event fields ────────────────────────────────────────────────────────────

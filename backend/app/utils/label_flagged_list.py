@@ -25,6 +25,7 @@ _ANSWER_ALIASES: dict[str, str] = {
     "needs_work": "fix",
     "keep": "keep",
     "shareable": "keep",
+    "dull": "dull",
 }
 
 _CHECK_KEY_PREFIXES: tuple[str, ...] = ("triage:", "chk-")
@@ -214,7 +215,7 @@ def build_daily_flagged_list(
         if not item_key or _is_check_item_key(item_key, check_key_set):
             continue
         answer = normalize_triage_flag_answer(entry.get("grade"))
-        if answer not in ("drop", "fix", "keep"):
+        if answer not in ("drop", "fix", "keep", "dull"):
             continue
 
         grader = str(entry.get("grader") or "").strip()
@@ -226,6 +227,7 @@ def build_daily_flagged_list(
                 "drop_graders": set(),
                 "fix_graders": set(),
                 "keep_graders": set(),
+                "dull_graders": set(),
                 "notes": [],
                 "latest_at": None,
             },
@@ -234,11 +236,13 @@ def build_daily_flagged_list(
         if graded_at and (bucket["latest_at"] is None or graded_at > bucket["latest_at"]):
             bucket["latest_at"] = graded_at
 
-        who = grader or f"anon:{len(bucket['drop_graders']) + len(bucket['fix_graders']) + len(bucket['keep_graders'])}"
+        who = grader or f"anon:{len(bucket['drop_graders']) + len(bucket['fix_graders']) + len(bucket['keep_graders']) + len(bucket['dull_graders'])}"
         if answer == "drop":
             bucket["drop_graders"].add(who)
         elif answer == "fix":
             bucket["fix_graders"].add(who)
+        elif answer == "dull":
+            bucket["dull_graders"].add(who)
         else:
             bucket["keep_graders"].add(who)
 
