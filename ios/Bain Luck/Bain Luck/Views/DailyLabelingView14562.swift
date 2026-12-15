@@ -10,23 +10,200 @@ final class DailyLabelingViewModel14562: ObservableObject {
     @Published var checkScore: CheckScoreSummary14562?
     @Published var dailyStreak: Int = 0
     @Published var flaggedResolvedMessage: String?
+    @Published private(set) var flaggedChanges: [LabelObservedChange] = []
     @Published var dailyStatusMessage: String?
     @Published var lastFeedbackLine: String?
     @Published var lastFeedbackCaught: Bool?
     @Published var noteText: String = ""
+    @Published private(set) var searchText = ""
+    @Published private(set) var searchPreview: LabelSearchPreview?
+    @Published private(set) var isPreviewing = false
     @Published var showExamples: Bool = false
     @Published var isLoading: Bool = false
     @Published var isSubmitting: Bool = false
     @Published var errorMessage: String?
 
     private let fetchBatchesHandler: () async throws -> UnifiedBatchListResponse14562
+    private let fetchSummaryHandler: ((String) async throws -> LabelAssignmentSummary)?
     private let fetchBatchDetailHandler: (String) async throws -> UnifiedBatchDetailResponse14562
     private let submitAnswerHandler: (UnifiedLabelAnswerRequest14562) async throws -> UnifiedLabelAnswerResponse14562
+    // Both operations must be injected together. A local verdict can never
+    // fall through to the normal inbox's answer endpoint, including a skip.
+    struct SearchHandlers {
+        let preview: (LabelSearchRequest) async throws -> LabelSearchPreview
+        let answer: (UnifiedLabelAnswerRequest14562) async throws -> UnifiedLabelAnswerResponse14562
+        var progress: (() async throws -> LabelReviewProgress)? = nil
+    }
+    private let searchHandlers: SearchHandlers?
+    private let searchSession = DailyLabelingStore14562.shared.sessionGeneration
+    private var previewGeneration: UInt64 = 0
     private let pacificDayProvider: () -> String
     private(set) var loadedDayPT: String?
     private var selectGeneration: UInt64 = 0
+    // Includes acknowledged skips. Keep this event counter monotonic for scrolling.
+    @Published private(set) var savedAnswers: UInt64 = 0
+    @Published private(set) var answerEarnings: LabelEarningDetail?
+    @Published private(set) var sessionSaved = 0
+    @Published private(set) var sessionSkipped = 0
+    var sessionTally: String {
+        sessionSkipped == 0 ? "\(sessionSaved) saved" : "\(sessionSaved) saved · \(sessionSkipped) skipped"
+    }
+    var localProgress: (() async throws -> LabelReviewProgress)? {
+        hasLocalSearch ? searchHandlers?.progress : nil
+    }
+    private var answerClock = LabelAnswerClock()
+    private var isActive = false
+
+    var isInbox: Bool { detail?.batchId.hasPrefix("label-cu-") == true }
+
+    private var offeredChoices: [LabelChoiceSpec14562] {
+        if let detail, let item = currentItem { return detail.effectiveChoices(for: item) }
+        return detail?.choices ?? []
+    }
+
+    var legacyTextTask: Bool { isInbox && offeredChoices.contains { $0.value == "typed" } }
+    var isSearchTask: Bool { isInbox && offeredChoices.contains { $0.value == "preview" } }
+    var isLocalInbox: Bool { searchHandlers != nil }
+    var hasLocalSearch: Bool { isLocalInbox && searchSession == DailyLabelingStore14562.shared.sessionGeneration }
+
+    static let ratingKeys = ["great", "good", "meh", "bad"]
+    static let playedReasons = [
+        LabelChoiceSpec14562(value: "unknown_subject", label: "I didn’t know the subject", hint: ""),
+        .init(value: "too_hard", label: "Too hard", hint: ""),
+        .init(value: "too_obvious", label: "Too obvious", hint: ""),
+        .init(value: "confusing", label: "Confusing wording", hint: ""),
+        .init(value: "not_interesting", label: "I didn’t care", hint: "")
+    ]
+    @Published private(set) var pendingRating: LabelChoiceSpec14562?
+
+    var isPlayedTask: Bool {
+        isInbox && (offeredChoices.contains { Self.ratingKeys.contains($0.value) } ||
+            ["Daily", "Rodeo"].contains(currentItem?.card.category ?? ""))
+    }
+
+    var availablePlay: Bool {
+        guard isPlayedTask, hasLocalSearch,
+              let item = currentItem, ["assigned_card", "keep_fix_drop"].contains(item.kind),
+              ["Daily", "Rodeo"].contains(item.card.category ?? ""),
+              item.choices?.map(\.value) == Self.ratingKeys + ["skip"],
+              let day = item.card.dateLine, day.count == 10, day < pacificDayProvider() else { return false }
+        let parser = DateFormatter()
+        parser.locale = Locale(identifier: "en_US_POSIX")
+        parser.timeZone = TimeZone(secondsFromGMT: 0)
+        parser.dateFormat = "yyyy-MM-dd"
+        parser.isLenient = false
+        guard let date = parser.date(from: day) else { return false }
+        return parser.string(from: date) == day
+    }
+
+    func requestReason(_ choice: LabelChoiceSpec14562) {
+        guard availablePlay, canSubmit(choice), ["meh", "bad"].contains(choice.value) else { return }
+        pendingRating = choice
+    }
+
+    func changeRating() {
+        if !isSubmitting { pendingRating = nil }
+    }
+
+    var activeChoices: [LabelChoiceSpec14562] {
+        if currentItem?.hasCardWords == false { return [] }
+        if isPlayedTask && !availablePlay { return [] }
+        if legacyTextTask { return offeredChoices.filter { $0.value == "skip" } }
+        guard isSearchTask else { return offeredChoices }
+        let skip = LabelChoiceSpec14562(value: "skip", label: "Skip", hint: "")
+        guard let preview = searchPreview else { return [skip] }
+        var choices: [LabelChoiceSpec14562] = []
+        if preview.firstTitle != nil {
+            choices.append(.init(value: "fits", label: "First result fits", hint: ""))
+        }
+        choices.append(.init(value: "nothing", label: "Nothing fits", hint: ""))
+        let miss = preview.firstTitle == nil ? "I expected a result" : "I expected another result"
+        choices.append(.init(value: "miss", label: miss, hint: ""))
+        return choices + [skip]
+    }
+
+    private var searchRequest: LabelSearchRequest? {
+        guard isSearchTask, hasLocalSearch, let item = currentItem,
+              let batchId = detail?.batchId, batchId == selectedBatchId else { return nil }
+        let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (2...150).contains(trimmed.unicodeScalars.count) else { return nil }
+        return LabelSearchRequest(batchId: batchId, itemKey: item.itemKey, position: item.position, query: trimmed)
+    }
+
+    var canEditSearch: Bool {
+        hasLocalSearch && isSearchTask && currentItem?.hasCardWords == true && searchPreview == nil && !isPreviewing &&
+            !isSubmitting && !isLoading && selectedBatchId == detail?.batchId
+    }
+
+    var canPreviewSearch: Bool { canEditSearch && searchRequest != nil }
+
+    func editSearch(_ text: String) {
+        guard canEditSearch else { return }
+        searchText = text
+        errorMessage = nil
+    }
+
+    private func clearSearch() {
+        pendingRating = nil
+        previewGeneration &+= 1
+        isPreviewing = false
+        searchText = ""
+        searchPreview = nil
+    }
+
+    func previewSearch() async {
+        guard canPreviewSearch, let request = searchRequest, let searchHandlers else { return }
+        previewGeneration &+= 1
+        let token = previewGeneration
+        isPreviewing = true
+        errorMessage = nil
+        answerClock.setActive(false)
+        defer {
+            if token == previewGeneration {
+                isPreviewing = false
+                answerClock.setActive(isActive && currentItem != nil && !isSubmitting)
+                if !hasLocalSearch { clearSearch() }
+            }
+        }
+        do {
+            let result = try await searchHandlers.preview(request)
+            guard !Task.isCancelled, token == previewGeneration, request == searchRequest else { return }
+            guard result.matches(request) else { throw URLError(.badServerResponse) }
+            searchText = request.query
+            searchPreview = result
+        } catch {
+            guard !Task.isCancelled, token == previewGeneration, request == searchRequest else { return }
+            errorMessage = "Could not show this search. Try again or skip."
+        }
+    }
+
+    func canSubmit(_ choice: LabelChoiceSpec14562) -> Bool {
+        guard !isSubmitting, !isLoading, currentItem?.hasCardWords == true,
+              selectedBatchId == detail?.batchId else { return false }
+        if isInbox || currentItem?.choices?.isEmpty == false {
+            guard activeChoices.contains(where: { $0.value == choice.value }) else { return false }
+        }
+        if isSearchTask {
+            guard hasLocalSearch else { return false }
+            if choice.value == "skip" { return true }
+            guard let request = searchRequest else { return false }
+            return searchPreview?.matches(request) == true
+        }
+        return true
+    }
+
+    func setActive(_ active: Bool) {
+        isActive = active
+        answerClock.setActive(active && currentItem != nil && !isSubmitting && !isPreviewing)
+    }
+
+    private func restartClock() {
+        answerClock = LabelAnswerClock()
+        answerClock.setActive(isActive && currentItem != nil && !isSubmitting)
+    }
 
     init(
+        searchHandlers: SearchHandlers? = nil,
         fetchBatchesHandler: @escaping () async throws -> UnifiedBatchListResponse14562 = {
             try await APIClient.shared.fetchUnifiedLabelBatches14562(grader: nil)
         },
@@ -36,8 +213,11 @@ final class DailyLabelingViewModel14562: ObservableObject {
         submitAnswerHandler: @escaping (UnifiedLabelAnswerRequest14562) async throws -> UnifiedLabelAnswerResponse14562 = { body in
             try await APIClient.shared.submitUnifiedLabelAnswer14562(body)
         },
+        fetchSummaryHandler: ((String) async throws -> LabelAssignmentSummary)? = nil,
         pacificDayProvider: @escaping () -> String = { DailyGameBadge625A.pacificDayString() }
     ) {
+        self.fetchSummaryHandler = fetchSummaryHandler
+        self.searchHandlers = searchHandlers
         self.fetchBatchesHandler = fetchBatchesHandler
         self.fetchBatchDetailHandler = fetchBatchDetailHandler
         self.submitAnswerHandler = submitAnswerHandler
@@ -49,6 +229,8 @@ final class DailyLabelingViewModel14562: ObservableObject {
         batches: [UnifiedBatchSummaryOption14562] = [],
         pacificDayProvider: @escaping () -> String = { DailyGameBadge625A.pacificDayString() }
     ) {
+        self.searchHandlers = nil
+        self.fetchSummaryHandler = nil
         self.fetchBatchesHandler = {
             UnifiedBatchListResponse14562(
                 grader: "test",
@@ -84,11 +266,21 @@ final class DailyLabelingViewModel14562: ObservableObject {
         self.checkScore = preloadedDetail.checkScore
         self.dailyStreak = preloadedDetail.dailyStreak ?? 0
         self.flaggedResolvedMessage = preloadedDetail.flaggedResolvedMessage
+        self.flaggedChanges = (preloadedDetail.flaggedChanges ?? []).filter { $0.line != nil }
         self.loadedDayPT = pacificDayProvider()
     }
 
     var currentItem: UnifiedLabelItem14562? {
         remainingItems.first
+    }
+
+    static let feedbackAnchor = "daily-labeling-feedback-14562"
+
+    var answerScrollTarget: String? {
+        // Keep the correction above the next card (or the finish screen) in view.
+        if let lastFeedbackLine, !lastFeedbackLine.isEmpty { return Self.feedbackAnchor }
+        guard isInbox else { return nil }
+        return currentItem?.id ?? "finished"
     }
 
     var completedCount: Int {
@@ -100,19 +292,30 @@ final class DailyLabelingViewModel14562: ObservableObject {
         remainingItems.count
     }
 
+    func nextSearchCount(owner: Bool, remaining: Int?) -> Int? {
+        guard owner, !isLocalInbox, let remaining, remaining > 0,
+              let detail, selectedBatchId == detail.batchId, remainingItems.isEmpty,
+              !batches.contains(where: { $0.remainingCount > 0 }) else { return nil }
+        return remaining
+    }
+
     func load(preferredBatchId: String? = nil) async {
-        guard !isLoading else { return }
+        guard !isLoading, !isSubmitting else { return }
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
 
+        let session = DailyLabelingStore14562.shared.sessionGeneration
         let initialSelectGeneration = selectGeneration
         do {
             let list = try await fetchBatchesHandler()
-            DailyLabelingStore14562.shared.apply(batchList: list)
-            batches = list.batches
+            guard !Task.isCancelled, session == DailyLabelingStore14562.shared.sessionGeneration else { return }
+            if !isLocalInbox { DailyLabelingStore14562.shared.apply(batchList: list) }
+            let available = isLocalInbox ? list.batches.filter { $0.batchId.hasPrefix("label-cu-") } : list.batches
+            batches = available
             dailyStreak = list.dailyStreak ?? 0
             flaggedResolvedMessage = list.flaggedResolvedMessage
+            flaggedChanges = (list.flaggedChanges ?? []).filter { $0.line != nil }
             dailyStatusMessage = list.dailyStatusMessage
 
             // If the labeler explicitly picked another batch while the batch list was in flight,
@@ -121,14 +324,20 @@ final class DailyLabelingViewModel14562: ObservableObject {
                 return
             }
 
-            let targetId = preferredBatchId
-                ?? selectedBatchId
-                ?? list.batches.first(where: { $0.isDailyTriage && $0.remainingCount > 0 })?.batchId
-                ?? list.batches.first(where: { $0.remainingCount > 0 })?.batchId
-                ?? list.batches.first?.batchId
+            let preferred = preferredBatchId.flatMap { id in
+                !isLocalInbox || available.contains(where: { $0.batchId == id }) ? id : nil
+            }
+            let targetId = preferred
+                ?? selectedBatchId.flatMap { id in available.contains { $0.batchId == id } ? id : nil }
+                ?? available.first(where: { $0.isDailyTriage && $0.remainingCount > 0 })?.batchId
+                ?? available.first(where: { $0.remainingCount > 0 })?.batchId
+                ?? available.first?.batchId
 
             guard let targetId else {
                 detail = nil
+                selectedBatchId = nil
+                noteText = ""
+                clearSearch()
                 remainingItems = []
                 loadedDayPT = pacificDayProvider()
                 return
@@ -141,6 +350,7 @@ final class DailyLabelingViewModel14562: ObservableObject {
     }
 
     func reloadIfPacificDayChanged() async {
+        guard !isLoading, !isSubmitting else { return }
         let todayPT = pacificDayProvider()
         guard loadedDayPT != todayPT else { return }
         selectedBatchId = nil
@@ -148,19 +358,51 @@ final class DailyLabelingViewModel14562: ObservableObject {
     }
 
     func selectBatch(_ batchId: String) async throws {
+        if isPreviewing { clearSearch() }
         selectGeneration &+= 1
+        let session = DailyLabelingStore14562.shared.sessionGeneration
         let requestToken = selectGeneration
         selectedBatchId = batchId
         lastFeedbackLine = nil
         lastFeedbackCaught = nil
-        noteText = ""
+        errorMessage = nil
 
-        let loaded = try await fetchBatchDetailHandler(batchId)
-        guard requestToken == selectGeneration, selectedBatchId == batchId else {
+        let loaded: UnifiedBatchDetailResponse14562
+        do {
+            loaded = try await fetchBatchDetailHandler(batchId)
+        } catch {
+            if requestToken == selectGeneration {
+                selectedBatchId = detail?.batchId
+                errorMessage = "Could not load that set. Try again."
+            }
+            throw error
+        }
+        guard !Task.isCancelled, session == DailyLabelingStore14562.shared.sessionGeneration,
+              requestToken == selectGeneration, selectedBatchId == batchId else {
             return
+        }
+        guard loaded.batchId == batchId else {
+            selectedBatchId = detail?.batchId
+            errorMessage = "Could not verify this set. Pull to refresh."
+            return
+        }
+        // Retain an unsaved draft only if a refresh returns the very same prompt.
+        let changed = detail?.batchId != loaded.batchId || currentItem != loaded.items.first
+        if changed {
+            noteText = ""
+            clearSearch()
+        }
+        if detail?.batchId != loaded.batchId || loadedDayPT != pacificDayProvider() {
+            sessionSaved = 0
+            sessionSkipped = 0
+        }
+        if let changes = loaded.flaggedChanges { flaggedChanges = changes.filter { $0.line != nil } }
+        if let idx = batches.firstIndex(where: { $0.batchId == batchId }) {
+            batches[idx].sync(loaded)
         }
         detail = loaded
         remainingItems = loaded.items
+        if changed { restartClock() }
         checkScore = loaded.checkScore
         if let streak = loaded.dailyStreak {
             dailyStreak = streak
@@ -169,14 +411,42 @@ final class DailyLabelingViewModel14562: ObservableObject {
             flaggedResolvedMessage = resolvedMsg
         }
         loadedDayPT = pacificDayProvider()
-        DailyLabelingStore14562.shared.syncBatchDetail(loaded)
+        if !isLocalInbox { DailyLabelingStore14562.shared.syncBatchDetail(loaded) }
+        if remainingItems.isEmpty { await refreshCompletion() }
     }
 
-    func submit(choice: LabelChoiceSpec14562) async {
-        guard let detail, let item = currentItem, !isSubmitting else { return }
+    private func refreshCompletion() async {
+        guard isInbox, let detail, let fetchSummaryHandler else { return }
+        let selection = selectGeneration
+        let session = DailyLabelingStore14562.shared.sessionGeneration
+        guard let summary = try? await fetchSummaryHandler(detail.batchId), !Task.isCancelled,
+              session == DailyLabelingStore14562.shared.sessionGeneration, selection == selectGeneration,
+              selectedBatchId == detail.batchId, remainingItems.isEmpty,
+              summary.matches(batch: detail.batchId, completed: detail.totalItems) else { return }
+        if let score = summary.checkScore { checkScore = score }
+        if let idx = batches.firstIndex(where: { $0.batchId == detail.batchId }) {
+            batches[idx].answeredCount = summary.answeredCount
+            batches[idx].skippedCount = summary.skippedCount
+            batches[idx].checkScore = checkScore
+        }
+    }
+
+    func submit(choice: LabelChoiceSpec14562, playedReason: String? = nil) async {
+        guard let detail, let item = currentItem, canSubmit(choice) else { return }
+        let session = DailyLabelingStore14562.shared.sessionGeneration
+        if let playedReason {
+            guard availablePlay, ["meh", "bad"].contains(choice.value),
+                  Self.playedReasons.contains(where: { $0.value == playedReason }) else { return }
+        }
+        let isSearch = isSearchTask
+        if isSearch && choice.value == "skip" { clearSearch() }
         isSubmitting = true
+        answerClock.setActive(false)
         errorMessage = nil
-        defer { isSubmitting = false }
+        defer {
+            isSubmitting = false
+            answerClock.setActive(isActive && currentItem != nil)
+        }
 
         let submittedBatchId = detail.batchId
         let submittedItemKey = item.itemKey
@@ -188,13 +458,38 @@ final class DailyLabelingViewModel14562: ObservableObject {
             position: item.position,
             itemKey: submittedItemKey,
             answer: choice.value,
-            note: trimmedNote.isEmpty ? nil : trimmedNote
+            note: isInbox || choice.value == "skip" || trimmedNote.isEmpty ? nil : trimmedNote,
+            elapsedMs: answerClock.milliseconds(),
+            previewReceipt: isSearch && choice.value != "skip" ? searchPreview?.receipt : nil,
+            playedReason: playedReason
         )
 
         do {
-            let res = try await submitAnswerHandler(req)
+            let res: UnifiedLabelAnswerResponse14562
+            if isSearch || isPlayedTask {
+                guard let searchHandlers else { return }
+                res = try await searchHandlers.answer(req)
+            } else {
+                res = try await submitAnswerHandler(req)
+            }
+            guard !Task.isCancelled, session == DailyLabelingStore14562.shared.sessionGeneration else { return }
+            guard res.status == "ok", res.batchId == submittedBatchId, res.itemKey == submittedItemKey,
+                  res.position == item.position, res.answer == req.answer else {
+                errorMessage = "Could not verify the saved answer. Pull to refresh."
+                return
+            }
+            // Publish before advancing. A write that reaches the limit must warn on the next card.
+            if !isLocalInbox {
+                answerEarnings = res.earningDetail.flatMap { $0.valid ? $0 : nil }
+            }
+            savedAnswers &+= 1
             if selectedBatchId == submittedBatchId {
+                if isInbox {
+                    if choice.value == "skip" { sessionSkipped += 1 } else { sessionSaved += 1 }
+                }
+                clearSearch()
                 remainingItems.removeAll { $0.itemKey == submittedItemKey }
+                restartClock()
                 noteText = ""
                 if let score = res.checkScore {
                     checkScore = score
@@ -211,27 +506,53 @@ final class DailyLabelingViewModel14562: ObservableObject {
                 dailyStreak = streak
             }
             if let idx = batches.firstIndex(where: { $0.batchId == submittedBatchId }) {
-                let existing = batches[idx]
-                batches[idx] = UnifiedBatchSummaryOption14562(
-                    batchId: existing.batchId,
-                    surface: existing.surface,
-                    questionKind: existing.questionKind,
-                    title: existing.title,
-                    shortLabel: existing.shortLabel,
-                    intro: existing.intro,
-                    exampleCount: existing.exampleCount,
-                    totalItems: existing.totalItems,
-                    completedCount: min(existing.totalItems, existing.completedCount + 1),
-                    usedFor: existing.usedFor
+                batches[idx].answered(score: res.checkScore, skipped: choice.value == "skip")
+            }
+            if !isLocalInbox {
+                DailyLabelingStore14562.shared.applyAnsweredCard(
+                    batchId: submittedBatchId,
+                    dailyStreak: res.dailyStreak,
+                    score: res.checkScore,
+                    skipped: choice.value == "skip"
                 )
             }
-            DailyLabelingStore14562.shared.applyAnsweredCard(
-                batchId: submittedBatchId,
-                dailyStreak: res.dailyStreak
-            )
+            if selectedBatchId == submittedBatchId && remainingItems.isEmpty { await refreshCompletion() }
+        } catch APIError.httpError(let code, _) where submittedBatchId.hasPrefix("label-cu-") && [404, 409, 422].contains(code) {
+            guard !Task.isCancelled, session == DailyLabelingStore14562.shared.sessionGeneration,
+                  selectedBatchId == submittedBatchId, currentItem == item else { return }
+            if req.previewReceipt != nil && [409, 422].contains(code) {
+                searchPreview = nil
+                errorMessage = "This result expired. Check the search again or skip."
+            } else {
+                errorMessage = "This set may have changed on another device. Pull to refresh."
+            }
         } catch {
+            guard !Task.isCancelled, session == DailyLabelingStore14562.shared.sessionGeneration,
+                  selectedBatchId == submittedBatchId, currentItem == item else { return }
             errorMessage = "Could not save that answer. Try again."
         }
+    }
+}
+
+struct LabelObservedChanges: View {
+    let changes: [LabelObservedChange]
+    @State var expanded = false
+
+    var body: some View {
+        DisclosureGroup("Cards you flagged", isExpanded: $expanded) {
+            ForEach(Array(changes.enumerated()), id: \.offset) { _, card in
+                if let line = card.line {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(card.title).font(.subheadline.weight(.medium))
+                        Text(line).font(.caption).foregroundStyle(DS.textSecondaryReadable)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 6)
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        }
+        .privacySensitive()
     }
 }
 
@@ -258,8 +579,124 @@ struct LabelerDailyReminderPermissionNotice14562: View {
     }
 }
 
+/// Local per-person, per-set intro dismissal state for Call 371 item 3 (#14562).
+/// Stored strictly in local `UserDefaults` (no server field, migration, or user setting).
+nonisolated enum DailyLabelingIntroGate371 {
+    private static let keyPrefix = "daily_labeling_intro_seen_371_"
+
+    static func storageKey(userId: Int?, batchId: String) -> String {
+        let userSegment = userId.map(String.init) ?? "anon"
+        return "\(keyPrefix)\(userSegment)_\(batchId)"
+    }
+
+    static func hasSeen(userId: Int?, batchId: String, defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: storageKey(userId: userId, batchId: batchId))
+    }
+
+    static func markSeen(userId: Int?, batchId: String, defaults: UserDefaults = .standard) {
+        defaults.set(true, forKey: storageKey(userId: userId, batchId: batchId))
+    }
+
+    static func shouldShowAutomatically(
+        detail: UnifiedBatchDetailResponse14562,
+        userId: Int?,
+        defaults: UserDefaults = .standard
+    ) -> Bool {
+        !detail.items.isEmpty
+            && detail.alreadyCompleted == 0
+            && !hasSeen(userId: userId, batchId: detail.batchId, defaults: defaults)
+    }
+}
+
 /// In-app Daily Labeling page for listed labelers (`labeler` / `admin` / `owner`, #14562).
 struct DailyLabelingView14562: View {
+    @EnvironmentObject private var authManager: AuthManager
+    private let initialBatchId: String?
+    private let testModel: DailyLabelingViewModel14562?
+    private let permissionDenied: Bool
+    private let introDefaults: UserDefaults
+    private let initialIntro: Bool?
+
+    init(initialBatchId: String? = nil) {
+        self.initialBatchId = initialBatchId
+        self.testModel = nil
+        self.permissionDenied = false
+        self.introDefaults = .standard
+        self.initialIntro = nil
+    }
+
+    init(
+        viewModelForTest: DailyLabelingViewModel14562,
+        initialBatchId: String? = nil,
+        reminderPermissionNotGrantedForTest: Bool = false,
+        introDefaultsForTest: UserDefaults = .standard,
+        showIntroForTest: Bool? = nil
+    ) {
+        self.initialBatchId = initialBatchId
+        self.testModel = viewModelForTest
+        self.permissionDenied = reminderPermissionNotGrantedForTest
+        self.introDefaults = introDefaultsForTest
+        self.initialIntro = showIntroForTest
+    }
+
+    #if DEBUG
+    init(localInbox: LocalLabelSearch) {
+        self.initialBatchId = nil
+        self.testModel = localInbox.inbox()
+        self.permissionDenied = false
+        self.introDefaults = .standard
+        self.initialIntro = nil
+    }
+    #endif
+
+    var body: some View {
+        // Changing accounts also discards pending sheets, typed text and late responses.
+        DailyLabelingSession(
+            initialBatchId: initialBatchId,
+            testModel: testModel,
+            permissionDenied: permissionDenied,
+            introDefaults: introDefaults,
+            initialIntro: initialIntro
+        )
+        .id("\(authManager.user?.id ?? -1)-\(authManager.accessLevel ?? "")-\(authManager.isListedLabeler)")
+    }
+
+    /// Formats any `YYYY-MM-DD` calendar date inside a Daily Labeling heading as `"Fri Dec 4"`.
+    nonisolated static func formattedHeadingTitle(_ rawTitle: String) -> String {
+        guard LabelDisplay.hasText(rawTitle) else { return "Assigned reviews" }
+        guard let regex = try? NSRegularExpression(pattern: "\\b(\\d{4}-\\d{2}-\\d{2})\\b") else {
+            return rawTitle
+        }
+        let parser = DateFormatter()
+        parser.calendar = Calendar(identifier: .gregorian)
+        parser.locale = Locale(identifier: "en_US_POSIX")
+        parser.timeZone = TimeZone(identifier: "UTC")
+        parser.dateFormat = "yyyy-MM-dd"
+
+        let display = DateFormatter()
+        display.calendar = Calendar(identifier: .gregorian)
+        display.locale = Locale(identifier: "en_US_POSIX")
+        display.timeZone = TimeZone(identifier: "UTC")
+        display.dateFormat = "EEE MMM d"
+
+        let nsRange = NSRange(rawTitle.startIndex..<rawTitle.endIndex, in: rawTitle)
+        let matches = regex.matches(in: rawTitle, range: nsRange)
+        guard !matches.isEmpty else { return rawTitle }
+
+        var result = rawTitle
+        for match in matches.reversed() {
+            guard match.numberOfRanges > 1,
+                  let range = Range(match.range(at: 1), in: result) else { continue }
+            let iso = String(result[range])
+            if let date = parser.date(from: iso) {
+                result.replaceSubrange(range, with: display.string(from: date))
+            }
+        }
+        return result
+    }
+}
+
+private struct DailyLabelingSession: View {
     @EnvironmentObject private var authManager: AuthManager
     @ObservedObject private var labelingStore = DailyLabelingStore14562.shared
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -268,10 +705,26 @@ struct DailyLabelingView14562: View {
     @StateObject private var vm: DailyLabelingViewModel14562
     @FocusState private var isNoteFieldFocused: Bool
     @State private var reminderEnabled = false
+    @State private var showingProgress = false
+    @StateObject private var ownerSearch = OwnerSearchReview()
+    @State private var showingSearches = false
+    @State private var showingSearchGuide = false
+    @State private var openedSet = 0
     @State private var reminderTime: LabelerDailyReminder14562.ReminderTimeOfDay = .defaultTime
     @State private var reminderPermissionNotGranted = false
     @State private var awaitingReminderSettingsReturn = false
     private let initialBatchId: String?
+
+    private let allowsProgress: Bool
+    private let introDefaults: UserDefaults
+    @State private var manualIntroOverride: Bool?
+
+    private var showingIntro: Bool {
+        guard !vm.isLocalInbox, let detail = vm.detail, vm.currentItem?.hasCardWords == true else { return false }
+        return manualIntroOverride ?? DailyLabelingIntroGate371.shouldShowAutomatically(
+            detail: detail, userId: authManager.user?.id, defaults: introDefaults
+        )
+    }
 
     private func dismissNoteKeyboard() {
         isNoteFieldFocused = false
@@ -280,31 +733,44 @@ struct DailyLabelingView14562: View {
         #endif
     }
 
-    init(initialBatchId: String? = nil) {
-        self.initialBatchId = initialBatchId
-        _vm = StateObject(wrappedValue: DailyLabelingViewModel14562())
-    }
-
     init(
-        viewModelForTest: DailyLabelingViewModel14562,
-        initialBatchId: String? = nil,
-        reminderPermissionNotGrantedForTest: Bool = false
+        initialBatchId: String?, testModel: DailyLabelingViewModel14562?, permissionDenied: Bool,
+        introDefaults: UserDefaults, initialIntro: Bool?
     ) {
+        self.introDefaults = introDefaults
+        _manualIntroOverride = State(initialValue: initialIntro)
         self.initialBatchId = initialBatchId
-        _vm = StateObject(wrappedValue: viewModelForTest)
-        _reminderPermissionNotGranted = State(initialValue: reminderPermissionNotGrantedForTest)
+        allowsProgress = testModel == nil
+        _vm = StateObject(wrappedValue: testModel ?? DailyLabelingViewModel14562(fetchSummaryHandler: { id in
+            try await APIClient.shared.fetchLabelAssignmentSummary(batchId: id)
+        }))
+        _reminderPermissionNotGranted = State(initialValue: permissionDenied)
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                if !authManager.isListedLabeler {
-                    accessDeniedView
-                } else {
-                    listedContent
+        ScrollViewReader { reader in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if !authManager.isListedLabeler || (vm.isLocalInbox && !vm.hasLocalSearch) {
+                        accessDeniedView
+                    } else {
+                        listedContent
+                    }
+                }
+                .padding(16)
+            }
+            .onChange(of: openedSet) { _, _ in
+                reader.scrollTo(vm.currentItem?.id ?? "finished", anchor: .top)
+            }
+            .onChange(of: showingIntro) { _, shown in
+                vm.setActive(!shown && scenePhase == .active && !showingProgress && !showingSearches)
+                if let id = vm.currentItem?.id { reader.scrollTo(id, anchor: .top) }
+            }
+            .onChange(of: vm.savedAnswers) { _, _ in
+                if let target = vm.answerScrollTarget {
+                    reader.scrollTo(target, anchor: .top)
                 }
             }
-            .padding(16)
         }
         .background(
             Color.pageBackground
@@ -328,19 +794,41 @@ struct DailyLabelingView14562: View {
             }
         }
         #endif
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if showsHelperEarnings && !dynamicTypeSize.isAccessibilitySize {
+                helperEarnings
+            }
+        }
         .navigationTitle("Labeling")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .onAppear {
-            AnalyticsService.trackScreen(name: "daily_labeling", type: "labeling")
+            vm.setActive(scenePhase == .active && !showingProgress && !showingSearches && !showingIntro)
+            if !vm.isLocalInbox {
+                AnalyticsService.trackScreen(name: "daily_labeling", type: "labeling")
+            }
             refreshReminderState()
+        }
+        .onDisappear { vm.setActive(false) }
+        .onChange(of: showingProgress) { _, expanded in
+            vm.setActive(!expanded && !showingSearches && scenePhase == .active && !showingIntro)
+        }
+        .onChange(of: showingSearches) { _, expanded in
+            vm.setActive(!expanded && !showingProgress && scenePhase == .active && !showingIntro)
         }
         .onChange(of: authManager.user?.id) { _, _ in
             refreshReminderState()
         }
-        .onChange(of: labelingStore.remainingDailyCount) { newRemaining in
+        .refreshable {
             guard authManager.isListedLabeler else { return }
+            await vm.load()
+        }
+        .onChange(of: vm.detail?.batchId) { _, _ in
+            manualIntroOverride = nil
+        }
+        .onChange(of: labelingStore.remainingDailyCount) { _, newRemaining in
+            guard authManager.isListedLabeler, !vm.isLocalInbox else { return }
             let userId = authManager.user?.id
             Task {
                 await LabelerDailyReminder14562.shared.sync(
@@ -359,6 +847,7 @@ struct DailyLabelingView14562: View {
             }
         }
         .onChange(of: scenePhase) { _, phase in
+            vm.setActive(phase == .active && !showingProgress && !showingSearches && !showingIntro)
             if phase == .active, authManager.isListedLabeler {
                 Task { await vm.reloadIfPacificDayChanged() }
                 if reminderPermissionNotGranted || awaitingReminderSettingsReturn {
@@ -402,15 +891,36 @@ struct DailyLabelingView14562: View {
         .accessibilityIdentifier("daily-labeling-gated-14562")
     }
 
+    private var showsHelperEarnings: Bool {
+        allowsProgress && !vm.isLocalInbox && authManager.isListedLabeler &&
+            authManager.accessLevel != "owner" && authManager.user?.id != nil
+    }
+
+    private var helperEarnings: some View {
+        LabelProgressPanel(owner: false, savedAnswers: vm.savedAnswers, answerDetail: vm.answerEarnings,
+                           compact: vm.currentItem != nil && !showingIntro, expanded: $showingProgress)
+            .privacySensitive()
+    }
+
     @ViewBuilder
     private var listedContent: some View {
         statusChipsRow
 
-        reminderOptInCard
-
-        if let resolvedMsg = vm.flaggedResolvedMessage, !resolvedMsg.isEmpty {
-            bannerBox(text: resolvedMsg, icon: "checkmark.seal.fill", tint: .green)
+        if let localRead = vm.localProgress {
+            LabelProgressPanel(localRead: localRead, expanded: $showingProgress)
+                .id(vm.savedAnswers)
+        } else if showsHelperEarnings {
+            if dynamicTypeSize.isAccessibilitySize { helperEarnings }
+        } else if allowsProgress, !vm.isLocalInbox, authManager.user?.id != nil {
+            LabelProgressPanel(
+                owner: authManager.accessLevel == "owner",
+                savedAnswers: vm.savedAnswers,
+                expanded: $showingProgress
+            )
         }
+
+        if !vm.isLocalInbox && reminderPermissionNotGranted { reminderOptInCard }
+        if !vm.batches.isEmpty || showsSearches { reviewRows }
 
         if let dailyNotice = vm.dailyStatusMessage, !dailyNotice.isEmpty {
             bannerBox(text: dailyNotice, icon: "clock.badge.exclamationmark", tint: .orange)
@@ -420,147 +930,86 @@ struct DailyLabelingView14562: View {
             bannerBox(text: error, icon: "exclamationmark.triangle.fill", tint: .red)
         }
 
-        if vm.batches.count > 1 {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(vm.batches) { batch in
-                        let isSelected = batch.batchId == vm.selectedBatchId
-                        Button {
-                            dismissNoteKeyboard()
-                            Task { try? await vm.selectBatch(batch.batchId) }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Text(batch.shortLabel)
-                                    .font(.caption.weight(.semibold))
-                                if batch.remainingCount > 0 {
-                                    Text("\(batch.remainingCount)")
-                                        .font(.caption2.weight(.bold))
-                                        .monospacedDigit()
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(Capsule().fill(isSelected ? Color.white.opacity(0.24) : Color.red.opacity(0.14)))
-                                        .foregroundStyle(isSelected ? .white : .red)
-                                }
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(
-                                Capsule().fill(isSelected ? Color.accentColor : Color.cardBackground)
-                            )
-                            .overlay(
-                                Capsule().stroke(isSelected ? Color.clear : Color.barTrack.opacity(0.5), lineWidth: 1)
-                            )
-                            .foregroundStyle(isSelected ? .white : .primary)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(vm.isSubmitting)
-                    }
+        currentReview
+        observedChanges
+        if !vm.isLocalInbox && !reminderPermissionNotGranted { reminderOptInCard }
+    }
+
+    private var showsSearches: Bool {
+        allowsProgress && !vm.isLocalInbox && authManager.accessLevel == "owner" && authManager.user?.id != nil
+    }
+
+    private var nextSearchCount: Int? {
+        vm.nextSearchCount(owner: showsSearches, remaining: ownerSearch.needsRefresh ? nil : ownerSearch.inboxCount)
+    }
+
+    private func openSearches() {
+        guard showsSearches, scenePhase == .active, !showingProgress,
+              !vm.isLoading, !vm.isSubmitting, !ownerSearch.busy,
+              let account = authManager.user?.id, let set = ownerSearch.batch,
+              ownerSearch.inboxCount != nil else { return }
+        dismissNoteKeyboard()
+        showingSearchGuide = ownerSearch.current != nil && set.needsGuide(for: account)
+        showingSearches = true
+    }
+
+    private func openSet(_ id: String) {
+        dismissNoteKeyboard()
+        Task {
+            if vm.detail?.batchId != id || vm.selectedBatchId != id {
+                try? await vm.selectBatch(id)
+            }
+            if vm.detail?.batchId == id && vm.selectedBatchId == id { openedSet += 1 }
+        }
+    }
+
+    private var reviewRows: some View {
+        LabelInboxRows(batches: vm.batches, selectedId: vm.selectedBatchId,
+                       searchesLeft: showsSearches ? ownerSearch.inboxCount : nil,
+                       searchesHeld: showsSearches ? ownerSearch.held : 0, open: openSet) {
+            if showsSearches {
+                let next = vm.batches.first { $0.batchId == vm.selectedBatchId && $0.remainingCount > 0 }
+                    ?? vm.batches.first { $0.remainingCount > 0 }
+                OwnerSearchInboxRow(
+                    review: ownerSearch,
+                    presented: $showingSearches,
+                    showingGuide: $showingSearchGuide,
+                    openSearches: openSearches,
+                    nextSet: next.map { DailyLabelingView14562.formattedHeadingTitle($0.title) }
+                ) {
+                    if let next { openSet(next.batchId) }
                 }
+                .disabled(vm.isLoading)
             }
         }
+        .disabled(vm.isSubmitting)
+    }
 
+    @ViewBuilder private var observedChanges: some View {
+        if !vm.flaggedChanges.isEmpty {
+            LabelObservedChanges(changes: vm.flaggedChanges)
+        } else if let resolvedMsg = vm.flaggedResolvedMessage, LabelDisplay.hasText(resolvedMsg) {
+            bannerBox(text: resolvedMsg, icon: "checkmark.seal.fill", tint: .green)
+        }
+    }
+
+    @ViewBuilder private var currentReview: some View {
         if let feedback = vm.lastFeedbackLine, !feedback.isEmpty {
             let tint: Color = vm.lastFeedbackCaught == true ? .green : (vm.lastFeedbackCaught == false ? .orange : Color.accentColor)
             bannerBox(text: feedback, icon: "sparkles", tint: tint)
-                .accessibilityIdentifier("daily-labeling-feedback-14562")
+                .accessibilityIdentifier(DailyLabelingViewModel14562.feedbackAnchor)
+                .id(DailyLabelingViewModel14562.feedbackAnchor)
         }
 
         if vm.isLoading && vm.detail == nil {
             ProgressView("Loading today's cards...")
                 .frame(maxWidth: .infinity, minHeight: 160)
         } else if let detail = vm.detail {
-            if !detail.examples.isEmpty || !detail.instructions.isEmpty {
-                DisclosureGroup(isExpanded: $vm.showExamples) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        ForEach(detail.instructions, id: \.self) { line in
-                            Text("• \(line)")
-                                .font(.caption)
-                                .foregroundStyle(DS.textSecondaryReadable)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        ForEach(detail.examples.prefix(3)) { ex in
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(spacing: 6) {
-                                    Text(ex.correctAnswer.uppercased())
-                                        .font(.caption2.weight(.bold))
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(Capsule().fill(Color.accentColor.opacity(0.14)))
-                                        .foregroundStyle(Color.accentColor)
-                                    Text(ex.card.title ?? ex.prompt)
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(.primary)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                                Text(ex.explanation)
-                                    .font(.caption2)
-                                    .foregroundStyle(DS.textSecondaryReadable)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            .padding(.top, 4)
-                        }
-                    }
-                    .padding(.top, 8)
-                } label: {
-                    let exampleWord = detail.examples.count == 1 ? "example" : "examples"
-                    Label("How to label (\(detail.examples.count) worked \(exampleWord))", systemImage: "questionmark.circle")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.primary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(14)
-                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.cardBackground))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.barTrack.opacity(0.45), lineWidth: 1))
-            }
-
-            if let item = vm.currentItem {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Text(Self.formattedHeadingTitle(detail.title))
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 8)
-                        Text("\(vm.remainingCount) left")
-                            .font(.caption.weight(.bold))
-                            .monospacedDigit()
-                            .foregroundStyle(Color.accentColor)
-                            .accessibilityIdentifier("daily-labeling-remaining-14562")
-                    }
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        dismissNoteKeyboard()
-                    }
-
-                    UnifiedLabelCard14562(
-                        kind: item.kind,
-                        prompt: detail.effectivePrompt(for: item),
-                        card: item.card
-                    )
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        dismissNoteKeyboard()
-                    }
-
-                    TextField("Optional note (why fix or drop?)", text: $vm.noteText, axis: .vertical)
-                        .focused($isNoteFieldFocused)
-                        .lineLimit(1...3)
-                        .font(.subheadline)
-                        .padding(12)
-                        .background(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(Color.cardBackground)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .stroke(Color.barTrack.opacity(0.45), lineWidth: 1)
-                        )
-                        .accessibilityIdentifier("daily-labeling-note-field-14562")
-
-                    answerButtonsRow(choices: detail.effectiveChoices(for: item))
-                }
+            if showingIntro, let item = vm.currentItem {
+                introScreen(detail: detail, reopenedFromCard: manualIntroOverride == true)
+                    .id(item.id)
             } else {
-                completedView(detail: detail)
+                reviewContent(detail: detail)
             }
         } else {
             VStack(alignment: .leading, spacing: 8) {
@@ -575,6 +1024,49 @@ struct DailyLabelingView14562: View {
             .padding(16)
             .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.cardBackground))
         }
+    }
+
+    @ViewBuilder
+    private func localSearchCard(_ item: UnifiedLabelItem14562) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(item.prompt).font(.headline)
+            if let scenario = item.card.title, scenario != item.prompt {
+                Text(scenario).fixedSize(horizontal: false, vertical: true)
+            }
+            Text(LabelProgressPanel.practiceNotice)
+                .font(.subheadline).foregroundStyle(DS.textSecondaryReadable)
+                .fixedSize(horizontal: false, vertical: true)
+            if !vm.hasLocalSearch {
+                Text("Search practice isn’t available in this inbox.")
+            } else if let preview = vm.searchPreview {
+                Text("Your search · \(vm.searchText)").foregroundStyle(DS.textSecondaryReadable)
+                Text("First result").font(.caption.weight(.bold))
+                Text(preview.firstTitle ?? "No results found")
+                    .font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("label-search-first")
+            } else {
+                TextField("What would you type in Search?",
+                          text: Binding(get: { vm.searchText }, set: vm.editSearch), axis: .vertical)
+                    .textFieldStyle(.roundedBorder)
+                    .autocorrectionDisabled()
+                    .disabled(!vm.canEditSearch)
+                    .accessibilityIdentifier("label-search-query")
+                Text("Use your own words. Leave out personal details. Use 2 to 150 characters.")
+                    .font(.subheadline).foregroundStyle(DS.textSecondaryReadable)
+                Button {
+                    Task { await vm.previewSearch() }
+                } label: {
+                    Text(vm.isPreviewing ? "Searching…" : "See first result")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!vm.canPreviewSearch)
+                .accessibilityIdentifier("label-search-preview")
+            }
+        }
+        .privacySensitive()
+        .overlay { if scenePhase != .active { Color.pageBackground.ignoresSafeArea() } }
     }
 
     private func refreshReminderState() {
@@ -604,7 +1096,7 @@ struct DailyLabelingView14562: View {
     @ViewBuilder
     private var statusChipsRow: some View {
         let hasStreak = vm.dailyStreak > 0
-        let hasChecks = (vm.checkScore?.checksTotal ?? 0) > 0
+        let hasChecks = !vm.isInbox && vm.checkScore?.line != nil
         if hasStreak || hasChecks {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
@@ -642,11 +1134,19 @@ struct DailyLabelingView14562: View {
 
     @ViewBuilder
     private func answerButtonsRow(choices: [LabelChoiceSpec14562]) -> some View {
-        if dynamicTypeSize.isAccessibilitySize {
+        if vm.isSearchTask || dynamicTypeSize.isAccessibilitySize {
             VStack(spacing: 8) {
                 ForEach(choices) { choice in
                     choiceButton(choice)
                 }
+            }
+        } else if vm.isInbox, let skip = choices.first(where: { $0.value == "skip" }) {
+            let answers = choices.filter { $0.value != "skip" }
+            VStack(spacing: 8) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: answers.count > 3 ? 2 : max(1, answers.count))) {
+                    ForEach(answers) { choice in choiceButton(choice) }
+                }
+                choiceButton(skip)
             }
         } else if choices.count >= 4 {
             let rows = stride(from: 0, to: choices.count, by: 2).map { start in
@@ -672,11 +1172,35 @@ struct DailyLabelingView14562: View {
         }
     }
 
+    private func playedReasonButtons(_ pick: LabelChoiceSpec14562) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(pick.value == "meh" ? "Meh. What could be better?" : "Bad. What went wrong?")
+                .font(.headline)
+            ForEach(DailyLabelingViewModel14562.playedReasons) { reason in
+                Button {
+                    Task { await vm.submit(choice: pick, playedReason: reason.value) }
+                } label: {
+                    Text(reason.label).frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.bordered)
+            }
+            Button("Save without a reason") {
+                Task { await vm.submit(choice: pick) }
+            }.frame(minHeight: 44)
+            Button("Change rating") { vm.changeRating() }.frame(minHeight: 44)
+        }
+        .disabled(!vm.canSubmit(pick))
+    }
+
     private func choiceButton(_ choice: LabelChoiceSpec14562) -> some View {
         let tint = choiceColor(for: choice.value)
         return Button {
             dismissNoteKeyboard()
-            Task { await vm.submit(choice: choice) }
+            if vm.availablePlay && ["meh", "bad"].contains(choice.value) {
+                vm.requestReason(choice)
+            } else {
+                Task { await vm.submit(choice: choice) }
+            }
         } label: {
             VStack(spacing: 2) {
                 Text(choice.label)
@@ -695,6 +1219,7 @@ struct DailyLabelingView14562: View {
             )
             .padding(.horizontal, 8)
             .padding(.vertical, 10)
+            .frame(minHeight: 44)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill(tint.opacity(colorScheme == .dark ? 0.24 : 0.14))
@@ -706,7 +1231,7 @@ struct DailyLabelingView14562: View {
             .foregroundStyle(DS.textPrimary)
         }
         .buttonStyle(.plain)
-        .disabled(vm.isSubmitting)
+        .disabled(!vm.canSubmit(choice))
         .accessibilityIdentifier("daily-labeling-choice-\(choice.value)-14562")
     }
 
@@ -725,41 +1250,30 @@ struct DailyLabelingView14562: View {
         }
     }
 
-    /// Formats any `YYYY-MM-DD` calendar date inside a Daily Labeling heading as `"Fri Dec 4"`.
-    nonisolated static func formattedHeadingTitle(_ rawTitle: String) -> String {
-        guard let regex = try? NSRegularExpression(pattern: "\\b(\\d{4}-\\d{2}-\\d{2})\\b") else {
-            return rawTitle
-        }
-        let parser = DateFormatter()
-        parser.calendar = Calendar(identifier: .gregorian)
-        parser.locale = Locale(identifier: "en_US_POSIX")
-        parser.timeZone = TimeZone(identifier: "UTC")
-        parser.dateFormat = "yyyy-MM-dd"
-
-        let display = DateFormatter()
-        display.calendar = Calendar(identifier: .gregorian)
-        display.locale = Locale(identifier: "en_US_POSIX")
-        display.timeZone = TimeZone(identifier: "UTC")
-        display.dateFormat = "EEE MMM d"
-
-        let nsRange = NSRange(rawTitle.startIndex..<rawTitle.endIndex, in: rawTitle)
-        let matches = regex.matches(in: rawTitle, range: nsRange)
-        guard !matches.isEmpty else { return rawTitle }
-
-        var result = rawTitle
-        for match in matches.reversed() {
-            guard match.numberOfRanges > 1,
-                  let range = Range(match.range(at: 1), in: result) else { continue }
-            let iso = String(result[range])
-            if let date = parser.date(from: iso) {
-                result.replaceSubrange(range, with: display.string(from: date))
+    /// Maps a worked example's internal answer key to the matching choice's reader label.
+    nonisolated static func exampleAnswerLabel(
+        for ex: UnifiedLabelExample14562,
+        detail: UnifiedBatchDetailResponse14562
+    ) -> String {
+        let target = ex.correctAnswer.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let pool = (ex.choices?.isEmpty == false ? ex.choices : nil) ?? detail.choices
+        if let match = pool.first(where: {
+            $0.value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == target
+        }) {
+            let label = match.label.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !label.isEmpty {
+                return label
             }
         }
-        return result
+        let spaced = ex.correctAnswer
+            .replacingOccurrences(of: "_", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return spaced.isEmpty ? ex.correctAnswer : spaced.localizedCapitalized
     }
 
     private func completedView(detail: UnifiedBatchDetailResponse14562) -> some View {
         let answeredCount = vm.completedCount
+        let breakdown = vm.batches.first(where: { $0.batchId == detail.batchId })?.answerBreakdown
         let cardWord = detail.totalItems == 1 ? "card" : "cards"
         let rawUsedFor = detail.usedFor
             ?? vm.batches.first(where: { $0.batchId == detail.batchId })?.usedFor
@@ -776,11 +1290,18 @@ struct DailyLabelingView14562: View {
                 .font(.headline)
                 .foregroundStyle(.green)
 
-            Text("You answered \(answeredCount) of \(detail.totalItems) \(cardWord).")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("daily-labeling-done-answered-371")
+            if vm.isInbox {
+                Text(breakdown ?? "This session · \(vm.sessionTally)")
+                    .font(.subheadline.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("daily-labeling-done-answered-371")
+            } else {
+                Text("You answered \(answeredCount) of \(detail.totalItems) \(cardWord).")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("daily-labeling-done-answered-371")
+            }
 
             if let score = vm.checkScore, score.checksTotal > 0 {
                 Text("Hidden test cards: \(score.checksCorrect) of \(score.checksTotal) right.")
@@ -838,6 +1359,280 @@ struct DailyLabelingView14562: View {
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.cardBackground))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.green.opacity(0.35), lineWidth: 1))
         .accessibilityIdentifier("daily-labeling-done-14562")
+    }
+
+    @ViewBuilder
+    private func reviewContent(detail: UnifiedBatchDetailResponse14562) -> some View {
+        if !vm.isSearchTask && !detail.examples.isEmpty {
+            DisclosureGroup(isExpanded: $vm.showExamples) {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(detail.instructions, id: \.self) { line in
+                        Text("• \(line)")
+                            .font(.caption)
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    ForEach(detail.examples) { ex in
+                        let answerLabel = Self.exampleAnswerLabel(for: ex, detail: detail)
+                        let answerTint = choiceColor(for: ex.correctAnswer)
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 6) {
+                                Text(answerLabel)
+                                    .font(.caption2.weight(.bold))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Capsule().fill(answerTint.opacity(colorScheme == .dark ? 0.24 : 0.14)))
+                                    .overlay(Capsule().stroke(answerTint.opacity(colorScheme == .dark ? 0.65 : 0.45), lineWidth: 1))
+                                    .foregroundStyle(answerTint)
+                            }
+                            UnifiedLabelCard14562(
+                                kind: ex.kind,
+                                prompt: ex.prompt,
+                                card: ex.card
+                            )
+                            Text(ex.explanation)
+                                .font(.caption)
+                                .foregroundStyle(DS.textSecondaryReadable)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if !ex.ruleTip.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                Text("Rule: \(ex.ruleTip)")
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(DS.textSecondaryReadable)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .padding(.top, 4)
+                    }
+                }
+                .padding(.top, 8)
+            } label: {
+                let exampleWord = detail.examples.count == 1 ? "example" : "examples"
+                Label("How to label (\(detail.examples.count) worked \(exampleWord))", systemImage: "questionmark.circle")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(14)
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.cardBackground))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.barTrack.opacity(0.45), lineWidth: 1))
+        }
+
+        if let item = vm.currentItem {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text(DailyLabelingView14562.formattedHeadingTitle(detail.title))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    Text("\(vm.remainingCount) left")
+                        .font(.caption.weight(.bold))
+                        .monospacedDigit()
+                        .foregroundStyle(Color.accentColor)
+                        .accessibilityIdentifier("daily-labeling-remaining-14562")
+                }
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    dismissNoteKeyboard()
+                }
+
+                if !vm.isLocalInbox && item.hasCardWords {
+                    Button {
+                        dismissNoteKeyboard()
+                        manualIntroOverride = true
+                    } label: {
+                        Label("How to answer", systemImage: "questionmark.circle")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(Color.accentColor)
+                            .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("daily-labeling-how-to-answer-371")
+                }
+
+                if dynamicTypeSize.isAccessibilitySize, showsHelperEarnings,
+                   let warning = vm.answerEarnings?.limitNotice {
+                    Label(warning, systemImage: "exclamationmark.circle.fill")
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if vm.isInbox {
+                    Text(vm.sessionTally)
+                        .font(.caption).monospacedDigit().foregroundStyle(DS.textSecondaryReadable)
+                }
+                if !item.hasCardWords {
+                    Text("This card is missing its wording. Pull to refresh or choose another set.")
+                        .accessibilityIdentifier("label-wording-unavailable")
+                } else if vm.isPlayedTask && !vm.availablePlay {
+                    Text("This past card is unavailable.")
+                } else if vm.legacyTextTask {
+                    Text("This task is no longer available. Skip to continue.")
+                } else if vm.isSearchTask {
+                    localSearchCard(item)
+                } else {
+                    UnifiedLabelCard14562(
+                        kind: item.kind,
+                        prompt: detail.effectivePrompt(for: item),
+                        card: item.card
+                    )
+                    .contentShape(Rectangle())
+                    .onTapGesture { dismissNoteKeyboard() }
+
+                    if !vm.isInbox {
+                        TextField(
+                            "Optional note (why fix or drop?)",
+                            text: $vm.noteText,
+                            axis: .vertical
+                        )
+                            .focused($isNoteFieldFocused)
+                            .lineLimit(1...3)
+                            .font(.subheadline)
+                            .padding(12)
+                            .background(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(Color.cardBackground)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .stroke(Color.barTrack.opacity(0.45), lineWidth: 1)
+                            )
+
+                            .accessibilityIdentifier("daily-labeling-note-field-14562")
+                            .disabled(vm.isSubmitting || vm.isLoading || vm.selectedBatchId != detail.batchId)
+                    }
+                }
+
+                if vm.availablePlay, let pick = vm.pendingRating {
+                    playedReasonButtons(pick)
+                } else {
+                    answerButtonsRow(choices: vm.activeChoices)
+                }
+            }
+            .id(item.id)
+        } else {
+            completedView(detail: detail).id("finished")
+            if let count = nextSearchCount {
+                Button {
+                    guard nextSearchCount != nil else { return }
+                    openSearches()
+                } label: {
+                    Text("Next set: Searches (\(count) left)")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(vm.isLoading || vm.isSubmitting || ownerSearch.busy)
+                .accessibilityIdentifier("label-next-searches")
+            }
+        }
+    }
+
+    private func introScreen(detail: UnifiedBatchDetailResponse14562, reopenedFromCard: Bool) -> some View {
+        let activePrompt = vm.currentItem.map {
+            detail.effectivePrompt(for: $0).trimmingCharacters(in: .whitespacesAndNewlines)
+        } ?? ""
+        let headingPrompt = activePrompt.isEmpty ? detail.intro : activePrompt
+        let cardCountWord = detail.totalItems == 1 ? "card" : "cards"
+        let hasProgress = vm.completedCount > 0 || vm.remainingCount < detail.totalItems
+        let countLabel = hasProgress
+            ? "\(vm.remainingCount) left of \(detail.totalItems) \(cardCountWord)"
+            : "\(detail.totalItems) \(cardCountWord)"
+
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(DailyLabelingView14562.formattedHeadingTitle(detail.title))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                Text(countLabel)
+                    .font(.caption.weight(.bold))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.accentColor)
+                    .accessibilityIdentifier("daily-labeling-intro-count-371")
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text(headingPrompt)
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if !detail.intro.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   detail.intro != headingPrompt {
+                    Text(detail.intro)
+                        .font(.subheadline)
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            if !detail.instructions.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(detail.instructions, id: \.self) { line in
+                        Text("• \(line)")
+                            .font(.subheadline)
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(vm.activeChoices) { choice in
+                    let tint = choiceColor(for: choice.value)
+                    HStack(alignment: .top, spacing: 10) {
+                        Text(choice.label)
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(DS.textPrimary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(tint.opacity(colorScheme == .dark ? 0.24 : 0.14))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .stroke(tint.opacity(colorScheme == .dark ? 0.65 : 0.45), lineWidth: 1)
+                            )
+                            .fixedSize()
+                        if !choice.hint.isEmpty {
+                            Text(choice.hint)
+                                .font(.subheadline)
+                                .foregroundStyle(DS.textPrimary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+            }
+
+            Button {
+                DailyLabelingIntroGate371.markSeen(
+                    userId: authManager.user?.id,
+                    batchId: detail.batchId,
+                    defaults: introDefaults
+                )
+                manualIntroOverride = false
+            } label: {
+                Text(reopenedFromCard ? "Back to card" : "Start cards")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 13)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(Color.accentColor)
+                    )
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("daily-labeling-intro-start-371")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.cardBackground))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.barTrack.opacity(0.45), lineWidth: 1))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("daily-labeling-intro-371")
     }
 
     private func bannerBox(text: String, icon: String, tint: Color) -> some View {

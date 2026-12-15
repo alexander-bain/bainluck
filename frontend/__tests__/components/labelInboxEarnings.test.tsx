@@ -178,6 +178,55 @@ test.each(["admin", "labeler"])("%s cannot see other helpers, terms, notes or se
   expect(write).not.toHaveBeenCalled();
 });
 
+test("an old individual offer cannot reopen the retired form when the shared editor is absent", async () => {
+  read.mockResolvedValue({ personal: base, helpers: [account] });
+  await mount();
+  expect(host.textContent).not.toMatch(/Earnings are unavailable|Private pay settings|Save private draft|minimum multiplier|Set up pay/i);
+  expect(host.textContent).not.toContain("0 answers awaiting review");
+  expect(host.textContent).toContain("Check a claim · Feb 1, 2024 · Fix");
+  expect(host.textContent).not.toContain(account.catches[0].day);
+  expect(host.textContent).toContain("Already final, through yesterday");
+  expect(host.textContent).toContain("Only today’s pay can change");
+  expect(host.querySelector("input")).toBeNull();
+  expect(write).not.toHaveBeenCalled();
+});
+
+test.each([0, 1, 2])("owner progress uses the pending note count (%i)", async (pending_catches) => {
+  read.mockResolvedValue({ ...ownerData, helpers: [{ ...account, earning_detail: { ...detail, pending_catches } }] });
+  await mount();
+  expect(host.textContent).toContain("Already final, through yesterday");
+  if (!pending_catches) expect(host.textContent).not.toMatch(/notes? waiting for review/);
+  else expect(host.textContent).toContain(pending_catches === 1 ? "1 note waiting for review" : "2 notes waiting for review");
+});
+
+test("a bad calendar day cannot be mistaken for a different day", async () => {
+  const catches = [{ ...account.catches[0], day: "2024-02-31" }];
+  read.mockResolvedValue({ ...ownerData, helpers: [{ ...account, catches }] });
+  await mount();
+  expect(host.textContent).not.toContain("Mark as a good catch");
+  expect(host.textContent).not.toContain(catches[0].note);
+});
+
+test("unsaved shared changes block payment until discarded and never move to a new account", async () => {
+  read.mockResolvedValue(ownerData);
+  await mount();
+  await click("Set up pay for all helpers");
+  const values = generated();
+  populate(values);
+  expect(button("Record as paid").disabled).toBe(true);
+  await click("Discard");
+  expect(button("Record as paid").disabled).toBe(false);
+  await click("Set up pay for all helpers");
+  expect(fields().every((input) => !input.value)).toBe(true);
+  populate(values);
+  mockUid = "another";
+  mockSession = "another-session";
+  await mount();
+  expect(host.innerHTML).not.toContain(values.rates.compare);
+  expect(fields()).toHaveLength(0);
+  expect(write).not.toHaveBeenCalled();
+});
+
 test("a malformed plan never falls back to a private editor and a stale receipt cannot settle", async () => {
   read.mockResolvedValue({ ...ownerData, plan_editor: { ...shared, kinds: [...kinds, kinds[0]] } });
   await mount();
@@ -255,6 +304,26 @@ async function helpers() {
   });
   await act(async () => root.render(<LabelPage />));
 }
+test("opening Fix earns nothing until Save Fix, then the next card has the new balance", async () => {
+  await helpers();
+  await click("Start cards");
+  if (host.querySelector('[data-testid="label-pre-card-guide"]')) await click("Start cards");
+  const header = strip();
+  await click("fix");
+  expect(host.querySelector('[data-testid="label-fix-note-panel"]')).not.toBeNull();
+  expect(write).not.toHaveBeenCalled();
+  expect(header?.textContent).toContain("8 counted");
+  await click("Save Fix");
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(String(write.mock.calls[0][2]?.body))).toMatchObject({
+    item_key: "first", answer: "fix", note: null, elapsed_ms: expect.any(Number),
+  });
+  expect(strip()).toBe(header);
+  expect(header?.textContent).toContain("9 counted");
+  expect(host.textContent).toContain("Card 2 of 2");
+  expect(host.querySelector('[data-testid="label-fix-note-panel"]')).toBeNull();
+});
+
 test("an answer without a rate advances and explains why it was unpaid", async () => {
   await helpers();
   await click("Start cards");
@@ -275,11 +344,19 @@ test("the same earnings line updates before the next card, shows the limit and k
   await helpers();
   const header = strip();
   expect(header?.textContent).toContain("Estimate " + formatted("balance"));
-  expect(header?.textContent).toContain("1 catch awaiting review");
+  expect(header?.textContent).toContain("1 note waiting for review");
   expect(host.textContent).toContain(set.used_for);
   await click("Start cards");
   if (host.querySelector('[data-testid="label-pre-card-guide"]')) await click("Start cards");
   expect(strip()).toBe(header);
+  const disclosure = header?.querySelector("button");
+  expect(disclosure?.getAttribute("aria-expanded")).toBe("false");
+  expect(header?.textContent).toContain("8 counted");
+  expect(header?.textContent).not.toContain("note waiting");
+  await act(async () => disclosure?.click());
+  expect(disclosure?.getAttribute("aria-expanded")).toBe("true");
+  expect(header?.textContent).toContain("1 note waiting for review");
+  expect(write).not.toHaveBeenCalled();
   now += 900;
   act(() => { window.dispatchEvent(new Event("blur")); });
   now += 4500;
@@ -290,6 +367,7 @@ test("the same earnings line updates before the next card, shows the limit and k
   expect(host.textContent).toContain("Card 2 of 2");
   expect(strip()).toBe(header);
   expect(header?.textContent).toContain("Estimate " + formatted("increased"));
+  expect(disclosure?.getAttribute("aria-expanded")).toBe("false");
   expect(header?.textContent).toContain("Daily limit reached");
   expect(header?.textContent).toContain("saved but unpaid");
   await click("dull");

@@ -451,6 +451,29 @@ async def run_grade_guess_return_forecast(
         )
 
 
+async def run_precheck_tomorrow_guess_daily(
+    *,
+    now_utc: Optional[datetime] = None,
+    target_day: Optional[date] = None,
+    file_issues: bool = True,
+) -> dict[str, Any]:
+    """Night-before live-market precheck for tomorrow's PT /guess set (c7737226608 item 3)."""
+    from app.utils.guess_daily_precheck import precheck_tomorrow_daily_pack
+
+    now = now_utc or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    day = target_day or (today_pt(now) + timedelta(days=1))
+
+    async with get_task_session() as db:
+        return await precheck_tomorrow_daily_pack(
+            db,
+            target_day=day,
+            now_utc=now,
+            file_issues=file_issues,
+        )
+
+
 async def run_refresh_guess_rodeo_cards(
     *,
     now_utc: Optional[datetime] = None,

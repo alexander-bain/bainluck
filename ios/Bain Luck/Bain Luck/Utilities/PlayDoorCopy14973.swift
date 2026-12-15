@@ -80,8 +80,14 @@ nonisolated enum PlayDoorCopy14973 {
     static let freeNoAccountNote = "Free. No account. A new set every day."
 
     static let moreWaysHeading = "More ways to play"
+    static let rodeoEmoji = "🤠"
+    static let rodeoShortTitle = "The Rodeo"
+    static let rodeoShortLine = "Keep the streak going"
     static let rodeoTitle = "Keep going: the Rodeo"
     static let rodeoLine = "Sliders, one after another. Stay within 20 points of the world's number and the run goes on. Your handicap is your average miss: lower is better."
+    static let showdownEmoji = "⚔️"
+    static let showdownShortTitle = "Showdown"
+    static let showdownShortLine = "Ten cards with friends"
     static let showdownTitle = "Play it with someone: Showdown"
     static let showdownLine = "Ten cards, one phone: closest guess takes each, most cards wins."
 

@@ -128,17 +128,17 @@ describe("#15315 Step 5 — Showdown end chart of win chance after each card", (
     expect(chart!.textContent).toContain("Maya");
     expect(chart!.textContent).toContain("Devon");
     expect(chart!.textContent).toContain("Pure Luck");
-    expect(chart!.textContent).toContain("card 1");
+    expect(chart!.textContent).toContain("start");
     expect(chart!.textContent).toContain("card 5");
     expect(chart!.textContent).toContain("card 10");
 
-    // Unsmoothed polylines: one per seat (Maya, Devon, Pure Luck), 10 points each, no Bezier paths.
+    // Unsmoothed polylines: one per seat (Maya, Devon, Pure Luck), 11 points each (before card 1 + 10 cards), no Bezier paths.
     const polylines = Array.from(chart!.querySelectorAll("polyline"));
     expect(polylines).toHaveLength(3);
     expect(chart!.querySelectorAll("path")).toHaveLength(0);
     for (const line of polylines) {
       const points = (line.getAttribute("points") ?? "").trim().split(/\s+/);
-      expect(points).toHaveLength(SHOWDOWN_CARDS);
+      expect(points).toHaveLength(SHOWDOWN_CARDS + 1);
     }
     const dashed = polylines.filter((p) => p.getAttribute("stroke-dasharray") === "5 4");
     expect(dashed).toHaveLength(1);

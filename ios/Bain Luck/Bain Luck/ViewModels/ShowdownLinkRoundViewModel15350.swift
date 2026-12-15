@@ -75,18 +75,27 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
         self.createKey = initialCreateKey
 
         if let created = preloadedCreation {
+            let validCards = Self.sanitizedPlayablePublicCards(created.cards)
             self.roundCode = created.roundCode
             self.sharePath = created.sharePath
-            self.cards = created.cards
-            self.guesses = Array(repeating: ShowdownRules14919.pureLuckGuess, count: created.cards.count)
-            self.currentIndex = 0
-            self.finishedSeats = []
             self.createdAt = created.createdAt
             self.expiresAt = created.expiresAt
-            let newToken = ShowdownLinkStore15350.generatePrivateToken()
-            self.seatToken = newToken
-            self.phase = .playing
-            self.persistDraft(hasSubmitted: false)
+            self.finishedSeats = []
+            if validCards.count == ShowdownRules14919.cardsPerRound {
+                self.cards = validCards
+                self.guesses = Array(repeating: ShowdownRules14919.pureLuckGuess, count: validCards.count)
+                self.currentIndex = 0
+                let newToken = ShowdownLinkStore15350.generatePrivateToken()
+                self.seatToken = newToken
+                self.phase = .playing
+                self.persistDraft(hasSubmitted: false)
+            } else {
+                self.cards = []
+                self.guesses = []
+                self.currentIndex = 0
+                self.seatToken = nil
+                self.phase = .failed(ShowdownLinkCopy15350.unavailableMessage)
+            }
         } else {
             self.roundCode = roundCode
             self.sharePath = "/guess/showdown/r/\(roundCode)"
@@ -369,13 +378,20 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
             return
         }
 
-        cards = state.cards
+        let validCards = Self.sanitizedPlayablePublicCards(state.cards)
+        guard validCards.count == state.cards.count,
+              !validCards.isEmpty else {
+            phase = .failed(ShowdownLinkCopy15350.unavailableMessage)
+            return
+        }
+
+        cards = validCards
         if let saved,
            !saved.hasSubmitted,
-           saved.draftGuesses.count == state.cards.count {
+           saved.draftGuesses.count == validCards.count {
             seatToken = saved.seatToken
             guesses = saved.draftGuesses
-            currentIndex = max(0, min(saved.draftIndex, max(0, state.cards.count - 1)))
+            currentIndex = max(0, min(saved.draftIndex, max(0, validCards.count - 1)))
             if !saved.nickname.isEmpty {
                 typedNickname = saved.nickname
             }
@@ -383,10 +399,29 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
             return
         }
 
-        guesses = Array(repeating: ShowdownRules14919.pureLuckGuess, count: state.cards.count)
+        guesses = Array(repeating: ShowdownRules14919.pureLuckGuess, count: validCards.count)
         currentIndex = 0
         seatToken = saved?.seatToken ?? ShowdownLinkStore15350.generatePrivateToken()
         phase = .inviteLanding
+    }
+
+    private nonisolated static func sanitizedPlayablePublicCards(
+        _ rawCards: [ShowdownLinkPublicCard15350]
+    ) -> [ShowdownLinkPublicCard15350] {
+        rawCards.compactMap { card in
+            guard RodeoRules14919.hasReadableWords(card.prompt) else { return nil }
+            let cleanSub = RodeoRules14919.hasReadableWords(card.sub) ? card.sub : ""
+            guard cleanSub != card.sub else { return card }
+            return ShowdownLinkPublicCard15350(
+                id: card.id,
+                cardId: card.cardId,
+                prompt: card.prompt,
+                sub: cleanSub,
+                topic: card.topic,
+                emoji: card.emoji,
+                answer: card.answer
+            )
+        }
     }
 
     // MARK: - Playing Cards

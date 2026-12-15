@@ -94,7 +94,12 @@ def test_dynamic_checks_never_exhaust_for_single_category_helper_over_many_days(
 
 @pytest.mark.asyncio
 async def test_immediate_check_feedback_score_streak_and_owner_results(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.routes import admin_ranking_eval as routes
+
     sync_db, owner, helper_a, _helper_b = _setup_db(add_categories_column=True)
+    monkeypatch.setattr(routes.cu_inbox_service, "option", AsyncMock(return_value=None))
     day_prev = "2025-03-09"
     day_curr = "2025-03-10"
     _freeze_clock(monkeypatch, datetime(2025, 3, 10, 18, 0, tzinfo=timezone.utc))
@@ -247,6 +252,23 @@ async def test_immediate_check_feedback_score_streak_and_owner_results(monkeypat
                 "accuracy_pct": 100,
             }
 
+            async def daily_row(actor, query):
+                response = await client.get(
+                    "/api/admin/ranking/label/batches" + query,
+                    headers={"Authorization": f"Bearer {actor}"},
+                )
+                assert response.status_code == 200
+                return next(row for row in response.json()["batches"] if row["batch_id"] == summary["batch_id"])
+
+            finished = await daily_row("tok-helper", "?cu_inbox=1")
+            assert finished["check_score"] == summary["check_score"]
+            assert not {"items", "check_kind", "expected_answer"} & finished.keys()
+            assert "check_score" not in await daily_row("tok-helper", "")
+            impersonation = f"?cu_inbox=1&grader=user:{helper_a.id}"
+            assert "check_score" not in await daily_row("tok-owner", impersonation)
+            monkeypatch.setenv("ADMIN_TOKEN", "local-fixture")
+            assert "check_score" not in await daily_row("local-fixture", impersonation)
+
             r_owner = await client.get(
                 "/api/admin/ranking/label/results",
                 headers={"Authorization": "Bearer tok-owner"},
@@ -259,6 +281,58 @@ async def test_immediate_check_feedback_score_streak_and_owner_results(monkeypat
     finally:
         app.dependency_overrides.clear()
         sync_db.close()
+
+
+def test_finished_checks_respect_mixed_choices_scope_and_first_answer(monkeypatch):
+    from app.routes import admin_ranking_eval as routes
+    from app.utils import unified_labeling as labels
+
+    mixed = dict(
+        batch_id="sample", surface=labels.SURFACE_LABEL_OUTSIDE_100, custom_mixer="outside_100",
+        real_items=[dict(item_key="regular", card={"title": "Island fog", "category": "weather"})],
+        planted_items=[
+            dict(item_key="check", kind="compare_pair", accepted_catch_answers=["b"],
+                 card={"title": "Morning fog", "category": "weather"}),
+            dict(item_key="hidden", accepted_catch_answers=["drop"],
+                 card={"title": "Town match", "category": "sports"}),
+        ],
+    )
+    extra = dict(
+        batch_id="extra", surface=labels.SURFACE_LABEL_TRIAGE,
+        known_clean_items=[dict(item_key="check", false_alarm_answers=["drop"],
+                                card={"title": "Rainfall", "category": "weather"})],
+    )
+    monkeypatch.setattr(labels, "UNIFIED_LABEL_BATCHES", {"sample": mixed})
+
+    def answer(batch, index, code, key="check"):
+        return RankingGrade(
+            id=index, surface=batch["surface"], slate_id=batch["batch_id"], grader="user:1",
+            expert=False, position=1, item_key=key, grade=code,
+            graded_at=datetime(2025, 3, 10, tzinfo=timezone.utc),
+        )
+
+    def score(batch, total, grades, done=None):
+        row = dict(batch_id=batch["batch_id"], surface=batch["surface"],
+                   total_items=total, completed_count=total if done is None else done)
+        routes._add_finished_check_scores(
+            [row], grades, dynamic_specs={"extra": extra}, allowed_categories=["weather"]
+        )
+        return row.get("check_score")
+
+    grades = [
+        answer(mixed, 1, "neither"),  # B in the comparison, Drop on a triage card.
+        answer(mixed, 2, "shareable"),  # Retry.
+        answer(mixed, 3, "shareable", "hidden"),
+        answer(extra, 4, "neither"),
+    ]
+    assert score(mixed, 2, grades, done=1) is None
+    grades.append(answer(mixed, 5, "shareable", "regular"))
+    assert score(mixed, 2, grades) == {"checks_total": 1, "checks_correct": 1, "accuracy_pct": 100}
+    assert score(extra, 1, grades) == {"checks_total": 1, "checks_correct": 0, "accuracy_pct": 0}
+    assert score(extra, 1, [answer(extra, 0, "unknown"), *grades]) is None
+    assert score(extra, 1, []) is None
+    extra["known_clean_items"] = []
+    assert score(extra, 1, grades) is None
 
 
 def test_every_fixed_and_generated_check_uses_real_card_what_to_check_sentence():
@@ -357,6 +431,32 @@ def test_unified_check_feedback_wording_defaults():
 
     clean_flagged = evaluate_single_check_answer(clean_item, "drop")
     assert clean_flagged["line"] == "This card was fine."
+
+
+@pytest.mark.parametrize(
+    ("expected", "alarms", "answer", "caught"),
+    [
+        ("keep", ("fix", "drop"), "keep", True),
+        ("keep", ("fix", "drop"), "dull", True),
+        ("keep", ("fix", "drop"), "fix", False),
+        ("true", ("false",), "cant_tell", True),
+        ("true", ("false",), "true", True),
+        ("tie", ("a", "b"), "tie", True),
+    ],
+)
+def test_clean_feedback_only_says_kept_for_a_keep_vote(expected, alarms, answer, caught):
+    from app.utils.label_batch_mixing import evaluate_single_check_answer
+
+    item = {
+        "check_kind": "known_clean",
+        "expected_answer": expected,
+        "false_alarm_answers": alarms,
+    }
+    feedback = evaluate_single_check_answer(item, answer)
+    assert feedback["caught"] is caught
+    assert feedback["line"] == (
+        "This card was fine, and you kept it." if answer == "keep" else "This card was fine."
+    )
 
 
 @pytest.mark.asyncio
@@ -507,3 +607,89 @@ async def test_first_answer_locks_check_score_and_gap_day_streak_http(monkeypatc
     finally:
         app.dependency_overrides.clear()
         sync_db.close()
+
+
+def test_daily_checks_recheck_market_key_union_for_standalone_and_roundup():
+    """Checker 12:59 PM (#14562): standalone + roundup sharing a market cannot both be checks."""
+    from app.utils.label_batch_mixing import (
+        extract_item_market_keys,
+        find_market_repeat_conflicts,
+    )
+
+    cands = [_make_rich_cand(i, cat="sports") for i in range(1, 21)]
+    roundup_cand = {
+        "item_key": "bundle:custom_sports_roundup",
+        "type": "bundle",
+        "title": "Fictional Sports Roundup",
+        "category": "sports",
+        "score": 80.0,
+        "card": {
+            "type": "bundle",
+            "title": "Fictional Sports Roundup",
+            "headline": "Three regional league stories moved today",
+            "data": {
+                "title": "Fictional Sports Roundup",
+                "items": [
+                    {
+                        "type": "futures",
+                        "data": {
+                            "id": 5021,
+                            "name": "Contender 21 wins title",
+                            "llm_sport_category": "sports",
+                            "top_outcomes": [{"name": "Yes", "probability": 0.62, "rendered_percent": 62}],
+                        },
+                    },
+                    {
+                        "type": "futures",
+                        "data": {
+                            "id": 5022,
+                            "name": "Contender 22 wins title",
+                            "llm_sport_category": "sports",
+                            "top_outcomes": [{"name": "Yes", "probability": 0.41, "rendered_percent": 41}],
+                        },
+                    },
+                ],
+            },
+        },
+    }
+    standalone_21 = daily_label_set.feed_candidate_to_triage_card(_make_rich_cand(21, cat="sports"))
+    roundup_card = daily_label_set.feed_candidate_to_triage_card(roundup_cand)
+    assert standalone_21 is not None and roundup_card is not None
+    assert {"mid:5021", "mid:5022"} <= extract_item_market_keys(roundup_card)
+
+    # When both checks share market 5021 inside owner_kept_cards, only one can be chosen.
+    spec = daily_label_set.build_daily_triage_spec(
+        {"candidates": cands, "served_order": [c["item_key"] for c in cands]},
+        day_str="2025-03-11",
+        today_str="2025-03-11",
+        grader="user:77",
+        allowed_categories=["sports"],
+        owner_kept_cards=[standalone_21, roundup_card],
+    )
+    all_checks = [*spec["planted_items"], *spec["known_clean_items"]]
+    seen_mid_5021 = [
+        chk["item_key"] for chk in all_checks if "mid:5021" in extract_item_market_keys(chk)
+    ]
+    assert len(seen_mid_5021) == 1
+    assert find_market_repeat_conflicts(daily_label_set.mix_spec_items(spec)) == []
+
+    # Also test donor_pool check selection where both standalone 21 and roundup are spare donors.
+    cand_21 = _make_rich_cand(21, cat="sports")
+    spec_donor = daily_label_set.build_daily_triage_spec(
+        {
+            "candidates": [*cands, cand_21, roundup_cand],
+            "served_order": [c["item_key"] for c in [*cands, cand_21, roundup_cand]],
+        },
+        day_str="2025-03-12",
+        today_str="2025-03-12",
+        grader="user:77",
+        allowed_categories=["sports"],
+        owner_kept_cards=[],
+        real_limit=20,
+    )
+    donor_checks = [*spec_donor["planted_items"], *spec_donor["known_clean_items"]]
+    seen_donor_5021 = [
+        chk["item_key"] for chk in donor_checks if "mid:5021" in extract_item_market_keys(chk)
+    ]
+    assert len(seen_donor_5021) == 1
+    assert find_market_repeat_conflicts(daily_label_set.mix_spec_items(spec_donor)) == []

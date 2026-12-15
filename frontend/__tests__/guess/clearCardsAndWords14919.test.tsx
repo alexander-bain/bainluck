@@ -303,16 +303,15 @@ describe("Showdown: ten new cards means ten new cards", () => {
   }, 15_000);
 });
 
-describe("a miss carries its unit, and the front door says what a handicap is", () => {
-  it("the front door's Rodeo row says 20 points and what the handicap is", async () => {
-    // 674: A: the other games appear once this device has finished today's game.
-    const today = pacificTodayPackId();
-    await mount(<StartPage />, () => {
-      localStorageShim.setItem(`bainluck_guess_v1:${today}`, JSON.stringify({ packId: today, phase: "results" }));
-    });
-    const row = byTestId(host, "start-way-rodeo")?.textContent ?? "";
-    expect(row).toContain("Stay within 20 points of the world's number");
-    expect(row).toContain("Your handicap is your average miss: lower is better.");
+describe("a miss carries its unit, and the front door shows the Rodeo and Showdown doors", () => {
+  it("the front door renders compact emoji doors for Rodeo and Showdown before today's game", async () => {
+    await mount(<StartPage />);
+    const rodeoDoor = byTestId(host, "start-way-rodeo")?.textContent ?? "";
+    const showdownDoor = byTestId(host, "start-way-showdown")?.textContent ?? "";
+    expect(rodeoDoor).toContain("🤠");
+    expect(rodeoDoor).toContain("The Rodeo");
+    expect(showdownDoor).toContain("⚔️");
+    expect(showdownDoor).toContain("Showdown");
   });
 
   it("the Rodeo says points in its rule and in its verdict, and names what starting over clears", async () => {

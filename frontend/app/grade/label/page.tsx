@@ -24,7 +24,14 @@ import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
 import { setDiscoverLearningGate } from "@/lib/discoverInteractions";
 import { handleGradeDeckReadError, saveWithOneRetry } from "@/lib/ranking/gradeSession";
 import {
+  FIX_REASON_OPTIONS,
+  MAX_FIX_NOTE_INPUT_LENGTH,
+  MAX_OPTIONAL_NOTE_INPUT_LENGTH,
+  formatFixReasonNote,
+} from "@/lib/ranking/fixReasons";
+import {
   OTHER_GRADING_PROBE_TIMEOUT_MS,
+  RECORD_ONLY_OTHER_GRADING_IDS,
   loadWaitingAdminGradingRows,
   type OtherGradingRow,
 } from "@/lib/ranking/otherGradingInbox373";
@@ -58,6 +65,7 @@ import {
   type UnifiedLabelSummaryResponse,
 } from "@/lib/ranking/unifiedLabelSession";
 import { useRetryNotice } from "@/lib/ranking/useRetryNotice";
+import { resolveWhoIsGrading } from "@/lib/ranking/whoIsGrading";
 
 type Stage = "intro" | "guide" | "examples" | "batch" | "summary";
 
@@ -110,9 +118,12 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const isAccountLabeler = mode === "account";
   const showEarnings = !local && isAccountLabeler && accessLevel === "labeler";
   const [earnings, setEarnings] = useState<EarningsView>();
-  const balance = showEarnings ? <EarningsStrip view={earnings} /> : null;
-  const accountDisplayName =
-    (displayName || "").trim() || (email ? email.split("@")[0] : "") || "Helper";
+  const accountDisplayName = resolveWhoIsGrading({
+    mode: "account",
+    displayName,
+    email,
+    fallbackName: "Helper",
+  });
   const [batches, setBatches] = useState<UnifiedBatchSummaryOption[]>([]);
   const [selectedBatchId, setSelectedBatchId] = useState<string>("");
   const [batchDetail, setBatchDetail] = useState<UnifiedBatchDetailResponse | null>(null);
@@ -136,8 +147,15 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const [guideFromCard, setGuideFromCard] = useState(false);
   const [itemIdx, setItemIdx] = useState(0);
   const [note, setNote] = useState("");
+  const [fixNote, setFixNote] = useState("");
+  const [noteOpen, setNoteOpen] = useState(false);
+  const [pendingFix, setPendingFix] = useState(false);
+  const fixNoteInputRef = useRef<HTMLInputElement | null>(null);
   const inInbox = batchDetail?.batch_id.startsWith("label-cu-");
   const visibleItem = stage === "batch" ? batchDetail?.items[itemIdx] : undefined;
+  const balance = showEarnings
+    ? <EarningsStrip view={earnings} cardKey={visibleItem ? JSON.stringify([batchDetail?.batch_id, visibleItem.item_key]) : undefined} />
+    : null;
   const activeItem = inInbox ? visibleItem : undefined;
   const played = isPlayedCard(activeItem);
   const searchTask = activeItem?.choices?.some((choice) => choice.value === "preview");
@@ -198,7 +216,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           secret,
           labelRequestInit(isAccountLabeler ? null : graderName),
         );
-        const available = local ? res.batches.filter((b) => b.batch_id.startsWith("label-cu-")) : res.batches;
+        const available = res.batches.filter((b) =>
+          b.total_items > 0 && (!local || b.batch_id.startsWith("label-cu-")),
+        );
         setBatches(available);
         setChanges(res.flagged_changes ?? []);
         setDailyStatusMessage(res.daily_status_message ?? null);
@@ -213,7 +233,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           const assigned = available.find((b) =>
             b.batch_id.startsWith("label-cu-") && b.completed_count < b.total_items,
           );
-          const standard = available.find((b) => b.total_items === 0 || b.completed_count < b.total_items);
+          const standard = available.find((b) => b.completed_count < b.total_items);
           return assigned?.batch_id ?? standard?.batch_id ?? available[0]?.batch_id ?? "";
         });
         setError(null);
@@ -309,9 +329,13 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     } catch {
       storedName = "";
     }
-    const probeName = isAccountLabeler
-      ? accountDisplayName
-      : normalizeLabelerName(storedName) || accountDisplayName;
+    const probeName = resolveWhoIsGrading({
+      mode,
+      displayName,
+      email,
+      storedName,
+      fallbackName: "Helper",
+    });
     void loadWaitingAdminGradingRows(secret, accessLevel, probeName).then((res) => {
       if (cancelled) return;
       setOtherGradingRows(res.rows);
@@ -321,7 +345,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     return () => {
       cancelled = true;
     };
-  }, [accessLevel, secret, isAccountLabeler, accountDisplayName]);
+  }, [accessLevel, secret, mode, displayName, email]);
 
   const loadSummary = useCallback(
     async (detail: UnifiedBatchDetailResponse, graderName: string) => {
@@ -410,10 +434,19 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         setExampleIdx(0);
         setExamplePick(null);
         setItemIdx(0);
+        setNote("");
+        setFixNote("");
+        setNoteOpen(false);
+        setPendingFix(false);
         setGuideFromCard(false);
         const guideKey = guideSeenStorageKey(detail.batch_id, cleanName);
         const alreadySawGuide = Boolean(guideSeenMap[guideKey] || (!local && readSeenGuideMap()[guideKey]));
         const hasPracticeExamples = Boolean(detail.examples && detail.examples.length > 0);
+        if (detail.total_items <= 0) {
+          setStage("intro");
+          setError("This set has no cards ready right now.");
+          return;
+        }
         if (targetStage === "batch" && detail.items.length === 0) {
           setStage("summary");
           await loadSummary(detail, cleanName);
@@ -467,7 +500,14 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   };
 
   const submitAnswer = useCallback(
-    async (answer: string, preview?: SearchPreview, reason?: string) => {
+    async (
+      answer: string,
+      { preview, playedReason, fixTag }: {
+        preview?: SearchPreview;
+        playedReason?: string;
+        fixTag?: string;
+      } = {},
+    ) => {
       if (!batchDetail || !grader || saving) return;
       const item = batchDetail.items[itemIdx];
       if (!item || !hasCardWords(item)) return;
@@ -487,14 +527,15 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       setError(null);
       const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
       try {
+        const outgoingNote = answer === "fix" ? formatFixReasonNote(fixTag, fixNote, note) : note.trim();
         const payloadBody: Record<string, unknown> = {
           batch_id: batchDetail.batch_id,
           expert: effectiveExpert,
           position: item.position,
           item_key: item.item_key,
           answer,
-          note: inInbox || answer === "skip" ? null : note.trim() || null,
-          ...(played && reason ? { played_reason: reason } : {}),
+          note: inInbox || answer === "skip" ? null : outgoingNote || null,
+          ...(played && playedReason ? { played_reason: playedReason } : {}),
           ...(searchTask && preview && answer !== "skip" ? { preview_receipt: preview.receipt } : {}),
           ...(inInbox || showEarnings ? { elapsed_ms: elapsed() } : {}),
         };
@@ -555,6 +596,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           setDailyStreak(answerPayload.daily_streak);
         }
         setNote("");
+        setFixNote("");
+        setNoteOpen(false);
+        setPendingFix(false);
         if (inInbox && answer === "skip") setSessionSkipped((s) => s + 1);
         else setSessionSaved((s) => s + 1);
         const nextIdx = itemIdx + 1;
@@ -578,8 +622,26 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         setSaving(false);
       }
     },
-    [batchDetail, grader, isAccountLabeler, saving, itemIdx, effectiveExpert, note, secret, startWait, clearNotice, clearSecret, loadSummary, inInbox, elapsed, searchTask, played, local, showEarnings],
+    [batchDetail, grader, isAccountLabeler, saving, itemIdx, effectiveExpert, fixNote, note, secret, startWait, clearNotice, clearSecret, loadSummary, inInbox, elapsed, searchTask, played, local, showEarnings],
   );
+
+  const handleChoiceTrigger = useCallback(
+    (choiceValue: string) => {
+      // Assigned tasks reject free text. Only ordinary sets can collect a Fix note.
+      if (saving) return;
+      if (!inInbox && choiceValue === "fix") {
+        setPendingFix(true);
+        return;
+      }
+      void submitAnswer(choiceValue);
+    },
+    [inInbox, saving, submitAnswer],
+  );
+
+  useEffect(() => {
+    if (!pendingFix) return;
+    fixNoteInputRef.current?.focus();
+  }, [pendingFix]);
 
   useEffect(() => {
     if (stage !== "batch" || !batchDetail || searchTask || played) return;
@@ -587,24 +649,26 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       ? (batchDetail.items[itemIdx]?.choices ?? []).filter((c) => c.value !== "typed")
       : batchDetail.items[itemIdx]?.choices ?? batchDetail.choices;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (pendingFix) return;
       const target = e.target as HTMLElement | null;
       if (e.repeat || e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
       const idx = CHOICE_KEY_HINTS.indexOf(e.key);
       if (idx >= 0 && idx < activeChoices.length) {
         e.preventDefault();
-        void submitAnswer(activeChoices[idx].value);
+        handleChoiceTrigger(activeChoices[idx].value);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [stage, batchDetail, itemIdx, submitAnswer, inInbox, searchTask, played]);
+  }, [stage, batchDetail, itemIdx, pendingFix, handleChoiceTrigger, inInbox, searchTask, played]);
 
   const cleanName = isAccountLabeler
     ? accountDisplayName
     : normalizeLabelerName(nameInput);
   const showOwnerResultsLink = accessLevel === "owner";
-  const selectedBatchMeta = batches.find((b) => b.batch_id === selectedBatchId) || batches[0] || null;
+  const selectedBatchMeta =
+    batches.find((b) => b.batch_id === selectedBatchId) || batches[0] || null;
   const updates = isAccountLabeler && !local && changes.length > 0
     ? <FlagUpdates changes={changes} /> : null;
   const directStart = selectedBatchMeta?.batch_id.startsWith("label-cu-") && selectedBatchMeta.example_count === 0;
@@ -640,16 +704,29 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     : null;
   if (stage === "intro") {
     const waitingBatches = batches.filter(
-      (b) => b.total_items === 0 || b.total_items - b.completed_count > 0,
+      (b) => b.total_items - b.completed_count > 0,
     );
     const finishedBatches = batches.filter(
-      (b) => b.total_items > 0 && b.total_items - b.completed_count <= 0,
+      (b) => b.total_items - b.completed_count <= 0,
+    );
+    const activeOtherRows = otherGradingRows.filter(
+      (row) => !row.recordOnly && !RECORD_ONLY_OTHER_GRADING_IDS.has(row.id),
+    );
+    const recordOnlyOtherRows = otherGradingRows.filter(
+      (row) => row.recordOnly || RECORD_ONLY_OTHER_GRADING_IDS.has(row.id),
+    );
+    const waitingOtherRows = activeOtherRows.filter(
+      (row) => row.remaining === null || row.remaining > 0,
+    );
+    const finishedOtherRows = activeOtherRows.filter(
+      (row) => row.remaining !== null && row.remaining <= 0,
     );
     const hasWaitingSearches = searchRemaining !== null && searchRemaining > 0;
     const hasFinishedSearches = searchRemaining === 0 && !searchHeld;
     const hasAnyWaiting =
-      canReviewDiscover || waitingBatches.length > 0 || hasWaitingSearches || otherGradingRows.length > 0;
-    const hasAnyFinished = finishedBatches.length > 0 || hasFinishedSearches;
+      canReviewDiscover || waitingBatches.length > 0 || hasWaitingSearches || waitingOtherRows.length > 0;
+    const hasAnyFinished =
+      finishedBatches.length > 0 || hasFinishedSearches || finishedOtherRows.length > 0;
 
     const renderBatchButton = (b: UnifiedBatchSummaryOption) => {
       const active = b.batch_id === (selectedBatchMeta?.batch_id || selectedBatchId);
@@ -681,6 +758,23 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         </button>
       );
     };
+
+    const renderOtherGradingRow = (row: OtherGradingRow) => (
+      <Link
+        key={row.id}
+        href={row.href}
+        data-testid={`label-inbox-other-${row.id}`}
+        className="block w-full rounded-lg border border-surface-border bg-surface-deep p-3 text-left transition-colors hover:bg-surface-elevated"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-sm font-semibold text-text-primary">{row.title}</span>
+          <span className="shrink-0 whitespace-nowrap rounded bg-surface-card px-2 py-0.5 text-xs font-medium text-text-secondary-strong border border-surface-border">
+            {row.badge}
+          </span>
+        </div>
+        <p className="mt-1 text-xs text-text-secondary-strong">{row.description}</p>
+      </Link>
+    );
 
     const renderSearchesRow = () => (
       <Link
@@ -717,18 +811,16 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           </h1>
           <p className="mt-2 text-sm leading-relaxed text-text-secondary-strong">
             {directStart ? selectedBatchMeta.intro : batchHasPractice
-              ? `Everything you need is right on each card — no outside searching required. Start with ${selectedBatchMeta!.example_count} quick practice examples that explain the rules as you tap.`
-              : "Everything you need is right on each card — no outside searching required."}
+              ? `Each card has everything you need. Start with ${selectedBatchMeta!.example_count} quick practice examples that explain the rules as you tap.`
+              : "Each card has everything you need."}
           </p>
 
           {isAccountLabeler ? (
-            local ? (
-              <p className="mt-3 text-sm text-text-secondary-strong">Local practice only.</p>
-            ) : (
+            !local && (
               <div className="mt-4 rounded-lg border border-surface-border bg-surface-elevated px-3 py-2.5 text-xs text-text-secondary-strong">
                 Signed in as{" "}
                 <strong className="font-semibold text-text-primary">{accountDisplayName}</strong>
-                {" "}— your answers are recorded to your account automatically.
+                . We save your answers automatically.
               </div>
             )
           ) : (
@@ -754,7 +846,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                 />
                 <span>
                   <strong className="font-semibold text-text-primary">Owner / gold reviewer</strong>
-                  {" "}— leave unchecked for helper runs so your answers stay in their own helper pool.
+                  . Leave this unchecked if you’re helping.
                 </span>
               </label>
             </>
@@ -794,22 +886,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             {waitingBatches.map(renderBatchButton)}
             {canReviewDiscover && <DiscoverRow open={() => setDiscoverOpen(true)} />}
             {hasWaitingSearches && renderSearchesRow()}
-            {otherGradingRows.map((row) => (
-              <Link
-                key={row.id}
-                href={row.href}
-                data-testid={`label-inbox-other-${row.id}`}
-                className="block w-full rounded-lg border border-surface-border bg-surface-deep p-3 text-left transition-colors hover:bg-surface-elevated"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-semibold text-text-primary">{row.title}</span>
-                  <span className="shrink-0 whitespace-nowrap rounded bg-surface-card px-2 py-0.5 text-xs font-medium text-text-secondary-strong border border-surface-border">
-                    {row.badge}
-                  </span>
-                </div>
-                <p className="mt-1 text-xs text-text-secondary-strong">{row.description}</p>
-              </Link>
-            ))}
+            {waitingOtherRows.map(renderOtherGradingRow)}
             {(() => {
               const totalProbeFailures = otherGradingFailedCount + (searchEvalFailed ? 1 : 0);
               return (
@@ -847,6 +924,18 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               <div className="mt-2 space-y-2" data-testid="label-inbox-finished">
                 {finishedBatches.map(renderBatchButton)}
                 {hasFinishedSearches && renderSearchesRow()}
+                {finishedOtherRows.map(renderOtherGradingRow)}
+              </div>
+            </>
+          )}
+
+          {recordOnlyOtherRows.length > 0 && (
+            <>
+              <p className="mt-5 text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
+                Record only: nothing reads these yet
+              </p>
+              <div className="mt-2 space-y-2" data-testid="label-inbox-record-only">
+                {recordOnlyOtherRows.map(renderOtherGradingRow)}
               </div>
             </>
           )}
@@ -1086,7 +1175,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           >
             <p className="text-sm font-semibold text-text-primary">
               {isRight
-                ? `Right — ${correctChoice?.label ?? ex.correct_answer}`
+                ? `Right! ${correctChoice?.label ?? ex.correct_answer}`
                 : `Expected: ${correctChoice?.label ?? ex.correct_answer}`}
             </p>
             <p className="mt-1.5 text-sm leading-relaxed text-text-primary">
@@ -1196,7 +1285,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
 
         {played ? (
           <PlayedCardTask key={item.item_key} saving={saving}
-            submit={(choice, reason) => void submitAnswer(choice, undefined, reason)} />
+            submit={(choice, playedReason) => void submitAnswer(choice, { playedReason })} />
         ) : searchTask && local ? (
           <SearchLabelTask
             key={`${batchDetail.batch_id}-${item.position}-${item.item_key}`}
@@ -1205,42 +1294,112 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             saving={saving}
             post={local.post}
             waitForResult={waitForResult}
-            submit={submitAnswer}
+            submit={(choice, preview) => submitAnswer(choice, { preview })}
           />
         ) : (
           <>
-            {!inInbox && <label className="mt-3 block text-sm font-medium text-text-primary">
-              {typing ? "What would you type in Search?" : "Optional note"}
-              <input
-                key={item.item_key}
-                aria-label={typing ? "What would you type in Search?" : "Optional note"}
-                className="mt-1 min-h-11 w-full rounded-lg border border-surface-border bg-surface-card px-3 py-2 text-base font-normal text-text-primary"
-                placeholder={typing ? "Use your own words" : "What looks wrong?"}
-                value={note}
-                autoComplete="off"
-                maxLength={typing ? 150 : 300}
-                onChange={(e) => { setNote(e.target.value); setError(null); }}
-              />
-            </label>}
+            {!inInbox && !pendingFix && (
+              <div className="mt-2.5">
+                {!noteOpen && !typing ? (
+                  <button
+                    type="button"
+                    data-testid="label-add-note-link"
+                    onClick={() => setNoteOpen(true)}
+                    className="text-xs font-medium text-accent-brand hover:underline"
+                  >
+                    Add a note
+                  </button>
+                ) : (
+                  <input
+                    key={item.item_key}
+                    aria-label={typing ? "What would you type in Search?" : "Optional note"}
+                    className="mt-1 min-h-11 w-full rounded-lg border border-surface-border bg-surface-card px-3 py-2 text-base font-normal text-text-primary"
+                    placeholder={typing ? "Use your own words" : "What looks wrong?"}
+                    value={note}
+                    autoComplete="off"
+                    maxLength={typing ? 150 : MAX_OPTIONAL_NOTE_INPUT_LENGTH}
+                    onChange={(e) => { setNote(e.target.value); setError(null); }}
+                  />
+                )}
+              </div>
+            )}
 
-        <div
-          data-testid="label-choices-container"
-          className={`sticky bottom-16 md:bottom-0 z-10 mt-4 -mx-1 border-t border-surface-border bg-surface-card/95 px-1 pt-3 pb-2 ${
-            useTwoByTwo ? "grid grid-cols-2 gap-2" : "space-y-2.5"
-          }`}
-        >
-          {activeChoices.map((c, idx) => (
-            <ChoiceButton
-              key={c.value}
-              choice={c}
-              shortcut={CHOICE_KEY_HINTS[idx]}
-              compact={useTwoByTwo}
-              fullWidth={inInbox && c.value === "skip" && activeChoices.length === 5}
-              disabled={saving || (c.value === "typed" && !note.trim())}
-              onClick={() => void submitAnswer(c.value)}
-            />
-          ))}
-        </div>
+            <div
+              data-testid="label-choices-container"
+              className={`sticky bottom-16 md:bottom-0 z-10 mt-4 -mx-1 border-t border-surface-border bg-surface-card/95 px-1 pt-3 pb-2 ${
+                pendingFix ? "space-y-2.5" : useTwoByTwo ? "grid grid-cols-2 gap-2" : "space-y-2.5"
+              }`}
+            >
+              {pendingFix ? (
+                <div data-testid="label-fix-note-panel">
+                  <p className="text-xs font-medium text-text-primary">
+                    Tap a reason to save, or write your own.
+                  </p>
+                  <div className="mt-2 flex flex-wrap gap-1.5" data-testid="label-fix-reasons">
+                    {FIX_REASON_OPTIONS.map((reason) => (
+                      <button
+                        key={reason.id}
+                        type="button"
+                        data-testid={`label-fix-reason-${reason.id}`}
+                        disabled={saving}
+                        onClick={() => void submitAnswer("fix", { fixTag: reason.tag })}
+                        className="min-h-[44px] flex-auto rounded-xl border border-surface-border bg-surface-elevated px-3 py-2 text-center text-xs font-semibold leading-snug text-text-primary transition hover:border-accent-brand disabled:opacity-50"
+                      >
+                        {reason.label}
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    ref={fixNoteInputRef}
+                    aria-label="What should change? A few words is enough."
+                    placeholder='e.g., name the team instead of "both sides"'
+                    className="mt-2 w-full rounded-lg border border-surface-border bg-surface-base px-3 py-2 text-sm text-text-primary"
+                    value={fixNote}
+                    maxLength={MAX_FIX_NOTE_INPUT_LENGTH}
+                    onChange={(e) => setFixNote(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !saving) {
+                        e.preventDefault();
+                        void submitAnswer("fix");
+                      } else if (e.key === "Escape" && !saving) {
+                        e.preventDefault();
+                        setPendingFix(false);
+                      }
+                    }}
+                  />
+                  <div className="mt-2.5 grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => void submitAnswer("fix")}
+                      className="min-h-[44px] rounded-xl bg-accent-brand px-4 py-2.5 text-sm font-semibold text-text-inverse disabled:opacity-50"
+                    >
+                      Save Fix
+                    </button>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => setPendingFix(false)}
+                      className="min-h-[44px] rounded-xl border border-surface-border bg-surface-elevated px-4 py-2.5 text-sm font-semibold text-text-primary disabled:opacity-50"
+                    >
+                      Back
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                activeChoices.map((c, idx) => (
+                  <ChoiceButton
+                    key={c.value}
+                    choice={c}
+                    shortcut={CHOICE_KEY_HINTS[idx]}
+                    compact={useTwoByTwo}
+                    fullWidth={inInbox && c.value === "skip" && activeChoices.length === 5}
+                    disabled={saving || (c.value === "typed" && !note.trim())}
+                    onClick={() => handleChoiceTrigger(c.value)}
+                  />
+                ))
+              )}
+            </div>
           </>
         )}
 
@@ -1259,7 +1418,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     batches.find(
       (b) =>
         b.batch_id !== finishedBatchId &&
-        (b.total_items === 0 || b.total_items - b.completed_count > 0),
+        b.total_items > b.completed_count,
     ) ?? null;
   const usedForText =
     (summary?.used_for || batchDetail?.used_for || selectedBatchMeta?.used_for || "").trim() ||

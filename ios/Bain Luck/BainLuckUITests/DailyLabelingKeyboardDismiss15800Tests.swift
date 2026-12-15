@@ -13,6 +13,12 @@ final class DailyLabelingKeyboardDismiss15800Tests: XCTestCase {
     func testNoteKeyboardDismissesFourWaysAndExposesTabBar() throws {
         let app = UITestLaunch.launchApp(extra: ["-launch_daily_labeling_keyboard_fixture_15800", "YES"])
 
+        // The guide appears only on the first visit to a set.
+        let start = app.buttons["daily-labeling-intro-start-371"]
+        if start.waitForExistence(timeout: 5) {
+            start.tap()
+        }
+
         let noteField = app.textViews["daily-labeling-note-field-14562"]
         let fallbackTextField = app.textFields["daily-labeling-note-field-14562"]
         let field: XCUIElement

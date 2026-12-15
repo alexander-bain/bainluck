@@ -6,11 +6,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useOptionalAuthContext } from "@/components/AuthProvider";
 import { GuessApiError } from "@/lib/guess/api";
 import { trackGuessShowdownFinish, trackGuessShowdownStart } from "@/lib/guess/analytics";
+import { cleanRodeoCardSub } from "@/lib/guess/rodeo";
 import {
   MAX_NAME_LENGTH,
   placeChancesByCards,
   PURE_LUCK,
   PURE_LUCK_GUESS,
+  PURE_LUCK_SETUP_LINE,
   type Seat,
   seatName,
   seededShowdownChanceRandom,
@@ -340,7 +342,7 @@ export default function ShowdownLinkRound({
           <ul className="list-disc space-y-1 pl-5 text-base text-text-primary">
             <li>No sign-in needed.</li>
             <li>Everyone&apos;s guesses stay hidden until you finish all ten cards.</li>
-            <li>{PURE_LUCK} plays too, with a random guess on each card.</li>
+            <li>{PURE_LUCK_SETUP_LINE}</li>
           </ul>
           {openRound.seats_remaining <= 0 ? (
             <>
@@ -394,7 +396,7 @@ export default function ShowdownLinkRound({
               {card.topic}
             </span>
             <h2 className="text-2xl font-black leading-tight text-text-primary">{card.prompt}</h2>
-            <p className="text-base text-text-secondary">{card.sub}</p>
+            <p className="text-base text-text-secondary">{cleanRodeoCardSub(card.sub)}</p>
             <p className="text-base font-bold text-text-primary">
               What chance does the world give this?
             </p>

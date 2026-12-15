@@ -1,5 +1,7 @@
 "use client";
 
+import GradeUsedForNotice from "@/components/ranking/GradeUsedForNotice";
+
 import {
   NOTHING_FITS_LABEL,
   NO_CARDS_FOUND_COPY,
@@ -226,10 +228,21 @@ export default function SearchEvalWorkspace({
                   Graded searches complete ({withheldCount} withheld)
                 </h2>
                 <p className="text-sm text-text-secondary">
-                  {withheldCount} {withheldCount === 1 ? "search" : "searches"} could not be graded
-                  because the query or returned cards had no usable words. Totals cover only the{" "}
-                  {safeGraded} graded {safeGraded === 1 ? "search" : "searches"}.
+                  {safeGraded > 0 ? (
+                    <>
+                      {withheldCount} {withheldCount === 1 ? "search" : "searches"} could not be
+                      graded because the query or returned cards had no usable words. Totals cover
+                      only the {safeGraded} graded {safeGraded === 1 ? "search" : "searches"}.
+                    </>
+                  ) : (
+                    <>
+                      All {withheldCount} {withheldCount === 1 ? "search" : "searches"} could not be
+                      graded because the query or returned cards had no usable words, so there are no
+                      graded searches to score.
+                    </>
+                  )}
                 </p>
+                <GradeUsedForNotice surface="search" />
                 <div className="flex flex-wrap gap-2">
                   {safeGraded > 0 && (
                     <button
@@ -261,6 +274,7 @@ export default function SearchEvalWorkspace({
                 <p className="text-sm text-text-secondary">
                   Every search in this 200-search set has an answer saved.
                 </p>
+                <GradeUsedForNotice surface="search" />
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"

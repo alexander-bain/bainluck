@@ -175,11 +175,12 @@ def _run_current_writer(
     anth_client: anthropic.Anthropic,
     prompt_text: str,
     now: datetime,
+    max_output_tokens: int = RODEO_WRITER_MAX_OUTPUT_TOKENS,
 ) -> tuple[str, float, int, int, float]:
     t0 = time.monotonic()
     req = chat_request_kwargs(
         "guess_rodeo_writer",
-        max_output_tokens=RODEO_WRITER_MAX_OUTPUT_TOKENS,
+        max_output_tokens=int(max_output_tokens),
         temperature=0.1,
         today=now.date(),
     )
@@ -247,12 +248,17 @@ def _scheduled_market_ids_from(schedule_path: Path, *, from_day: str) -> set[int
                 for opt in card.get("options") or ():
                     if isinstance(opt, dict) and opt.get("market_id"):
                         mids.add(int(opt["market_id"]))
-        for spare in day_obj.get("spares") or ():
-            if isinstance(spare.get("source"), dict) and spare["source"].get("market_id"):
-                mids.add(int(spare["source"]["market_id"]))
-            for opt in spare.get("options") or ():
-                if isinstance(opt, dict) and opt.get("market_id"):
-                    mids.add(int(opt["market_id"]))
+        spares_raw = day_obj.get("spares")
+        spare_lists = spares_raw.values() if isinstance(spares_raw, dict) else [spares_raw]
+        for spare_list in spare_lists:
+            for spare in spare_list or ():
+                if not isinstance(spare, dict):
+                    continue
+                if isinstance(spare.get("source"), dict) and spare["source"].get("market_id"):
+                    mids.add(int(spare["source"]["market_id"]))
+                for opt in spare.get("options") or ():
+                    if isinstance(opt, dict) and opt.get("market_id"):
+                        mids.add(int(opt["market_id"]))
     return mids
 
 
@@ -283,11 +289,104 @@ def _filter_candidates_against_schedule(
     return out
 
 
+def _spread_duplicate_markets(
+    entries: list[dict[str, Any]],
+    *,
+    min_gap: int,
+    rng: random.Random,
+) -> list[dict[str, Any]]:
+    """Reorder shuffled items so any shared-market pair sits at least ``min_gap`` apart."""
+    if min_gap <= 1 or len(entries) <= 2:
+        return list(entries)
+
+    def _conflicts(seq: list[dict[str, Any]]) -> list[tuple[int, int]]:
+        positions: dict[int, list[int]] = {}
+        for idx, item in enumerate(seq):
+            positions.setdefault(int(item["_market_id"]), []).append(idx)
+        bad: list[tuple[int, int]] = []
+        for idxs in positions.values():
+            for a, b in zip(idxs, idxs[1:]):
+                if b - a < min_gap:
+                    bad.append((a, b))
+        return bad
+
+    def _safe_positions_ok(seq: list[dict[str, Any]], idx: int, mid: int, other_idx: int, other_mid: int) -> bool:
+        for pos, item in enumerate(seq):
+            if pos == idx:
+                cur_mid = other_mid
+            elif pos == other_idx:
+                cur_mid = mid
+            else:
+                cur_mid = int(item["_market_id"])
+            if pos != idx and cur_mid == mid and abs(pos - idx) < min_gap:
+                return False
+            if pos != other_idx and cur_mid == other_mid and abs(pos - other_idx) < min_gap:
+                return False
+        return True
+
+    seq = list(entries)
+    for _pass in range(len(seq) * 8):
+        bad = _conflicts(seq)
+        if not bad:
+            return seq
+        _a, b = bad[0]
+        b_mid = int(seq[b]["_market_id"])
+        candidates = [
+            j
+            for j in range(len(seq))
+            if j != b and _safe_positions_ok(seq, b, int(seq[j]["_market_id"]), j, b_mid)
+        ]
+        if not candidates:
+            break
+        swap_j = rng.choice(candidates)
+        seq[b], seq[swap_j] = seq[swap_j], seq[b]
+
+    if not _conflicts(seq):
+        return seq
+
+    # Deterministic half-split fallback guarantees >= min_gap when possible (pairs <= N // 2).
+    grouped: dict[int, list[dict[str, Any]]] = {}
+    for item in entries:
+        grouped.setdefault(int(item["_market_id"]), []).append(item)
+    first_half: list[dict[str, Any]] = []
+    second_half: list[dict[str, Any]] = []
+    singles: list[dict[str, Any]] = []
+    for group in grouped.values():
+        if len(group) == 1:
+            singles.append(group[0])
+        else:
+            rng.shuffle(group)
+            first_half.append(group[0])
+            second_half.extend(group[1:])
+    half_singles = len(singles) // 2
+    first_half.extend(singles[:half_singles])
+    second_half.extend(singles[half_singles:])
+    rng.shuffle(first_half)
+    first_idx_by_mid = {int(it["_market_id"]): i for i, it in enumerate(first_half)}
+    paired_second = [it for it in second_half if int(it["_market_id"]) in first_idx_by_mid]
+    unpaired_second = [it for it in second_half if int(it["_market_id"]) not in first_idx_by_mid]
+    paired_second.sort(key=lambda it: first_idx_by_mid[int(it["_market_id"])])
+    n_second = len(paired_second) + len(unpaired_second)
+    slots: list[dict[str, Any] | None] = [None] * n_second
+    offset = len(first_half)
+    for item in reversed(paired_second):
+        min_pos = max(0, first_idx_by_mid[int(item["_market_id"])] + min_gap - offset)
+        avail = [s for s in range(min_pos, n_second) if slots[s] is None]
+        if not avail:
+            avail = [s for s in range(n_second) if slots[s] is None]
+        slots[rng.choice(avail)] = item
+    for item in unpaired_second:
+        avail = [s for s in range(n_second) if slots[s] is None]
+        slots[avail[0]] = item
+    return first_half + [it for it in slots if it is not None]
+
+
 def _build_blind_batch_from_results(
     results: list[dict[str, Any]],
     *,
     seed: int | None = None,
     exclude_market_ids: set[int] | None = None,
+    min_pair_gap: int = 12,
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], int]:
     """Shuffle valid written cards into opaque rh2h-* items and return (public_items, key_map, seed)."""
     used_seed = int(seed) if seed is not None else secrets.randbelow(2**31)
@@ -345,6 +444,8 @@ def _build_blind_batch_from_results(
             )
 
     rng.shuffle(blind_cards)
+    if min_pair_gap > 1 and len(blind_cards) > min_pair_gap:
+        blind_cards = _spread_duplicate_markets(blind_cards, min_gap=min_pair_gap, rng=rng)
     public_items: list[dict[str, Any]] = []
     key_map: dict[str, dict[str, Any]] = {}
     for idx, entry in enumerate(blind_cards, start=1):
@@ -375,20 +476,27 @@ def cmd_run(args: argparse.Namespace) -> None:
     )
     if args.limit:
         candidates = candidates[: args.limit]
-    if len(candidates) < 60:
+    if not getattr(args, "allow_small_batch", False) and len(candidates) < 60:
         raise SystemExit(f"Need >=60 fresh candidates (Call 359); got {len(candidates)}")
 
     anth_key = (os.getenv("ANTHROPIC_API_KEY") or "").strip()
     oai_key = (os.getenv("OPENAI_API_KEY") or "").strip()
-    if not anth_key or not oai_key:
+    skip_challenger = bool(getattr(args, "skip_challenger", False))
+    if not anth_key or (not skip_challenger and not oai_key):
         raise SystemExit("Missing ANTHROPIC_API_KEY or OPENAI_API_KEY")
 
+    call_timeout = float(getattr(args, "timeout_s", 0.0) or 0.0) or float(RODEO_WRITER_CALL_TIMEOUT_S)
+    current_max_tokens = int(getattr(args, "current_max_output_tokens", 0) or 0) or int(RODEO_WRITER_MAX_OUTPUT_TOKENS)
     anth_client = anthropic.Anthropic(
         api_key=anth_key,
-        timeout=float(RODEO_WRITER_CALL_TIMEOUT_S),
+        timeout=call_timeout,
         max_retries=0,
     )
-    oai_client = OpenAI(api_key=oai_key, timeout=float(RODEO_WRITER_CALL_TIMEOUT_S))
+    oai_client = (
+        OpenAI(api_key=oai_key, timeout=call_timeout)
+        if not skip_challenger
+        else None
+    )
     now = datetime.now(timezone.utc)
 
     reuse_challenger: dict[int, dict[str, Any]] = {}
@@ -429,14 +537,17 @@ def cmd_run(args: argparse.Namespace) -> None:
 
         writers_out: dict[str, Any] = {}
         mid_key = int(cand["market_id"])
-        for writer_key in ("current", "challenger"):
+        for writer_key in (("current",) if skip_challenger else ("current", "challenger")):
             if writer_key == "challenger" and mid_key in reuse_challenger:
                 writers_out["challenger"] = reuse_challenger[mid_key]
                 continue
             try:
                 if writer_key == "current":
                     txt, dt, in_tok, out_tok, cost = _run_current_writer(
-                        anth_client=anth_client, prompt_text=prompt_text, now=now
+                        anth_client=anth_client,
+                        prompt_text=prompt_text,
+                        now=now,
+                        max_output_tokens=current_max_tokens,
                     )
                 else:
                     txt, dt, in_tok, out_tok, cost = _run_challenger(
@@ -626,6 +737,10 @@ def main() -> None:
     p_run.add_argument("--exclude-series", default="")
     p_run.add_argument("--schedule-path", default="")
     p_run.add_argument("--from-day", default="")
+    p_run.add_argument("--current-max-output-tokens", type=int, default=0)
+    p_run.add_argument("--timeout-s", type=float, default=0.0)
+    p_run.add_argument("--skip-challenger", action="store_true")
+    p_run.add_argument("--allow-small-batch", action="store_true")
 
     p_rekey = sub.add_parser("rekey")
     p_rekey.add_argument("--results", required=True)

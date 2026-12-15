@@ -11,6 +11,7 @@
  */
 
 import { useCallback, useEffect, useState } from "react";
+import GradeUsedForNotice from "@/components/ranking/GradeUsedForNotice";
 import Link from "next/link";
 import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
 import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
@@ -474,6 +475,7 @@ function GroupingGradeSession() {
         <h1 className="text-xl font-semibold text-text-primary">
           All {deck.items.length} proposed cards graded. Thanks, {grader}!
         </h1>
+        <GradeUsedForNotice surface="groupings" className="mt-3" />
         <button
           className="mt-4 text-sm font-semibold text-accent-brand hover:underline"
           onClick={() => setGrader(null)}

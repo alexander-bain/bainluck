@@ -97,7 +97,7 @@ test("accuracy, consistency and impact are distinct and other accounts stay priv
   await act(async () => root.render(<LabelProgress expanded />));
   expect(read).toHaveBeenCalledWith("/api/admin/ranking/label/progress", expect.any(String),
     expect.objectContaining({ cache: "no-store" }));
-  for (const phrase of ["4 of 5", "2 of 3", "Same answer when asked twice", "does not change what you earn", "Assigned reviews only", "Tested", "Suggested", "Earnings are unavailable"]) {
+  for (const phrase of ["4 of 5", "2 of 3", "Same answer when asked twice", "does not change what you earn", "We check facts", "Tested", "Suggested", "Earnings are unavailable"]) {
     expect(host.textContent).toContain(phrase);
   }
   expect(host.textContent).not.toContain(helper.label);
@@ -105,7 +105,7 @@ test("accuracy, consistency and impact are distinct and other accounts stay priv
   expect(host.textContent).not.toContain(payment);
 });
 
-const factGroups = "Last two completed groups of 10 fact checks";
+const factGroups = "Your last two sets of 10 checks";
 
 test("only personal progress shows both completed groups, including zero and perfect scores", async () => {
   mockAccess = "owner";
@@ -152,7 +152,7 @@ test.each([
   expect(host.textContent).toContain("Earnings are unavailable");
 });
 
-const offlineTests = "Offline ranking and layout tests";
+const offlineTests = "Tests of card order and layout";
 const trials = { kept: 2, discarded: 0, waiting: 5, excluded: 1 };
 
 test("a helper can see facts and changes without training counts or unlabeled pending work", async () => {
@@ -160,7 +160,7 @@ test("a helper can see facts and changes without training counts or unlabeled pe
   await act(async () => root.render(<LabelProgress expanded />));
   expect(host.textContent).toContain("Search match tested");
   expect(host.textContent).toContain("4 of 5 facts correct");
-  expect(host.textContent).not.toMatch(/offline ranking|overlapping examples|held out|pending|awaiting verification|answers awaiting review/i);
+  expect(host.textContent).not.toMatch(/tests of card order|examples repeated|set aside for testing|pending|awaiting verification|waiting for a second look/i);
 });
 
 test("only the owner sees the four offline test counts, separate from earnings and verified changes", async () => {
@@ -172,12 +172,12 @@ test("only the owner sees the four offline test counts, separate from earnings a
   await act(async () => root.render(<LabelProgress expanded />));
   const headings = Array.from(host.querySelectorAll("h3")).filter((h) => h.textContent === offlineTests);
   expect(headings).toHaveLength(1);
-  expect(host.textContent).toContain("1 held out of training");
+  expect(host.textContent).toContain("Answers set aside for testing · 1");
   expect(host.textContent).toContain("1 verified · 1 awaiting verification");
   const section = headings[0].parentElement!;
   expect(Array.from(section.querySelectorAll("dt, dd"), (el) => el.textContent)).toEqual([
-    "Kept for further review", "2", "Discarded after testing", "0",
-    "Still gathering votes", "5", "Excluded for overlapping examples", "1",
+    "Worth another look", "2", "Ruled out by the test", "0",
+    "Need more votes", "5", "Skipped because examples repeated", "1",
   ]);
   expect(section.textContent).not.toMatch(/paid|earned|verified|live/i);
   expect(host.textContent).toContain(helper.label);
@@ -229,7 +229,9 @@ test("unavailable or malformed private totals never become zero and cannot be re
   expect(host.textContent).not.toContain("Record as paid");
   read.mockResolvedValue({ personal: { ...helper, settlement_id: null }, helpers: [] });
   await click("Try again");
-  expect(host.textContent).toContain(payment);
+  expect(host.textContent).not.toContain("Progress unavailable");
+  expect(host.textContent).not.toContain(payment);
+  expect(host.textContent).not.toContain("Earnings are unavailable");
   expect(host.textContent).not.toContain("Record as paid");
 });
 
@@ -817,7 +819,7 @@ test("a flag update can coexist with no results from assigned work", async () =>
   });
   await act(async () => root.render(<LabelPage />));
   expect(host.textContent).toContain("The card changed later.");
-  expect(host.textContent).toContain("No changes to report from assigned reviews yet.");
+  expect(host.textContent).toContain("No changes from these answers yet.");
   expect(host.textContent).not.toContain("No changes to report yet.");
   expect(write).not.toHaveBeenCalled();
 });
@@ -855,7 +857,8 @@ test("local progress is opt-in, personal only, and cannot record a payment or fa
     cache: "no-store", redirect: "error", credentials: "omit", referrerPolicy: "no-referrer",
   }));
   expect(host.textContent).toContain("4 of 5");
-  expect(host.textContent).toContain("Local practice only.");
+  expect(host.textContent).toContain("Practice on this device is unpaid. Your answers stay here.");
+  expect(host.textContent).not.toContain("Earnings");
   expect(host.textContent).not.toContain(helper.label);
   expect(host.textContent).not.toContain(payment);
   expect(host.textContent).not.toContain("Record as paid");
@@ -866,6 +869,17 @@ test("local progress is opt-in, personal only, and cannot record a payment or fa
   expect(host.textContent).toContain("Local progress unavailable.");
   expect(host.textContent).not.toContain("private error");
   expect(host.textContent).not.toContain("4 of 5");
+  expect(write).not.toHaveBeenCalled();
+});
+
+test("practice explains privacy and pay before opening progress and never shows a balance", async () => {
+  read.mockResolvedValueOnce({ batches: [meta] }).mockResolvedValueOnce({ personal: helper });
+  await act(async () => root.render(localPage(local)));
+  expect(host.textContent).toContain("Practice on this device is unpaid. Your answers stay here.");
+  await click("View local progress");
+  expect(host.textContent).toContain("4 of 5");
+  expect(host.textContent).not.toMatch(/Earnings|Unpaid balance|Since last payment|Record as paid/);
+  expect(host.textContent).not.toContain(payment);
   expect(write).not.toHaveBeenCalled();
 });
 
@@ -947,7 +961,7 @@ test.each([
     const text = button(existing.title).textContent;
     if (line) {
       expect(text).toContain(line);
-      expect(host.querySelector("summary")?.textContent).toContain("No checks on assigned reviews yet");
+      expect(host.querySelector("summary")?.textContent).toContain("No checks yet");
     } else expect(text).not.toContain("checks right");
     mockUid = "second";
     await act(async () => root.render(<LabelPage />));
@@ -1001,7 +1015,7 @@ test("assigned row, final check score and prior flags stay with the signed-in re
   expect(write).not.toHaveBeenCalled();
 });
 
-test("Dull is submitted as a distinct collection choice and Skip stays separate", async () => {
+test.each(["fix", "dull"])("assigned %s sends no text and Skip stays separate", async (answer) => {
   const options = ["keep", "fix", "dull", "drop", "skip"].map(choice);
   read.mockImplementation(async (path: string) => {
     if (path === batchesPath(true)) return { batches: [meta] };
@@ -1011,226 +1025,17 @@ test("Dull is submitted as a distinct collection choice and Skip stays separate"
     };
     throw Error("Unexpected read");
   });
-  write.mockResolvedValue(saved("dull"));
+  write.mockResolvedValue(saved(answer));
   await act(async () => root.render(<LabelPage />));
   await click("Start labeling");
   if (host.querySelector('[data-testid="label-pre-card-guide"]')) await click("Start cards");
   expect(button("skip").className).toContain("col-span-2");
-  await click("dull");
-  expect(JSON.parse(write.mock.calls[0][2].body)).toMatchObject({ answer: "dull", note: null });
-});
-
-const draftFields = ["rate", "daily_cap", "minimum_multiplier", "maximum_multiplier", "catch_bonus"];
-const draftRevision = "e".repeat(64);
-
-function generatedDraft() {
-  const digits = Array.from(crypto.getRandomValues(new Uint16Array(8))).join("");
-  const value = (key: string) => String(key.length) + "." + digits;
-  return {
-    rate: value("label"), daily_cap: value("cap"), minimum_multiplier: value("low"),
-    maximum_multiplier: value("high"), catch_bonus: value("extra"),
-  };
-}
-
-function setField(input: HTMLInputElement, text: string) {
-  act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-}
-
-function helperWithEditor(values: ReturnType<typeof generatedDraft> | null, revision = draftRevision) {
-  return { ...review, label: helper.label, terms_editor: { values, revision } };
-}
-
-async function ownerBalances() {
-  mockAccess = "owner";
-  const values = generatedDraft();
-  read.mockResolvedValue({ personal: review, helpers: [
-    { ...helper, terms_editor: helperWithEditor(values).terms_editor },
-    { ...helper, label: "Another reviewer", settlement_id: "another-receipt",
-      terms_editor: helperWithEditor(null, "b".repeat(64)).terms_editor },
-  ] });
-  await act(async () => root.render(<LabelProgress expanded />));
-  return values;
-}
-
-test("an unsaved change survives collapse and blocks both payments and progress refresh until reverted or discarded", async () => {
-  const values = await ownerBalances();
-  const payments = Array.from(host.querySelectorAll("button")).filter((b) => b.textContent === "Record as paid");
-  expect(payments).toHaveLength(2);
-  await click("Edit pay settings");
-  expect(button("Refresh progress").disabled).toBe(false);
-  const rate = host.querySelector("input")!;
-  const row = rate.closest("details")!;
-  act(() => { row.open = true; });
-  setField(rate, "");
-  act(() => { row.open = false; });
-  expect(row.querySelector("summary")?.textContent).toContain("Unsaved changes");
-  expect(button("Set up pay").disabled).toBe(true);
-  expect(payments.every((b) => b.disabled)).toBe(true);
-  await act(async () => payments[1].click());
-  await click("Refresh progress");
-  expect(read).toHaveBeenCalledTimes(1);
-  expect(host.textContent).not.toContain("Yes, record payment");
-  act(() => { row.open = true; });
-  expect(host.querySelector("input")).toBe(rate);
-  expect(rate.value).toBe("");
-  setField(rate, values.rate);
-  expect(button("Refresh progress").disabled).toBe(false);
-  expect(payments.every((b) => !b.disabled)).toBe(true);
-  setField(rate, values.daily_cap);
-  await click("Discard");
-  expect(host.textContent).not.toContain("Unsaved changes");
-  await click("Set up pay");
-  expect(host.querySelector("input")?.value).toBe("");
-  expect(write).not.toHaveBeenCalled();
-});
-
-test("a pending payment protects the chosen balance and pauses even an already open editor", async () => {
-  await ownerBalances();
-  await click("Set up pay");
-  await click("Record as paid");
-  expect(button("Record as paid").disabled).toBe(true);
-  expect(button("Edit pay settings").disabled).toBe(true);
-  expect(host.querySelector("fieldset")?.disabled).toBe(true);
-  await click("Refresh progress");
-  expect(read).toHaveBeenCalledTimes(1);
-  await click("Cancel");
-  expect(host.querySelector("fieldset")?.disabled).toBe(false);
-  expect(button("Refresh progress").disabled).toBe(false);
-  expect(write).not.toHaveBeenCalled();
-});
-
-test("a late payment response cannot interrupt an edit in the next account", async () => {
-  await ownerBalances();
-  let finish!: () => void;
-  write.mockReturnValueOnce(new Promise((resolve) => { finish = () => resolve({ status: 409 }); }));
-  await click("Record as paid");
-  await click("Yes, record payment");
-  mockUid = "second";
-  mockSession = "another-session";
-  await act(async () => root.render(<LabelProgress expanded />));
-  await click("Set up pay");
-  const input = host.querySelector("input")!;
-  setField(input, generatedDraft().rate);
-  await act(async () => finish());
-  expect(read).toHaveBeenCalledTimes(2);
-  expect(host.querySelector("input")).toBe(input);
-  expect(host.textContent).not.toContain("balance changed");
-  expect(button("Refresh progress").disabled).toBe(true);
+  expect(host.querySelector('[data-testid="label-add-note-link"]')).toBeNull();
+  await click(answer);
+  expect(host.querySelector('[data-testid="label-fix-note-panel"]')).toBeNull();
   expect(write).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(write.mock.calls[0][2].body)).toMatchObject({ answer, note: null });
 });
-
-test("same-account renewal preserves an edit in an empty inbox and a pending save, but changing accounts clears both", async () => {
-  mockAccess = "owner";
-  const values = generatedDraft();
-  let release!: () => void;
-  let finish!: () => void;
-  const renewed = new Promise((resolve) => { release = () => resolve({ batches: [] }); });
-  read.mockImplementation(async (path: string) => {
-    if (path === batchesPath(true)) return mockSession ? renewed : { batches: [] };
-    if (path.endsWith("/progress")) return { personal: review, helpers: [helperWithEditor(values)] };
-    throw Error("Unexpected read");
-  });
-  write.mockReturnValueOnce(new Promise((resolve) => { finish = () => resolve({ status: 409 }); }));
-  await act(async () => root.render(<LabelPage />));
-  await click("Edit pay settings");
-  const field = host.querySelector("fieldset input") as HTMLInputElement;
-  setField(field, values.daily_cap);
-  mockSession = "renewed";
-  await act(async () => root.render(<LabelPage />));
-  expect(host.querySelector("fieldset input")).toBe(field);
-  await act(async () => release());
-  expect(field.value).toBe(values.daily_cap);
-  await click("Save private draft");
-  expect(write).toHaveBeenCalledWith(expect.any(String), mockSession, expect.anything());
-  mockSession = "renewed-again";
-  await act(async () => root.render(<LabelPage />));
-  expect(button("Saving").textContent).toContain("Saving");
-  await act(async () => finish());
-  expect(host.textContent).toContain("account changed");
-  await click("Edit pay settings");
-  setField(host.querySelector("fieldset input")!, values.daily_cap);
-  mockUid = "second";
-  await act(async () => root.render(<LabelPage />));
-  expect(host.querySelector("fieldset")).toBeNull();
-  expect(host.textContent).not.toMatch(/Unsaved changes|account changed/);
-  expect(write).toHaveBeenCalledTimes(1);
-});
-
-test.each([200, 409, 503])("only the owner can save an exact private draft with a fresh revision, HTTP %i", async (status) => {
-  mockAccess = "owner";
-  const values = generatedDraft();
-  const initial = { personal: review, helpers: [helperWithEditor(null)] };
-  read.mockResolvedValueOnce(initial).mockResolvedValue({ personal: review, helpers: [] });
-  write.mockResolvedValue({ status, ok: status === 200, json: async () => ({ status: "ok" }) });
-  await act(async () => root.render(<LabelProgress expanded />));
-  expect(host.textContent).not.toContain("Record as paid");
-  await click("Set up pay");
-  const inputs = Array.from(host.querySelectorAll("fieldset input")) as HTMLInputElement[];
-  expect(inputs).toHaveLength(draftFields.length);
-  expect(inputs.every((input) => !input.value && input.autocomplete === "off")).toBe(true);
-  expect(button("Save private draft").disabled).toBe(true);
-  Object.values(values).forEach((text, i) => setField(inputs[i], text));
-  setField(inputs[0], values.rate + "e");
-  expect(button("Save private draft").disabled).toBe(true);
-  setField(inputs[0], values.rate);
-  setField(inputs[2], values.maximum_multiplier + "9");
-  expect(button("Save private draft").disabled).toBe(true);
-  setField(inputs[2], values.minimum_multiplier);
-  expect(button("Save private draft").disabled).toBe(false);
-  await click("Save private draft");
-  expect(write).toHaveBeenCalledTimes(1);
-  expect(write).toHaveBeenCalledWith("/api/admin/ranking/label/terms", expect.any(String), expect.objectContaining({
-    method: "POST", cache: "no-store", body: JSON.stringify({ revision: draftRevision, values }),
-  }));
-  expect(read).toHaveBeenCalledTimes(2);
-  expect(host.textContent).toContain(status === 200 ? "Private draft saved" :
-    status === 409 ? "account changed" : "Could not confirm");
-  expect(host.querySelector("fieldset")).toBeNull();
-  expect(JSON.stringify(localStorage) + JSON.stringify(sessionStorage)).not.toContain(values.rate);
-});
-
-test("discarding or leaving an owner account clears the draft without saving", async () => {
-  mockAccess = "owner";
-  const values = generatedDraft();
-  read.mockResolvedValue({ personal: review, helpers: [helperWithEditor(values)] });
-  await act(async () => root.render(<LabelProgress expanded />));
-  await click("Edit pay settings");
-  expect(host.querySelector("input")?.value).toBe(values.rate);
-  await click("Discard");
-  expect(host.querySelector("input")).toBeNull();
-  await click("Edit pay settings");
-  mockAccess = "labeler";
-  await act(async () => root.render(<LabelProgress expanded />));
-  expect(host.querySelector("input")).toBeNull();
-  expect(host.textContent).not.toContain("Edit pay settings");
-  expect(host.textContent).not.toContain(helper.label);
-  expect(write).not.toHaveBeenCalled();
-});
-
-test.each(["admin", "labeler"])("a %s never gets a private editor even with an unexpected payload", async (role) => {
-  mockAccess = role;
-  const injected = helperWithEditor(generatedDraft());
-  read.mockResolvedValue({ personal: injected, helpers: [injected] });
-  await act(async () => root.render(<LabelProgress expanded />));
-  expect(host.textContent).not.toContain("Edit pay settings");
-  expect(host.textContent).not.toContain("Set up pay");
-  expect(host.innerHTML).not.toContain(draftRevision);
-  expect(write).not.toHaveBeenCalled();
-});
-
-test("an invalid draft never replaces unavailable values with defaults", async () => {
-  mockAccess = "owner";
-  const bad = { ...generatedDraft(), rate: "" };
-  read.mockResolvedValue({ personal: review, helpers: [helperWithEditor(bad), helperWithEditor(null, "invalid")] });
-  await act(async () => root.render(<LabelProgress expanded />));
-  expect(host.textContent).toContain("Pay settings unavailable");
-  expect(host.textContent).not.toMatch(/Set up pay|Edit pay settings/);
-  expect(write).not.toHaveBeenCalled();
-});
-
 
 test("unpaid must match the amount since payment and cannot exceed the lifetime total", async () => {
   mockAccess = "owner";
@@ -1279,7 +1084,11 @@ test.each([
 test.each([
   { query: "<empty>", titles: [], held: true },
   { query: "When is <missing> due?", titles: [], held: true },
-  { query: "Harbor arrival", titles: ["Arrival of <missing>"], held: true },
+  // Count the same playable titles as the Searches page after it strips the markers.
+  { query: "Harbor arrival", titles: ["Arrival of <missing>"], held: false },
+  { query: "Harbor arrival", titles: ["<missing> T.B.D."], held: true },
+  { query: "Harbor arrival", titles: ["ＴＢＤ"], held: true },
+  { query: "Harbor arrival", titles: ["TBD Harbor opens"], held: false },
   { query: "Harbor arrival", titles: ["<skipped>"], held: true },
   { query: "Harbor arrival", titles: ["Mist forecast", "<skipped>"], held: false },
   { query: "Harbor arrival", titles: [], held: false },
