@@ -629,15 +629,15 @@ def test_with_the_open_arm_off_every_tokened_market_is_polled(monkeypatch):
 # ── unchanged-leg 12h restamp (keeps flat quoted legs inside 48h) ───────────
 
 
-def test_unchanged_leg_restamps_only_when_older_than_12h_and_caps_three_day_cadence():
+def test_unchanged_leg_restamps_only_after_leg_spread_and_caps_three_day_cadence():
     t0 = datetime(2026, 12, 15, 0, 0, tzinfo=timezone.utc)
-    fresh = t0 - timedelta(hours=11, minutes=59)
-    stale = t0 - timedelta(hours=12, minutes=1)
+    just_under = t0 - timedelta(hours=11, minutes=59)
+    past_max = t0 - timedelta(hours=24, minutes=1)
 
     poll = _poll(
         stored={
-            1: (0.4, 0.39, 0.41, fresh),
-            2: (0.6, 0.59, 0.61, stale),
+            1: (0.4, 0.39, 0.41, just_under),
+            2: (0.6, 0.59, 0.61, past_max),
         },
         now=t0,
     )
@@ -649,7 +649,7 @@ def test_unchanged_leg_restamps_only_when_older_than_12h_and_caps_three_day_cade
     assert poll.restamp == {2: 250.0}
 
     # Unchanged prices across 3 full days (hourly checks for 72h): restamps at
-    # most twice per 24h day and keeps last_updated well inside 48h throughout.
+    # most twice per 24h day and keeps last_updated inside 24h (well below 48h).
     last_updated = t0
     restamp_count = 0
     for hour in range(1, 73):
@@ -660,8 +660,8 @@ def test_unchanged_leg_restamps_only_when_older_than_12h_and_caps_three_day_cade
             restamp_count += 1
             last_updated = now
         assert (now - last_updated) < timedelta(hours=48)
-    assert restamp_count <= 6
-    assert (t0 + timedelta(hours=72) - last_updated) <= timedelta(hours=12)
+    assert 3 <= restamp_count <= 6
+    assert (t0 + timedelta(hours=72) - last_updated) <= timedelta(hours=24)
 
 
 def test_pm_market_unchanged_queues_aged_healthy_legs_and_skips_refused_aged_legs():
@@ -728,7 +728,7 @@ async def test_write_market_restamps_aged_unchanged_leg_with_volume_without_movi
     from sqlalchemy.dialects import postgresql
 
     t0 = datetime(2026, 12, 15, 12, 0, tzinfo=timezone.utc)
-    aged = t0 - timedelta(hours=13)
+    aged = t0 - timedelta(hours=25)
     executed_sql: list[tuple[str, dict]] = []
 
     class _FakeResult:
@@ -824,3 +824,128 @@ async def test_write_market_restamps_aged_unchanged_leg_with_volume_without_movi
     assert "FOR NO KEY UPDATE SKIP LOCKED" in sql_text
     assert poll.restamp == {10: 420.0}
     assert any(val == [10] for val in params.values())
+
+
+def test_restamp_interval_spreads_legs_across_12h_to_24h_band():
+    intervals = [v._leg_restamp_interval_s(oid) for oid in range(1, 101)]
+    assert min(intervals) >= 12 * 3600
+    assert max(intervals) < 24 * 3600
+    assert len(set(round(x, 3) for x in intervals)) >= 95
+
+    # Two legs last stamped together at t0 do not fall due together at t0 + 13h:
+    # one in the first bucket restamps while one in the second bucket stays unchanged.
+    low_oid = min(range(1, 50), key=v._leg_restamp_interval_s)
+    high_oid = max(range(1, 50), key=v._leg_restamp_interval_s)
+    assert v._leg_restamp_interval_s(low_oid) < 15 * 3600
+    assert v._leg_restamp_interval_s(high_oid) > 21 * 3600
+    t0 = datetime(2025, 11, 15, 0, 0, tzinfo=timezone.utc)
+    now = t0 + timedelta(hours=18)
+    p = v.PollWrite(
+        fetched_at=now,
+        now=now,
+        stored={
+            low_oid: (0.4, 0.39, 0.41, t0),
+            high_oid: (0.6, 0.59, 0.61, t0),
+        },
+        allowed=frozenset({low_oid, high_oid}),
+    )
+    p.admit(low_oid, 0.4, 0.39, 0.41, {})
+    p.admit(high_oid, 0.6, 0.59, 0.61, {})
+    assert set(p.restamp) == {low_oid}
+
+
+@pytest.mark.asyncio
+async def test_per_pass_restamp_cap_keeps_pass_counts_flat_and_never_caps_moved_markets(
+    monkeypatch,
+):
+    from app.tasks import futures_price_refresh as fpr
+
+    monkeypatch.setattr(v, "WRITERS", 1)
+    monkeypatch.setattr(v, "UNCHANGED_RESTAMP_MAX_MARKETS_PER_PASS", 4)
+    monkeypatch.setattr(v.DeferredPoints, "read", classmethod(lambda cls, ids: v.DeferredPoints()))
+    monkeypatch.setattr(v.DeferredPoints, "save", lambda self: None)
+
+    t0 = datetime(2026, 12, 15, 12, 0, tzinfo=timezone.utc)
+    stale_at = t0 - timedelta(hours=30)
+    # 10 stale unchanged markets + 1 moved market at the tail (market 999).
+    units = [
+        v.Unit(f"ev{i}", {100 + i: [(1000 + i, f"0xc{i}_yes")]})
+        for i in range(10)
+    ]
+    units.append(v.Unit("ev999", {999: [(9999, "0xc999_yes")]}))
+    found = {
+        f"ev{i}": [{"external_id": f"0xc{i}", "probability": 0.45, "yes_bid": 0.44, "yes_ask": 0.46}]
+        for i in range(10)
+    }
+    found["ev999"] = [{"external_id": "0xc999", "probability": 0.55, "yes_bid": 0.54, "yes_ask": 0.56}]
+
+    stored = {1000 + i: [0.45, 0.44, 0.46, stale_at] for i in range(10)}
+    stored[9999] = [0.40, 0.39, 0.41, stale_at]
+
+    monkeypatch.setattr(
+        v,
+        "load_state",
+        lambda _s, oids: _async_val({oid: tuple(stored[oid]) for oid in oids if oid in stored}),
+    )
+
+    async def _fake_write_prices(_s, market_id, venue, items, s, *, poll=None):
+        oid = next(iter(poll.allowed))
+        item = items[0]
+        if poll.admit(oid, item["probability"], item["yes_bid"], item["yes_ask"], s):
+            stored[oid][0] = item["probability"]
+            stored[oid][1] = item["yes_bid"]
+            stored[oid][2] = item["yes_ask"]
+            stored[oid][3] = poll.now
+            poll.moved.append((oid, item))
+
+    async def _fake_write_market(_s, *, venue, market_id, priced, poll, deferred, stats):
+        await fpr._write_prices(_s, market_id, venue, priced, stats, poll=poll)
+        for oid in poll.restamp:
+            stored[oid][3] = poll.now
+            stats["legs_restamped"] = stats.get("legs_restamped", 0) + 1
+        if poll.moved:
+            stats["markets_moved"] = stats.get("markets_moved", 0) + 1
+
+    from app.tasks import pm_hot_props
+
+    monkeypatch.setattr(fpr, "_write_prices", _fake_write_prices)
+    monkeypatch.setattr(v, "write_market", _fake_write_market)
+    monkeypatch.setattr(pm_hot_props, "enabled", lambda: False)
+
+    class _DummySession:
+        async def commit(self):
+            pass
+
+        async def rollback(self):
+            pass
+
+    pass_results = []
+    for pass_idx in range(4):
+        stats = {"errors": [], "unknown_outcomes": 0}
+        await v._write_group(
+            _DummySession(),
+            "polymarket",
+            units,
+            found,
+            t0 + timedelta(seconds=30 * pass_idx),
+            stats,
+        )
+        pass_results.append(stats)
+
+    # Pass 1: 4 restamp-only markets written + moved market 999 NOT blocked, 6 deferred.
+    assert pass_results[0]["legs_restamped"] == 4
+    assert pass_results[0]["markets_moved"] == 1
+    assert pass_results[0]["restamp_markets_deferred"] == 6
+    # Pass 2: next 4 restamp-only markets written flat, 2 deferred.
+    assert pass_results[1]["legs_restamped"] == 4
+    assert pass_results[1]["restamp_markets_deferred"] == 2
+    # Pass 3: remaining 2 restamped, 0 deferred.
+    assert pass_results[2]["legs_restamped"] == 2
+    assert pass_results[2].get("restamp_markets_deferred", 0) == 0
+    # Pass 4: steady state — 0 writes, all 11 markets skipped cleanly on unchanged fast path.
+    assert pass_results[3].get("legs_restamped", 0) == 0
+    assert pass_results[3]["markets_unchanged"] == 11
+
+
+async def _async_val(val):
+    return val
