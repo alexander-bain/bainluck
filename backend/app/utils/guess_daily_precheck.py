@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Mapping, Optional
 
@@ -20,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.models import GuessDailyEdition
 from app.utils.guess_daily import (
     _STEP_KEYS,
+    PT_TZ,
     GuessEditionUnavailableError,
     _collect_bank_resolution_report,
     _is_draft_edition,
@@ -37,10 +39,37 @@ logger = logging.getLogger(__name__)
 
 _PRECHECK_MARKER = "daily-precheck-fingerprint"
 _STEP_PLAYABLE_FLOOR = 5
+_FREEZE_MINUTE_PT = 5
+_NUMERIC_PART_RE = re.compile(r"^\d+(?:\.\d+)?h?$")
+_BUILDER_STEP_RE = re.compile(r"\bstep '([a-z]+)'")
 
 
 def _precheck_fingerprint(day_pt: date) -> str:
     return hashlib.sha256(f"daily-precheck:{day_pt.isoformat()}".encode("utf-8")).hexdigest()[:12]
+
+
+def _freeze_moment_utc(day_pt: date) -> datetime:
+    """Return the PT freeze moment shortly after midnight Pacific on ``day_pt``."""
+    return datetime(
+        day_pt.year, day_pt.month, day_pt.day, 0, _FREEZE_MINUTE_PT, tzinfo=PT_TZ
+    ).astimezone(timezone.utc)
+
+
+def _sanitize_refusal_reason(reason: str) -> str:
+    """Keep reason code and numeric tokens only; replace any text label with ``redacted``."""
+    parts = str(reason or "unplayable").split(":")
+    code = parts[0] if parts and re.fullmatch(r"[A-Za-z0-9_]+", parts[0]) else "unplayable"
+    sanitized = [code]
+    for part in parts[1:]:
+        sanitized.append(part if _NUMERIC_PART_RE.fullmatch(part) else "redacted")
+    return ":".join(sanitized)
+
+
+def _step_from_builder_error(error: str) -> Optional[str]:
+    m = _BUILDER_STEP_RE.search(error or "")
+    if m and m.group(1) in _STEP_KEYS:
+        return m.group(1)
+    return None
 
 
 def _step_summary(
@@ -91,6 +120,7 @@ def _format_issue_body(
     refusals: Mapping[str, str],
     fallback_ready: Optional[bool],
     fallback_error: Optional[str],
+    builder_step: Optional[str] = None,
 ) -> str:
     lines = [
         "**PILLAR: TRUTH · SHIP:** tomorrow's Daily set is verified against live markets the night before, so a short step alerts hours before midnight instead of serving 503 on a player's first tap.",
@@ -104,10 +134,12 @@ def _format_issue_body(
     ]
     for step in _STEP_KEYS:
         c = step_counts.get(step) or {}
+        short_val = c.get("short_by", 0)
+        short_cell = "builder short" if short_val == 0 and step == builder_step else str(short_val)
         lines.append(
             f"| `{step}` | {c.get('primaries_playable', 0)}/{c.get('primaries_total', 0)} "
             f"| {c.get('spares_playable', 0)}/{c.get('spares_total', 0)} "
-            f"| {c.get('total_playable', 0)} | {c.get('short_by', 0)} |"
+            f"| {c.get('total_playable', 0)} | {short_cell} |"
         )
     if refusals:
         lines.extend(["", "**Refused slots:**", "| Slot id | Reason code |", "|---|---|"])
@@ -140,6 +172,7 @@ async def precheck_tomorrow_daily_pack(
         now = now.replace(tzinfo=timezone.utc)
     day = target_day or (today_pt(now) + timedelta(days=1))
     day_str = day.isoformat()
+    freeze_at = _freeze_moment_utc(day)
     fingerprint = _precheck_fingerprint(day)
 
     existing = None
@@ -214,16 +247,17 @@ async def precheck_tomorrow_daily_pack(
             else await load_site_market_details(db, market_ids)
         )
         try:
-            build_daily_pack(day, entry, details, now)
+            build_daily_pack(day, entry, details, freeze_at)
             red = False
             error = ""
             refusals = {}
-            step_counts = _step_summary(day, entry, details, now)
+            step_counts = _step_summary(day, entry, details, freeze_at)
         except GuessEditionUnavailableError as exc:
             red = True
             error = str(exc)
-            _, refusals = _collect_bank_resolution_report(day, entry, details, now)
-            step_counts = _step_summary(day, entry, details, now)
+            _, raw_refusals = _collect_bank_resolution_report(day, entry, details, freeze_at)
+            refusals = {cid: _sanitize_refusal_reason(r) for cid, r in raw_refusals.items()}
+            step_counts = _step_summary(day, entry, details, freeze_at)
 
     if not red:
         filing = (
@@ -257,7 +291,7 @@ async def precheck_tomorrow_daily_pack(
                 if market_details is not None
                 else await load_site_market_details(db, _schedule_market_ids(kept_draft_entry))
             )
-            build_daily_pack(day, kept_draft_entry, draft_details, now)
+            build_daily_pack(day, kept_draft_entry, draft_details, freeze_at)
             fallback_ready = True
         except GuessEditionUnavailableError as draft_exc:
             fallback_error = f"written_draft:{draft_exc}"
@@ -283,13 +317,16 @@ async def precheck_tomorrow_daily_pack(
                     if market_details is not None
                     else await load_site_market_details(db, _schedule_market_ids(bank_entry))
                 )
-                build_daily_pack(day, bank_entry, bank_details, now)
+                build_daily_pack(day, bank_entry, bank_details, freeze_at)
                 fallback_ready = True
             except GuessEditionUnavailableError as bank_exc:
                 fallback_ready = False
                 fallback_error = str(bank_exc)
 
+    builder_step = _step_from_builder_error(error)
     short_steps = [s for s in _STEP_KEYS if (step_counts.get(s) or {}).get("short_by", 0) > 0]
+    if builder_step and builder_step not in short_steps:
+        short_steps.append(builder_step)
     logger.error(
         "Night-before Daily precheck RED for %s PT (source=%s, short_steps=%s, fallback_ready=%s): %s; refusals=%s",
         day_str,
@@ -309,6 +346,7 @@ async def precheck_tomorrow_daily_pack(
         refusals=refusals,
         fallback_ready=fallback_ready,
         fallback_error=fallback_error,
+        builder_step=builder_step,
     )
     title_prefix = f"Daily pack precheck RED for {day_str} PT:"
     short_label = ", ".join(short_steps) if short_steps else "pack invariants"
