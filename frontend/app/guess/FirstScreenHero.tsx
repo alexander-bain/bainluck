@@ -65,7 +65,7 @@ export default function FirstScreenHero({
       <h1 className="text-3xl font-black leading-none tracking-tight text-text-primary sm:text-4xl">Oddly Fun</h1>
 
       <ul
-        className="mx-auto mt-1 inline-flex flex-col items-start gap-0.5 text-left sm:mt-3.5 sm:gap-1.5"
+        className="mx-auto mt-1.5 inline-flex flex-col items-start gap-1 text-left sm:mt-3.5 sm:gap-1.5"
         data-testid="first-screen-identity"
       >
         <li className="flex items-start gap-2.5" data-testid="identity-row-not-gambling">
@@ -138,7 +138,7 @@ export default function FirstScreenHero({
       </ul>
 
       <p
-        className="mx-auto mt-1 max-w-[23rem] text-base font-normal leading-tight text-text-primary sm:mt-3.5 sm:max-w-[19rem] sm:text-lg sm:leading-snug"
+        className="mx-auto mt-1.5 max-w-[22rem] text-lg font-normal leading-tight text-text-primary text-balance sm:mt-3.5 sm:max-w-[19rem] sm:leading-snug"
         data-testid={taglineTestId}
       >
         Guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.
@@ -146,11 +146,11 @@ export default function FirstScreenHero({
 
       {validExamples.length === 3 ? (
         <div
-          className="mx-auto mt-1 max-w-md rounded-3xl border-2 border-surface-border bg-surface-card px-3 py-1.5 text-left sm:mt-4 sm:p-4"
+          className="mx-auto mt-1.5 max-w-md rounded-3xl border-2 border-surface-border bg-surface-card px-3 py-1.5 text-left sm:mt-4 sm:p-4"
           data-testid="start-examples"
         >
-          <p className="text-xs font-black leading-tight text-text-primary sm:text-base">The world thinks there&apos;s…</p>
-          <ul className="mt-0.5 space-y-0.5 sm:mt-2.5 sm:space-y-2.5">
+          <p className="text-sm font-black leading-tight text-text-primary sm:text-base">The world thinks there&apos;s…</p>
+          <ul className="mt-1 space-y-1 sm:mt-2.5 sm:space-y-2.5">
             {validExamples.map((example, idx) => (
               <li
                 key={`${example.percent}-${idx}`}
@@ -172,7 +172,7 @@ export default function FirstScreenHero({
                 >
                   {example.percent}%
                 </span>
-                <span className="min-w-0 flex-1 text-sm font-normal leading-tight text-text-primary sm:text-base sm:leading-snug">
+                <span className="min-w-0 flex-1 text-base font-normal leading-tight text-text-primary sm:leading-snug">
                   chance that {example.clause}
                 </span>
               </li>

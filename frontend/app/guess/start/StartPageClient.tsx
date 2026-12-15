@@ -27,9 +27,9 @@ import usePacificDay from "@/hooks/usePacificGuessDay";
 import { RODEO_WAY, SHOWDOWN_WAY } from "../waysCopy";
 
 const PRIMARY =
-  "flex min-h-[50px] sm:min-h-[56px] w-full items-center justify-center rounded-2xl bg-text-primary px-5 text-lg font-black text-white";
+  "flex min-h-[56px] w-full items-center justify-center rounded-2xl bg-text-primary px-5 text-lg font-black text-white";
 const DOOR_CARD =
-  "flex min-h-[48px] items-center gap-2 rounded-2xl border-2 border-surface-border bg-surface-card px-3 py-2 text-left transition-transform active:scale-95";
+  "flex min-h-[48px] items-center gap-2 rounded-2xl border-2 border-surface-border bg-surface-card px-3 py-2 text-left";
 const SIGN_IN_PRIMARY =
   "min-h-[48px] w-full rounded-2xl bg-text-primary px-5 text-base font-black text-white disabled:opacity-60";
 const SIGN_IN_QUIET =
@@ -95,7 +95,7 @@ export default function StartPageClient({
   const showTogether = playedToday || Boolean(!auth?.isLoading && auth?.isAuthenticated);
 
   const content = (
-    <div className="mx-auto max-w-md space-y-1.5 sm:space-y-4">
+    <div className="mx-auto max-w-md space-y-2 sm:space-y-4">
       <FirstScreenHero
         examples={examples}
         taglineTestId="start-tagline"
@@ -131,13 +131,13 @@ export default function StartPageClient({
             </span>
             <span className="min-w-0">
               <span className="block text-sm font-black leading-tight text-text-primary">{way.shortTitle}</span>
-              <span className="block truncate text-[11px] leading-tight text-text-secondary">{way.shortLine}</span>
+              <span className="block truncate text-xs leading-tight text-text-secondary">{way.shortLine}</span>
             </span>
           </Link>
         ))}
       </div>
 
-      <p className="text-center text-xs text-text-secondary sm:text-base" data-testid="start-free-note">
+      <p className="text-center text-sm text-text-secondary sm:text-base" data-testid="start-free-note">
         Free. No account. A new set every day.
       </p>
 
