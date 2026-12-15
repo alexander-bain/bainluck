@@ -25,13 +25,21 @@ def _build_client(rows, *, access_level: str | None = "owner") -> TestClient:
     async def _inject_access_level(request, call_next):
         if access_level is not None:
             setattr(request.state, ACCOUNT_ACCESS_LEVEL_STATE_ATTR, access_level)
-            setattr(request.state, ACCOUNT_ADMIN_STATE_ATTR, f"{access_level}@example.com")
-            setattr(request.state, ACCOUNT_USER_ID_STATE_ATTR, 1 if access_level == "owner" else 42)
+            setattr(
+                request.state, ACCOUNT_ADMIN_STATE_ATTR, f"{access_level}@example.com"
+            )
+            setattr(
+                request.state,
+                ACCOUNT_USER_ID_STATE_ATTR,
+                1 if access_level == "owner" else 42,
+            )
         return await call_next(request)
 
     class _FakeDB:
         async def execute(self, *_args, **_kwargs):
-            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: list(rows)))
+            return SimpleNamespace(
+                scalars=lambda: SimpleNamespace(all=lambda: list(rows))
+            )
 
     async def _override_db():
         yield _FakeDB()
@@ -40,7 +48,9 @@ def _build_client(rows, *, access_level: str | None = "owner") -> TestClient:
     return TestClient(app)
 
 
-def test_call379_item5_answers_export_is_owner_only_and_returns_item_keys(monkeypatch) -> None:
+def test_call379_item5_answers_export_is_owner_only_and_returns_item_keys(
+    monkeypatch,
+) -> None:
     rows = [
         SimpleNamespace(
             id=1,
@@ -112,6 +122,60 @@ def test_call379_item5_answers_export_is_owner_only_and_returns_item_keys(monkey
     assert isinstance(r_outside["answer"], str)
 
     # Read-only admin token fallback (readonly_read.py) is also accepted when no signed-in account
-    monkeypatch.setattr(admin_ranking_eval, "_check_admin_secret", lambda *_a, **_kw: True)
+    monkeypatch.setattr(
+        admin_ranking_eval, "_check_admin_secret", lambda *_a, **_kw: True
+    )
     ro_client = _build_client(rows, access_level=None)
     assert ro_client.get("/api/admin/ranking/label/answers-export").status_code == 200
+
+
+def test_call379_item5_outside_100_decodes_by_kind() -> None:
+    from app.utils.unified_labeling import (
+        BATCH_OUTSIDE_TEST_100,
+        get_mixed_batch_items,
+    )
+
+    items_by_kind = {}
+    for it in get_mixed_batch_items(BATCH_OUTSIDE_TEST_100):
+        kind = str(it.get("kind") or "")
+        if (
+            kind in {"keep_fix_drop", "compare_pair", "grouping_judge"}
+            and kind not in items_by_kind
+        ):
+            items_by_kind[kind] = str(it["item_key"])
+    assert set(items_by_kind) == {"keep_fix_drop", "compare_pair", "grouping_judge"}
+
+    now = datetime(2025, 1, 10, 15, 0, tzinfo=timezone.utc)
+    rows = []
+    idx = 1
+    for kind in ("keep_fix_drop", "compare_pair", "grouping_judge"):
+        for grade in ("shareable", "interesting", "neither"):
+            rows.append(
+                SimpleNamespace(
+                    id=idx,
+                    slate_id="label-outside-test-100",
+                    item_key=items_by_kind[kind],
+                    surface="label_outside_100",
+                    grade=grade,
+                    note=f"note-{idx}",
+                    graded_at=now,
+                    grader="owner@example.com",
+                )
+            )
+            idx += 1
+
+    owner = _build_client(rows, access_level="owner")
+    res = owner.get("/api/admin/ranking/label/answers-export?grader=owner@example.com")
+    assert res.status_code == 200, res.text
+    exported = res.json()["rows"]
+    assert [(r["kind"], r["answer"]) for r in exported] == [
+        ("keep_fix_drop", "keep"),
+        ("keep_fix_drop", "fix"),
+        ("keep_fix_drop", "drop"),
+        ("compare_pair", "a"),
+        ("compare_pair", "tie"),
+        ("compare_pair", "b"),
+        ("grouping_judge", "amazing"),
+        ("grouping_judge", "fine"),
+        ("grouping_judge", "no"),
+    ]

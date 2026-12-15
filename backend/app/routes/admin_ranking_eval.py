@@ -51,7 +51,13 @@ from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.models.models import Event, FuturesMarket, RankingGrade, RankingSlateSnapshot, User
+from app.models.models import (
+    Event,
+    FuturesMarket,
+    RankingGrade,
+    RankingSlateSnapshot,
+    User,
+)
 from app.routes.admin_utils import _check_admin_secret
 from app.services.database import get_db, get_db_rw
 from app.services import cu_label_inbox as cu_inbox_service
@@ -172,7 +178,9 @@ def slate_date_bounds(ref: str) -> tuple[datetime, datetime] | None:
         day = datetime.strptime(ref, "%Y-%m-%d").replace(tzinfo=TALLY_TZ)
     except ValueError:
         return None
-    return day.astimezone(timezone.utc), (day + timedelta(days=1)).astimezone(timezone.utc)
+    return day.astimezone(timezone.utc), (day + timedelta(days=1)).astimezone(
+        timezone.utc
+    )
 
 
 async def _slate_row(db: AsyncSession, ref: str, surface: str):
@@ -305,7 +313,9 @@ def opening_cards(slate: dict) -> list[dict]:
     """The slate's opening ten as the grading page shows them."""
     by_key = {c.get("item_key"): c for c in slate.get("candidates") or ()}
     out = []
-    for position, key in enumerate((slate.get("served_order") or [])[:OPENING_CARDS], start=1):
+    for position, key in enumerate(
+        (slate.get("served_order") or [])[:OPENING_CARDS], start=1
+    ):
         cand = by_key.get(key) or {}
         out.append(
             {
@@ -326,25 +336,35 @@ def candidate_order(slate: Mapping[str, Any]) -> list[dict]:
     served position (the opening ten graded before this change keep theirs);
     then every candidate that was not served, best score first, ties by key.
     """
-    by_key = {c.get("item_key"): c for c in slate.get("candidates") or () if c.get("item_key")}
+    by_key = {
+        c.get("item_key"): c for c in slate.get("candidates") or () if c.get("item_key")
+    }
     keys = [k for k in (slate.get("served_order") or []) if k]
     served = set(keys)
     rest = sorted(
         (c for k, c in by_key.items() if k not in served),
-        key=lambda c: (-(c.get("score") if isinstance(c.get("score"), (int, float)) else float("-inf")),
-                       str(c.get("item_key"))),
+        key=lambda c: (
+            -(
+                c.get("score")
+                if isinstance(c.get("score"), (int, float))
+                else float("-inf")
+            ),
+            str(c.get("item_key")),
+        ),
     )
     keys += [c["item_key"] for c in rest]
     out = []
     for position, key in enumerate(keys, start=1):
         cand = by_key.get(key) or {}
-        out.append({
-            "position": position,
-            "item_key": key,
-            "title": cand.get("title"),
-            "probability": cand.get("probability"),
-            "card": cand.get("card"),
-        })
+        out.append(
+            {
+                "position": position,
+                "item_key": key,
+                "title": cand.get("title"),
+                "probability": cand.get("probability"),
+                "card": cand.get("card"),
+            }
+        )
     return out
 
 
@@ -358,7 +378,11 @@ SPREAD_DECK_HEAD = 20
 
 
 def spread_deck(
-    order: list[dict], *, size: int = SPREAD_DECK_SIZE, head: int = SPREAD_DECK_HEAD, skip=()
+    order: list[dict],
+    *,
+    size: int = SPREAD_DECK_SIZE,
+    head: int = SPREAD_DECK_HEAD,
+    skip=(),
 ) -> list[dict]:
     """#11937: the first ``head`` cards of ``order`` whole, then ``size - head``
     spread evenly over the rest down to the last card; the same cards every
@@ -372,7 +396,8 @@ def spread_deck(
         tail = size - head
         rest = n - head
         spread = (
-            {head + round(i * (rest - 1) / (tail - 1)) for i in range(tail)} if tail > 1
+            {head + round(i * (rest - 1) / (tail - 1)) for i in range(tail)}
+            if tail > 1
             else ({n - 1} if tail == 1 else set())
         )
         picks = sorted(set(range(head)) | spread)
@@ -389,7 +414,9 @@ GRADER_HEADER = "x-grader-name"
 #: slate's deck, unlabeled, so the grader cannot tell which order they came from.
 #: ``{slate_id: {set_name: [item_key, ...]}}``. A set ships with a PR so the list
 #: is reviewed and on record before anyone grades it.
-EXTRA_SETS_PATH = Path(__file__).resolve().parents[1] / "data" / "ranking_extra_sets.json"
+EXTRA_SETS_PATH = (
+    Path(__file__).resolve().parents[1] / "data" / "ranking_extra_sets.json"
+)
 
 
 def load_extra_sets(path: Path = EXTRA_SETS_PATH) -> dict[str, dict[str, list[str]]]:
@@ -405,11 +432,15 @@ def mixed(items: list[dict], slate_id: str) -> list[dict]:
     from: by a hash of the slate and the card, the same every time."""
     return sorted(
         items,
-        key=lambda c: hashlib.sha256(f"{slate_id}|{c['item_key']}".encode()).hexdigest(),
+        key=lambda c: hashlib.sha256(
+            f"{slate_id}|{c['item_key']}".encode()
+        ).hexdigest(),
     )
 
 
-def deck_with_set(order: list[dict], slate_id: str, keys: list[str], *, size: int) -> list[dict]:
+def deck_with_set(
+    order: list[dict], slate_id: str, keys: list[str], *, size: int
+) -> list[dict]:
     """The slate's spread deck plus a named set's cards, mixed. A set card the
     spread already deals appears once. Raises KeyError naming any key the
     slate's candidate list doesn't hold, so a typo can't silently shrink a set."""
@@ -424,7 +455,9 @@ def deck_with_set(order: list[dict], slate_id: str, keys: list[str], *, size: in
 
 
 #: Plain-English refusal when today's 7:15 AM PT Discover slate has not landed yet (#11937).
-MORNING_NOT_READY_DETAIL = "This morning's cards are not ready yet. They arrive at 7:15 AM."
+MORNING_NOT_READY_DETAIL = (
+    "This morning's cards are not ready yet. They arrive at 7:15 AM."
+)
 
 
 def _captured_today_pt(captured_at: Any, *, now: datetime | None = None) -> bool:
@@ -485,29 +518,45 @@ async def get_grade_deck(
     }
     if not slate:
         items, left_out = drawn_only(opening_cards(row))
-        return {**out, "mode": "opening", "items": items, "left_out_no_drawing": left_out}
+        return {
+            **out,
+            "mode": "opening",
+            "items": items,
+            "left_out_no_drawing": left_out,
+        }
     order = candidate_order(row)
     name = " ".join((grader or "").split())
     graded: set[str] = set()
     if name:
-        rows = (await db.execute(
-            select(RankingGrade).where(
-                RankingGrade.slate_id == row["slate_id"],
-                RankingGrade.surface == row["surface"],
-                RankingGrade.grader == name,
+        rows = (
+            (
+                await db.execute(
+                    select(RankingGrade).where(
+                        RankingGrade.slate_id == row["slate_id"],
+                        RankingGrade.surface == row["surface"],
+                        RankingGrade.grader == name,
+                    )
+                )
             )
-        )).scalars().all()
+            .scalars()
+            .all()
+        )
         graded = {r.item_key for r in rows}
     if set_name:
         keys = load_extra_sets().get(row["slate_id"], {}).get(set_name)
         if keys is None and set_name in _frozen_pair_rankers():
             keys = _resolve_pair_keys(row, set_name)
         if keys is None:
-            raise HTTPException(status_code=404, detail=f"no set {set_name!r} for this slate")
+            raise HTTPException(
+                status_code=404, detail=f"no set {set_name!r} for this slate"
+            )
         try:
             full = deck_with_set(order, row["slate_id"], list(keys), size=size)
         except KeyError as exc:
-            raise HTTPException(status_code=422, detail=f"set lists cards not on this slate: {exc.args[0]}")
+            raise HTTPException(
+                status_code=422,
+                detail=f"set lists cards not on this slate: {exc.args[0]}",
+            )
         items, left_out = drawn_only([c for c in full if c["item_key"] not in graded])
         # No per-card flag: the grader must not be able to tell set cards apart.
         return {
@@ -523,7 +572,9 @@ async def get_grade_deck(
         **out,
         "mode": "spread",
         "candidates": len(order),
-        "already_graded": len(graded & {c["item_key"] for c in spread_deck(order, size=size)}),
+        "already_graded": len(
+            graded & {c["item_key"] for c in spread_deck(order, size=size)}
+        ),
         "left_out_no_drawing": left_out,
         "items": items,
     }
@@ -550,7 +601,9 @@ async def post_grade(
 ) -> dict:
     _check_admin_secret(secret, request=request)
     if body.surface == "label_search":
-        raise HTTPException(status_code=403, detail="Use /search-eval/grade for label_search")
+        raise HTTPException(
+            status_code=403, detail="Use /search-eval/grade for label_search"
+        )
     if not ranking_snapshots_enabled():
         raise HTTPException(status_code=409, detail="RANKING_SNAPSHOTS is off")
     if body.grade not in GRADES:
@@ -562,10 +615,18 @@ async def post_grade(
     if slate["slate_id"] != body.slate_id:
         raise HTTPException(status_code=404, detail="no such slate")
     order = candidate_order(slate)
-    if body.position > len(order) or order[body.position - 1]["item_key"] != body.item_key:
-        raise HTTPException(status_code=422, detail="that card is not at that position in the slate")
+    if (
+        body.position > len(order)
+        or order[body.position - 1]["item_key"] != body.item_key
+    ):
+        raise HTTPException(
+            status_code=422, detail="that card is not at that position in the slate"
+        )
     if not has_drawing(order[body.position - 1]["card"]):
-        raise HTTPException(status_code=422, detail="that card has no stored drawing, so it can't be graded")
+        raise HTTPException(
+            status_code=422,
+            detail="that card has no stored drawing, so it can't be graded",
+        )
     db.add(
         RankingGrade(
             slate_id=body.slate_id,
@@ -593,13 +654,19 @@ def _decode_grade_row(
     grade_out = (
         _DB_TO_GROUPING_GRADE.get(raw_grade, raw_grade)
         if r.surface == SURFACE_GROUPING
-        else _DB_TO_PAIR_PICK.get(raw_grade, raw_grade)
-        if r.surface == "pair"
-        else _DB_TO_GAME_NUGGET_GRADE.get(raw_grade, raw_grade)
-        if r.surface == SURFACE_GAME_NUGGETS
-        else decode_label_grade(r.surface, raw_grade, item_kind=item_kind)
-        if r.surface in LABEL_SURFACES
-        else raw_grade
+        else (
+            _DB_TO_PAIR_PICK.get(raw_grade, raw_grade)
+            if r.surface == "pair"
+            else (
+                _DB_TO_GAME_NUGGET_GRADE.get(raw_grade, raw_grade)
+                if r.surface == SURFACE_GAME_NUGGETS
+                else (
+                    decode_label_grade(r.surface, raw_grade, item_kind=item_kind)
+                    if r.surface in LABEL_SURFACES
+                    else raw_grade
+                )
+            )
+        )
     )
     return {
         "slate_id": r.slate_id,
@@ -663,13 +730,17 @@ def grades_for_label_scoring(
 
 def family_tally(grades: list[dict], now: datetime) -> list[dict]:
     """Per grader, the cards they graded since local midnight (Pacific)."""
-    midnight = now.astimezone(TALLY_TZ).replace(hour=0, minute=0, second=0, microsecond=0)
+    midnight = now.astimezone(TALLY_TZ).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
     counts: dict[str, dict] = {}
     for g in grades:
         at = datetime.fromisoformat(g["graded_at"]) if g["graded_at"] else None
         if at is None or at < midnight:
             continue
-        entry = counts.setdefault(g["grader"], {"grader": g["grader"], "kid": not g["expert"], "today": 0})
+        entry = counts.setdefault(
+            g["grader"], {"grader": g["grader"], "kid": not g["expert"], "today": 0}
+        )
         entry["today"] += 1
     return sorted(counts.values(), key=lambda e: (-e["today"], e["grader"]))
 
@@ -696,7 +767,15 @@ async def get_grades(
         RankingGrade.surface != SURFACE_SCREENS,
         RankingGrade.surface != SURFACE_SCREENS_UNDONE,
         # #11996 (506: A): unified phone labeling rows stay on /label/* and never mix into /grade card tallies.
-        RankingGrade.surface.notin_((*LABEL_SURFACES, cu_inbox_types.SURFACE, cu_inbox_types.PASS, cu_inbox_types.PLAYED_UP, cu_inbox_types.PLAYED_DOWN)),
+        RankingGrade.surface.notin_(
+            (
+                *LABEL_SURFACES,
+                cu_inbox_types.SURFACE,
+                cu_inbox_types.PASS,
+                cu_inbox_types.PLAYED_UP,
+                cu_inbox_types.PLAYED_DOWN,
+            )
+        ),
         RankingGrade.surface != "label_search",
     )
     if slate_id:
@@ -742,8 +821,14 @@ _DB_TO_GROUPING_GRADE: dict[str, str] = {
 _KID_PSEUDONYM_RE = re.compile(r"^kid[1-4]$", re.IGNORECASE)
 
 _GROUPING_CANDIDATES_PATHS: tuple[Path, ...] = (
-    Path(__file__).resolve().parents[2] / "data" / "discover" / "grouping-candidates-2026-11.json",
-    Path(__file__).resolve().parents[3] / "docs" / "discover" / "grouping-candidates-2026-11.json",
+    Path(__file__).resolve().parents[2]
+    / "data"
+    / "discover"
+    / "grouping-candidates-2026-11.json",
+    Path(__file__).resolve().parents[3]
+    / "docs"
+    / "discover"
+    / "grouping-candidates-2026-11.json",
 )
 
 
@@ -770,7 +855,10 @@ def select_best_single_member(family: Mapping[str, Any]) -> dict[str, Any]:
     quotes = family.get("quotes") if isinstance(family.get("quotes"), Mapping) else {}
     quote_by_id: dict[int, str] = {}
     if isinstance(quotes, Mapping):
-        for id_key, q_key in (("market_a_id", "market_a_quote"), ("market_b_id", "market_b_quote")):
+        for id_key, q_key in (
+            ("market_a_id", "market_a_quote"),
+            ("market_b_id", "market_b_quote"),
+        ):
             mid = quotes.get(id_key)
             q = quotes.get(q_key)
             if isinstance(mid, int) and isinstance(q, str) and q.strip():
@@ -812,15 +900,22 @@ def select_best_single_member(family: Mapping[str, Any]) -> dict[str, Any]:
         "yes_probability": prob,
         "rendered_percent": pct,
         "resolution_date": best.get("resolution_date"),
-        "rule_quote": quote_by_id.get(mid) or str(quotes.get("market_a_quote") or best.get("name") or ""),
+        "rule_quote": quote_by_id.get(mid)
+        or str(quotes.get("market_a_quote") or best.get("name") or ""),
     }
 
 
-def _extract_member_preview_price(m: Mapping[str, Any]) -> tuple[float | None, str | None]:
+def _extract_member_preview_price(
+    m: Mapping[str, Any],
+) -> tuple[float | None, str | None]:
     """Return ``(probability, outcome_label)`` from ``yes_probability`` or multi-outcome ``outcomes`` (#12500)."""
     raw_p = m.get("yes_probability")
     raw_lbl = str(m.get("outcome_label") or "").strip() or None
-    if isinstance(raw_p, (int, float)) and not isinstance(raw_p, bool) and math.isfinite(float(raw_p)):
+    if (
+        isinstance(raw_p, (int, float))
+        and not isinstance(raw_p, bool)
+        and math.isfinite(float(raw_p))
+    ):
         return float(raw_p), raw_lbl
     outs = m.get("outcomes") or m.get("top_outcomes") or ()
     best_p: float | None = None
@@ -832,7 +927,11 @@ def _extract_member_preview_price(m: Mapping[str, Any]) -> tuple[float | None, s
         if oname.lower() == "no":
             continue
         p = o.get("probability") if "probability" in o else o.get("current_probability")
-        if isinstance(p, (int, float)) and not isinstance(p, bool) and math.isfinite(float(p)):
+        if (
+            isinstance(p, (int, float))
+            and not isinstance(p, bool)
+            and math.isfinite(float(p))
+        ):
             fp = float(p)
             if best_p is None or fp > best_p:
                 best_p = fp
@@ -852,11 +951,17 @@ def _clean_family_preview_title(family: Mapping[str, Any], raw_title: str) -> st
     t_key = str(family.get("template_key") or "")
     cat = str(family.get("category") or "other")
     subjects = [str(m.get("subject") or "") for m in members if m.get("subject")]
-    defn = family.get("proposed_definition") if isinstance(family.get("proposed_definition"), Mapping) else {}
+    defn = (
+        family.get("proposed_definition")
+        if isinstance(family.get("proposed_definition"), Mapping)
+        else {}
+    )
     rule = defn.get("rule") if isinstance(defn.get("rule"), Mapping) else {}
     unit = str(rule.get("subject_unit") or _infer_subject_unit(cat, t_key, subjects))
 
-    if raw_title and verify_heading_from_market_words(raw_title, members, subject_unit=unit):
+    if raw_title and verify_heading_from_market_words(
+        raw_title, members, subject_unit=unit
+    ):
         return raw_title
     sample_titles = [str(m.get("name") or "") for m in members if m.get("name")]
     if t_key and sample_titles:
@@ -870,8 +975,14 @@ def _build_proposed_card_preview(family: Mapping[str, Any]) -> dict[str, Any]:
     from app.utils.sibling_family import _clean_subject_display
 
     words = family.get("card_words_390px")
-    defn = family.get("proposed_definition") if isinstance(family.get("proposed_definition"), Mapping) else {}
-    relations = list(defn.get("relations") or ["same_measure", "same_window", "sibling"])
+    defn = (
+        family.get("proposed_definition")
+        if isinstance(family.get("proposed_definition"), Mapping)
+        else {}
+    )
+    relations = list(
+        defn.get("relations") or ["same_measure", "same_window", "sibling"]
+    )
     level = str(defn.get("level") or "member")
 
     if isinstance(words, Mapping) and words.get("rows"):
@@ -881,8 +992,13 @@ def _build_proposed_card_preview(family: Mapping[str, Any]) -> dict[str, Any]:
             if not isinstance(r, Mapping):
                 continue
             r_copy = dict(r)
-            r_copy["label"] = _clean_subject_display(str(r.get("label") or ""), strip_state_suffix=False)
-            if not isinstance(r_copy.get("market_id"), int) or int(r_copy.get("market_id") or 0) <= 0:
+            r_copy["label"] = _clean_subject_display(
+                str(r.get("label") or ""), strip_state_suffix=False
+            )
+            if (
+                not isinstance(r_copy.get("market_id"), int)
+                or int(r_copy.get("market_id") or 0) <= 0
+            ):
                 r_copy["market_id"] = idx_r
             val_str = str(r_copy.get("value") or "").strip()
             if r_copy.get("probability") is None and val_str.endswith("%"):
@@ -894,12 +1010,18 @@ def _build_proposed_card_preview(family: Mapping[str, Any]) -> dict[str, Any]:
                     pass
             cleaned_rows.append(r_copy)
         return {
-            "kicker": str(words.get("kicker") or defn.get("kicker") or "SIBLING FAMILY"),
+            "kicker": str(
+                words.get("kicker") or defn.get("kicker") or "SIBLING FAMILY"
+            ),
             "tag": str(words.get("tag") or defn.get("tag") or "DISCOVER"),
             "title": _clean_family_preview_title(family, raw_title),
             "rows": cleaned_rows,
             "count_line": str(words.get("count_line") or ""),
-            "footer": str(words.get("footer") or defn.get("footer") or "Each row is its own market. They don't add up to 100%."),
+            "footer": str(
+                words.get("footer")
+                or defn.get("footer")
+                or "Each row is its own market. They don't add up to 100%."
+            ),
             "relations": relations,
             "level": level,
         }
@@ -915,22 +1037,36 @@ def _build_proposed_card_preview(family: Mapping[str, Any]) -> dict[str, Any]:
     ]
     ordered = sorted(
         priced_pairs,
-        key=lambda item: (-float(item[1]), str(item[0].get("subject") or ""), int(item[0].get("id") or 0)),
+        key=lambda item: (
+            -float(item[1]),
+            str(item[0].get("subject") or ""),
+            int(item[0].get("id") or 0),
+        ),
     )
     source_rows = ordered if ordered else [(m, None, None) for m in members[:5]]
 
     rows = []
     seen_labels: set[str] = set()
     for idx_m, (m, p, o_lbl) in enumerate(source_rows, start=1):
-        raw_subj = _clean_subject_display(str(m.get("subject") or "").strip(), strip_state_suffix=False)
+        raw_subj = _clean_subject_display(
+            str(m.get("subject") or "").strip(), strip_state_suffix=False
+        )
         raw_name = str(m.get("name") or "").strip()
         # If extracted subject is a bare number (e.g. "5" or "#1") that duplicates across members, disambiguate with market name.
         is_bare_number = raw_subj.lstrip("#").isdigit()
-        label = raw_name if (not raw_subj or is_bare_number or raw_subj.lower() in seen_labels) else raw_subj
+        label = (
+            raw_name
+            if (not raw_subj or is_bare_number or raw_subj.lower() in seen_labels)
+            else raw_subj
+        )
         if o_lbl and o_lbl.lower() not in label.lower():
             label = f"{label} ({o_lbl})"
         seen_labels.add(label.lower())
-        is_valid_prob = isinstance(p, (int, float)) and not isinstance(p, bool) and math.isfinite(float(p))
+        is_valid_prob = (
+            isinstance(p, (int, float))
+            and not isinstance(p, bool)
+            and math.isfinite(float(p))
+        )
         pct_val = int(math.floor(float(p) * 100.0 + 0.5)) if is_valid_prob else None
         val = f"{pct_val}%" if pct_val is not None else "Unpriced (refused)"
         mid = int(m.get("id") or 0) or idx_m
@@ -958,7 +1094,10 @@ def _build_proposed_card_preview(family: Mapping[str, Any]) -> dict[str, Any]:
         "title": _clean_family_preview_title(family, raw_title),
         "rows": rows,
         "count_line": count_line,
-        "footer": str(defn.get("footer") or "Each row is its own market. They don't add up to 100%."),
+        "footer": str(
+            defn.get("footer")
+            or "Each row is its own market. They don't add up to 100%."
+        ),
         "relations": relations,
         "level": level,
     }
@@ -981,12 +1120,13 @@ def _card_entry_to_deck_item(
             "value": f"{int(r.get('rendered_percent', math.floor(float(r['probability']) * 100.0 + 0.5)))}%",
             "market_id": int(r.get("market_id") or 0),
             "probability": round(float(r["probability"]), 4),
-            "rendered_percent": int(r.get("rendered_percent", math.floor(float(r["probability"]) * 100.0 + 0.5))),
-            **(
-                {"observed_at": str(r["observed_at"])}
-                if r.get("observed_at")
-                else {}
+            "rendered_percent": int(
+                r.get(
+                    "rendered_percent",
+                    math.floor(float(r["probability"]) * 100.0 + 0.5),
+                )
             ),
+            **({"observed_at": str(r["observed_at"])} if r.get("observed_at") else {}),
         }
         for r in raw_rows
     ]
@@ -1004,16 +1144,16 @@ def _card_entry_to_deck_item(
     subtitle_val = card.get("subtitle")
     selection_type_val = str(card.get("selection_type") or "top_5")
     graded_title_val = str(card.get("graded_title") or "").strip() or None
-    tag_val = "BUBBLE · 50%" if selection_type_val == "bubble_50" else sport_cat.split("_")[-1].upper()
+    tag_val = (
+        "BUBBLE · 50%"
+        if selection_type_val == "bubble_50"
+        else sport_cat.split("_")[-1].upper()
+    )
     return {
         "position": pos,
         "item_key": c_slug,
         "title": str(card.get("title") or c_slug),
-        **(
-            {"graded_title": graded_title_val}
-            if graded_title_val is not None
-            else {}
-        ),
+        **({"graded_title": graded_title_val} if graded_title_val is not None else {}),
         "source": first_source,
         "category": sport_cat,
         "template_key": str((card.get("selector") or {}).get("title_ilike") or ""),
@@ -1052,7 +1192,11 @@ def _card_entry_to_deck_item(
             "yes_probability": s_prob,
             "rendered_percent": s_pct,
             "resolution_date": None,
-            "rule_quote": f"{single.get('title') or ''} ({as_of_label})" if as_of_label else str(single.get("title") or ""),
+            "rule_quote": (
+                f"{single.get('title') or ''} ({as_of_label})"
+                if as_of_label
+                else str(single.get("title") or "")
+            ),
         },
     }
 
@@ -1151,7 +1295,9 @@ def _build_sibling_exam_test_deck_items(
 
     path = dataset_path or DEFAULT_EXAM_DATASET_PATH
     if not path.exists():
-        raise HTTPException(status_code=404, detail="sibling-family exam dataset not found")
+        raise HTTPException(
+            status_code=404, detail="sibling-family exam dataset not found"
+        )
     raw = json.loads(path.read_text(encoding="utf-8"))
     as_of_val = str(raw.get("as_of") or "2026-11-08")
     as_of_label = f"as of {as_of_val[:10]}" if as_of_val else ""
@@ -1166,7 +1312,9 @@ def _build_sibling_exam_test_deck_items(
         res = select_sibling_family(
             candidates,
             template=str(rule.get("template") or ""),
-            title_template=str(rule.get("title_template") or card.get("proposed_title") or ""),
+            title_template=str(
+                rule.get("title_template") or card.get("proposed_title") or ""
+            ),
             kicker_prefix=str(rule.get("kicker_prefix") or "SIBLING FAMILY"),
             kicker_include_date=bool(rule.get("kicker_include_date", True)),
             subject_unit=str(rule.get("subject_unit") or "members"),
@@ -1188,7 +1336,9 @@ def _build_sibling_exam_test_deck_items(
                 "value": f"{int(r.get('rendered_percent', round(float(r['probability']) * 100)))}%",
                 "market_id": int(r.get("market_id") or 0),
                 "probability": round(float(r["probability"]), 4),
-                "rendered_percent": int(r.get("rendered_percent", round(float(r["probability"]) * 100))),
+                "rendered_percent": int(
+                    r.get("rendered_percent", round(float(r["probability"]) * 100))
+                ),
             }
             for r in res.rows
         ]
@@ -1204,11 +1354,17 @@ def _build_sibling_exam_test_deck_items(
                     "id": mid,
                     "name": str(m.get("name") or ""),
                     "subject": row_label_by_id.get(mid) or str(m.get("name") or ""),
-                    "source": str(m.get("source") or card.get("source") or "polymarket"),
-                    "category": str(m.get("category") or card.get("category") or "other"),
+                    "source": str(
+                        m.get("source") or card.get("source") or "polymarket"
+                    ),
+                    "category": str(
+                        m.get("category") or card.get("category") or "other"
+                    ),
                     "yes_probability": p_val,
                     "resolution_date": m.get("resolution_date"),
-                    "rule_quote": str(m.get("rule_quote") or m.get("description") or ""),
+                    "rule_quote": str(
+                        m.get("rule_quote") or m.get("description") or ""
+                    ),
                 }
             )
         family_for_single = {
@@ -1351,9 +1507,7 @@ def load_grouping_grade_deck(
             )
         raw_nfl_sheet = json.loads(nfl_sheet_path.read_text(encoding="utf-8"))
         active_nfl_items = [
-            item
-            for item in raw_nfl_sheet.get("items", [])
-            if not item.get("retired")
+            item for item in raw_nfl_sheet.get("items", []) if not item.get("retired")
         ]
         return {
             **raw_nfl_sheet,
@@ -1367,7 +1521,9 @@ def load_grouping_grade_deck(
                 target_path = p
                 break
     if target_path is None or not target_path.exists():
-        raise HTTPException(status_code=404, detail="grouping candidates file not found")
+        raise HTTPException(
+            status_code=404, detail="grouping candidates file not found"
+        )
 
     raw = json.loads(target_path.read_text(encoding="utf-8"))
     generated_at = str(raw.get("generated_at") or "")
@@ -1389,7 +1545,9 @@ def load_grouping_grade_deck(
                 "source": str(fam.get("source") or ""),
                 "category": str(fam.get("category") or "other"),
                 "template_key": str(fam.get("template_key") or ""),
-                "member_count": int(fam.get("member_count") or len(fam.get("members") or [])),
+                "member_count": int(
+                    fam.get("member_count") or len(fam.get("members") or [])
+                ),
                 "kind_verdict": str(fam.get("kind_verdict") or "refuse"),
                 "refusal_reasons": list(fam.get("refusal_reasons") or []),
                 "trust_pass": bool(fam.get("trust_pass")),
@@ -1453,7 +1611,9 @@ def summarize_grouping_grades(grades: list[dict[str, Any]]) -> dict[str, Any]:
         if grade_val in ("amazing", "fine", "no"):
             entry[grade_val] += 1
 
-    graders_list = sorted(by_grader.values(), key=lambda e: (-int(e["count"]), str(e["grader"])))
+    graders_list = sorted(
+        by_grader.values(), key=lambda e: (-int(e["count"]), str(e["grader"]))
+    )
     return {
         "total_grades": len(grades),
         "distinct_graders": len(graders_list),
@@ -1482,15 +1642,25 @@ async def post_grouping_grade(
 ) -> dict:
     _check_admin_secret(secret, request=request)
     if body.grade not in GROUPING_GRADES:
-        raise HTTPException(status_code=422, detail=f"grade must be one of {GROUPING_GRADES}")
+        raise HTTPException(
+            status_code=422, detail=f"grade must be one of {GROUPING_GRADES}"
+        )
     stored_grader = normalize_grouping_grader(body.grader, kid=body.kid)
     if not stored_grader:
-        raise HTTPException(status_code=422, detail="grader needs a name or kid pseudonym")
+        raise HTTPException(
+            status_code=422, detail="grader needs a name or kid pseudonym"
+        )
 
     deck = load_grouping_grade_deck(slate_id=body.slate_id)
     items = deck["items"]
-    if body.position > len(items) or items[body.position - 1]["item_key"] != body.item_key:
-        raise HTTPException(status_code=422, detail="that proposed card is not at that position in the deck")
+    if (
+        body.position > len(items)
+        or items[body.position - 1]["item_key"] != body.item_key
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="that proposed card is not at that position in the deck",
+        )
 
     db.add(
         RankingGrade(
@@ -1564,8 +1734,6 @@ async def get_grouping_kind_proposals(
     return data
 
 
-
-
 # ── #11937 (171-A): the blind side-by-side ──────────────────────────────────
 #
 # For one slate, the served first ten and a candidate's first ten, side by side,
@@ -1583,18 +1751,22 @@ PAIR_SIZE = 10
 _PAIR_SIZES: dict[str, int] = {"p13645": 40}
 DEFAULT_MORNING_PAIR = "p3"
 MORNING_PAIR_PAUSED_ENV = "RANKING_MORNING_PAIR_PAUSED"
-MORNING_PAIR_PAUSED_DETAIL = (
-    "Nothing to grade right now. Grading is paused until the next candidate is declared."
-)
+MORNING_PAIR_PAUSED_DETAIL = "Nothing to grade right now. Grading is paused until the next candidate is declared."
 
 
 def is_morning_pair_paused() -> bool:
     """True by default until explicitly opened via RANKING_MORNING_PAIR_PAUSED=0 (#11937 / 277: A)."""
     raw = os.getenv(MORNING_PAIR_PAUSED_ENV, "true")
     return raw.strip().lower() not in ("0", "false", "no", "off")
+
+
 # Stored through ranking_grades' grade check (shareable/interesting/neither), as
 # the grouping grades are: what a pick MEANS, never which side it was on.
-_PAIR_TO_DB_GRADE: dict[str, str] = {"candidate": "shareable", "none": "interesting", "served": "neither"}
+_PAIR_TO_DB_GRADE: dict[str, str] = {
+    "candidate": "shareable",
+    "none": "interesting",
+    "served": "neither",
+}
 _DB_TO_PAIR_PICK: dict[str, str] = {v: k for k, v in _PAIR_TO_DB_GRADE.items()}
 
 
@@ -1647,17 +1819,23 @@ def _resolve_pair_keys(row: Mapping[str, Any], pair: str) -> list[str] | None:
 
 def _side_key() -> bytes:
     # Server-only: the grader never holds the admin token on the page.
-    return hashlib.sha256(f"{os.environ.get('ADMIN_TOKEN', '')}|pair-sides|11937".encode()).digest()
+    return hashlib.sha256(
+        f"{os.environ.get('ADMIN_TOKEN', '')}|pair-sides|11937".encode()
+    ).digest()
 
 
 def candidate_on_left(slate_id: str, pair: str) -> bool:
     """The random side for this slate and pair: fixed, so a reload shows the
     same sides, and unpredictable without the server's key."""
-    digest = hmac.new(_side_key(), f"{slate_id}|{pair}".encode(), hashlib.sha256).digest()
+    digest = hmac.new(
+        _side_key(), f"{slate_id}|{pair}".encode(), hashlib.sha256
+    ).digest()
     return digest[0] % 2 == 0
 
 
-def _pair_sides(row: Mapping[str, Any], keys: list[str]) -> tuple[list[dict], list[dict]]:
+def _pair_sides(
+    row: Mapping[str, Any], keys: list[str]
+) -> tuple[list[dict], list[dict]]:
     pair_size = max(PAIR_SIZE, len(keys))
     by_key = {c.get("item_key"): c for c in row.get("candidates") or ()}
     served = [by_key.get(k) for k in (row.get("served_order") or [])[:pair_size]]
@@ -1667,11 +1845,18 @@ def _pair_sides(row: Mapping[str, Any], keys: list[str]) -> tuple[list[dict], li
         or len(candidate) < pair_size
         or any(c is None for c in served + candidate)
     ):
-        raise HTTPException(status_code=422, detail="the pair names cards this slate doesn't hold")
+        raise HTTPException(
+            status_code=422, detail="the pair names cards this slate doesn't hold"
+        )
     if not all(has_drawing(c.get("card")) for c in served + candidate):
-        raise HTTPException(status_code=409, detail="a card in one of the two comparison lists has no stored drawing")
+        raise HTTPException(
+            status_code=409,
+            detail="a card in one of the two comparison lists has no stored drawing",
+        )
     # Only the drawing goes out: no positions, keys or scores that could tell a side.
-    return [{"card": c["card"]} for c in served], [{"card": c["card"]} for c in candidate]
+    return [{"card": c["card"]} for c in served], [
+        {"card": c["card"]} for c in candidate
+    ]
 
 
 @router.get("/pair")
@@ -1706,7 +1891,11 @@ async def get_pair(
     if keys is None:
         raise HTTPException(status_code=404, detail=f"no pair {pair!r} for this slate")
     served, candidate = _pair_sides(row, list(keys))
-    left, right = (candidate, served) if candidate_on_left(row["slate_id"], pair) else (served, candidate)
+    left, right = (
+        (candidate, served)
+        if candidate_on_left(row["slate_id"], pair)
+        else (served, candidate)
+    )
     return {
         "slate_id": row["slate_id"],
         "pair": pair,
@@ -1743,7 +1932,9 @@ async def post_pair_pick(
     if not ranking_snapshots_enabled():
         raise HTTPException(status_code=409, detail="RANKING_SNAPSHOTS is off")
     if body.choice not in PAIR_CHOICES:
-        raise HTTPException(status_code=422, detail=f"choice must be one of {PAIR_CHOICES}")
+        raise HTTPException(
+            status_code=422, detail=f"choice must be one of {PAIR_CHOICES}"
+        )
     grader = " ".join(body.grader.split())
     if not grader:
         raise HTTPException(status_code=422, detail="grader needs a name")
@@ -1756,21 +1947,29 @@ async def post_pair_pick(
             raise HTTPException(status_code=404, detail="no such pair for this slate")
     # The first saved pick stands: a pick made again after grading that morning's
     # deck is no longer blind.
-    earlier = (await db.execute(
-        select(RankingGrade).where(
-            RankingGrade.surface == SURFACE_PAIR,
-            RankingGrade.slate_id == body.slate_id,
-            RankingGrade.item_key == f"pair:{body.pair}",
-            RankingGrade.grader == grader,
+    earlier = (
+        (
+            await db.execute(
+                select(RankingGrade).where(
+                    RankingGrade.surface == SURFACE_PAIR,
+                    RankingGrade.slate_id == body.slate_id,
+                    RankingGrade.item_key == f"pair:{body.pair}",
+                    RankingGrade.grader == grader,
+                )
+            )
         )
-    )).scalars().all()
+        .scalars()
+        .all()
+    )
     if earlier:
         raise HTTPException(status_code=409, detail="already picked")
     if body.choice == "none":
         meaning = "none"
     else:
         left_is_candidate = candidate_on_left(body.slate_id, body.pair)
-        meaning = "candidate" if (body.choice == "left") == left_is_candidate else "served"
+        meaning = (
+            "candidate" if (body.choice == "left") == left_is_candidate else "served"
+        )
     db.add(
         RankingGrade(
             slate_id=body.slate_id,
@@ -1799,28 +1998,38 @@ async def get_pair_picks(
     they mean (candidate, served, none). For scoring; the page never calls it."""
     _check_admin_secret(secret, request=request)
     now = datetime.now(timezone.utc)
-    rows = (await db.execute(
-        select(RankingGrade).where(
-            RankingGrade.surface == SURFACE_PAIR,
-            RankingGrade.slate_id == slate_id,
-            RankingGrade.graded_at >= now - timedelta(days=days),
+    rows = (
+        (
+            await db.execute(
+                select(RankingGrade).where(
+                    RankingGrade.surface == SURFACE_PAIR,
+                    RankingGrade.slate_id == slate_id,
+                    RankingGrade.graded_at >= now - timedelta(days=days),
+                )
+            )
         )
-    )).scalars().all()
+        .scalars()
+        .all()
+    )
     first: dict[tuple, Any] = {}
     for r in sorted(rows, key=lambda r: (r.graded_at, r.id or 0)):
         first.setdefault((r.grader, r.item_key), r)  # the first pick stands
     picks = []
     for r in first.values():
         note = r.note or ""
-        opened = note.split("=", 1)[1] if note.startswith("opened_discover_today=") else None
-        picks.append({
-            "slate_id": r.slate_id,
-            "pair": str(r.item_key).removeprefix("pair:"),
-            "grader": r.grader,
-            "pick": _DB_TO_PAIR_PICK.get(str(r.grade), str(r.grade)),
-            "opened_discover_today": {"yes": True, "no": False}.get(opened),
-            "graded_at": r.graded_at.isoformat() if r.graded_at else None,
-        })
+        opened = (
+            note.split("=", 1)[1] if note.startswith("opened_discover_today=") else None
+        )
+        picks.append(
+            {
+                "slate_id": r.slate_id,
+                "pair": str(r.item_key).removeprefix("pair:"),
+                "grader": r.grader,
+                "pick": _DB_TO_PAIR_PICK.get(str(r.grade), str(r.grade)),
+                "opened_discover_today": {"yes": True, "no": False}.get(opened),
+                "graded_at": r.graded_at.isoformat() if r.graded_at else None,
+            }
+        )
     return {"slate_id": slate_id, "surface": SURFACE_PAIR, "picks": picks}
 
 
@@ -1840,7 +2049,9 @@ _SIZE_PAIR_TO_DB_GRADE: dict[str, str] = {
     "same": "interesting",
     "b": "neither",
 }
-_DB_TO_SIZE_PAIR_PICK: dict[str, str] = {v: k for k, v in _SIZE_PAIR_TO_DB_GRADE.items()}
+_DB_TO_SIZE_PAIR_PICK: dict[str, str] = {
+    v: k for k, v in _SIZE_PAIR_TO_DB_GRADE.items()
+}
 _CATCHALL_SPORT_LABELS: dict[str, str] = {
     "basketball": "Basketball",
     "americanfootball": "Football",
@@ -1877,7 +2088,9 @@ def load_size_pairs(path: Path | None = None) -> dict[str, Any]:
 
 def size_pair_a_on_left(slate_id: str, pair_id: str) -> bool:
     """Deterministic server-only left/right coin flip per slate + pair id."""
-    digest = hmac.new(_side_key(), f"size|{slate_id}|{pair_id}".encode(), hashlib.sha256).digest()
+    digest = hmac.new(
+        _side_key(), f"size|{slate_id}|{pair_id}".encode(), hashlib.sha256
+    ).digest()
     return digest[0] % 2 == 0
 
 
@@ -1885,7 +2098,9 @@ def _blind_size_subtitle(item: Mapping[str, Any]) -> str:
     """Catch-all keys (e.g. basketball_other) print only the sport name so mis-tags never bias the pick."""
     meta = item.get("meta") if isinstance(item.get("meta"), Mapping) else {}
     signals = item.get("signals") if isinstance(item.get("signals"), Mapping) else {}
-    sport_key = str(signals.get("sport_key") or meta.get("sport_key") or "").strip().lower()
+    sport_key = (
+        str(signals.get("sport_key") or meta.get("sport_key") or "").strip().lower()
+    )
     if sport_key.endswith("_other"):
         prefix = sport_key.removesuffix("_other")
         return _CATCHALL_SPORT_LABELS.get(prefix, prefix.replace("_", " ").title())
@@ -1927,14 +2142,18 @@ async def get_size_pairs(
     grader = _active_grader_from_request(request)
     if grader:
         rows = (
-            await db.execute(
-                select(RankingGrade).where(
-                    RankingGrade.surface == SURFACE_SIZE_PAIRS,
-                    RankingGrade.slate_id == slate,
-                    func.lower(RankingGrade.grader) == grader.lower(),
+            (
+                await db.execute(
+                    select(RankingGrade).where(
+                        RankingGrade.surface == SURFACE_SIZE_PAIRS,
+                        RankingGrade.slate_id == slate,
+                        func.lower(RankingGrade.grader) == grader.lower(),
+                    )
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         seen_ids: set[str] = set()
         for r in sorted(rows, key=lambda r: (_size_ts_key(r.graded_at), r.id or 0)):
             pid = str(r.item_key).removeprefix("size-pair:")
@@ -1995,7 +2214,9 @@ async def post_size_pair_pick(
     """Save a grader's blind size comparison choice into RankingGrade without migrations."""
     _check_admin_secret(secret, request=request)
     if body.choice not in SIZE_PAIR_CHOICES:
-        raise HTTPException(status_code=422, detail=f"choice must be one of {SIZE_PAIR_CHOICES}")
+        raise HTTPException(
+            status_code=422, detail=f"choice must be one of {SIZE_PAIR_CHOICES}"
+        )
     grader = " ".join(body.grader.split())
     if not grader:
         raise HTTPException(status_code=422, detail="grader needs a name")
@@ -2003,22 +2224,28 @@ async def post_size_pair_pick(
     data = load_size_pairs()
     pairs = data.get("pairs") if isinstance(data.get("pairs"), list) else []
     if not data or data.get("slate_id") != body.slate_id:
-        raise HTTPException(status_code=404, detail=f"no size-pairs slate {body.slate_id!r}")
+        raise HTTPException(
+            status_code=404, detail=f"no size-pairs slate {body.slate_id!r}"
+        )
     pair = next((p for p in pairs if str(p.get("id")) == body.pair_id), None)
     if pair is None:
         raise HTTPException(status_code=404, detail="no such pair for this slate")
 
     item_key = f"size-pair:{body.pair_id}"
     earlier = (
-        await db.execute(
-            select(RankingGrade).where(
-                RankingGrade.surface == SURFACE_SIZE_PAIRS,
-                RankingGrade.slate_id == body.slate_id,
-                RankingGrade.item_key == item_key,
-                func.lower(RankingGrade.grader) == grader.lower(),
+        (
+            await db.execute(
+                select(RankingGrade).where(
+                    RankingGrade.surface == SURFACE_SIZE_PAIRS,
+                    RankingGrade.slate_id == body.slate_id,
+                    RankingGrade.item_key == item_key,
+                    func.lower(RankingGrade.grader) == grader.lower(),
+                )
             )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     if earlier:
         raise HTTPException(status_code=409, detail="already picked")
 
@@ -2059,19 +2286,25 @@ async def undo_last_size_pair_pick(
     data = load_size_pairs()
     pairs = data.get("pairs") if isinstance(data.get("pairs"), list) else []
     if not data or data.get("slate_id") != body.slate_id:
-        raise HTTPException(status_code=404, detail=f"no size-pairs slate {body.slate_id!r}")
+        raise HTTPException(
+            status_code=404, detail=f"no size-pairs slate {body.slate_id!r}"
+        )
     if not any(str(p.get("id")) == body.pair_id for p in pairs):
         raise HTTPException(status_code=404, detail="no such pair for this slate")
 
     rows = (
-        await db.execute(
-            select(RankingGrade).where(
-                RankingGrade.surface == SURFACE_SIZE_PAIRS,
-                RankingGrade.slate_id == body.slate_id,
-                func.lower(RankingGrade.grader) == grader.lower(),
+        (
+            await db.execute(
+                select(RankingGrade).where(
+                    RankingGrade.surface == SURFACE_SIZE_PAIRS,
+                    RankingGrade.slate_id == body.slate_id,
+                    func.lower(RankingGrade.grader) == grader.lower(),
+                )
             )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     if not rows:
         raise HTTPException(status_code=404, detail="no pick to undo")
     latest = max(rows, key=lambda r: (_size_ts_key(r.graded_at), r.id or 0))
@@ -2085,7 +2318,9 @@ async def undo_last_size_pair_pick(
     return {"status": "undone", "pair_id": body.pair_id}
 
 
-def _score_size_pair_pick(meaning: str, a_score: float, b_score: float) -> tuple[str, bool, float]:
+def _score_size_pair_pick(
+    meaning: str, a_score: float, b_score: float
+) -> tuple[str, bool, float]:
     """Score one blind pick: 'same' agrees within SIZE_PAIR_SAME_TOLERANCE points."""
     gap = round(abs(a_score - b_score), 1)
     expected = "a" if a_score > b_score else ("b" if b_score > a_score else "same")
@@ -2168,7 +2403,13 @@ async def get_size_pair_picks(
         g_name = str(r.grader)
         g_bucket = by_grader.setdefault(
             g_name,
-            {"graded_count": 0, "agree_count": 0, "disagree_count": 0, "same_count": 0, "passes": False},
+            {
+                "graded_count": 0,
+                "agree_count": 0,
+                "disagree_count": 0,
+                "same_count": 0,
+                "passes": False,
+            },
         )
         g_bucket["graded_count"] += 1
         if agrees:
@@ -2215,7 +2456,9 @@ async def get_size_pair_picks(
             "agree_count": agree_count,
             "disagree_count": graded_count - agree_count,
             "same_count": same_count,
-            "agreement_pct": round(agree_count * 100.0 / graded_count, 1) if graded_count else 0.0,
+            "agreement_pct": (
+                round(agree_count * 100.0 / graded_count, 1) if graded_count else 0.0
+            ),
             "passes": agree_count >= pass_threshold,
             "by_kind": by_kind,
             "by_grader": by_grader,
@@ -2238,7 +2481,11 @@ SURFACE_SCREENS = "screens"
 SURFACE_SCREENS_UNDONE = "screens_undone"
 SCREENS_PATH = Path(__file__).resolve().parents[1] / "data" / "screen_samples.json"
 SCREEN_GRADES = ("fun", "fine", "wall")
-_SCREEN_TO_DB_GRADE: dict[str, str] = {"fun": "shareable", "fine": "interesting", "wall": "neither"}
+_SCREEN_TO_DB_GRADE: dict[str, str] = {
+    "fun": "shareable",
+    "fine": "interesting",
+    "wall": "neither",
+}
 _DB_TO_SCREEN_GRADE: dict[str, str] = {v: k for k, v in _SCREEN_TO_DB_GRADE.items()}
 _WEEK_RE = re.compile(r"^[0-9]{4}-w[0-9]{2}$")
 
@@ -2255,8 +2502,13 @@ def load_screen_samples(path: Path | None = None) -> dict[str, list[dict]]:
     for week, entry in data.items():
         screens = entry.get("screens") if isinstance(entry, dict) else None
         if (
-            isinstance(week, str) and _WEEK_RE.match(week) and isinstance(screens, list)
-            and screens and all(isinstance(s, dict) and s.get("id") and s.get("image") for s in screens)
+            isinstance(week, str)
+            and _WEEK_RE.match(week)
+            and isinstance(screens, list)
+            and screens
+            and all(
+                isinstance(s, dict) and s.get("id") and s.get("image") for s in screens
+            )
         ):
             weeks[week] = screens
     return weeks
@@ -2283,7 +2535,9 @@ async def get_screens(
         raise HTTPException(status_code=404, detail=f"no screens for week {chosen!r}")
     return {
         "week": chosen,
-        "screens": [{"n": i, "image": s["image"]} for i, s in enumerate(screens, start=1)],
+        "screens": [
+            {"n": i, "image": s["image"]} for i, s in enumerate(screens, start=1)
+        ],
     }
 
 
@@ -2313,7 +2567,9 @@ async def post_screen_grade(
     if not ranking_snapshots_enabled():
         raise HTTPException(status_code=409, detail="RANKING_SNAPSHOTS is off")
     if body.grade not in SCREEN_GRADES:
-        raise HTTPException(status_code=422, detail=f"grade must be one of {SCREEN_GRADES}")
+        raise HTTPException(
+            status_code=422, detail=f"grade must be one of {SCREEN_GRADES}"
+        )
     grader = " ".join(body.grader.split())
     if not grader:
         raise HTTPException(status_code=422, detail="grader needs a name")
@@ -2321,14 +2577,20 @@ async def post_screen_grade(
     if screens is None or body.n > len(screens):
         raise HTTPException(status_code=404, detail="no such screen this week")
     screen_id = str(screens[body.n - 1]["id"])
-    earlier = (await db.execute(
-        select(RankingGrade).where(
-            RankingGrade.surface == SURFACE_SCREENS,
-            RankingGrade.slate_id == _screen_slate(body.week),
-            RankingGrade.item_key == f"screen:{screen_id}",
-            RankingGrade.grader == grader,
+    earlier = (
+        (
+            await db.execute(
+                select(RankingGrade).where(
+                    RankingGrade.surface == SURFACE_SCREENS,
+                    RankingGrade.slate_id == _screen_slate(body.week),
+                    RankingGrade.item_key == f"screen:{screen_id}",
+                    RankingGrade.grader == grader,
+                )
+            )
         )
-    )).scalars().all()
+        .scalars()
+        .all()
+    )
     if earlier:
         raise HTTPException(status_code=409, detail="already graded")
     db.add(
@@ -2368,13 +2630,19 @@ async def undo_last_screen_grade(
     if screens is None or body.n > len(screens):
         raise HTTPException(status_code=404, detail="no such screen this week")
     screen_id = str(screens[body.n - 1]["id"])
-    rows = (await db.execute(
-        select(RankingGrade).where(
-            RankingGrade.surface == SURFACE_SCREENS,
-            RankingGrade.slate_id == _screen_slate(body.week),
-            RankingGrade.grader == grader,
+    rows = (
+        (
+            await db.execute(
+                select(RankingGrade).where(
+                    RankingGrade.surface == SURFACE_SCREENS,
+                    RankingGrade.slate_id == _screen_slate(body.week),
+                    RankingGrade.grader == grader,
+                )
+            )
         )
-    )).scalars().all()
+        .scalars()
+        .all()
+    )
     if not rows:
         raise HTTPException(status_code=404, detail="no grade to undo")
     latest = max(rows, key=lambda r: (r.graded_at or datetime.min, r.id or 0))
@@ -2403,25 +2671,37 @@ async def get_screen_grades(
     screens = load_screen_samples().get(week)
     if screens is None:
         raise HTTPException(status_code=404, detail=f"no screens for week {week!r}")
-    rows = (await db.execute(
-        select(RankingGrade).where(
-            RankingGrade.surface == SURFACE_SCREENS,
-            RankingGrade.slate_id == _screen_slate(week),
+    rows = (
+        (
+            await db.execute(
+                select(RankingGrade).where(
+                    RankingGrade.surface == SURFACE_SCREENS,
+                    RankingGrade.slate_id == _screen_slate(week),
+                )
+            )
         )
-    )).scalars().all()
+        .scalars()
+        .all()
+    )
     first: dict[tuple, Any] = {}
     for r in sorted(rows, key=lambda r: (r.graded_at, r.id or 0)):
         first.setdefault((r.grader, r.item_key), r)
     out = []
     for i, s in enumerate(screens, start=1):
         key = f"screen:{s['id']}"
-        out.append({
-            "n": i,
-            "id": s["id"],
-            "page": s.get("page"),
-            "counts": s.get("counts") or {},
-            "grades": {g: _DB_TO_SCREEN_GRADE.get(r.grade, r.grade) for (g, k), r in first.items() if k == key},
-        })
+        out.append(
+            {
+                "n": i,
+                "id": s["id"],
+                "page": s.get("page"),
+                "counts": s.get("counts") or {},
+                "grades": {
+                    g: _DB_TO_SCREEN_GRADE.get(r.grade, r.grade)
+                    for (g, k), r in first.items()
+                    if k == key
+                },
+            }
+        )
     return {"week": week, "surface": SURFACE_SCREENS, "screens": out}
 
 
@@ -2480,21 +2760,23 @@ _GAME_NUGGETS_MIN_LINKED_MAJOR = 3
 _GAME_NUGGETS_QUALIFY_PER_LEAGUE = 10
 _GAME_NUGGETS_QUALIFY_POOL_CAP = 80
 _GAME_NUGGETS_DECK_CACHE_KEY_VERSION = "v3"
-_GAME_NUGGETS_MOMENT_TYPES = frozenset({
-    "half_total",
-    "quarter_total",
-    "inning_total",
-    "half_spread",
-    "quarter_spread",
-    "inning_spread",
-    "period_winner",
-    "half_winner",
-    "quarter_winner",
-    "inning_winner",
-    "segment_winner",
-    "first_scorer",
-    "overtime",
-})
+_GAME_NUGGETS_MOMENT_TYPES = frozenset(
+    {
+        "half_total",
+        "quarter_total",
+        "inning_total",
+        "half_spread",
+        "quarter_spread",
+        "inning_spread",
+        "period_winner",
+        "half_winner",
+        "quarter_winner",
+        "inning_winner",
+        "segment_winner",
+        "first_scorer",
+        "overtime",
+    }
+)
 _GAME_NUGGETS_MOMENT_TOKENS = (
     "1st quarter",
     "1st half",
@@ -2508,29 +2790,33 @@ _GAME_NUGGETS_MOMENT_TOKENS = (
     "go to ot",
 )
 
-_MAJOR_TIER_0_LEAGUES = frozenset({
-    "basketball_nba",
-    "americanfootball_nfl",
-    "americanfootball_ncaaf",
-    "basketball_ncaab",
-    "icehockey_nhl",
-    "baseball_mlb",
-    "soccer_epl",
-    "soccer_uefa_champs_league",
-})
-_MAJOR_TIER_1_LEAGUES = frozenset({
-    "basketball_wnba",
-    "basketball_wncaab",
-    "soccer_spain_la_liga",
-    "soccer_germany_bundesliga",
-    "soccer_italy_serie_a",
-    "soccer_france_ligue_one",
-    "soccer_usa_mls",
-    "soccer_uefa_europa_league",
-    "tennis_atp",
-    "tennis_wta",
-    "golf_pga",
-})
+_MAJOR_TIER_0_LEAGUES = frozenset(
+    {
+        "basketball_nba",
+        "americanfootball_nfl",
+        "americanfootball_ncaaf",
+        "basketball_ncaab",
+        "icehockey_nhl",
+        "baseball_mlb",
+        "soccer_epl",
+        "soccer_uefa_champs_league",
+    }
+)
+_MAJOR_TIER_1_LEAGUES = frozenset(
+    {
+        "basketball_wnba",
+        "basketball_wncaab",
+        "soccer_spain_la_liga",
+        "soccer_germany_bundesliga",
+        "soccer_italy_serie_a",
+        "soccer_france_ligue_one",
+        "soccer_usa_mls",
+        "soccer_uefa_europa_league",
+        "tennis_atp",
+        "tennis_wta",
+        "golf_pga",
+    }
+)
 
 
 def _league_coverage_tier(sport_key: str) -> int:
@@ -2592,7 +2878,11 @@ def _select_best_covered_qualified(
             -int(row.get("_total_items") or 0),
             -int(row.get("_linked_count") or 0),
             int(row.get("_major_tier") if row.get("_major_tier") is not None else 2),
-            float(row.get("_commence_ts") if row.get("_commence_ts") is not None else float("inf")),
+            float(
+                row.get("_commence_ts")
+                if row.get("_commence_ts") is not None
+                else float("inf")
+            ),
             int(row["event_id"]),
         ),
     )
@@ -2620,7 +2910,13 @@ def _select_eval_events(events: list[Event], *, limit: int) -> list[Event]:
 
 def _summarize_game_nugget_grades(rows: list[RankingGrade]) -> dict[str, Any]:
     latest_by_pair: dict[tuple[str, str], RankingGrade] = {}
-    for r in sorted(rows, key=lambda x: (x.graded_at or datetime.min.replace(tzinfo=timezone.utc), x.id or 0)):
+    for r in sorted(
+        rows,
+        key=lambda x: (
+            x.graded_at or datetime.min.replace(tzinfo=timezone.utc),
+            x.id or 0,
+        ),
+    ):
         latest_by_pair[(str(r.grader or "").lower(), str(r.item_key or ""))] = r
 
     yes_count = 0
@@ -2670,7 +2966,9 @@ _GAME_NUGGETS_WINNER_NOISE_RE = re.compile(
 )
 
 
-def _classify_market_to_nugget_kind(name: str, external_id: str | None = None) -> str | None:
+def _classify_market_to_nugget_kind(
+    name: str, external_id: str | None = None
+) -> str | None:
     """Map a game market title/ticker to one of the six nugget kinds (or None if skipped)."""
     from app.routes.events import _classify_game_market
 
@@ -2682,7 +2980,9 @@ def _classify_market_to_nugget_kind(name: str, external_id: str | None = None) -
     if mtype in ("team_total", "scoring_race"):
         return "teams"
     low = (name or "").lower()
-    if mtype in _GAME_NUGGETS_MOMENT_TYPES or any(tok in low for tok in _GAME_NUGGETS_MOMENT_TOKENS):
+    if mtype in _GAME_NUGGETS_MOMENT_TYPES or any(
+        tok in low for tok in _GAME_NUGGETS_MOMENT_TOKENS
+    ):
         return "moments"
     if mtype == "moneyline" or _GAME_NUGGETS_WINNER_NOISE_RE.search(name or ""):
         return None
@@ -2746,7 +3046,9 @@ async def get_game_nuggets_deck(
     slate_id = _game_nugget_slate_id(slate, now)
 
     use_redis = isinstance(db, AsyncSession)
-    cache_key = f"game_nuggets:deck:{_GAME_NUGGETS_DECK_CACHE_KEY_VERSION}:{slate_id}:{limit}"
+    cache_key = (
+        f"game_nuggets:deck:{_GAME_NUGGETS_DECK_CACHE_KEY_VERSION}:{slate_id}:{limit}"
+    )
     built_at: str | None = None
     deck_games_raw: list[dict[str, Any]] | None = None
     deck_truncated = False
@@ -2757,9 +3059,15 @@ async def get_game_nuggets_deck(
 
             cached_raw = get_redis_client(fast_fail=True).get(cache_key)
             if cached_raw:
-                cached_text = cached_raw.decode("utf-8") if isinstance(cached_raw, bytes) else str(cached_raw)
+                cached_text = (
+                    cached_raw.decode("utf-8")
+                    if isinstance(cached_raw, bytes)
+                    else str(cached_raw)
+                )
                 cached_obj = json.loads(cached_text)
-                if isinstance(cached_obj, dict) and isinstance(cached_obj.get("games"), list):
+                if isinstance(cached_obj, dict) and isinstance(
+                    cached_obj.get("games"), list
+                ):
                     built_at = cached_obj.get("built_at")
                     deck_games_raw = cached_obj["games"]
         except Exception:
@@ -2772,9 +3080,20 @@ async def get_game_nuggets_deck(
         async def _qualify_deck_candidates() -> None:
             nonlocal deck_truncated
             try:
-                bind = db.get_bind() if isinstance(db, AsyncSession) else getattr(db, "bind", None)
-                if getattr(getattr(bind, "dialect", None), "name", None) == "postgresql":
-                    await db.execute(text(f"SET LOCAL statement_timeout = {int(_GAME_NUGGETS_DECK_SQL_TIMEOUT_MS)}"))
+                bind = (
+                    db.get_bind()
+                    if isinstance(db, AsyncSession)
+                    else getattr(db, "bind", None)
+                )
+                if (
+                    getattr(getattr(bind, "dialect", None), "name", None)
+                    == "postgresql"
+                ):
+                    await db.execute(
+                        text(
+                            f"SET LOCAL statement_timeout = {int(_GAME_NUGGETS_DECK_SQL_TIMEOUT_MS)}"
+                        )
+                    )
             except Exception:
                 pass
 
@@ -2791,7 +3110,9 @@ async def get_game_nuggets_deck(
                         .order_by(Event.commence_time.asc(), Event.id.asc())
                         .limit(max(limit * 40, 800))
                     )
-                ).scalars().all()
+                )
+                .scalars()
+                .all()
             )
             if not candidate_events:
                 return
@@ -2801,7 +3122,11 @@ async def get_game_nuggets_deck(
                 FuturesMarket.status.is_(None),
             )
             linked_counts: dict[int, int] = {}
-            cand_ids = [int(ev.id) for ev in candidate_events if getattr(ev, "id", None) is not None]
+            cand_ids = [
+                int(ev.id)
+                for ev in candidate_events
+                if getattr(ev, "id", None) is not None
+            ]
             if cand_ids:
                 fm_rows = (
                     await db.execute(
@@ -2814,7 +3139,11 @@ async def get_game_nuggets_deck(
                     )
                 ).all()
                 for row in fm_rows:
-                    if (isinstance(row, (tuple, list)) or hasattr(row, "_fields")) and len(row) == 2 and row[0] is not None:
+                    if (
+                        (isinstance(row, (tuple, list)) or hasattr(row, "_fields"))
+                        and len(row) == 2
+                        and row[0] is not None
+                    ):
                         linked_counts[int(row[0])] = int(row[1] or 0)
 
             eligible_candidates = [
@@ -2824,7 +3153,9 @@ async def get_game_nuggets_deck(
                 >= (
                     _GAME_NUGGETS_MIN_LINKED_MAJOR
                     if _league_coverage_tier(
-                        ev.sport.key if getattr(ev, "sport", None) is not None else "unknown"
+                        ev.sport.key
+                        if getattr(ev, "sport", None) is not None
+                        else "unknown"
                     )
                     == 0
                     else _GAME_NUGGETS_MIN_LINKED_MARKETS
@@ -2843,14 +3174,22 @@ async def get_game_nuggets_deck(
             markets_by_event: dict[int, list[tuple[str, str | None]]] = {}
             mkt_rows = (
                 await db.execute(
-                    select(FuturesMarket.event_id, FuturesMarket.name, FuturesMarket.external_id).where(
+                    select(
+                        FuturesMarket.event_id,
+                        FuturesMarket.name,
+                        FuturesMarket.external_id,
+                    ).where(
                         FuturesMarket.event_id.in_(pool_ids),
                         active_market_filter,
                     )
                 )
             ).all()
             for row in mkt_rows:
-                if (isinstance(row, (tuple, list)) or hasattr(row, "_fields")) and len(row) >= 3 and row[0] is not None:
+                if (
+                    (isinstance(row, (tuple, list)) or hasattr(row, "_fields"))
+                    and len(row) >= 3
+                    and row[0] is not None
+                ):
                     markets_by_event.setdefault(int(row[0]), []).append(
                         (str(row[1] or ""), str(row[2]) if row[2] is not None else None)
                     )
@@ -2858,24 +3197,34 @@ async def get_game_nuggets_deck(
             tier0_categories = tuple(
                 sorted(
                     {
-                        SPORT_PREFIX_TO_LLM_CATEGORY.get(sk.split("_")[0], sk.split("_")[0])
+                        SPORT_PREFIX_TO_LLM_CATEGORY.get(
+                            sk.split("_")[0], sk.split("_")[0]
+                        )
                         for sk in _MAJOR_TIER_0_LEAGUES
                     }
                 )
             )
             stakes_cats_raw = (
-                await db.execute(
-                    select(FuturesMarket.llm_sport_category)
-                    .where(
-                        FuturesMarket.status == _GAME_NUGGETS_OPEN_STATUS,
-                        FuturesMarket.event_id.is_(None),
-                        FuturesMarket.llm_sport_category.in_(tier0_categories),
-                        FuturesMarket.market_tier.in_([1, 2, 3]),
+                (
+                    await db.execute(
+                        select(FuturesMarket.llm_sport_category)
+                        .where(
+                            FuturesMarket.status == _GAME_NUGGETS_OPEN_STATUS,
+                            FuturesMarket.event_id.is_(None),
+                            FuturesMarket.llm_sport_category.in_(tier0_categories),
+                            FuturesMarket.market_tier.in_([1, 2, 3]),
+                        )
+                        .distinct()
                     )
-                    .distinct()
                 )
-            ).scalars().all()
-            open_stakes_categories = {str(c).strip().lower() for c in stakes_cats_raw if isinstance(c, str) and c.strip()}
+                .scalars()
+                .all()
+            )
+            open_stakes_categories = {
+                str(c).strip().lower()
+                for c in stakes_cats_raw
+                if isinstance(c, str) and c.strip()
+            }
 
             for ev in eval_pool:
                 if (time.monotonic() - started) >= _GAME_NUGGETS_DECK_BUDGET_SECONDS:
@@ -2890,7 +3239,10 @@ async def get_game_nuggets_deck(
                     markets_by_event.get(eid, ()),
                     open_stakes_categories=open_stakes_categories,
                 )
-                if nugget_count < _GAME_NUGGETS_MIN_ITEMS or kind_count < _GAME_NUGGETS_MIN_KINDS:
+                if (
+                    nugget_count < _GAME_NUGGETS_MIN_ITEMS
+                    or kind_count < _GAME_NUGGETS_MIN_KINDS
+                ):
                     continue
                 ct = getattr(ev, "commence_time", None)
                 partial_qualified.append(
@@ -2907,7 +3259,9 @@ async def get_game_nuggets_deck(
                         "_total_items": total_items,
                         "_linked_count": linked,
                         "_major_tier": major_tier,
-                        "_commence_ts": ct.timestamp() if ct is not None else float("inf"),
+                        "_commence_ts": (
+                            ct.timestamp() if ct is not None else float("inf")
+                        ),
                     }
                 )
 
@@ -2919,7 +3273,10 @@ async def get_game_nuggets_deck(
         except (asyncio.TimeoutError, OperationalError, DBAPIError):
             deck_truncated = True
         except Exception as exc:
-            if "statement timeout" in str(exc).lower() or "querycanceled" in str(exc).lower():
+            if (
+                "statement timeout" in str(exc).lower()
+                or "querycanceled" in str(exc).lower()
+            ):
                 deck_truncated = True
             else:
                 raise
@@ -2953,19 +3310,21 @@ async def get_game_nuggets_deck(
                 pass
 
     grade_rows = (
-        await db.execute(
-            select(RankingGrade).where(
-                RankingGrade.surface == SURFACE_GAME_NUGGETS,
-                RankingGrade.slate_id == slate_id,
+        (
+            await db.execute(
+                select(RankingGrade).where(
+                    RankingGrade.surface == SURFACE_GAME_NUGGETS,
+                    RankingGrade.slate_id == slate_id,
+                )
             )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     summary = _summarize_game_nugget_grades(list(grade_rows))
     grader_header = request.headers.get("X-Grader-Name")
     active_grader = (
-        " ".join(urllib.parse.unquote(grader_header).split())
-        if grader_header
-        else None
+        " ".join(urllib.parse.unquote(grader_header).split()) if grader_header else None
     )
     graded_keys_by_event: dict[int, set[str]] = {}
     for g in summary["grades"]:
@@ -3017,19 +3376,21 @@ async def get_game_nuggets_for_event(
     payload = await build_event_nuggets(int(event_id), db, limit=limit, now=now)
 
     grade_rows = (
-        await db.execute(
-            select(RankingGrade).where(
-                RankingGrade.surface == SURFACE_GAME_NUGGETS,
-                RankingGrade.slate_id == slate_id,
+        (
+            await db.execute(
+                select(RankingGrade).where(
+                    RankingGrade.surface == SURFACE_GAME_NUGGETS,
+                    RankingGrade.slate_id == slate_id,
+                )
             )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     summary = _summarize_game_nugget_grades(list(grade_rows))
     grader_header = request.headers.get("X-Grader-Name")
     active_grader = (
-        " ".join(urllib.parse.unquote(grader_header).split())
-        if grader_header
-        else None
+        " ".join(urllib.parse.unquote(grader_header).split()) if grader_header else None
     )
     grades_by_key: dict[str, dict[str, Any]] = {}
     for g in summary["grades"]:
@@ -3066,7 +3427,9 @@ async def post_game_nugget_grade(
     _check_admin_secret(secret, request=request)
     grade_val = body.grade.strip().lower()
     if grade_val not in _GAME_NUGGET_GRADES:
-        raise HTTPException(status_code=422, detail=f"grade must be one of {_GAME_NUGGET_GRADES}")
+        raise HTTPException(
+            status_code=422, detail=f"grade must be one of {_GAME_NUGGET_GRADES}"
+        )
     grader = " ".join(body.grader.split())
     if not grader:
         raise HTTPException(status_code=422, detail="grader needs a name")
@@ -3102,13 +3465,17 @@ async def get_game_nugget_grades(
     now = datetime.now(timezone.utc)
     resolved_slate = _game_nugget_slate_id(slate_id, now)
     rows = (
-        await db.execute(
-            select(RankingGrade).where(
-                RankingGrade.surface == SURFACE_GAME_NUGGETS,
-                RankingGrade.slate_id == resolved_slate,
+        (
+            await db.execute(
+                select(RankingGrade).where(
+                    RankingGrade.surface == SURFACE_GAME_NUGGETS,
+                    RankingGrade.slate_id == resolved_slate,
+                )
             )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     summary = _summarize_game_nugget_grades(list(rows))
     return {
         "slate_id": resolved_slate,
@@ -3186,8 +3553,10 @@ async def _caller_allowed_categories(
 
 def _is_missing_slate_table_error(exc: Exception) -> bool:
     msg = str(exc).lower()
-    return "no such table" in msg or "undefinedtable" in msg or (
-        "does not exist" in msg and "ranking_slate_snapshots" in msg
+    return (
+        "no such table" in msg
+        or "undefinedtable" in msg
+        or ("does not exist" in msg and "ranking_slate_snapshots" in msg)
     )
 
 
@@ -3204,9 +3573,13 @@ _LABEL_OFFERED_DAYS_CACHE_MAX = 4
 # PYTEST_CURRENT_TEST unless a test explicitly enables `_LABEL_L1_CACHE_OVERRIDE`.
 # Slates are projected to the exact fields read by daily/flagged label builders
 # before caching and bounded by both entry count (32) and total bytes (8 MiB).
-_DISCOVER_SLATE_BY_ID_L1: OrderedDict[str, tuple[str, int, dict[str, Any]]] = OrderedDict()
+_DISCOVER_SLATE_BY_ID_L1: OrderedDict[str, tuple[str, int, dict[str, Any]]] = (
+    OrderedDict()
+)
 _OWNER_KEPT_CARDS_L1: OrderedDict[tuple[Any, ...], list[dict[str, Any]]] = OrderedDict()
-_GAME_CARDS_SPEC_L1: OrderedDict[tuple[Any, ...], tuple[float, dict[str, Any]]] = OrderedDict()
+_GAME_CARDS_SPEC_L1: OrderedDict[tuple[Any, ...], tuple[float, dict[str, Any]]] = (
+    OrderedDict()
+)
 _OFFERED_DAYS_L1: OrderedDict[tuple[Any, ...], set[str]] = OrderedDict()
 _LABEL_L1_CACHE_OVERRIDE: bool | None = None
 
@@ -3229,7 +3602,16 @@ def _slim_slate_candidate_for_label(cand: Any) -> Any:
     if not isinstance(cand, dict):
         return cand
     out: dict[str, Any] = {}
-    for key in ("item_key", "type", "headline", "title", "category", "date_line", "source", "probability"):
+    for key in (
+        "item_key",
+        "type",
+        "headline",
+        "title",
+        "category",
+        "date_line",
+        "source",
+        "probability",
+    ):
         if key in cand and cand[key] is not None:
             out[key] = cand[key]
     src_card = cand.get("card")
@@ -3257,10 +3639,21 @@ def _slim_slate_candidate_for_label(cand: Any) -> Any:
             if key in data and data[key] is not None:
                 d_out[key] = data[key]
         if kind == "futures":
-            for key in ("name", "llm_sport_category", "sport_name", "sport", "sources", "resolution_date"):
+            for key in (
+                "name",
+                "llm_sport_category",
+                "sport_name",
+                "sport",
+                "sources",
+                "resolution_date",
+            ):
                 if key in data and data[key] is not None:
                     d_out[key] = data[key]
-            raw_outcomes = data.get("top_outcomes") if data.get("top_outcomes") else data.get("outcomes")
+            raw_outcomes = (
+                data.get("top_outcomes")
+                if data.get("top_outcomes")
+                else data.get("outcomes")
+            )
             if isinstance(raw_outcomes, list):
                 out_key = "top_outcomes" if data.get("top_outcomes") else "outcomes"
                 d_out[out_key] = [
@@ -3348,7 +3741,9 @@ def _slim_slate_for_label_l1(slate: dict[str, Any]) -> dict[str, Any]:
         "captured_at": slate.get("captured_at"),
         "ranker_version": slate.get("ranker_version"),
         "served_order": list(slate.get("served_order") or ()),
-        "candidates": [_slim_slate_candidate_for_label(c) for c in (slate.get("candidates") or ())],
+        "candidates": [
+            _slim_slate_candidate_for_label(c) for c in (slate.get("candidates") or ())
+        ],
     }
 
 
@@ -3362,11 +3757,15 @@ def _l1_get_slate_by_id(row_id: str, cap_stamp: str) -> dict[str, Any] | None:
     return cached[2]
 
 
-def _l1_put_slate_by_id(row_id: str, cap_stamp: str, slate: dict[str, Any]) -> dict[str, Any]:
+def _l1_put_slate_by_id(
+    row_id: str, cap_stamp: str, slate: dict[str, Any]
+) -> dict[str, Any]:
     slim_slate = _slim_slate_for_label_l1(slate)
     if not _label_l1_cache_enabled():
         return slim_slate
-    entry_bytes = len(json.dumps(slim_slate, separators=(",", ":"), default=str).encode("utf-8"))
+    entry_bytes = len(
+        json.dumps(slim_slate, separators=(",", ":"), default=str).encode("utf-8")
+    )
     if entry_bytes > _LABEL_SLATE_CACHE_MAX_BYTES:
         _DISCOVER_SLATE_BY_ID_L1.pop(row_id, None)
         return slim_slate
@@ -3419,6 +3818,7 @@ async def _load_discover_slate_for_day(
     Returns ``(slate_dict_or_None, refused_as_stale)``. Raises HTTP 503 on database errors
     so outages never disguise themselves as an empty/missing slate.
     """
+
     def _finish(slate_obj: dict[str, Any] | None) -> tuple[dict[str, Any] | None, bool]:
         if slate_obj is None:
             return None, False
@@ -3467,22 +3867,32 @@ async def _load_discover_slate_for_day(
                 if cached is not None:
                     return cached
                 full_row = (
-                    await db.execute(
-                        select(RankingSlateSnapshot).where(RankingSlateSnapshot.id == meta[0])
+                    (
+                        await db.execute(
+                            select(RankingSlateSnapshot).where(
+                                RankingSlateSnapshot.id == meta[0]
+                            )
+                        )
                     )
-                ).scalars().first()
+                    .scalars()
+                    .first()
+                )
                 if full_row is None:
                     return None
                 slate_dict = _l1_put_slate_by_id(rid, rcap, slate_row_dict(full_row))
                 return slate_dict
 
             full_row = (
-                await db.execute(
-                    base_stmt.where(where_stmt)
-                    .order_by(RankingSlateSnapshot.captured_at.desc())
-                    .limit(1)
+                (
+                    await db.execute(
+                        base_stmt.where(where_stmt)
+                        .order_by(RankingSlateSnapshot.captured_at.desc())
+                        .limit(1)
+                    )
                 )
-            ).scalars().first()
+                .scalars()
+                .first()
+            )
             if full_row is None:
                 return None
             return slate_row_dict(full_row)
@@ -3528,14 +3938,18 @@ async def _prior_triage_answered_keys(
     if not clean_grader:
         return set()
     rows = (
-        await db.execute(
-            select(RankingGrade.item_key).where(
-                RankingGrade.surface == SURFACE_LABEL_TRIAGE,
-                RankingGrade.grader == clean_grader,
-                RankingGrade.slate_id != current_batch_id,
+        (
+            await db.execute(
+                select(RankingGrade.item_key).where(
+                    RankingGrade.surface == SURFACE_LABEL_TRIAGE,
+                    RankingGrade.grader == clean_grader,
+                    RankingGrade.slate_id != current_batch_id,
+                )
             )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     return {str(k) for k in rows if k}
 
 
@@ -3547,21 +3961,25 @@ async def _load_owner_kept_triage_cards(
     """Load real cards recently marked Keep by the owner for known-clean checks."""
     keep_grade = SURFACE_TO_DB_MAP[SURFACE_LABEL_TRIAGE]["keep"]
     kept_keys_rows = (
-        await db.execute(
-            select(RankingGrade.item_key)
-            .where(
-                RankingGrade.surface == SURFACE_LABEL_TRIAGE,
-                or_(
-                    RankingGrade.slate_id == "label-triage-v1",
-                    RankingGrade.slate_id.like(f"{DAILY_TRIAGE_PREFIX}%"),
-                ),
-                RankingGrade.expert.is_(True),
-                RankingGrade.grade == keep_grade,
+        (
+            await db.execute(
+                select(RankingGrade.item_key)
+                .where(
+                    RankingGrade.surface == SURFACE_LABEL_TRIAGE,
+                    or_(
+                        RankingGrade.slate_id == "label-triage-v1",
+                        RankingGrade.slate_id.like(f"{DAILY_TRIAGE_PREFIX}%"),
+                    ),
+                    RankingGrade.expert.is_(True),
+                    RankingGrade.grade == keep_grade,
+                )
+                .order_by(RankingGrade.graded_at.desc())
+                .limit(120)
             )
-            .order_by(RankingGrade.graded_at.desc())
-            .limit(120)
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     wanted_keys: list[str] = []
     seen_keys: set[str] = set()
     for raw_k in kept_keys_rows:
@@ -3597,12 +4015,16 @@ async def _load_owner_kept_triage_cards(
                     missing_ids.append(rid)
             if missing_ids:
                 fetched_rows = (
-                    await db.execute(
-                        select(RankingSlateSnapshot).where(
-                            RankingSlateSnapshot.id.in_(missing_ids)
+                    (
+                        await db.execute(
+                            select(RankingSlateSnapshot).where(
+                                RankingSlateSnapshot.id.in_(missing_ids)
+                            )
                         )
                     )
-                ).scalars().all()
+                    .scalars()
+                    .all()
+                )
                 for row in fetched_rows:
                     rid = str(row.id)
                     cap_stamp = _cap_stamp_str(row.captured_at)
@@ -3625,20 +4047,22 @@ async def _load_owner_kept_triage_cards(
                 return list(cached_kept)
         else:
             slate_rows = (
-                await db.execute(
-                    select(RankingSlateSnapshot)
-                    .where(RankingSlateSnapshot.surface == SURFACE_DISCOVER)
-                    .order_by(RankingSlateSnapshot.captured_at.desc())
-                    .limit(7)
+                (
+                    await db.execute(
+                        select(RankingSlateSnapshot)
+                        .where(RankingSlateSnapshot.surface == SURFACE_DISCOVER)
+                        .order_by(RankingSlateSnapshot.captured_at.desc())
+                        .limit(7)
+                    )
                 )
-            ).scalars().all()
+                .scalars()
+                .all()
+            )
             slates_ordered = []
             for idx, row in enumerate(slate_rows):
                 sdict = slate_row_dict(row)
                 slates_ordered.append(sdict)
-                _record_slate_in_request_cache(
-                    slate_cache, sdict, is_latest=(idx == 0)
-                )
+                _record_slate_in_request_cache(slate_cache, sdict, is_latest=(idx == 0))
     except (OperationalError, DBAPIError) as err:
         if _is_missing_slate_table_error(err):
             return []
@@ -3691,13 +4115,17 @@ async def _load_offered_days(db: AsyncSession, today_day: str) -> set[str] | Non
                 return set(cached_days)
 
         slate_ts_rows = (
-            await db.execute(
-                select(RankingSlateSnapshot.captured_at)
-                .where(RankingSlateSnapshot.surface == SURFACE_DISCOVER)
-                .order_by(RankingSlateSnapshot.captured_at.desc())
-                .limit(180)
+            (
+                await db.execute(
+                    select(RankingSlateSnapshot.captured_at)
+                    .where(RankingSlateSnapshot.surface == SURFACE_DISCOVER)
+                    .order_by(RankingSlateSnapshot.captured_at.desc())
+                    .limit(180)
+                )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         days = {
             slate_day_str({"captured_at": ts}, today_day)
             for ts in slate_ts_rows
@@ -3798,7 +4226,9 @@ async def _compute_helper_daily_streak(
             slate_cache=local_slate_cache,
         )
         if slate is None:
-            if day_str != today_day and (offered_days is None or day_str in offered_days):
+            if day_str != today_day and (
+                offered_days is None or day_str in offered_days
+            ):
                 break
             continue
         batch_id = daily_triage_batch_id(day_str)
@@ -3879,16 +4309,20 @@ async def _load_cached_game_cards_triage_spec(
     cache_key = (
         today_daily_date_str(),
         limit,
-        (int(ed_stamp[0] or 0), str(ed_stamp[1] or ""), _cap_stamp_str(ed_stamp[2]))
-        if ed_stamp is not None
-        else (0, "", ""),
         (
-            int(rodeo_stamp[0] or 0),
-            int(rodeo_stamp[1] or 0),
-            _cap_stamp_str(rodeo_stamp[2]),
-        )
-        if rodeo_stamp is not None
-        else (0, 0, ""),
+            (int(ed_stamp[0] or 0), str(ed_stamp[1] or ""), _cap_stamp_str(ed_stamp[2]))
+            if ed_stamp is not None
+            else (0, "", "")
+        ),
+        (
+            (
+                int(rodeo_stamp[0] or 0),
+                int(rodeo_stamp[1] or 0),
+                _cap_stamp_str(rodeo_stamp[2]),
+            )
+            if rodeo_stamp is not None
+            else (0, 0, "")
+        ),
         int(ratings_mtime),
     )
     now_mono = time.monotonic()
@@ -3948,7 +4382,9 @@ async def _resolve_label_batch_spec(
     if refused_stale:
         raise HTTPException(status_code=404, detail=STALE_SLATE_REFUSAL_MESSAGE)
     if slate is None:
-        raise HTTPException(status_code=404, detail="no Discover slate captured for that day")
+        raise HTTPException(
+            status_code=404, detail="no Discover slate captured for that day"
+        )
 
     prior_done = await _prior_triage_answered_keys(
         db, clean_grader, current_batch_id=batch_id
@@ -4024,7 +4460,10 @@ class LabelCatch(BaseModel):
 
 @router.post("/label/catch")
 async def accept_label_catch(
-    request: Request, response: Response, body: LabelCatch, db: AsyncSession = Depends(get_db_rw)
+    request: Request,
+    response: Response,
+    body: LabelCatch,
+    db: AsyncSession = Depends(get_db_rw),
 ) -> dict[str, str]:
     response.headers["Cache-Control"] = "private, no-store"
     return await cu_inbox_service.confirm_catch(db, _label_owner(request), body.receipt)
@@ -4032,10 +4471,15 @@ async def accept_label_catch(
 
 @router.post("/label/paid")
 async def record_label_payment(
-    request: Request, response: Response, body: LabelSettlement, db: AsyncSession = Depends(get_db_rw)
+    request: Request,
+    response: Response,
+    body: LabelSettlement,
+    db: AsyncSession = Depends(get_db_rw),
 ) -> dict[str, str]:
     response.headers["Cache-Control"] = "private, no-store"
-    return await cu_inbox_service.record_paid(db, _label_owner(request), body.settlement_id)
+    return await cu_inbox_service.record_paid(
+        db, _label_owner(request), body.settlement_id
+    )
 
 
 class UnifiedLabelAnswerIn(BaseModel):
@@ -4104,7 +4548,8 @@ def _add_finished_check_scores(
                 surface,
                 decode_label_grade(surface, r.grade, item_kind=kinds[r.item_key]),
                 item_kind=kinds[r.item_key],
-            ) != r.grade
+            )
+            != r.grade
             for r in scored
         ):
             continue
@@ -4179,7 +4624,9 @@ async def list_unified_label_batches(
     if (SURFACE_LABEL_TRIAGE, BATCH_GAME_CARDS_TRIAGE) in completed:
         excluded_game_keys = await load_excluded_game_card_item_keys(db)
         if excluded_game_keys:
-            completed[(SURFACE_LABEL_TRIAGE, BATCH_GAME_CARDS_TRIAGE)] -= excluded_game_keys
+            completed[
+                (SURFACE_LABEL_TRIAGE, BATCH_GAME_CARDS_TRIAGE)
+            ] -= excluded_game_keys
 
     slate_cache: dict[str, dict[str, Any] | None] = {}
     owner_kept_cards = await _load_owner_kept_triage_cards(db, slate_cache=slate_cache)
@@ -4333,21 +4780,29 @@ async def get_unified_label_batch(
     answered_map: dict[str, str] = {}
     if clean_grader:
         rows = (
-            await db.execute(
-                select(RankingGrade).where(
-                    RankingGrade.surface == spec["surface"],
-                    RankingGrade.slate_id == batch_id,
-                    RankingGrade.grader == clean_grader,
+            (
+                await db.execute(
+                    select(RankingGrade).where(
+                        RankingGrade.surface == spec["surface"],
+                        RankingGrade.slate_id == batch_id,
+                        RankingGrade.grader == clean_grader,
+                    )
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         if batch_id == BATCH_GAME_CARDS_TRIAGE and rows:
             excluded_game_keys = await load_excluded_game_card_item_keys(db)
             if excluded_game_keys:
-                rows = [r for r in rows if str(r.item_key or "") not in excluded_game_keys]
+                rows = [
+                    r for r in rows if str(r.item_key or "") not in excluded_game_keys
+                ]
         first_decoded = first_grades(rows, item_kinds_by_key=item_kinds)
         completed_keys = {str(r.item_key) for r in rows}
-        answered_map = {str(entry["item_key"]): str(entry["grade"]) for entry in first_decoded}
+        answered_map = {
+            str(entry["item_key"]): str(entry["grade"]) for entry in first_decoded
+        }
 
     payload = build_batch_payload(
         batch_id,
@@ -4381,7 +4836,9 @@ async def get_unified_label_batch(
     )
     resolved_summary = (
         await _helper_flagged_resolution_summary(
-            db, clean_grader, slate_cache=slate_cache,
+            db,
+            clean_grader,
+            slate_cache=slate_cache,
             personal=account_access_level(request) is not None,
             allowed_categories=allowed_categories,
         )
@@ -4449,7 +4906,9 @@ async def post_unified_label_answer(
     if item is None or (
         body.batch_id != BATCH_RODEO_IN_PLAY and item["position"] != body.position
     ):
-        raise HTTPException(status_code=422, detail="that item is not at that position in this batch")
+        raise HTTPException(
+            status_code=422, detail="that item is not at that position in this batch"
+        )
 
     item_kind = str(item.get("kind") or "")
     encoded_grade = encode_label_grade(surface, answer, item_kind=item_kind)
@@ -4485,14 +4944,18 @@ async def post_unified_label_answer(
         else None
     )
     grader_rows = (
-        await db.execute(
-            select(RankingGrade).where(
-                RankingGrade.surface == surface,
-                RankingGrade.slate_id == body.batch_id,
-                RankingGrade.grader == grader,
+        (
+            await db.execute(
+                select(RankingGrade).where(
+                    RankingGrade.surface == surface,
+                    RankingGrade.slate_id == body.batch_id,
+                    RankingGrade.grader == grader,
+                )
             )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     first_rows = first_grades(grader_rows, item_kinds_by_key=item_kinds)
     first_map = {str(entry["item_key"]): str(entry["grade"]) for entry in first_rows}
     first_answer = first_map.get(body.item_key, answer)
@@ -4551,7 +5014,9 @@ async def get_unified_label_summary(
     clean_grader = _resolve_label_grader(request, grader)
     allowed_categories = await _caller_allowed_categories(db, request)
     if batch_id.startswith(cu_inbox_types.PREFIX):
-        return await cu_inbox_service.detail(db, request, batch_id, allowed_categories, summary=True)
+        return await cu_inbox_service.detail(
+            db, request, batch_id, allowed_categories, summary=True
+        )
     slate_cache: dict[str, dict[str, Any] | None] = {}
     owner_kept_cards = await _load_owner_kept_triage_cards(db, slate_cache=slate_cache)
     spec, spec_override = await _resolve_label_batch_spec(
@@ -4567,13 +5032,17 @@ async def get_unified_label_summary(
     acct_level = account_access_level(request)
     include_all_labelers = acct_level is None or acct_level in ("admin", "owner")
     rows = (
-        await db.execute(
-            select(RankingGrade).where(
-                RankingGrade.surface == spec["surface"],
-                RankingGrade.slate_id == batch_id,
+        (
+            await db.execute(
+                select(RankingGrade).where(
+                    RankingGrade.surface == spec["surface"],
+                    RankingGrade.slate_id == batch_id,
+                )
             )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     if batch_id == BATCH_GAME_CARDS_TRIAGE and rows:
         excluded_game_keys = await load_excluded_game_card_item_keys(db)
         if excluded_game_keys:
@@ -4620,9 +5089,16 @@ async def get_unified_label_summary(
         if clean_grader
         else 0
     )
-    if acct_level is not None and clean_grader and spec["surface"] == SURFACE_LABEL_TRIAGE:
+    if (
+        acct_level is not None
+        and clean_grader
+        and spec["surface"] == SURFACE_LABEL_TRIAGE
+    ):
         flags = await _helper_flagged_resolution_summary(
-            db, clean_grader, slate_cache=slate_cache, personal=True,
+            db,
+            clean_grader,
+            slate_cache=slate_cache,
+            personal=True,
             allowed_categories=allowed_categories,
         )
         out["flagged_changes"] = flags.get("flagged_changes", [])
@@ -4662,7 +5138,11 @@ async def _build_daily_owner_result_specs(
             and str(r.grader).removeprefix("user:").isdigit()
         }
     )
-    cats_by_uid = await read_users_label_allowed_categories(db, grader_uids) if grader_uids else {}
+    cats_by_uid = (
+        await read_users_label_allowed_categories(db, grader_uids)
+        if grader_uids
+        else {}
+    )
 
     daily_specs: dict[str, dict[str, Any]] = {}
     daily_decoded: dict[str, list[Any]] = {}
@@ -4700,10 +5180,16 @@ async def _build_daily_owner_result_specs(
         known_real = {item["item_key"] for item in spec["real_items"]}
         if slate is not None and answered_keys - known_real:
             full_spec = build_daily_triage_spec(
-                slate, day_str=day_str, real_limit=500, owner_kept_cards=owner_kept_cards
+                slate,
+                day_str=day_str,
+                real_limit=500,
+                owner_kept_cards=owner_kept_cards,
             )
             for item in full_spec["real_items"]:
-                if item["item_key"] in answered_keys and item["item_key"] not in known_real:
+                if (
+                    item["item_key"] in answered_keys
+                    and item["item_key"] not in known_real
+                ):
                     spec["real_items"].append(item)
                     known_real.add(item["item_key"])
         # Drop un-answered synthetic grader=None checks once helpers/graders have recorded rows on this day.
@@ -4712,12 +5198,16 @@ async def _build_daily_owner_result_specs(
                 chk for chk in spec["planted_items"] if chk["item_key"] in answered_keys
             ]
             spec["known_clean_items"] = [
-                chk for chk in spec["known_clean_items"] if chk["item_key"] in answered_keys
+                chk
+                for chk in spec["known_clean_items"]
+                if chk["item_key"] in answered_keys
             ]
         known_planted = {item["item_key"] for item in spec["planted_items"]}
         known_clean = {item["item_key"] for item in spec["known_clean_items"]}
 
-        distinct_graders = sorted({str(entry.get("grader") or "") for entry in decoded if entry.get("grader")})
+        distinct_graders = sorted(
+            {str(entry.get("grader") or "") for entry in decoded if entry.get("grader")}
+        )
         for g in distinct_graders:
             g_cats = None
             if g.startswith("user:") and g.removeprefix("user:").isdigit():
@@ -4731,11 +5221,17 @@ async def _build_daily_owner_result_specs(
                 owner_kept_cards=owner_kept_cards,
             )
             for chk in g_spec.get("planted_items") or ():
-                if chk["item_key"] in answered_keys and chk["item_key"] not in known_planted:
+                if (
+                    chk["item_key"] in answered_keys
+                    and chk["item_key"] not in known_planted
+                ):
                     spec["planted_items"].append(dict(chk))
                     known_planted.add(chk["item_key"])
             for chk in g_spec.get("known_clean_items") or ():
-                if chk["item_key"] in answered_keys and chk["item_key"] not in known_clean:
+                if (
+                    chk["item_key"] in answered_keys
+                    and chk["item_key"] not in known_clean
+                ):
                     spec["known_clean_items"].append(dict(chk))
                     known_clean.add(chk["item_key"])
 
@@ -4775,11 +5271,17 @@ async def _load_user_display_labels(
     if user_ids:
         user_rows = (
             await db.execute(
-                select(User.id, User.display_name, User.email).where(User.id.in_(user_ids))
+                select(User.id, User.display_name, User.email).where(
+                    User.id.in_(user_ids)
+                )
             )
         ).all()
         for uid, display_name, email in user_rows:
-            clean_label = str(display_name or "").strip() or str(email or "").strip() or f"user:{uid}"
+            clean_label = (
+                str(display_name or "").strip()
+                or str(email or "").strip()
+                or f"user:{uid}"
+            )
             user_labels[f"user:{uid}"] = clean_label
     return user_labels
 
@@ -4827,18 +5329,24 @@ async def _helper_flagged_resolution_summary(
     if triage_rows is not None:
         recent_batch_set = set(recent_batch_ids)
         filtered_triage_rows = [
-            r for r in triage_rows if str(getattr(r, "slate_id", "") or "") in recent_batch_set
+            r
+            for r in triage_rows
+            if str(getattr(r, "slate_id", "") or "") in recent_batch_set
         ]
     else:
         filtered_triage_rows = (
-            await db.execute(
-                select(RankingGrade).where(
-                    RankingGrade.surface == SURFACE_LABEL_TRIAGE,
-                    RankingGrade.grader == clean_grader,
-                    RankingGrade.slate_id.in_(recent_batch_ids),
+            (
+                await db.execute(
+                    select(RankingGrade).where(
+                        RankingGrade.surface == SURFACE_LABEL_TRIAGE,
+                        RankingGrade.grader == clean_grader,
+                        RankingGrade.slate_id.in_(recent_batch_ids),
+                    )
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
     if not filtered_triage_rows:
         return empty
 
@@ -4922,7 +5430,11 @@ async def _build_daily_flagged_lists(
     latest_slate, _ = await _load_discover_slate_for_day(
         db, today_day, allow_fallback_within_48h=True, enforce_freshness=False
     )
-    latest_day = slate_day_str(latest_slate, today_day) if latest_slate is not None else today_day
+    latest_day = (
+        slate_day_str(latest_slate, today_day)
+        if latest_slate is not None
+        else today_day
+    )
 
     dated_batches: list[tuple[str, str]] = []
     for bid in daily_decoded:
@@ -5023,18 +5535,24 @@ async def get_unified_label_flagged_list(
         else _daily_triage_batch_ids_window(today_day, OWNER_FLAGGED_LOOKBACK_DAYS)
     )
     rows = (
-        await db.execute(
-            select(RankingGrade).where(
-                RankingGrade.surface == SURFACE_LABEL_TRIAGE,
-                RankingGrade.slate_id.in_(allowed_batch_ids),
+        (
+            await db.execute(
+                select(RankingGrade).where(
+                    RankingGrade.surface == SURFACE_LABEL_TRIAGE,
+                    RankingGrade.slate_id.in_(allowed_batch_ids),
+                )
             )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     daily_decoded, daily_specs = await _build_daily_owner_result_specs(db, rows)
     if is_owner:
         user_labels = await _load_user_display_labels(db, daily_decoded)
     else:
-        daily_decoded, user_labels = _anonymize_daily_decoded_for_readonly(daily_decoded)
+        daily_decoded, user_labels = _anonymize_daily_decoded_for_readonly(
+            daily_decoded
+        )
     flagged_lists = await _build_daily_flagged_lists(
         db,
         daily_decoded,
@@ -5074,10 +5592,14 @@ async def get_unified_label_results(
 
     require_owner_account(request)
     rows = (
-        await db.execute(
-            select(RankingGrade).where(RankingGrade.surface.in_(LABEL_SURFACES))
+        (
+            await db.execute(
+                select(RankingGrade).where(RankingGrade.surface.in_(LABEL_SURFACES))
+            )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
 
     grouped: dict[str, list[Any]] = {bid: [] for bid in UNIFIED_LABEL_BATCHES}
     for row in rows:
@@ -5112,19 +5634,25 @@ async def get_unified_label_results(
 
     extra_owner_specs: dict[str, Any] = dict(daily_specs or {})
     rodeo_in_play_spec = await load_rodeo_in_play_spec(db, include_grade_retired=True)
-    rodeo_in_play_rows = [r for r in rows if str(r.slate_id or "") == BATCH_RODEO_IN_PLAY]
+    rodeo_in_play_rows = [
+        r for r in rows if str(r.slate_id or "") == BATCH_RODEO_IN_PLAY
+    ]
     if rodeo_in_play_spec.get("real_items") or rodeo_in_play_rows:
         rows_by_batch[BATCH_RODEO_IN_PLAY] = grades_for_label_scoring(
             rodeo_in_play_rows, set(), item_kinds_by_key=None
         )
         extra_owner_specs[BATCH_RODEO_IN_PLAY] = rodeo_in_play_spec
     game_cards_spec = await _load_cached_game_cards_triage_spec(db)
-    game_card_rows = [r for r in rows if str(r.slate_id or "") == BATCH_GAME_CARDS_TRIAGE]
+    game_card_rows = [
+        r for r in rows if str(r.slate_id or "") == BATCH_GAME_CARDS_TRIAGE
+    ]
     if game_card_rows:
         excluded_game_keys = await load_excluded_game_card_item_keys(db)
         if excluded_game_keys:
             game_card_rows = [
-                r for r in game_card_rows if str(r.item_key or "") not in excluded_game_keys
+                r
+                for r in game_card_rows
+                if str(r.item_key or "") not in excluded_game_keys
             ]
     if game_cards_spec.get("real_items") or game_card_rows:
         rows_by_batch[BATCH_GAME_CARDS_TRIAGE] = grades_for_label_scoring(
@@ -5144,15 +5672,21 @@ async def get_unified_label_results(
     owner_answers_by_batch: dict[str, dict[str, str]] = {}
     if outside_single_keys:
         owner_users = (
-            await db.execute(
-                select(User).where(func.lower(User.access_level) == "owner")
+            (
+                await db.execute(
+                    select(User).where(func.lower(User.access_level) == "owner")
+                )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         owner_grader_names: set[str] = set()
         for owner_user in owner_users:
             if getattr(owner_user, "id", None) is not None:
                 owner_grader_names.add(f"user:{int(owner_user.id)}")
-            disp = " ".join(str(getattr(owner_user, "display_name", "") or "").split()).lower()
+            disp = " ".join(
+                str(getattr(owner_user, "display_name", "") or "").split()
+            ).lower()
             if disp:
                 owner_grader_names.add(disp)
                 owner_grader_names.add(disp.split()[0])
@@ -5160,16 +5694,20 @@ async def get_unified_label_results(
             owner_grader_names.add("owner")
 
         owner_rows = (
-            await db.execute(
-                select(RankingGrade).where(
-                    RankingGrade.surface == SURFACE_DISCOVER,
-                    RankingGrade.expert.is_(True),
-                    func.lower(RankingGrade.grader).in_(owner_grader_names),
-                    RankingGrade.slate_id.in_(set(expected_slate_by_key.values())),
-                    RankingGrade.item_key.in_(outside_single_keys),
+            (
+                await db.execute(
+                    select(RankingGrade).where(
+                        RankingGrade.surface == SURFACE_DISCOVER,
+                        RankingGrade.expert.is_(True),
+                        func.lower(RankingGrade.grader).in_(owner_grader_names),
+                        RankingGrade.slate_id.in_(set(expected_slate_by_key.values())),
+                        RankingGrade.item_key.in_(outside_single_keys),
+                    )
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         if owner_rows:
             owner_decoded = latest_grades(owner_rows)
             owner_map: dict[str, str] = {}
@@ -5178,7 +5716,9 @@ async def get_unified_label_results(
                 key=lambda e: str(e.get("graded_at") or ""),
             ):
                 item_key = str(entry["item_key"])
-                if str(entry.get("slate_id") or "") == expected_slate_by_key.get(item_key):
+                if str(entry.get("slate_id") or "") == expected_slate_by_key.get(
+                    item_key
+                ):
                     owner_map[item_key] = str(entry["grade"])
             if owner_map:
                 owner_answers_by_batch[BATCH_OUTSIDE_TEST_100] = owner_map
@@ -5233,13 +5773,17 @@ async def get_owner_search_eval_batch(
         return {"slate_id": SEARCH_EVAL_SLATE_ID, "total": 0, "graded": 0, "items": []}
 
     graded_rows = (
-        await db.execute(
-            select(RankingGrade).where(
-                RankingGrade.surface == SEARCH_EVAL_SURFACE,
-                RankingGrade.slate_id == SEARCH_EVAL_SLATE_ID,
+        (
+            await db.execute(
+                select(RankingGrade).where(
+                    RankingGrade.surface == SEARCH_EVAL_SURFACE,
+                    RankingGrade.slate_id == SEARCH_EVAL_SLATE_ID,
+                )
             )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     completed_keys = {str(r.item_key) for r in graded_rows}
     candidates = list(snap.candidates or [])
     items = [
@@ -5291,10 +5835,16 @@ async def submit_owner_search_eval_grade(
         raise HTTPException(status_code=404, detail="Unknown search eval item_key")
     if body.answer == "pick":
         if not body.chosen_card_id:
-            raise HTTPException(status_code=400, detail="chosen_card_id required when answer is pick")
-        valid_card_ids = {str(card.get("card_id")) for card in (item_entry.get("cards") or [])}
+            raise HTTPException(
+                status_code=400, detail="chosen_card_id required when answer is pick"
+            )
+        valid_card_ids = {
+            str(card.get("card_id")) for card in (item_entry.get("cards") or [])
+        }
         if body.chosen_card_id not in valid_card_ids:
-            raise HTTPException(status_code=400, detail="chosen_card_id not in item cards")
+            raise HTTPException(
+                status_code=400, detail="chosen_card_id not in item cards"
+            )
         chosen_id: str | None = body.chosen_card_id
     else:
         chosen_id = None
@@ -5324,7 +5874,12 @@ async def submit_owner_search_eval_grade(
     )
     db.add(row)
     await db.commit()
-    return {"ok": True, "item_key": body.item_key, "answer": body.answer, "chosen_card_id": chosen_id}
+    return {
+        "ok": True,
+        "item_key": body.item_key,
+        "answer": body.answer,
+        "chosen_card_id": chosen_id,
+    }
 
 
 @router.get("/search-eval/scores")
@@ -5354,20 +5909,28 @@ async def get_owner_search_eval_scores(
         )
     ).scalar_one_or_none()
     graded_rows = (
-        await db.execute(
-            select(RankingGrade).where(
-                RankingGrade.surface == SEARCH_EVAL_SURFACE,
-                RankingGrade.slate_id == SEARCH_EVAL_SLATE_ID,
+        (
+            await db.execute(
+                select(RankingGrade).where(
+                    RankingGrade.surface == SEARCH_EVAL_SURFACE,
+                    RankingGrade.slate_id == SEARCH_EVAL_SLATE_ID,
+                )
             )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     if snap is None:
         if graded_rows:
             raise HTTPException(
                 status_code=409,
                 detail="Search eval grades exist but snapshot is missing",
             )
-        return {"slate_id": SEARCH_EVAL_SLATE_ID, "per_group": {}, "weighted_headline": {}}
+        return {
+            "slate_id": SEARCH_EVAL_SLATE_ID,
+            "per_group": {},
+            "weighted_headline": {},
+        }
     decoded_grades: list[dict[str, Any]] = []
     for r in sorted(graded_rows, key=lambda x: x.id):
         answer = "unclear"
@@ -5476,7 +6039,10 @@ async def export_unified_label_answers_with_keys(
         bspec = get_batch_spec(sid) or {}
         item_kind = (
             outside_item_kinds.get(ikey)
-            if (r.surface == SURFACE_LABEL_OUTSIDE_100 or bspec.get("surface") == SURFACE_LABEL_OUTSIDE_100)
+            if (
+                r.surface == SURFACE_LABEL_OUTSIDE_100
+                or bspec.get("surface") == SURFACE_LABEL_OUTSIDE_100
+            )
             else None
         )
         entry: dict[str, Any] = {
@@ -5487,6 +6053,8 @@ async def export_unified_label_answers_with_keys(
             "time": r.graded_at.isoformat() if r.graded_at else None,
             "grader": str(r.grader or ""),
         }
+        if item_kind:
+            entry["kind"] = item_kind
         game_meta = _parse_game_card_answer_meta(sid, ikey)
         if game_meta is not None:
             entry.update(game_meta)
@@ -5498,5 +6066,3 @@ async def export_unified_label_answers_with_keys(
         "count": len(exported),
         "rows": exported,
     }
-
-
