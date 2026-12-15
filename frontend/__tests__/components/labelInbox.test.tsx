@@ -857,7 +857,8 @@ test("local progress is opt-in, personal only, and cannot record a payment or fa
     cache: "no-store", redirect: "error", credentials: "omit", referrerPolicy: "no-referrer",
   }));
   expect(host.textContent).toContain("4 of 5");
-  expect(host.textContent).toContain("Local practice only.");
+  expect(host.textContent).toContain("Practice on this device is unpaid. Your answers stay here.");
+  expect(host.textContent).not.toContain("Earnings");
   expect(host.textContent).not.toContain(helper.label);
   expect(host.textContent).not.toContain(payment);
   expect(host.textContent).not.toContain("Record as paid");
@@ -868,6 +869,17 @@ test("local progress is opt-in, personal only, and cannot record a payment or fa
   expect(host.textContent).toContain("Local progress unavailable.");
   expect(host.textContent).not.toContain("private error");
   expect(host.textContent).not.toContain("4 of 5");
+  expect(write).not.toHaveBeenCalled();
+});
+
+test("practice explains privacy and pay before opening progress and never shows a balance", async () => {
+  read.mockResolvedValueOnce({ batches: [meta] }).mockResolvedValueOnce({ personal: helper });
+  await act(async () => root.render(localPage(local)));
+  expect(host.textContent).toContain("Practice on this device is unpaid. Your answers stay here.");
+  await click("View local progress");
+  expect(host.textContent).toContain("4 of 5");
+  expect(host.textContent).not.toMatch(/Earnings|Unpaid balance|Since last payment|Record as paid/);
+  expect(host.textContent).not.toContain(payment);
   expect(write).not.toHaveBeenCalled();
 });
 

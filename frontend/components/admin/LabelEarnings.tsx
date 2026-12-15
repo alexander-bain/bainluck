@@ -133,7 +133,7 @@ export function OwnerBreakdown({ detail, hourly }: { detail: EarningDetail; hour
       <p className="text-sm font-semibold">Ready to record · {money(detail.ready)}</p>
       <p>Only completed days count toward a payment.</p>
       <p>{detail.counted} counted · {detail.unpaid_answers} unpaid · <Accuracy detail={detail} /></p>
-      {detail.pending_catches > 0 && <p>{detail.pending_catches} notes waiting for review</p>}
+      {detail.pending_catches > 0 && <p>{detail.pending_catches} {detail.pending_catches === 1 ? "note" : "notes"} waiting for review</p>}
       {Array.isArray(hourly) && hourly.length > 0 && (
         <details className="mt-1">
           <summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold">Earnings per hour by card type</summary>

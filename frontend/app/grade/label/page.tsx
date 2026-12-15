@@ -63,6 +63,7 @@ import {
   type UnifiedLabelSummaryResponse,
 } from "@/lib/ranking/unifiedLabelSession";
 import { useRetryNotice } from "@/lib/ranking/useRetryNotice";
+import { resolveWhoIsGrading } from "@/lib/ranking/whoIsGrading";
 
 type Stage = "intro" | "guide" | "examples" | "batch" | "summary";
 
@@ -115,8 +116,12 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const isAccountLabeler = mode === "account";
   const showEarnings = !local && isAccountLabeler && accessLevel === "labeler";
   const [earnings, setEarnings] = useState<EarningsView>();
-  const accountDisplayName =
-    (displayName || "").trim() || (email ? email.split("@")[0] : "") || "Helper";
+  const accountDisplayName = resolveWhoIsGrading({
+    mode: "account",
+    displayName,
+    email,
+    fallbackName: "Helper",
+  });
   const [batches, setBatches] = useState<UnifiedBatchSummaryOption[]>([]);
   const [selectedBatchId, setSelectedBatchId] = useState<string>("");
   const [batchDetail, setBatchDetail] = useState<UnifiedBatchDetailResponse | null>(null);
@@ -208,7 +213,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           secret,
           labelRequestInit(isAccountLabeler ? null : graderName),
         );
-        const available = local ? res.batches.filter((b) => b.batch_id.startsWith("label-cu-")) : res.batches;
+        const available = res.batches.filter((b) =>
+          b.total_items > 0 && (!local || b.batch_id.startsWith("label-cu-")),
+        );
         setBatches(available);
         setChanges(res.flagged_changes ?? []);
         setDailyStatusMessage(res.daily_status_message ?? null);
@@ -223,7 +230,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           const assigned = available.find((b) =>
             b.batch_id.startsWith("label-cu-") && b.completed_count < b.total_items,
           );
-          const standard = available.find((b) => b.total_items === 0 || b.completed_count < b.total_items);
+          const standard = available.find((b) => b.completed_count < b.total_items);
           return assigned?.batch_id ?? standard?.batch_id ?? available[0]?.batch_id ?? "";
         });
         setError(null);
@@ -319,9 +326,13 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     } catch {
       storedName = "";
     }
-    const probeName = isAccountLabeler
-      ? accountDisplayName
-      : normalizeLabelerName(storedName) || accountDisplayName;
+    const probeName = resolveWhoIsGrading({
+      mode,
+      displayName,
+      email,
+      storedName,
+      fallbackName: "Helper",
+    });
     void loadWaitingAdminGradingRows(secret, accessLevel, probeName).then((res) => {
       if (cancelled) return;
       setOtherGradingRows(res.rows);
@@ -331,7 +342,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     return () => {
       cancelled = true;
     };
-  }, [accessLevel, secret, isAccountLabeler, accountDisplayName]);
+  }, [accessLevel, secret, mode, displayName, email]);
 
   const loadSummary = useCallback(
     async (detail: UnifiedBatchDetailResponse, graderName: string) => {
@@ -428,6 +439,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         const guideKey = guideSeenStorageKey(detail.batch_id, cleanName);
         const alreadySawGuide = Boolean(guideSeenMap[guideKey] || (!local && readSeenGuideMap()[guideKey]));
         const hasPracticeExamples = Boolean(detail.examples && detail.examples.length > 0);
+        if (detail.total_items <= 0) {
+          setStage("intro");
+          setError("This set has no cards ready right now.");
+          return;
+        }
         if (targetStage === "batch" && detail.items.length === 0) {
           setStage("summary");
           await loadSummary(detail, cleanName);
@@ -648,7 +664,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     ? accountDisplayName
     : normalizeLabelerName(nameInput);
   const showOwnerResultsLink = accessLevel === "owner";
-  const selectedBatchMeta = batches.find((b) => b.batch_id === selectedBatchId) || batches[0] || null;
+  const selectedBatchMeta =
+    batches.find((b) => b.batch_id === selectedBatchId) || batches[0] || null;
   const updates = isAccountLabeler && !local && changes.length > 0
     ? <FlagUpdates changes={changes} /> : null;
   const directStart = selectedBatchMeta?.batch_id.startsWith("label-cu-") && selectedBatchMeta.example_count === 0;
@@ -679,16 +696,23 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     : null;
   if (stage === "intro") {
     const waitingBatches = batches.filter(
-      (b) => b.total_items === 0 || b.total_items - b.completed_count > 0,
+      (b) => b.total_items - b.completed_count > 0,
     );
     const finishedBatches = batches.filter(
-      (b) => b.total_items > 0 && b.total_items - b.completed_count <= 0,
+      (b) => b.total_items - b.completed_count <= 0,
+    );
+    const waitingOtherRows = otherGradingRows.filter(
+      (row) => row.remaining === null || row.remaining > 0,
+    );
+    const finishedOtherRows = otherGradingRows.filter(
+      (row) => row.remaining !== null && row.remaining <= 0,
     );
     const hasWaitingSearches = searchRemaining !== null && searchRemaining > 0;
     const hasFinishedSearches = searchRemaining === 0 && !searchHeld;
     const hasAnyWaiting =
-      waitingBatches.length > 0 || hasWaitingSearches || otherGradingRows.length > 0;
-    const hasAnyFinished = finishedBatches.length > 0 || hasFinishedSearches;
+      waitingBatches.length > 0 || hasWaitingSearches || waitingOtherRows.length > 0;
+    const hasAnyFinished =
+      finishedBatches.length > 0 || hasFinishedSearches || finishedOtherRows.length > 0;
 
     const renderBatchButton = (b: UnifiedBatchSummaryOption) => {
       const active = b.batch_id === (selectedBatchMeta?.batch_id || selectedBatchId);
@@ -720,6 +744,23 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         </button>
       );
     };
+
+    const renderOtherGradingRow = (row: OtherGradingRow) => (
+      <Link
+        key={row.id}
+        href={row.href}
+        data-testid={`label-inbox-other-${row.id}`}
+        className="block w-full rounded-lg border border-surface-border bg-surface-deep p-3 text-left transition-colors hover:bg-surface-elevated"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-sm font-semibold text-text-primary">{row.title}</span>
+          <span className="shrink-0 whitespace-nowrap rounded bg-surface-card px-2 py-0.5 text-xs font-medium text-text-secondary-strong border border-surface-border">
+            {row.badge}
+          </span>
+        </div>
+        <p className="mt-1 text-xs text-text-secondary-strong">{row.description}</p>
+      </Link>
+    );
 
     const renderSearchesRow = () => (
       <Link
@@ -760,9 +801,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           </p>
 
           {isAccountLabeler ? (
-            local ? (
-              <p className="mt-3 text-sm text-text-secondary-strong">Local practice only.</p>
-            ) : (
+            !local && (
               <div className="mt-4 rounded-lg border border-surface-border bg-surface-elevated px-3 py-2.5 text-xs text-text-secondary-strong">
                 Signed in as{" "}
                 <strong className="font-semibold text-text-primary">{accountDisplayName}</strong>
@@ -831,22 +870,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           <div className="mt-2 space-y-2" data-testid="label-inbox-waiting">
             {waitingBatches.map(renderBatchButton)}
             {hasWaitingSearches && renderSearchesRow()}
-            {otherGradingRows.map((row) => (
-              <Link
-                key={row.id}
-                href={row.href}
-                data-testid={`label-inbox-other-${row.id}`}
-                className="block w-full rounded-lg border border-surface-border bg-surface-deep p-3 text-left transition-colors hover:bg-surface-elevated"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-semibold text-text-primary">{row.title}</span>
-                  <span className="shrink-0 whitespace-nowrap rounded bg-surface-card px-2 py-0.5 text-xs font-medium text-text-secondary-strong border border-surface-border">
-                    {row.badge}
-                  </span>
-                </div>
-                <p className="mt-1 text-xs text-text-secondary-strong">{row.description}</p>
-              </Link>
-            ))}
+            {waitingOtherRows.map(renderOtherGradingRow)}
             {(() => {
               const totalProbeFailures = otherGradingFailedCount + (searchEvalFailed ? 1 : 0);
               return (
@@ -884,6 +908,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               <div className="mt-2 space-y-2" data-testid="label-inbox-finished">
                 {finishedBatches.map(renderBatchButton)}
                 {hasFinishedSearches && renderSearchesRow()}
+                {finishedOtherRows.map(renderOtherGradingRow)}
               </div>
             </>
           )}
@@ -1366,7 +1391,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     batches.find(
       (b) =>
         b.batch_id !== finishedBatchId &&
-        (b.total_items === 0 || b.total_items - b.completed_count > 0),
+        b.total_items > b.completed_count,
     ) ?? null;
   const usedForText =
     (summary?.used_for || batchDetail?.used_for || selectedBatchMeta?.used_for || "").trim() ||

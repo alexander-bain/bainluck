@@ -182,7 +182,9 @@ function BalanceLine({ title, value }: { title: string; value: Amount }) {
   );
 }
 
-function Review({ review, helper = false, owner = false }: { review: ReviewSummary; helper?: boolean; owner?: boolean }) {
+function Review({ review, helper = false, owner = false, practice = false }: {
+  review: ReviewSummary; helper?: boolean; owner?: boolean; practice?: boolean;
+}) {
   const e = review.earnings;
   const detail = review.earning_detail;
   const verified = review.effects.filter((effect) => effect.stage === "verified");
@@ -229,7 +231,7 @@ function Review({ review, helper = false, owner = false }: { review: ReviewSumma
         ) : <p className="mt-1 text-xs text-text-secondary-strong">No changes from these answers yet.</p>}
       </div>
       {owner && !helper && <OfflineTests counts={review.trial_counts} />}
-      {(!owner || helper) && <div className="border-t border-surface-border pt-3">
+      {!practice && (!owner || helper) && <div className="border-t border-surface-border pt-3">
         <h3 className="font-semibold">Earnings</h3>
         {!e ? (
           <p className="mt-1 text-xs text-text-secondary-strong">Earnings are unavailable.</p>
@@ -363,13 +365,16 @@ export function LocalLabelProgress({ local }: { local: LocalInbox }) {
   const current = result?.local === local ? result.review : undefined;
   return (
     <section aria-label="Local progress" className="mb-3 rounded-xl border border-surface-border bg-surface-card px-4">
+      <p className="pt-3 text-sm text-text-secondary-strong">
+        Practice on this device is unpaid. Your answers stay here.
+      </p>
       <button type="button" aria-expanded={open} className="min-h-11 w-full text-left text-sm font-semibold"
         onClick={() => { setResult(undefined); setOpen(!open); }}>
         {open ? "Hide local progress" : "View local progress"}
       </button>
       {open && <div className="pb-3">
-        <p className="mb-3 text-xs text-text-secondary-strong">Local practice only. Totals cover all tasks in this inbox. Times are Pacific.</p>
-        {current ? <Review review={current} /> : current === undefined
+        <p className="mb-3 text-xs text-text-secondary-strong">Totals cover all practice tasks on this device. Times are Pacific.</p>
+        {current ? <Review review={current} practice /> : current === undefined
           ? <p role="status">Checking local progress…</p>
           : <p role="status">Local progress unavailable.</p>}
         {current !== undefined && (

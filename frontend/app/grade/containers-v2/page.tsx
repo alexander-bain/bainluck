@@ -13,6 +13,7 @@ import ContainerGradeAnswerPanel, {
 } from "@/components/ranking/ContainerGradeAnswerPanel";
 import GradeUsedForNotice from "@/components/ranking/GradeUsedForNotice";
 import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
+import { resolveWhoIsGrading } from "@/lib/ranking/whoIsGrading";
 import {
   KitContainerPageView,
   type KitContainerPageSpec,
@@ -53,7 +54,7 @@ export default function GradeContainersV2Page() {
 }
 
 function ContainersV2Session() {
-  const { secret, clearSecret } = useAdminAuth();
+  const { secret, mode, email, displayName, clearSecret } = useAdminAuth();
 
   const [pages, setPages] = useState<KitContainerPageSpec[]>([]);
   const [deckStatus, setDeckStatus] = useState<"ready" | "not_built_yet" | "error" | null>(null);
@@ -87,7 +88,13 @@ function ContainersV2Session() {
     const searchParams =
       typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
     const requestedDeckId = searchParams?.get("deck_id")?.trim() || null;
-    const resolvedReviewer = searchParams?.get("reviewer")?.trim() || "alex";
+    const resolvedReviewer = resolveWhoIsGrading({
+      mode,
+      displayName,
+      email,
+      explicitName: searchParams?.get("reviewer"),
+      fallbackName: "alex",
+    });
     setReviewer(resolvedReviewer);
     const previewEndpoint = requestedDeckId
       ? `/api/containers/preview/kit-pages?deck_id=${encodeURIComponent(requestedDeckId)}`
@@ -157,7 +164,7 @@ function ContainersV2Session() {
     return () => {
       cancelled = true;
     };
-  }, [secret, clearSecret]);
+  }, [secret, clearSecret, mode, displayName, email]);
 
   const currentPage = pages[index] ?? pages[0] ?? null;
   const currentSlug = currentPage?.slug ?? "";

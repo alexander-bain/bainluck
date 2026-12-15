@@ -191,6 +191,14 @@ test("an old individual offer cannot reopen the retired form when the shared edi
   expect(write).not.toHaveBeenCalled();
 });
 
+test.each([0, 1, 2])("owner progress uses the pending note count (%i)", async (pending_catches) => {
+  read.mockResolvedValue({ ...ownerData, helpers: [{ ...account, earning_detail: { ...detail, pending_catches } }] });
+  await mount();
+  expect(host.textContent).toContain("Already final, through yesterday");
+  if (!pending_catches) expect(host.textContent).not.toMatch(/notes? waiting for review/);
+  else expect(host.textContent).toContain(pending_catches === 1 ? "1 note waiting for review" : "2 notes waiting for review");
+});
+
 test("a bad calendar day cannot be mistaken for a different day", async () => {
   const catches = [{ ...account.catches[0], day: "2024-02-31" }];
   read.mockResolvedValue({ ...ownerData, helpers: [{ ...account, catches }] });
