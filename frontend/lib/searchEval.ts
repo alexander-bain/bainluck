@@ -7,6 +7,7 @@
  */
 
 import { getLeagueDisplay } from "@/lib/sportCategories";
+import { isPlaceholderCardText } from "@/lib/text/noWordsRule";
 
 export type SearchEvalAnswer = "pick" | "nothing_fits" | "unclear";
 
@@ -101,30 +102,16 @@ export const NO_CARDS_FOUND_COPY = "No cards were found for this search.";
 export const REFUSED_CARDS_COPY =
   "Returned cards had no usable titles and were withheld.";
 
-const PLACEHOLDER_ONLY_RE = /^<[^>]+>$/;
-const EMBEDDED_PLACEHOLDER_RE = /<[^\s<>]{1,32}>/;
-const HAS_LETTER_OR_DIGIT_RE = /[\p{L}\p{N}]/u;
-const INVISIBLE_FILLER_RE = /[\u2800\u3164\uFFA0]/g;
-const ONLY_INVISIBLE_OR_SPACE_RE = /^[\s\p{C}\p{Z}\u2800\u3164\uFFA0]*$/u;
-
-function stripSearchPlaceholders(raw?: string | null): string | null {
-  const trimmed = (raw || "").trim();
-  if (!trimmed) return null;
-  if (PLACEHOLDER_ONLY_RE.test(trimmed) || EMBEDDED_PLACEHOLDER_RE.test(trimmed)) {
-    return null;
-  }
-  return trimmed;
-}
+const ONLY_INVISIBLE_OR_SPACE_RE = /^[\s\p{C}\p{Z}\u2800\u115F\u1160\u3164\uFFA0]*$/u;
+const QUERY_PLACEHOLDER_RE = /^<[^<>]+>$/;
+const EMBEDDED_QUERY_PLACEHOLDER_RE = /<[^\s<>]{1,32}>/;
 
 /**
- * Call 372 card-title rule: true when a card title is blank, has `<...>`
- * placeholders, or lacks any visible Unicode letter or digit (matches #15832,
- * plus invisible Hangul/Braille fillers).
+ * Call 379 item 2 card-title rule: delegates straight to the shared Call 379 v2
+ * no-words / placeholder rule.
  */
 export function isBlankOrPlaceholderSearchText(raw?: string | null): boolean {
-  const cleaned = stripSearchPlaceholders(raw);
-  if (!cleaned) return true;
-  return !HAS_LETTER_OR_DIGIT_RE.test(cleaned.replace(INVISIBLE_FILLER_RE, ""));
+  return isPlaceholderCardText(raw);
 }
 
 /**
@@ -133,9 +120,12 @@ export function isBlankOrPlaceholderSearchText(raw?: string | null): boolean {
  * keeping punctuation-only queries that a person typed (e.g. `...` or `???`).
  */
 export function isBlankOrUnusableSearchQuery(raw?: string | null): boolean {
-  const cleaned = stripSearchPlaceholders(raw);
-  if (!cleaned) return true;
-  return ONLY_INVISIBLE_OR_SPACE_RE.test(cleaned);
+  const trimmed = (raw || "").trim();
+  if (!trimmed) return true;
+  if (QUERY_PLACEHOLDER_RE.test(trimmed) || EMBEDDED_QUERY_PLACEHOLDER_RE.test(trimmed)) {
+    return true;
+  }
+  return ONLY_INVISIBLE_OR_SPACE_RE.test(trimmed);
 }
 
 export function formatPartialWithheldCardsCopy(withheldCount: number): string | null {

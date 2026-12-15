@@ -352,7 +352,7 @@ describe("the two new pages keep /guess's promises", () => {
 });
 
 describe("what a first visit prints", () => {
-  it("the front door is one door: one thing to do, the not-betting sentence, and neither other game", () => {
+  it("the front door promotes today's game alongside smaller Rodeo and Showdown doors with emojis (Ruling 819)", () => {
     const html = renderToStaticMarkup(<StartPage />);
     const text = visibleTextFromHtml(html);
     expect(text).toContain("Play today's game");
@@ -363,15 +363,19 @@ describe("what a first visit prints", () => {
     expect(text).toContain("Nothing to bet, nothing to buy.");
     expect(text).not.toContain("Just a fun quiz.");
     expect(html).toContain('href="/guess?from=start"');
-    // 674: A: nothing else is offered to a new visitor, and nothing is tucked behind a control.
     expect(html).not.toContain('data-testid="start-open-more"');
     expect(text).not.toContain("Other ways to play");
-    expect(html).not.toContain('data-testid="start-more-ways"');
-    expect(html).not.toContain("/guess/rodeo");
-    expect(text).not.toMatch(/Rodeo|Showdown/);
+    expect(html).toContain('data-testid="start-more-ways"');
+    expect(html).toContain('href="/guess/rodeo"');
+    expect(html).toContain('href="/guess/showdown"');
+    expect(text).toContain("🤠");
+    expect(text).toContain("⚔️");
+    expect(html).not.toContain("/guess?mode=together");
     expect(findBannedCopy(text, ALL_COPY_BANS)).toEqual([]);
     // The sentence is read before the button: it comes first in the page.
     expect(html.indexOf("Nothing to bet, nothing to buy.")).toBeLessThan(html.indexOf('data-testid="start-today"'));
+    // Daily comes before the smaller secondary doors.
+    expect(html.indexOf('data-testid="start-today"')).toBeLessThan(html.indexOf('data-testid="start-way-rodeo"'));
   });
 
   // The card, the slider at 50% and the line about the numbers are held in

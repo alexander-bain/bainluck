@@ -71,7 +71,7 @@ final class LabelEarningsTests: XCTestCase {
             return .init(status: "ok")
         })
         await model.refresh()
-        XCTAssertNil(model.terms(for: row))
+        XCTAssertEqual(model.sharedPlan, offer)
         XCTAssertNil(model.data?.personal.catches)
         XCTAssertNil(model.data?.personal.hourly)
         XCTAssertNil(model.data?.personal.settlementId)
@@ -249,10 +249,46 @@ final class LabelEarningsTests: XCTestCase {
         XCTAssertTrue(both.limitNotice?.contains("No rate") == true)
     }
 
+    func testOnlyChangedSettingsBlockOtherEditsAndAllPaymentsUntilDiscardOrSave() async throws {
+        var response = try report()
+        let model = LabelProgressModel(owner: true, read: { response })
+        await model.refresh()
+        let offer = try XCTUnwrap(model.sharedPlan)
+        let row = try XCTUnwrap(response.helpers.first)
+        let note = try XCTUnwrap(row.catches?.first)
+        XCTAssertTrue(model.canRecord(row))
+        XCTAssertTrue(model.canConfirm(note, for: row))
+        model.editPlan(example(), for: offer)
+        await model.refresh()
+        XCTAssertTrue(model.hasEdits)
+        XCTAssertFalse(model.canRecord(row))
+        XCTAssertFalse(model.canConfirm(note, for: row))
+        model.discardEdits()
+        XCTAssertTrue(model.canRecord(row))
+        model.editPlan(example(), for: offer)
+        response = try report()
+        await model.refresh()
+        XCTAssertFalse(model.hasEdits)
+        XCTAssertFalse(model.canRecord(row))
+        XCTAssertNotEqual(model.sharedPlan, offer)
+    }
+
+    func testReviewUsesTheChoiceAndCalendarDay() throws {
+        let note = try XCTUnwrap(report().helpers.first?.catches?.first)
+        XCTAssertEqual(note.reviewHeading, "Review · Fix · " + (try XCTUnwrap(LabelDisplay.calendarDay(note.day))))
+        let drop = LabelCatch(receipt: token(), kind: note.kind, day: note.day, note: note.note, answer: "drop")
+        XCTAssertTrue(drop.reviewHeading?.contains(" · Drop · ") == true)
+        XCTAssertNil(LabelCatch(receipt: token(), kind: note.kind, day: "invalid", note: note.note, answer: "drop").reviewHeading)
+    }
+
     func testLimitAndEstimateAppearAtPhoneWidth() throws {
         let row = try XCTUnwrap(report().helpers.first)
         let item = try XCTUnwrap(row.earningDetail)
         XCTAssertNotNil(item.limitNotice)
+        XCTAssertEqual(item.catchLine, "One note waiting for review")
+        try LabelAssignedSetTests.capture("earnings-compact") {
+            LabelEarningStrip(detail: item, legacy: nil, loading: false, compact: true)
+        }
         try LabelAssignedSetTests.capture("earnings-limit") {
             LabelEarningStrip(detail: item, legacy: nil, loading: false)
             Divider()
