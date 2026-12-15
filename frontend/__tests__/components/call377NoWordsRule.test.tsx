@@ -163,7 +163,7 @@ describe("Call 377 item 5 (#14562) — no-words rule across 23 subjects and ever
           deck: {
             slate_id: "s1",
             surface: "game_nuggets",
-            built_at: "2026-12-15T12:00:00Z",
+            built_at: "2026-06-15T12:00:00Z",
             games_count: 1,
             games: [nuggetGame],
             summary: { graded_count: 0, yes_count: 0, no_count: 0, repeat_rate: null, target_rate: 0.75, meets_target: false },
@@ -196,7 +196,7 @@ describe("Call 377 item 5 (#14562) — no-words rule across 23 subjects and ever
       if (url.includes("/api/admin/ranking/scout-deck")) {
         return jsonRes({
           status: "ready",
-          deck_date: "2026-12-15",
+          deck_date: "2026-06-15",
           surface: "grade_scout_morning_deck",
           items: [
             {
@@ -312,7 +312,7 @@ describe("Call 377 item 5 (#14562) — no-words rule across 23 subjects and ever
                 title: "TBD",
                 headline: null,
                 category: "Sports",
-                date_line: "Dec 15, 2026",
+                date_line: "Season Finals",
                 preview_rows: [],
                 what_to_check: ["Check clarity."],
               },
