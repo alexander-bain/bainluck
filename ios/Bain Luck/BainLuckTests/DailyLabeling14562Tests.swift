@@ -1326,6 +1326,145 @@ final class DailyLabeling14562Tests: XCTestCase {
     }
 
 
+    func testCall371Item3IntroShowsOncePerSetAndReopensFromHowToAnswer() throws {
+        let suiteName = "DailyLabelingIntro371Tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let exportDir = "/tmp/bf-call371-item3-renders"
+        let shouldExport = FileManager.default.fileExists(atPath: "\(exportDir)/.capture-after")
+
+        func ocrText(_ image: UIImage) throws -> String {
+            let cg = try XCTUnwrap(image.cgImage)
+            let req = VNRecognizeTextRequest()
+            req.recognitionLevel = .accurate
+            req.usesLanguageCorrection = false
+            try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
+            return (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+        }
+
+        let auth = AuthManager(restoreOnInit: false)
+        auth.setAuthenticatedUserForTest14562(
+            AuthUser(id: 903, email: "helper@example.com", displayName: "Listed Helper", photoUrl: nil, onboardingCompleted: true, createdAt: nil),
+            accessLevel: "labeler"
+        )
+        let base = Self.sampleBatchDetail(itemCount: 2, title: "Discover cards")
+        let freshDetail = UnifiedBatchDetailResponse14562(
+            batchId: base.batchId,
+            surface: base.surface,
+            questionKind: base.questionKind,
+            title: base.title,
+            shortLabel: base.shortLabel,
+            intro: base.intro,
+            instructions: base.instructions,
+            choices: [
+                LabelChoiceSpec14562(value: "keep", label: "Keep", hint: "Good as it is."),
+                LabelChoiceSpec14562(value: "fix", label: "Fix", hint: "Good subject, wrong words."),
+                LabelChoiceSpec14562(value: "drop", label: "Drop", hint: "Wrong or broken."),
+            ],
+            examples: [], // Call 369 sets carry no practice cards and still get the intro screen
+            totalItems: 2,
+            alreadyCompleted: 0,
+            checkScore: nil,
+            dailyStreak: 0,
+            flaggedResolvedCount: 0,
+            flaggedResolvedMessage: nil,
+            items: base.items
+        )
+
+        // 1. Fresh set, never seen by user 903 -> intro screen shows with prompt, choices + lines, card count.
+        XCTAssertTrue(DailyLabelingIntroGate371.shouldShowAutomatically(detail: freshDetail, userId: 903, defaults: defaults))
+        let introView = DailyLabelingView14562(
+            viewModelForTest: DailyLabelingViewModel14562(
+                preloadedDetail: freshDetail,
+                batches: Self.sampleBatchList(remaining: 2).batches
+            ),
+            introDefaultsForTest: defaults
+        )
+        .environmentObject(auth)
+        .frame(width: 390)
+        .background(Color.pageBackground)
+
+        let introImg = renderAt390(root: introView, style: .light, dynamicTypeSize: .large, height: 844)
+        let introText = try ocrText(introImg)
+        for expected in [
+            "Should a casual fan see this card on Discover today?",
+            "Keep cards that are clear, timely, and accurate.",
+            "Fix cards with confusing text or minor wording issues.",
+            "2 cards",
+            "Keep", "Good as it is.",
+            "Fix", "Good subject, wrong words.",
+            "Drop", "Wrong or broken.",
+            "Start cards",
+        ] {
+            XCTAssertTrue(introText.contains(expected), "Intro screen missing '\(expected)': \(introText)")
+        }
+        XCTAssertFalse(introText.contains("Nuggets 62% favorite on the road"), "Card 1 must wait behind Start cards: \(introText)")
+
+        // 2. Marking seen suppresses auto-intro for (user 903, same batchId), shows Card 1 + "How to answer" link.
+        DailyLabelingIntroGate371.markSeen(userId: 903, batchId: freshDetail.batchId, defaults: defaults)
+        XCTAssertFalse(DailyLabelingIntroGate371.shouldShowAutomatically(detail: freshDetail, userId: 903, defaults: defaults))
+        // Other person OR other batch still sees intro once.
+        XCTAssertTrue(DailyLabelingIntroGate371.shouldShowAutomatically(detail: freshDetail, userId: 904, defaults: defaults))
+        let otherBatch = UnifiedBatchDetailResponse14562(
+            batchId: "other-batch-371",
+            surface: freshDetail.surface,
+            questionKind: freshDetail.questionKind,
+            title: freshDetail.title,
+            shortLabel: freshDetail.shortLabel,
+            intro: freshDetail.intro,
+            instructions: [],
+            choices: freshDetail.choices,
+            examples: [],
+            totalItems: 2,
+            alreadyCompleted: 0,
+            checkScore: nil,
+            dailyStreak: 0,
+            flaggedResolvedCount: 0,
+            flaggedResolvedMessage: nil,
+            items: freshDetail.items
+        )
+        XCTAssertTrue(DailyLabelingIntroGate371.shouldShowAutomatically(detail: otherBatch, userId: 903, defaults: defaults))
+
+        let cardView = DailyLabelingView14562(
+            viewModelForTest: DailyLabelingViewModel14562(
+                preloadedDetail: freshDetail,
+                batches: Self.sampleBatchList(remaining: 2).batches
+            ),
+            introDefaultsForTest: defaults
+        )
+        .environmentObject(auth)
+        .frame(width: 390)
+        .background(Color.pageBackground)
+
+        let cardImg = renderAt390(root: cardView, style: .light, dynamicTypeSize: .large, height: 844)
+        let cardText = try ocrText(cardImg)
+        XCTAssertTrue(cardText.contains("Nuggets 62% favorite on the road"), "Expected Card 1 after intro seen: \(cardText)")
+        XCTAssertTrue(cardText.contains("How to answer"), "Expected 'How to answer' link on card: \(cardText)")
+        XCTAssertFalse(cardText.contains("0 worked examples"), "Call 369 empty-examples set must not show 0 worked examples: \(cardText)")
+
+        // 3. Reopening via "How to answer" displays intro with "Back to card".
+        let reopenedView = DailyLabelingView14562(
+            viewModelForTest: DailyLabelingViewModel14562(
+                preloadedDetail: freshDetail,
+                batches: Self.sampleBatchList(remaining: 2).batches
+            ),
+            introDefaultsForTest: defaults,
+            showIntroForTest: true
+        )
+        .environmentObject(auth)
+        .frame(width: 390)
+        .background(Color.pageBackground)
+        let reopenedText = try ocrText(renderAt390(root: reopenedView, style: .light, dynamicTypeSize: .large, height: 844))
+        XCTAssertTrue(reopenedText.contains("Back to card"), "Reopened intro should offer Back to card: \(reopenedText)")
+
+        if shouldExport {
+            try FileManager.default.createDirectory(atPath: exportDir, withIntermediateDirectories: true)
+            try XCTUnwrap(introImg.pngData()).write(to: URL(fileURLWithPath: "\(exportDir)/after-intro-item3-390.png"))
+            try XCTUnwrap(cardImg.pngData()).write(to: URL(fileURLWithPath: "\(exportDir)/after-card-link-item3-390.png"))
+        }
+    }
+
     func testCall371Item4AndCall373Part3EndScreenOrderUsedForSavedAndNextWaitingSet() async throws {
         let exportDir = "/tmp/bf-call371-item4-renders"
         let shouldExport = FileManager.default.fileExists(atPath: "\(exportDir)/.capture-after")
@@ -2143,7 +2282,7 @@ final class DailyLabeling14562Tests: XCTestCase {
         vm.showExamples = true
 
         let view = NavigationStack {
-            DailyLabelingView14562(viewModelForTest: vm)
+            DailyLabelingView14562(viewModelForTest: vm, showIntroForTest: false)
                 .environmentObject(auth)
         }
         let image = renderAt390(root: view, style: .light, dynamicTypeSize: .large, height: 1120)
