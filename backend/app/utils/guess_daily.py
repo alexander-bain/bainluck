@@ -1021,7 +1021,10 @@ def _base_card_dict(template: Mapping[str, Any]) -> dict[str, Any]:
         "context": str(template["context"]),
     }
     if template.get("sub"):
-        card["sub"] = str(template["sub"])
+        from app.utils.daily_label_set import is_placeholder_card_text
+
+        if not is_placeholder_card_text(template["sub"]):
+            card["sub"] = str(template["sub"])
     return card
 
 
@@ -1059,8 +1062,13 @@ def resolve_card_from_markets(
         if refusal_reasons_out is not None:
             refusal_reasons_out.append(reason)
 
+    from app.utils.daily_label_set import is_placeholder_card_text
+
     kind = str(template["kind"])
     card = _base_card_dict(template)
+    if is_placeholder_card_text(card["prompt"]):
+        _reject_card(f"card_no_words:{card['id']}")
+        return None
     provenance: list[dict[str, Any]] = []
 
     if kind == "side":

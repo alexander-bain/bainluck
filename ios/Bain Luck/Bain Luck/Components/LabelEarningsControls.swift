@@ -1,11 +1,11 @@
 import SwiftUI
 
-/// Keep the same slots while progress loads and when the next answer reaches the limit.
+/// The card keeps its full warning even when the balance is collapsed.
 struct LabelEarningStrip: View {
     let detail: LabelEarningDetail?
     let legacy: LabelReviewProgress.Earnings?
     let loading: Bool
-    @Environment(\.dynamicTypeSize) private var typeSize
+    var compact = false
 
     private var value: String {
         if let amount = detail?.sincePayment ?? legacy?.sincePayment { return amount.amountText }
@@ -26,33 +26,36 @@ struct LabelEarningStrip: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(detail?.provisional == true ? "Since last payment (est.)" : "Since last payment")
-                    .font(.subheadline.weight(.medium))
-                Spacer(minLength: 0)
-                Text(value)
-                    .font(.headline.bold())
+                if compact {
+                    Text(detail?.provisional == true ? "Est. \(value)" : value).font(.subheadline.bold())
+                    if let detail {
+                        Text("· \(detail.counted) counted").font(.subheadline)
+                    }
+                    Spacer(minLength: 0)
+                } else {
+                    Text(detail?.provisional == true ? "Since last payment (est.)" : "Since last payment")
+                        .font(.subheadline.weight(.medium))
+                    Spacer(minLength: 0)
+                    Text(value).font(.headline.bold())
+                }
                 Image(systemName: "chevron.right").font(.caption)
             }
-            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
-            .minimumScaleFactor(0.8)
-            Text(checks).foregroundStyle(DS.textSecondaryReadable)
-            Text(explanation).foregroundStyle(DS.textSecondaryReadable)
-            Label {
-                let status = detail?.limitNotice ?? (detail?.provisional == true
-                    ? "Estimate. Today’s earnings settle at midnight Pacific."
-                    : "Tap to see how your answers helped.")
-                if typeSize.isAccessibilitySize {
-                    Text(status).lineLimit(nil)
-                } else {
-                    Text(status).lineLimit(2, reservesSpace: true)
-                }
-            } icon: {
-                Image(systemName: detail?.limitNotice != nil ? "exclamationmark.circle.fill" : "info.circle")
-                    .foregroundStyle(detail?.limitNotice != nil ? Color.orange : DS.textSecondaryReadable)
+            .fixedSize(horizontal: false, vertical: true)
+            if !compact {
+                Text(checks).foregroundStyle(DS.textSecondaryReadable)
+                Text(explanation).foregroundStyle(DS.textSecondaryReadable)
             }
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(detail?.limitNotice != nil ? Color.primary : DS.textSecondaryReadable)
-            .accessibilityIdentifier("label-earnings-status")
+            if let warning = detail?.limitNotice {
+                Label(warning, systemImage: "exclamationmark.circle.fill")
+                    .fixedSize(horizontal: false, vertical: true)
+                    .font(.caption.weight(.semibold))
+                    .accessibilityIdentifier("label-earnings-status")
+            } else if !compact {
+                Text(detail?.provisional == true
+                     ? "Today’s pay is final at midnight Pacific."
+                     : "Tap to see how your answers helped.")
+                    .foregroundStyle(DS.textSecondaryReadable)
+            }
         }
         .font(.caption)
         .monospacedDigit()
@@ -68,18 +71,18 @@ struct LabelEarningsBreakdown: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(detail.provisional ? "Since last payment · Estimate" : "Since last payment")
+            Text(detail.provisional ? "Since last payment, including today’s estimate" : "Since last payment")
                 .font(.subheadline)
             Text(detail.sincePayment.amountText).font(.title.bold())
             if detail.provisional {
-                Text("Today’s estimate settles at midnight Pacific. Only finished days can be recorded as paid.")
+                Text("Only today’s pay can change. It becomes final at midnight Pacific.")
                     .font(.footnote).foregroundStyle(DS.textSecondaryReadable)
             }
         }
         .accessibilityElement(children: .combine)
-        LabeledContent("Ready to record", value: detail.ready.amountText)
+        LabeledContent("Already final, through yesterday", value: detail.ready.amountText)
         LabeledContent("Answers counted", value: detail.counted.formatted())
-        LabeledContent("Answers past the limit", value: detail.unpaidAnswers.formatted())
+        LabeledContent("Answers saved without pay", value: detail.unpaidAnswers.formatted())
         if let warning = detail.limitNotice { Label(warning, systemImage: "exclamationmark.circle") }
         VStack(alignment: .leading, spacing: 4) {
             Text(detail.checkLine)
@@ -200,13 +203,14 @@ struct LabelCatchList: View {
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
-        let pending = (row.catches ?? []).filter(\.valid)
+        let pending = (row.catches ?? []).filter { $0.reviewHeading != nil }
         if !pending.isEmpty {
             DisclosureGroup("Notes to review (\(pending.count))") {
                 ForEach(Array(pending.enumerated()), id: \.offset) { _, item in
                     VStack(alignment: .leading, spacing: 8) {
-                        Text([item.kind, item.answer.capitalized, LabelDisplay.calendarDay(item.day) ?? item.day]
-                            .joined(separator: " · ")).font(.caption.weight(.medium))
+                        if let heading = item.reviewHeading {
+                            Text(heading).font(.caption.weight(.medium))
+                        }
                         Text(verbatim: item.note).font(.body).fixedSize(horizontal: false, vertical: true)
                         Button("Mark as a good catch") { confirming = item }
                             .disabled(!model.canConfirm(item, for: row))

@@ -5,6 +5,7 @@
 import { normalizeGraderName } from "@/lib/ranking/gradeSession";
 
 export type QuestionKind =
+  | "assigned_card"
   | "claim_truth"
   | "compare_pair"
   | "keep_fix_drop"
@@ -23,7 +24,7 @@ export interface ReaderCardRow {
   display_value?: string | null;
 }
 
-export type ReaderCardLayout = "binary" | "rows" | "bare";
+export type ReaderCardLayout = "binary" | "rows" | "bars" | "bare";
 
 export interface ClaimTruthCardData {
   market_id: number;
@@ -39,6 +40,7 @@ export interface ClaimTruthCardData {
 
 export interface ComparePairSide {
   label: string;
+  source?: string;
   category?: string;
   eyebrow_date?: string;
   title: string;
@@ -81,6 +83,24 @@ export interface UnifiedLabelItem {
   card: ClaimTruthCardData | ComparePairCardData | KeepFixDropCardData;
 }
 
+/** Match the server's visible-text check even when a cached card predates it. */
+export function hasLabelText(value: unknown): value is string {
+  return typeof value === "string" &&
+    value.split(/<[^<>]*>/).some((part) => /[\p{L}\p{N}]/u.test(part));
+}
+
+export function hasCardWords(item: UnifiedLabelItem | UnifiedLabelExample): boolean {
+  const { card } = item;
+  if (!card) return false;
+  if (item.kind === "compare_pair") {
+    return "card_a" in card && [card.card_a, card.card_b].every(
+      (side) => hasLabelText(side?.title) || hasLabelText(side?.headline),
+    );
+  }
+  return "title" in card && (hasLabelText(card.title) ||
+    ("headline" in card && hasLabelText(card.headline)));
+}
+
 export interface UnifiedLabelExample {
   item_key: string;
   kind: QuestionKind;
@@ -93,6 +113,9 @@ export interface UnifiedLabelExample {
 }
 
 export interface UnifiedBatchSummaryOption {
+  answered_count?: number;
+  skipped_count?: number;
+  check_score?: CheckScoreSummary;
   batch_id: string;
   surface: string;
   question_kind: QuestionKind;
@@ -111,6 +134,40 @@ export interface CheckScoreSummary {
   accuracy_pct: number | null;
 }
 
+function validChecks(score: CheckScoreSummary, answers: number) {
+  const { checks_correct: right, checks_total: checked } = score;
+  return Number.isSafeInteger(right) && Number.isSafeInteger(checked) &&
+    right >= 0 && right <= checked && checked <= answers;
+}
+
+// Ordinary sets have no skip breakdown. Show their own check score, without
+// counting preference votes or mixing these checks into assigned reviews.
+export function inboxBreakdown(row: UnifiedBatchSummaryOption): string | null {
+  const { completed_count: completed, total_items: total, check_score: score } = row;
+  if (!Number.isSafeInteger(completed) || !Number.isSafeInteger(total) || completed <= 0) return null;
+  if (row.batch_id.startsWith("label-cu-")) return assignedBreakdown(row, completed, total);
+  if (!score || completed !== total || !validChecks(score, completed) || !score.checks_total) return null;
+  return `${score.checks_correct} of ${score.checks_total} checks right`;
+}
+
+// One completion can be an answer or a skip. Only answered facts have a score.
+export function assignedBreakdown(
+  row: Pick<UnifiedBatchSummaryOption, "answered_count" | "skipped_count" | "check_score">,
+  completed: number,
+  total: number,
+): string | null {
+  const { answered_count: answers, skipped_count: skips, check_score: score } = row;
+  if (answers == null || skips == null || !Number.isSafeInteger(answers) || !Number.isSafeInteger(skips) ||
+      answers < 0 || skips < 0 || answers + skips !== completed || completed > total) return null;
+  const parts = [`${answers} answered`, `${skips} skipped`];
+  if (score != null) {
+    const { checks_correct: right, checks_total: checked } = score;
+    if (!validChecks(score, answers) || completed !== total) return null;
+    if (checked > 0) parts.push(`${right} of ${checked} checks right`);
+  }
+  return parts.join(" · ");
+}
+
 export interface AnswerCheckFeedback {
   is_check: boolean;
   check_kind?: "planted" | "known_clean" | null;
@@ -120,6 +177,7 @@ export interface AnswerCheckFeedback {
 }
 
 export interface UnifiedLabelAnswerResponse {
+  earning_detail?: import("@/components/admin/LabelEarnings").EarningDetail | null;
   status: string;
   batch_id: string;
   surface: string;
@@ -133,7 +191,15 @@ export interface UnifiedLabelAnswerResponse {
   daily_streak?: number;
 }
 
+export interface FlaggedChange {
+  title: string;
+  day: string;
+  action: "fix" | "drop";
+  change: "changed" | "removed";
+}
+
 export interface UnifiedBatchListResponse {
+  flagged_changes?: FlaggedChange[];
   grader: string | null;
   daily_status_message?: string | null;
   daily_streak?: number;
@@ -143,6 +209,7 @@ export interface UnifiedBatchListResponse {
 }
 
 export interface UnifiedBatchDetailResponse {
+  flagged_changes?: FlaggedChange[];
   batch_id: string;
   surface: string;
   question_kind: QuestionKind;
@@ -193,6 +260,9 @@ export interface LabelerSummaryRow extends CheckPerformance {
 }
 
 export interface UnifiedLabelSummaryResponse {
+  answered_count?: number;
+  skipped_count?: number;
+  flagged_changes?: FlaggedChange[];
   batch_id: string;
   surface: string;
   question_kind: QuestionKind;
@@ -320,8 +390,8 @@ export function normalizeLabelerName(raw: string): string {
   return normalizeGraderName(raw);
 }
 
-export function batchesPath(): string {
-  return "/api/admin/ranking/label/batches";
+export function batchesPath(withInbox = false): string {
+  return "/api/admin/ranking/label/batches" + (withInbox ? "?cu_inbox=1" : "");
 }
 
 export function batchDetailPath(batchId: string, includeCompleted = false): string {

@@ -339,7 +339,7 @@ def build_access_levels_me_fixture() -> dict[str, Any]:
 
 def _build_synthetic_daily_label_spec() -> dict[str, Any]:
     candidates = []
-    for idx in range(1, 16):
+    for idx in range(1, 17):
         candidates.append(
             {
                 "item_key": f"futures:{88000 + idx}",
@@ -365,12 +365,16 @@ def _build_synthetic_daily_label_spec() -> dict[str, Any]:
                 },
             }
         )
+    # Reserve a separate sports card for practice. The default examples are
+    # outside this reviewer's topics, and the native test decodes a full example.
+    practice = daily_label_set.feed_candidate_to_triage_card(candidates.pop())
+    assert practice is not None
     kept = [
         card
         for cand in candidates[-2:]
         if (card := daily_label_set.feed_candidate_to_triage_card(cand)) is not None
     ]
-    return daily_label_set.build_daily_triage_spec(
+    spec = daily_label_set.build_daily_triage_spec(
         {"candidates": candidates, "served_order": [c["item_key"] for c in candidates]},
         day_str=FIXTURE_DAY.isoformat(),
         today_str=FIXTURE_DAY.isoformat(),
@@ -378,6 +382,15 @@ def _build_synthetic_daily_label_spec() -> dict[str, Any]:
         allowed_categories=["sports"],
         owner_kept_cards=kept,
     )
+    spec["examples"] = [
+        {
+            **practice,
+            "correct_answer": "keep",
+            "rule_tip": "Check the team and the percentage against the card.",
+            "explanation": "The headline gives the same contender and chance as the card.",
+        }
+    ]
+    return spec
 
 
 def build_ranking_label_batches_fixture(daily_spec: dict[str, Any]) -> dict[str, Any]:

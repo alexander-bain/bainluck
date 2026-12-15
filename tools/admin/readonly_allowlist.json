@@ -80,6 +80,14 @@
       "path": "/api/admin/funnel-summary",
       "templates": [],
       "description": "Read-only daily anonymous funnel step counts once #14583 is live (620, #14353)."
+    },
+    {
+      "name": "bug_report_detail",
+      "path": null,
+      "templates": [
+        "/api/admin/bug-reports/{report_id}"
+      ],
+      "description": "Read-only single app bug report: words, screenshot, app_state; zero writes (820: A)."
     }
   ]
 }

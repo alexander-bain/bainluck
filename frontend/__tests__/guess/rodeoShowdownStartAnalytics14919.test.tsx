@@ -193,27 +193,31 @@ describe("#14919 analytics for /guess/start, /guess/rodeo, /guess/showdown", () 
     }
   });
 
-  it("fires a typed event for every door on /guess/start, and the doors past the first appear only after today's game (674: A)", async () => {
+  it("fires a typed event for every door on /guess/start (Ruling 819 shows Rodeo and Showdown immediately; Together after today's game)", async () => {
     await mount(<StartPage />);
     await tapTestId(host, "start-today");
-    expect(trackedOf("guess_start_door_tap")).toEqual([{ door: "today", played_today: false }]);
+    await tapTestId(host, "start-way-rodeo");
+    await tapTestId(host, "start-way-showdown");
+    expect(trackedOf("guess_start_door_tap")).toEqual([
+      { door: "today", played_today: false },
+      { door: "rodeo", played_today: false },
+      { door: "showdown", played_today: false },
+    ]);
     await act(async () => {
       root?.unmount();
     });
     root = null;
 
-    // Once this device has finished today's game the other doors are there to tap.
+    // Once this device has finished today's game, played_today updates and Today's game, together appears.
     const today = pacificTodayPackId();
     localStorageShim.setItem(`bainluck_guess_v1:${today}`, JSON.stringify({ packId: today, phase: "results" }));
     await mount(<StartPage />);
-    await tapTestId(host, "start-way-rodeo");
-    await tapTestId(host, "start-way-showdown");
     await tapTestId(host, "start-way-together");
 
     expect(trackedOf("guess_start_door_tap")).toEqual([
       { door: "today", played_today: false },
-      { door: "rodeo", played_today: true },
-      { door: "showdown", played_today: true },
+      { door: "rodeo", played_today: false },
+      { door: "showdown", played_today: false },
       { door: "together", played_today: true },
     ]);
   });

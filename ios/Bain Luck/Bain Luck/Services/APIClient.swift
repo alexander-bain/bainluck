@@ -2037,17 +2037,6 @@ actor APIClient {
         try await fetch("/api/admin/ranking/label/progress", cacheTTL: nil, requiresNetwork: true)
     }
 
-    func saveLabelTermsDraft(_ body: LabelTermsRequest) async throws -> LabelTermsResponse {
-        do {
-            return try await postEncodable("/api/admin/ranking/label/terms", body: body)
-        } catch APIError.httpError(let code, _) {
-            // Validation errors may echo input. Never return the body to UI or diagnostics.
-            throw APIError.httpError(statusCode: code, body: nil)
-        } catch {
-            throw URLError(.badServerResponse)
-        }
-    }
-
     func saveLabelPlan(_ request: LabelPlanRequest) async throws -> LabelTermsResponse {
         try await submitPrivateLabelUpdate("/api/admin/ranking/label/plan", request)
     }

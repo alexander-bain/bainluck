@@ -9,12 +9,31 @@ were updated or removed on the latest Discover slate.
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping
+from zoneinfo import ZoneInfo
 
-from app.utils.daily_label_set import feed_candidate_to_triage_card
+from app.utils.daily_label_set import (
+    feed_candidate_to_triage_card,
+    item_matches_allowed_categories,
+)
+from app.utils.label_wording import has_label_text
 
 _NUMBER_RE = re.compile(r"[+-]?\d+(?:\.\d+)?\s*%?")
+_HEADLINE_PERCENT = re.compile(
+    r"(?<![\w.])\d+(?:\.\d+)?(?=\s*(?:%|percent\b))", re.IGNORECASE
+)
+_THRESHOLD = re.compile(
+    r"(?:\b(?:at least|at most|over|under|above|below|more than|less than)|[<>≤≥]=?)\s*$",
+    re.IGNORECASE,
+)
+
+# Only a leading quote of the displayed chance can move without an edit.
+# Keep every threshold, date and other part of the title in the comparison.
+_TITLE_CHANCE = re.compile(
+    r"^(?:an? )?(100|[0-9]{1,2})(?:%| percent) (?:chance|probability) (?:of|that)\b",
+    re.IGNORECASE,
+)
 
 _ANSWER_ALIASES: dict[str, str] = {
     "drop": "drop",
@@ -59,19 +78,43 @@ def _safe_helper_label(raw_label: str | None, grader: str) -> str:
     return "Helper"
 
 
-def _parse_captured_at(slate: Mapping[str, Any] | None) -> datetime | None:
+def _parse_captured_at(
+    slate: Mapping[str, Any] | None, *, require_time: bool = False
+) -> datetime | None:
     if not isinstance(slate, Mapping):
         return None
-    raw = slate.get("captured_at")
+    return _parse_timestamp(slate.get("captured_at"), require_time=require_time)
+
+
+def _parse_timestamp(raw: Any, *, require_time: bool) -> datetime | None:
     if isinstance(raw, datetime):
         return raw
     if isinstance(raw, str) and raw.strip():
         text = raw.strip().replace("Z", "+00:00")
+        if require_time and not re.match(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}", text):
+            return None
         try:
             return datetime.fromisoformat(text)
         except ValueError:
             return None
     return None
+
+
+def _personal_flag_day(
+    original: datetime | None, vote: datetime | None, latest: datetime | None
+) -> str | None:
+    """A fallback set can be answered well after its slate was captured."""
+    if original is None or vote is None or latest is None:
+        return None
+    # PostgreSQL returns offsets. SQLite drops them from all three UTC columns.
+    # Never compare mixed clock conventions or infer the order of tied events.
+    if len({t.tzinfo is None for t in (original, vote, latest)}) != 1:
+        return None
+    if not original <= vote < latest:
+        return None
+    if vote.tzinfo is None:
+        vote = vote.replace(tzinfo=timezone.utc)
+    return vote.astimezone(ZoneInfo("America/Los_Angeles")).date().isoformat()
 
 
 def _slate_candidate_map(slate: Mapping[str, Any] | None) -> dict[str, dict[str, Any]]:
@@ -113,7 +156,17 @@ def _strip_numbers(text: Any) -> str:
     return " ".join(_NUMBER_RE.sub("<N>", str(text or "")).split())
 
 
-def _card_snapshot(card: Mapping[str, Any] | None) -> tuple[Any, ...]:
+def _personal_headline(value: Any) -> str:
+    """Keep dates, quantities and explicit percentage thresholds in feedback."""
+    text = " ".join(str(value or "").split())
+    return _HEADLINE_PERCENT.sub(
+        lambda m: m[0] if _THRESHOLD.search(text[: m.start()]) else "<N>", text
+    )
+
+
+def _card_snapshot(
+    card: Mapping[str, Any] | None, *, personal: bool = False
+) -> tuple[Any, ...]:
     if not isinstance(card, Mapping):
         return ()
     row_labels: list[str] = []
@@ -122,7 +175,7 @@ def _card_snapshot(card: Mapping[str, Any] | None) -> tuple[Any, ...]:
             row_labels.append(" ".join(str(row.get("label") or "").split()))
     return (
         " ".join(str(card.get("title") or "").split()),
-        _strip_numbers(card.get("headline")),
+        (_personal_headline if personal else _strip_numbers)(card.get("headline")),
         str(card.get("category") or ""),
         str(card.get("source") or ""),
         str(card.get("layout") or ""),
@@ -141,6 +194,7 @@ def _compare_card_discover_status(
     latest_day: str | None,
     latest_cand_map: Mapping[str, Mapping[str, Any]] | None = None,
     latest_served: set[str] | None = None,
+    personal: bool = False,
 ) -> tuple[str, str]:
     """Compare one flagged card against the newest Discover slate."""
     if not isinstance(latest_slate, Mapping):
@@ -165,7 +219,9 @@ def _compare_card_discover_status(
 
     latest_card = _card_from_slate_candidate(cand_map.get(item_key))
     if flagged_card is not None and latest_card is not None:
-        if _card_snapshot(flagged_card) != _card_snapshot(latest_card):
+        if _card_snapshot(flagged_card, personal=personal) != _card_snapshot(
+            latest_card, personal=personal
+        ):
             return "updated", STATUS_LABELS["updated"]
 
     return "still_live", STATUS_LABELS["still_live"]
@@ -401,6 +457,45 @@ def format_daily_flagged_issue_markdown(
     return "\n".join(lines)
 
 
+def _only_chance_moved(
+    before: Mapping[str, Any], after: Mapping[str, Any], *, personal: bool
+) -> bool:
+    prior, *old_fields = _card_snapshot(before, personal=personal)
+    current, *new_fields = _card_snapshot(after, personal=personal)
+    old, new = _TITLE_CHANCE.match(prior), _TITLE_CHANCE.match(current)
+    if not old or not new or old_fields != new_fields:
+        return False
+    if (
+        prior[: old.start(1)] != current[: new.start(1)]
+        or prior[old.end(1) :] != current[new.end(1) :]
+    ):
+        return False
+    # Match the same row on both slates. Quoting a different outcome is an edit.
+    return any(
+        isinstance(a, Mapping)
+        and isinstance(b, Mapping)
+        and a.get("percent") == int(old[1])
+        and b.get("percent") == int(new[1])
+        for a, b in zip(
+            before.get("preview_rows") or (), after.get("preview_rows") or ()
+        )
+    )
+
+
+def _feedback_title(
+    card: Mapping[str, Any] | None, allowed_categories: tuple[str, ...]
+) -> str | None:
+    if not card or not item_matches_allowed_categories(
+        {"card": card}, allowed_categories
+    ):
+        return None
+    value = card.get("title")
+    title = " ".join(value.split()) if isinstance(value, str) else ""
+    if not has_label_text(title):
+        return None
+    return title
+
+
 def count_helper_resolved_flags(
     helper_daily_grades_by_day: Mapping[str, Iterable[Mapping[str, Any]]],
     slates_by_day: Mapping[str, Mapping[str, Any] | None],
@@ -408,14 +503,21 @@ def count_helper_resolved_flags(
     *,
     latest_day: str,
     check_keys: Iterable[str] = (),
+    grader: str | None = None,
+    allowed_categories: Iterable[str] | None = None,
 ) -> dict[str, Any]:
-    """Count unique real cards a helper flagged that were fixed or left Discover."""
+    """Compare the last flag on each card with a newer Discover snapshot.
+
+    Only an explicit grader can receive titles from the flagged day’s slate.
+    The comparison cannot establish the reason for a change.
+    """
     if not isinstance(latest_slate, Mapping) or not helper_daily_grades_by_day:
         return {
             "resolved_count": 0,
             "fixed_count": 0,
             "removed_count": 0,
             "banner_message": None,
+            "flagged_changes": [],
         }
 
     check_key_set = {str(k) for k in check_keys}
@@ -425,46 +527,91 @@ def count_helper_resolved_flags(
         for k in (latest_slate.get("served_order") or ())
         if str(k).strip()
     }
-    latest_ts = _parse_captured_at(latest_slate)
-
-    latest_flag_by_key: dict[str, tuple[str, Mapping[str, Any] | None]] = {}
+    personal = bool(grader)
+    latest_ts = _parse_captured_at(latest_slate, require_time=personal)
+    allowed = tuple(allowed_categories or ())
+    latest_flag_by_key: dict[str, tuple[str, str, dict[str, Any] | None, str | None]] = {}
     for day_str in sorted(helper_daily_grades_by_day.keys()):
         flagged_slate = slates_by_day.get(day_str)
-        flagged_ts = _parse_captured_at(flagged_slate)
+        flagged_ts = _parse_captured_at(flagged_slate, require_time=personal)
         is_older_day = bool(latest_day and day_str < latest_day)
-        is_older_ts = bool(flagged_ts and latest_ts and latest_ts > flagged_ts)
+        is_older_ts = bool(
+            flagged_ts
+            and latest_ts
+            and (flagged_ts.tzinfo is None) == (latest_ts.tzinfo is None)
+            and latest_ts > flagged_ts
+        )
         if not (is_older_day or is_older_ts):
             continue
+        flagged_cands = _slate_candidate_map(flagged_slate)
         for entry in helper_daily_grades_by_day.get(day_str) or ():
             if not isinstance(entry, Mapping):
+                continue
+            if grader is not None and (not grader or entry.get("grader") != grader):
                 continue
             item_key = str(entry.get("item_key") or "").strip()
             if not item_key or _is_check_item_key(item_key, check_key_set):
                 continue
-            answer = normalize_triage_flag_answer(entry.get("grade"))
+            # The owner queue may group Dull and Skip with Drop. Neither
+            # tells a helper that they asked for a change or removal.
+            grade = str(entry.get("grade") or "").strip().lower()
+            if grade in ("skip", "dull"):
+                continue
+            answer = normalize_triage_flag_answer(grade)
             if answer not in ("drop", "fix"):
                 continue
-            latest_flag_by_key[item_key] = (day_str, flagged_slate)
+            vote_day = day_str
+            if personal:
+                voted = _parse_timestamp(entry.get("graded_at"), require_time=True)
+                vote_day = _personal_flag_day(flagged_ts, voted, latest_ts)
+            latest_flag_by_key[item_key] = (
+                day_str,
+                answer,
+                flagged_cands.get(item_key),
+                vote_day,
+            )
 
     fixed_count = 0
     removed_count = 0
-    for item_key, (day_str, flagged_slate) in latest_flag_by_key.items():
-        flagged_cand = _slate_candidate_map(flagged_slate).get(item_key)
+    changes: list[dict[str, str]] = []
+    for item_key, (day_str, action, flagged_cand, vote_day) in latest_flag_by_key.items():
+        if vote_day is None:
+            continue
         flagged_card = _card_from_slate_candidate(flagged_cand)
+        title = _feedback_title(flagged_card, allowed)
+        if title is None:
+            continue
         status, _ = _compare_card_discover_status(
             item_key,
             flagged_day=day_str,
             flagged_card=flagged_card,
-            flagged_slate=flagged_slate,
+            flagged_slate=slates_by_day.get(day_str),
             latest_slate=latest_slate,
             latest_day=latest_day,
             latest_cand_map=latest_cand_map,
             latest_served=latest_served,
+            personal=personal,
         )
         if status == "updated":
+            current = _card_from_slate_candidate(latest_cand_map.get(item_key))
+            if _feedback_title(current, allowed) is None:
+                continue
+            if flagged_card and current and _only_chance_moved(
+                flagged_card, current, personal=personal
+            ):
+                continue
             fixed_count += 1
-        elif status == "left_discover":
+            change = "changed"
+        elif status == "left_discover" and latest_cand_map:
+            # An empty capture cannot prove that every card disappeared.
             removed_count += 1
+            change = "removed"
+        else:
+            continue
+        if grader:
+            changes.append(
+                {"day": vote_day, "title": title, "action": action, "change": change}
+            )
 
     resolved_count = fixed_count
     if fixed_count <= 0:
@@ -479,4 +626,5 @@ def count_helper_resolved_flags(
         "fixed_count": fixed_count,
         "removed_count": removed_count,
         "banner_message": banner_message,
+        "flagged_changes": sorted(changes, key=lambda row: row["day"], reverse=True),
     }

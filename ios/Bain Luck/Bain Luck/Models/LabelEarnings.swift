@@ -28,9 +28,9 @@ nonisolated struct LabelEarningDetail: Codable, Equatable, Sendable {
 
     var catchLine: String {
         switch pendingCatches {
-        case 0: "No catches waiting"
-        case 1: "One catch waiting"
-        default: "\(pendingCatches) catches waiting"
+        case 0: "No notes waiting for review"
+        case 1: "One note waiting for review"
+        default: "\(pendingCatches) notes waiting for review"
         }
     }
 
@@ -58,6 +58,10 @@ nonisolated struct LabelCatch: Decodable, Equatable, Sendable, Identifiable {
     let answer: String
 
     var id: String { receipt }
+    var reviewHeading: String? {
+        guard valid, let date = LabelDisplay.calendarDay(day) else { return nil }
+        return [kind, answer == "fix" ? "Fix" : "Drop", date].joined(separator: " · ")
+    }
     var valid: Bool {
         LabelPlanOffer.validToken(receipt) && ["fix", "drop"].contains(answer) &&
             LabelDisplay.hasText(kind) && LabelDisplay.hasText(note) && LabelPlan.validDay(day)

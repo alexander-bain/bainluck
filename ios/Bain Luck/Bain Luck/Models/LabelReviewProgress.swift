@@ -28,7 +28,6 @@ nonisolated struct LabelReviewProgress: Decodable, Sendable, Equatable {
         let settlementId: String?
         let factWindows: FactWindows?
         let trialCounts: TrialCounts?
-        var termsEditor: LabelTermsOffer? = nil
         var earningDetail: LabelEarningDetail? = nil
         var hourly: [LabelHourly]? = nil
         var catches: [LabelCatch]? = nil
@@ -218,72 +217,6 @@ nonisolated struct LabelAnswerClock {
         let duration = accumulated + (activeSince.map { max(0, time - $0) } ?? 0)
         return max(1, Int(min(60, duration) * 1_000))
     }
-}
-
-/// Exact text only. The app never computes earnings from a draft.
-nonisolated struct LabelTermsValues: Codable, Sendable, Equatable {
-    var rate = ""
-    var dailyCap = ""
-    var minimumMultiplier = ""
-    var maximumMultiplier = ""
-    var catchBonus = ""
-
-    var complete: Bool {
-        [rate, dailyCap, minimumMultiplier, maximumMultiplier, catchBonus].allSatisfy { !$0.isEmpty }
-    }
-
-    var validationMessage: String? {
-        guard [rate, dailyCap, minimumMultiplier, maximumMultiplier, catchBonus].allSatisfy({
-            $0.range(of: #"\A(?:0|[1-9][0-9]*)(?:\.[0-9]+)?\z"#, options: .regularExpression) != nil
-        }) else { return "Use nonnegative numbers with a decimal point if needed." }
-        // Compare exact digits instead of silently rounding long multipliers.
-        func parts(_ text: String) -> (Substring, Substring) {
-            let split = text.split(separator: ".", maxSplits: 1)
-            let fraction = split.count > 1 ? split[1] : Substring()
-            return (split[0], fraction)
-        }
-        let (low, lowFraction) = parts(minimumMultiplier)
-        let (high, highFraction) = parts(maximumMultiplier)
-        let width = max(lowFraction.count, highFraction.count)
-        func padded(_ fraction: Substring) -> String {
-            String(fraction).padding(toLength: width, withPad: "0", startingAt: 0)
-        }
-        let reversed = (low.count, low, padded(lowFraction)) > (high.count, high, padded(highFraction))
-        return reversed ? "Minimum multiplier can’t exceed maximum multiplier." : nil
-    }
-}
-
-/// Ignore malformed or incomplete offers without suppressing the reviewer’s progress.
-nonisolated struct LabelTermsOffer: Decodable, Sendable, Equatable {
-    let revision: String?
-    let values: LabelTermsValues?
-
-    private enum CodingKeys: String, CodingKey { case revision, values }
-
-    init(from decoder: Decoder) {
-        if let data = try? decoder.container(keyedBy: CodingKeys.self),
-           let token = try? data.decode(String.self, forKey: .revision),
-           token.utf8.count == 64, token.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
-           data.contains(.values) {
-            if (try? data.decodeNil(forKey: .values)) == true {
-                revision = token
-                values = nil
-                return
-            }
-            if let settings = try? data.decode(LabelTermsValues.self, forKey: .values), settings.validationMessage == nil {
-                revision = token
-                values = settings
-                return
-            }
-        }
-        revision = nil
-        values = nil
-    }
-}
-
-nonisolated struct LabelTermsRequest: Encodable, Sendable {
-    let revision: String
-    let values: LabelTermsValues
 }
 
 nonisolated struct LabelTermsResponse: Decodable, Sendable {

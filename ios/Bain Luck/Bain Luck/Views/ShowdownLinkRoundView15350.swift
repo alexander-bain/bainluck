@@ -161,6 +161,12 @@ struct ShowdownLinkRoundView15350: View {
                 .foregroundStyle(DS.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
 
+            Text(ShowdownCopy14973.setupBulletPureLuckRandom)
+                .font(.subheadline)
+                .foregroundStyle(DS.textSecondaryReadable)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("showdown15350.pureLuckSetupNote")
+
             if !vm.finishedSeatNames.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(ShowdownLinkCopy15350.alreadyFinishedHeading.uppercased())
@@ -476,7 +482,7 @@ struct ShowdownLinkRoundView15350: View {
                 if dynamicTypeSize.isAccessibilitySize {
                     VStack(alignment: .leading, spacing: 4) {
                         seatTitleRow(row: row, isViewer: isViewer)
-                        Text("\(row.cardsWon) cards, \(ShowdownLinkCopy15350.totalMissSubtitle(row.totalMiss))")
+                        Text("\(ShowdownCopy14973.cardsWonLabel(row.cardsWon)), \(ShowdownLinkCopy15350.totalMissSubtitle(row.totalMiss))")
                             .font(.subheadline.weight(.semibold).monospacedDigit())
                             .foregroundStyle(DS.textPrimary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -486,7 +492,7 @@ struct ShowdownLinkRoundView15350: View {
                         seatTitleRow(row: row, isViewer: isViewer)
                         Spacer(minLength: 8)
                         VStack(alignment: .trailing, spacing: 2) {
-                            Text("\(row.cardsWon) cards")
+                            Text(ShowdownCopy14973.cardsWonLabel(row.cardsWon))
                                 .font(.subheadline.weight(.bold).monospacedDigit())
                                 .foregroundStyle(DS.textPrimary)
                             Text(ShowdownLinkCopy15350.totalMissSubtitle(row.totalMiss))
@@ -496,6 +502,12 @@ struct ShowdownLinkRoundView15350: View {
                     }
                 }
             }
+
+            Text(ShowdownCopy14973.standingsMissRule)
+                .font(.caption)
+                .foregroundStyle(DS.textSecondaryReadable)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("showdown15350.missRule")
         }
         .padding(16)
         .background(DS.cardBg)

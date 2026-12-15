@@ -293,6 +293,7 @@ struct EventDetailView: View {
                 // on one line with short team codes ("SF 24 - WAS 21"), capped at .xxxLarge.
                 ViewThatFits(in: .horizontal) {
                     Text(rungs.compact.text).font(.headline).lineLimit(1)
+                    Text(rungs.compact.text).font(.headline).lineLimit(1).minimumScaleFactor(0.75)
                     scoreProtectedTitle(rungs.compact)
                 }
                 .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
@@ -337,12 +338,13 @@ struct EventDetailView: View {
     private func scoreProtectedTitle(_ c: EventNavTitle.Candidate) -> some View {
         HStack(spacing: 4) {
             Text(c.away).lineLimit(1).truncationMode(.tail)
-            Text(c.awayScore).layoutPriority(1)
-            Text("-").layoutPriority(1)
+            Text(c.awayScore).lineLimit(1).layoutPriority(1)
+            Text("-").lineLimit(1).layoutPriority(1)
             Text(c.home).lineLimit(1).truncationMode(.tail)
-            Text(c.homeScore).layoutPriority(1)
+            Text(c.homeScore).lineLimit(1).layoutPriority(1)
         }
         .font(.headline)
+        .lineLimit(1)
         .minimumScaleFactor(0.65)
     }
     #endif
@@ -429,7 +431,7 @@ struct EventDetailView: View {
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .animation(nil, value: isLive)
+                            .transaction { $0.animation = nil }
                             .accessibilityLabel("Refresh now")
                         }
                     }
@@ -617,10 +619,10 @@ struct EventDetailView: View {
             let chartBlock = stackBoundary12278 {
                 VStack(spacing: 0) {
                     TimelineView(.periodic(from: .now, by: 60)) { tick in
-                        let currentNow = displayNow(tick.date)
+                        let tickNow = displayNow(tick.date)
                         let suppressChartSeat365 = Self.shouldSuppressChartFromFirstPaint365(
                             for: event,
-                            now: currentNow
+                            now: tickNow
                         )
                         if !suppressChartSeat365 {
                             let endedNoResult = EventState.isEndedWithoutResult(
@@ -630,7 +632,7 @@ struct EventDetailView: View {
                                 venueSettled: event.venueSettled,
                                 venueClosedNoWinner: event.venueClosedNoWinner,
                                 authorityPeriod: event.espn?.period,
-                                now: currentNow
+                                now: displayNow(tick.date)
                             )
                             let legendExpectation = Self.loadingChartLegendExpectation14341(for: event)
                             OddsChartView(eventId: event.id, teamColors: teamColors(event),
@@ -674,14 +676,12 @@ struct EventDetailView: View {
                                          quoteIsCurrent: !endedNoResult
                                              && EventHeadlinePhase9483.isCurrent(
                                                  status: event.status, commenceTime: event.commenceTime?.asDate,
-                                                 isOpeningLine: event.currentOdds.map {
-                                                     OpeningLineHero.resolve($0, for: event).isOpeningLine } ?? false,
-                                                 observedAt: vm.displayedProbabilityAgeClock(event),
-                                                 deliveryInterrupted: vm.liveUpdateStatus == .interrupted,
-                                                 now: currentNow)
+                                                 isOpeningLine: event.currentOdds.map { OpeningLineHero.resolve($0, for: event).isOpeningLine } ?? false,
+                                                 observedAt: vm.displayedProbabilityAgeClock(event), deliveryInterrupted: vm.liveUpdateStatus == .interrupted,
+                                                 now: displayNow(tick.date))
                                              && !EventState.showsVenueSettledVerdict(
                                                  event.status, venueSettled: event.venueSettled,
-                                                 commenceTime: event.commenceTime?.asDate, now: currentNow),
+                                                 commenceTime: event.commenceTime?.asDate, now: displayNow(tick.date)),
                                           pairedAwayLabel9483: LivePriceActivity.displayedLabels(in: vm.headline(event)).away,
                                          // #10456 — the served winner pair, both
                                          // sides: admission for the balance ink.
@@ -738,7 +738,8 @@ struct EventDetailView: View {
                     // that is itself empty. With the chart collapsed and
                     // `sourcesToggle` already self-hiding, it was the last
                     // thing left in the card and read as stranded.
-                    if Self.hasAnyProbabilityEvidence(event: event, history: vm.history, now: displayNow()) {
+                    let evidenceNow = displayNow()
+                    if Self.hasAnyProbabilityEvidence(event: event, history: vm.history, now: evidenceNow) {
                         NavigationLink(value: Route.eventModels(id: event.id)) {
                             Group {
                                 if dynamicTypeSize >= .xxxLarge {
@@ -1115,6 +1116,15 @@ struct EventDetailView: View {
                         awayTeamColor: teamColors(event).away
                     )
                 }
+                // League link and Game Info sit above the footer discovery sections so late
+                // footer arrivals at the bottom never shift Game Info or anything above it (#15858).
+                leaguePageLink(event)
+                espnSection(event)
+                if vm.showRelatedByTagAboveFutures15858,
+                   let sport = event.sport,
+                   let cat = sportCategoryForKey(sport) {
+                    relatedByTagFooterSection(event, category: cat)
+                }
                 RelatedFuturesView(
                     eventId: event.id,
                     awayTeamColor: teamColors(event).away,
@@ -1125,28 +1135,25 @@ struct EventDetailView: View {
                     preloadedData: vm.relatedFutures,
                     // #10238 — the same payload the Series section above draws.
                     seriesMarketIdsDrawnAbove: EventQuestionMatrixAdapter.drawnMarketIds(
-                        in: vm.relatedFutures?.seriesQuestionMatrix, scope: .series)
+                        in: vm.relatedFutures?.seriesQuestionMatrix, scope: .series),
+                    suppressStandaloneFetchWhenUnpreloaded: vm.initialRevealSettled && vm.relatedFutures == nil
                 )
-                // League page link
-                leaguePageLink(event)
-                // Related by sport tag — cross-content discovery
-                if let sport = event.sport, let cat = sportCategoryForKey(sport) {
-                    RelatedByTagView(
-                        tags: ["sport:\(cat.key)"],
-                        excludeEventId: event.id,
-                        title: "More \(cat.name)",
-                        limit: 4
-                    )
+                .id("\(event.id)-\(vm.relatedFutures == nil ? 0 : 1)")
+                if !vm.showRelatedByTagAboveFutures15858,
+                   let sport = event.sport,
+                   let cat = sportCategoryForKey(sport) {
+                    relatedByTagFooterSection(event, category: cat)
                 }
-                espnSection(event)
             }
             let scrollContent = stackBoundary12278 {
                 ScrollView {
                     VStack(spacing: 12) {
                         heroAndChartCard
-                        postChartBlock
-                        propsAndMapsBlock
-                        footerMarketsBlock
+                        if previewEventForTest12278 != nil || vm.initialRevealSettled {
+                            postChartBlock
+                            propsAndMapsBlock
+                            footerMarketsBlock
+                        }
                     }
                     .padding(.horizontal)
                     .padding(.bottom)
@@ -3092,6 +3099,25 @@ struct EventDetailView: View {
         }
     }
 
+    @ViewBuilder
+    private func relatedByTagFooterSection(_ event: EventDetail, category cat: EventDetailViewModel.SportCategory) -> some View {
+        if let preloadedRelated = vm.relatedByTagItems {
+            RelatedByTagView(
+                preloadedItems: preloadedRelated,
+                excludeEventId: event.id,
+                title: "More \(cat.name)",
+                limit: 4
+            )
+        } else if !vm.initialRevealSettled {
+            RelatedByTagView(
+                tags: ["sport:\(cat.key)"],
+                excludeEventId: event.id,
+                title: "More \(cat.name)",
+                limit: 4
+            )
+        }
+    }
+
     // MARK: - ESPN
 
     @ViewBuilder
@@ -3979,21 +4005,8 @@ struct EventDetailView: View {
 
     // MARK: - Sport Category Mapping
 
-    private struct SportCategory {
-        let key: String
-        let name: String
-    }
-
-    private func sportCategoryForKey(_ sportKey: String) -> SportCategory? {
-        let key = sportKey.lowercased()
-        if key.hasPrefix("basketball_") { return SportCategory(key: "basketball", name: "Basketball") }
-        if key.hasPrefix("americanfootball_") { return SportCategory(key: "football", name: "Football") }
-        if key.hasPrefix("baseball_") { return SportCategory(key: "baseball", name: "Baseball") }
-        if key.hasPrefix("icehockey_") { return SportCategory(key: "hockey", name: "Hockey") }
-        if key.hasPrefix("soccer_") { return SportCategory(key: "soccer", name: "Soccer") }
-        if key.hasPrefix("mma_") { return SportCategory(key: "mma", name: "MMA") }
-        if key.hasPrefix("golf_") { return SportCategory(key: "golf", name: "Golf") }
-        return nil
+    private func sportCategoryForKey(_ sportKey: String) -> EventDetailViewModel.SportCategory? {
+        EventDetailViewModel.sportCategoryForKey(sportKey)
     }
 
     // MARK: - Helpers

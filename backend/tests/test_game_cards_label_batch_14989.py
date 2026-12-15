@@ -513,6 +513,10 @@ def game_cards_env(monkeypatch):
 
     monkeypatch.setattr("app.services.database.async_session_maker", _SessionMaker())
 
+    from tests.test_daily_real_card_label_set_14562 import _install_empty_label_store
+
+    _install_empty_label_store(monkeypatch)
+
     async def _override_db():
         with SessionLocal() as s:
             yield _AsyncSessionAdapter(s)
@@ -599,7 +603,8 @@ async def test_game_cards_batch_never_includes_unended_days_and_draws_cards_whol
     assert [c["hint"] for c in spec["choices"]] == [
         "Good as it is.",
         "Good subject, wrong words. Say what to change in the note.",
-        "Not worth fixing.",
+        "Nothing wrong with it, but not interesting.",
+        "Wrong or broken. Not worth fixing.",
     ]
 
     side_card = by_key["daily:2025-11-14:e1"]["card"]
@@ -1068,3 +1073,112 @@ async def test_owner_kept_triage_cards_limits_window_to_discover_triage_batches(
         engine.dispose()
 
     assert [c["item_key"] for c in kept] == ["futures:99901"]
+
+
+def test_game_cards_30_card_15_market_payload_never_repeats_within_12_cards():
+    """Call 371 item 5 review: Game cards batch enforces 12-card spacing and strips _market_keys."""
+    from app.utils.label_batch_mixing import find_market_repeat_conflicts
+    from app.utils.unified_labeling import build_batch_payload
+
+    items = []
+    for m_idx in range(15):
+        mid = 910000 + m_idx
+        for copy_idx in range(2):
+            items.append(
+                gcl._game_card_triage_item(
+                    item_key=f"rodeo:srv-{100 + m_idx * 2 + copy_idx}",
+                    category="Rodeo · Sports",
+                    date_line="srv · machine candidate",
+                    prompt_text=f"Metro league match {m_idx} copy {copy_idx}",
+                    sub_text="",
+                    preview_rows=[{"label": "The answer", "percent": 55}],
+                    footer_note=f"Card srv-{100 + m_idx * 2 + copy_idx} (machine candidate)",
+                    source="guess_rodeo:machine",
+                    issue_context=f"rodeo_id=srv-{100 + m_idx * 2 + copy_idx}",
+                    market_ids=[mid],
+                )
+            )
+    spec = gcl.build_game_cards_triage_spec(items)
+    assert spec["used_for"].startswith("Your ")
+    assert "automated" not in spec["used_for"].lower()
+
+    payload = build_batch_payload(BATCH_GAME_CARDS_TRIAGE, spec_override=spec)
+    assert len(payload["items"]) >= 26
+    assert all("_market_keys" not in it for it in payload["items"])
+    assert find_market_repeat_conflicts(payload["items"]) == []
+
+
+@pytest.mark.asyncio
+async def test_live_load_game_cards_triage_spec_drops_or_spaces_shared_markets(tmp_path):
+    """Live DB Game cards load drops un-spaceable shared-market cards in build_batch_payload."""
+    from app.utils.label_batch_mixing import find_market_repeat_conflicts
+    from app.utils.unified_labeling import build_batch_payload
+
+    db_path = tmp_path / "live_spacing.db"
+    engine = create_engine(f"sqlite:///{db_path}", future=True)
+    for tbl in (
+        Event.__table__,
+        FuturesMarket.__table__,
+        FuturesOutcome.__table__,
+        GuessDailyEdition.__table__,
+        GuessRodeoCard.__table__,
+    ):
+        tbl.create(engine, checkfirst=True)
+    SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
+
+    try:
+        with SessionLocal() as seed:
+            for idx in range(4):
+                mid = 700 + idx
+                seed.add(
+                    FuturesMarket(
+                        id=mid,
+                        source="kalshi",
+                        external_id=f"KX-SPACE-{mid}",
+                        name=f"Fictional Harbor Cup {idx}",
+                        category="sports",
+                        status="open",
+                    )
+                )
+                seed.add(
+                    GuessRodeoCard(
+                        id=10 + idx,
+                        card_key=f"rodeo-shared-{idx}",
+                        market_id=mid,
+                        topic="Sports",
+                        card_kind="chance",
+                        prompt=f"Fictional Harbor Cup {idx} finishes early (Rodeo phrasing)",
+                        active=False,
+                        tags={"source": "machine"},
+                    )
+                )
+            seed.add(
+                GuessDailyEdition(
+                    day_pt=date(2025, 11, 14),
+                    edition_code="SPC14",
+                    frozen_at=datetime(2025, 11, 14, 12, 0, tzinfo=timezone.utc),
+                    pack_json={
+                        "cards": [
+                            {
+                                "id": f"w_c{idx}",
+                                "kind": "side",
+                                "topic": "Sports",
+                                "prompt": f"Fictional Harbor Cup {idx} finishes early (Daily phrasing)",
+                            }
+                            for idx in range(4)
+                        ]
+                    },
+                    source_snapshot=[{"card_id": f"w_c{idx}", "market_id": 700 + idx} for idx in range(4)],
+                )
+            )
+            seed.commit()
+
+        with SessionLocal() as read_s:
+            spec = await load_game_cards_triage_spec(_AsyncSessionAdapter(read_s))
+        assert len(spec["real_items"]) == 8
+        payload = build_batch_payload(BATCH_GAME_CARDS_TRIAGE, spec_override=spec)
+        assert len(payload["items"]) == 4
+        assert all("_market_keys" not in it for it in payload["items"])
+        assert find_market_repeat_conflicts(payload["items"]) == []
+    finally:
+        engine.dispose()
