@@ -656,7 +656,7 @@ final class LabelReviewInboxTests: XCTestCase {
         XCTAssertTrue(outgoing.allSatisfy { $0.note == nil && $0.previewReceipt == nil })
     }
 
-    func testSkipNeverSendsDraftAndLegacyAnswersNeverSendTiming() async throws {
+    func testSkipNeverSendsDraftAndAllRealSetsSendElapsedTime() async throws {
         for (id, answer) in [("label-cu-test", "skip"), ("label-triage-v1", "skip"), ("label-triage-v1", "drop")] {
             let batch = try detail(id)
             var request: UnifiedLabelAnswerRequest14562?
@@ -673,11 +673,7 @@ final class LabelReviewInboxTests: XCTestCase {
             encoder.keyEncodingStrategy = .convertToSnakeCase
             let body = try XCTUnwrap(JSONSerialization.jsonObject(with: encoder.encode(sent)) as? [String: Any])
             XCTAssertEqual(sent.answer, answer)
-            if id.hasPrefix("label-cu-") {
-                XCTAssertNotNil(body["elapsed_ms"])
-            } else {
-                XCTAssertNil(body["elapsed_ms"])
-            }
+            XCTAssertNotNil(body["elapsed_ms"])
             if answer == "skip" {
                 XCTAssertNil(body["note"])
             } else {
@@ -686,6 +682,25 @@ final class LabelReviewInboxTests: XCTestCase {
             XCTAssertEqual(vm.remainingCount, batch.totalItems)
             XCTAssertEqual(vm.savedAnswers, 0)
         }
+    }
+
+    func testRealCardThatHitsLimitPublishesWarningWithTheNextCard() async throws {
+        let batch = try detail("label-triage-v1")
+        let amount = LabelReviewProgress.Amount(cents: UUID().uuidString.utf8.reduce(0) { $0 + Int($1) })
+        let detail = LabelEarningDetail(sincePayment: amount, ready: .init(cents: .zero), counted: 1,
+                                        checksCorrect: 0, checksTotal: 0, accuracyApplies: false,
+                                        pendingCatches: 1, limitReached: true, provisional: true, unpaidAnswers: 0)
+        let model = DailyLabelingViewModel14562(fetchBatchDetailHandler: { _ in batch }, submitAnswerHandler: { req in
+            var response = self.saved(req)
+            response.earningDetail = detail
+            return response
+        })
+        try await model.selectBatch(batch.batchId)
+        let first = model.currentItem
+        XCTAssertNil(model.answerEarnings)
+        await model.submit(choice: model.activeChoices[0])
+        XCTAssertNotEqual(model.currentItem, first)
+        XCTAssertTrue(model.answerEarnings?.limitNotice?.contains("without pay") == true)
     }
 
     func testUnverifiedAnswerNeverAdvancesOrErasesText() async throws {

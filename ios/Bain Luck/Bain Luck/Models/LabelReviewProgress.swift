@@ -4,6 +4,7 @@ import Foundation
 nonisolated struct LabelReviewProgress: Decodable, Sendable, Equatable {
     let personal: Summary
     let helpers: [Summary]
+    var planEditor: LabelPlanOffer? = nil
 
     /// Local progress never grants access to another account or payment controls.
     var personalOnly: Self {
@@ -12,7 +13,7 @@ nonisolated struct LabelReviewProgress: Decodable, Sendable, Equatable {
             label: s.label, facts: s.facts, consistency: s.consistency,
             pending: s.pending, held: s.held, effects: s.effects,
             earnings: s.earnings, settlementId: nil, factWindows: s.factWindows,
-            trialCounts: s.trialCounts
+            trialCounts: s.trialCounts, earningDetail: s.earningDetail
         ), helpers: [])
     }
 
@@ -28,6 +29,14 @@ nonisolated struct LabelReviewProgress: Decodable, Sendable, Equatable {
         let factWindows: FactWindows?
         let trialCounts: TrialCounts?
         var termsEditor: LabelTermsOffer? = nil
+        var earningDetail: LabelEarningDetail? = nil
+        var hourly: [LabelHourly]? = nil
+        var catches: [LabelCatch]? = nil
+
+        var payable: Amount? {
+            if let earningDetail { return earningDetail.valid ? earningDetail.ready : nil }
+            return earnings?.unpaid
+        }
 
         var factComparison: String? {
             guard facts.isValid, facts.total >= 20,
@@ -50,7 +59,8 @@ nonisolated struct LabelReviewProgress: Decodable, Sendable, Equatable {
             !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
                 facts.isValid && consistency.isValid && pending >= 0 && held >= 0 &&
                 effects.allSatisfy { $0.stage == "verified" || $0.stage == "proposed" } &&
-                earnings?.isValid != false
+                earningDetail?.valid != false &&
+                earnings?.valid(for: earningDetail) != false
         }
     }
 
@@ -143,10 +153,13 @@ nonisolated struct LabelReviewProgress: Decodable, Sendable, Equatable {
             return iso.date(from: lastPaidAt) ?? ISO8601DateFormatter().date(from: lastPaidAt)
         }
 
-        var isValid: Bool {
-            (lastPaidAt == nil || paidTime != nil) &&
+        var isValid: Bool { valid(for: nil) }
+
+        func valid(for detail: LabelEarningDetail?) -> Bool {
+            let matches = unpaid == sincePayment && (detail == nil || sincePayment == detail?.sincePayment)
+            return (lastPaidAt == nil || paidTime != nil) &&
                 [today, week, allTime, sincePayment, unpaid].allSatisfy(\.isValid) &&
-                unpaid == sincePayment && unpaid.cents <= allTime.cents &&
+                matches && sincePayment.cents <= allTime.cents &&
                 byKind.allSatisfy { $0.useful >= 0 && $0.count >= $0.useful && $0.amount.isValid }
         }
 
@@ -168,7 +181,7 @@ nonisolated struct LabelReviewProgress: Decodable, Sendable, Equatable {
         let amount: Amount
     }
 
-    nonisolated struct Amount: Decodable, Sendable, Equatable {
+    nonisolated struct Amount: Codable, Sendable, Equatable {
         let cents: Int
 
         var isValid: Bool { cents >= 0 }

@@ -2029,6 +2029,26 @@ actor APIClient {
         }
     }
 
+    func saveLabelPlan(_ request: LabelPlanRequest) async throws -> LabelTermsResponse {
+        try await submitPrivateLabelUpdate("/api/admin/ranking/label/plan", request)
+    }
+
+    func confirmLabelCatch(_ request: LabelCatchRequest) async throws -> LabelTermsResponse {
+        try await submitPrivateLabelUpdate("/api/admin/ranking/label/catch", request)
+    }
+
+    private func submitPrivateLabelUpdate<Body: Encodable & Sendable>(
+        _ path: String, _ body: Body
+    ) async throws -> LabelTermsResponse {
+        do {
+            return try await postEncodable(path, body: body)
+        } catch APIError.httpError(let code, _) {
+            throw APIError.httpError(statusCode: code, body: nil)
+        } catch {
+            throw URLError(.badServerResponse)
+        }
+    }
+
     func recordLabelBalancePaid(_ receipt: LabelSettlementRequest) async throws -> LabelSettlementResponse {
         try await postEncodable("/api/admin/ranking/label/paid", body: receipt)
     }

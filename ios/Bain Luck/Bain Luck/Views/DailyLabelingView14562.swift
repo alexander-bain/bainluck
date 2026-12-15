@@ -42,6 +42,7 @@ final class DailyLabelingViewModel14562: ObservableObject {
     private var selectGeneration: UInt64 = 0
     // Includes acknowledged skips. Keep this event counter monotonic for scrolling.
     @Published private(set) var savedAnswers: UInt64 = 0
+    @Published private(set) var answerEarnings: LabelEarningDetail?
     @Published private(set) var sessionSaved = 0
     @Published private(set) var sessionSkipped = 0
     var sessionTally: String {
@@ -457,7 +458,7 @@ final class DailyLabelingViewModel14562: ObservableObject {
             itemKey: submittedItemKey,
             answer: choice.value,
             note: isInbox || choice.value == "skip" || trimmedNote.isEmpty ? nil : trimmedNote,
-            elapsedMs: isInbox ? answerClock.milliseconds() : nil,
+            elapsedMs: answerClock.milliseconds(),
             previewReceipt: isSearch && choice.value != "skip" ? searchPreview?.receipt : nil,
             playedReason: playedReason
         )
@@ -475,6 +476,10 @@ final class DailyLabelingViewModel14562: ObservableObject {
                   res.position == item.position, res.answer == req.answer else {
                 errorMessage = "Could not verify the saved answer. Pull to refresh."
                 return
+            }
+            // Publish before advancing. A write that reaches the limit must warn on the next card.
+            if !isLocalInbox {
+                answerEarnings = res.earningDetail.flatMap { $0.valid ? $0 : nil }
             }
             savedAnswers &+= 1
             if selectedBatchId == submittedBatchId {
@@ -729,6 +734,11 @@ private struct DailyLabelingSession: View {
             }
         }
         #endif
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if showsHelperEarnings && !dynamicTypeSize.isAccessibilitySize {
+                helperEarnings
+            }
+        }
         .navigationTitle("Labeling")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -818,6 +828,17 @@ private struct DailyLabelingSession: View {
         .accessibilityIdentifier("daily-labeling-gated-14562")
     }
 
+    private var showsHelperEarnings: Bool {
+        allowsProgress && !vm.isLocalInbox && authManager.isListedLabeler &&
+            authManager.accessLevel != "owner" && authManager.user?.id != nil
+    }
+
+    private var helperEarnings: some View {
+        LabelProgressPanel(owner: false, savedAnswers: vm.savedAnswers, answerDetail: vm.answerEarnings,
+                           expanded: $showingProgress)
+            .privacySensitive()
+    }
+
     @ViewBuilder
     private var listedContent: some View {
         statusChipsRow
@@ -825,6 +846,8 @@ private struct DailyLabelingSession: View {
         if let localRead = vm.localProgress {
             LabelProgressPanel(localRead: localRead, expanded: $showingProgress)
                 .id(vm.savedAnswers)
+        } else if showsHelperEarnings {
+            if dynamicTypeSize.isAccessibilitySize { helperEarnings }
         } else if allowsProgress, !vm.isLocalInbox, authManager.user?.id != nil {
             LabelProgressPanel(
                 owner: authManager.accessLevel == "owner",
@@ -982,6 +1005,11 @@ private struct DailyLabelingSession: View {
                         dismissNoteKeyboard()
                     }
 
+                    if dynamicTypeSize.isAccessibilitySize, showsHelperEarnings,
+                       let warning = vm.answerEarnings?.limitNotice {
+                        Label(warning, systemImage: "exclamationmark.circle.fill")
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     if vm.isInbox {
                         Text(vm.sessionTally)
                             .font(.caption).monospacedDigit().foregroundStyle(DS.textSecondaryReadable)

@@ -79,7 +79,8 @@ struct LabelInboxRows<SearchRow: View>: View {
         return Button { open(batch.batchId) } label: {
             LabelSetRow(
                 title: DailyLabelingView14562.formattedHeadingTitle(batch.title),
-                purpose: batch.usedFor, count: batch.summaryLine, selected: selected
+                purpose: LabelDisplay.useSentence(batch.usedFor, surface: batch.surface, kind: batch.questionKind),
+                count: batch.summaryLine, selected: selected
             )
         }
         .buttonStyle(.plain)

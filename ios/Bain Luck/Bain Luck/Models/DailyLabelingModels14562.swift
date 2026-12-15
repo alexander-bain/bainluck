@@ -256,6 +256,20 @@ nonisolated enum LabelDisplay {
         return words.contains { $0.isLetter || $0.isNumber }
     }
 
+    static func useSentence(_ supplied: String?, surface: String, kind: String) -> String {
+        if let supplied, hasText(supplied) { return supplied }
+        if kind == "claim_truth" { return "Your answers help us catch wrong facts before readers see them." }
+        if kind == "compare_pair" { return "Your choices help us pick the clearer card." }
+        if surface.contains("search") { return "Your choices help us put the best match first in Search." }
+        if surface.contains("rodeo") || surface.contains("guess") {
+            return "Your ratings help us choose better cards for the game."
+        }
+        if surface.contains("discover") || surface.contains("triage") {
+            return "Your choices help us decide which cards belong on Discover."
+        }
+        return "Your answers help us find cards that need a closer look."
+    }
+
     /// The input is a calendar day, not a timestamp to convert to the device time zone.
     static func calendarDay(_ raw: String?) -> String? {
         guard let raw, raw.count == 10, let date = try? Date(raw, strategy: .iso8601.year().month().day()),
@@ -419,6 +433,7 @@ nonisolated struct UnifiedLabelAnswerResponse14562: Codable, Sendable, Equatable
     let checkFeedback: AnswerCheckFeedback14562?
     let checkScore: CheckScoreSummary14562?
     let dailyStreak: Int?
+    var earningDetail: LabelEarningDetail? = nil
 }
 
 /// Sent only to the local preview. Final answers never carry the query.
