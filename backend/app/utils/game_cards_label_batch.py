@@ -86,12 +86,17 @@ def _clamp_item_key(raw: str) -> str:
     return raw[:120]
 
 
-def rodeo_card_item_key(card_id: int, version: int | None = 1) -> str:
-    """Return versioned ``rodeo:srv-<id>`` key so in-place rewrites are never masked by old grades."""
-    ver = int(version or 1)
-    if ver <= 1:
-        return _clamp_item_key(f"rodeo:srv-{int(card_id)}")
-    return _clamp_item_key(f"rodeo:srv-{int(card_id)}:v{ver}")
+def rodeo_card_item_key(card_id: int) -> str:
+    """Return canonical bare ``rodeo:srv-<id>`` key for a ``GuessRodeoCard`` row."""
+    return _clamp_item_key(f"rodeo:srv-{int(card_id)}")
+
+
+def _as_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
 
 
 def _card_render_fields(prompt_text: str, sub_text: str) -> tuple[str | None, str]:
@@ -375,13 +380,12 @@ def is_excluded_rodeo_label_row(row: Any) -> bool:
 
 
 async def load_excluded_game_card_item_keys(db: AsyncSession) -> set[str]:
-    """Return excluded and superseded ``rodeo:srv-<id>`` keys when reading back answers."""
+    """Return ``rodeo:srv-<id>`` keys excluded by Call 372 when reading back answers."""
     try:
         rows = (
             await db.execute(
                 select(
                     GuessRodeoCard.id,
-                    GuessRodeoCard.version,
                     GuessRodeoCard.prompt,
                     GuessRodeoCard.tags,
                 )
@@ -391,17 +395,58 @@ async def load_excluded_game_card_item_keys(db: AsyncSession) -> set[str]:
         if _is_missing_table_error(err):
             return set()
         raise
-    excluded: set[str] = set()
-    for row in rows:
-        cid = int(row.id)
-        ver = max(int(getattr(row, "version", 1) or 1), 1)
-        if is_excluded_rodeo_label_row(row):
-            for v in range(1, ver + 1):
-                excluded.add(rodeo_card_item_key(cid, v))
-        elif ver > 1:
-            for v in range(1, ver):
-                excluded.add(rodeo_card_item_key(cid, v))
-    return excluded
+    return {
+        rodeo_card_item_key(int(row.id))
+        for row in rows
+        if is_excluded_rodeo_label_row(row)
+    }
+
+
+async def filter_valid_game_card_grade_rows(
+    db: AsyncSession,
+    rows: Sequence[Any],
+) -> list[Any]:
+    """Keep only grades on valid Rodeo rows recorded at/after the row's ``updated_at``."""
+    if not rows:
+        return []
+    try:
+        card_rows = (
+            await db.execute(
+                select(
+                    GuessRodeoCard.id,
+                    GuessRodeoCard.prompt,
+                    GuessRodeoCard.tags,
+                    GuessRodeoCard.updated_at,
+                )
+            )
+        ).all()
+    except (OperationalError, DBAPIError) as err:
+        if _is_missing_table_error(err):
+            return list(rows)
+        raise
+
+    excluded_keys: set[str] = set()
+    cutoff_by_key: dict[str, datetime] = {}
+    for card in card_rows:
+        key = rodeo_card_item_key(int(card.id))
+        if is_excluded_rodeo_label_row(card):
+            excluded_keys.add(key)
+        elif card.updated_at is not None:
+            utc_dt = _as_utc(card.updated_at)
+            if utc_dt is not None:
+                cutoff_by_key[key] = utc_dt
+
+    valid_rows: list[Any] = []
+    for grade_row in rows:
+        key = str(getattr(grade_row, "item_key", "") or "")
+        if key in excluded_keys:
+            continue
+        cutoff = cutoff_by_key.get(key)
+        graded_at = _as_utc(getattr(grade_row, "graded_at", None))
+        if cutoff is not None and graded_at is not None and graded_at < cutoff:
+            continue
+        valid_rows.append(grade_row)
+    return valid_rows
 
 
 def _items_from_rodeo_cards(
@@ -463,7 +508,7 @@ def _items_from_rodeo_cards(
         clean_sub = "" if is_placeholder_card_text(card.sub) else str(card.sub or "")
 
         item = _game_card_triage_item(
-            item_key=rodeo_card_item_key(int(card.id), getattr(card, "version", 1)),
+            item_key=rodeo_card_item_key(int(card.id)),
             category=f"Rodeo · {card.topic}",
             date_line=f"{card_id} · {source_word}",
             prompt_text=prompt,

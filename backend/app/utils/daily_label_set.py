@@ -14,7 +14,6 @@ import hashlib
 import json
 import re
 from typing import Any, Iterable, Mapping, Sequence
-import unicodedata
 from zoneinfo import ZoneInfo
 
 from app.utils.label_batch_mixing import mix_batch_items
@@ -49,14 +48,15 @@ DEFAULT_DAILY_CLEAN_LIMIT = 2
 
 _DAILY_TZ = ZoneInfo("America/Los_Angeles")
 _DATE_BATCH_RE = re.compile(r"^label-triage-daily-(\d{4}-\d{2}-\d{2})$")
-_PLACEHOLDER_TOKEN_RE = re.compile(r"<[^<>]*>")
+_PLACEHOLDER_TOKEN_RE = re.compile(r"^<[^<>]*>$")
 
 
 def is_placeholder_card_text(value: Any) -> bool:
-    """Return True when card text lacks any letter/digit outside '<...>' tokens (Call 372)."""
-    raw = str(value or "")
-    stripped = _PLACEHOLDER_TOKEN_RE.sub(" ", raw)
-    return not any(unicodedata.category(ch)[0] in ("L", "N") for ch in stripped)
+    """Return True when card text is empty or a bare '<...>' placeholder token (Call 372)."""
+    cleaned = str(value or "").strip()
+    if not cleaned:
+        return True
+    return bool(_PLACEHOLDER_TOKEN_RE.match(cleaned))
 
 
 def item_lacks_card_words(item: Mapping[str, Any]) -> bool:
