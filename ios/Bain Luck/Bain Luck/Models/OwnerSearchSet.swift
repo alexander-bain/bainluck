@@ -15,7 +15,7 @@ nonisolated struct OwnerSearchSet: Decodable, Sendable {
     }
 
     func needsGuide(for account: Int, defaults: UserDefaults = .standard) -> Bool {
-        guard !items.isEmpty else { return false }
+        guard items.contains(where: \.valid) else { return false }
         guard let key = guideKey(account) else { return graded == 0 }
         return !defaults.bool(forKey: key)
     }
@@ -30,10 +30,15 @@ nonisolated struct OwnerSearchSet: Decodable, Sendable {
         let query: String
         let cards: [Card]
 
-        var valid: Bool {
-            !itemKey.isEmpty && LabelDisplay.hasText(query) &&
+        var hasValidIDs: Bool {
+            !itemKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
             Set(cards.map(\.cardId)).count == cards.count &&
-            cards.allSatisfy { !$0.cardId.isEmpty && LabelDisplay.hasText($0.title) }
+            cards.allSatisfy { !$0.cardId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        }
+
+        var valid: Bool {
+            // One missing result can change the best choice. Never shorten the list.
+            hasValidIDs && LabelDisplay.hasText(query) && cards.allSatisfy { LabelDisplay.hasText($0.title) }
         }
     }
 
@@ -72,9 +77,10 @@ nonisolated struct OwnerSearchSet: Decodable, Sendable {
 
     var displayDay: String? { LabelDisplay.calendarDay(passDayPt) }
 
-    var valid: Bool {
+    // Check the entire response before setting aside any unreadable searches.
+    var hasValidStructure: Bool {
         total >= 0 && (0...total).contains(graded) && items.count == total - graded &&
-        Set(items.map(\.itemKey)).count == items.count && items.allSatisfy(\.valid)
+        Set(items.map(\.itemKey)).count == items.count && items.allSatisfy(\.hasValidIDs)
     }
 }
 
