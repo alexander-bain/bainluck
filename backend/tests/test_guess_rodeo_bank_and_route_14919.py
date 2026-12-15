@@ -421,6 +421,101 @@ async def test_per_topic_cap_and_no_fallback_when_llm_fails_or_client_absent():
         assert summary_no_cli["cards_written_new"] == 0
         assert summary_no_cli["reason"] == "llm_client_unavailable"
         assert sync_db.scalar(select(GuessRodeoCard).where(GuessRodeoCard.market_id == 9)) is None
+
+        # Call 372: an empty writer answer is recorded as llm_errors (not llm_rejected / <empty>),
+        # leaves no parked row, and retries cleanly on the next run; a legacy <empty> row with
+        # rejected_faults is also retried and overwritten.
+        _seed_market(
+            sync_db,
+            market_id=10,
+            name="Will Orion test splashdown?",
+            probability=0.41,
+            metadata=_profile("tech"),
+            last_updated=now,
+        )
+        empty_then_good_attempt = {"n": 0}
+
+        def _empty_then_good(_m):
+            if "Orion" not in str(_m):
+                return {
+                    "prompt": "Existing market updated cleanly",
+                    "sub": "Updated wording for pre-proposer card.",
+                }
+            empty_then_good_attempt["n"] += 1
+            if empty_then_good_attempt["n"] == 1:
+                return {}
+            return {
+                "prompt": "Orion completes test splashdown",
+                "sub": "NASA tests Orion capsule splashdown recovery.",
+            }
+
+        # Give Space and tech room (max_per_topic=5) while market 9 also retries cleanly if reached.
+        sync_db.get(FuturesMarket, 9).status = "resolved"
+        sync_db.commit()
+        summary_empty_write = await refresh_guess_rodeo_cards_bank(
+            db,
+            now_utc=now,
+            client=_fake_client(_empty_then_good, db),
+            max_per_topic=5,
+        )
+        assert summary_empty_write["llm_errors"] == 1
+        assert summary_empty_write["llm_rejected"] == 0
+        assert sync_db.scalar(select(GuessRodeoCard).where(GuessRodeoCard.market_id == 10)) is None
+
+        summary_after_empty = await refresh_guess_rodeo_cards_bank(
+            db,
+            now_utc=now + timedelta(hours=2),
+            client=_fake_client(_empty_then_good, db),
+            max_per_topic=5,
+        )
+        assert summary_after_empty["cards_written_new"] == 1
+        m10_row = sync_db.scalar(select(GuessRodeoCard).where(GuessRodeoCard.market_id == 10))
+        assert m10_row is not None and m10_row.active is True
+        assert m10_row.prompt == "Orion completes test splashdown"
+
+        # Legacy <empty> row with rejected_faults is un-parked and overwritten on next run.
+        _seed_market(
+            sync_db,
+            market_id=11,
+            name="Will Europa Clipper orbit Mars?",
+            probability=0.48,
+            metadata=_profile("tech"),
+            last_updated=now,
+        )
+        sync_db.commit()
+        m11_out = sync_db.scalar(select(FuturesOutcome).where(FuturesOutcome.market_id == 11))
+        sync_db.add(
+            GuessRodeoCard(
+                market_id=11,
+                outcome_id=int(m11_out.id),
+                card_kind="single_outcome",
+                card_key="rodeo:legacy-empty-11",
+                prompt="<empty>",
+                sub="",
+                topic="Space and tech",
+                tags={"source": "machine", "rejected_faults": ["empty_prompt"], "proposer_version": 2},
+                active=False,
+            )
+        )
+        sync_db.commit()
+        summary_legacy = await refresh_guess_rodeo_cards_bank(
+            db,
+            now_utc=now + timedelta(hours=3),
+            client=_fake_client(
+                lambda _m: {
+                    "prompt": "Europa Clipper orbits Mars",
+                    "sub": "Europa Clipper enters Mars orbit.",
+                },
+                db,
+            ),
+            max_per_topic=5,
+        )
+        assert summary_legacy["cards_written_new"] == 1
+        sync_db.expire_all()
+        m11_row = sync_db.scalar(select(GuessRodeoCard).where(GuessRodeoCard.market_id == 11))
+        assert m11_row is not None and m11_row.active is True
+        assert m11_row.prompt == "Europa Clipper orbits Mars"
+        assert "rejected_faults" not in (m11_row.tags or {})
     finally:
         sync_db.close()
 
