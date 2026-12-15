@@ -2659,6 +2659,136 @@ async def test_clob_items_write_every_leg_convention_then_skip_unchanged_markets
         assert (await _vp_row(db, oid))[1] == (0 if oid == field["0xb"] else 1)
 
 
+async def test_unchanged_aged_legs_restamp_last_updated_and_volume_without_snapshots_or_moved(
+    poll_db, vp_deferred, monkeypatch
+):
+    """Unchanged healthy legs older than 12h get ``last_updated`` (#2024) and
+    #8265 ``volume_24h`` + ``volume_24h_at`` touched on the DB row, while
+    leaving prices, deltas, snapshots, ``rerank``, and ``pm_hot_props`` alone."""
+    from sqlalchemy import text
+
+    from app.tasks import pm_hot_props
+    from app.tasks.venue_poll_30s import Unit, _write_group, write_market
+
+    db = poll_db
+    # 1) Kalshi: one aged unchanged leg (13h) and one fresh unchanged leg (1h).
+    mid, ids = await _vp_market(
+        db,
+        source="kalshi",
+        ext="KXRST",
+        legs=[("KXRST-OLD", False, None), ("KXRST-NEW", False, None)],
+    )
+    old_id, new_id = ids["KXRST-OLD"], ids["KXRST-NEW"]
+    await db.execute(
+        text(
+            "UPDATE futures_outcomes "
+            "   SET last_updated = now() - interval '13 hours', "
+            "       price_changed_at = now() - interval '13 hours', "
+            "       probability_change_24h = 0.05 "
+            " WHERE id = :o"
+        ),
+        {"o": old_id},
+    )
+    await db.execute(
+        text(
+            "UPDATE futures_outcomes "
+            "   SET last_updated = now() - interval '1 hour', "
+            "       price_changed_at = now() - interval '1 hour' "
+            " WHERE id = :o"
+        ),
+        {"o": new_id},
+    )
+    await db.commit()
+
+    before = dict(
+        (
+            await db.execute(
+                text(
+                    "SELECT id, last_updated, price_changed_at FROM futures_outcomes "
+                    " WHERE id IN (:a, :b)"
+                ),
+                {"a": old_id, "b": new_id},
+            )
+        ).fetchall()
+    )
+    stats = {"unknown_outcomes": 0, "errors": []}
+    poll = await _vp_poll(
+        db, ids.values(), fetched_at=datetime.now(timezone.utc) + timedelta(seconds=5)
+    )
+    await write_market(
+        db,
+        venue="kalshi",
+        market_id=mid,
+        poll=poll,
+        stats=stats,
+        deferred=_vp_points(),
+        priced=[
+            {**_vp_item("KXRST-OLD", 0.40, 0.39, 0.41), "volume_24h": 512.0},
+            {**_vp_item("KXRST-NEW", 0.40, 0.39, 0.41), "volume_24h": 512.0},
+        ],
+    )
+    assert stats.get("legs_restamped") == 1
+    assert "markets_moved" not in stats and "rows_updated" not in stats
+    assert poll.moved == []
+
+    old_row = (
+        await db.execute(
+            text(
+                "SELECT current_probability, last_updated, price_changed_at, "
+                "       probability_change_24h, volume_24h, volume_24h_at "
+                "  FROM futures_outcomes WHERE id = :o"
+            ),
+            {"o": old_id},
+        )
+    ).one()
+    assert float(old_row[0]) == pytest.approx(0.40)
+    assert old_row[1] > before[old_id][1]
+    assert old_row[2] == before[old_id][2]  # price_changed_at untouched
+    assert float(old_row[3]) == pytest.approx(0.05)  # 24h delta untouched
+    assert float(old_row[4]) == pytest.approx(512.0)
+    assert old_row[5] == old_row[1]  # #8265 exact transaction func.now()
+    assert (await _vp_row(db, old_id))[1] == 0  # no snapshot written
+
+    new_lu = (
+        await db.execute(
+            text("SELECT last_updated FROM futures_outcomes WHERE id = :o"),
+            {"o": new_id},
+        )
+    ).scalar_one()
+    assert new_lu == before[new_id][1]
+
+    # 2) Polymarket via `_write_group`: aged unchanged market queues restamp
+    #    and never calls pm_hot_props.record_moved.
+    pm_mid, pm_ids = await _vp_market(
+        db, source="polymarket", ext="7099", legs=[("0xr_yes", False, None)]
+    )
+    pm_oid = pm_ids["0xr_yes"]
+    await db.execute(
+        text(
+            "UPDATE futures_outcomes "
+            "   SET last_updated = now() - interval '13 hours', "
+            "       price_changed_at = now() - interval '13 hours' "
+            " WHERE id = :o"
+        ),
+        {"o": pm_oid},
+    )
+    await db.commit()
+    recorded: list[int] = []
+    monkeypatch.setattr(pm_hot_props, "record_moved", lambda ids: recorded.extend(ids))
+    pm_stats = {"unknown_outcomes": 0, "errors": []}
+    await _write_group(
+        db,
+        "polymarket",
+        [Unit("7099", {pm_mid: [(pm_oid, "0xr_yes")]})],
+        {"7099": [_vp_item("0xr", 0.40, 0.39, 0.41)]},
+        datetime.now(timezone.utc) + timedelta(seconds=5),
+        pm_stats,
+    )
+    assert pm_stats.get("legs_restamped") == 1
+    assert recorded == []
+    assert (await _vp_row(db, pm_oid))[1] == 0
+
+
 # ══ #10090: the 3-minute Polymarket tail rotation (`venue_poll_pm_tail`) ══════
 #
 # Folded here for the same reason as the 30-second poll's cases above: this

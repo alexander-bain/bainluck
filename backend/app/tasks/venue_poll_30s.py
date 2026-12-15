@@ -133,7 +133,7 @@ import os
 import re
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from sqlalchemy import text
@@ -187,6 +187,11 @@ GAME_HORIZON_HOURS = _env_int("VENUE_POLL_30S_GAME_HORIZON_HOURS", 168)
 
 HISTORY_MIN_INTERVAL_S = _env_float("VENUE_POLL_30S_HISTORY_MIN_INTERVAL_S", 120.0)
 HISTORY_BIG_MOVE = _env_float("VENUE_POLL_30S_HISTORY_BIG_MOVE", 0.03)
+# Open unchanged legs read healthy by the poll restamp ``last_updated`` once
+# older than 12h (<= 2 writes/day/leg), keeping them inside the 48h freshness gate.
+UNCHANGED_RESTAMP_AFTER_S = _env_float(
+    "VENUE_POLL_30S_UNCHANGED_RESTAMP_AFTER_S", 12 * 3600
+)
 
 POPULATION_TTL_S = 300.0
 HANDOFF_SLACK_S = 60
@@ -928,15 +933,30 @@ class DeferredPoints:
         self.add, self.remove = set(), set()
 
 
+def _stale_for_restamp(held: tuple, cutoff: datetime) -> bool:
+    """True when ``held`` carries ``last_updated`` and is older than ``cutoff``."""
+    if len(held) < 4:
+        return False
+    lu = held[3]
+    if lu is None:
+        return True
+    if lu.tzinfo is None:
+        lu = lu.replace(tzinfo=timezone.utc)
+    return lu <= cutoff
+
+
 @dataclass
 class PollWrite:
     """What ``_write_prices`` consults for one market when the poll writes.
 
-    ``stored``: outcome_id → (probability, yes_bid, yes_ask) as the row holds
-    them. ``allowed``: the legs this pass polls — a leg outside it (a socket's,
-    or one the population did not admit) is never written. ``moved``: the legs
-    ``_write_prices`` updated, ``(outcome_id, side)``, for the history bound to
-    judge after the write (:func:`write_market`).
+    ``stored``: outcome_id → (probability, yes_bid, yes_ask[, last_updated])
+    as the row holds them. ``allowed``: the legs this pass polls — a leg outside
+    it (a socket's, or one the population did not admit) is never written.
+    ``moved``: the legs ``_write_prices`` updated, ``(outcome_id, side)``, for
+    the history bound to judge after the write (:func:`write_market`).
+    ``restamp``: unchanged legs whose stored ``last_updated`` exceeded
+    ``restamp_after_s`` → ``volume_24h`` (when present) to refresh alongside
+    ``last_updated`` (#8265) without snapshot, rerank, or ``moved``.
     """
 
     fetched_at: datetime
@@ -948,12 +968,15 @@ class PollWrite:
     withdrawn: set[int] = field(default_factory=set)
     #: outcome_id → (probability, yes_bid, yes_ask) read unchanged.
     unchanged: dict[int, tuple] = field(default_factory=dict)
+    #: outcome_id → volume_24h (or None) for unchanged legs due for restamp.
+    restamp: dict[int, Optional[float]] = field(default_factory=dict)
     #: The history bound. The defaults are this poll's; the 3-minute
     #: Polymarket tail rotation passes its own.
     min_interval_s: float = field(default_factory=lambda: HISTORY_MIN_INTERVAL_S)
     big_move: float = field(default_factory=lambda: HISTORY_BIG_MOVE)
+    restamp_after_s: float = field(default_factory=lambda: UNCHANGED_RESTAMP_AFTER_S)
 
-    def admit(self, outcome_id, prob, bid, ask, stats) -> bool:
+    def admit(self, outcome_id, prob, bid, ask, stats, *, volume_24h=None) -> bool:
         if outcome_id not in self.allowed:
             stats["legs_not_polled"] = stats.get("legs_not_polled", 0) + 1
             return False
@@ -966,6 +989,9 @@ class PollWrite:
         ):
             if prob is not None:
                 self.unchanged[outcome_id] = (prob, bid, ask)
+                cutoff = self.now - timedelta(seconds=self.restamp_after_s)
+                if _stale_for_restamp(held, cutoff):
+                    self.restamp[outcome_id] = volume_24h
             stats["legs_unchanged"] = stats.get("legs_unchanged", 0) + 1
             return False
         return True
@@ -994,7 +1020,8 @@ class PollWrite:
 
 _STORED_SQL = text(
     """
-    SELECT fo.id, fo.current_probability, fo.current_yes_bid, fo.current_yes_ask
+    SELECT fo.id, fo.current_probability, fo.current_yes_bid, fo.current_yes_ask,
+           fo.last_updated
       FROM futures_outcomes fo
      WHERE fo.id = ANY(CAST(:ids AS integer[]))
     """
@@ -1020,12 +1047,12 @@ _LAST_POINT_SQL = text(
 
 
 async def load_state(session, outcome_ids: list[int]) -> dict:
-    """outcome_id → (probability, yes_bid, yes_ask) as stored."""
+    """outcome_id → (probability, yes_bid, yes_ask, last_updated) as stored."""
     stored: dict[int, tuple] = {}
     if not outcome_ids:
         return stored
     for row in (await session.execute(_STORED_SQL, {"ids": outcome_ids})).fetchall():
-        stored[row[0]] = (row[1], row[2], row[3])
+        stored[row[0]] = (row[1], row[2], row[3], row[4])
     return stored
 
 
@@ -1093,15 +1120,17 @@ async def write_market(
     The history bound runs after the write, on the last points of only the legs
     that moved plus the unchanged legs holding a deferred point.
     """
+    from sqlalchemy import func, or_, select, update as sa_update
     from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-    from app.models.models import FuturesOddsSnapshot
+    from app.models.models import FuturesOddsSnapshot, FuturesOutcome
     from app.tasks.futures_price_refresh import (
         _snapshot_row_batches,
         _write_prices,
     )
     from app.utils.futures_rank import rerank_market_field_skip_locked_stmt
     from app.utils.odds_math import probability_to_american
+    from app.utils.settled_price import SETTLED_SOURCE
 
     empty_conditions = [item["external_id"] for item in priced if item.get("empty_live_book")]
     if empty_conditions:
@@ -1122,6 +1151,40 @@ async def write_market(
         )
         priced = [item for item in priced if not item.get("empty_live_book")]
     await _write_prices(session, market_id, venue, priced, stats, poll=poll)
+    if poll.restamp:
+        by_volume: dict[Optional[float], list[int]] = {}
+        for oid, vol in poll.restamp.items():
+            by_volume.setdefault(vol, []).append(oid)
+        held = FuturesOutcome.__table__.alias("restamp_lockable")
+        for vol, oids in by_volume.items():
+            values: dict = {"last_updated": func.now()}
+            if vol is not None:
+                values["volume_24h"] = vol
+                values["volume_24h_at"] = func.now()
+            res = await session.execute(
+                sa_update(FuturesOutcome)
+                .where(
+                    FuturesOutcome.id.in_(oids),
+                    or_(
+                        FuturesOutcome.last_updated.is_(None),
+                        FuturesOutcome.last_updated < poll.fetched_at,
+                    ),
+                    or_(
+                        FuturesOutcome.price_changed_at.is_(None),
+                        FuturesOutcome.price_changed_at < poll.fetched_at,
+                    ),
+                    FuturesOutcome.is_winner.isnot(True),
+                    FuturesOutcome.resolution_source.is_distinct_from(SETTLED_SOURCE),
+                    FuturesOutcome.id.in_(
+                        select(held.c.id)
+                        .where(held.c.id.in_(oids))
+                        .with_for_update(skip_locked=True, key_share=True)
+                    ),
+                )
+                .values(**values)
+            )
+            if res.rowcount:
+                stats["legs_restamped"] = stats.get("legs_restamped", 0) + res.rowcount
     if poll.moved or poll.withdrawn:
         stats["rows_updated"] = stats.get("rows_updated", 0) + len(poll.moved) + len(poll.withdrawn)
         await session.execute(rerank_market_field_skip_locked_stmt(market_id))
@@ -1579,6 +1642,7 @@ async def _write_group(
         return
     deferred = DeferredPoints.read(outcome_ids)
     now = datetime.now(timezone.utc)
+    restamp_before = now - timedelta(seconds=UNCHANGED_RESTAMP_AFTER_S)
     moved: list[int] = []  # #10090 heat: markets sent to the writer
     jobs: list[tuple[int, list, "PollWrite"]] = []
     observed_by_cond: dict[str, dict] = {}
@@ -1605,7 +1669,9 @@ async def _write_group(
                         and not item.get("venue_quotes_no_price")
                     ):
                         observed_by_cond.setdefault(cid, item)
-            if venue == "polymarket" and _pm_market_unchanged(legs, priced, stored, deferred):
+            if venue == "polymarket" and _pm_market_unchanged(
+                legs, priced, stored, deferred, restamp_before=restamp_before
+            ):
                 # Nothing to write and no deferred point to carry: skip the
                 # writer's per-market read and commit (~6,600 markets a pass
                 # on the CLOB path, ~0.8% of whose legs move per minute).
@@ -1637,7 +1703,11 @@ async def _write_group(
                 deferred.members.update(DeferredPoints.read(twin_oids).members)
                 for twin_id, (twin_legs, twin_priced) in twins.items():
                     if _pm_market_unchanged(
-                        twin_legs, twin_priced, twin_stored, deferred
+                        twin_legs,
+                        twin_priced,
+                        twin_stored,
+                        deferred,
+                        restamp_before=restamp_before,
                     ):
                         stats["markets_unchanged"] = (
                             stats.get("markets_unchanged", 0) + 1
@@ -1667,7 +1737,8 @@ async def _write_group(
                 job_session, venue=venue, market_id=market_id, priced=priced,
                 poll=poll, deferred=deferred, stats=stats,
             )
-            moved.append(market_id)
+            if poll.moved or poll.withdrawn:
+                moved.append(market_id)
         except Exception as exc:  # noqa: BLE001 — gotcha 42: one market, not the pass
             await job_session.rollback()
             stats["market_errors"] = stats.get("market_errors", 0) + 1
@@ -1728,14 +1799,22 @@ async def _write_jobs(session, jobs, write, stats) -> None:
 _SECOND_LEG = re.compile(r"_(no|side1)$")
 
 
-def _pm_market_unchanged(legs, priced, stored, deferred: DeferredPoints) -> bool:
-    """True when every leg the items price equals its stored row, none deferred.
+def _pm_market_unchanged(
+    legs,
+    priced,
+    stored,
+    deferred: DeferredPoints,
+    *,
+    restamp_before: Optional[datetime] = None,
+) -> bool:
+    """True when every leg the items price equals its stored row, none deferred,
+    and no healthy unchanged leg needs its 12h ``last_updated`` restamp.
 
     The side each leg takes is ``_write_prices``' own convention (``_legs``): a
     bare or ``_yes`` leg the item, a ``_no`` or ``_side1`` leg ``item["no"]``.
     Conservative by construction: any leg it cannot judge as equal (a missing
-    row, a missing side, a changed value) sends the market to the writer, which
-    decides exactly.
+    row, a missing side, a changed value, or an aged ``last_updated``) sends
+    the market to the writer, which decides exactly.
     """
     by_condition = {item.get("external_id"): item for item in priced}
     for oid, ext in legs:
@@ -1747,6 +1826,17 @@ def _pm_market_unchanged(legs, priced, stored, deferred: DeferredPoints) -> bool
         side = item.get("no") if _SECOND_LEG.search(ext) else item
         held = stored.get(oid)
         if side is None or held is None:
+            return False
+        if (
+            restamp_before is not None
+            and not item.get("empty_live_book")
+            and not item.get("parent_book_refused")
+            and not item.get("venue_answered")
+            and not item.get("venue_quotes_no_price")
+            and (side_prob := side.get("probability")) is not None
+            and 0 < side_prob < 1
+            and _stale_for_restamp(held, restamp_before)
+        ):
             return False
         if not (
             _same(side.get("probability"), held[0], _PROB_EPS)
