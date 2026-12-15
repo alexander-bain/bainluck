@@ -8,6 +8,7 @@
  */
 
 import { useEffect, useState } from "react";
+import GradeUsedForNotice from "@/components/ranking/GradeUsedForNotice";
 import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
 import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import DiscoverCard from "@/components/DiscoverCard";
@@ -251,6 +252,7 @@ function PairSession() {
           </a>
         </p>
       )}
+      {(alreadyPicked || saved) && <GradeUsedForNotice surface="pair" className="mt-3" />}
       {error && <p className="mt-1 text-sm text-text-secondary">{error}</p>}
     </Shell>
   );

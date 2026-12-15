@@ -23,6 +23,12 @@ import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
 import { setDiscoverLearningGate } from "@/lib/discoverInteractions";
 import { handleGradeDeckReadError, saveWithOneRetry } from "@/lib/ranking/gradeSession";
 import {
+  FIX_REASON_OPTIONS,
+  MAX_FIX_NOTE_INPUT_LENGTH,
+  MAX_OPTIONAL_NOTE_INPUT_LENGTH,
+  formatFixReasonNote,
+} from "@/lib/ranking/fixReasons";
+import {
   OTHER_GRADING_PROBE_TIMEOUT_MS,
   loadWaitingAdminGradingRows,
   type OtherGradingRow,
@@ -475,7 +481,14 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   };
 
   const submitAnswer = useCallback(
-    async (answer: string, preview?: SearchPreview, reason?: string) => {
+    async (
+      answer: string,
+      { preview, playedReason, fixTag }: {
+        preview?: SearchPreview;
+        playedReason?: string;
+        fixTag?: string;
+      } = {},
+    ) => {
       if (!batchDetail || !grader || saving) return;
       const item = batchDetail.items[itemIdx];
       if (!item || !hasCardWords(item)) return;
@@ -495,7 +508,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       setError(null);
       const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
       try {
-        const outgoingNote = answer === "fix" ? fixNote.trim() || note.trim() : note.trim();
+        const outgoingNote = answer === "fix" ? formatFixReasonNote(fixTag, fixNote, note) : note.trim();
         const payloadBody: Record<string, unknown> = {
           batch_id: batchDetail.batch_id,
           expert: effectiveExpert,
@@ -503,7 +516,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           item_key: item.item_key,
           answer,
           note: inInbox || answer === "skip" ? null : outgoingNote || null,
-          ...(played && reason ? { played_reason: reason } : {}),
+          ...(played && playedReason ? { played_reason: playedReason } : {}),
           ...(searchTask && preview && answer !== "skip" ? { preview_receipt: preview.receipt } : {}),
           ...(inInbox || showEarnings ? { elapsed_ms: elapsed() } : {}),
         };
@@ -1220,7 +1233,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
 
         {played ? (
           <PlayedCardTask key={item.item_key} saving={saving}
-            submit={(choice, reason) => void submitAnswer(choice, undefined, reason)} />
+            submit={(choice, playedReason) => void submitAnswer(choice, { playedReason })} />
         ) : searchTask && local ? (
           <SearchLabelTask
             key={`${batchDetail.batch_id}-${item.position}-${item.item_key}`}
@@ -1229,7 +1242,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             saving={saving}
             post={local.post}
             waitForResult={waitForResult}
-            submit={submitAnswer}
+            submit={(choice, preview) => submitAnswer(choice, { preview })}
           />
         ) : (
           <>
@@ -1252,7 +1265,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                     placeholder={typing ? "Use your own words" : "What looks wrong?"}
                     value={note}
                     autoComplete="off"
-                    maxLength={typing ? 150 : 300}
+                    maxLength={typing ? 150 : MAX_OPTIONAL_NOTE_INPUT_LENGTH}
                     onChange={(e) => { setNote(e.target.value); setError(null); }}
                   />
                 )}
@@ -1268,15 +1281,29 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               {pendingFix ? (
                 <div data-testid="label-fix-note-panel">
                   <p className="text-xs font-medium text-text-primary">
-                    What should change? A few words is enough.
+                    Tap a reason to save, or write your own.
                   </p>
+                  <div className="mt-2 flex flex-wrap gap-1.5" data-testid="label-fix-reasons">
+                    {FIX_REASON_OPTIONS.map((reason) => (
+                      <button
+                        key={reason.id}
+                        type="button"
+                        data-testid={`label-fix-reason-${reason.id}`}
+                        disabled={saving}
+                        onClick={() => void submitAnswer("fix", { fixTag: reason.tag })}
+                        className="min-h-[44px] flex-auto rounded-xl border border-surface-border bg-surface-elevated px-3 py-2 text-center text-xs font-semibold leading-snug text-text-primary transition hover:border-accent-brand disabled:opacity-50"
+                      >
+                        {reason.label}
+                      </button>
+                    ))}
+                  </div>
                   <input
                     ref={fixNoteInputRef}
                     aria-label="What should change? A few words is enough."
-                    placeholder="What should change? A few words is enough."
+                    placeholder='e.g., name the team instead of "both sides"'
                     className="mt-2 w-full rounded-lg border border-surface-border bg-surface-base px-3 py-2 text-sm text-text-primary"
                     value={fixNote}
-                    maxLength={300}
+                    maxLength={MAX_FIX_NOTE_INPUT_LENGTH}
                     onChange={(e) => setFixNote(e.target.value)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" && !saving) {

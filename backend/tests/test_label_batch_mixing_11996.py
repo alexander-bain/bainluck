@@ -911,3 +911,59 @@ def test_call371_thin_pool_drops_unspaceable_repeats_and_spaces_sequential_sets(
     picker_row = list_batches_payload(extra_specs=[seq_spec])[0]
     assert picker_row["total_items"] == 4
     assert picker_row["used_for"] == "Your answers check card spacing."
+
+
+def test_distinct_markets_sharing_footer_title_or_key_digits_are_never_dropped() -> None:
+    """Fable/Checker (#14562): generic footers or 5-digit runs in unrelated keys never collide."""
+    from app.utils.label_batch_mixing import extract_item_market_keys, separate_market_repeats
+
+    two_distinct = [
+        {
+            "item_key": "batch12345:slotA",
+            "card": {
+                "title": "Fictional Cup Matchup",
+                "footer_note": "Standard official league settlement rules.",
+                "market_id": 71001,
+            },
+        },
+        {
+            "item_key": "group12345:slotB",
+            "card": {
+                "title": "Fictional Cup Matchup",
+                "footer_note": "Standard official league settlement rules.",
+                "market_id": 71002,
+            },
+        },
+    ]
+    assert extract_item_market_keys(two_distinct[0]) == {"mid:71001"}
+    assert extract_item_market_keys(two_distinct[1]) == {"mid:71002"}
+    assert len(separate_market_repeats(two_distinct, keep_first_fixed=False)) == 2
+
+    # Even without explicit market_id, unrelated 5-digit key numbers and shared footers stay distinct.
+    no_mid_two = [
+        {
+            "item_key": "group-54321-alpha",
+            "card": {
+                "title": "Harbor Falcons regular season wins",
+                "footer_note": "Official league rules.",
+            },
+        },
+        {
+            "item_key": "other-54321-beta",
+            "card": {
+                "title": "Metro Owls regular season wins",
+                "footer_note": "Official league rules.",
+            },
+        },
+    ]
+    assert extract_item_market_keys(no_mid_two[0]) != extract_item_market_keys(no_mid_two[1])
+    assert len(separate_market_repeats(no_mid_two, keep_first_fixed=False)) == 2
+
+    # Structured market keys without embedded card.market_id still link the same market.
+    same_structured = [
+        {"item_key": "futures:880001:v1", "card": {"title": "Northside rail first wording"}},
+        {"item_key": "futures:880001:v2", "card": {"title": "Northside rail alternate wording"}},
+    ]
+    assert extract_item_market_keys(same_structured[0]) == {"mid:880001"}
+    assert extract_item_market_keys(same_structured[1]) == {"mid:880001"}
+    assert len(separate_market_repeats(same_structured, keep_first_fixed=False)) == 1
