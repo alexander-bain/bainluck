@@ -185,13 +185,12 @@ describe("Call 376 (#15642) — typed_names marker on GET /api/guess/board and n
     );
   });
 
-  it("matches server TYPED_NAMES_SWITCH_DAY in backend/app/utils/guess_daily.py when present", () => {
+  it("matches server TYPED_NAMES_SWITCH_DAY in backend/app/utils/guess_daily.py", () => {
     const serverPath = path.resolve(__dirname, "../../../backend/app/utils/guess_daily.py");
     const pySrc = fs.readFileSync(serverPath, "utf8");
     const match = pySrc.match(/TYPED_NAMES_SWITCH_DAY\s*=\s*date\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)/);
-    if (match) {
-      const serverDay = `${match[1]}-${match[2].padStart(2, "0")}-${match[3].padStart(2, "0")}`;
-      expect(serverDay).toBe(TYPED_NAMES_SWITCH_DAY);
-    }
+    expect(match).not.toBeNull();
+    const serverDay = `${match![1]}-${match![2].padStart(2, "0")}-${match![3].padStart(2, "0")}`;
+    expect(serverDay).toBe(TYPED_NAMES_SWITCH_DAY);
   });
 });
