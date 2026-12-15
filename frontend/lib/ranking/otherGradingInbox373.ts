@@ -32,6 +32,67 @@ export interface OtherGradingLoadResult {
   failedCount: number;
 }
 
+export const OTHER_GRADING_PROBE_TIMEOUT_MS = 2000;
+
+function allSettledWithinDeadline(
+  promises: readonly Promise<OtherGradingRow | null>[],
+  timeoutMs: number,
+): Promise<OtherGradingLoadResult> {
+  if (promises.length === 0) {
+    return Promise.resolve({ rows: [], failedCount: 0 });
+  }
+  return new Promise((resolve) => {
+    const states: Array<{
+      status: "pending" | "fulfilled" | "rejected";
+      value?: OtherGradingRow | null;
+      reason?: unknown;
+    }> = promises.map(() => ({ status: "pending" }));
+    let remaining = promises.length;
+    let finished = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const finalize = () => {
+      if (finished) return;
+      finished = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      const rows: OtherGradingRow[] = [];
+      let failedCount = 0;
+      for (const s of states) {
+        if (s.status === "fulfilled") {
+          if (s.value) rows.push(s.value);
+        } else if (s.status === "pending") {
+          failedCount += 1;
+        } else if (!isNotFoundError(s.reason)) {
+          failedCount += 1;
+        }
+      }
+      resolve({ rows, failedCount });
+    };
+
+    timer = setTimeout(finalize, timeoutMs);
+
+    promises.forEach((p, idx) => {
+      p.then(
+        (value) => {
+          if (finished) return;
+          states[idx] = { status: "fulfilled", value };
+          remaining -= 1;
+          if (remaining === 0) finalize();
+        },
+        (reason: unknown) => {
+          if (finished) return;
+          states[idx] = { status: "rejected", reason };
+          remaining -= 1;
+          if (remaining === 0) finalize();
+        },
+      );
+    });
+  });
+}
+
 interface PairPickRow {
   pair?: string;
   grader?: string | null;
@@ -421,49 +482,43 @@ export async function loadWaitingAdminGradingRows(
   secret: string,
   accessLevel: AdminAccessLevel | null | undefined,
   graderName: string,
+  timeoutMs: number = OTHER_GRADING_PROBE_TIMEOUT_MS,
 ): Promise<OtherGradingLoadResult> {
   if (!secret || (accessLevel !== "admin" && accessLevel !== "owner")) {
     return { rows: [], failedCount: 0 };
   }
-  const results = await Promise.allSettled([
-    probeMorningRoutine(secret, graderName),
-    probePair(secret, graderName),
-    probeGroupings(secret, graderName),
-    probeContainersV2(secret),
-    probeStaticBlindDeck({
-      id: "containers",
-      title: "Containers blind 20",
-      description: "Container pairs check",
-      href: "/grade/containers",
-      surface: "grade_containers_deck",
-      deckId: CONTAINERS_BLIND_DECK_ID,
-      total: CONTAINERS_BLIND_TOTAL,
-      secret,
-    }),
-    probeFormsDeck(secret),
-    probeGameNuggets(secret),
-    probeScout(secret),
-    probeScreens(secret, graderName),
-    probeStaticBlindDeck({
-      id: "sets-v2",
-      title: "Sets blind 40",
-      description: "Forty Discover cards blind check",
-      href: "/grade/sets-v2",
-      surface: "grade_sets_v2_deck",
-      deckId: SETS_V2_BLIND_DECK_ID,
-      total: SETS_V2_BLIND_TOTAL,
-      secret,
-    }),
-    probeSizePairs(secret, graderName),
-  ]);
-  const rows: OtherGradingRow[] = [];
-  let failedCount = 0;
-  for (const r of results) {
-    if (r.status === "fulfilled") {
-      if (r.value) rows.push(r.value);
-    } else if (!isNotFoundError(r.reason)) {
-      failedCount += 1;
-    }
-  }
-  return { rows, failedCount };
+  return allSettledWithinDeadline(
+    [
+      probeMorningRoutine(secret, graderName),
+      probePair(secret, graderName),
+      probeGroupings(secret, graderName),
+      probeContainersV2(secret),
+      probeStaticBlindDeck({
+        id: "containers",
+        title: "Containers blind 20",
+        description: "Container pairs check",
+        href: "/grade/containers",
+        surface: "grade_containers_deck",
+        deckId: CONTAINERS_BLIND_DECK_ID,
+        total: CONTAINERS_BLIND_TOTAL,
+        secret,
+      }),
+      probeFormsDeck(secret),
+      probeGameNuggets(secret),
+      probeScout(secret),
+      probeScreens(secret, graderName),
+      probeStaticBlindDeck({
+        id: "sets-v2",
+        title: "Sets blind 40",
+        description: "Forty Discover cards blind check",
+        href: "/grade/sets-v2",
+        surface: "grade_sets_v2_deck",
+        deckId: SETS_V2_BLIND_DECK_ID,
+        total: SETS_V2_BLIND_TOTAL,
+        secret,
+      }),
+      probeSizePairs(secret, graderName),
+    ],
+    timeoutMs,
+  );
 }

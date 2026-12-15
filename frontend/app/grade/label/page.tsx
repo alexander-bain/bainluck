@@ -10,12 +10,12 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
-import { useOptionalAuthContext } from "@/components/AuthProvider";
 import UnifiedLabelCard from "@/components/admin/UnifiedLabelCard";
 import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
 import { setDiscoverLearningGate } from "@/lib/discoverInteractions";
 import { handleGradeDeckReadError, saveWithOneRetry } from "@/lib/ranking/gradeSession";
 import {
+  OTHER_GRADING_PROBE_TIMEOUT_MS,
   loadWaitingAdminGradingRows,
   type OtherGradingRow,
 } from "@/lib/ranking/otherGradingInbox373";
@@ -66,9 +66,7 @@ export default function UnifiedLabelPage() {
 
 function UnifiedLabelSession() {
   const { secret, mode, email, displayName, accessLevel, clearSecret } = useAdminAuth();
-  const authCtx = useOptionalAuthContext();
   const isAccountLabeler = mode === "account";
-  const isSignedInPerson = isAccountLabeler || Boolean(authCtx?.user);
   const accountDisplayName =
     (displayName || "").trim() || (email ? email.split("@")[0] : "") || "Helper";
   const [batches, setBatches] = useState<UnifiedBatchSummaryOption[]>([]);
@@ -100,8 +98,14 @@ function UnifiedLabelSession() {
     total: number;
     graded: number;
   } | null>(null);
+  const [searchEvalSettled, setSearchEvalSettled] = useState(
+    () => !(accessLevel === "owner" && Boolean(secret)),
+  );
+  const [searchEvalFailed, setSearchEvalFailed] = useState(false);
   const [otherGradingRows, setOtherGradingRows] = useState<OtherGradingRow[]>([]);
-  const [otherGradingLoading, setOtherGradingLoading] = useState(false);
+  const [otherGradingSettled, setOtherGradingSettled] = useState(
+    () => !((accessLevel === "admin" || accessLevel === "owner") && Boolean(secret)),
+  );
   const [otherGradingFailedCount, setOtherGradingFailedCount] = useState(0);
   const { notice, startWait, clearNotice } = useRetryNotice();
 
@@ -163,15 +167,29 @@ function UnifiedLabelSession() {
   useEffect(() => {
     if (accessLevel !== "owner" || !secret) {
       setSearchEvalCounts(null);
+      setSearchEvalFailed(false);
+      setSearchEvalSettled(true);
       return;
     }
     let cancelled = false;
+    let settled = false;
+    setSearchEvalSettled(false);
+    setSearchEvalFailed(false);
+    const timer = setTimeout(() => {
+      if (cancelled || settled) return;
+      settled = true;
+      setSearchEvalFailed(true);
+      setSearchEvalSettled(true);
+    }, OTHER_GRADING_PROBE_TIMEOUT_MS);
+
     adminFetchJSON<{ total: number; graded: number }>(
       "/api/admin/ranking/search-eval",
       secret,
     )
       .then((res) => {
-        if (cancelled) return;
+        if (cancelled || settled) return;
+        settled = true;
+        clearTimeout(timer);
         if (
           typeof res?.total === "number" &&
           res.total > 0 &&
@@ -181,40 +199,50 @@ function UnifiedLabelSession() {
         } else {
           setSearchEvalCounts(null);
         }
+        setSearchEvalSettled(true);
       })
       .catch(() => {
-        if (!cancelled) setSearchEvalCounts(null);
+        if (cancelled || settled) return;
+        settled = true;
+        clearTimeout(timer);
+        setSearchEvalCounts(null);
+        setSearchEvalFailed(true);
+        setSearchEvalSettled(true);
       });
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
   }, [accessLevel, secret]);
 
   useEffect(() => {
     if ((accessLevel !== "admin" && accessLevel !== "owner") || !secret) {
       setOtherGradingRows([]);
-      setOtherGradingLoading(false);
       setOtherGradingFailedCount(0);
+      setOtherGradingSettled(true);
       return;
     }
     let cancelled = false;
-    setOtherGradingLoading(true);
+    setOtherGradingSettled(false);
+    let storedName = "";
+    try {
+      storedName = localStorage.getItem(GRADER_NAME_STORAGE_KEY) || "";
+    } catch {
+      storedName = "";
+    }
     const probeName = isAccountLabeler
       ? accountDisplayName
-      : normalizeLabelerName(nameInput) || accountDisplayName;
-    void loadWaitingAdminGradingRows(secret, accessLevel, probeName)
-      .then((res) => {
-        if (cancelled) return;
-        setOtherGradingRows(res.rows);
-        setOtherGradingFailedCount(res.failedCount);
-      })
-      .finally(() => {
-        if (!cancelled) setOtherGradingLoading(false);
-      });
+      : normalizeLabelerName(storedName) || accountDisplayName;
+    void loadWaitingAdminGradingRows(secret, accessLevel, probeName).then((res) => {
+      if (cancelled) return;
+      setOtherGradingRows(res.rows);
+      setOtherGradingFailedCount(res.failedCount);
+      setOtherGradingSettled(true);
+    });
     return () => {
       cancelled = true;
     };
-  }, [accessLevel, secret, isAccountLabeler, accountDisplayName, nameInput]);
+  }, [accessLevel, secret, isAccountLabeler, accountDisplayName]);
 
   const loadSummary = useCallback(
     async (batchId: string, graderName: string) => {
@@ -420,7 +448,10 @@ function UnifiedLabelSession() {
 
   const batchHasPractice = Boolean(selectedBatchMeta && selectedBatchMeta.example_count > 0);
 
-  if (loading && stage === "intro" && batches.length === 0) {
+  if (
+    stage === "intro" &&
+    (loading || !otherGradingSettled || !searchEvalSettled)
+  ) {
     return (
       <Shell showOwnerResultsLink={showOwnerResultsLink}>
         <p className="text-sm text-text-secondary-strong">Loading labeling set…</p>
@@ -528,20 +559,18 @@ function UnifiedLabelSession() {
                 onChange={(e) => setNameInput(e.target.value)}
               />
 
-              {!isSignedInPerson && (
-                <label className="mt-3 flex items-start gap-2.5 rounded-lg border border-surface-border bg-surface-elevated p-2.5 text-xs text-text-secondary-strong">
-                  <input
-                    type="checkbox"
-                    className="mt-0.5"
-                    checked={expert}
-                    onChange={(e) => setExpert(e.target.checked)}
-                  />
-                  <span>
-                    <strong className="font-semibold text-text-primary">Owner / gold reviewer</strong>
-                    {" "}— leave unchecked for helper runs so your answers stay in their own helper pool.
-                  </span>
-                </label>
-              )}
+              <label className="mt-3 flex items-start gap-2.5 rounded-lg border border-surface-border bg-surface-elevated p-2.5 text-xs text-text-secondary-strong">
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={expert}
+                  onChange={(e) => setExpert(e.target.checked)}
+                />
+                <span>
+                  <strong className="font-semibold text-text-primary">Owner / gold reviewer</strong>
+                  {" "}— leave unchecked for helper runs so your answers stay in their own helper pool.
+                </span>
+              </label>
             </>
           )}
 
@@ -594,26 +623,28 @@ function UnifiedLabelSession() {
                 <p className="mt-1 text-xs text-text-secondary-strong">{row.description}</p>
               </Link>
             ))}
-            {!hasAnyWaiting && otherGradingLoading && (
-              <p className="rounded-lg border border-surface-border bg-surface-deep p-3 text-xs text-text-secondary-strong">
-                Checking other grading screens…
-              </p>
-            )}
-            {otherGradingFailedCount > 0 && (
-              <p
-                role="status"
-                data-testid="label-inbox-probe-error"
-                className="rounded-lg border border-accent-warning bg-accent-warning/10 p-3 text-xs text-text-primary"
-              >
-                Couldn&apos;t check {otherGradingFailedCount} other grading{" "}
-                {otherGradingFailedCount === 1 ? "screen" : "screens"} right now.
-              </p>
-            )}
-            {!hasAnyWaiting && !otherGradingLoading && otherGradingFailedCount === 0 && (
-              <p className="rounded-lg border border-surface-border bg-surface-deep p-3 text-xs text-text-secondary-strong">
-                Nothing waiting right now.
-              </p>
-            )}
+            {(() => {
+              const totalProbeFailures = otherGradingFailedCount + (searchEvalFailed ? 1 : 0);
+              return (
+                <>
+                  {totalProbeFailures > 0 && (
+                    <p
+                      role="status"
+                      data-testid="label-inbox-probe-error"
+                      className="rounded-lg border border-accent-warning bg-accent-warning/10 p-3 text-xs text-text-primary"
+                    >
+                      Couldn&apos;t check {totalProbeFailures} other grading{" "}
+                      {totalProbeFailures === 1 ? "screen" : "screens"} right now.
+                    </p>
+                  )}
+                  {!hasAnyWaiting && totalProbeFailures === 0 && (
+                    <p className="rounded-lg border border-surface-border bg-surface-deep p-3 text-xs text-text-secondary-strong">
+                      Nothing waiting right now.
+                    </p>
+                  )}
+                </>
+              );
+            })()}
           </div>
 
           {hasAnyFinished && (
