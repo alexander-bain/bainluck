@@ -159,8 +159,14 @@ function UnifiedLabelSession() {
     )
       .then((res) => {
         if (cancelled) return;
-        if (typeof res?.total === "number" && typeof res?.graded === "number") {
+        if (
+          typeof res?.total === "number" &&
+          res.total > 0 &&
+          typeof res?.graded === "number"
+        ) {
           setSearchEvalCounts({ total: res.total, graded: res.graded });
+        } else {
+          setSearchEvalCounts(null);
         }
       })
       .catch(() => {
@@ -501,7 +507,7 @@ function UnifiedLabelSession() {
                 </button>
               );
             })}
-            {accessLevel === "owner" && (
+            {accessLevel === "owner" && searchEvalCounts !== null && searchEvalCounts.total > 0 && (
               <Link
                 href="/grade/search"
                 data-testid="label-inbox-searches-row"
@@ -510,12 +516,9 @@ function UnifiedLabelSession() {
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-sm font-semibold text-text-primary">Searches</span>
                   <span className="shrink-0 whitespace-nowrap rounded bg-surface-card px-2 py-0.5 text-xs font-medium text-text-secondary-strong border border-surface-border">
-                    {searchEvalCounts === null
-                      ? "Open"
-                      : searchEvalCounts.total > 0 &&
-                          Math.max(0, searchEvalCounts.total - searchEvalCounts.graded) === 0
-                        ? "Done"
-                        : `${Math.max(0, searchEvalCounts.total - searchEvalCounts.graded)} left`}
+                    {Math.max(0, searchEvalCounts.total - searchEvalCounts.graded) === 0
+                      ? "Done"
+                      : `${Math.max(0, searchEvalCounts.total - searchEvalCounts.graded)} left`}
                   </span>
                 </div>
                 <p className="mt-1 text-xs text-text-secondary-strong">

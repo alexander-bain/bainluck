@@ -183,6 +183,51 @@ describe("/grade/label owner-only Searches row (#15675 Call 368)", () => {
     container.remove();
   });
 
+  test("owner sees no Searches row when set is not loaded yet (total === 0)", async () => {
+    mockAuthState = {
+      secret: "tok-owner",
+      mode: "account",
+      email: "owner@example.com",
+      displayName: "Owner",
+      accessLevel: "owner",
+      clearSecret: jest.fn(),
+    };
+
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/admin/ranking/search-eval")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ slate_id: "search-first-200-v1", total: 0, graded: 0, items: [] }),
+        } as Response;
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => SAMPLE_BATCHES,
+      } as Response;
+    }) as unknown as typeof fetch;
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(React.createElement(UnifiedLabelPage));
+    });
+    await flushEffects();
+
+    expect(container.textContent).toContain("Claim Check");
+    expect(container.querySelector('[data-testid="label-inbox-searches-row"]')).toBeNull();
+    expect(container.textContent).not.toContain("Searches");
+    expect(container.textContent).not.toMatch(/\b0 left\b/);
+
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+  });
+
   test("non-owner roles never see Searches row and never fetch search-eval", async () => {
     for (const lvl of ["admin", "labeler", "reader", null] as const) {
       mockAuthState = {
