@@ -6,7 +6,7 @@
  * Reuses existing `ranking_grades` storage (no new table, no auth changes).
  */
 
-import { Fragment, useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { useOptionalAuthContext } from "@/components/AuthProvider";
 import Link from "next/link";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
@@ -27,6 +27,7 @@ import {
 } from "@/lib/ranking/otherGradingInbox373";
 import {
   GRADER_NAME_STORAGE_KEY,
+  assignedBreakdown,
   batchDetailPath,
   batchFromSearch,
   batchSummaryPath,
@@ -109,6 +110,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const [selectedBatchId, setSelectedBatchId] = useState<string>("");
   const [batchDetail, setBatchDetail] = useState<UnifiedBatchDetailResponse | null>(null);
   const [summary, setSummary] = useState<UnifiedLabelSummaryResponse | null>(null);
+  // Returning to the inbox or opening another set invalidates late totals and errors.
+  const summaryRequest = useRef(0);
+  useEffect(() => () => { summaryRequest.current += 1; }, []);
   const [nameInput, setNameInput] = useState("");
   const [expert, setExpert] = useState(false);
   const effectiveExpert = isAccountLabeler
@@ -215,9 +219,12 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     [secret, clearSecret, isAccountLabeler, local, read],
   );
 
+  // Entering a signed-in set changes the display name only. A second list read
+  // at that point can race the detail or summary and erase a verification error.
+  const listGrader = isAccountLabeler ? null : grader;
   useEffect(() => {
-    void loadBatches(grader);
-  }, [grader, loadBatches]);
+    void loadBatches(listGrader);
+  }, [listGrader, loadBatches]);
 
   useEffect(() => {
     if (accessLevel !== "owner" || !secret) {
@@ -300,13 +307,22 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   }, [accessLevel, secret, isAccountLabeler, accountDisplayName]);
 
   const loadSummary = useCallback(
-    async (batchId: string, graderName: string) => {
+    async (detail: UnifiedBatchDetailResponse, graderName: string) => {
+      const request = ++summaryRequest.current;
+      const batchId = detail.batch_id;
       try {
         const res = await read<UnifiedLabelSummaryResponse>(
           batchSummaryPath(batchId),
           secret,
           labelRequestInit(isAccountLabeler ? null : graderName),
         );
+        if (request !== summaryRequest.current) return;
+        if (batchId.startsWith("label-cu-") && (res?.batch_id !== batchId ||
+            res.total_items !== detail.total_items || res.done_count !== detail.total_items ||
+            !assignedBreakdown(res, res.done_count, res.total_items))) {
+          setError("Could not verify the totals. Reopen this set to check your progress.");
+          return;
+        }
         setSummary(res);
         if (res.flagged_changes) setChanges(res.flagged_changes);
         if (res.check_score) {
@@ -319,6 +335,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           setFlaggedResolvedMessage(res.flagged_resolved_message ?? null);
         }
       } catch (e: unknown) {
+        if (request !== summaryRequest.current) return;
         handleGradeDeckReadError(e, "Could not load batch summary", {
           clearSecret,
           setError,
@@ -350,6 +367,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       setGrader(cleanName);
       setSessionSaved(0);
       setSessionSkipped(0);
+      summaryRequest.current += 1;
       setSummary(null);
       setLastCheckFeedback(null);
       setNote("");
@@ -359,8 +377,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           secret,
           labelRequestInit(isAccountLabeler ? null : cleanName),
         );
-        if (local && (detail.batch_id !== targetBatchId || !targetBatchId.startsWith("label-cu-"))) {
-          setError("Could not verify this local assignment.");
+        if (detail.batch_id !== targetBatchId || (local && !targetBatchId.startsWith("label-cu-"))) {
+          setError("Could not verify this set. Reopen the inbox and try again.");
           return;
         }
         setBatchDetail(detail);
@@ -381,11 +399,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         const hasPracticeExamples = Boolean(detail.examples && detail.examples.length > 0);
         if (targetStage === "batch" && detail.items.length === 0) {
           setStage("summary");
-          await loadSummary(detail.batch_id, cleanName);
+          await loadSummary(detail, cleanName);
         } else if (targetStage === "examples" && !hasPracticeExamples) {
           if (detail.items.length === 0) {
             setStage("summary");
-            await loadSummary(detail.batch_id, cleanName);
+            await loadSummary(detail, cleanName);
           } else if (!alreadySawGuide) {
             setGuideNextStage("batch");
             setStage("guide");
@@ -424,7 +442,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     setExamplesDoneMap((prev) => ({ ...prev, [batchDetail.batch_id]: true }));
     if (batchDetail.items.length === 0) {
       setStage("summary");
-      void loadSummary(batchDetail.batch_id, grader);
+      void loadSummary(batchDetail, grader);
     } else {
       setItemIdx(0);
       setStage("batch");
@@ -493,7 +511,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           return;
         }
         const answerPayload = (await res.json().catch(() => null)) as UnifiedLabelAnswerResponse | null;
-        if (local && (answerPayload?.status !== "ok" || answerPayload.batch_id !== batchDetail.batch_id ||
+        if (inInbox && (answerPayload?.status !== "ok" || answerPayload.batch_id !== batchDetail.batch_id ||
             answerPayload.item_key !== item.item_key || answerPayload.position !== item.position ||
             answerPayload.answer !== answer)) {
           setError("Could not verify this answer. Try again or reload the inbox.");
@@ -523,7 +541,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             ),
           );
           setStage("summary");
-          await loadSummary(batchDetail.batch_id, grader);
+          void loadSummary(batchDetail, grader);
         } else {
           setItemIdx(nextIdx);
         }
@@ -601,6 +619,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     const renderBatchButton = (b: UnifiedBatchSummaryOption) => {
       const active = b.batch_id === (selectedBatchMeta?.batch_id || selectedBatchId);
       const remaining = Math.max(0, b.total_items - b.completed_count);
+      const breakdown = b.batch_id.startsWith("label-cu-") && b.completed_count > 0
+        ? assignedBreakdown(b, b.completed_count, b.total_items) : null;
       const progressBadge =
         b.total_items > 0 && remaining === 0 ? "Done" : `${remaining} left`;
       return (
@@ -621,6 +641,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             </span>
           </div>
           <p className="mt-1 text-xs text-text-secondary-strong">{b.used_for?.trim() || b.short_label}</p>
+          {breakdown && <p className="mt-1 text-xs text-text-secondary-strong">{breakdown}</p>}
         </button>
       );
     };
@@ -1321,6 +1342,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               <button
                 type="button"
                 onClick={() => {
+                  summaryRequest.current += 1;
                   setStage("intro");
                   void loadBatches(grader);
                 }}
@@ -1333,6 +1355,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             <button
               type="button"
               onClick={() => {
+                summaryRequest.current += 1;
                 setStage("intro");
                 void loadBatches(grader);
               }}
@@ -1345,6 +1368,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             <button
               type="button"
               onClick={() => {
+                summaryRequest.current += 1;
                 setGrader(null);
                 setStage("intro");
               }}

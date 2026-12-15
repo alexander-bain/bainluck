@@ -271,10 +271,10 @@ test("inbox blocks typed text and notes, excludes blur, resets the timer and ref
     if (path === batchesPath(true)) return { batches: [{ ...meta, batch_id: "label-claim-v1" }, meta] };
     if (path.includes("/batch/")) return batch;
     if (path.endsWith("/progress")) return progress;
-    if (path.includes("/summary")) return { done_count: 3, total_items: 3 };
+    if (path.includes("/summary")) return { ...meta, done_count: 3, answered_count: 1, skipped_count: 2 };
     throw Error("Unexpected read");
   });
-  write.mockResolvedValue({ ok: true, status: 200, json: async () => ({}) });
+  write.mockImplementation(async (_url, _auth, options) => ok({ ...JSON.parse(options.body), status: "ok" }));
   await act(async () => root.render(<LabelPage />));
   expect(batchesPath(true)).toBe("/api/admin/ranking/label/batches?cu_inbox=1");
   expect(batchesPath()).toBe("/api/admin/ranking/label/batches");
@@ -340,6 +340,96 @@ const previewRow = { batch_id: meta.batch_id, item_key: "first", position: 1 };
 const preview = { ...previewRow, receipt: "f".repeat(64), first_title: "A rainy weekend?" };
 const ok = (data: unknown = {}) => ({ ok: true, status: 200, json: async () => data });
 const saved = (answer: string) => ok({ ...previewRow, status: "ok", answer });
+
+function accountAssignment(detail = batch) {
+  read.mockImplementation(async (path: string) => {
+    if (path === batchesPath(true)) return { batches: [meta] };
+    if (path.endsWith("/progress")) return progress;
+    if (path.includes("/batch/")) return detail;
+    throw Error("Unexpected read");
+  });
+}
+
+test("an assigned set must be the one the signed-in reviewer opened", async () => {
+  accountAssignment({ ...batch, batch_id: "label-cu-other" });
+  await act(async () => root.render(<LabelPage />));
+  await click("Start labeling");
+  expect(host.textContent).toContain("Could not verify this");
+  expect(host.textContent).not.toContain(typing.prompt);
+  await press("1");
+  expect(write).not.toHaveBeenCalled();
+});
+
+test("a signed-in reviewer advances only on a matching receipt, including a skip", async () => {
+  accountAssignment();
+  await act(async () => root.render(<LabelPage />));
+  await click("Start labeling");
+  const reply = { ...previewRow, status: "ok", answer: "skip" };
+  for (const invalid of [null, {}, { status: "saved" }, { batch_id: "other" },
+    { position: 2 }, { item_key: "other" }, { answer: "keep" }]) {
+    write.mockResolvedValueOnce(ok(invalid && Object.keys(invalid).length ? {
+      ...reply, ...invalid, check_feedback: { is_check: true, line: "Wrong card feedback" },
+    } : invalid));
+    await press("1");
+    expect(host.textContent).toContain("Could not verify this answer");
+    expect(host.textContent).toContain("Card 1 of 3");
+    expect(host.textContent).not.toMatch(/1 skipped|Wrong card feedback/);
+  }
+  write.mockResolvedValueOnce(ok(reply));
+  await press("1");
+  expect(host.textContent).toContain("Card 2 of 3");
+  expect(host.textContent).toContain("0 saved · 1 skipped");
+});
+
+test.each(["success", "error"])("a late summary %s cannot change a newly opened set", async (outcome) => {
+  const first = { ...meta, total_items: 1 };
+  const next = { ...meta, title: "Next assignment", batch_id: "label-cu-next" };
+  let release!: () => void;
+  read.mockImplementation(async (path: string) => {
+    if (path === batchesPath(true)) return { batches: [first, next] };
+    if (path.endsWith("/progress")) return progress;
+    if (path.includes("/batch/")) return path.endsWith(next.batch_id)
+      ? { ...batch, ...next } : { ...batch, ...first, items: batch.items.slice(0, 1) };
+    if (path.includes("/summary")) {
+      await new Promise<void>(resolve => { release = resolve; });
+      if (outcome === "error") throw Error("Earlier set unavailable");
+      return { ...first, done_count: 1, answered_count: 1, skipped_count: 0,
+        check_score: { checks_correct: 1, checks_total: 1, accuracy_pct: 100 } };
+    }
+    throw Error("Unexpected read");
+  });
+  write.mockResolvedValueOnce(saved("skip"));
+  await act(async () => root.render(<LabelPage />));
+  await click("Start labeling");
+  await press("1");
+  await click("Back to inbox");
+  await click(next.title);
+  await click("Start labeling");
+  expect(host.textContent).toContain("Card 1 of 3");
+  await act(async () => release());
+  expect(host.textContent).not.toMatch(/1 of 1 right|Earlier set unavailable|Could not load batch summary/);
+});
+
+test.each([{ batch_id: "label-cu-other" }, { answered_count: 3 }, { done_count: 2 },
+  { skipped_count: -1, answered_count: 4 }, { total_items: 4 },
+  { check_score: { checks_correct: 2, checks_total: 1 } },
+])("an inconsistent summary cannot replace verified counts %#", async (invalid) => {
+  const finished = { ...meta, completed_count: 3 };
+  read.mockImplementation(async (path: string) => {
+    if (path === batchesPath(true)) return { batches: [finished] };
+    if (path.endsWith("/progress")) return progress;
+    if (path.includes("/batch/")) return { ...batch, ...finished, already_completed: 3, items: [] };
+    if (path.includes("/summary")) return {
+      ...finished, done_count: 3, answered_count: 2, skipped_count: 1, used_for: "Unverified purpose",
+      ...invalid,
+    };
+    throw Error("Unexpected read");
+  });
+  await act(async () => root.render(<LabelPage />));
+  await click("View summary");
+  expect(host.textContent).toContain("Could not verify the totals");
+  expect(host.textContent).not.toMatch(/Unverified purpose|2 of 1 right/);
+});
 const local = { uid: "first", origin: "http://127.0.0.1:8000", bearer: "local-fixture" };
 const localPage = (session: typeof local | null) => (
   <LocalSearchSession.Provider value={session}><LabelPage /></LocalSearchSession.Provider>
@@ -352,7 +442,7 @@ async function startSearch(session: typeof local | null = local) {
       ...batch,
       items: batch.items.map((item) => item.position === 3 ? item : { ...item, choices: ["preview", "skip"].map(choice) }),
     };
-    if (path.includes("/summary")) return { done_count: 3, total_items: 3 };
+    if (path.includes("/summary")) return { ...meta, done_count: 3, answered_count: 2, skipped_count: 1 };
     throw Error("Unexpected read");
   });
   await act(async () => root.render(localPage(session)));
@@ -527,8 +617,7 @@ test("mixed assignments use only local routes and require matching confirmations
   await click("Skip");
   expect(host.querySelector("input")).toBeNull();
   await press("1");
-  expect(host.textContent).toContain("3 of 3 cards finished");
-  expect(host.textContent).toContain("2 saved · 1 skipped");
+  expect(host.textContent).toContain("2 answered · 1 skipped");
   expect(host.textContent).not.toContain("coins");
   expect(read.mock.calls.some(([url]) => url.includes("/summary?"))).toBe(true);
   for (const [url, bearer, options] of [...read.mock.calls, ...write.mock.calls]) {
@@ -723,9 +812,12 @@ test("assigned row, final check score and prior flags stay with the signed-in re
     { title: "...", day: "2024-03-01", action: "fix", change: "removed" },
     { title: "<missing>", day: "2024-03-01", action: "fix", change: "removed" },
   ];
-  const assigned = { ...meta, used_for, completed_count: 3 };
+  const assigned = { ...meta, used_for, completed_count: 3, answered_count: 2, skipped_count: 1,
+    check_score: { checks_correct: 1, checks_total: 1, accuracy_pct: 100 } };
   read.mockImplementation(async (path: string) => {
-    if (path === batchesPath(true)) return { batches: [assigned], flagged_changes: mockUid === "first" ? updates : [] };
+    if (path === batchesPath(true)) return mockUid === "first"
+      ? { batches: [assigned], flagged_changes: updates }
+      : { batches: [meta], flagged_changes: [] };
     if (path.endsWith("/progress")) return { personal: review, helpers: [] };
     if (path.includes("/batch/")) return { ...batch, ...assigned, already_completed: 3, items: [] };
     if (path.includes("/summary")) return {
@@ -736,6 +828,8 @@ test("assigned row, final check score and prior flags stay with the signed-in re
   });
   await act(async () => root.render(<LabelPage />));
   expect(host.textContent).toContain(used_for);
+  expect(button(meta.title).textContent).toContain("2 answered · 1 skipped");
+  expect(button(meta.title).textContent).toContain("1 of 1 checks right");
   expect(host.textContent).toContain("Updates on cards you flagged (2)");
   expect(host.textContent).toContain("You chose Fix on Feb 29, 2024. The card changed later.");
   expect(host.textContent).toContain("You chose Drop on Mar 1, 2024. It later left Discover.");
@@ -762,7 +856,7 @@ test("Dull is submitted as a distinct collection choice and Skip stays separate"
     };
     throw Error("Unexpected read");
   });
-  write.mockResolvedValue(ok({}));
+  write.mockResolvedValue(saved("dull"));
   await act(async () => root.render(<LabelPage />));
   await click("Start labeling");
   expect(button("skip").className).toContain("col-span-2");
