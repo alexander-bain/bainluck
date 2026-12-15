@@ -1095,6 +1095,24 @@ async def _folded_briefs(
     # read leaves the books rung.
     prematch = await settled_prematch_odds_by_event(db, rows, surface="team page")
 
+    team_ids_needed = sorted(
+        {
+            int(tid)
+            for ev in rows
+            for tid in (getattr(ev, "home_team_id", None), getattr(ev, "away_team_id", None))
+            if tid is not None
+        }
+    )
+    teams_by_id: dict[int, Team] = {}
+    if team_ids_needed:
+        try:
+            team_rows = (
+                await db.execute(select(Team).where(Team.id.in_(team_ids_needed)))
+            ).scalars().all()
+            teams_by_id = {int(t.id): t for t in team_rows}
+        except Exception:
+            logger.debug("team page: batch team lookup failed", exc_info=True)
+
     return [
         [
             _format_event_brief(
@@ -1108,6 +1126,7 @@ async def _folded_briefs(
                 club_names,
                 prematch=prematch.get(int(event.id)),
                 unified_read=unified_by_id.get(int(event.id)),
+                teams_by_id=teams_by_id,
             )
             for event in rail
         ]
@@ -1143,6 +1162,7 @@ def _format_event_brief(
     club_names=None,
     prematch=None,
     unified_read: object | None = None,
+    teams_by_id: dict[int, Team] | None = None,
 ) -> dict:
     """Compact event format for team page game lists."""
     sport = event.sport
@@ -1321,6 +1341,66 @@ def _format_event_brief(
         getattr(event, "win_probability_sources", None),
         now,
     )
+
+    from app.routes.events import _format_team_data
+    from app.utils.aggregation import (
+        parse_source_entry as _parse_src,
+        sportsbooks_sitting_out_live_blend,
+    )
+    from app.utils.card_projected_pair import withhold_live_projected_score
+    from app.utils.game_state import normalize_live_game_state
+    from app.utils.settled_hero import apply_settled_current_odds
+
+    espn_data: dict[str, Any] = {}
+    if getattr(event, "espn_id", None):
+        espn_data["espn_id"] = event.espn_id
+    display_period, display_clock = normalize_live_game_state(
+        sport_key,
+        getattr(event, "period", None),
+        getattr(event, "game_clock", None),
+        status=getattr(event, "status", None),
+    )
+    if display_clock:
+        espn_data["game_clock"] = display_clock
+    if display_period:
+        espn_data["period"] = display_period
+    if getattr(event, "broadcast_info", None):
+        espn_data["broadcast"] = event.broadcast_info
+    if getattr(event, "espn_win_prob_home", None) is not None:
+        espn_data["win_probability"] = float(event.espn_win_prob_home)
+    _wps = getattr(event, "win_probability_sources", None)
+    if isinstance(_wps, dict):
+        _norm_sources = {}
+        for _sk, _sv in _wps.items():
+            _num, _ = _parse_src(_sv)
+            if _num is not None:
+                _norm_sources[_sk] = _num
+        if _norm_sources:
+            espn_data["probability_sources"] = _norm_sources
+
+    current_odds = None
+    _raw_odds = getattr(unified_read, "odds_data", None) if unified_read is not None else None
+    if isinstance(_raw_odds, dict):
+        current_odds = dict(_raw_odds)
+        if sportsbooks_sitting_out_live_blend(event, status):
+            withhold_live_projected_score(current_odds)
+        if is_finished_status(status):
+            current_odds = apply_settled_current_odds(current_odds, sport_key=sport_key)
+
+    tmap = teams_by_id or {}
+    home_team_obj = tmap.get(getattr(event, "home_team_id", None))
+    away_team_obj = tmap.get(getattr(event, "away_team_id", None))
+    home_team_data = (
+        _format_team_data(home_team_obj)
+        if home_team_obj and (home_team_obj.primary_color or home_team_obj.logo_url_small)
+        else None
+    )
+    away_team_data = (
+        _format_team_data(away_team_obj)
+        if away_team_obj and (away_team_obj.primary_color or away_team_obj.logo_url_small)
+        else None
+    )
+
     return {
         "id": event.id,
         "home_team": event.home_team_name,
@@ -1362,6 +1442,10 @@ def _format_event_brief(
             if status == "suspended"
             else None
         ),
+        **({"current_odds": current_odds} if current_odds is not None else {}),
+        **({"espn": espn_data} if espn_data else {}),
+        **({"home_team_data": home_team_data} if home_team_data is not None else {}),
+        **({"away_team_data": away_team_data} if away_team_data is not None else {}),
     }
 
 
