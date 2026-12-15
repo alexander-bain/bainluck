@@ -16,6 +16,7 @@ export interface EarningDetail {
   limit_reached: boolean;
   provisional: boolean;
   unpaid_answers: number;
+  missing_rate?: boolean;
 }
 export type Hourly = { kind: string; per_hour: Amount | null };
 export type Catch = { receipt: string; kind: string; day: string; answer: string; note: string };
@@ -25,6 +26,7 @@ const count = (n: number) => Number.isSafeInteger(n) && n >= 0;
 export const validAmount = (a: Amount) => !!a && count(a.cents);
 export const validEarning = (d: EarningDetail) =>
   !!d && validAmount(d.since_payment) && validAmount(d.ready) && d.ready.cents <= d.since_payment.cents &&
+  (d.missing_rate === undefined || typeof d.missing_rate === "boolean") &&
   [d.counted, d.checks_correct, d.checks_total, d.pending_catches, d.unpaid_answers].every(count) &&
   d.checks_correct <= d.checks_total && [d.accuracy_applies, d.limit_reached, d.provisional].every((v) => typeof v === "boolean");
 export type EarningsView = { amount: Amount; detail?: EarningDetail } | null;
@@ -89,7 +91,13 @@ export function EarningsStrip({ view }: { view?: EarningsView }) {
           <p>{detail.counted} {detail.counted === 1 ? "answer" : "answers"} counted · <Accuracy detail={detail} /></p>
           <p>{detail.pending_catches ? `${detail.pending_catches} ${detail.pending_catches === 1 ? "catch" : "catches"} awaiting review` : "No catches waiting"}
             {detail.unpaid_answers > 0 && ` · ${detail.unpaid_answers} unpaid`}</p>
-          {detail.limit_reached ? (
+          {detail.missing_rate ? (
+            <p className="mt-1 rounded bg-accent-warning/10 px-1 py-0.5 font-semibold">
+              {detail.limit_reached
+                ? "Saved without pay. No rate for this card. Daily limit reached."
+                : "Saved without pay. No rate for this kind of card."}
+            </p>
+          ) : detail.limit_reached ? (
             <p className="mt-1 rounded bg-accent-warning/10 px-1 py-0.5 font-semibold">Daily limit reached. More answers today are saved but unpaid.</p>
           ) : (
             <p className="mt-1 text-text-secondary-strong">{detail.provisional

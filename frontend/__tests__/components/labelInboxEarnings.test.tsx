@@ -127,6 +127,8 @@ test.each([200, 409, 422])("one shared editor preserves exact values and refresh
   expect(button("Record as paid").disabled).toBe(true);
   expect(button("Mark as a good catch").disabled).toBe(true);
   expect(button("Save shared settings").disabled).toBe(false);
+  const effect = button("Save shared settings").getAttribute("aria-describedby");
+  expect(document.getElementById(effect!)?.textContent).toContain("Earlier answers keep their original terms.");
   for (const [field, invalid] of [[0, ""], [1, values.rates.claim + "e"], [2, values.catch_bonus],
     [3, "-"], [4, values.full_percent], [5, values.full_percent + " "], [7, ""], [8, ""]] as const) {
     const initial = inputs[field].value;
@@ -253,6 +255,19 @@ async function helpers() {
   });
   await act(async () => root.render(<LabelPage />));
 }
+test("an answer without a rate advances and explains why it was unpaid", async () => {
+  await helpers();
+  await click("Start cards");
+  if (host.querySelector('[data-testid="label-pre-card-guide"]')) await click("Start cards");
+  write.mockImplementationOnce(async (_, __, request) => response({
+    status: "ok", ...JSON.parse(String(request?.body)), earning_detail: { ...detail, missing_rate: true },
+  }));
+  await click("keep");
+  expect(host.textContent).toContain("Card 2 of 2");
+  expect(strip()?.textContent).toContain("Saved without pay. No rate for this kind of card.");
+  expect(strip()?.textContent).not.toContain("Daily limit reached");
+});
+
 test("the same earnings line updates before the next card, shows the limit and keeps visible time only", async () => {
   let now = 0;
   jest.spyOn(document, "hasFocus").mockReturnValue(true);

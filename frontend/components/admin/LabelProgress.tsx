@@ -189,7 +189,7 @@ function BalanceLine({ title, value }: { title: string; value: Amount }) {
   );
 }
 
-function Review({ review, helper = false }: { review: ReviewSummary; helper?: boolean }) {
+function Review({ review, helper = false, owner = false }: { review: ReviewSummary; helper?: boolean; owner?: boolean }) {
   const e = review.earnings;
   const detail = review.earning_detail;
   const verified = review.effects.filter((effect) => effect.stage === "verified");
@@ -199,25 +199,25 @@ function Review({ review, helper = false }: { review: ReviewSummary; helper?: bo
     <div className="space-y-3 text-sm text-text-primary">
       <dl className="grid grid-cols-2 gap-2">
         <Measure title="Facts correct" score={review.facts} empty="No checks yet" />
-        <Measure title="Repeat choices matched" score={review.consistency} empty="No repeats yet" />
+        <Measure title="Same answer when asked twice" score={review.consistency} empty="No repeats yet" />
       </dl>
       {!helper && <CompletedFactChecks review={review} />}
       <p className="text-xs leading-relaxed text-text-secondary-strong">
         {misses > 0 && <strong>{misses} {misses === 1 ? "miss" : "misses"} on checked facts. </strong>}
-        Preferences have no right answer. Repeat choices measure consistency and do not affect pay.
+        Only facts have a right answer. Giving the same answer twice does not change what you earn.
       </p>
-      <p className="text-xs font-medium text-text-secondary-strong">
-        {review.pending} pending review · {review.held} held out of training
-      </p>
+      {owner && <p className="text-xs font-medium text-text-secondary-strong">
+        {review.pending} answers awaiting review · {review.held} held out of training
+      </p>}
       {!helper && misses > 0 && (
         <p className="text-sm">Check the names, dates and numbers. If you can’t tell, skip the card.</p>
       )}
       <div className="border-t border-surface-border pt-3">
         <h3 className="font-semibold">{helper ? "How these labels were tested" : "How your labels were tested"}</h3>
         {verified.length > 0 && (
-          <p className="mt-1 text-xs text-text-secondary-strong">Verified results come from offline tests. They may still need review before going live.</p>
+          <p className="mt-1 text-xs text-text-secondary-strong">A test can show an improvement before it reaches readers.</p>
         )}
-        {proposed.length > 0 && (
+        {owner && proposed.length > 0 && (
           <p className="mt-1 text-xs text-text-secondary-strong">
             {verified.length} verified · {proposed.length} awaiting verification
           </p>
@@ -228,7 +228,7 @@ function Review({ review, helper = false }: { review: ReviewSummary; helper?: bo
               <li key={i} className="text-sm [overflow-wrap:anywhere]">
                 <span className={`mr-1.5 inline-block rounded px-1.5 py-0.5 text-xs font-semibold ${effect.stage === "verified"
                   ? "bg-accent-brand/10 text-text-primary" : "bg-surface-elevated text-text-secondary-strong"}`}>
-                  {effect.stage === "verified" ? "Verified" : "Proposed"}
+                  {effect.stage === "verified" ? "Tested" : "Suggested"}
                 </span>
                 {effect.text}
               </li>
@@ -236,7 +236,7 @@ function Review({ review, helper = false }: { review: ReviewSummary; helper?: bo
           </ul>
         ) : <p className="mt-1 text-xs text-text-secondary-strong">No changes to report from assigned reviews yet.</p>}
       </div>
-      {!helper && <OfflineTests counts={review.trial_counts} />}
+      {owner && !helper && <OfflineTests counts={review.trial_counts} />}
       <div className="border-t border-surface-border pt-3">
         <h3 className="font-semibold">Earnings</h3>
         {!e ? (
@@ -262,7 +262,7 @@ function Review({ review, helper = false }: { review: ReviewSummary; helper?: bo
               <summary className="cursor-pointer py-3 text-sm font-semibold">How credit works</summary>
               <p className="text-xs leading-relaxed text-text-secondary-strong">
                 Each real answer counts once, including hidden checks. Skips and practice do not count.
-                Recent hidden checks set your pay when the day ends in Pacific time. Until enough checks are in, you get the full rate.
+                For some cards we already know the answer. How many you get right sets what each answer earns at the end of the Pacific day. Until then we show an estimate. You get the full rate until you have enough checks.
                 After the daily limit, further answers are saved but unpaid. A Fix or Drop with a note can earn a bonus
                 outside that limit when the owner confirms a good catch.
               </p>
@@ -484,7 +484,7 @@ export default function LabelProgress({ expanded = false, onEarnings }: {
               {current.personal.facts.total > 0
                 ? `${current.personal.facts.correct} of ${current.personal.facts.total} facts correct`
                 : "No checks on assigned reviews yet"}
-              {current.personal.pending > 0 && ` · ${current.personal.pending} pending`}
+              {owner && current.personal.pending > 0 && ` · ${current.personal.pending} answers awaiting review`}
               {!onEarnings && current.personal.earnings &&
                 ` · ${money(current.personal.earnings.since_payment)} ${current.personal.earnings.last_paid_at ? "since last payment" : "unpaid"}`}
             </span>
@@ -527,14 +527,14 @@ export default function LabelProgress({ expanded = false, onEarnings }: {
                     ) : <p role="status" className="mt-3 text-sm">Pay settings unavailable.</p>)}
                     <details className="mt-2">
                       <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">Review activity and earnings</summary>
-                      <Review review={helper} helper />
+                      <Review review={helper} helper owner={owner} />
                     </details>
                   </details>
                 ))}
                 <h3 className="mb-2 border-t border-surface-border pt-3 text-sm font-semibold">Your progress</h3>
               </div>
             )}
-            <Review review={current.personal} />
+            <Review review={current.personal} owner={owner} />
             <button type="button" disabled={!!action} onClick={() => refresh("")}
               className="mt-2 min-h-11 w-full rounded-lg border border-surface-border text-sm font-semibold disabled:opacity-50">
               Refresh progress

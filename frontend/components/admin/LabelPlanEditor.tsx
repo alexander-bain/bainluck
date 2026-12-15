@@ -163,10 +163,13 @@ export default function LabelPlanEditor({ editor, blocked, onChange, onRefresh }
       </div>
       {!complete && <p className="text-xs text-text-secondary-strong">Fill every field except the optional daily limit.</p>}
       {complete && error && <p role="alert" className="text-sm text-accent-danger">{error}</p>}
+      <p id="label-plan-effect" className="text-xs leading-relaxed text-text-secondary-strong">
+        These settings apply to new answers after you save. Earlier answers keep their original terms.
+      </p>
       <div className="flex flex-wrap gap-2">
         <button type="button" onClick={() => { setDraft(null); onChange(false); }}
           className="min-h-11 rounded-lg border border-surface-border px-3 font-semibold">Discard</button>
-        <button type="button" disabled={!canSave} onClick={() => void save()}
+        <button type="button" aria-describedby="label-plan-effect" disabled={!canSave} onClick={() => void save()}
           className="min-h-11 grow rounded-lg bg-kit-accent px-3 font-semibold text-text-inverse disabled:opacity-50">
           {saving ? "Saving…" : "Save shared settings"}
         </button>

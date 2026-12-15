@@ -97,7 +97,7 @@ test("accuracy, consistency and impact are distinct and other accounts stay priv
   await act(async () => root.render(<LabelProgress expanded />));
   expect(read).toHaveBeenCalledWith("/api/admin/ranking/label/progress", expect.any(String),
     expect.objectContaining({ cache: "no-store" }));
-  for (const phrase of ["4 of 5", "2 of 3", "2 pending", "1 held out of training", "Assigned reviews only", "Verified", "Proposed", "Earnings are unavailable"]) {
+  for (const phrase of ["4 of 5", "2 of 3", "Same answer when asked twice", "does not change what you earn", "Assigned reviews only", "Tested", "Suggested", "Earnings are unavailable"]) {
     expect(host.textContent).toContain(phrase);
   }
   expect(host.textContent).not.toContain(helper.label);
@@ -147,7 +147,7 @@ test.each([
   await act(async () => root.render(<LabelProgress expanded />));
   expect(host.textContent).not.toContain(factGroups);
   expect(host.textContent).toContain(`${correct} of ${total} facts correct`);
-  expect(host.textContent).toContain("Repeat choices matched");
+  expect(host.textContent).toContain("Same answer when asked twice");
   expect(host.textContent).toContain("Search match tested");
   expect(host.textContent).toContain("Earnings are unavailable");
 });
@@ -155,7 +155,15 @@ test.each([
 const offlineTests = "Offline ranking and layout tests";
 const trials = { kept: 2, discarded: 0, waiting: 5, excluded: 1 };
 
-test("only personal progress shows the four offline test counts, separate from earnings and verified changes", async () => {
+test("a helper can see facts and changes without training counts or unlabeled pending work", async () => {
+  read.mockResolvedValue({ personal: { ...review, trial_counts: trials }, helpers: [helper] });
+  await act(async () => root.render(<LabelProgress expanded />));
+  expect(host.textContent).toContain("Search match tested");
+  expect(host.textContent).toContain("4 of 5 facts correct");
+  expect(host.textContent).not.toMatch(/offline ranking|overlapping examples|held out|pending|awaiting verification|answers awaiting review/i);
+});
+
+test("only the owner sees the four offline test counts, separate from earnings and verified changes", async () => {
   mockAccess = "owner";
   read.mockResolvedValue({
     personal: { ...review, trial_counts: trials },
@@ -164,6 +172,8 @@ test("only personal progress shows the four offline test counts, separate from e
   await act(async () => root.render(<LabelProgress expanded />));
   const headings = Array.from(host.querySelectorAll("h3")).filter((h) => h.textContent === offlineTests);
   expect(headings).toHaveLength(1);
+  expect(host.textContent).toContain("1 held out of training");
+  expect(host.textContent).toContain("1 verified · 1 awaiting verification");
   const section = headings[0].parentElement!;
   expect(Array.from(section.querySelectorAll("dt, dd"), (el) => el.textContent)).toEqual([
     "Kept for further review", "2", "Discarded after testing", "0",
@@ -738,7 +748,7 @@ test("personal progress shows verification, misses, and unpaid work without assu
   read.mockResolvedValue({ personal, helpers: [] });
   await act(async () => root.render(<LabelProgress expanded />));
   expect(host.textContent).toContain("1 miss on checked facts");
-  expect(host.textContent).toContain("1 verified · 1 awaiting verification");
+  expect(host.textContent).not.toContain("awaiting verification");
   expect(host.textContent!.indexOf("Search match tested")).toBeLessThan(host.textContent!.indexOf("Clearer chart"));
   expect(host.textContent).toContain("No payment recorded yet");
   expect(host.textContent).toContain("Unpaid balance");
@@ -875,14 +885,14 @@ test("local progress shows complete groups alongside a partial group and clears 
   expect(write).not.toHaveBeenCalled();
 });
 
-test("the local inbox clears offline test counts when the latest response omits them", async () => {
+test("local practice stays private even if offline counts are present", async () => {
   read.mockResolvedValueOnce({ batches: [meta] })
     .mockResolvedValueOnce({ personal: { ...review, trial_counts: trials } })
     .mockResolvedValueOnce({ personal: review });
   await act(async () => root.render(localPage(local)));
   expect(host.textContent).not.toContain(offlineTests);
   await click("View local progress");
-  expect(host.textContent).toContain(offlineTests);
+  expect(host.textContent).not.toContain(offlineTests);
   await click("Refresh local progress");
   expect(host.textContent).not.toContain(offlineTests);
   expect(host.textContent).toContain("4 of 5");
@@ -984,7 +994,7 @@ test("assigned row, final check score and prior flags stay with the signed-in re
   expect(host.textContent).toContain("Fact checks · 1 of 1 right");
   expect(host.textContent).toContain(used_for);
   expect(host.textContent).toContain("Port rainfall");
-  expect(host.textContent).toContain("Verified results come from offline tests");
+  expect(host.textContent).toContain("A test can show an improvement before it reaches readers");
   mockUid = "second";
   await act(async () => root.render(<LabelPage />));
   expect(host.textContent).not.toMatch(/Port rainfall|Ferry delays|2 answered/);
