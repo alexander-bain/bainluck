@@ -964,3 +964,107 @@ async def test_call372_excludes_rejected_and_placeholder_cards_and_ignores_their
             .all()
         )
         assert {r.item_key for r in stored} == {"rodeo:srv-502", "rodeo:srv-507"}
+
+
+@pytest.mark.asyncio
+async def test_load_excluded_game_card_item_keys_reads_only_id_prompt_and_tags(game_cards_env):
+    """Call 372 follow-up: load_excluded_game_card_item_keys projects only id, prompt, and tags."""
+    SessionLocal = game_cards_env
+    seen_sql: list[str] = []
+
+    class _RecordingSession(_AsyncSessionAdapter):
+        async def execute(self, statement, params=None):
+            seen_sql.append(str(statement.compile()))
+            return await super().execute(statement, params)
+
+    with SessionLocal() as sync_s:
+        excluded = await gcl.load_excluded_game_card_item_keys(_RecordingSession(sync_s))
+
+    assert excluded == {"rodeo:srv-502", "rodeo:srv-503"}
+    assert len(seen_sql) == 1
+    select_head = seen_sql[0].split("FROM", 1)[0]
+    assert "guess_rodeo_cards.id" in select_head
+    assert "guess_rodeo_cards.prompt" in select_head
+    assert "guess_rodeo_cards.tags" in select_head
+    for omitted in ("guess_rodeo_cards.sub", "guess_rodeo_cards.card_key", "guess_rodeo_cards.topic"):
+        assert omitted not in select_head
+
+
+@pytest.mark.asyncio
+async def test_owner_kept_triage_cards_limits_window_to_discover_triage_batches(tmp_path):
+    """Call 372 follow-up: non-Discover Keep rows (Game cards, Rodeo pair) do not crowd 120 window."""
+    from datetime import timedelta
+
+    from app.models.models import RankingSlateSnapshot
+    from app.routes.admin_ranking_eval import _load_owner_kept_triage_cards
+
+    db_path = tmp_path / "kept_window.db"
+    engine = create_engine(f"sqlite:///{db_path}", future=True)
+    RankingGrade.__table__.create(engine, checkfirst=True)
+    RankingSlateSnapshot.__table__.create(engine, checkfirst=True)
+    SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
+
+    now = datetime(2025, 2, 1, 18, 0, tzinfo=timezone.utc)
+    try:
+        with SessionLocal() as seed:
+            seed.add(
+                RankingSlateSnapshot(
+                    id="discover-slate-2025-02-01",
+                    slate_id="discover-slate-2025-02-01",
+                    surface="discover",
+                    captured_at=now - timedelta(hours=12),
+                    ranker_version="v1",
+                    served_order=[],
+                    summary={},
+                    candidates=[
+                        {
+                            "item_key": "futures:99901",
+                            "type": "futures",
+                            "data": {
+                                "id": 99901,
+                                "name": "Fictional Metro Rail opens on time",
+                                "llm_sport_category": "politics",
+                                "top_outcomes": [
+                                    {"name": "Yes", "probability": 0.61},
+                                    {"name": "No", "probability": 0.39},
+                                ],
+                            },
+                        }
+                    ],
+                )
+            )
+            seed.add(
+                RankingGrade(
+                    slate_id="label-triage-daily-2025-02-01",
+                    surface="label_triage",
+                    grader="owner",
+                    expert=True,
+                    position=1,
+                    item_key="futures:99901",
+                    grade="shareable",
+                    graded_at=now - timedelta(hours=10),
+                )
+            )
+            # Newer Keep grades from Rodeo pair and Game cards sets (>120) must not push out Discover Keep.
+            for idx in range(125):
+                batch = "label-rodeo-pair-v1" if idx % 2 == 0 else BATCH_GAME_CARDS_TRIAGE
+                seed.add(
+                    RankingGrade(
+                        slate_id=batch,
+                        surface="label_triage",
+                        grader="owner",
+                        expert=True,
+                        position=idx + 1,
+                        item_key=f"non-discover-{idx}",
+                        grade="shareable",
+                        graded_at=now - timedelta(minutes=idx + 1),
+                    )
+                )
+            seed.commit()
+
+        with SessionLocal() as read_s:
+            kept = await _load_owner_kept_triage_cards(_AsyncSessionAdapter(read_s))
+    finally:
+        engine.dispose()
+
+    assert [c["item_key"] for c in kept] == ["futures:99901"]
