@@ -1966,6 +1966,7 @@ def synthesize_daily_schedule_day(
     sched: Mapping[str, Any],
     *,
     extra_recent_fps: Optional[set[str]] = None,
+    allow_scheduled_target: bool = False,
 ) -> Optional[dict[str, Any]]:
     """Deterministically build a day's 15-card + spare bank entry when unscheduled (#14358)."""
     bank, ref_meta = _extract_schedule_bank(sched, before_day=day_pt)
@@ -2005,7 +2006,7 @@ def synthesize_daily_schedule_day(
     last_recent: set[str] = set()
     cur = min(lookback_start, day_pt)
     while cur <= day_pt:
-        if cur in parsed_sched:
+        if cur in parsed_sched and not (allow_scheduled_target and cur == day_pt):
             cur += timedelta(days=1)
             continue
         recent_fps: set[str] = set()
@@ -2630,7 +2631,7 @@ async def get_or_freeze_daily_edition(
             )
         if not isinstance(day_entry, Mapping):
             logger.warning(
-                "Guess auto-daily fallback for %s PT: resolved=0/15; bank could not form 5 cards per step.",
+                "Guess auto-daily fallback for %s PT: stock bank could not form 5 cards per step.",
                 day.isoformat(),
             )
             raise GuessEditionUnscheduledError(
@@ -2676,17 +2677,20 @@ async def get_or_freeze_daily_edition(
                     )
                     return frozen_draft
             logger.error(
-                "Guess scheduled day for %s PT failed freeze (%s); serving Call 116 stock fallback.",
+                "Guess scheduled day for %s PT failed freeze (%s); attempting Call 116 stock fallback.",
                 day.isoformat(),
                 exc,
             )
             extra_recent = await _recent_frozen_bank_fps(db, day)
             bank_entry = synthesize_daily_schedule_day(
-                day, sched, extra_recent_fps=extra_recent
+                day,
+                sched,
+                extra_recent_fps=extra_recent,
+                allow_scheduled_target=True,
             )
             if not isinstance(bank_entry, Mapping):
                 logger.warning(
-                    "Guess auto-daily fallback for %s PT: resolved=0/15; bank could not form 5 cards per step.",
+                    "Guess auto-daily fallback for %s PT: stock bank could not form 5 cards per step.",
                     day.isoformat(),
                 )
                 raise
@@ -2705,6 +2709,11 @@ async def get_or_freeze_daily_edition(
                     )
                 except GuessEditionUnscheduledError as unsched_exc:
                     raise exc from unsched_exc
+            logger.error(
+                "Guess scheduled day for %s PT failed freeze (%s); serving Call 116 stock fallback.",
+                day.isoformat(),
+                exc,
+            )
     code = str(pack["code"])
     snapshot_out: list[dict[str, Any]] = list(provenance)
     if fallback_used:

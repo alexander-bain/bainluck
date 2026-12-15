@@ -37,6 +37,7 @@ from app.models.models import (
     GuessRodeoCard,
 )
 from app.services.llm_request import complete_chat_detailed
+from app.utils.daily_label_set import is_placeholder_card_text
 from app.utils.discover_llm_view import get_discover_llm_view
 from app.utils.futures_price_screen import (
     MarketPriceScreen,
@@ -1143,6 +1144,20 @@ def _build_writer_prompt(
     )
 
 
+def _is_parked_rodeo_card_row(row: GuessRodeoCard) -> bool:
+    """Return True when a row is intentionally skipped or rejected with non-empty wording.
+
+    Rows stored with ``<empty>`` / placeholder prompts from failed writes are NOT
+    parked so later runs can retry writing them (Call 372).
+    """
+    row_tags = row.tags or {}
+    if row_tags.get("skip_reason"):
+        return True
+    if row_tags.get("rejected_faults"):
+        return not is_placeholder_card_text(getattr(row, "prompt", None))
+    return False
+
+
 def _is_owner_good_machine_row(row: GuessRodeoCard) -> bool:
     """Return True when ``row`` is an owner-rated ``'good'`` or ``'great'`` machine card."""
     row_tags = row.tags or {}
@@ -1524,7 +1539,11 @@ async def refresh_guess_rodeo_cards_bank(
     existing_card_market_ids = {
         int(row.market_id)
         for row in existing_rows
-        if not ((row.tags or {}).get("rejected_faults") or (row.tags or {}).get("skip_reason"))
+        if not (
+            (row.tags or {}).get("rejected_faults")
+            or (row.tags or {}).get("skip_reason")
+            or is_placeholder_card_text(getattr(row, "prompt", None))
+        )
     }
     existing_markets = [
         m for m in markets if int(m.id) in existing_card_market_ids
@@ -1672,10 +1691,14 @@ async def refresh_guess_rodeo_cards_bank(
 
         if existing is not None:
             existing_tags = existing.tags or {}
-            if existing_tags.get("rejected_faults") or existing_tags.get("skip_reason"):
+            if _is_parked_rodeo_card_row(existing):
                 drop_reason_by_pair[pair] = "fault"
                 continue
-            has_proposer_mark = bool(existing_tags.get("proposer_version"))
+            is_retryable_empty = bool(
+                existing_tags.get("rejected_faults")
+                and is_placeholder_card_text(getattr(existing, "prompt", None))
+            )
+            has_proposer_mark = bool(existing_tags.get("proposer_version")) and not is_retryable_empty
             is_daily_stock = _is_daily_stock_row(existing)
             if not is_daily_stock and int(existing.id) in thumbs_down_retired_ids:
                 drop_reason_by_pair[pair] = "thumbs_down_outnumber_up"
@@ -2149,17 +2172,26 @@ async def refresh_guess_rodeo_cards_bank(
                 )
                 + sub_faults
             )
+            if is_placeholder_card_text(card_prompt):
+                llm_errors += 1
+                logger.warning(
+                    "Rodeo card writer returned empty/placeholder prompt for market=%s outcome=%s; leaving retryable",
+                    cand["market_id"],
+                    cand["outcome_id"],
+                )
+                continue
+
             if faults:
                 llm_rejected += 1
                 # Persist rejected wording as inactive with its fault codes so future runs skip
-                # retrying the same failing market forever while leaving API errors retryable.
+                # retrying the same failing market forever while leaving API/empty writes retryable.
                 await _upsert_proposed_card(
                     db,
                     existing_id=existing_id,
                     unreached_kept_topics=unreached_kept_topics,
                     market_id=cand["market_id"],
                     outcome_id=cand["outcome_id"],
-                    prompt=(card_prompt or "<empty>")[:120],
+                    prompt=card_prompt[:120],
                     sub=card_sub[:200],
                     topic=topic,
                     tags={

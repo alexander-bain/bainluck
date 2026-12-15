@@ -641,6 +641,76 @@ async def test_scheduled_day_losing_third_topic_card_without_spare_serves_bank_s
 
 
 @pytest.mark.asyncio
+async def test_contiguous_scheduled_day_freeze_failure_uses_stock_fallback(
+    auto_bank_env, caplog
+):
+    """Contiguous scheduled day whose step loses playability still serves Call 116 stock fallback."""
+    client, clock, sched, details_override = auto_bank_env
+    all_days = sorted(date.fromisoformat(dk) for dk in sched["days"])
+    day_set = set(all_days)
+    target_day = next(
+        d
+        for d in reversed(all_days)
+        if (d - timedelta(days=1)) in day_set
+        and any(len(v) >= 5 for v in gd_mod._extract_schedule_bank(sched, before_day=d)[0].values())
+    )
+    assert gd_mod.synthesize_daily_schedule_day(target_day, sched) is None
+    clock["now"] = datetime(
+        target_day.year, target_day.month, target_day.day, 17, 0, tzinfo=timezone.utc
+    )
+
+    day_entry = sched["days"][target_day.isoformat()]
+    day_entry["spares"] = {"easy": [], "medium": [], "hard": []}
+
+    details = _build_full_bank_details(
+        sched, stamp=(clock["now"] - timedelta(hours=1)).isoformat()
+    )
+    stale_mid = 999_888_404
+    details[stale_mid] = {"id": stale_mid, "status": "closed", "outcomes": []}
+    for card in day_entry["step_cards"]["medium"]:
+        if isinstance(card.get("source"), dict):
+            card["source"]["market_id"] = stale_mid
+        elif "market_id" in card:
+            card["market_id"] = stale_mid
+        elif isinstance(card.get("options"), list):
+            for opt in card["options"]:
+                opt["market_id"] = stale_mid
+    details_override["custom"] = details
+
+    with caplog.at_level(logging.ERROR, logger="app.utils.guess_daily"):
+        res = await client.get("/api/guess/today")
+
+    assert res.status_code == 200
+    body = res.json()
+    assert body["day"] == target_day.isoformat()
+    assert len(body["pack"]["cards"]) == 15
+    assert all(str(c["id"]).startswith("b_") for c in body["pack"]["cards"])
+
+    error_logs = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
+    assert any(
+        target_day.isoformat() in msg and "serving Call 116 stock fallback" in msg
+        for msg in error_logs
+    )
+
+    async for db in app.dependency_overrides[get_db_rw]():
+        edition = (
+            await db.execute(
+                select(GuessDailyEdition).where(GuessDailyEdition.day_pt == target_day)
+            )
+        ).scalar_one()
+        meta = [
+            item
+            for item in (edition.source_snapshot or [])
+            if isinstance(item, dict) and item.get("_writer_meta")
+        ]
+        assert meta and meta[-1].get("fallback_used") is True
+        assert str(meta[-1].get("fallback_reason") or "").startswith(
+            "scheduled_freeze_failed:"
+        )
+        break
+
+
+@pytest.mark.asyncio
 async def test_scheduled_day_freeze_failure_tries_written_draft_before_bank_15579(
     auto_bank_env, caplog
 ):
@@ -726,3 +796,28 @@ async def test_scheduled_day_freeze_failure_tries_written_draft_before_bank_1557
             "scheduled_freeze_failed:"
         )
         break
+
+
+@pytest.mark.asyncio
+async def test_unscheduled_insufficient_bank_log_has_no_hardcoded_zero_of_fifteen(
+    auto_bank_env, monkeypatch, caplog
+):
+    """#15843 Fault 1 follow-up: unscheduled bank failure must not log fabricated 'resolved=0/15'."""
+    client, clock, sched, _details_override = auto_bank_env
+    last_day = max(date.fromisoformat(k) for k in sched["days"])
+    unsched_day = last_day + timedelta(days=1)
+    clock["now"] = datetime(
+        unsched_day.year, unsched_day.month, unsched_day.day, 17, 0, tzinfo=timezone.utc
+    )
+    monkeypatch.setattr(gd_mod, "synthesize_daily_schedule_day", lambda *_a, **_k: None)
+
+    with caplog.at_level(logging.WARNING, logger="app.utils.guess_daily"):
+        res = await client.get("/api/guess/today")
+
+    assert res.status_code == 503
+    warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert any(
+        unsched_day.isoformat() in msg and "stock bank could not form 5 cards per step" in msg
+        for msg in warnings
+    )
+    assert all("resolved=0/15" not in msg for msg in warnings)

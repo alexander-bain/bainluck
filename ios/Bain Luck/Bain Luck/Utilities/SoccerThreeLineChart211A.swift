@@ -738,7 +738,7 @@ struct SoccerThreeLineLegendView211A: View {
         }
         // #14341 — match the 44pt slot of `+ N sources` (`sourcesShowButton`) when inline
         // so draw-priced games whose history falls back to 2-way blend never jump +30.7pt.
-        .frame(minHeight: rail ? nil : 44, alignment: .topLeading)
+        .frame(minHeight: rail ? nil : 44, alignment: .leading)
         .padding(.leading, rail ? 0 : chartTeamGutterWidth)
         .padding(.top, rail ? 0 : 2)
         .accessibilityElement(children: .combine)

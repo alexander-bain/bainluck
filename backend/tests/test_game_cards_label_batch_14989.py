@@ -410,7 +410,7 @@ def game_cards_env(monkeypatch):
                     },
                     source_snapshot=[],
                 ),
-                # Unserved Rodeo machine candidates (active + inactive rejected)
+                # Unserved Rodeo machine candidates (active eligible + inactive rejected_faults)
                 GuessRodeoCard(
                     id=501,
                     card_kind="single_outcome",
@@ -422,6 +422,18 @@ def game_cards_env(monkeypatch):
                     topic="Sports",
                     tags={"source": "machine", "proposer_version": 1},
                     active=True,
+                ),
+                GuessRodeoCard(
+                    id=506,
+                    card_kind="single_outcome",
+                    market_id=8001,
+                    outcome_id=9006,
+                    card_key="rodeo:506",
+                    prompt="Metro Owls finish top four",
+                    sub="Inactive candidate with clean wording.",
+                    topic="Sports",
+                    tags={"source": "machine", "proposer_version": 1},
+                    active=False,
                 ),
                 GuessRodeoCard(
                     id=502,
@@ -539,11 +551,12 @@ async def test_game_cards_batch_never_includes_unended_days_and_draws_cards_whol
     assert "RODEO_TODAY_DAY_PT" not in blob
     assert "<skipped>" not in blob
     assert not any("2025-11-15" in k or "2025-11-16" in k for k in by_key)
+    assert "rodeo:srv-502" not in by_key
     assert "rodeo:srv-503" not in by_key
     assert "rodeo:srv-504" not in by_key
     assert "rodeo:srv-505" not in by_key
 
-    # Ended Daily 5 kinds + unserved kept spare + ended draft + older day + active & inactive Rodeo machine candidates included.
+    # Ended Daily 5 kinds + unserved kept spare + ended draft + older day + active & clean inactive Rodeo candidates included.
     expected_keys = {
         "daily:2025-11-14:e1",
         "daily:2025-11-14:e2",
@@ -555,7 +568,7 @@ async def test_game_cards_batch_never_includes_unended_days_and_draws_cards_whol
         "daily:2025-11-12:w_c1",
         "daily:2025-11-12:c2",
         "rodeo:srv-501",
-        "rodeo:srv-502",
+        "rodeo:srv-506",
     }
     assert set(by_key.keys()) == expected_keys
 
@@ -565,7 +578,7 @@ async def test_game_cards_batch_never_includes_unended_days_and_draws_cards_whol
     assert keys_in_order == [
         "daily-draft:2025-11-13:w_ed1",
         "daily:2025-11-12:w_c1",
-        "rodeo:srv-502",
+        "rodeo:srv-506",
         "rodeo:srv-501",
         "daily:2025-11-14:e1",
         "daily:2025-11-14:e2",
@@ -633,7 +646,7 @@ async def test_game_cards_batch_never_includes_unended_days_and_draws_cards_whol
     assert [it["item_key"] for it in limited_spec["real_items"]] == [
         "daily-draft:2025-11-13:w_ed1",
         "daily:2025-11-12:w_c1",
-        "rodeo:srv-502",
+        "rodeo:srv-506",
     ]
 
 
@@ -764,7 +777,7 @@ async def test_game_cards_batch_labeler_access_reader_refusal_and_rater_attribut
         assert detail["total_items"] == 10
         assert len(detail["items"]) == 10
 
-        rodeo_item = next(it for it in detail["items"] if it["item_key"] == "rodeo:srv-502")
+        rodeo_item = next(it for it in detail["items"] if it["item_key"] == "rodeo:srv-506")
         r_post = await client.post(
             "/api/admin/ranking/label/answers",
             headers={"Authorization": "Bearer tok-owner"},
@@ -804,7 +817,7 @@ async def test_game_cards_batch_labeler_access_reader_refusal_and_rater_attribut
         assert lbl_answered["answers"][0]["grader"] == "user:103"
         assert lbl_answered["answers"][0]["answer"] == "keep"
 
-        answered = next(c for c in gc_res["cards"] if c["item_key"] == "rodeo:srv-502")
+        answered = next(c for c in gc_res["cards"] if c["item_key"] == "rodeo:srv-506")
         assert len(answered["answers"]) == 1
         assert answered["answers"][0]["grader"] == "user:101"
         assert answered["answers"][0]["answer"] == "fix"
@@ -828,7 +841,230 @@ async def test_game_cards_batch_labeler_access_reader_refusal_and_rater_attribut
 
         row = by_grader["user:101"]
         assert row.surface == "label_triage"
-        assert row.item_key == "rodeo:srv-502"
+        assert row.item_key == "rodeo:srv-506"
         assert row.grade == "interesting"
         assert row.note == "Tighten the subtitle wording."
         assert row.expert is True
+
+
+@pytest.mark.asyncio
+async def test_call372_excludes_rejected_and_placeholder_cards_and_ignores_their_answers(game_cards_env):
+    """Call 372: rejected, <empty>, and <...> cards never enter and prior stored grades are ignored but kept."""
+    SessionLocal = game_cards_env
+    with SessionLocal() as seed:
+        seed.add_all(
+            [
+                GuessRodeoCard(
+                    id=507,
+                    card_kind="single_outcome",
+                    market_id=8001,
+                    outcome_id=9007,
+                    card_key="rodeo:507",
+                    prompt="<empty>",
+                    sub="",
+                    topic="Sports",
+                    tags={"source": "machine", "rejected_faults": ["empty_prompt"]},
+                    active=False,
+                ),
+                GuessRodeoCard(
+                    id=508,
+                    card_kind="single_outcome",
+                    market_id=8001,
+                    outcome_id=9008,
+                    card_key="rodeo:508",
+                    prompt="<placeholder-note>",
+                    sub="Fallback subtitle alone does not rescue an empty prompt",
+                    topic="Sports",
+                    tags={"source": "machine", "proposer_version": 2},
+                    active=False,
+                ),
+                GuessRodeoCard(
+                    id=509,
+                    card_kind="single_outcome",
+                    market_id=8001,
+                    outcome_id=9009,
+                    card_key="rodeo:509",
+                    prompt="   ",
+                    sub="",
+                    topic="Sports",
+                    tags={"source": "machine"},
+                    active=False,
+                ),
+                # Prior owner answers recorded on rejected (502) and <empty> (507) rows stay stored,
+                # must NOT be counted or surfaced in summary/results/batches.
+                RankingGrade(
+                    slate_id=BATCH_GAME_CARDS_TRIAGE,
+                    surface="label_triage",
+                    grader="user:101",
+                    expert=True,
+                    position=1,
+                    item_key="rodeo:srv-502",
+                    grade="neither",
+                    note="Legacy answer on rejected row",
+                ),
+                RankingGrade(
+                    slate_id=BATCH_GAME_CARDS_TRIAGE,
+                    surface="label_triage",
+                    grader="user:101",
+                    expert=True,
+                    position=2,
+                    item_key="rodeo:srv-507",
+                    grade="neither",
+                    note="Legacy answer on <empty> row",
+                ),
+            ]
+        )
+        seed.commit()
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        r_detail = await client.get(
+            f"/api/admin/ranking/label/batch/{BATCH_GAME_CARDS_TRIAGE}",
+            headers={"Authorization": "Bearer tok-owner"},
+        )
+        assert r_detail.status_code == 200
+        item_keys = {it["item_key"] for it in r_detail.json()["items"]}
+        for excluded_key in ("rodeo:srv-502", "rodeo:srv-503", "rodeo:srv-507", "rodeo:srv-508", "rodeo:srv-509"):
+            assert excluded_key not in item_keys
+
+        r_batches = await client.get(
+            "/api/admin/ranking/label/batches",
+            headers={"Authorization": "Bearer tok-owner"},
+        )
+        assert r_batches.status_code == 200
+        gc_opt = next(b for b in r_batches.json()["batches"] if b["batch_id"] == BATCH_GAME_CARDS_TRIAGE)
+        assert gc_opt["completed_count"] == 0
+
+        r_sum = await client.get(
+            "/api/admin/ranking/label/summary",
+            params={"batch_id": BATCH_GAME_CARDS_TRIAGE},
+            headers={"Authorization": "Bearer tok-owner"},
+        )
+        assert r_sum.status_code == 200
+        assert r_sum.json()["done_count"] == 0
+
+        r_res = await client.get(
+            "/api/admin/ranking/label/results",
+            headers={"Authorization": "Bearer tok-owner"},
+        )
+        assert r_res.status_code == 200
+        gc_res = next(b for b in r_res.json()["batches"] if b["batch_id"] == BATCH_GAME_CARDS_TRIAGE)
+        assert all(c["answers"] == [] for c in gc_res["cards"])
+        assert not any(
+            c["item_key"] in {"rodeo:srv-502", "rodeo:srv-507", "rodeo:srv-508", "rodeo:srv-509"}
+            for c in gc_res["cards"]
+        )
+
+    # Prior answers in ranking_grades are preserved untouched (not deleted).
+    with SessionLocal() as check_s:
+        stored = (
+            check_s.query(RankingGrade)
+            .filter_by(slate_id=BATCH_GAME_CARDS_TRIAGE, grader="user:101")
+            .all()
+        )
+        assert {r.item_key for r in stored} == {"rodeo:srv-502", "rodeo:srv-507"}
+
+
+@pytest.mark.asyncio
+async def test_load_excluded_game_card_item_keys_reads_only_id_prompt_and_tags(game_cards_env):
+    """Call 372 follow-up: load_excluded_game_card_item_keys projects only id, prompt, and tags."""
+    SessionLocal = game_cards_env
+    seen_sql: list[str] = []
+
+    class _RecordingSession(_AsyncSessionAdapter):
+        async def execute(self, statement, params=None):
+            seen_sql.append(str(statement.compile()))
+            return await super().execute(statement, params)
+
+    with SessionLocal() as sync_s:
+        excluded = await gcl.load_excluded_game_card_item_keys(_RecordingSession(sync_s))
+
+    assert excluded == {"rodeo:srv-502", "rodeo:srv-503"}
+    assert len(seen_sql) == 1
+    select_head = seen_sql[0].split("FROM", 1)[0]
+    assert "guess_rodeo_cards.id" in select_head
+    assert "guess_rodeo_cards.prompt" in select_head
+    assert "guess_rodeo_cards.tags" in select_head
+    for omitted in ("guess_rodeo_cards.sub", "guess_rodeo_cards.card_key", "guess_rodeo_cards.topic"):
+        assert omitted not in select_head
+
+
+@pytest.mark.asyncio
+async def test_owner_kept_triage_cards_limits_window_to_discover_triage_batches(tmp_path):
+    """Call 372 follow-up: non-Discover Keep rows (Game cards, Rodeo pair) do not crowd 120 window."""
+    from datetime import timedelta
+
+    from app.models.models import RankingSlateSnapshot
+    from app.routes.admin_ranking_eval import _load_owner_kept_triage_cards
+
+    db_path = tmp_path / "kept_window.db"
+    engine = create_engine(f"sqlite:///{db_path}", future=True)
+    RankingGrade.__table__.create(engine, checkfirst=True)
+    RankingSlateSnapshot.__table__.create(engine, checkfirst=True)
+    SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
+
+    now = datetime(2025, 2, 1, 18, 0, tzinfo=timezone.utc)
+    try:
+        with SessionLocal() as seed:
+            seed.add(
+                RankingSlateSnapshot(
+                    id="discover-slate-2025-02-01",
+                    slate_id="discover-slate-2025-02-01",
+                    surface="discover",
+                    captured_at=now - timedelta(hours=12),
+                    ranker_version="v1",
+                    served_order=[],
+                    summary={},
+                    candidates=[
+                        {
+                            "item_key": "futures:99901",
+                            "type": "futures",
+                            "data": {
+                                "id": 99901,
+                                "name": "Fictional Metro Rail opens on time",
+                                "llm_sport_category": "politics",
+                                "top_outcomes": [
+                                    {"name": "Yes", "probability": 0.61},
+                                    {"name": "No", "probability": 0.39},
+                                ],
+                            },
+                        }
+                    ],
+                )
+            )
+            seed.add(
+                RankingGrade(
+                    slate_id="label-triage-daily-2025-02-01",
+                    surface="label_triage",
+                    grader="owner",
+                    expert=True,
+                    position=1,
+                    item_key="futures:99901",
+                    grade="shareable",
+                    graded_at=now - timedelta(hours=10),
+                )
+            )
+            # Newer Keep grades from Rodeo pair and Game cards sets (>120) must not push out Discover Keep.
+            for idx in range(125):
+                batch = "label-rodeo-pair-v1" if idx % 2 == 0 else BATCH_GAME_CARDS_TRIAGE
+                seed.add(
+                    RankingGrade(
+                        slate_id=batch,
+                        surface="label_triage",
+                        grader="owner",
+                        expert=True,
+                        position=idx + 1,
+                        item_key=f"non-discover-{idx}",
+                        grade="shareable",
+                        graded_at=now - timedelta(minutes=idx + 1),
+                    )
+                )
+            seed.commit()
+
+        with SessionLocal() as read_s:
+            kept = await _load_owner_kept_triage_cards(_AsyncSessionAdapter(read_s))
+    finally:
+        engine.dispose()
+
+    assert [c["item_key"] for c in kept] == ["futures:99901"]

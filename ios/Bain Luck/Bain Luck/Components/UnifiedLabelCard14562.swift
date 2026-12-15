@@ -47,6 +47,53 @@ struct UnifiedLabelCard14562: View {
         formatProbability(Double(percent) / 100.0)
     }
 
+    private static let isoDateRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"\b(\d{4}-\d{2}-\d{2})(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?\b"#
+    )
+
+    private nonisolated static func isValidCalendarDate(_ ymd: String) -> Bool {
+        let parts = ymd.split(separator: "-")
+        guard parts.count == 3,
+              let year = Int(parts[0]),
+              let month = Int(parts[1]),
+              let day = Int(parts[2]) else {
+            return false
+        }
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let comps = DateComponents(year: year, month: month, day: day)
+        guard let date = cal.date(from: comps) else { return false }
+        let back = cal.dateComponents([.year, .month, .day], from: date)
+        return back.year == year && back.month == month && back.day == day
+    }
+
+    /// Call 371 item 7: replace raw wire ISO dates (e.g. `2028-07-26`) in a card's
+    /// top line with the reader-facing format (`Jul 26, 2028`), leaving pre-formatted
+    /// labels (`Nov 30, 2025`, `2026–27 Season`) intact. Matches web PR #15803.
+    nonisolated static func formattedEyebrowDate(_ raw: String?) -> String {
+        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !trimmed.isEmpty, let regex = isoDateRegex else { return trimmed }
+        let nsRange = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+        let matches = regex.matches(in: trimmed, range: nsRange)
+        guard !matches.isEmpty else { return trimmed }
+
+        var result = trimmed
+        for match in matches.reversed() {
+            guard match.numberOfRanges > 1,
+                  let fullRange = Range(match.range(at: 0), in: result),
+                  let ymdRange = Range(match.range(at: 1), in: result) else {
+                continue
+            }
+            let ymd = String(result[ymdRange])
+            guard isValidCalendarDate(ymd) else { continue }
+            let token = String(result[fullRange])
+            if let formatted = CalendarDeadline.format(token, style: .monthDayYear) {
+                result.replaceSubrange(fullRange, with: formatted)
+            }
+        }
+        return result
+    }
+
     // MARK: - Variants
 
     private var keepFixDropBody: some View {
@@ -98,7 +145,7 @@ struct UnifiedLabelCard14562: View {
     private var claimTruthBody: some View {
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 8) {
-                let eyebrow = [card.category ?? "", card.dateLine ?? ""]
+                let eyebrow = [card.category ?? "", Self.formattedEyebrowDate(card.dateLine)]
                     .filter { !$0.isEmpty }
                     .joined(separator: " · ")
                 if !eyebrow.isEmpty {
@@ -182,7 +229,7 @@ struct UnifiedLabelCard14562: View {
         rows: [ReaderCardRow14562],
         footerNote: String?
     ) -> some View {
-        let eyebrow = [category, eyebrowDate].filter { !$0.isEmpty }.joined(separator: " · ")
+        let eyebrow = [category, Self.formattedEyebrowDate(eyebrowDate)].filter { !$0.isEmpty }.joined(separator: " · ")
         let hasHeadline = headline.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
 
         return VStack(alignment: .leading, spacing: 8) {

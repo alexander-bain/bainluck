@@ -648,6 +648,10 @@ struct OddsChartView: View {
     /// #14341 — true when the parent knows this draw-priced game will render
     /// `SoccerThreeLineLegendView211A` once history lands, reserving its row height.
     var expectsThreeLineLegendWhileLoading: Bool = false
+    /// #14341 Call 365 — true when `event.has_price_history == true`: keep the full
+    /// chart seat at loading height and show one plain line inside it even if `/history`
+    /// returns empty instead of collapsing down to `noReadingsNote`.
+    var holdFullSeatWhenEmpty: Bool = false
     /// #8481 — the page's one All / Since Start choice, which this chart's
     /// picker writes and the Score Differential chart below also reads. It was a
     /// `@Published` on this chart's own view model, which is why All could widen
@@ -956,6 +960,7 @@ struct OddsChartView: View {
          publicationJourney: PublicationJourney4974.Journey? = nil,
          expectsLegendWhileLoading: Bool = false,
          expectsThreeLineLegendWhileLoading: Bool = false,
+         holdFullSeatWhenEmpty: Bool = false,
          model: OddsChartViewModel? = nil,
          selection: OddsChartSelection? = nil) {
         self.eventId = eventId
@@ -995,6 +1000,7 @@ struct OddsChartView: View {
         self.publicationJourney = publicationJourney
         self.expectsLegendWhileLoading = expectsLegendWhileLoading
         self.expectsThreeLineLegendWhileLoading = expectsThreeLineLegendWhileLoading
+        self.holdFullSeatWhenEmpty = holdFullSeatWhenEmpty
         _selectedRange = selectedRange
         _selection = State(initialValue: selection ?? OddsChartSelection())
         _vm = StateObject(wrappedValue: model ?? OddsChartViewModel(eventId: eventId, preloaded: preloadedHistory))
@@ -1143,7 +1149,7 @@ struct OddsChartView: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            if noReadings {
+            if noReadings && !holdFullSeatWhenEmpty {
                 noReadingsNote
             } else {
                 chartSection
@@ -1315,6 +1321,13 @@ struct OddsChartView: View {
                         )
                         .hidden()
                         .accessibilityHidden(true)
+                    } else if holdFullSeatWhenEmpty && expectsLegendWhileLoading && noReadings {
+                        sourcesShowButton(count: 1, .constant(false))
+                            .padding(.leading, chartTeamGutterWidth)
+                            .padding(.top, 2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .hidden()
+                            .accessibilityHidden(true)
                     } else {
                         legendView(dataPoints: enrichedPoints, sources: history.winProbSources ?? [:],
                                    sourcesOpen: .constant(false), rail: false,
@@ -3047,7 +3060,7 @@ struct OddsChartView: View {
                                   reading: source == Self.primarySource(in: dataPoints) ? endReading : nil)
                     }
                 }
-                .frame(minHeight: (!rail && expectsThreeLineLegendWhileLoading) ? 44 : nil, alignment: .topLeading)
+                .frame(minHeight: (!rail && expectsThreeLineLegendWhileLoading) ? 44 : nil, alignment: .leading)
                 .padding(.leading, rail ? 0 : chartTeamGutterWidth)
                 .padding(.top, rail ? 0 : 2)
                 .frame(maxWidth: .infinity, alignment: .leading)

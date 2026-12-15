@@ -995,4 +995,312 @@ final class GamePageHoldsStill14341Tests: XCTestCase {
             XCTAssertLessThan(emptyH, 80.0, "Empty noReadings state collapses chart chrome under #3410")
         }
     }
+
+    func testSoccerLegendCenteredVerticallyIn44ptRow15775() throws {
+        // #15775 follow-up: the 3-line legend sits centered vertically inside its 44pt slot
+        // (`alignment: .leading`), matching the vertical center of `+ N sources`.
+        let legend = SoccerThreeLineLegendView211A(
+            homeLabel: "Harbor",
+            awayLabel: "Coastal",
+            homeColor: .blue,
+            awayColor: .red,
+            rail: false
+        )
+        .frame(width: 390, alignment: .leading)
+        .background(Color.white)
+
+        let renderer = rendererForMeasurement(legend, at: .large)
+        renderer.scale = 3
+        let img = try XCTUnwrap(renderer.uiImage, "Expected rendered legend image")
+        XCTAssertGreaterThanOrEqual(img.size.height, 45.5, "Expected 44pt slot plus 2pt top padding")
+
+        guard let cgImage = img.cgImage, let data = cgImage.dataProvider?.data, let ptr = CFDataGetBytePtr(data) else {
+            return XCTFail("Missing pixel data for legend render")
+        }
+        let width = cgImage.width
+        let height = cgImage.height
+        let bpp = cgImage.bitsPerPixel / 8
+        let bpr = cgImage.bytesPerRow
+        let scale = img.scale
+        // Skip the 2pt top padding (`padding(.top, 2)`) to measure vertical ink bounds inside the 44pt row itself.
+        let slotTopPx = Int((2.0 * scale).rounded())
+        var minInkY = height
+        var maxInkY = -1
+        for y in slotTopPx..<height {
+            for x in 0..<width {
+                let offset = y * bpr + x * bpp
+                let r = ptr[offset]
+                let g = ptr[offset + 1]
+                let b = ptr[offset + 2]
+                if r < 245 || g < 245 || b < 245 {
+                    if y < minInkY { minInkY = y }
+                    if y > maxInkY { maxInkY = y }
+                }
+            }
+        }
+        XCTAssertLessThan(minInkY, maxInkY, "Expected legend ink pixels in rendered 44pt slot")
+        let topMarginPt = CGFloat(minInkY - slotTopPx) / scale
+        let bottomMarginPt = CGFloat((height - 1) - maxInkY) / scale
+        let asymmetryPt = abs(topMarginPt - bottomMarginPt)
+        XCTAssertLessThanOrEqual(
+            asymmetryPt,
+            3.5,
+            "Legend row is not vertically centered in its 44pt slot: topMargin=\(topMarginPt)pt, bottomMargin=\(bottomMarginPt)pt"
+        )
+    }
+
+    func testCall365HasPriceHistoryControlsSuppressionAndHoldsFullSeatWhenEmpty() throws {
+        // 1. Begun game with has_price_history: false suppresses the chart seat & models link
+        //    right from first paint (before /history arrives).
+        let begunFalse = try decodeEvent("""
+        {
+          "id": 9143651,
+          "sport": "americanfootball_nfl",
+          "home_team": "Meadowlark Owls",
+          "away_team": "Redwood Stags",
+          "commence_time": "2026-11-13T16:00:00Z",
+          "status": "completed",
+          "home_score": 24,
+          "away_score": 17,
+          "has_price_history": false
+        }
+        """)
+        XCTAssertEqual(begunFalse.hasPriceHistory, false)
+        XCTAssertTrue(EventDetailView.shouldSuppressChartFromFirstPaint365(for: begunFalse, now: fixedNow))
+        XCTAssertFalse(EventDetailView.hasAnyProbabilityEvidence(event: begunFalse, history: nil, now: fixedNow))
+
+        // 2. Upcoming scheduled game with has_price_history: false keeps the pregame chart seat.
+        let upcomingFalse = try decodeEvent("""
+        {
+          "id": 9143652,
+          "sport": "americanfootball_nfl",
+          "home_team": "Meadowlark Owls",
+          "away_team": "Redwood Stags",
+          "commence_time": "2026-11-13T21:00:00Z",
+          "status": "scheduled",
+          "has_price_history": false
+        }
+        """)
+        XCTAssertEqual(upcomingFalse.hasPriceHistory, false)
+        XCTAssertFalse(EventDetailView.shouldSuppressChartFromFirstPaint365(for: upcomingFalse, now: fixedNow))
+        XCTAssertTrue(EventDetailView.hasAnyProbabilityEvidence(event: upcomingFalse, history: nil, now: fixedNow))
+
+        // 3. Begun game with has_price_history: true holds the full chart seat at loading height
+        //    even when /history resolves completely empty (zero collapse jump, plain line inside seat).
+        let emptyHistory = try decodeHistory("""
+        {
+          "event_id": 9143653,
+          "home_team": "Meadowlark Owls",
+          "away_team": "Redwood Stags",
+          "status": "live",
+          "history": []
+        }
+        """)
+
+        @ViewBuilder
+        func makeChart(history: EventHistoryResponse?, generation: Int, holdFullSeat: Bool) -> some View {
+            OddsChartView(
+                eventId: 9143653,
+                teamColors: (away: .red, home: .blue),
+                commenceTime: "2026-11-13T16:00:00Z",
+                status: "live",
+                homeTeamName: "Meadowlark Owls",
+                awayTeamName: "Redwood Stags",
+                homeTeamAbbrev: "MOW",
+                awayTeamAbbrev: "RWS",
+                sportKey: "americanfootball_nfl",
+                preloadedHistory: history,
+                preloadedHistoryGeneration: generation,
+                expectsLegendWhileLoading: true,
+                holdFullSeatWhenEmpty: holdFullSeat
+            )
+            .frame(width: 390)
+        }
+
+        for size in [DynamicTypeSize.large, .xxxLarge] {
+            let loadingH = try renderedHeight(makeChart(history: nil, generation: 0, holdFullSeat: true), size: size)
+            let heldEmptyH = try renderedHeight(makeChart(history: emptyHistory, generation: 1, holdFullSeat: true), size: size)
+            let legacyEmptyH = try renderedHeight(makeChart(history: emptyHistory, generation: 1, holdFullSeat: false), size: size)
+
+            XCTAssertGreaterThan(heldEmptyH, 300.0, "has_price_history: true must keep full chart seat when /history arrives empty at \(size)")
+            XCTAssertEqual(loadingH, heldEmptyH, accuracy: 1.0, "has_price_history: true jumped from loading (\(loadingH)pt) to loaded-empty (\(heldEmptyH)pt) at \(size)")
+            XCTAssertLessThan(legacyEmptyH, 80.0, "Legacy nil/false without holdFullSeatWhenEmpty continues to collapse under #3410")
+        }
+    }
+
+    func testGroupResultGraphsBlockHoldsSameFrameFromLoadingThroughBoardArrival15797() async throws {
+        var cards: [DailyGameCard12619] = []
+        for idx in 0..<5 {
+            cards.append(
+                DailyGameCard12619(
+                    id: "e-\(idx)",
+                    kind: .side,
+                    topic: "Sports",
+                    emoji: "🏀",
+                    prompt: "Card \(idx)",
+                    short: "Card \(idx)",
+                    context: "Context \(idx)",
+                    answer: 0,
+                    tapOptions: [
+                        DailyGameTapOption12619(label: "Yes", short: "Yes", emoji: nil, percent: 60),
+                        DailyGameTapOption12619(label: "No", short: "No", emoji: nil, percent: 40),
+                    ]
+                )
+            )
+        }
+        for idx in 5..<10 {
+            cards.append(
+                DailyGameCard12619(
+                    id: "m-\(idx)",
+                    kind: .versus,
+                    topic: "News",
+                    emoji: "🗞️",
+                    prompt: "Card \(idx)",
+                    short: "Card \(idx)",
+                    context: "Context \(idx)",
+                    answer: 1,
+                    tapOptions: [
+                        DailyGameTapOption12619(label: "A", short: "A", emoji: nil, percent: 40),
+                        DailyGameTapOption12619(label: "B", short: "B", emoji: nil, percent: 30),
+                        DailyGameTapOption12619(label: "C", short: "C", emoji: nil, percent: 20),
+                        DailyGameTapOption12619(label: "D", short: "D", emoji: nil, percent: 10),
+                    ]
+                )
+            )
+        }
+        for idx in 10..<15 {
+            cards.append(
+                DailyGameCard12619(
+                    id: "h-\(idx)",
+                    kind: .chance,
+                    topic: "Tech",
+                    emoji: "💻",
+                    prompt: "Slider \(idx)",
+                    short: "Slider \(idx)",
+                    context: "Context \(idx)",
+                    answer: 70
+                )
+            )
+        }
+        let pack = DailyGamePack12619(
+            id: "2026-12-08",
+            code: "2026-12-08",
+            asOf: "2026-12-08T08:00:00Z",
+            perRound: 5,
+            steps: [
+                DailyGameStepInfo12619(name: "Easy", how: "Pick one"),
+                DailyGameStepInfo12619(name: "Medium", how: "Pick one"),
+                DailyGameStepInfo12619(name: "Hard", how: "Slide"),
+            ],
+            coinTaps: [1, 1, 1, 1, 1, 0, 0, 0, 0, 0, nil, nil, nil, nil, nil],
+            topics: ["Sports", "News", "Tech"],
+            cards: cards
+        )
+
+        let aliceAnswers: [Int?] = [0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 70, 70, 70, 70, 70]
+        let bobAnswers: [Int?] = [0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 55, 60, 65, 70, 75]
+        let carolAnswers: [Int?] = [1, 1, 1, 0, 0, 0, 0, 1, 1, 0, 40, 45, 50, 55, 60]
+        let eightEntries: [DailyGameGroupBoardEntry12619] = (0..<8).map { idx in
+            DailyGameGroupBoardEntry12619(
+                entryId: 300 + idx,
+                nickname: "PlayerName\(idx)X",
+                answers: idx == 0 ? aliceAnswers : (idx.isMultiple(of: 2) ? bobAnswers : carolAnswers),
+                points: 200 - idx * 10,
+                totalTimeSeconds: 40 + idx
+            )
+        }
+
+        func makeBlock(
+            entries: [DailyGameGroupBoardEntry12619],
+            selfId: Int?,
+            status: DailyGameResultGraphsGroupState15797
+        ) -> some View {
+            DailyGameResultGraphsViewCall213(
+                pack: pack,
+                playerAnswers: aliceAnswers,
+                playerName: "PlayerName0X",
+                groupEntries: entries,
+                selfGroupEntryId: selfId,
+                groupBoardStatus: status
+            )
+            .padding(.horizontal, 16)
+            .frame(width: 390)
+        }
+
+        // 1. Rendered height holds identically across loading, 1-player, 3-player, 8-player, and failed states.
+        for size in [DynamicTypeSize.large, .xxxLarge] {
+            let loadingH = try renderedHeight(makeBlock(entries: [], selfId: 300, status: .loading), size: size)
+            let aloneH = try renderedHeight(makeBlock(entries: [eightEntries[0]], selfId: 300, status: .loaded), size: size)
+            let threeH = try renderedHeight(makeBlock(entries: Array(eightEntries.prefix(3)), selfId: 300, status: .loaded), size: size)
+            let eightH = try renderedHeight(makeBlock(entries: eightEntries, selfId: 300, status: .loaded), size: size)
+            let failedH = try renderedHeight(makeBlock(entries: [], selfId: 300, status: .failed), size: size)
+
+            XCTAssertEqual(loadingH, aloneH, accuracy: 1.0, "Group graphs block shifted from loading to alone at \(size)")
+            XCTAssertEqual(loadingH, threeH, accuracy: 1.0, "Group graphs block shifted from loading to 3-player at \(size)")
+            XCTAssertEqual(loadingH, eightH, accuracy: 1.0, "Group graphs block shifted from loading to 8-player at \(size)")
+            XCTAssertEqual(loadingH, failedH, accuracy: 1.0, "Group graphs block shifted from loading to failed at \(size)")
+        }
+
+        // 2. Live hosted window frame check: a card below the graphs holds its exact Y origin
+        //    before and after a made-up 3-player group board arrives.
+        final class HostModel: ObservableObject {
+            @Published var status: DailyGameResultGraphsGroupState15797 = .loading
+            @Published var entries: [DailyGameGroupBoardEntry12619] = []
+        }
+        struct HostedStack: View {
+            @ObservedObject var state: HostModel
+            let pack: DailyGamePack12619
+            let answers: [Int?]
+            var body: some View {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        DailyGameResultGraphsViewCall213(
+                            pack: pack,
+                            playerAnswers: answers,
+                            playerName: "PlayerName0X",
+                            groupEntries: state.entries,
+                            selfGroupEntryId: 300,
+                            groupBoardStatus: state.status
+                        )
+                        Text("Anchor below graphs")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityIdentifier("graphsAnchor15797")
+                    }
+                    .padding(.horizontal, 16)
+                }
+            }
+        }
+
+        let state = HostModel()
+        let hosted = try await hostInWindow(HostedStack(state: state, pack: pack, answers: aliceAnswers))
+        defer {
+            hosted.window.isHidden = true
+            hosted.previous?.makeKeyAndVisible()
+        }
+
+        let beforeFrame = try XCTUnwrap(
+            elementFrame(identifier: "graphsAnchor15797", in: hosted.host.view),
+            "Expected below-graphs anchor while loading"
+        )
+        XCTAssertNotNil(elementFrame(identifier: "dailyGame.resultGraphs.loading", in: hosted.host.view))
+
+        state.entries = Array(eightEntries.prefix(3))
+        state.status = .loaded
+        for _ in 0..<6 {
+            hosted.host.view.setNeedsLayout()
+            hosted.host.view.layoutIfNeeded()
+            try await Task.sleep(nanoseconds: 30_000_000)
+        }
+
+        let afterFrame = try XCTUnwrap(
+            elementFrame(identifier: "graphsAnchor15797", in: hosted.host.view),
+            "Expected below-graphs anchor after board loaded"
+        )
+        XCTAssertEqual(
+            beforeFrame.minY,
+            afterFrame.minY,
+            accuracy: 1.0,
+            "Below-graphs anchor moved from \(beforeFrame.minY)pt to \(afterFrame.minY)pt when board arrived"
+        )
+    }
 }

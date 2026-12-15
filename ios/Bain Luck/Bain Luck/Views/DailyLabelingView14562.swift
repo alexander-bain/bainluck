@@ -266,11 +266,19 @@ struct DailyLabelingView14562: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var vm: DailyLabelingViewModel14562
+    @FocusState private var isNoteFieldFocused: Bool
     @State private var reminderEnabled = false
     @State private var reminderTime: LabelerDailyReminder14562.ReminderTimeOfDay = .defaultTime
     @State private var reminderPermissionNotGranted = false
     @State private var awaitingReminderSettingsReturn = false
     private let initialBatchId: String?
+
+    private func dismissNoteKeyboard() {
+        isNoteFieldFocused = false
+        #if os(iOS)
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        #endif
+    }
 
     init(initialBatchId: String? = nil) {
         self.initialBatchId = initialBatchId
@@ -298,8 +306,29 @@ struct DailyLabelingView14562: View {
             }
             .padding(16)
         }
-        .background(Color.pageBackground)
-        .navigationTitle("Today's Labeling")
+        .background(
+            Color.pageBackground
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    dismissNoteKeyboard()
+                }
+        )
+        #if os(iOS)
+        .scrollDismissesKeyboard(.immediately)
+        .scrollBounceBehavior(.always)
+        .accessibilityIdentifier("daily-labeling-scroll-14562")
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("Done") {
+                    dismissNoteKeyboard()
+                }
+                .fontWeight(.semibold)
+                .accessibilityIdentifier("daily-labeling-keyboard-done-15800")
+            }
+        }
+        #endif
+        .navigationTitle("Labeling")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -397,6 +426,7 @@ struct DailyLabelingView14562: View {
                     ForEach(vm.batches) { batch in
                         let isSelected = batch.batchId == vm.selectedBatchId
                         Button {
+                            dismissNoteKeyboard()
                             Task { try? await vm.selectBatch(batch.batchId) }
                         } label: {
                             HStack(spacing: 6) {
@@ -497,14 +527,23 @@ struct DailyLabelingView14562: View {
                             .foregroundStyle(Color.accentColor)
                             .accessibilityIdentifier("daily-labeling-remaining-14562")
                     }
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        dismissNoteKeyboard()
+                    }
 
                     UnifiedLabelCard14562(
                         kind: item.kind,
-                        prompt: item.prompt,
+                        prompt: detail.effectivePrompt(for: item),
                         card: item.card
                     )
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        dismissNoteKeyboard()
+                    }
 
                     TextField("Optional note (why fix or drop?)", text: $vm.noteText, axis: .vertical)
+                        .focused($isNoteFieldFocused)
                         .lineLimit(1...3)
                         .font(.subheadline)
                         .padding(12)
@@ -516,8 +555,9 @@ struct DailyLabelingView14562: View {
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
                                 .stroke(Color.barTrack.opacity(0.45), lineWidth: 1)
                         )
+                        .accessibilityIdentifier("daily-labeling-note-field-14562")
 
-                    answerButtonsRow(choices: detail.choices)
+                    answerButtonsRow(choices: detail.effectiveChoices(for: item))
                 }
             } else {
                 completedView(detail: detail)
@@ -608,6 +648,20 @@ struct DailyLabelingView14562: View {
                     choiceButton(choice)
                 }
             }
+        } else if choices.count >= 4 {
+            let rows = stride(from: 0, to: choices.count, by: 2).map { start in
+                Array(choices[start..<min(start + 2, choices.count)])
+            }
+            VStack(spacing: 8) {
+                ForEach(Array(rows.enumerated()), id: \.offset) { _, rowChoices in
+                    HStack(alignment: .top, spacing: 8) {
+                        ForEach(rowChoices) { choice in
+                            choiceButton(choice)
+                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+            }
         } else {
             HStack(alignment: .top, spacing: 8) {
                 ForEach(choices) { choice in
@@ -621,6 +675,7 @@ struct DailyLabelingView14562: View {
     private func choiceButton(_ choice: LabelChoiceSpec14562) -> some View {
         let tint = choiceColor(for: choice.value)
         return Button {
+            dismissNoteKeyboard()
             Task { await vm.submit(choice: choice) }
         } label: {
             VStack(spacing: 2) {
@@ -657,11 +712,13 @@ struct DailyLabelingView14562: View {
 
     private func choiceColor(for value: String) -> Color {
         switch value.lowercased() {
-        case "keep", "true", "card_a":
+        case "keep", "true", "card_a", "shareable", "amazing", "a":
             return .green
-        case "fix", "unclear", "tie":
+        case "fix", "unclear", "tie", "interesting", "fine":
             return .orange
-        case "drop", "false", "card_b":
+        case "dull":
+            return Color(red: 0.44, green: 0.47, blue: 0.54)
+        case "drop", "false", "card_b", "neither", "no", "b":
             return .red
         default:
             return Color.accentColor
@@ -950,3 +1007,127 @@ struct LabelerDailyReminderCard14562: View {
         }
     }
 }
+
+#if DEBUG
+/// Synthetic `#if DEBUG` fixture host for UI testing keyboard dismissal in `Today's Labeling` (`#15800`)
+/// inside a real `TabView` + `NavigationStack` without network calls.
+struct DailyLabelingKeyboardFixtureHost15800: View {
+    @StateObject private var fixtureAuth: AuthManager = {
+        let auth = AuthManager(restoreOnInit: false)
+        auth.setAuthenticatedUserForTest14562(
+            AuthUser(
+                id: 99015800,
+                email: "fixture-labeler@example.com",
+                displayName: "Fixture Labeler",
+                photoUrl: nil,
+                onboardingCompleted: true,
+                createdAt: nil
+            ),
+            accessLevel: "labeler"
+        )
+        return auth
+    }()
+    @StateObject private var fixtureVM = DailyLabelingViewModel14562(
+        preloadedDetail: UnifiedBatchDetailResponse14562(
+            batchId: "label-triage-daily-fixture-15800",
+            surface: "label_triage",
+            questionKind: "keep_fix_drop",
+            title: "Today's Discover Cards",
+            shortLabel: "Today's set",
+            intro: "Check whether these made-up sample cards read clearly.",
+            instructions: ["Read the headline and percentages, then choose Keep, Fix, or Drop."],
+            choices: [
+                LabelChoiceSpec14562(value: "keep", label: "Keep", hint: "Clear and accurate"),
+                LabelChoiceSpec14562(value: "fix", label: "Fix", hint: "Needs an edit"),
+                LabelChoiceSpec14562(value: "drop", label: "Drop", hint: "Off-topic or unclear"),
+            ],
+            examples: [],
+            totalItems: 2,
+            alreadyCompleted: 0,
+            checkScore: nil,
+            dailyStreak: 2,
+            flaggedResolvedCount: 0,
+            flaggedResolvedMessage: nil,
+            items: [
+                UnifiedLabelItem14562(
+                    itemKey: "fixture-15800-card-1",
+                    position: 1,
+                    kind: "keep_fix_drop",
+                    prompt: "Should a casual fan see this card on Discover today?",
+                    card: UnifiedCardPayload14562(
+                        marketId: nil,
+                        title: "Metro Eagles vs. Harbor Hawks",
+                        headline: "Metro Eagles 62% favorite at home",
+                        source: "blended",
+                        category: "Basketball",
+                        dateLine: "Sat · 7:00 PM PT",
+                        layout: "binary",
+                        previewRows: [
+                            ReaderCardRow14562(label: "Metro Eagles", percent: 62, displayValue: nil),
+                            ReaderCardRow14562(label: "Harbor Hawks", percent: 38, displayValue: nil),
+                        ],
+                        footerNote: "Blended across sportsbooks and prediction markets",
+                        probabilityText: nil,
+                        outcomes: nil,
+                        rulesNote: nil,
+                        claimText: nil,
+                        issueContext: nil,
+                        contextLine: nil,
+                        cardA: nil,
+                        cardB: nil,
+                        whatToCheck: nil
+                    )
+                ),
+                UnifiedLabelItem14562(
+                    itemKey: "fixture-15800-card-2",
+                    position: 2,
+                    kind: "keep_fix_drop",
+                    prompt: "Should a casual fan see this card on Discover today?",
+                    card: UnifiedCardPayload14562(
+                        marketId: nil,
+                        title: "Oakridge Film Festival Best Picture",
+                        headline: "Aurora Leading at 54%",
+                        source: "blended",
+                        category: "Culture",
+                        dateLine: "Sun · 5:00 PM PT",
+                        layout: "binary",
+                        previewRows: [
+                            ReaderCardRow14562(label: "Aurora", percent: 54, displayValue: nil),
+                            ReaderCardRow14562(label: "Northwind", percent: 46, displayValue: nil),
+                        ],
+                        footerNote: "Blended across prediction markets",
+                        probabilityText: nil,
+                        outcomes: nil,
+                        rulesNote: nil,
+                        claimText: nil,
+                        issueContext: nil,
+                        contextLine: nil,
+                        cardA: nil,
+                        cardB: nil,
+                        whatToCheck: nil
+                    )
+                ),
+            ]
+        )
+    )
+
+    var body: some View {
+        TabView {
+            NavigationStack {
+                DailyLabelingView14562(viewModelForTest: fixtureVM)
+            }
+            .tabItem {
+                Label("My Stuff", systemImage: "person.fill")
+            }
+
+            NavigationStack {
+                Text("Discover Fixture")
+            }
+            .tabItem {
+                Label("Discover", systemImage: "safari")
+            }
+        }
+        .environmentObject(fixtureAuth)
+    }
+}
+#endif

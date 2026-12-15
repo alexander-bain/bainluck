@@ -252,3 +252,31 @@ nonisolated struct LabelingProgress: Decodable, Sendable {
     /// Carried so the surface can say so rather than implying the device's.
     let timezone: String?
 }
+
+// ── #2060 item 2: the card's WHEN, formatted ─────────────────────────────────
+
+private let labelingISOParsers: [ISO8601DateFormatter] = {
+    let plain = ISO8601DateFormatter()
+    plain.formatOptions = [.withInternetDateTime]
+    let fractional = ISO8601DateFormatter()
+    fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    return [plain, fractional]
+}()
+
+private let labelingDisplayFormatter: DateFormatter = {
+    let f = DateFormatter()
+    f.dateFormat = "EEE, MMM d 'at' h:mm a"
+    return f
+}()
+
+/// `"2026-08-18T00:40:00+00:00"` -> `"Mon, Aug 17 at 5:40 PM"` (device timezone).
+/// Returns nil for nil and for anything unparseable — never a placeholder date.
+nonisolated func labelingShortDate(_ iso: String?) -> String? {
+    guard let iso, !iso.isEmpty else { return nil }
+    for parser in labelingISOParsers {
+        if let date = parser.date(from: iso) {
+            return labelingDisplayFormatter.string(from: date)
+        }
+    }
+    return nil
+}

@@ -13,10 +13,12 @@
  * stored, inert (no taps, no swipes, no interaction events).
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
 import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
+import UnifiedLabelPage from "@/app/grade/label/page";
 import DiscoverCard from "@/components/DiscoverCard";
 import { useRetryNotice } from "@/lib/ranking/useRetryNotice";
 import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
@@ -60,6 +62,31 @@ export default function GradePage() {
     setDiscoverLearningGate(() => false);
     return () => setDiscoverLearningGate(null);
   }, []);
+  return (
+    <Suspense fallback={null}>
+      <GradeEntryRouter />
+    </Suspense>
+  );
+}
+
+function GradeEntryRouter() {
+  const searchParams = useSearchParams();
+  const [windowSearch, setWindowSearch] = useState("");
+  useEffect(() => {
+    setWindowSearch(window.location.search);
+  }, [searchParams]);
+  const combinedSearch = searchParams?.toString() || windowSearch;
+  // Call 373 item 2: `/grade` with nothing after it opens the labeling inbox;
+  // explicit morning-deck links (`?morning=1`, `?slate=...`, `?set=...`) keep
+  // opening the morning card grade screen below.
+  const showMorningRoutine = Boolean(
+    slateFromSearch(combinedSearch) ||
+      setFromSearch(combinedSearch) ||
+      new URLSearchParams(combinedSearch).get("morning") === "1",
+  );
+  if (!showMorningRoutine) {
+    return <UnifiedLabelPage />;
+  }
   return (
     <AdminAuthProvider>
       <GradeSession />
