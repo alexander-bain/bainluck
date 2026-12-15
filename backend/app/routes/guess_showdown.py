@@ -920,30 +920,45 @@ async def get_finished_showdown_rounds_stats(
         answers = [int(c["answer"]) for c in cards]
         num_cards = len(answers)
 
+        finished_seats = [s for s in seats if len(s.guesses_json or ()) == num_cards]
+        score = _score_round_743a(cards, luck_guesses, finished_seats)
+
         competitors: dict[str, Sequence[int]] = {"pure_luck": luck_guesses}
-        for s in seats:
-            if len(s.guesses_json or ()) == num_cards:
-                competitors[str(int(s.seat_number))] = s.guesses_json
+        for s in finished_seats:
+            competitors[str(int(s.seat_number))] = s.guesses_json
 
-        wins: dict[str, int] = {k: 0 for k in competitors}
+        wins: dict[str, int] = {
+            str(int(r["seat_number"])): int(r["cards_won"])
+            for r in score["rankings"]
+        }
+        pure_luck_wins = 0
         for idx, ans in enumerate(answers):
-            errs = {k: abs(int(g[idx]) - ans) for k, g in competitors.items()}
-            best = min(errs.values())
-            for k, err in errs.items():
-                if err == best:
-                    wins[k] += 1
+            pl_err = abs(int(luck_guesses[idx]) - ans)
+            if not finished_seats:
+                pure_luck_wins += 1
+            else:
+                best_human_err = min(
+                    abs(int(s.guesses_json[idx]) - ans) for s in finished_seats
+                )
+                if pl_err <= best_human_err:
+                    pure_luck_wins += 1
+        wins["pure_luck"] = pure_luck_wins
 
+        misses: dict[str, list[int]] = {}
         miss_per_card: dict[str, float] = {}
         for k, g in competitors.items():
-            total_miss = sum(abs(int(val) - ans) for val, ans in zip(g, answers, strict=True))
-            miss_per_card[k] = round(total_miss / num_cards, 2)
+            card_misses = [abs(int(val) - ans) for val, ans in zip(g, answers, strict=True)]
+            misses[k] = card_misses
+            miss_per_card[k] = round(sum(card_misses) / num_cards, 2)
 
         human_misses = [v for k, v in miss_per_card.items() if k != "pure_luck"]
         rounds_out.append(
             {
-                "seats_count": len(human_misses),
+                "seats_joined": len(seats),
+                "seats_count": len(finished_seats),
                 "pure_luck_seat": "pure_luck",
                 "cards_won_per_seat": wins,
+                "misses": misses,
                 "miss_per_card": miss_per_card,
                 "pure_luck_miss_per_card": miss_per_card["pure_luck"],
                 "human_miss_per_card": round(sum(human_misses) / len(human_misses), 2)
