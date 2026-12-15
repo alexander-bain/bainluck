@@ -2,11 +2,9 @@
 
 // /guess/start — THE FRONT DOOR (#14919). An unlisted prototype.
 //
-// ONE DOOR (Decision 674: A, ruled Sun Dec 6). A person who has not finished
-// today's game sees one thing to do: play it. Nothing else is offered and
-// nothing is tucked behind a control. Once this device has finished today's
-// game the other two appear, and they ask for sign-in: less to take in at
-// first, and a reason to sign in that a person can say back.
+// ALL THREE DOORS (Decision 819, #15868 item 10, ruled Tue Dec 15).
+// Everyone sees the promoted Daily button plus Rodeo and Showdown directly
+// below it at 390x664 without scrolling. Replaced Decision 674: A.
 //
 // NOT A BETTING SITE. The ruled sentence (646) stands directly under the name,
 // above the button, where it is read before anything is tapped.
@@ -29,7 +27,9 @@ import usePacificDay from "@/hooks/usePacificGuessDay";
 import { RODEO_WAY, SHOWDOWN_WAY } from "../waysCopy";
 
 const PRIMARY =
-  "flex min-h-[56px] w-full items-center justify-center rounded-2xl bg-text-primary px-5 text-lg font-black text-white";
+  "flex min-h-[50px] sm:min-h-[56px] w-full items-center justify-center rounded-2xl bg-text-primary px-5 text-lg font-black text-white";
+const DOOR_CARD =
+  "flex min-h-[48px] items-center gap-2 rounded-2xl border-2 border-surface-border bg-surface-card px-3 py-2 text-left transition-transform active:scale-95";
 const SIGN_IN_PRIMARY =
   "min-h-[48px] w-full rounded-2xl bg-text-primary px-5 text-base font-black text-white disabled:opacity-60";
 const SIGN_IN_QUIET =
@@ -37,31 +37,18 @@ const SIGN_IN_QUIET =
 const ROW =
   "block rounded-3xl border-2 border-surface-border bg-surface-card p-4";
 
-interface Way {
-  door: "rodeo" | "showdown" | "together";
-  href: string;
-  title: string;
-  line: string;
-  testId: string;
-}
+const COMPACT_DOORS = [
+  { ...RODEO_WAY, testId: "start-way-rodeo" },
+  { ...SHOWDOWN_WAY, testId: "start-way-showdown" },
+] as const;
 
-const MORE_WAYS: Way[] = [
-  {
-    ...RODEO_WAY,
-    testId: "start-way-rodeo",
-  },
-  {
-    ...SHOWDOWN_WAY,
-    testId: "start-way-showdown",
-  },
-  {
-    door: "together",
-    href: "/guess?mode=together",
-    title: "Today's game, together",
-    line: "The same cards as everyone else today. Add each name when the game asks who is playing.",
-    testId: "start-way-together",
-  },
-];
+const TOGETHER_WAY = {
+  door: "together" as const,
+  href: "/guess?mode=together",
+  title: "Today's game, together",
+  line: "The same cards as everyone else today. Add each name when the game asks who is playing.",
+  testId: "start-way-together",
+};
 
 export default function StartPageClient({
   examples = [],
@@ -105,10 +92,10 @@ export default function StartPageClient({
     };
   }, [auth, day]);
 
-  const showMore = playedToday || Boolean(!auth?.isLoading && auth?.isAuthenticated);
+  const showTogether = playedToday || Boolean(!auth?.isLoading && auth?.isAuthenticated);
 
   const content = (
-    <div className="mx-auto max-w-md space-y-2 sm:space-y-4">
+    <div className="mx-auto max-w-md space-y-1.5 sm:space-y-4">
       <FirstScreenHero
         examples={examples}
         taglineTestId="start-tagline"
@@ -120,18 +107,41 @@ export default function StartPageClient({
         className={knownForAvailable ? `${FIRST_SCREEN_STICKY_CTA_CLASS} max-md:bottom-0 max-md:py-1` : `${FIRST_SCREEN_STICKY_CTA_CLASS} max-md:py-1`}
         data-testid="start-today-sticky"
       >
-          <Link
-            href={playedToday ? "/guess?view=today" : "/guess?from=start"}
-            className={PRIMARY}
-            onClick={() => trackGuessStartDoorTap({ door: "today", played_today: playedToday })}
-            data-testid="start-today"
-          >
-            {playedToday ? "See today's game" : "Play today's game"}
-          </Link>
-        </div>
-        <p className="text-center text-sm text-text-secondary sm:text-base" data-testid="start-free-note">Free. No account. A new set every day.</p>
+        <Link
+          href={playedToday ? "/guess?view=today" : "/guess?from=start"}
+          className={PRIMARY}
+          onClick={() => trackGuessStartDoorTap({ door: "today", played_today: playedToday })}
+          data-testid="start-today"
+        >
+          {playedToday ? "See today's game" : "Play today's game"}
+        </Link>
+      </div>
 
-        {auth !== null && auth.isAuthAvailable && !auth.isLoading && !auth.isAuthenticated && hasFinishedAny ? (
+      <div className="grid grid-cols-2 gap-2" data-testid="start-more-ways">
+        {COMPACT_DOORS.map((way) => (
+          <Link
+            key={way.testId}
+            href={way.href}
+            className={DOOR_CARD}
+            onClick={() => trackGuessStartDoorTap({ door: way.door, played_today: playedToday })}
+            data-testid={way.testId}
+          >
+            <span aria-hidden="true" className="shrink-0 text-xl leading-none">
+              {way.emoji}
+            </span>
+            <span className="min-w-0">
+              <span className="block text-sm font-black leading-tight text-text-primary">{way.shortTitle}</span>
+              <span className="block truncate text-[11px] leading-tight text-text-secondary">{way.shortLine}</span>
+            </span>
+          </Link>
+        ))}
+      </div>
+
+      <p className="text-center text-xs text-text-secondary sm:text-base" data-testid="start-free-note">
+        Free. No account. A new set every day.
+      </p>
+
+      {auth !== null && auth.isAuthAvailable && !auth.isLoading && !auth.isAuthenticated && hasFinishedAny ? (
           <div className="space-y-3 text-center" data-testid="start-existing-account">
             <button
               type="button"
@@ -190,22 +200,16 @@ export default function StartPageClient({
           </div>
         ) : null}
 
-      {showMore ? (
-        <div className="space-y-3" data-testid="start-more-ways">
-          <h2 className="text-sm font-black uppercase tracking-wide text-text-secondary">More ways to play</h2>
-          {MORE_WAYS.map((way) => (
-            <Link
-              key={way.testId}
-              href={way.href}
-              className={ROW}
-              onClick={() => trackGuessStartDoorTap({ door: way.door, played_today: playedToday })}
-              data-testid={way.testId}
-            >
-              <span className="block text-lg font-black text-text-primary">{way.title}</span>
-              <span className="mt-1 block text-base text-text-secondary">{way.line}</span>
-            </Link>
-          ))}
-        </div>
+      {showTogether ? (
+        <Link
+          href={TOGETHER_WAY.href}
+          className={ROW}
+          onClick={() => trackGuessStartDoorTap({ door: TOGETHER_WAY.door, played_today: playedToday })}
+          data-testid={TOGETHER_WAY.testId}
+        >
+          <span className="block text-lg font-black text-text-primary">{TOGETHER_WAY.title}</span>
+          <span className="mt-1 block text-base text-text-secondary">{TOGETHER_WAY.line}</span>
+        </Link>
       ) : null}
     </div>
   );
