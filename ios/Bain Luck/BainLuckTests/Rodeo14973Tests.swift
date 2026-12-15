@@ -937,4 +937,63 @@ final class Rodeo14973Tests: XCTestCase {
         return chunks.joined(separator: " ")
     }
     #endif
+
+    func testItem7DropsPlaceholderAndEmptyCardsAcrossRuleLoadBankDraftAndReveal15868() async throws {
+        // 1. Direct rule parity with Call 377 item 5
+        for bad in ["", "   ", "<empty>", "[<tbd>]", "--- TBD ---", "..N/A!!", "none", "null", "undefined", "nan", "empty", "placeholder", "untitled", "todo", "lorem   ipsum", "\u{115F}\u{1160}\u{3164}\u{FFA0}\u{200B}", "<tag>   </tag>"] {
+            XCTAssertFalse(RodeoRules14919.hasReadableWords(bad), "Expected failure for placeholder '\(bad)'")
+        }
+        for good in ["Will a club win 10+ games?", "<tag>Real question here?</tag>", "42% chance before May"] {
+            XCTAssertTrue(RodeoRules14919.hasReadableWords(good), "Expected valid card '\(good)'")
+        }
+
+        // 2. loadBank filters unreadable cards + clears unreadable saved reveal/draft and deals a valid card
+        let (defaults, suite) = makeDefaults("item7")
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let progress = RodeoProgressStore14973(defaults: defaults)
+        let seen = ShowdownSeenStore14973(defaults: defaults)
+
+        let badCard = RodeoCard14919(id: "bad-0", topic: .sports, prompt: "<empty>", sub: "TBD", answer: 50)
+        let goodDeck = [
+            RodeoCard14919(id: "good-1", topic: .sports, prompt: "Team A wins 50+ games.", sub: "empty", answer: 60),
+            RodeoCard14919(id: "good-2", topic: .sports, prompt: "Festival tops 100k tickets.", sub: "Official box office.", answer: 40),
+        ]
+        struct DraftShadow: Codable {
+            let card: RodeoCard14919
+            let guess: Int
+        }
+        defaults.set(try JSONEncoder().encode(DraftShadow(card: badCard, guess: 77)), forKey: RodeoProgressStore14973.defaultKey + ".draft")
+        progress.save(
+            plays: [RodeoPlay14919(cardId: badCard.id, topic: .sports, answer: 50, guess: 55)],
+            best: 1,
+            reveal: RodeoSavedReveal14973(card: badCard, run: 1, readAt: nil),
+            currentRun: 1
+        )
+
+        let vm = RodeoViewModel14973(
+            cardsFetcher: {
+                RodeoCardsResponse14919(
+                    cards: [badCard] + goodDeck,
+                    readAt: "2026-12-15T06:00:00Z",
+                    count: 3,
+                    byTopic: [:],
+                    minPercent: 5,
+                    maxPercent: 95,
+                    readyForSwitch: true
+                )
+            },
+            progressStore: progress,
+            seenStore: seen,
+            randomSource: { 0.0 }
+        )
+        if case .loading = vm.phase { } else {
+            XCTFail("Unreadable saved reveal must be dropped so it never shows, got \(vm.phase)")
+        }
+        await vm.loadIfNeeded()
+        XCTAssertEqual(vm.phase, RodeoPhase14973.guess)
+        XCTAssertEqual(vm.bank.map(\.id), ["good-1", "good-2"])
+        XCTAssertEqual(vm.bank.first?.sub, "", "Placeholder sub line must be cleared")
+        XCTAssertTrue(RodeoRules14919.hasReadableWords(vm.currentCard?.prompt))
+        XCTAssertEqual(vm.guess, RodeoRules14919.luckGuess, "Stale bad draft guess must be reset")
+    }
 }

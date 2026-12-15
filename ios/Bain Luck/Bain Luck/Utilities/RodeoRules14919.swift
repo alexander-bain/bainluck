@@ -237,6 +237,93 @@ nonisolated enum RodeoRules14919 {
         return "The numbers on these cards were read at \(label)."
     }
 
+    private static let placeholderBareWords15868: Set<String> = [
+        "tbd", "tba", "tbc", "n/a", "none", "null", "undefined",
+        "nan", "empty", "placeholder", "untitled", "todo", "lorem ipsum",
+    ]
+
+    private static let invisibleFillerScalars15868: Set<UInt32> = [
+        0x115F, 0x1160, 0x3164, 0xFFA0,
+    ]
+
+    private static func isTrimmedWordBoundaryScalar(_ scalar: Unicode.Scalar) -> Bool {
+        if scalar.properties.isWhitespace { return true }
+        switch scalar.properties.generalCategory {
+        case .connectorPunctuation, .dashPunctuation, .openPunctuation,
+             .closePunctuation, .initialPunctuation, .finalPunctuation,
+             .otherPunctuation:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Call 377 item 5 / #15868 item 7: true iff `raw` holds readable words after stripping
+    /// `<...>` tokens, Unicode `Cf` scalars and filler `Lo` scalars (`0x115F/1160/3164/FFA0`),
+    /// and rejecting bare placeholder tokens (`tbd`, `n/a`, `empty`, ...).
+    static func hasReadableWords(_ raw: String?) -> Bool {
+        guard let raw else { return false }
+        var text = raw.replacingOccurrences(of: "<[^<>]*>", with: "", options: .regularExpression)
+        text = String(String.UnicodeScalarView(text.unicodeScalars.filter { scalar in
+            scalar.properties.generalCategory != .format
+                && !invisibleFillerScalars15868.contains(scalar.value)
+        }))
+        let hasLetterOrNumber = text.unicodeScalars.contains { scalar in
+            switch scalar.properties.generalCategory {
+            case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter,
+                 .decimalNumber, .letterNumber, .otherNumber:
+                return true
+            default:
+                return false
+            }
+        }
+        guard hasLetterOrNumber else { return false }
+        let scalars = Array(text.unicodeScalars)
+        var start = 0
+        var end = scalars.count
+        while start < end && isTrimmedWordBoundaryScalar(scalars[start]) { start += 1 }
+        while end > start && isTrimmedWordBoundaryScalar(scalars[end - 1]) { end -= 1 }
+        var collapsedScalars: [Unicode.Scalar] = []
+        collapsedScalars.reserveCapacity(end - start)
+        var sawSpace = false
+        for idx in start..<end {
+            let scalar = scalars[idx]
+            if scalar.properties.isWhitespace {
+                if !sawSpace {
+                    collapsedScalars.append(" ")
+                    sawSpace = true
+                }
+            } else {
+                collapsedScalars.append(scalar)
+                sawSpace = false
+            }
+        }
+        let normalized = String(String.UnicodeScalarView(collapsedScalars)).lowercased()
+        return !normalized.isEmpty && !placeholderBareWords15868.contains(normalized)
+    }
+
+    static func sanitizedCard(_ card: RodeoCard14919) -> RodeoCard14919? {
+        guard hasReadableWords(card.prompt) else { return nil }
+        let cleanSub = hasReadableWords(card.sub) ? card.sub : ""
+        guard cleanSub != card.sub else { return card }
+        return RodeoCard14919(
+            id: card.id,
+            cardId: card.cardId,
+            marketId: card.marketId,
+            outcomeId: card.outcomeId,
+            topic: card.topic,
+            prompt: card.prompt,
+            sub: cleanSub,
+            answer: card.answer,
+            tags: card.tags,
+            version: card.version
+        )
+    }
+
+    static func sanitizedCards(_ cards: [RodeoCard14919]) -> [RodeoCard14919] {
+        cards.compactMap(sanitizedCard)
+    }
+
     private static func mean(_ values: [Double]) -> Double? {
         guard !values.isEmpty else { return nil }
         return values.reduce(0, +) / Double(values.count)
