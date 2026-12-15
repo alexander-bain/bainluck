@@ -624,3 +624,203 @@ def test_with_the_open_arm_off_every_tokened_market_is_polled(monkeypatch):
     monkeypatch.setattr(poc, "open_contract_prices_enabled", lambda: False)
     monkeypatch.setenv("POLYMARKET_WS_OPEN_SCOPE", "all")
     assert v._polymarket_open_arm() is False
+
+
+# ── unchanged-leg 12h restamp (keeps flat quoted legs inside 48h) ───────────
+
+
+def test_unchanged_leg_restamps_only_when_older_than_12h_and_caps_three_day_cadence():
+    t0 = datetime(2026, 12, 15, 0, 0, tzinfo=timezone.utc)
+    fresh = t0 - timedelta(hours=11, minutes=59)
+    stale = t0 - timedelta(hours=12, minutes=1)
+
+    poll = _poll(
+        stored={
+            1: (0.4, 0.39, 0.41, fresh),
+            2: (0.6, 0.59, 0.61, stale),
+        },
+        now=t0,
+    )
+    stats = {}
+    assert poll.admit(1, 0.4, 0.39, 0.41, stats, volume_24h=250.0) is False
+    assert poll.admit(2, 0.6, 0.59, 0.61, stats, volume_24h=250.0) is False
+    assert stats["legs_unchanged"] == 2
+    assert poll.moved == []
+    assert poll.restamp == {2: 250.0}
+
+    # Unchanged prices across 3 full days (hourly checks for 72h): restamps at
+    # most twice per 24h day and keeps last_updated well inside 48h throughout.
+    last_updated = t0
+    restamp_count = 0
+    for hour in range(1, 73):
+        now = t0 + timedelta(hours=hour)
+        p = _poll(stored={1: (0.4, 0.39, 0.41, last_updated)}, now=now)
+        assert p.admit(1, 0.4, 0.39, 0.41, {}, volume_24h=None) is False
+        if 1 in p.restamp:
+            restamp_count += 1
+            last_updated = now
+        assert (now - last_updated) < timedelta(hours=48)
+    assert restamp_count <= 6
+    assert (t0 + timedelta(hours=72) - last_updated) <= timedelta(hours=12)
+
+
+def test_pm_market_unchanged_queues_aged_healthy_legs_and_skips_refused_aged_legs():
+    now = datetime(2026, 12, 15, 12, 0, tzinfo=timezone.utc)
+    restamp_before = now - timedelta(seconds=v.UNCHANGED_RESTAMP_AFTER_S)
+    fresh = now - timedelta(hours=2)
+    aged = now - timedelta(hours=13)
+
+    item = {
+        "external_id": "0xa",
+        "probability": 0.46,
+        "yes_bid": 0.42,
+        "yes_ask": 0.50,
+        "no": {"probability": 0.54, "yes_bid": 0.50, "yes_ask": 0.58},
+    }
+    legs = [(1, "0xa_yes"), (2, "0xa_no")]
+    none = v.DeferredPoints()
+
+    assert (
+        v._pm_market_unchanged(
+            legs,
+            [item],
+            {1: (0.46, 0.42, 0.50, fresh), 2: (0.54, 0.50, 0.58, fresh)},
+            none,
+            restamp_before=restamp_before,
+        )
+        is True
+    )
+    assert (
+        v._pm_market_unchanged(
+            legs,
+            [item],
+            {1: (0.46, 0.42, 0.50, aged), 2: (0.54, 0.50, 0.58, fresh)},
+            none,
+            restamp_before=restamp_before,
+        )
+        is False
+    )
+
+    refused_item = {
+        "external_id": "0xb",
+        "probability": None,
+        "yes_bid": 0.05,
+        "yes_ask": 0.95,
+        "parent_book_refused": True,
+        "no": {"probability": None, "yes_bid": 0.05, "yes_ask": 0.95},
+    }
+    assert (
+        v._pm_market_unchanged(
+            [(3, "0xb_yes"), (4, "0xb_no")],
+            [refused_item],
+            {3: (None, 0.05, 0.95, aged), 4: (None, 0.05, 0.95, aged)},
+            none,
+            restamp_before=restamp_before,
+        )
+        is True
+    )
+
+
+@pytest.mark.asyncio
+async def test_write_market_restamps_aged_unchanged_leg_with_volume_without_moving_or_reranking(
+    monkeypatch,
+):
+    from sqlalchemy.dialects import postgresql
+
+    t0 = datetime(2026, 12, 15, 12, 0, tzinfo=timezone.utc)
+    aged = t0 - timedelta(hours=13)
+    executed_sql: list[tuple[str, dict]] = []
+
+    class _FakeResult:
+        def __init__(self, rowcount=1):
+            self.rowcount = rowcount
+
+        def fetchall(self):
+            return []
+
+        def scalars(self):
+            return self
+
+        def all(self):
+            return []
+
+    class _FakeSession:
+        async def execute(self, stmt, params=None):
+            compiled = stmt.compile(dialect=postgresql.dialect())
+            executed_sql.append((str(compiled), dict(compiled.params or {})))
+            return _FakeResult(rowcount=1)
+
+        async def commit(self):
+            pass
+
+    monkeypatch.setattr(v, "_redis", lambda: _FakeRedis())
+    poll = v.PollWrite(
+        fetched_at=t0 - timedelta(seconds=1),
+        now=t0,
+        stored={
+            10: (0.40, 0.39, 0.41, aged),
+            11: (0.60, 0.59, 0.61, t0 - timedelta(hours=1)),
+        },
+        allowed=frozenset({10, 11}),
+    )
+    stats: dict = {}
+    priced = [
+        {
+            "external_id": "KXT-A",
+            "probability": 0.40,
+            "yes_bid": 0.39,
+            "yes_ask": 0.41,
+            "volume_24h": 420.0,
+        },
+        {
+            "external_id": "KXT-B",
+            "probability": 0.60,
+            "yes_bid": 0.59,
+            "yes_ask": 0.61,
+            "volume_24h": 420.0,
+        },
+    ]
+
+    # Route _write_prices through futures_price_refresh.legs helper contract:
+    from app.tasks import futures_price_refresh as fpr
+
+    # Use write_market via mocked _write_prices returning PollWrite decisions
+    async def _fake_write_prices(session, market_id, venue, items, s, *, poll=None):
+        for idx, item in enumerate(items, start=10):
+            poll.admit(
+                idx,
+                item["probability"],
+                item["yes_bid"],
+                item["yes_ask"],
+                s,
+                volume_24h=item.get("volume_24h"),
+            )
+
+    monkeypatch.setattr(fpr, "_write_prices", _fake_write_prices)
+
+    await v.write_market(
+        _FakeSession(),
+        venue="kalshi",
+        market_id=77,
+        priced=priced,
+        poll=poll,
+        deferred=v.DeferredPoints(),
+        stats=stats,
+    )
+
+    assert poll.moved == [] and poll.withdrawn == set()
+    assert stats["legs_restamped"] == 1
+    assert "markets_moved" not in stats and "rows_updated" not in stats
+    assert "history_points" not in stats and "history_trailing_points" not in stats
+    # Only the restamp UPDATE ran (no snapshot INSERT, no rerank UPDATE)
+    assert len(executed_sql) == 1
+    sql_text, params = executed_sql[0]
+    set_clause = sql_text.split(" WHERE ")[0]
+    assert "UPDATE futures_outcomes SET" in set_clause
+    assert "last_updated=now()" in set_clause
+    assert "volume_24h=" in set_clause and "volume_24h_at=now()" in set_clause
+    assert "current_probability" not in set_clause
+    assert "price_changed_at" not in set_clause
+    assert "FOR NO KEY UPDATE SKIP LOCKED" in sql_text
+    assert poll.restamp == {10: 420.0}
+    assert any(val == [10] for val in params.values())
