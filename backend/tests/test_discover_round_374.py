@@ -154,6 +154,9 @@ def market():
 
 @pytest.fixture
 def cache(monkeypatch):
+    monkeypatch.setattr(service, "_last_hides", None)
+    monkeypatch.setattr(service, "_latest_writer", None)
+
     class Cache:
         value = None
 
@@ -416,9 +419,75 @@ async def test_slow_cache_miss_cannot_undo_later_hide(cache):
         return []
 
     slow = SimpleNamespace(scalars=AsyncMock(side_effect=old_snapshot))
-    assert await service._hidden_ids(slow) == set()
+    assert await service._feed_hides(slow) == set()
+    assert service._last_hides == {41}
     assert await service._hidden_ids(db) == {41}
     db.scalars.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_feed_survives_hide_read_failure_and_recovers(cache, caplog):
+    first = {"type": "futures", "data": {"id": 41}}
+    other = {"type": "futures", "data": {"id": 42}}
+    deck = {"items": [first, other]}
+    db = SimpleNamespace(scalars=AsyncMock(side_effect=TimeoutError("private payload")))
+    with caplog.at_level("ERROR", logger=service.__name__):
+        assert await service.apply_owner_hides(db, deck) is deck
+    assert "Discover hide list unavailable" in caplog.text
+    assert "private payload" not in caplog.text
+    cache.value = "[41]"
+    assert (await service.apply_owner_hides(db, deck))["items"] == [other]
+    cache.get = AsyncMock(side_effect=OSError)
+    assert (await service.apply_owner_hides(db, deck))["items"] == [other]
+    db.scalars = AsyncMock(return_value=[])
+    assert await service.apply_owner_hides(db, deck) is deck
+    db.scalars = AsyncMock(side_effect=ConnectionError)
+    assert await service.apply_owner_hides(db, deck) is deck
+    assert deck["items"] == [first, other]
+
+
+@pytest.mark.asyncio
+async def test_read_during_commit_cannot_displace_the_new_hide(cache):
+    # A feed sees only previously committed votes until the writer finishes.
+    reader = SimpleNamespace(scalars=AsyncMock(return_value=[]))
+
+    async def interleave():
+        assert await service._feed_hides(reader) == set()
+
+    writer = SimpleNamespace(
+        scalars=AsyncMock(return_value=[41]), commit=AsyncMock(side_effect=interleave)
+    )
+    await service._commit(writer, "kill")
+    cache.get = AsyncMock(side_effect=OSError)
+    reader.scalars = AsyncMock(side_effect=TimeoutError)
+    assert await service._feed_hides(reader) == {41}
+
+
+@pytest.mark.asyncio
+async def test_two_commits_cannot_publish_the_older_snapshot(cache):
+    newer = SimpleNamespace(
+        scalars=AsyncMock(return_value=[41, 42]), commit=AsyncMock()
+    )
+    older = SimpleNamespace(scalars=AsyncMock(return_value=[41]), commit=AsyncMock())
+    # The second commit wins after the first commit but before its Redis publish.
+
+    async def interleave():
+        await service._commit(newer, "kill")
+
+    older.commit.side_effect = interleave
+    await service._commit(older, "kill")
+    assert await service._hidden_ids(older) == {41, 42}
+    assert service._last_hides == {41, 42}
+
+
+@pytest.mark.asyncio
+async def test_failed_write_cannot_seed_a_local_hide(cache):
+    db = SimpleNamespace(
+        scalars=AsyncMock(return_value=[41]), commit=AsyncMock(side_effect=OSError)
+    )
+    with pytest.raises(OSError):
+        await service._commit(db, "kill")
+    assert service._last_hides is None
 
 
 @pytest.mark.asyncio

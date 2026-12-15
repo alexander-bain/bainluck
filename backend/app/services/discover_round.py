@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -37,6 +38,12 @@ from app.utils.graded_card import drift_outcome
 from app.utils.labeling_queue import review_key_for_feed_item
 from app.utils.reviewer_tier import gold_filter
 
+logger = logging.getLogger(__name__)
+
+# Process-local emergency copy. Never use this instead of a live read on writes.
+_last_hides: frozenset[int] | None = None
+_latest_writer: str | None = None
+
 # A short-lived copy of IDs only. The existing judgment rows are authoritative.
 HIDES_KEY = "discover:reviewed-hides:v1"
 _PUBLISH = """
@@ -60,9 +67,9 @@ async def _stored_hides(db: AsyncSession) -> set[int]:
     return set(
         await db.scalars(
             select(j.market_id).where(
+                j.label == "kill",
                 j.surface == "discover",
                 j.item_type == "futures",
-                j.label == "kill",
                 j.market_id.is_not(None),
                 j.label_metadata["drift_gate"]["surface"].astext == GATE,
                 j.label_metadata["drift_gate"]["bound"].astext == "true",
@@ -98,6 +105,7 @@ async def _hidden_ids(db: AsyncSession) -> set[int]:
 
 
 async def _commit(db: AsyncSession, label: str) -> None:
+    global _last_hides, _latest_writer
     if label != "kill":
         await db.commit()
         return
@@ -107,9 +115,32 @@ async def _commit(db: AsyncSession, label: str) -> None:
     reserved = await _cache("set", HIDES_KEY, marker, ex=30)
     if not reserved.value:
         raise HTTPException(503, "Could not refresh Discover. Please try again.")
+    _latest_writer = marker
     hidden = await _stored_hides(db)
     await db.commit()
+    # Only a later writer can supersede this commit. A concurrent reader
+    # could still have seen the list from before this transaction.
+    if _latest_writer == marker:
+        _last_hides = frozenset(hidden)
     await _publish(marker, hidden)
+
+
+async def _feed_hides(db: AsyncSession) -> frozenset[int]:
+    """Keep a cached page usable even when both stores are unavailable."""
+    global _last_hides
+    previous = _last_hides
+    try:
+        current = frozenset(await _hidden_ids(db))
+    except Exception:
+        # Do not log SQL, parameters or the contents of the list.
+        if _last_hides is None:
+            logger.error("Discover hide list unavailable. Serving the unfiltered deck.")
+            return frozenset()
+        logger.error("Discover hide list unavailable. Using the last successful read.")
+        return _last_hides
+    if _last_hides is previous:
+        _last_hides = current
+    return current
 
 
 async def apply_owner_hides(db: AsyncSession, payload: dict) -> dict:
@@ -121,7 +152,7 @@ async def apply_owner_hides(db: AsyncSession, payload: dict) -> dict:
     ids = market_ids_in_feed_payload(payload)
     if not ids:
         return payload
-    hidden = await _hidden_ids(db)
+    hidden = await _feed_hides(db)
     if hidden.isdisjoint(ids):
         return payload
     items = [
