@@ -138,6 +138,7 @@ nonisolated struct UnifiedBatchSummaryOption14562: Codable, Sendable, Equatable,
 
     mutating func sync(_ detail: UnifiedBatchDetailResponse14562) {
         guard detail.batchId == batchId else { return }
+        let priorScore = totalItems == detail.totalItems && completedCount == totalItems ? checkScore : nil
         if completedCount != detail.alreadyCompleted {
             answeredCount = nil
             skippedCount = nil
@@ -145,7 +146,7 @@ nonisolated struct UnifiedBatchSummaryOption14562: Codable, Sendable, Equatable,
         totalItems = detail.totalItems
         completedCount = min(totalItems, detail.alreadyCompleted)
         usedFor = detail.usedFor ?? usedFor
-        checkScore = remainingCount == 0 ? detail.checkScore ?? checkScore : nil
+        checkScore = detail.alreadyCompleted == totalItems ? detail.checkScore ?? priorScore : nil
     }
 
     mutating func answered(score: CheckScoreSummary14562?, skipped: Bool) {
@@ -158,15 +159,21 @@ nonisolated struct UnifiedBatchSummaryOption14562: Codable, Sendable, Equatable,
     }
 
     var summaryLine: String {
+        guard totalItems >= 0, (0...totalItems).contains(completedCount) else { return "Progress unavailable" }
         let status = remainingCount == 0 ? "Done" : "\(remainingCount) left"
-        let checks = remainingCount == 0 ? checkScore?.line : nil
-        return [status, answerBreakdown, checks].compactMap { $0 }.joined(separator: " · ")
+        let breakdown = answerBreakdown
+        // Ordinary sets can omit the breakdown. Skips never count as scored answers.
+        let validCounts = breakdown != nil || (answeredCount == nil && skippedCount == nil)
+        let checks = completedCount == totalItems && validCounts
+            ? checkScore?.line(upTo: answeredCount ?? completedCount) : nil
+        return [status, breakdown, checks].compactMap { $0 }.joined(separator: " · ")
     }
 
     var id: String { batchId }
 
     var remainingCount: Int {
-        max(0, totalItems - completedCount)
+        guard totalItems > 0 else { return 0 }
+        return max(0, totalItems - max(0, completedCount))
     }
 
     var isDailyTriage: Bool {
@@ -180,7 +187,11 @@ nonisolated struct CheckScoreSummary14562: Codable, Sendable, Equatable {
     let accuracyPct: Double?
 
     var line: String? {
-        guard checksTotal > 0, (0...checksTotal).contains(checksCorrect) else { return nil }
+        line(upTo: .max)
+    }
+
+    func line(upTo answered: Int) -> String? {
+        guard checksTotal > 0, checksTotal <= answered, (0...checksTotal).contains(checksCorrect) else { return nil }
         return "\(checksCorrect) of \(checksTotal) checks right"
     }
 }
@@ -269,7 +280,8 @@ nonisolated struct LabelAssignmentSummary: Decodable, Sendable {
 
     func matches(batch: String, completed: Int) -> Bool {
         batchId == batch && completed == doneCount && skippedCount >= 0 &&
-            skippedCount <= doneCount && answeredCount == doneCount - skippedCount
+            skippedCount <= doneCount && answeredCount == doneCount - skippedCount &&
+            (checkScore?.checksTotal ?? 0) <= answeredCount
     }
 }
 

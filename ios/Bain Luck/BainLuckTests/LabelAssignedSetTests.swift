@@ -149,6 +149,73 @@ final class LabelAssignedSetTests: XCTestCase {
         }
     }
 
+    func testOrdinaryBatchListShowsOnlyConfirmedFinishedScores() throws {
+        func fields(_ id: String, title: String, completed: Int, correct: Int, checks: Int) -> [String: Any] {
+            ["batch_id": id, "surface": "test", "question_kind": "keep_fix_drop",
+             "title": title, "short_label": title, "intro": "Review these cards.", "example_count": 0,
+             "used_for": "Choose cards to feature.", "total_items": 3, "completed_count": completed,
+             "check_score": ["checks_correct": correct, "checks_total": checks]]
+        }
+        var done = fields("label-triage-v1", title: "Ferry routes", completed: 3, correct: 1, checks: 2)
+        let list: UnifiedBatchListResponse14562 = try decode(["batches": [
+            done,
+            fields("label-claim-v1", title: "Ferry stops", completed: 2, correct: 1, checks: 2),
+            fields("label-ships-v1", title: "Ferry names", completed: 3, correct: 1, checks: 4)
+        ]])
+        XCTAssertEqual(list.batches.map(\.summaryLine), ["Done · 1 of 2 checks right", "1 left", "Done"])
+        try Self.capture("ordinary-scores") {
+            LabelInboxRows(batches: list.batches, selectedId: nil, searchesLeft: nil, open: { _ in }) { EmptyView() }
+        }
+        var row = list.batches[0]
+        for (correct, checks) in [(-1, 2), (3, 2), (0, 0), (0, -1), (1, 4)] {
+            row.checkScore = .init(checksCorrect: correct, checksTotal: checks, accuracyPct: nil)
+            XCTAssertEqual(row.summaryLine, "Done")
+        }
+        row.checkScore = .init(checksCorrect: 0, checksTotal: 3, accuracyPct: nil)
+        XCTAssertEqual(row.summaryLine, "Done · 0 of 3 checks right")
+        row.answeredCount = 3
+        row.skippedCount = 1
+        XCTAssertEqual(row.summaryLine, "Done")
+        row.completedCount = 4
+        XCTAssertEqual(row.summaryLine, "Progress unavailable")
+        row.completedCount = .min
+        XCTAssertEqual(row.summaryLine, "Progress unavailable")
+        XCTAssertEqual(row.remainingCount, 3)
+
+        done["already_completed"] = 3
+        done["instructions"] = []
+        done["examples"] = []
+        done["choices"] = []
+        done["items"] = []
+        done.removeValue(forKey: "check_score")
+        let detail: UnifiedBatchDetailResponse14562 = try decode(done)
+        var finished = list.batches[0]
+        finished.sync(detail)
+        XCTAssertEqual(finished.summaryLine, "Done · 1 of 2 checks right")
+        finished.completedCount = 2
+        finished.sync(detail)
+        XCTAssertEqual(finished.summaryLine, "Done")
+    }
+
+    func testAssignedChecksCannotOutnumberAnswersAfterSkips() throws {
+        var fields = sample
+        fields["example_count"] = 0
+        fields["total_items"] = 3
+        fields["completed_count"] = 3
+        fields["done_count"] = 3
+        fields["answered_count"] = 1
+        fields["skipped_count"] = 2
+        fields["check_score"] = ["checks_correct": 1, "checks_total": 2]
+        let row: UnifiedBatchSummaryOption14562 = try decode(fields)
+        let summary: LabelAssignmentSummary = try decode(fields)
+        XCTAssertEqual(row.summaryLine, "Done · 1 answered · 2 skipped")
+        XCTAssertFalse(summary.matches(batch: row.batchId, completed: 3))
+
+        fields["check_score"] = ["checks_correct": 1, "checks_total": 1]
+        let valid: UnifiedBatchSummaryOption14562 = try decode(fields)
+        XCTAssertEqual(valid.summaryLine, "Done · 1 answered · 2 skipped · 1 of 1 checks right")
+    }
+
     func testSkipChangesOnlySkippedAndLegacyCountsAreNotInvented() throws {
         var fields = sample
         fields["example_count"] = 0
