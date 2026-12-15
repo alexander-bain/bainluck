@@ -164,7 +164,7 @@ describe("/grade/label owner-graded batch with no practice (#15676 Call 369)", (
     expect(container.textContent).toContain("One card at a time.");
     expect(container.textContent).not.toContain("Five examples");
     expect(container.textContent).not.toContain("practice examples");
-    expect(container.textContent).toContain("2 cards");
+    expect(container.textContent).toContain("2 left");
     expect(container.textContent).not.toContain("0 examples");
 
     const buttons = Array.from(container.querySelectorAll("button"));
@@ -177,13 +177,58 @@ describe("/grade/label owner-graded batch with no practice (#15676 Call 369)", (
     });
     await flushEffects();
 
+    // Call 371 item 3: first open for this person shows the pre-card guide
+    // (question, button meanings, card count), still keeping zero practice cards (Call 369).
+    expect(container.querySelector('[data-testid="label-pre-card-guide"]')).not.toBeNull();
+    expect(container.textContent).toContain("Pick the clearer Rodeo card.");
+    expect(container.textContent).toContain("1 card");
+    expect(container.textContent).toContain("Card A");
+    expect(container.textContent).toContain("Left card is sharper");
+    expect(container.textContent).not.toContain("Practice 1 of");
+
+    const guideStartBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Start cards"),
+    );
+    expect(guideStartBtn).toBeDefined();
+
+    await act(async () => {
+      guideStartBtn?.click();
+    });
+    await flushEffects();
+
     expect(container.textContent).toContain("Card 1 of 1");
     expect(container.textContent).not.toContain("Practice 1 of");
+
+    // Returning to inbox and reopening the same set for the same person skips the guide.
+    const howToBtn = container.querySelector('[data-testid="label-how-to-answer-link"]') as HTMLButtonElement | null;
+    expect(howToBtn).not.toBeNull();
 
     await act(async () => {
       root.unmount();
     });
     container.remove();
+
+    const container2 = document.createElement("div");
+    document.body.appendChild(container2);
+    const root2 = createRoot(container2);
+    await act(async () => {
+      root2.render(React.createElement(UnifiedLabelPage));
+    });
+    await flushEffects();
+    const startBtn2 = Array.from(container2.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Start cards"),
+    );
+    await act(async () => {
+      startBtn2?.click();
+    });
+    await flushEffects();
+    expect(container2.querySelector('[data-testid="label-pre-card-guide"]')).toBeNull();
+    expect(container2.textContent).toContain("Card 1 of 1");
+
+    await act(async () => {
+      root2.unmount();
+    });
+    container2.remove();
   });
 
   test("batch with practice keeps practice intro copy and opens practice step first", async () => {
@@ -262,7 +307,7 @@ describe("/grade/label owner-graded batch with no practice (#15676 Call 369)", (
     await flushEffects();
 
     expect(container.textContent).toContain("One card at a time. 2 examples first.");
-    expect(container.textContent).toContain("2 examples · 4 cards");
+    expect(container.textContent).toContain("4 left");
     const buttons = Array.from(container.querySelectorAll("button"));
     const startPracticeBtn = buttons.find((b) =>
       b.textContent?.includes("Start 2 practice examples"),
@@ -273,6 +318,16 @@ describe("/grade/label owner-graded batch with no practice (#15676 Call 369)", (
       startPracticeBtn?.click();
     });
     await flushEffects();
+
+    const startPracticeGuideBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Start practice"),
+    );
+    if (startPracticeGuideBtn) {
+      await act(async () => {
+        startPracticeGuideBtn.click();
+      });
+      await flushEffects();
+    }
 
     expect(container.textContent).toContain("Practice 1 of 1");
     expect(container.textContent).not.toContain("Card 1 of 1");

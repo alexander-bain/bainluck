@@ -252,12 +252,12 @@ def test_rodeo_head_to_head_score_subcommand_counts_owner_only_and_separates_hel
 
     res = h2h.cmd_score(_Args())
     assert res["owner"] == {
-        "current": {"keep": 1, "fix": 0, "drop": 0},
-        "challenger": {"keep": 0, "fix": 1, "drop": 0},
+        "current": {"keep": 1, "fix": 0, "drop": 0, "dull": 0},
+        "challenger": {"keep": 0, "fix": 1, "drop": 0, "dull": 0},
     }
     assert res["helpers"] == {
-        "current": {"keep": 0, "fix": 0, "drop": 1},
-        "challenger": {"keep": 0, "fix": 0, "drop": 1},
+        "current": {"keep": 0, "fix": 0, "drop": 1, "dull": 0},
+        "challenger": {"keep": 0, "fix": 0, "drop": 1, "dull": 0},
     }
 
 

@@ -174,7 +174,7 @@ describe("#14552 + 638:A mixed frozen-100 deck frontend", () => {
     expect(labelPageSrc).toContain("item.choices ?? batchDetail.choices");
     expect(labelPageSrc).toContain("ex.choices ?? batchDetail.choices");
     expect(labelPageSrc).toContain("batchDetail.items[itemIdx]?.choices ?? batchDetail.choices");
-    expect(labelPageSrc).toContain("sticky bottom-0");
+    expect(labelPageSrc).toMatch(/sticky bottom-(?:16 md:bottom-0|0)/);
   });
 
   it("renders percentages under 1 as <1% and explains full-card /grade owner comparison on results", () => {

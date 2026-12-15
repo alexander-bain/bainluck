@@ -2,23 +2,37 @@
 """Enrich the exact markets that appear in the feed right now."""
 import asyncio
 import logging
+import sys
+from pathlib import Path
+
 import httpx
-logging.basicConfig(level=logging.INFO)
 
 from sqlalchemy import select, update
-from app.tasks.base import get_task_session
-from app.tasks.enrich_markets import _fetch_pexels_image, _extract_image_keywords
-from app.utils.image_dimensions import delivered_dimensions
 
 # notice 39 / #4642: name this probe on the wire. The insert makes
 # `app` importable when the script is run directly from anywhere.
-import os as _bl_os  # noqa: E402
-import sys as _bl_sys  # noqa: E402
-_bl_sys.path.insert(0, _bl_os.path.dirname(_bl_os.path.dirname(_bl_os.path.abspath(__file__))))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from app.services.llm_request import complete_chat  # noqa: E402
+from app.tasks.base import get_task_session  # noqa: E402
+from app.tasks.enrich_markets import _fetch_pexels_image, _extract_image_keywords  # noqa: E402
 from app.utils.agent_origin import tagged  # noqa: E402
+from app.utils.async_llm import run_llm_off_loop  # noqa: E402
+from app.utils.image_dimensions import delivered_dimensions  # noqa: E402
 
 API_BASE = "https://api.bainluck.com"
+
+
+def _write_hook(client, prompt: str) -> str:
+    response = complete_chat(
+        "hooks",
+        client,
+        messages=[{"role": "user", "content": prompt}],
+        max_output_tokens=150,
+        temperature=0.7,
+    )
+    return response.choices[0].message.content.strip().strip('"\'')
+
 
 async def get_feed_market_ids():
     """Fetch feed and extract futures market IDs."""
@@ -72,18 +86,14 @@ async def enrich_specific(market_ids):
                     .order_by(FuturesOutcome.rank.asc().nullslast()).limit(5)
                 )).all()
                 if outcomes:
-                    leader = outcomes[0]
                     board = "; ".join(f"{o.name}" for o in outcomes[:3])
                     try:
-                        response = client.chat.completions.create(
-                            model="gpt-4o-mini",
-                            messages=[{"role": "user", "content":
-                                f"Write 1-2 sentences (max 250 chars) explaining WHY this market matters right now. "
-                                f"Write like a journalist. NEVER mention percentages.\n"
-                                f"Market: {market.name}\nTop outcomes: {board}\nHook:"}],
-                            max_tokens=150, temperature=0.7,
+                        prompt = (
+                            "Write 1-2 sentences (max 250 chars) explaining WHY this market matters right now. "
+                            "Write like a journalist. NEVER mention percentages.\n"
+                            f"Market: {market.name}\nTop outcomes: {board}\nHook:"
                         )
-                        hook = response.choices[0].message.content.strip().strip('"\'')
+                        hook = await run_llm_off_loop(_write_hook, client, prompt)
                         await session.execute(
                             update(FuturesMarket).where(FuturesMarket.id == market.id)
                             .values(hook_description=hook[:500])
@@ -100,4 +110,6 @@ async def main():
     print(f"Feed has {len(ids)} futures markets")
     await enrich_specific(ids)
 
-asyncio.run(main())
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    asyncio.run(main())

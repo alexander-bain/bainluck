@@ -14,6 +14,7 @@ import hashlib
 import json
 import re
 from typing import Any, Iterable, Mapping, Sequence
+import unicodedata
 from zoneinfo import ZoneInfo
 
 from app.utils.label_batch_mixing import mix_batch_items
@@ -48,6 +49,34 @@ DEFAULT_DAILY_CLEAN_LIMIT = 2
 
 _DAILY_TZ = ZoneInfo("America/Los_Angeles")
 _DATE_BATCH_RE = re.compile(r"^label-triage-daily-(\d{4}-\d{2}-\d{2})$")
+_PLACEHOLDER_TOKEN_RE = re.compile(r"<[^<>]*>")
+
+
+def is_placeholder_card_text(value: Any) -> bool:
+    """Return True when card text lacks any letter/digit outside '<...>' tokens (Call 372)."""
+    raw = str(value or "")
+    stripped = _PLACEHOLDER_TOKEN_RE.sub(" ", raw)
+    return not any(unicodedata.category(ch)[0] in ("L", "N") for ch in stripped)
+
+
+def item_lacks_card_words(item: Mapping[str, Any]) -> bool:
+    """Return True when a labeling item's rendered card carries no usable words (Call 372)."""
+    card = item.get("card")
+    if not isinstance(card, Mapping):
+        return True
+    if "card_a" in card or "card_b" in card:
+        for side_key in ("card_a", "card_b"):
+            side = card.get(side_key)
+            if not isinstance(side, Mapping):
+                return True
+            if is_placeholder_card_text(side.get("title")) and is_placeholder_card_text(
+                side.get("headline")
+            ):
+                return True
+        return False
+    return is_placeholder_card_text(card.get("title")) and is_placeholder_card_text(
+        card.get("headline")
+    )
 
 _SPORTS_TOKENS: frozenset[str] = frozenset(
     {
@@ -1134,7 +1163,7 @@ def build_daily_triage_spec(
         if cand is None:
             continue
         card_item = feed_candidate_to_triage_card(cand)
-        if card_item is None:
+        if card_item is None or item_lacks_card_words(card_item):
             continue
         if not item_matches_allowed_categories(card_item, allowed):
             continue

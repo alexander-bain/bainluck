@@ -14,7 +14,7 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, status
 from pydantic import BaseModel
-from sqlalchemy import delete as sa_delete, select, update as sa_update
+from sqlalchemy import delete as sa_delete, func, select, update as sa_update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -947,13 +947,14 @@ async def erase_account_rows(user: User, db: AsyncSession) -> dict[str, str]:
             ).scalars().all()
             if d is not None
         ]
+        now_utc = datetime.now(timezone.utc)
         await db.execute(
             sa_update(GuessGroupEntry)
-            .where(
-                GuessGroupEntry.id.in_(board_entry_ids),
-                GuessGroupEntry.hidden_at.is_(None),
+            .where(GuessGroupEntry.id.in_(board_entry_ids))
+            .values(
+                hidden_at=func.coalesce(GuessGroupEntry.hidden_at, now_utc),
+                hidden_non_restorable=True,
             )
-            .values(hidden_at=datetime.now(timezone.utc))
         )
         from app.routes.guess import _invalidate_public_board_cache
 

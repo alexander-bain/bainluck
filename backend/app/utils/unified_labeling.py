@@ -20,6 +20,8 @@ from typing import Any, Mapping, Sequence
 
 from app.utils.daily_label_set import (
     filter_batch_spec_by_categories,
+    is_placeholder_card_text as is_placeholder_card_text,
+    item_lacks_card_words as item_lacks_card_words,
     mix_spec_items,
 )
 from app.utils.outside_test_set import (
@@ -68,6 +70,7 @@ _TRIAGE_TO_DB: dict[str, str] = {
     "keep": "shareable",
     "fix": "interesting",
     "drop": "neither",
+    "dull": "dull",
 }
 _DISCOVER_SINGLE_TO_DB: dict[str, str] = {
     "shareable": "shareable",
@@ -1364,6 +1367,14 @@ def get_mixed_batch_items(
     spec = spec_override if spec_override is not None else UNIFIED_LABEL_BATCHES[batch_id]
     if allowed_categories and not spec.get("skip_category_filter"):
         spec = filter_batch_spec_by_categories(spec, allowed_categories)
+    else:
+        spec = dict(spec)
+    # Call 372: never serve any item whose title and headline are both empty or '<...>' placeholders.
+    for bucket in ("real_items", "planted_items", "known_clean_items"):
+        if bucket in spec and spec[bucket] is not None:
+            spec[bucket] = [
+                it for it in spec[bucket] if not item_lacks_card_words(it)
+            ]
     if spec.get("custom_mixer") == "sequential":
         return [
             {**item, "position": idx + 1}
@@ -1392,13 +1403,16 @@ def _is_rodeo_card_batch(spec: Mapping[str, Any]) -> bool:
 def _batch_examples(spec: Mapping[str, Any]) -> list[dict[str, Any]]:
     if _is_rodeo_card_batch(spec):
         return []
+    examples: list[dict[str, Any]] = []
     if "examples" in spec and spec["examples"] is not None:
-        return list(spec["examples"])
-    surface = str(spec.get("surface") or "")
-    for static_spec in UNIFIED_LABEL_BATCHES.values():
-        if static_spec.get("surface") == surface and static_spec.get("examples"):
-            return list(static_spec["examples"])
-    return []
+        examples = list(spec["examples"])
+    else:
+        surface = str(spec.get("surface") or "")
+        for static_spec in UNIFIED_LABEL_BATCHES.values():
+            if static_spec.get("surface") == surface and static_spec.get("examples"):
+                examples = list(static_spec["examples"])
+                break
+    return [ex for ex in examples if not item_lacks_card_words(ex)]
 
 
 def build_batch_payload(
@@ -1540,6 +1554,7 @@ def _parse_graded_at(raw: Any) -> tuple[float, str]:
 
 _ANSWER_REVIEW_PRIORITY: dict[str, int] = {
     "drop": 0,
+    "dull": 0,
     "no": 0,
     "neither": 1,
     "fix": 1,

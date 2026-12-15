@@ -57,7 +57,6 @@ const IOS_GRANDFATHERED_UNTRACKED_SCREENS: Readonly<Record<string, string>> = {
   "AppIconPickerView423A.swift": "Settings sub-sheet opened from PreferencesView (423-A)",
   "CalibrationView.swift": "Accuracy calibration screen (#13261 follow-up)",
   "DailyChallengeView.swift": "Feature-flagged challenge surface",
-  "DiscoverLabelingView.swift": "Internal dev/curator labeling screen",
   "EventModelsView.swift": "Developer model inspection sheet",
   "FriendChallengeView.swift": "Feature-flagged friend challenge screen",
   "PinManagementView.swift": "Pin management sheet opened from MyStuffView / PreferencesView",

@@ -7,9 +7,28 @@ nonisolated enum DailyGameBoardReportKind15010: String, Sendable, Equatable {
     case group = "group"
 }
 
-/// Pure payload builder matching web PR `#15012` (`reportGuessBoardName`):
-/// sends day, board (`public` or `group` + valid `group_code`), and `entry_id` to
-/// `POST /api/feedback/bug-report`, without requiring an account or including reporter answers.
+/// Request body sent to `POST /api/guess/entries/{entry_id}/report` (Call 366 `807: A`).
+/// `group_code` is sent for group-board reports and omitted on public-board reports.
+nonisolated struct DailyGameGuessEntryReportRequest15642: Encodable, Equatable, Sendable {
+    let day: String
+    let groupCode: String?
+}
+
+/// Response returned by `POST /api/guess/entries/{entry_id}/report`.
+nonisolated struct DailyGameGuessEntryReportResponse15642: Decodable, Equatable, Sendable {
+    let status: String
+    let entryId: Int
+    let day: String
+
+    enum CodingKeys: String, CodingKey {
+        case status
+        case entryId = "entry_id"
+        case day
+    }
+}
+
+/// Pure request builder for `POST /api/guess/entries/{entry_id}/report` (`#15642` Call 366, `807: A`):
+/// sends `day` plus optional valid `group_code` on `.group` boards, omitting `group_code` on `.publicBoard`.
 nonisolated enum DailyGameBoardReportPayload15010 {
     static func isReportableRow(
         isCurrentPlayer: Bool,
@@ -19,12 +38,11 @@ nonisolated enum DailyGameBoardReportPayload15010 {
         !isCurrentPlayer && !isHouseRow && entryId > 0
     }
 
-    static func makeSubmission(
+    static func makeRequest(
         day: String,
         board: DailyGameBoardReportKind15010,
-        entryId: Int,
         groupCode: String? = nil
-    ) -> BugReportSubmission {
+    ) -> DailyGameGuessEntryReportRequest15642 {
         let cleanDay = day.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanGroup: String? = {
             guard board == .group,
@@ -34,23 +52,7 @@ nonisolated enum DailyGameBoardReportPayload15010 {
             }
             return groupCode
         }()
-        var appState: [String: String] = [
-            "kind": "guess_board_name_report",
-            "surface": "ios",
-            "day": cleanDay,
-            "board": board.rawValue,
-            "entry_id": String(entryId),
-        ]
-        if let cleanGroup {
-            appState["group_code"] = cleanGroup
-        }
-
-        return BugReportSubmission(
-            description: "Reported board name",
-            screenshotBase64: nil,
-            appState: appState,
-            notifyOnFix: false
-        )
+        return DailyGameGuessEntryReportRequest15642(day: cleanDay, groupCode: cleanGroup)
     }
 }
 
@@ -231,6 +233,19 @@ final class DailyGameBoardReportController15010: ObservableObject {
         case failed(String)
     }
 
+    struct BoardReportRefreshEvent15642: Equatable, Sendable {
+        let id: UUID
+        let day: String
+        let board: DailyGameBoardReportKind15010
+        let groupCode: String?
+        let entryId: Int
+    }
+
+    typealias EntryReportSubmitter15642 = @MainActor (
+        _ entryId: Int,
+        _ body: DailyGameGuessEntryReportRequest15642
+    ) async throws -> DailyGameGuessEntryReportResponse15642
+
     static let shared = DailyGameBoardReportController15010()
 
     @Published private(set) var confirmingEntryId: Int?
@@ -240,15 +255,16 @@ final class DailyGameBoardReportController15010: ObservableObject {
     @Published private(set) var confirmedBoardKeys: Set<String> = []
     @Published private(set) var blockedEntries: [DailyGameBoardBlockedEntry15642] = []
     @Published private(set) var lastBlockedEntry: DailyGameBoardBlockedEntry15642?
+    @Published private(set) var lastReportSuccess15642: BoardReportRefreshEvent15642?
 
     private let store: DailyGameBoardReportedStore15010
     private let blockedStore: DailyGameBoardBlockedNamesStore15642
-    private let submitter: @MainActor (BugReportSubmission) async throws -> BugReportResponse
+    private let submitter: EntryReportSubmitter15642
 
     init(
         store: DailyGameBoardReportedStore15010 = .shared,
         blockedStore: DailyGameBoardBlockedNamesStore15642? = nil,
-        submitter: (@MainActor (BugReportSubmission) async throws -> BugReportResponse)? = nil
+        submitter: EntryReportSubmitter15642? = nil
     ) {
         self.store = store
         let resolvedBlockedStore: DailyGameBoardBlockedNamesStore15642 = if let blockedStore {
@@ -260,8 +276,12 @@ final class DailyGameBoardReportController15010: ObservableObject {
         }
         self.blockedStore = resolvedBlockedStore
         self.blockedEntries = resolvedBlockedStore.blockedEntries()
-        self.submitter = submitter ?? { body in
-            try await APIClient.shared.submitBugReport(body)
+        self.submitter = submitter ?? { entryId, body in
+            try await APIClient.shared.reportDailyGameBoardEntry15642(
+                entryId: entryId,
+                day: body.day,
+                groupCode: body.groupCode
+            )
         }
     }
 
@@ -323,6 +343,7 @@ final class DailyGameBoardReportController15010: ObservableObject {
         confirmedBoardKeys = []
         blockedEntries = []
         lastBlockedEntry = nil
+        lastReportSuccess15642 = nil
         store.clearAll()
         blockedStore.clearAll()
     }
@@ -441,20 +462,32 @@ final class DailyGameBoardReportController15010: ObservableObject {
         errorByEntryId[entryId] = nil
         sendingEntryIds.insert(entryId)
 
-        let payload = DailyGameBoardReportPayload15010.makeSubmission(
+        let request = DailyGameBoardReportPayload15010.makeRequest(
             day: cleanDay,
             board: board,
-            entryId: entryId,
             groupCode: groupCode
         )
 
         do {
-            _ = try await submitter(payload)
+            _ = try await submitter(entryId, request)
             let updated = store.markReported(day: cleanDay, entryId: entryId)
             reportedByDay[cleanDay] = updated
             confirmedBoardKeys.insert(
-                Self.boardConfirmationKey(board: board, groupCode: groupCode, day: cleanDay)
+                Self.boardConfirmationKey(board: board, groupCode: request.groupCode, day: cleanDay)
             )
+            lastReportSuccess15642 = BoardReportRefreshEvent15642(
+                id: UUID(),
+                day: cleanDay,
+                board: board,
+                groupCode: request.groupCode,
+                entryId: entryId
+            )
+        } catch let apiError as APIError {
+            if case .httpError(let statusCode, _) = apiError, statusCode == 429 {
+                errorByEntryId[entryId] = DailyGameCopy12619.boardReportRateLimitedError
+            } else {
+                errorByEntryId[entryId] = DailyGameCopy12619.boardReportError
+            }
         } catch {
             errorByEntryId[entryId] = DailyGameCopy12619.boardReportError
         }
