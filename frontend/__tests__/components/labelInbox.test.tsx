@@ -1306,3 +1306,23 @@ test.each([
   else expect(host.textContent).toContain("Searches (1 left)");
   expect(write).toHaveBeenCalledTimes(1);
 });
+
+test("an inbox with only withheld searches has no empty set to start", async () => {
+  mockAccess = "owner";
+  mockSession = "signed-in-fixture";
+  read.mockImplementation(async (path: string) => {
+    if (path === "/api/admin/ranking/search-eval") {
+      return { total: 2, graded: 1, items: [{ item_key: "one", query: "<empty>", cards: [] }] };
+    }
+    if (path === batchesPath(true)) return { batches: [] };
+    if (path.endsWith("/progress")) return { personal: review, helpers: [] };
+    return {};
+  });
+  await act(async () => root.render(<LabelPage />));
+  const row = host.querySelector('[data-testid="label-inbox-searches-row"]');
+  expect(row?.textContent).toContain("1 on hold");
+  expect(row?.closest('[data-testid="label-inbox-waiting"]')).toBeNull();
+  expect(host.querySelector('a[href="/grade/search"]')).toBeNull();
+  expect(host.textContent).not.toContain("Start cards");
+  expect(write).not.toHaveBeenCalled();
+});

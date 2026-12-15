@@ -825,7 +825,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           )}
 
           {(() => {
-            if (local && !selectedBatchMeta) return <p role="status">No local assignments.</p>;
+            if (!selectedBatchMeta) return local ? <p role="status">No local assignments.</p> : null;
             const remainingCount = selectedBatchMeta
               ? Math.max(0, selectedBatchMeta.total_items - selectedBatchMeta.completed_count)
               : 0;
