@@ -1727,18 +1727,18 @@ final class GamePageHoldsStill14341Tests: XCTestCase {
                 gameMarkets
             }
             func fetchRelatedFutures(eventId: Int) async throws -> RelatedFuturesResponse {
-                try? await Task.sleep(for: .milliseconds(350))
+                try? await Task.sleep(for: .milliseconds(1150))
                 return relatedFutures
             }
             func fetchTeamProgression(eventId: Int) async throws -> TeamProgressionResponse {
-                try? await Task.sleep(for: .milliseconds(350))
+                try? await Task.sleep(for: .milliseconds(950))
                 return progression
             }
             func fetchLineMovement(eventId: Int) async throws -> LineMovementResponse {
                 throw Declined()
             }
             func fetchRelatedByTagFeed(tags: [String], limit: Int) async throws -> FeedResponse? {
-                try? await Task.sleep(for: .milliseconds(350))
+                try? await Task.sleep(for: .milliseconds(750))
                 return feedByTag
             }
         }
@@ -1810,8 +1810,30 @@ final class GamePageHoldsStill14341Tests: XCTestCase {
 
         let firstGameInfo = try XCTUnwrap(initialGameInfoFrame, "Expected Game Info to reveal promptly after optional wait budget expired")
 
-        // Now wait well past the 350ms slow discovery fetches and assert zero post-reveal insertion.
-        try await Task.sleep(for: .milliseconds(550))
+        let tagDeadline = Date().addingTimeInterval(2.5)
+        var initialTagFrame: CGRect?
+        while Date() < tagDeadline {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            if let frame = elementFrame(identifier: "__none__", labelPrefix: "Summit Foxes", in: host.view)
+                ?? elementFrame(identifier: "__none__", labelPrefix: "More Basketball", in: host.view) {
+                initialTagFrame = frame
+                break
+            }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        if initialTagFrame == nil {
+            let dump = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host)
+            XCTFail("Footer RelatedByTagView missing (relatedByTagItems=\(vm.relatedByTagItems?.count ?? -1), initialRevealSettled=\(vm.initialRevealSettled), strings=\(dump))")
+            return
+        }
+        let firstTagFrame = try XCTUnwrap(initialTagFrame)
+
+        // Now wait well past the 1150ms related-futures arrival and verify:
+        // 1. Sections above Game Info (teamProgression) stay suppressed so nothing above moves.
+        // 2. Game Info AND already-drawn footer RelatedByTagView shift <= 1.0pt.
+        // 3. Footer RelatedFuturesView lands below RelatedByTagView at the bottom.
+        try await Task.sleep(for: .milliseconds(700))
         for _ in 0..<6 {
             host.view.setNeedsLayout()
             host.view.layoutIfNeeded()
@@ -1822,17 +1844,27 @@ final class GamePageHoldsStill14341Tests: XCTestCase {
             elementFrame(identifier: "__none__", labelPrefix: "Game Info", in: host.view),
             "Expected Game Info after slow discovery tasks finished"
         )
-        XCTAssertNil(elementFrame(identifier: "__none__", labelPrefix: "Make Playoffs", in: host.view), "Timed-out teamProgression must not insert post-reveal")
-        XCTAssertNil(elementFrame(identifier: "__none__", labelPrefix: "2027 Harbor Championship", in: host.view), "Timed-out relatedFutures must not insert post-reveal")
-        XCTAssertNil(elementFrame(identifier: "__none__", labelPrefix: "River Bears", in: host.view), "Timed-out RelatedByTagView must not insert post-reveal")
+        let settledTagFrame = try XCTUnwrap(
+            elementFrame(identifier: "__none__", labelPrefix: "Summit Foxes", in: host.view)
+                ?? elementFrame(identifier: "__none__", labelPrefix: "More Basketball", in: host.view),
+            "Expected RelatedByTagView to remain after RelatedFuturesView landed"
+        )
+        XCTAssertNil(elementFrame(identifier: "__none__", labelPrefix: "Make Playoffs", in: host.view), "Timed-out teamProgression sitting above Game Info must stay suppressed")
+        XCTAssertNotNil(elementFrame(identifier: "__none__", labelPrefix: "2027 Harbor Championship", in: host.view), "Footer RelatedFuturesView must land at the very bottom when it arrives")
         XCTAssertEqual(
             firstGameInfo.minY,
             settledGameInfo.minY,
             accuracy: 1.0,
-            "Timed-out optional sections shifted Game Info post-reveal from \(firstGameInfo.minY)pt to \(settledGameInfo.minY)pt"
+            "Game Info shifted from \(firstGameInfo.minY)pt to \(settledGameInfo.minY)pt"
+        )
+        XCTAssertEqual(
+            firstTagFrame.minY,
+            settledTagFrame.minY,
+            accuracy: 1.0,
+            "Footer RelatedByTagView shifted from \(firstTagFrame.minY)pt to \(settledTagFrame.minY)pt when RelatedFuturesView arrived"
         )
 
-        // Manual pull-to-refresh lifts the timeout suppression and draws late-arriving RelatedFuturesView.
+        // Manual pull-to-refresh lifts suppression on sections above Game Info (e.g. teamProgression).
         await vm.load()
         for _ in 0..<6 {
             host.view.setNeedsLayout()
@@ -1840,10 +1872,219 @@ final class GamePageHoldsStill14341Tests: XCTestCase {
             try await Task.sleep(nanoseconds: 30_000_000)
         }
         XCTAssertNotNil(vm.relatedFutures, "Manual refresh should populate relatedFutures")
+        XCTAssertNotNil(vm.teamProgression, "Manual refresh should populate teamProgression")
         XCTAssertNotNil(
-            elementFrame(identifier: "__none__", labelPrefix: "Season Futures", in: host.view)
-                ?? elementFrame(identifier: "__none__", labelPrefix: "2027 Harbor Championship", in: host.view),
-            "Manual refresh must draw RelatedFuturesView once preloaded data arrives"
+            elementFrame(identifier: "__none__", labelPrefix: "Make Playoffs", in: host.view),
+            "Manual refresh must draw teamProgression once suppression lifts"
         )
+    }
+
+    func testFailedFirstLoadThenReloadShowsBelowChartBlocks14341() async throws {
+        let dec = JSONDecoder()
+        dec.keyDecodingStrategy = .convertFromSnakeCase
+
+        let fixedNow = Date(timeIntervalSince1970: 1_760_000_000)
+        let event = try dec.decode(EventDetail.self, from: Data("""
+        {
+          "id": 9143423,
+          "sport": "basketball_nba",
+          "home_team": "Harbor Hawks",
+          "away_team": "Metro Owls",
+          "home_score": 82,
+          "away_score": 78,
+          "commence_time": "2026-10-15T20:00:00Z",
+          "status": "live",
+          "current_odds": {
+            "home_probability": 0.62,
+            "home_spread": -4.5,
+            "over_under": 218.5
+          },
+          "espn": {
+            "venue": "Harbor Arena"
+          }
+        }
+        """.utf8))
+
+        let gameMarkets = try dec.decode(GameMarketsResponse.self, from: Data("""
+        {
+          "event_id": 9143423,
+          "home_team": "Harbor Hawks",
+          "away_team": "Metro Owls",
+          "status": "live",
+          "player_props": [
+            {
+              "market_name": "Player Points",
+              "outcome_name": "Jordan Miles: 25+",
+              "threshold": 25.0,
+              "over_probability": 0.62
+            }
+          ]
+        }
+        """.utf8))
+
+        let relatedFutures = try dec.decode(RelatedFuturesResponse.self, from: Data("""
+        {
+          "event_id": 9143423,
+          "home_team": "Harbor Hawks",
+          "away_team": "Metro Owls",
+          "home_team_futures": [
+            {
+              "market_id": 88301,
+              "market_name": "2027 Harbor Championship",
+              "display_category": "season_stat",
+              "outcome_id": 905,
+              "outcome_name": "Harbor Hawks",
+              "probability": 0.45
+            }
+          ],
+          "away_team_futures": []
+        }
+        """.utf8))
+
+        let progression = try dec.decode(TeamProgressionResponse.self, from: Data("""
+        {
+          "event_id": 9143423,
+          "league": "nba",
+          "league_name": "NBA",
+          "home_team": {
+            "name": "Harbor Hawks",
+            "short_name": "HHK",
+            "stages": [
+              { "key": "make_playoffs", "label": "Make Playoffs", "probability": 0.76 }
+            ]
+          },
+          "away_team": {
+            "name": "Metro Owls",
+            "short_name": "MOW",
+            "stages": [
+              { "key": "make_playoffs", "label": "Make Playoffs", "probability": 0.64 }
+            ]
+          }
+        }
+        """.utf8))
+
+        final class FailThenSucceedClient: EventDetailProviding, @unchecked Sendable {
+            struct TransientFailure: Error, LocalizedError {
+                var errorDescription: String? { "Network connection lost." }
+            }
+            var failEventFetch = true
+            let event: EventDetail
+            let gameMarkets: GameMarketsResponse
+            let relatedFutures: RelatedFuturesResponse
+            let progression: TeamProgressionResponse
+
+            init(event: EventDetail, gameMarkets: GameMarketsResponse, relatedFutures: RelatedFuturesResponse, progression: TeamProgressionResponse) {
+                self.event = event
+                self.gameMarkets = gameMarkets
+                self.relatedFutures = relatedFutures
+                self.progression = progression
+            }
+
+            func fetchEvent(id: Int) async throws -> EventDetail {
+                if failEventFetch { throw TransientFailure() }
+                return event
+            }
+            func fetchFreshEvent(id: Int) async throws -> EventDetail {
+                try await fetchEvent(id: id)
+            }
+            func fetchEventHistory(id: Int, hours: Int) async throws -> EventHistoryResponse {
+                throw TransientFailure()
+            }
+            func fetchGameMarkets(eventId: Int) async throws -> GameMarketsResponse {
+                if failEventFetch { throw TransientFailure() }
+                return gameMarkets
+            }
+            func fetchRelatedFutures(eventId: Int) async throws -> RelatedFuturesResponse {
+                if failEventFetch { throw TransientFailure() }
+                return relatedFutures
+            }
+            func fetchTeamProgression(eventId: Int) async throws -> TeamProgressionResponse {
+                if failEventFetch { throw TransientFailure() }
+                return progression
+            }
+            func fetchLineMovement(eventId: Int) async throws -> LineMovementResponse {
+                throw TransientFailure()
+            }
+            func fetchRelatedByTagFeed(tags: [String], limit: Int) async throws -> FeedResponse? {
+                nil
+            }
+        }
+
+        let client = FailThenSucceedClient(
+            event: event,
+            gameMarkets: gameMarkets,
+            relatedFutures: relatedFutures,
+            progression: progression
+        )
+        let vm = EventDetailViewModel(
+            eventId: 9143423,
+            client: client,
+            optionalWaitBudget: .milliseconds(300)
+        )
+
+        let activeScenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = try XCTUnwrap(activeScenes.first { $0.activationState == .foregroundActive } ?? activeScenes.first)
+        let previous = scene.windows.first { $0.isKeyWindow }
+        let host = hostForMeasurement(
+            NavigationStack {
+                EventDetailView(eventId: 9143423, viewModel: vm, displayAsOf: fixedNow)
+            }
+            .environment(\.scenePhase, .active)
+            .environment(\.colorScheme, .light)
+            .environmentObject(PinManager(allowLegacyGuestPins: false))
+        )
+        host.view.frame = CGRect(x: 0, y: 0, width: 390, height: 2600)
+        let window = UIWindow(windowScene: scene)
+        window.frame = host.view.frame
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            vm.stopRefresh()
+            window.isHidden = true
+            previous?.makeKeyAndVisible()
+        }
+
+        // Wait for initial load failure to settle (`loading == false`, `event == nil`).
+        let failDeadline = Date().addingTimeInterval(3.0)
+        while Date() < failDeadline {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            if !vm.loading, vm.error != nil {
+                break
+            }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertNil(vm.event)
+        XCTAssertFalse(vm.loading)
+        XCTAssertFalse(vm.initialRevealSettled)
+
+        // Now reload with healthy network: `initialRevealSettled` must become true and
+        // all three below-chart blocks (`postChartBlock`, `propsAndMapsBlock`, `footerMarketsBlock`) must render.
+        client.failEventFetch = false
+        await vm.load()
+        for _ in 0..<8 {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            try await Task.sleep(nanoseconds: 30_000_000)
+        }
+
+        XCTAssertTrue(vm.initialRevealSettled, "Reload after failed first load must mark initialRevealSettled true")
+        XCTAssertNil(vm.error)
+        // postChartBlock (`ProjectedFinalPointsChartView`)
+        XCTAssertNotNil(
+            elementFrame(identifier: "__none__", labelPrefix: "Projected Final Score", in: host.view)
+                ?? elementFrame(identifier: "__none__", labelPrefix: "Projected Score", in: host.view)
+                ?? elementFrame(identifier: "__none__", labelPrefix: "Start Live Activity", in: host.view),
+            "postChartBlock must render after reload"
+        )
+        // propsAndMapsBlock (`PlayerPropsCardView`)
+        XCTAssertNotNil(
+            elementFrame(identifier: "__none__", labelPrefix: "Jordan Miles", in: host.view)
+                ?? elementFrame(identifier: "__none__", labelPrefix: "Player Props", in: host.view),
+            "propsAndMapsBlock must render after reload"
+        )
+        // footerMarketsBlock (`Game Info` + `Make Playoffs`)
+        XCTAssertNotNil(elementFrame(identifier: "__none__", labelPrefix: "Game Info", in: host.view), "footerMarketsBlock Game Info must render after reload")
+        XCTAssertNotNil(elementFrame(identifier: "__none__", labelPrefix: "Make Playoffs", in: host.view), "footerMarketsBlock teamProgression must render after reload")
     }
 }

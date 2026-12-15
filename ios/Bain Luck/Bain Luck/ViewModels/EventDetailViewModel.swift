@@ -441,8 +441,10 @@ final class EventDetailViewModel: ObservableObject {
     private var requestedHistoryRange: String = "since_start"
     private let optionalWaitBudget: Duration
     private var suppressLateProgressionAfterInitialTimeout = false
-    private var suppressLateRelatedFuturesAfterInitialTimeout = false
-    private var suppressLateRelatedByTagAfterInitialTimeout = false
+    private var suppressLateSeriesMatrixAfterInitialTimeout = false
+    /// When a late-arriving `RelatedByTagView` settles while `relatedFutures` is still pending,
+    /// placing `RelatedFuturesView` after it keeps every already-drawn section stationary (#15858).
+    @Published private(set) var showRelatedByTagAboveFutures15858 = false
 
     /// Injected so a test can run the poll loop without waiting for it. Returns
     /// the interval it was asked to wait, which is what makes the CADENCE — not
@@ -676,9 +678,12 @@ final class EventDetailViewModel: ObservableObject {
                 history = h
                 appliedOptionalGeneration[section] = generation
             case .relatedFutures(let related):
-                if !suppressLateRelatedFuturesAfterInitialTimeout,
-                   relatedFutures == nil || related.homeTeamFutures != nil || related.awayTeamFutures != nil || related.sharedFutures != nil || related.boxScore != nil {
-                    relatedFutures = related
+                var resolved = related
+                if suppressLateSeriesMatrixAfterInitialTimeout {
+                    resolved.seriesQuestionMatrix = nil
+                }
+                if relatedFutures == nil || resolved.homeTeamFutures != nil || resolved.awayTeamFutures != nil || resolved.sharedFutures != nil || resolved.boxScore != nil {
+                    relatedFutures = resolved
                     appliedOptionalGeneration[section] = generation
                 }
             case .progression(let progression):
@@ -707,7 +712,7 @@ final class EventDetailViewModel: ObservableObject {
     /// refresh — still returns only when every section has settled.
     @MainActor
     func load(fresh: Bool = true, awaitingOptionalSections: Bool = true) async {
-        let isInitialReveal = (loading && event == nil)
+        let isInitialReveal = (event == nil)
         loading = event == nil
         if isInitialReveal && awaitingOptionalSections {
             initialRevealSettled = false
@@ -715,8 +720,8 @@ final class EventDetailViewModel: ObservableObject {
         let visit = self.visit
         if !isInitialReveal && awaitingOptionalSections && fresh {
             suppressLateProgressionAfterInitialTimeout = false
-            suppressLateRelatedFuturesAfterInitialTimeout = false
-            suppressLateRelatedByTagAfterInitialTimeout = false
+            suppressLateSeriesMatrixAfterInitialTimeout = false
+            showRelatedByTagAboveFutures15858 = false
         }
 
         // Start (or join) secondary fetches immediately (they only need
@@ -766,13 +771,15 @@ final class EventDetailViewModel: ObservableObject {
             if let sport = fetched.sport,
                let cat = Self.sportCategoryForKey(sport),
                relatedByTagItems == nil,
-               !suppressLateRelatedByTagAfterInitialTimeout,
                awaitingOptionalSections {
                 let client = self.client
                 let tags = ["sport:\(cat.key)"]
                 tagTask = Task { @MainActor [weak self] in
                     if let response = try? await client.fetchRelatedByTagFeed(tags: tags, limit: 9) {
-                        guard let self, !self.suppressLateRelatedByTagAfterInitialTimeout else { return }
+                        guard let self else { return }
+                        if self.initialRevealSettled && self.relatedFutures == nil {
+                            self.showRelatedByTagAboveFutures15858 = true
+                        }
                         self.relatedByTagItems = response.items
                     }
                 }
@@ -798,27 +805,31 @@ final class EventDetailViewModel: ObservableObject {
         // headline, score, number, and win-probability chart draw immediately (#14341).
         loading = false
 
-        if isInitialReveal && awaitingOptionalSections && event != nil && error == nil {
-            let pendingTag = tagTask
-            let decodeCompletedAt = ContinuousClock.now
-            let timedOut = await Self.awaitWithinBudget(optionalWaitBudget) {
-                for read in optional { await read.value }
-                await pendingTag?.value
-                await self.upgradeDelayedUnstartedHistoryIfNeeded()
+        if event != nil {
+            if isInitialReveal && awaitingOptionalSections {
+                let pendingTag = tagTask
+                let decodeCompletedAt = ContinuousClock.now
+                let timedOut = await Self.awaitWithinBudget(optionalWaitBudget) {
+                    for read in optional { await read.value }
+                    await pendingTag?.value
+                    await self.upgradeDelayedUnstartedHistoryIfNeeded()
+                }
+                let settledMs = decodeCompletedAt.duration(to: ContinuousClock.now)
+                let ms = Int64(settledMs.components.seconds) * 1000 + settledMs.components.attoseconds / 1_000_000_000_000_000
+                logger.info("Event \(self.eventId, privacy: .public) optional sections settled in \(ms, privacy: .public)ms (timedOut=\(timedOut, privacy: .public))")
+                if teamProgression == nil {
+                    suppressLateProgressionAfterInitialTimeout = true
+                }
+                if relatedFutures == nil {
+                    suppressLateSeriesMatrixAfterInitialTimeout = true
+                    if relatedByTagItems != nil {
+                        showRelatedByTagAboveFutures15858 = true
+                    }
+                }
+                initialRevealSettled = true
+            } else if !initialRevealSettled {
+                initialRevealSettled = true
             }
-            let settledMs = decodeCompletedAt.duration(to: ContinuousClock.now)
-            let ms = Int64(settledMs.components.seconds) * 1000 + settledMs.components.attoseconds / 1_000_000_000_000_000
-            logger.info("Event \(self.eventId, privacy: .public) optional sections settled in \(ms, privacy: .public)ms (timedOut=\(timedOut, privacy: .public))")
-            if teamProgression == nil {
-                suppressLateProgressionAfterInitialTimeout = true
-            }
-            if relatedFutures == nil {
-                suppressLateRelatedFuturesAfterInitialTimeout = true
-            }
-            if relatedByTagItems == nil {
-                suppressLateRelatedByTagAfterInitialTimeout = true
-            }
-            initialRevealSettled = true
         }
 
         // Stamp the honest "last updated" moment once every section this load

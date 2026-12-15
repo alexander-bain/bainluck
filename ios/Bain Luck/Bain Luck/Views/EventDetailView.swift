@@ -1115,6 +1115,15 @@ struct EventDetailView: View {
                         awayTeamColor: teamColors(event).away
                     )
                 }
+                // League link and Game Info sit above the footer discovery sections so late
+                // footer arrivals at the bottom never shift Game Info or anything above it (#15858).
+                leaguePageLink(event)
+                espnSection(event)
+                if vm.showRelatedByTagAboveFutures15858,
+                   let sport = event.sport,
+                   let cat = sportCategoryForKey(sport) {
+                    relatedByTagFooterSection(event, category: cat)
+                }
                 RelatedFuturesView(
                     eventId: event.id,
                     awayTeamColor: teamColors(event).away,
@@ -1129,27 +1138,11 @@ struct EventDetailView: View {
                     suppressStandaloneFetchWhenUnpreloaded: vm.initialRevealSettled && vm.relatedFutures == nil
                 )
                 .id("\(event.id)-\(vm.relatedFutures == nil ? 0 : 1)")
-                // League page link
-                leaguePageLink(event)
-                // Related by sport tag — cross-content discovery
-                if let sport = event.sport, let cat = sportCategoryForKey(sport) {
-                    if let preloadedRelated = vm.relatedByTagItems {
-                        RelatedByTagView(
-                            preloadedItems: preloadedRelated,
-                            excludeEventId: event.id,
-                            title: "More \(cat.name)",
-                            limit: 4
-                        )
-                    } else if !vm.initialRevealSettled {
-                        RelatedByTagView(
-                            tags: ["sport:\(cat.key)"],
-                            excludeEventId: event.id,
-                            title: "More \(cat.name)",
-                            limit: 4
-                        )
-                    }
+                if !vm.showRelatedByTagAboveFutures15858,
+                   let sport = event.sport,
+                   let cat = sportCategoryForKey(sport) {
+                    relatedByTagFooterSection(event, category: cat)
                 }
-                espnSection(event)
             }
             let scrollContent = stackBoundary12278 {
                 ScrollView {
@@ -3102,6 +3095,25 @@ struct EventDetailView: View {
                 venueSettled: event.venueSettled == true,
                 startIsTbd: event.startIsTbd == true,
                 venueClosedNoWinner: event.venueClosedNoWinner == true)
+        }
+    }
+
+    @ViewBuilder
+    private func relatedByTagFooterSection(_ event: EventDetail, category cat: EventDetailViewModel.SportCategory) -> some View {
+        if let preloadedRelated = vm.relatedByTagItems {
+            RelatedByTagView(
+                preloadedItems: preloadedRelated,
+                excludeEventId: event.id,
+                title: "More \(cat.name)",
+                limit: 4
+            )
+        } else if !vm.initialRevealSettled {
+            RelatedByTagView(
+                tags: ["sport:\(cat.key)"],
+                excludeEventId: event.id,
+                title: "More \(cat.name)",
+                limit: 4
+            )
         }
     }
 
