@@ -1255,6 +1255,8 @@ def build_daily_triage_spec(
             if cycled["item_key"] not in {x["item_key"] for x in clean_items}:
                 clean_items.append(cycled)
 
+    from app.utils.outside_test_set import KEEP_FIX_DROP_CHOICES, KEEP_FIX_DROP_INSTRUCTIONS
+
     title_prefix = "Today's Discover cards" if is_today else "Discover cards"
     return {
         "batch_id": batch_id,
@@ -1265,18 +1267,10 @@ def build_daily_triage_spec(
         "short_label": "Daily Discover",
         "intro": (
             f"{title_prefix} ({day_str}): decide whether each real card should be "
-            "kept for readers, needs wording/detail fixed, or dropped."
+            "kept for readers, needs wording/detail fixed, is dull, or should be dropped."
         ),
-        "instructions": [
-            "Keep: clear, accurate, interesting to a casual reader.",
-            "Fix: real topic worth showing, but headline or detail needs work.",
-            "Drop: personal gossip, spam, or empty filler.",
-        ],
-        "choices": [
-            {"value": "keep", "label": "Keep", "hint": "Good for readers right now"},
-            {"value": "fix", "label": "Fix", "hint": "Worth keeping once wording or detail is fixed"},
-            {"value": "drop", "label": "Drop", "hint": "Does not belong in the feed"},
-        ],
+        "instructions": list(KEEP_FIX_DROP_INSTRUCTIONS),
+        "choices": [dict(c) for c in KEEP_FIX_DROP_CHOICES],
         "allowed_categories": allowed,
         "real_items": real_items,
         "planted_items": planted_items,

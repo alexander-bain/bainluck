@@ -10,7 +10,7 @@
       "batch_id": "label-triage-daily-2025-04-15",
       "completed_count": 0,
       "example_count": 5,
-      "intro": "Today's Discover cards (2025-04-15): decide whether each real card should be kept for readers, needs wording/detail fixed, or dropped.",
+      "intro": "Today's Discover cards (2025-04-15): decide whether each real card should be kept for readers, needs wording/detail fixed, is dull, or should be dropped.",
       "question_kind": "keep_fix_drop",
       "short_label": "Daily Discover",
       "surface": "label_triage",

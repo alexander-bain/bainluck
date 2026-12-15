@@ -26,6 +26,8 @@ from app.utils.daily_label_set import (
 )
 from app.utils.outside_test_set import (
     BATCH_OUTSIDE_TEST_100,
+    KEEP_FIX_DROP_CHOICES,
+    KEEP_FIX_DROP_INSTRUCTIONS,
     SURFACE_LABEL_OUTSIDE_100,
     build_outside_100_batch_spec,
     choices_for_kind,
@@ -1243,16 +1245,8 @@ UNIFIED_LABEL_BATCHES: dict[str, dict[str, Any]] = {
         "title": "Keep, fix, or drop a card",
         "short_label": "Keep / Fix / Drop",
         "intro": "Decide if a Discover card is ready for readers as-is, needs a headline/detail fix, or should be dropped.",
-        "instructions": [
-            "Keep: clear, accurate, interesting to a casual reader.",
-            "Fix: real topic worth showing, but the headline is broken, cut off, or too vague.",
-            "Drop: personal gossip, spam, or empty filler.",
-        ],
-        "choices": [
-            {"value": "keep", "label": "Keep", "hint": "Good for readers right now"},
-            {"value": "fix", "label": "Fix", "hint": "Worth keeping once wording or detail is fixed"},
-            {"value": "drop", "label": "Drop", "hint": "Does not belong in the feed"},
-        ],
+        "instructions": list(KEEP_FIX_DROP_INSTRUCTIONS),
+        "choices": [dict(c) for c in KEEP_FIX_DROP_CHOICES],
         "examples": list(_TRIAGE_EXAMPLES),
         "real_items": list(_TRIAGE_REAL_ITEMS),
         "planted_items": list(_TRIAGE_PLANTED_ITEMS),
@@ -1288,16 +1282,8 @@ if _RODEO_H2H_ITEMS:
         "title": "Rodeo card check",
         "short_label": "Rodeo cards",
         "intro": "Decide if each Rodeo card is clear, accurate, and fun for players as-is, needs a wording fix, or should be dropped.",
-        "instructions": [
-            "Keep: Good as it is.",
-            "Fix: Good subject, wrong words. Say what to change in the note.",
-            "Drop: Not worth fixing.",
-        ],
-        "choices": [
-            {"value": "keep", "label": "Keep", "hint": "Good as it is."},
-            {"value": "fix", "label": "Fix", "hint": "Good subject, wrong words. Say what to change in the note."},
-            {"value": "drop", "label": "Drop", "hint": "Not worth fixing."},
-        ],
+        "instructions": list(KEEP_FIX_DROP_INSTRUCTIONS),
+        "choices": [dict(c) for c in KEEP_FIX_DROP_CHOICES],
         "custom_mixer": "sequential",
         "skip_category_filter": True,
         # Call 369: owner-graded Rodeo batches carry no practice step.

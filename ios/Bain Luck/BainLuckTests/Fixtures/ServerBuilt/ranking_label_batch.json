@@ -11,17 +11,22 @@
   },
   "choices": [
     {
-      "hint": "Good for readers right now",
+      "hint": "Good as it is.",
       "label": "Keep",
       "value": "keep"
     },
     {
-      "hint": "Worth keeping once wording or detail is fixed",
+      "hint": "Good subject, wrong words. Say what to change in the note.",
       "label": "Fix",
       "value": "fix"
     },
     {
-      "hint": "Does not belong in the feed",
+      "hint": "Nothing wrong with it, but not interesting.",
+      "label": "Dull",
+      "value": "dull"
+    },
+    {
+      "hint": "Wrong or broken. Not worth fixing.",
       "label": "Drop",
       "value": "drop"
     }
@@ -208,11 +213,12 @@
   "flagged_resolved_count": 0,
   "flagged_resolved_message": null,
   "instructions": [
-    "Keep: clear, accurate, interesting to a casual reader.",
-    "Fix: real topic worth showing, but headline or detail needs work.",
-    "Drop: personal gossip, spam, or empty filler."
+    "Keep: Good as it is.",
+    "Fix: Good subject, wrong words. Say what to change in the note.",
+    "Dull: Nothing wrong with it, but not interesting.",
+    "Drop: Wrong or broken. Not worth fixing."
   ],
-  "intro": "Today's Discover cards (2025-04-15): decide whether each real card should be kept for readers, needs wording/detail fixed, or dropped.",
+  "intro": "Today's Discover cards (2025-04-15): decide whether each real card should be kept for readers, needs wording/detail fixed, is dull, or should be dropped.",
   "items": [
     {
       "card": {

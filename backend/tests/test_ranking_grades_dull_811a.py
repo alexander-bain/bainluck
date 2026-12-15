@@ -285,3 +285,40 @@ def test_migration_811a_widens_ck_ranking_grades_grade_in_sqlite():
         finally:
             mod.op = orig_op
     engine.dispose()
+
+
+def test_every_keep_fix_drop_batch_serves_call373_four_choices() -> None:
+    """Call 373 (810: B): every keep_fix_drop batch sends Keep, Fix, Dull, Drop in order."""
+    from app.utils.daily_label_set import build_daily_triage_spec
+    from app.utils.game_cards_label_batch import build_game_cards_triage_spec
+    from app.utils.outside_test_set import KEEP_FIX_DROP_CHOICES, decode_outside_grade, encode_outside_grade
+    from app.utils.unified_labeling import UNIFIED_LABEL_BATCHES, build_batch_payload
+
+    expected_choices = [
+        {"value": "keep", "label": "Keep", "hint": "Good as it is."},
+        {"value": "fix", "label": "Fix", "hint": "Good subject, wrong words. Say what to change in the note."},
+        {"value": "dull", "label": "Dull", "hint": "Nothing wrong with it, but not interesting."},
+        {"value": "drop", "label": "Drop", "hint": "Wrong or broken. Not worth fixing."},
+    ]
+    assert [dict(c) for c in KEEP_FIX_DROP_CHOICES] == expected_choices
+
+    for batch_id, spec in UNIFIED_LABEL_BATCHES.items():
+        if spec.get("question_kind") == "keep_fix_drop":
+            assert spec["choices"] == expected_choices, f"{batch_id} spec missing Call 373 choices"
+            payload = build_batch_payload(batch_id)
+            assert payload["choices"] == expected_choices, f"{batch_id} payload missing Call 373 choices"
+
+    daily_spec = build_daily_triage_spec(
+        slate={"slate_id": "discover-2025-02-01", "candidates": [], "served_order": []},
+        day_str="2025-02-01",
+        today_str="2025-02-01",
+    )
+    assert daily_spec["question_kind"] == "keep_fix_drop"
+    assert daily_spec["choices"] == expected_choices
+
+    game_cards_spec = build_game_cards_triage_spec(items=[])
+    assert game_cards_spec["question_kind"] == "keep_fix_drop"
+    assert game_cards_spec["choices"] == expected_choices
+
+    assert encode_outside_grade("keep_fix_drop", "dull") == "dull"
+    assert decode_outside_grade("keep_fix_drop", "dull") == "dull"

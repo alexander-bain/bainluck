@@ -26,6 +26,7 @@ from app.utils.daily_label_set import is_placeholder_card_text, item_lacks_card_
 from app.utils.graded_card import rendered_percent as site_rendered_percent
 from app.utils.guess_daily import PT_TZ, _is_draft_edition
 from app.utils.owner_card_ratings import is_owner_rated_statement
+from app.utils.outside_test_set import KEEP_FIX_DROP_CHOICES, KEEP_FIX_DROP_INSTRUCTIONS
 
 BATCH_GAME_CARDS_TRIAGE = "label-game-cards-v1"
 GAME_CARDS_SURFACE = "label_triage"
@@ -35,16 +36,8 @@ GAME_CARDS_BATCH_SHORT_LABEL = "Game cards"
 GAME_CARDS_BATCH_INTRO = (
     "Cards from days that have ended, and stored cards nobody has been dealt. Your answers are what the card writers learn from."
 )
-GAME_CARDS_INSTRUCTIONS: tuple[str, ...] = (
-    "Keep: Good as it is.",
-    "Fix: Good subject, wrong words. Say what to change in the note.",
-    "Drop: Not worth fixing.",
-)
-GAME_CARDS_CHOICES: tuple[dict[str, str], ...] = (
-    {"value": "keep", "label": "Keep", "hint": "Good as it is."},
-    {"value": "fix", "label": "Fix", "hint": "Good subject, wrong words. Say what to change in the note."},
-    {"value": "drop", "label": "Drop", "hint": "Not worth fixing."},
-)
+GAME_CARDS_INSTRUCTIONS: tuple[str, ...] = KEEP_FIX_DROP_INSTRUCTIONS
+GAME_CARDS_CHOICES: tuple[dict[str, str], ...] = KEEP_FIX_DROP_CHOICES
 GAME_CARDS_WHAT_TO_CHECK = (
     "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
 )
