@@ -29,7 +29,7 @@ import { RODEO_WAY, SHOWDOWN_WAY } from "../waysCopy";
 const PRIMARY =
   "flex min-h-[56px] w-full items-center justify-center rounded-2xl bg-text-primary px-5 text-lg font-black text-white";
 const DOOR_CARD =
-  "flex min-h-[48px] items-center gap-2 rounded-2xl border-2 border-surface-border bg-surface-card px-3 py-2 text-left";
+  "flex min-h-[48px] items-center gap-1.5 rounded-2xl border-2 border-surface-border bg-surface-card px-2 py-2 text-left";
 const SIGN_IN_PRIMARY =
   "min-h-[48px] w-full rounded-2xl bg-text-primary px-5 text-base font-black text-white disabled:opacity-60";
 const SIGN_IN_QUIET =
@@ -126,12 +126,12 @@ export default function StartPageClient({
             onClick={() => trackGuessStartDoorTap({ door: way.door, played_today: playedToday })}
             data-testid={way.testId}
           >
-            <span aria-hidden="true" className="shrink-0 text-xl leading-none">
+            <span aria-hidden="true" className="shrink-0 text-lg leading-none">
               {way.emoji}
             </span>
             <span className="min-w-0">
               <span className="block text-sm font-black leading-tight text-text-primary">{way.shortTitle}</span>
-              <span className="block truncate text-xs leading-tight text-text-secondary">{way.shortLine}</span>
+              <span className="block text-xs leading-tight tracking-[-0.01em] text-text-secondary">{way.shortLine}</span>
             </span>
           </Link>
         ))}
