@@ -770,7 +770,13 @@ function UnifiedLabelSession() {
   if (stage === "guide" && batchDetail) {
     const activeGrader = grader || cleanName;
     const guideKey = activeGrader ? guideSeenStorageKey(batchDetail.batch_id, activeGrader) : "";
-    const remainingCount = batchDetail.items.length > 0 ? batchDetail.items.length : batchDetail.total_items;
+    const activeGuideItem = batchDetail.items[itemIdx] ?? batchDetail.items[0] ?? null;
+    const guideChoices = activeGuideItem?.choices ?? batchDetail.choices;
+    const remainingCount =
+      batchDetail.items.length > 0
+        ? Math.max(0, batchDetail.items.length - itemIdx)
+        : batchDetail.total_items;
+    const answeredCount = batchDetail.already_completed + itemIdx;
 
     return (
       <Shell>
@@ -792,13 +798,13 @@ function UnifiedLabelSession() {
             className="mt-2 text-xs font-medium text-text-secondary-strong"
           >
             {remainingCount} {remainingCount === 1 ? "card" : "cards"}
-            {batchDetail.already_completed > 0
+            {answeredCount > 0
               ? ` left (${batchDetail.total_items} total)`
               : " in this set"}
           </p>
 
           <div className="mt-4 space-y-2" data-testid="label-guide-choices">
-            {batchDetail.choices.map((c) => (
+            {guideChoices.map((c) => (
               <div
                 key={c.value}
                 className="rounded-lg border border-surface-border bg-surface-deep px-3 py-2.5"
