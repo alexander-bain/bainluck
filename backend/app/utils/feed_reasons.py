@@ -2567,6 +2567,7 @@ def _generate_futures_headline_core(
     tied_leader_names: Optional[Sequence[str]] = None,
     even_two_way_tie: bool = False,
     *,
+    lead_visible: Optional[bool] = None,
     legacy_ranking: bool = False,
 ) -> str:
     """Compose futures headline for either Call 383 display or ranking compatibility."""
@@ -2581,9 +2582,14 @@ def _generate_futures_headline_core(
         leader_deadline_preposition=leader_deadline_preposition,
         ranking_input=True,
     )
-    _lead_visible = lead_is_printable(
-        rendered_leader_percent, rendered_runner_up_percent
-    ) and (card_field_is_a_race is not False)
+    _lead_visible = (
+        lead_visible
+        if lead_visible is not None
+        else (
+            lead_is_printable(rendered_leader_percent, rendered_runner_up_percent)
+            and (card_field_is_a_race is not False)
+        )
+    )
     _even_two_way = _is_even_two_way_tie(
         even_two_way_tie=even_two_way_tie,
         lead_visible=_lead_visible,
@@ -2826,6 +2832,9 @@ def generate_futures_headline(
     even_two_way_tie: bool = False,
 ) -> str:
     """Generate compact, specific card text for futures Discover cards (Call 383 Part 1)."""
+    _lead_visible = lead_is_printable(
+        rendered_leader_percent, rendered_runner_up_percent
+    ) and (card_field_is_a_race is not False)
     return _generate_futures_headline_core(
         highlight_reasons=highlight_reasons,
         top_mover_name=top_mover_name,
@@ -2851,6 +2860,7 @@ def generate_futures_headline(
         now=now,
         tied_leader_names=tied_leader_names,
         even_two_way_tie=even_two_way_tie,
+        lead_visible=_lead_visible,
         legacy_ranking=False,
     )
 
