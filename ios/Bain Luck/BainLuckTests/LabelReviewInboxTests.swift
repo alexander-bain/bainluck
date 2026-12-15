@@ -176,7 +176,7 @@ final class LabelReviewInboxTests: XCTestCase {
         XCTAssertEqual(saves, 1)
     }
 
-    private func detail(_ batchId: String = "label-cu-example", search: Bool = false, played: String? = nil) throws -> UnifiedBatchDetailResponse14562 {
+    private func detail(_ batchId: String = "label-cu-example", search: Bool = false, played: String? = nil, secondTitle: String = "Snow") throws -> UnifiedBatchDetailResponse14562 {
         func choice(_ value: String) -> [String: String] {
             ["value": value, "label": value, "hint": ""]
         }
@@ -194,7 +194,7 @@ final class LabelReviewInboxTests: XCTestCase {
             "prompt": "Best match?", "choices": ["a", "tie", "b", "neither", "skip"].map(choice),
             "card": [
                 "card_a": ["title": "Rain", "label": "A", "layout": "bars"],
-                "card_b": ["title": "Snow", "label": "B", "layout": "rows"]
+                "card_b": ["title": secondTitle, "label": "B", "layout": "rows"]
             ]
         ]
         let fallback: [String: Any] = [
@@ -496,6 +496,20 @@ final class LabelReviewInboxTests: XCTestCase {
         XCTAssertEqual(vm.activeChoices, batch.choices)
     }
 
+    func testBlankSecondCardCannotReceiveAnAnswer() async throws {
+        let batch = try detail(secondTitle: "<empty>\u{200b}<missing>")
+        let model = DailyLabelingViewModel14562(preloadedDetail: batch)
+        let skip = try XCTUnwrap(model.activeChoices.first)
+        await model.submit(choice: skip)
+        XCTAssertEqual(model.currentItem?.position, 2)
+        let pick = try XCTUnwrap(model.currentItem?.choices?.first)
+        XCTAssertTrue(model.activeChoices.isEmpty)
+        XCTAssertFalse(model.canSubmit(pick))
+        await model.submit(choice: pick)
+        XCTAssertEqual(model.savedAnswers, 1)
+        XCTAssertEqual(model.currentItem?.position, 2)
+    }
+
     func testInboxComparisonNeverSendsNotes() async throws {
         let batch = try detail()
         var outgoing: [UnifiedLabelAnswerRequest14562] = []
@@ -708,7 +722,8 @@ final class LabelReviewInboxTests: XCTestCase {
         for (key, wrong) in [
             ("batch_id", "wrong" as Any?), ("item_key", "wrong"), ("position", 2),
             ("receipt", "invalid"), ("receipt", modelReceipt.uppercased()),
-            ("first_title", "    "), ("first_title", nil)
+            ("first_title", "    "), ("first_title", nil),
+            ("first_title", "\u{200b}"), ("first_title", "<hidden> <missing>"), ("first_title", "...")
         ] {
             var payload = valid
             payload[key] = wrong

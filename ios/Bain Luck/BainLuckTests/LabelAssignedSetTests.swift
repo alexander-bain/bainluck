@@ -158,7 +158,7 @@ final class LabelAssignedSetTests: XCTestCase {
             ["item_key": "a", "query": UUID().uuidString, "cards": [card]],
             ["item_key": "b", "query": UUID().uuidString, "cards": []]
         ]
-        return try decode(["total": 3, "graded": 1, "items": items, "pass_day_pt": "2000-02-29"])
+        return try decode(["slate_id": "sample-set", "total": 3, "graded": 1, "items": items, "pass_day_pt": "2000-02-29"])
     }
 
     func testDisplayDayAndRedactedWordsNeverLeakAsLabels() throws {
@@ -175,8 +175,31 @@ final class LabelAssignedSetTests: XCTestCase {
                                            subtitle: nil, category: nil, outcomes: nil)
         XCTAssertFalse(OwnerSearchSet.Item(itemKey: "a", query: UUID().uuidString, cards: [redacted]).valid)
         XCTAssertNil(LabelObservedChange(title: placeholder, action: "fix", change: "changed", day: "2000-02-29").line)
+        for blank in ["...", "\u{200b}", "<empty>\u{200b}<missing>"] {
+            XCTAssertFalse(OwnerSearchSet.Item(itemKey: "a", query: blank, cards: [sample]).valid)
+            XCTAssertNil(LabelObservedChange(title: blank, action: "fix", change: "changed", day: "2000-02-29").line)
+        }
+        XCTAssertTrue(LabelDisplay.hasText("海岸に雨が降る？"))
         XCTAssertTrue(LabelDisplay.hasText("wind > 3"))
         XCTAssertTrue(LabelDisplay.hasText("<1%"))
+    }
+
+    func testOwnerSearchGuideStaysWithAccountAndSet() throws {
+        let suite = "OwnerSearchGuide.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var deck = try makeDeck()
+        XCTAssertEqual(deck.slateId, "sample-set")
+        XCTAssertTrue(deck.needsGuide(for: 1, defaults: defaults))
+        deck.acknowledgeGuide(for: 1, defaults: defaults)
+        XCTAssertFalse(deck.needsGuide(for: 1, defaults: defaults))
+        XCTAssertTrue(deck.needsGuide(for: 2, defaults: defaults))
+        let stored = try XCTUnwrap(defaults.persistentDomain(forName: suite))
+        XCTAssertEqual(stored.count, 1)
+        XCTAssertTrue(stored.values.first as? Bool == true)
+        XCTAssertFalse(stored.keys.contains { $0.contains(deck.items[0].query) })
+        deck.slateId = "later-set"
+        XCTAssertTrue(deck.needsGuide(for: 1, defaults: defaults))
     }
 
     func testOwnerOnlySearchDeckSendsIDsOnlyAndRequiresValidCandidate() async throws {
@@ -210,10 +233,14 @@ final class LabelAssignedSetTests: XCTestCase {
         await model.answer(.nothingFits, key: "a", owner: true)
         XCTAssertEqual(writes, 1)
         XCTAssertEqual(model.remaining, 1)
+        XCTAssertNil(model.completedTotal)
         await model.answer(.nothingFits, key: "b", owner: true)
         XCTAssertEqual(writes, 2)
         XCTAssertEqual(model.remaining, 0)
+        XCTAssertEqual(model.completedTotal, deck.total)
         XCTAssertNil(model.current)
+        DailyLabelingStore14562.shared.reset()
+        XCTAssertNil(model.completedTotal)
     }
 
     func testUnconfirmedSearchWriteRequiresReadBeforeAnyRetry() async throws {
@@ -263,6 +290,12 @@ final class LabelAssignedSetTests: XCTestCase {
                             count: "2 left", selected: false)
             }
             LabelObservedChanges(changes: changes, expanded: true)
+        }
+        try Self.capture("search-guide") {
+            OwnerSearchGuide(total: 3, remaining: 2) {}
+        }
+        try Self.capture("search-finish") {
+            OwnerSearchFinish(total: 3, nextSet: "Assigned reviews") {}
         }
         try Self.capture("search-after") {
             OwnerSearchCard(item: Self.exampleItem, remaining: 2, day: LabelDisplay.calendarDay("2000-02-29")) { _, _ in }

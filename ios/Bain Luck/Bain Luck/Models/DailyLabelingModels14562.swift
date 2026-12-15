@@ -122,6 +122,16 @@ nonisolated struct UnifiedLabelItem14562: Codable, Sendable, Equatable, Identifi
         card = try c.decode(UnifiedCardPayload14562.self, forKey: .card)
         choices = try c.decodeIfPresent([LabelChoiceSpec14562].self, forKey: .choices)
     }
+
+    var hasCardWords: Bool {
+        if kind == "compare_pair" {
+            guard let a = card.cardA, let b = card.cardB else { return false }
+            return [a, b].allSatisfy {
+                LabelDisplay.hasText($0.title) || LabelDisplay.hasText($0.headline ?? "")
+            }
+        }
+        return LabelDisplay.hasText(card.title ?? "") || LabelDisplay.hasText(card.headline ?? "")
+    }
 }
 
 nonisolated struct UnifiedLabelExample14562: Codable, Sendable, Equatable, Identifiable {
@@ -231,8 +241,8 @@ nonisolated struct CheckScoreSummary14562: Codable, Sendable, Equatable {
 nonisolated enum LabelDisplay {
     /// Placeholder-only text can be a sequence of redacted tokens. Keep real thresholds like "<1%".
     static func hasText(_ value: String) -> Bool {
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !trimmed.isEmpty && trimmed.range(of: #"^(?:<[^<>]*>\s*)+$"#, options: .regularExpression) == nil
+        let words = value.replacingOccurrences(of: #"<[^<>]*>"#, with: "", options: .regularExpression)
+        return words.contains { $0.isLetter || $0.isNumber }
     }
 
     /// The input is a calendar day, not a timestamp to convert to the device time zone.
