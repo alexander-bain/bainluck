@@ -72,43 +72,59 @@ function Accuracy({ detail: d }: { detail: EarningDetail }) {
     {!d.accuracy_applies && " · full rate"}</>;
 }
 
-// Reserve the same space from the first paint through a cap warning. The amount
-// comes from the receipt for this answer, never from a browser calculation.
-export function EarningsStrip({ view }: { view?: EarningsView }) {
+// Use the receipt for the latest answer. Never estimate a balance in the browser.
+export function EarningsStrip({ view, cardKey }: { view?: EarningsView; cardKey?: string }) {
+  const [opened, setOpened] = useState<string>();
   const detail = view?.detail;
+  const expanded = !cardKey || opened === cardKey;
+  const amount = view ? <>{detail?.provisional && "Estimate "}<strong>{money(view.amount)}</strong></>
+    : view === undefined ? "Checking…" : "Unavailable";
+  const warning = detail?.missing_rate
+    ? detail.limit_reached
+      ? "Saved without pay. No rate for this card. Daily limit reached."
+      : "Saved without pay. No rate for this kind of card."
+    : detail?.limit_reached ? "Daily limit reached. More answers today are saved but unpaid." : null;
   return (
-    <section data-testid="earnings-strip" aria-label="Your earnings" role="status" aria-live="polite"
-      className="mb-3 h-32 overflow-y-auto rounded-xl border border-surface-border bg-surface-card px-3 py-2 text-xs leading-4 tabular-nums text-text-primary">
-      <div className="flex flex-wrap items-baseline justify-between gap-x-2">
-        <strong className="text-sm font-semibold">Since last payment</strong>
-        <span className="ml-auto font-semibold">
-          {view ? <>{detail?.provisional && "Estimate "}<strong className="text-base">{money(view.amount)}</strong></>
-            : view === undefined ? "Checking…" : "Unavailable"}
-        </span>
-      </div>
-      {detail ? (
-        <>
-          <p>{detail.counted} {detail.counted === 1 ? "answer" : "answers"} counted · <Accuracy detail={detail} /></p>
-          <p>{detail.pending_catches ? `${detail.pending_catches} ${detail.pending_catches === 1 ? "catch" : "catches"} awaiting review` : "No catches waiting"}
-            {detail.unpaid_answers > 0 && ` · ${detail.unpaid_answers} unpaid`}</p>
-          {detail.missing_rate ? (
-            <p className="mt-1 rounded bg-accent-warning/10 px-1 py-0.5 font-semibold">
-              {detail.limit_reached
-                ? "Saved without pay. No rate for this card. Daily limit reached."
-                : "Saved without pay. No rate for this kind of card."}
-            </p>
-          ) : detail.limit_reached ? (
-            <p className="mt-1 rounded bg-accent-warning/10 px-1 py-0.5 font-semibold">Daily limit reached. More answers today are saved but unpaid.</p>
-          ) : (
+    <section data-testid="earnings-strip" aria-label="Your earnings" aria-live="polite"
+      className="mb-3 rounded-xl border border-surface-border bg-surface-card px-3 text-xs leading-4 tabular-nums text-text-primary">
+      {cardKey ? (
+        <button type="button" aria-expanded={expanded} onClick={() => setOpened(expanded ? undefined : cardKey)}
+          className="flex min-h-11 w-full flex-wrap items-center justify-between gap-x-2 text-left text-sm">
+          <span><span className="sr-only">Since last payment </span>{amount}</span>
+          {detail && <span>{detail.counted} counted</span>}
+          <span className="font-medium">{expanded ? "Less" : "Details"}</span>
+        </button>
+      ) : (
+        <div className="flex flex-wrap items-baseline justify-between gap-x-2 pt-2 text-sm">
+          <strong>Since last payment</strong><span>{amount}</span>
+        </div>
+      )}
+      {warning && <p className="mb-2 rounded bg-accent-warning/10 px-1 py-1 font-semibold">{warning}</p>}
+      {expanded && <div className="pb-2">
+        {cardKey && <p>Since last payment</p>}
+        {detail ? (
+          <>
+            <p>{detail.counted} {detail.counted === 1 ? "answer" : "answers"} counted · <Accuracy detail={detail} /></p>
+            {detail.pending_catches > 0 && <p>{detail.pending_catches} {detail.pending_catches === 1 ? "note" : "notes"} waiting for review</p>}
+            {detail.unpaid_answers > 0 && <p>{detail.unpaid_answers} unpaid</p>}
             <p className="mt-1 text-text-secondary-strong">{detail.provisional
               ? "Today’s pay is final at midnight Pacific."
               : "Practice and skips do not count."}</p>
-          )}
-        </>
-      ) : <p className="mt-1 text-text-secondary-strong">{view === undefined ? "Checking your latest balance." :
-        view ? "Open your progress for the breakdown." : "Your balance cannot be shown right now."}</p>}
+          </>
+        ) : <p className="mt-1 text-text-secondary-strong">{view === undefined ? "Checking your latest balance." :
+          view ? "Open your progress for the breakdown." : "Your balance cannot be shown right now."}</p>}
+      </div>}
     </section>
   );
+}
+
+const reviewDay = new Intl.DateTimeFormat("en-US", {
+  month: "short", day: "numeric", year: "numeric", timeZone: "UTC",
+});
+export function reviewDate(day: string) {
+  if (typeof day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isFinite(Date.parse(day))) return null;
+  const date = new Date(day);
+  return date.toISOString().slice(0, 10) === day ? reviewDay.format(date) : null;
 }
 
 export function OwnerBreakdown({ detail, hourly }: { detail: EarningDetail; hourly?: Hourly[] }) {
@@ -117,7 +133,7 @@ export function OwnerBreakdown({ detail, hourly }: { detail: EarningDetail; hour
       <p className="text-sm font-semibold">Ready to record · {money(detail.ready)}</p>
       <p>Only completed days count toward a payment.</p>
       <p>{detail.counted} counted · {detail.unpaid_answers} unpaid · <Accuracy detail={detail} /></p>
-      {detail.pending_catches > 0 && <p>{detail.pending_catches} waiting for catch review</p>}
+      {detail.pending_catches > 0 && <p>{detail.pending_catches} notes waiting for review</p>}
       {Array.isArray(hourly) && hourly.length > 0 && (
         <details className="mt-1">
           <summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold">Earnings per hour by card type</summary>
@@ -148,7 +164,7 @@ export function ReviewCatches({ catches, blocked, onStart, onRefresh }: {
   useEffect(() => () => pending.current?.abort(), []);
   if (accessLevel !== "owner" || mode !== "account" || !Array.isArray(catches)) return null;
   const rows = catches.filter((c) => c && typeof c.receipt === "string" && /^[0-9a-f]{64}$/.test(c.receipt) &&
-    [c.kind, c.note, c.day, c.answer].every((s) => typeof s === "string" && s.trim()) && /^(fix|drop)$/i.test(c.answer));
+    [c.kind, c.note, c.day, c.answer].every((s) => typeof s === "string" && s.trim()) && reviewDate(c.day) && /^(fix|drop)$/i.test(c.answer));
   if (!rows.length) return null;
 
   async function confirm(receipt: string) {
@@ -177,7 +193,7 @@ export function ReviewCatches({ catches, blocked, onStart, onRefresh }: {
       <ul className="divide-y divide-surface-border text-sm">
         {rows.map((c) => (
           <li key={c.receipt} className="py-2 [overflow-wrap:anywhere]">
-            <p className="text-xs font-medium">{c.kind} · {c.day} · {c.answer}</p>
+            <p className="text-xs font-medium">{c.kind} · {reviewDate(c.day)} · {c.answer.toLowerCase() === "fix" ? "Fix" : "Drop"}</p>
             <p className="my-2 whitespace-pre-wrap">{c.note}</p>
             <button type="button" disabled={blocked} onClick={() => void confirm(c.receipt)}
               className="min-h-11 w-full rounded-lg border border-surface-border font-semibold disabled:opacity-50">

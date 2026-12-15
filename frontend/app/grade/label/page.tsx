@@ -109,7 +109,6 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const isAccountLabeler = mode === "account";
   const showEarnings = !local && isAccountLabeler && accessLevel === "labeler";
   const [earnings, setEarnings] = useState<EarningsView>();
-  const balance = showEarnings ? <EarningsStrip view={earnings} /> : null;
   const accountDisplayName =
     (displayName || "").trim() || (email ? email.split("@")[0] : "") || "Helper";
   const [batches, setBatches] = useState<UnifiedBatchSummaryOption[]>([]);
@@ -137,6 +136,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const [note, setNote] = useState("");
   const inInbox = batchDetail?.batch_id.startsWith("label-cu-");
   const visibleItem = stage === "batch" ? batchDetail?.items[itemIdx] : undefined;
+  const balance = showEarnings
+    ? <EarningsStrip view={earnings} cardKey={visibleItem ? JSON.stringify([batchDetail?.batch_id, visibleItem.item_key]) : undefined} />
+    : null;
   const activeItem = inInbox ? visibleItem : undefined;
   const played = isPlayedCard(activeItem);
   const searchTask = activeItem?.choices?.some((choice) => choice.value === "preview");
@@ -709,8 +711,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           </h1>
           <p className="mt-2 text-sm leading-relaxed text-text-secondary-strong">
             {directStart ? selectedBatchMeta.intro : batchHasPractice
-              ? `Everything you need is right on each card — no outside searching required. Start with ${selectedBatchMeta!.example_count} quick practice examples that explain the rules as you tap.`
-              : "Everything you need is right on each card — no outside searching required."}
+              ? `Each card has everything you need. Start with ${selectedBatchMeta!.example_count} quick practice examples that explain the rules as you tap.`
+              : "Each card has everything you need."}
           </p>
 
           {isAccountLabeler ? (
@@ -720,7 +722,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               <div className="mt-4 rounded-lg border border-surface-border bg-surface-elevated px-3 py-2.5 text-xs text-text-secondary-strong">
                 Signed in as{" "}
                 <strong className="font-semibold text-text-primary">{accountDisplayName}</strong>
-                {" "}— your answers are recorded to your account automatically.
+                . We save your answers automatically.
               </div>
             )
           ) : (
@@ -746,7 +748,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                 />
                 <span>
                   <strong className="font-semibold text-text-primary">Owner / gold reviewer</strong>
-                  {" "}— leave unchecked for helper runs so your answers stay in their own helper pool.
+                  . Leave this unchecked if you’re helping.
                 </span>
               </label>
             </>
@@ -1077,7 +1079,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           >
             <p className="text-sm font-semibold text-text-primary">
               {isRight
-                ? `Right — ${correctChoice?.label ?? ex.correct_answer}`
+                ? `Right! ${correctChoice?.label ?? ex.correct_answer}`
                 : `Expected: ${correctChoice?.label ?? ex.correct_answer}`}
             </p>
             <p className="mt-1.5 text-sm leading-relaxed text-text-primary">

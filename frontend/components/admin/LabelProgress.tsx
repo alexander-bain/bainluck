@@ -2,10 +2,9 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useOptionalAuthContext } from "@/components/AuthProvider";
-import LabelTermsEditor, { type TermsEditor, validEditor } from "@/components/admin/LabelTermsEditor";
 import LabelPlanEditor, { type PlanEditor, validPlanEditor } from "@/components/admin/LabelPlanEditor";
 import {
-  OwnerBreakdown, ReviewCatches, money, validAmount, validEarning,
+  OwnerBreakdown, ReviewCatches, money, reviewDate, validAmount, validEarning,
   type Amount, type Catch, type EarningDetail, type EarningsView, type Hourly,
 } from "@/components/admin/LabelEarnings";
 import { useAdminAuth } from "@/components/admin/AdminAuthProvider";
@@ -13,18 +12,13 @@ import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
 import { hasLabelText, type FlaggedChange } from "@/lib/ranking/unifiedLabelSession";
 import type { LocalInbox } from "@/lib/ranking/localSearchLabel";
 
-const reviewDay = new Intl.DateTimeFormat("en-US", {
-  month: "short", day: "numeric", year: "numeric", timeZone: "UTC",
-});
-
 // The snapshots establish sequence only. A card can leave Discover for other reasons.
 export function FlagUpdates({ changes }: { changes: FlaggedChange[] }) {
   const rows = Array.isArray(changes) ? changes.filter((row) =>
     row && hasLabelText(row.title) &&
     (row.action === "fix" || row.action === "drop") &&
     (row.change === "changed" || row.change === "removed") &&
-    typeof row.day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(row.day) &&
-    Number.isFinite(Date.parse(row.day)) && new Date(row.day).toISOString().slice(0, 10) === row.day,
+    reviewDate(row.day),
   ) : [];
   if (!rows.length) return null;
   return (
@@ -37,7 +31,7 @@ export function FlagUpdates({ changes }: { changes: FlaggedChange[] }) {
           <li key={index} className="py-2.5 text-sm [overflow-wrap:anywhere]">
             <p className="font-medium">{row.title}</p>
             <p className="mt-1 text-xs leading-relaxed text-text-secondary-strong">
-              You chose {row.action === "fix" ? "Fix" : "Drop"} on {reviewDay.format(new Date(row.day))}.
+              You chose {row.action === "fix" ? "Fix" : "Drop"} on {reviewDate(row.day)}.
               {" "}{row.change === "changed" ? "The card changed later." : "It later left Discover."}
             </p>
           </li>
@@ -69,7 +63,6 @@ export interface ReviewSummary {
   effects: { text: string; stage: "proposed" | "verified" }[];
   earnings: Earnings | null;
   settlement_id: string | null;
-  terms_editor?: TermsEditor;
   earning_detail?: EarningDetail | null;
   hourly?: Hourly[];
   catches?: Catch[];
@@ -139,7 +132,7 @@ function CompletedFactChecks({ review }: { review: ReviewSummary }) {
   if (correct > facts.correct || 20 - correct > facts.total - facts.correct) return null;
   return (
     <div>
-      <h3 className="font-semibold">Last two completed groups of 10 fact checks</h3>
+      <h3 className="font-semibold">Your last two sets of 10 checks</h3>
       <dl className="mt-1 grid grid-cols-2 gap-2 text-sm tabular-nums">
         <div>
           <dt className="text-xs text-text-secondary-strong">Most recent</dt>
@@ -157,15 +150,15 @@ function CompletedFactChecks({ review }: { review: ReviewSummary }) {
 function OfflineTests({ counts }: { counts: ReviewSummary["trial_counts"] }) {
   if (!counts) return null;
   const rows = [
-    ["Kept for further review", counts.kept],
-    ["Discarded after testing", counts.discarded],
-    ["Still gathering votes", counts.waiting],
-    ["Excluded for overlapping examples", counts.excluded],
+    ["Worth another look", counts.kept],
+    ["Ruled out by the test", counts.discarded],
+    ["Need more votes", counts.waiting],
+    ["Skipped because examples repeated", counts.excluded],
   ] as const;
   if (!rows.every(([, n]) => count(n)) || rows.every(([, n]) => n === 0)) return null;
   return (
     <div className="border-t border-surface-border pt-3">
-      <h3 className="font-semibold">Offline ranking and layout tests</h3>
+      <h3 className="font-semibold">Tests of card order and layout</h3>
       <dl className="mt-2 space-y-1">
         {rows.map(([label, n]) => (
           <div key={label} className="flex flex-wrap justify-between gap-x-3">
@@ -206,14 +199,13 @@ function Review({ review, helper = false, owner = false }: { review: ReviewSumma
         {misses > 0 && <strong>{misses} {misses === 1 ? "miss" : "misses"} on checked facts. </strong>}
         Only facts have a right answer. Giving the same answer twice does not change what you earn.
       </p>
-      {owner && <p className="text-xs font-medium text-text-secondary-strong">
-        {review.pending} answers awaiting review · {review.held} held out of training
-      </p>}
+      {owner && review.pending > 0 && <p>Waiting for a second look · {review.pending}</p>}
+      {owner && review.held > 0 && <p>Answers set aside for testing · {review.held}</p>}
       {!helper && misses > 0 && (
         <p className="text-sm">Check the names, dates and numbers. If you can’t tell, skip the card.</p>
       )}
       <div className="border-t border-surface-border pt-3">
-        <h3 className="font-semibold">{helper ? "How these labels were tested" : "How your labels were tested"}</h3>
+        <h3 className="font-semibold">{helper ? "What happened after these answers" : "What happened after you answered"}</h3>
         {verified.length > 0 && (
           <p className="mt-1 text-xs text-text-secondary-strong">A test can show an improvement before it reaches readers.</p>
         )}
@@ -234,10 +226,10 @@ function Review({ review, helper = false, owner = false }: { review: ReviewSumma
               </li>
             ))}
           </ul>
-        ) : <p className="mt-1 text-xs text-text-secondary-strong">No changes to report from assigned reviews yet.</p>}
+        ) : <p className="mt-1 text-xs text-text-secondary-strong">No changes from these answers yet.</p>}
       </div>
       {owner && !helper && <OfflineTests counts={review.trial_counts} />}
-      <div className="border-t border-surface-border pt-3">
+      {(!owner || helper) && <div className="border-t border-surface-border pt-3">
         <h3 className="font-semibold">Earnings</h3>
         {!e ? (
           <p className="mt-1 text-xs text-text-secondary-strong">Earnings are unavailable.</p>
@@ -245,10 +237,13 @@ function Review({ review, helper = false, owner = false }: { review: ReviewSumma
           <>
             <div className="mt-2 rounded-lg bg-surface-elevated px-3 py-2">
               <dl className="font-semibold">
-                <BalanceLine title={detail?.provisional ? "Since last payment (estimate)" :
+                <BalanceLine title={detail?.provisional ? "Since last payment, including today’s estimate" :
                   e.last_paid_at ? "Since last payment" : "Unpaid balance"} value={e.since_payment} />
-                {detail && <BalanceLine title="Completed days" value={detail.ready} />}
+                {detail && <BalanceLine title="Already final, through yesterday" value={detail.ready} />}
               </dl>
+              {detail?.provisional && <p className="mt-1 text-xs text-text-secondary-strong">
+                Only today’s pay can change. It becomes final at midnight Pacific.
+              </p>}
               <p className="mt-1 text-xs text-text-secondary-strong">
                 {e.last_paid_at ? `Last payment recorded ${day.format(new Date(e.last_paid_at))} PT.` : "No payment recorded yet."}
               </p>
@@ -282,7 +277,7 @@ function Review({ review, helper = false, owner = false }: { review: ReviewSumma
             )}
           </>
         )}
-      </div>
+      </div>}
     </div>
   );
 }
@@ -483,15 +478,15 @@ export default function LabelProgress({ expanded = false, onEarnings }: {
             <span className="ml-2 text-xs font-normal text-text-secondary-strong">
               {current.personal.facts.total > 0
                 ? `${current.personal.facts.correct} of ${current.personal.facts.total} facts correct`
-                : "No checks on assigned reviews yet"}
-              {owner && current.personal.pending > 0 && ` · ${current.personal.pending} answers awaiting review`}
-              {!onEarnings && current.personal.earnings &&
+                : "No checks yet"}
+              {owner && current.personal.pending > 0 && ` · ${current.personal.pending} waiting for a second look`}
+              {!owner && !onEarnings && current.personal.earnings &&
                 ` · ${money(current.personal.earnings.since_payment)} ${current.personal.earnings.last_paid_at ? "since last payment" : "unpaid"}`}
             </span>
           </summary>
           <div className="pb-3">
             <p className="mb-3 text-xs text-text-secondary-strong">
-              {current.personal.earning_detail || current.plan_editor ? "Fact checks and preferences are separate." : "Assigned reviews only."} All times Pacific.
+              We check facts. Your opinions don’t have a right or wrong answer. All times Pacific.
             </p>
             {owner && current.plan_editor !== undefined && (
               current.plan_editor && validPlanEditor(current.plan_editor)
@@ -503,7 +498,7 @@ export default function LabelProgress({ expanded = false, onEarnings }: {
               <div className="mt-3 border-t border-surface-border pt-3">
                 <h3 className="mb-2 text-sm font-semibold">Helper balances</h3>
                 {current.helpers.map((helper, i) => (
-                  <details key={helper.terms_editor?.revision ?? i} className="border-t border-surface-border pb-2">
+                  <details key={i} className="border-t border-surface-border pb-2">
                     <summary className="cursor-pointer py-3 text-sm font-medium [overflow-wrap:anywhere]">
                       {helper.label}
                       <span className="ml-2 text-xs font-semibold tabular-nums">
@@ -520,11 +515,6 @@ export default function LabelProgress({ expanded = false, onEarnings }: {
                     <RecordPayment helper={helper} onRefresh={refresh} blocked={!!action}
                       confirm={action?.row === i && action.kind === "payment"}
                       onConfirm={(active) => begin(i, "payment", active)} />
-                    {current.plan_editor === undefined && helper.terms_editor && (validEditor(helper.terms_editor) ? (
-                      <LabelTermsEditor editor={helper.terms_editor} onRefresh={refresh}
-                        blocked={!!action && (action.row !== i || action.kind !== "settings")}
-                        onChange={(dirty) => begin(i, "settings", dirty)} />
-                    ) : <p role="status" className="mt-3 text-sm">Pay settings unavailable.</p>)}
                     <details className="mt-2">
                       <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">Review activity and earnings</summary>
                       <Review review={helper} helper owner={owner} />
