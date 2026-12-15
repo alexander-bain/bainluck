@@ -593,3 +593,151 @@ async def test_prefilter_checks_kept_ordinary_leg_when_sibling_graded_empty_book
     assert ordinary_rows[0].get("opening_probability") is None
     assert ordinary_rows[0].get("over_opening_probability") is None
 
+
+@pytest.mark.asyncio
+async def test_player_props_and_props_script_tiebreak_deterministically_across_two_reads():
+    """Equal-probability / equal-threshold prop ties keep identical order across reads (#14341)."""
+    now = datetime(2025, 2, 1, 18, 0, tzinfo=timezone.utc)
+    event = SimpleNamespace(
+        id=4205,
+        sport_id=2,
+        sport=SimpleNamespace(key="basketball_nba"),
+        home_team_name="Boston Celtics",
+        away_team_name="New York Knicks",
+        home_score=None,
+        away_score=None,
+        commence_time=now + timedelta(hours=2),
+        status="scheduled",
+        llm_league="NBA",
+        period=None,
+        game_clock=None,
+        completed_at=None,
+        box_score_data=None,
+        event_tags=None,
+        score_source=None,
+        score_observed_at=None,
+        espn_id=None,
+    )
+
+    def _mkt(mid: int, name: str, ext: str, *, source: str = "kalshi"):
+        return SimpleNamespace(
+            id=mid,
+            event_id=4205,
+            sport_id=2,
+            name=name,
+            external_id=ext,
+            source=source,
+            category="player_prop",
+            market_type=None,
+            mutually_exclusive=False,
+            volume=100.0,
+            status="open",
+            group_id=None,
+            group_type=None,
+            commence_time=now + timedelta(hours=2),
+            market_metadata=None,
+            opening_captured_at=now - timedelta(hours=2),
+            settled_at=None,
+            last_updated=now,
+        )
+
+    def _out(oid: int, mid: int, name: str, prob: float):
+        return SimpleNamespace(
+            id=oid,
+            market_id=mid,
+            name=name,
+            current_probability=prob,
+            current_yes_bid=round(prob - 0.02, 2),
+            current_yes_ask=round(prob + 0.02, 2),
+            opening_probability=prob,
+            opening_captured_at=now - timedelta(hours=1),
+            resolution_source=None,
+            is_winner=None,
+            last_updated=now,
+            price_changed_at=now,
+        )
+
+    # Multi-market + multi-outcome NBA player props where probabilities tie
+    # inside a market (401 vs 402 at 0.52), non-tied probabilities keep their
+    # descending order within a market (404 at 0.72 before 403 at 0.52), and
+    # reverse DB scan order must still yield identical `player_props` and
+    # `props_script` ordering across two reads. Also test step 9b Kalshi/Kalshi
+    # same-key tiebreak choosing lowest `_market_id`.
+    m1 = _mkt(301, "Knicks vs Celtics: Player Points", "KXNBAPTS-25FEB01-M1")
+    m2 = _mkt(302, "Knicks vs Celtics: Player Rebounds", "KXNBAREB-25FEB01-M2")
+    m3 = _mkt(303, "Knicks vs Celtics: Player Rebounds", "KXNBAREB-25FEB01-M3")
+    markets_asc = [m1, m2, m3]
+    outcomes_raw = [
+        _out(401, 301, "Jalen Brunson: 25+", 0.52),
+        _out(402, 301, "Mikal Bridges: 20+", 0.52),
+        _out(403, 302, "Karl-Anthony Towns: 10+", 0.52),
+        _out(404, 302, "Jayson Tatum: 8+", 0.72),
+        _out(405, 303, "Karl-Anthony Towns: 10+", 0.52),
+    ]
+
+    captured_sql: list[str] = []
+
+    def _make_db(*, reverse_scan: bool):
+        async def fake_execute(stmt, *args, **kwargs):
+            s = str(stmt.compile(dialect=postgresql.dialect()))
+            if "FROM events" in s and "WHERE events.id =" in s:
+                return _mock_result(scalar=event)
+            if "futures_markets.group_id IS NOT NULL" in s:
+                return _mock_result(all_rows=[])
+            if "FROM futures_markets" in s:
+                captured_sql.append(s)
+                rows = list(reversed(markets_asc)) if reverse_scan else list(markets_asc)
+                return _mock_result(rows=rows)
+            if "FROM futures_outcomes" in s:
+                captured_sql.append(s)
+                rows = list(reversed(outcomes_raw)) if reverse_scan else list(outcomes_raw)
+                return _mock_result(rows=rows)
+            if "FROM teams" in s:
+                return _mock_result(all_rows=[])
+            return _mock_result()
+
+        db = AsyncMock()
+        db.execute = AsyncMock(side_effect=fake_execute)
+        return db
+
+    with patch("app.utils.serve_fold_absorbed.serve_fold_absorbed_rows", new_callable=AsyncMock, return_value=[]), \
+         patch("app.routes.events.folded_market_read_filters", new_callable=AsyncMock, return_value=({4205}, [True])), \
+         patch("app.routes.events.load_unsupported_opening_ids", new_callable=AsyncMock, return_value=set()):
+        payload_1, _, _ = await events_route._build_game_markets(4205, _make_db(reverse_scan=False))
+        payload_2, _, _ = await events_route._build_game_markets(4205, _make_db(reverse_scan=True))
+
+    assert payload_1["player_props"], "expected player_props in test payload"
+    assert payload_1["props_script"], "expected props_script in test payload"
+    assert payload_1["player_props"] == payload_2["player_props"]
+    assert payload_1["props_script"] == payload_2["props_script"]
+
+    # Within market 301 (equal prob 0.52): 401 precedes 402 by id ASC.
+    # Within market 302 (0.72 vs 0.52): 404 precedes 403 by current_probability DESC.
+    # Deduped KAT Rebounds keeps representative _market_id=302 (< 303).
+    assert [row["outcome_name"] for row in payload_1["player_props"]] == [
+        "Jalen Brunson: 25+",
+        "Mikal Bridges: 20+",
+        "Jayson Tatum: 8+",
+        "Karl-Anthony Towns: 10+",
+    ]
+    assert [row["label"] for row in payload_1["props_script"]] == [
+        "Jalen Brunson: 25+",
+        "Mikal Bridges: 20+",
+        "Jayson Tatum: 8+",
+        "Karl-Anthony Towns: 10+",
+    ]
+    kat_row = payload_1["player_props"][-1]
+    assert kat_row["_market_id"] == 302
+    assert kat_row["contributor_outcome_ids"] == [403, 405]
+
+    market_queries = [s for s in captured_sql if "FROM futures_markets" in s]
+    outcome_queries = [
+        s for s in captured_sql
+        if "FROM futures_outcomes" in s and "futures_outcomes.market_id IN" in s
+    ]
+    assert market_queries and all("ORDER BY futures_markets.id ASC" in s for s in market_queries)
+    assert outcome_queries and all(
+        "ORDER BY futures_outcomes.current_probability DESC NULLS LAST, futures_outcomes.id ASC" in s
+        for s in outcome_queries
+    )
+

@@ -29331,6 +29331,31 @@ def _expunge_orm_rows(db: Any, rows: Sequence[Any]) -> None:
             db.expunge(row)
 
 
+def _stable_int_id(value: Any) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _game_market_outcome_sort_key(outcome: Any) -> tuple[int, float, int]:
+    """Order outcomes by current_probability DESC NULLS LAST with id ASC tiebreak."""
+    raw = getattr(outcome, "current_probability", None)
+    oid = _stable_int_id(getattr(outcome, "id", None))
+    if isinstance(raw, bool) or raw is None:
+        return (1, 0.0, oid)
+    try:
+        return (0, -float(raw), oid)
+    except (TypeError, ValueError):
+        return (1, 0.0, oid)
+
+
+def _prop_row_tie_id(row: dict[str, Any]) -> tuple[int, int]:
+    """Deterministic `(market_id, first_outcome_id)` tiebreak for prop rows (#14341)."""
+    oids = row.get("contributor_outcome_ids") or ()
+    return (
+        _stable_int_id(row.get("_market_id")),
+        _stable_int_id(oids[0] if oids else None),
+    )
+
+
 async def _build_game_markets(
     event_id: int,
     db: AsyncSession,
@@ -29444,9 +29469,13 @@ async def _build_game_markets(
         select(FuturesMarket)
         .options(*_GAME_MARKET_DEFER_OPTIONS)
         .where(*linked_filters)
+        .order_by(FuturesMarket.id.asc())
     )
     market_result = await db.execute(linked_query)
-    markets = list(market_result.scalars().all())
+    markets = sorted(
+        market_result.scalars().all(),
+        key=lambda m: _stable_int_id(getattr(m, "id", None)),
+    )
 
     # Defense-in-depth against foreign-prop mislinks: the linked query trusts
     # event_id, but a matching-pass gap can set it to a DIFFERENT game's event
@@ -29563,8 +29592,12 @@ async def _build_game_markets(
                         FuturesMarket.group_type == "polymarket_sub_market",
                         status_filter,
                     )
+                    .order_by(FuturesMarket.id.asc())
                 )
-                for sub in poly_sub_result.scalars().all():
+                for sub in sorted(
+                    poly_sub_result.scalars().all(),
+                    key=lambda m: _stable_int_id(getattr(m, "id", None)),
+                ):
                     if sub.id not in existing_ids:
                         markets.append(sub)
                         existing_ids.add(sub.id)
@@ -29583,6 +29616,7 @@ async def _build_game_markets(
                     FuturesMarket.commence_time >= time_lower,
                     FuturesMarket.commence_time <= time_upper,
                 )
+                .order_by(FuturesMarket.id.asc())
             )
             linked_ids = {m.id for m in markets}
             from app.utils.prediction_market_matching import (
@@ -29599,7 +29633,10 @@ async def _build_game_markets(
                 if sport_key and sport_key.startswith("baseball_")
                 else set()
             )
-            for m in unlinked_result.scalars().all():
+            for m in sorted(
+                unlinked_result.scalars().all(),
+                key=lambda m: _stable_int_id(getattr(m, "id", None)),
+            ):
                 if m.id in linked_ids:
                     continue
                 # Extra safety: if the ticker encodes a game date, require it
@@ -29641,9 +29678,12 @@ async def _build_game_markets(
         select(FuturesOutcome)
         .options(*_GAME_OUTCOME_DEFER_OPTIONS)
         .where(FuturesOutcome.market_id.in_(market_ids))
-        .order_by(FuturesOutcome.current_probability.desc().nullslast())
+        .order_by(FuturesOutcome.current_probability.desc().nullslast(), FuturesOutcome.id.asc())
     )
-    outcomes = outcomes_result.scalars().all()
+    outcomes = sorted(
+        outcomes_result.scalars().all(),
+        key=_game_market_outcome_sort_key,
+    )
 
     # 4b. WHEN each of those prices was last actually OBSERVED (#4970 / D132).
     #
@@ -31634,9 +31674,14 @@ async def _build_game_markets(
                 # The value rule lives in ONE helper so the #10236 matrix's
                 # wider union fold cannot drift from this one (v1.1 A1).
                 avg_prob = blend_mean(probs)
-                best = max(entries, key=lambda e: 1 if e.get("source") == "kalshi" else 0)
+                best = min(
+                    entries,
+                    key=lambda e: (0 if e.get("source") == "kalshi" else 1, *_prop_row_tie_id(e)),
+                )
                 best["over_probability"] = avg_prob
-                best["all_sources"] = list({e.get("source") for e in entries})
+                best["all_sources"] = sorted(
+                    {s for e in entries if (s := e.get("source")) is not None}
+                )
                 best["source_count"] = len(best["all_sources"])
                 best["source_mark"] = fold_prop_source_marks(
                     entry.get("source_mark") for entry in entries
@@ -31729,7 +31774,7 @@ async def _build_game_markets(
             player_stat_groups[(player_part, stat, _prop_side(p.get("outcome_name")))].append(p)
         monotonic_props = []
         for group in player_stat_groups.values():
-            group.sort(key=lambda x: x.get("threshold", 0) or 0)
+            group.sort(key=lambda x: (x.get("threshold", 0) or 0, *_prop_row_tie_id(x)))
             monotonic_props.extend(_enforce_monotonicity(group))
         player_props = monotonic_props
 
