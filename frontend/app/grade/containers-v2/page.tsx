@@ -23,6 +23,7 @@ import {
   type ContainerGrade,
   type ContainerGradeEntry,
 } from "@/lib/ranking/blindDeckGrade363a";
+import { isPlaceholderCardText } from "@/lib/ranking/noWordsRule";
 import {
   buildContainerV2JudgmentPayload,
   CONTAINERS_V2_DRAFT_STORAGE_KEY,
@@ -199,8 +200,10 @@ function ContainersV2Session() {
 
   const gradedCount = counts.Keep + counts.Fix + counts.Drop;
 
+  const pageLacksWords = Boolean(currentPage && isPlaceholderCardText(currentPage.title));
+
   const submitGrade = async (grade: ContainerGrade) => {
-    if (!currentPage || saving) return;
+    if (!currentPage || saving || pageLacksWords) return;
     setSaving(true);
     setErrorMsg(null);
     setStatusMsg(null);
@@ -388,6 +391,11 @@ function ContainersV2Session() {
                 className="w-full rounded-lg border border-surface-border bg-surface-elevated px-3 py-2 text-sm text-text-primary placeholder:text-text-muted focus:border-accent-brand focus:outline-none"
               />
 
+              {pageLacksWords && (
+                <p className="text-xs font-medium text-accent-danger">
+                  This page has no usable words and cannot be graded.
+                </p>
+              )}
               <div className="grid grid-cols-3 gap-2">
                 {(["Keep", "Fix", "Drop"] as const).map((grade) => {
                   const isCurrent = grades[currentPage.slug]?.grade === grade;
@@ -408,7 +416,7 @@ function ContainersV2Session() {
                       key={grade}
                       type="button"
                       data-testid={`grade-btn-${grade}`}
-                      disabled={saving}
+                      disabled={saving || pageLacksWords}
                       onClick={() => void submitGrade(grade)}
                       className={`min-h-[44px] rounded-xl border px-3 py-2 text-sm font-bold transition disabled:opacity-50 ${tone}`}
                     >

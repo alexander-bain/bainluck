@@ -11,6 +11,7 @@ import {
   type GameNuggetsGame,
   type NuggetGrade,
 } from "@/lib/ranking/gameNuggetsSession";
+import { isPlaceholderCardText } from "@/lib/ranking/noWordsRule";
 
 export interface GameNuggetsDeckViewProps {
   deck: GameNuggetsDeckResponse;
@@ -180,6 +181,7 @@ export default function GameNuggetsDeckView({
                     : nugget.pregame_mark_source === "opening"
                       ? "mark: first reading"
                       : null;
+                const claimLacksWords = isPlaceholderCardText(nugget.claim);
                 return (
                   <article
                     key={itemKey}
@@ -226,11 +228,16 @@ export default function GameNuggetsDeckView({
                         value={notesByKey[itemKey] ?? nugget.saved_note ?? ""}
                         onChange={(e) => onChangeNote(itemKey, e.target.value)}
                       />
+                      {claimLacksWords && (
+                        <p className="mb-2 text-xs font-medium text-accent-danger">
+                          This claim has no usable words and cannot be graded.
+                        </p>
+                      )}
                       <div className="flex gap-2">
                         <button
-                          disabled={savingKey === itemKey}
+                          disabled={savingKey === itemKey || claimLacksWords}
                           onClick={() => onSubmitGrade(currentGame, nugget, "yes")}
-                          className={`flex-1 rounded-lg border px-3 py-1.5 text-xs font-semibold ${
+                          className={`flex-1 rounded-lg border px-3 py-1.5 text-xs font-semibold disabled:opacity-50 ${
                             nugget.saved_grade === "yes"
                               ? "border-accent-primary bg-accent-primary text-surface-primary"
                               : "border-surface-border bg-surface-elevated text-text-primary"
@@ -239,9 +246,9 @@ export default function GameNuggetsDeckView({
                           Yes — would repeat
                         </button>
                         <button
-                          disabled={savingKey === itemKey}
+                          disabled={savingKey === itemKey || claimLacksWords}
                           onClick={() => onSubmitGrade(currentGame, nugget, "no")}
-                          className={`flex-1 rounded-lg border px-3 py-1.5 text-xs font-semibold ${
+                          className={`flex-1 rounded-lg border px-3 py-1.5 text-xs font-semibold disabled:opacity-50 ${
                             nugget.saved_grade === "no"
                               ? "border-accent-primary bg-surface-elevated text-text-primary underline"
                               : "border-surface-border bg-surface-elevated text-text-secondary"

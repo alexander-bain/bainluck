@@ -24,6 +24,7 @@ import {
   SCOUT_DECK_ITEM_TYPE,
   type ScoutMorningDeckResponse,
 } from "@/lib/ranking/scoutMorningDeck13102";
+import { isPlaceholderCardText } from "@/lib/ranking/noWordsRule";
 
 interface SavedScoutJudgmentRow {
   market_name?: string;
@@ -226,8 +227,10 @@ function ScoutDeckSession() {
     setFrozenSha(null);
   }, [gradedCount, items, grades, deck, paramsInfo]);
 
+  const cardLacksWords = Boolean(currentCard && isPlaceholderCardText(currentCard.title));
+
   const submitGrade = async (grade: ContainerGrade) => {
-    if (!currentCard || !deck || !paramsInfo || saving) return;
+    if (!currentCard || !deck || !paramsInfo || saving || cardLacksWords) return;
     setSaving(true);
     setErrorMsg(null);
     setStatusMsg(null);
@@ -418,6 +421,11 @@ function ScoutDeckSession() {
                 className="w-full rounded-lg border border-surface-border bg-surface-base px-3 py-2 text-xs text-text-primary placeholder:text-text-muted"
               />
 
+              {cardLacksWords && (
+                <p className="text-xs font-medium text-accent-danger">
+                  This card has no usable words and cannot be graded.
+                </p>
+              )}
               <div className="grid grid-cols-3 gap-2">
                 {(["Keep", "Fix", "Drop"] as const).map((option) => {
                   const selected = grades[currentCard.item_id]?.grade === option;
@@ -425,7 +433,7 @@ function ScoutDeckSession() {
                     <button
                       key={option}
                       type="button"
-                      disabled={saving}
+                      disabled={saving || cardLacksWords}
                       onClick={() => void submitGrade(option)}
                       className={`rounded-lg border py-2.5 text-sm font-bold disabled:opacity-50 ${
                         selected

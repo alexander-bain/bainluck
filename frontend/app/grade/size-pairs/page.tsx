@@ -10,6 +10,7 @@ import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
 import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
 import { handleGradeDeckReadError, normalizeGraderName, saveWithOneRetry } from "@/lib/ranking/gradeSession";
+import { isPlaceholderCardText } from "@/lib/ranking/noWordsRule";
 import {
   SIZE_PAIR_CHOICES,
   SIZE_PAIR_CHOICE_LABELS,
@@ -160,6 +161,12 @@ function SizePairsSession() {
   const pick = async (choice: SizePairChoice) => {
     const cleanGrader = normalizeGraderName(activeGrader || graderInput);
     if (!deck || !currentPair || !cleanGrader || saving) return;
+    if (
+      isPlaceholderCardText(currentPair.left?.title) ||
+      isPlaceholderCardText(currentPair.right?.title)
+    ) {
+      return;
+    }
     setSaving(true);
     setError(null);
     setStatusMessage(null);
@@ -247,7 +254,16 @@ function SizePairsSession() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.repeat) return;
-      if (saving || !currentPair || editingGrader || !normalizeGraderName(activeGrader)) return;
+      if (
+        saving ||
+        !currentPair ||
+        editingGrader ||
+        !normalizeGraderName(activeGrader) ||
+        isPlaceholderCardText(currentPair.left?.title) ||
+        isPlaceholderCardText(currentPair.right?.title)
+      ) {
+        return;
+      }
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
       if (e.key === "1" || e.key === "ArrowLeft") {
@@ -282,7 +298,13 @@ function SizePairsSession() {
 
   const totalPairs = deck.pairs.length;
   const pct = totalPairs > 0 ? Math.round((completedCount / totalPairs) * 100) : 0;
-  const readyToPick = Boolean(normalizeGraderName(activeGrader)) && !editingGrader && !saving;
+  const pairLacksWords = Boolean(
+    currentPair &&
+      (isPlaceholderCardText(currentPair.left?.title) ||
+        isPlaceholderCardText(currentPair.right?.title)),
+  );
+  const readyToPick =
+    Boolean(normalizeGraderName(activeGrader)) && !editingGrader && !saving && !pairLacksWords;
 
   return (
     <Shell>
@@ -358,6 +380,11 @@ function SizePairsSession() {
           </div>
 
           <div className="sticky bottom-[64px] z-40 mt-4 bg-surface-deep py-2 md:bottom-0">
+            {pairLacksWords && (
+              <p className="mb-2 text-xs font-medium text-accent-danger">
+                One side has no usable words and this pair cannot be graded.
+              </p>
+            )}
             <div className="grid grid-cols-3 gap-2 md:gap-3">
               {SIZE_PAIR_CHOICES.map((c, idx) => (
                 <button

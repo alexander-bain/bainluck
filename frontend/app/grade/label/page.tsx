@@ -45,6 +45,7 @@ import {
   type UnifiedLabelSummaryResponse,
 } from "@/lib/ranking/unifiedLabelSession";
 import { useRetryNotice } from "@/lib/ranking/useRetryNotice";
+import { itemLacksCardWords } from "@/lib/ranking/noWordsRule";
 
 type Stage = "intro" | "guide" | "examples" | "batch" | "summary";
 
@@ -391,7 +392,7 @@ function UnifiedLabelSession() {
     async (answer: string) => {
       if (!batchDetail || !grader || saving) return;
       const item = batchDetail.items[itemIdx];
-      if (!item) return;
+      if (!item || itemLacksCardWords(item)) return;
 
       setSaving(true);
       setError(null);
@@ -468,7 +469,9 @@ function UnifiedLabelSession() {
 
   useEffect(() => {
     if (stage !== "batch" || !batchDetail) return;
-    const activeChoices = batchDetail.items[itemIdx]?.choices ?? batchDetail.choices;
+    const currentItem = batchDetail.items[itemIdx];
+    if (!currentItem || itemLacksCardWords(currentItem)) return;
+    const activeChoices = currentItem.choices ?? batchDetail.choices;
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
@@ -963,6 +966,7 @@ function UnifiedLabelSession() {
     const total = batchDetail.items.length;
     const progressPct = Math.round(((itemIdx + 1) / Math.max(1, total)) * 100);
     const activeChoices = item.choices ?? batchDetail.choices;
+    const activeItemNoWords = itemLacksCardWords(item);
     const useTwoByTwo = activeChoices.length >= 4;
 
     return (
@@ -1034,13 +1038,18 @@ function UnifiedLabelSession() {
             useTwoByTwo ? "grid grid-cols-2 gap-2" : "space-y-2.5"
           }`}
         >
+          {activeItemNoWords && (
+            <p className="mb-2 text-xs font-medium text-accent-danger">
+              This card has no usable words and cannot be answered.
+            </p>
+          )}
           {activeChoices.map((c, idx) => (
             <ChoiceButton
               key={c.value}
               choice={c}
               shortcut={CHOICE_KEY_HINTS[idx]}
               compact={useTwoByTwo}
-              disabled={saving}
+              disabled={saving || activeItemNoWords}
               onClick={() => void submitAnswer(c.value)}
             />
           ))}
