@@ -206,7 +206,6 @@ final class ReviewPromptPolicy12304Tests: XCTestCase {
             "Views/PreferencesView.swift",
             "Views/DailyChallengeView.swift",
             "Views/FriendChallengeView.swift",
-            "Views/DiscoverLabelingView.swift",
             "Components/DiscoverPullRefreshNoticeRow.swift",
             "Components/ResolutionCard.swift",
             "Components/EvolutionChartView.swift",

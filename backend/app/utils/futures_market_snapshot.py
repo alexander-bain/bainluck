@@ -1388,16 +1388,20 @@ def normalized_field_comparisons(
     ):
         return None
     rows = [dict(row) for row in outcomes]
-    if (
-        any(row.get("id") is None for row in rows)
-        or display_probability_divisor(
-            rows, field_complete=field_complete, question=state.get("name")
-        )
-        is None
-    ):
+    if any(row.get("id") is None for row in rows):
+        return None
+    question = state.get("name")
+    divisor = display_probability_divisor(
+        rows, field_complete=field_complete, question=question
+    )
+    if divisor is None:
         return None
     normalize_display_probs(
-        rows, field_complete=field_complete, question=state.get("name")
+        rows,
+        field_complete=field_complete,
+        question=question,
+        allocate_whole=False,
+        precomputed_divisor=divisor,
     )
 
     def reference(values):
@@ -1409,9 +1413,15 @@ def normalized_field_comparisons(
             }
             for row in rows
         ]
-        if display_probability_divisor(column, question=state.get("name")) is None:
+        ref_divisor = display_probability_divisor(column, question=question)
+        if ref_divisor is None:
             return {}
-        normalize_display_probs(column, question=state.get("name"))
+        normalize_display_probs(
+            column,
+            question=question,
+            allocate_whole=False,
+            precomputed_divisor=ref_divisor,
+        )
         return {row["id"]: row["probability"] for row in column}
 
     bank = dated_movement_basis(market)
@@ -2082,6 +2092,25 @@ def _validated_rows(payload: Any) -> list | None:
     return rows
 
 
+def _build_snapshots_from_rows(rows: list[Any]) -> list[FuturesMarketSnapshot]:
+    return [
+        FuturesMarketSnapshot(
+            market_values,
+            [FuturesOutcomeSnapshot(o) for o in outcome_rows],
+            SportSnapshot(sport_values) if sport_values is not None else None,
+        )
+        for market_values, outcome_rows, sport_values in rows
+    ]
+
+
+def try_from_plain(payload: Any) -> list[FuturesMarketSnapshot] | None:
+    """Validate and rebuild snapshots in one pass, or return ``None`` if invalid."""
+    rows = _validated_rows(payload)
+    if rows is None:
+        return None
+    return _build_snapshots_from_rows(rows)
+
+
 def from_plain(payload: Any) -> list[FuturesMarketSnapshot]:
     """Rebuild snapshots from the artifact `to_plain` produced.
 
@@ -2095,16 +2124,7 @@ def from_plain(payload: Any) -> list[FuturesMarketSnapshot]:
     rows = _validated_rows(payload)
     if rows is None:
         return []
-    out: list[FuturesMarketSnapshot] = []
-    for market_values, outcome_rows, sport_values in rows:
-        out.append(
-            FuturesMarketSnapshot(
-                market_values,
-                [FuturesOutcomeSnapshot(o) for o in outcome_rows],
-                SportSnapshot(sport_values) if sport_values is not None else None,
-            )
-        )
-    return out
+    return _build_snapshots_from_rows(rows)
 
 
 def is_snapshot_payload(payload: Any) -> bool:
@@ -2148,6 +2168,7 @@ __all__ = [
     "concept_card_leg_count",
     "concept_price_observed_at_iso",
     "to_plain",
+    "try_from_plain",
     "from_plain",
     "is_snapshot_payload",
 ]

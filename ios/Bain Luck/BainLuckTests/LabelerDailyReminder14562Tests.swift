@@ -76,7 +76,7 @@ final class LabelerDailyReminder14562Tests: XCTestCase {
                 minute: 15,
                 locale: Locale(identifier: "en_US_POSIX")
             ),
-            "One reminder at 9:15 AM that opens Today's Labeling."
+            "One reminder at 9:15 AM that opens Labeling."
         )
 
         // Fixed anchor 8:30 AM PT Dec 5 with remaining cards -> Dec 5..11 at 9:15 AM.
@@ -235,7 +235,7 @@ final class LabelerDailyReminder14562Tests: XCTestCase {
                 minute: 45,
                 locale: Locale(identifier: "en_US_POSIX")
             ),
-            "One reminder at 7:45 AM that opens Today's Labeling."
+            "One reminder at 7:45 AM that opens Labeling."
         )
 
         // Other account still starts at 9:15 AM default.
