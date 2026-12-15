@@ -43,9 +43,9 @@ final class DailyGameBoardBlock15642Tests: XCTestCase {
         let controller = DailyGameBoardReportController15010(
             store: store,
             blockedStore: blockedStore
-        ) { _ in
+        ) { _, _ in
             submitCalls += 1
-            return BugReportResponse(status: "ok", id: 1)
+            return DailyGameGuessEntryReportResponse15642(status: "reported", entryId: 1, day: "2026-12-07")
         }
 
         XCTAssertFalse(controller.isEntryHidden(
