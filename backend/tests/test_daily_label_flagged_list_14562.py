@@ -672,7 +672,7 @@ def test_flag_feedback_requires_a_real_original_and_a_newer_capture():
         ("50% chance of rain", "57% chance of rain", True),
         ("Rainfall above 50%", "Rainfall above 51%", True),
         ("At least a 50% chance of rain?", "At least a 51% chance of rain?", True),
-        ("50% chance of rain on May 2", "51% chance of rain on May 3", True),
+        ("50% chance of rain on May 2, 2025", "51% chance of rain on May 3, 2025", True),
         ("50% chance of 2 inches", "51% chance of 3 inches", True),
     ],
 )
