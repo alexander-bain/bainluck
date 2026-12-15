@@ -16,7 +16,16 @@ from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import sessionmaker
 
 from app.main import app
-from app.models.models import Base, BugReport, GuessDailyEdition, GuessGroupEntry, GuessUserGame, RankingGrade, User
+from app.models.models import (
+    Base,
+    BugReport,
+    DurableStateSnapshot,
+    GuessDailyEdition,
+    GuessGroupEntry,
+    GuessUserGame,
+    RankingGrade,
+    User,
+)
 from app.routes import auth as auth_routes
 from app.routes import guess as guess_routes
 from app.services.database import get_db, get_db_rw
@@ -98,6 +107,7 @@ def board_report_env(monkeypatch):
         GuessGroupEntry.__table__,
         GuessUserGame.__table__,
         RankingGrade.__table__,
+        DurableStateSnapshot.__table__,
     }
     for model, _col in auth_routes._ACCOUNT_OWNED_ROWS:
         needed_tables.add(model.__table__)
