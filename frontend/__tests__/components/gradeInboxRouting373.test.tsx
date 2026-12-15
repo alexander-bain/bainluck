@@ -331,7 +331,7 @@ describe("Call 371 item 2 & Call 373 item 2 (#14562) — one inbox at /grade", (
     await flushEffects();
     expect(container.querySelector('[data-testid="label-inbox-searches-row"]')?.textContent).toContain("80 left");
 
-    // Signed-in Firebase user even in non-account mode never sees "Owner / gold reviewer".
+    // Signed-in site user using admin secret still sees "Owner / gold reviewer" and posts its checked state (only mode === "account" hides it).
     mockAuthContextUser = { uid: "u-signed-in", email: "signed@example.com" };
     mockAuthState = {
       secret: "tok-secret",
@@ -341,16 +341,116 @@ describe("Call 371 item 2 & Call 373 item 2 (#14562) — one inbox at /grade", (
       accessLevel: null,
       clearSecret: jest.fn(),
     };
+    const postedBodies: Array<{ expert?: boolean; grader?: string }> = [];
+    global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/admin/ranking/label/batches")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            grader: null,
+            batches: [
+              {
+                batch_id: "b-secret",
+                surface: "label_claim",
+                question_kind: "claim_truth",
+                title: "Secret Batch",
+                short_label: "Short",
+                intro: "Intro",
+                example_count: 0,
+                total_items: 1,
+                completed_count: 0,
+              },
+            ],
+          }),
+        } as Response;
+      }
+      if (url.includes("/api/admin/ranking/label/batch/b-secret")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            batch_id: "b-secret",
+            surface: "label_claim",
+            question_kind: "claim_truth",
+            title: "Secret Batch",
+            short_label: "Short",
+            intro: "Intro",
+            instructions: [],
+            choices: [{ value: "true", label: "True", hint: "Yes" }],
+            examples: [],
+            total_items: 1,
+            already_completed: 0,
+            items: [
+              {
+                item_key: "k1",
+                position: 1,
+                kind: "claim_truth",
+                prompt: "Check",
+                card: {
+                  market_id: 1,
+                  title: "Meadowlark Owls?",
+                  category: "Sports",
+                  date_line: "Jan 1, 2025",
+                  outcomes: ["Yes", "No"],
+                  rules_note: "Rules.",
+                  claim_text: "Owls at 50%.",
+                  what_to_check: ["Verify."],
+                },
+              },
+            ],
+          }),
+        } as Response;
+      }
+      if (url.includes("/api/admin/ranking/label/answers")) {
+        postedBodies.push(JSON.parse(String(init?.body || "{}")));
+        return { ok: true, status: 200, json: async () => ({ status: "ok" }) } as Response;
+      }
+      return { ok: true, status: 200, json: async () => ({ batch_id: "b-secret", total_items: 1, done_count: 1, check_performance: { planted_seen: 0, planted_caught: 0, known_clean_seen: 0, false_alarms: 0, known_total: 0, known_exact_matches: 0 }, peer_overlap_items: 0, peer_matched_items: 0, helper_rows_kept_apart: true, grader_expert: true, grader_pool: "expert_gold", expert_labeler_count: 1, helper_labeler_count: 0 }) } as Response;
+    }) as unknown as typeof fetch;
+
+    const secretContainer = document.createElement("div");
+    document.body.appendChild(secretContainer);
+    const secretRoot = createRoot(secretContainer);
     await act(async () => {
-      root.render(React.createElement(UnifiedLabelPage));
+      secretRoot.render(React.createElement(UnifiedLabelPage));
     });
     await flushEffects();
-    expect(container.textContent).not.toContain("Owner / gold reviewer");
+
+    expect(secretContainer.textContent).toContain("Owner / gold reviewer");
+    const nameEl = secretContainer.querySelector('input[aria-label="Your name"]') as HTMLInputElement;
+    const expertBox = secretContainer.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    expect(expertBox).not.toBeNull();
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(nameEl, "Alex");
+      nameEl.dispatchEvent(new Event("input", { bubbles: true }));
+      expertBox.click();
+    });
+    const startSecret = Array.from(secretContainer.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Start cards"),
+    );
+    await act(async () => {
+      startSecret?.click();
+    });
+    await flushEffects();
+    const trueBtn = Array.from(secretContainer.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("True"),
+    );
+    await act(async () => {
+      trueBtn?.click();
+    });
+    await flushEffects();
+    expect(postedBodies[0]?.expert).toBe(true);
+    expect(postedBodies[0]?.grader).toBe("Alex");
 
     await act(async () => {
       root.unmount();
+      secretRoot.unmount();
     });
     container.remove();
+    secretContainer.remove();
   });
 
   test("done means no row across probes (screens, pair, etc.) and rejected probes do not say Nothing waiting right now", async () => {
@@ -467,5 +567,133 @@ describe("Call 371 item 2 & Call 373 item 2 (#14562) — one inbox at /grade", (
     });
     container.remove();
     containerErr.remove();
+  });
+
+  test("inbox draws once after delayed checks settle or 2s timeout, with zero row movement and late rows excluded", async () => {
+    mockAuthState = {
+      secret: "tok-admin",
+      mode: "account",
+      email: "admin@example.com",
+      displayName: "Devon",
+      accessLevel: "admin",
+      clearSecret: jest.fn(),
+    };
+
+    const jsonRes = (body: unknown, ok = true, status = 200) =>
+      ({ ok, status, json: async () => body }) as unknown as Response;
+
+    let resolveScreens!: (res: Response) => void;
+    let resolveGameNuggets!: (res: Response) => void;
+
+    global.fetch = jest.fn((input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/admin/ranking/label/batches")) {
+        return Promise.resolve(
+          jsonRes({
+            grader: "Devon",
+            batches: [
+              {
+                batch_id: "b-open",
+                surface: "label_claim",
+                question_kind: "claim_truth",
+                title: "Open Batch",
+                short_label: "Short",
+                intro: "Intro",
+                example_count: 0,
+                total_items: 5,
+                completed_count: 0,
+              },
+              {
+                batch_id: "b-done",
+                surface: "label_claim",
+                question_kind: "claim_truth",
+                title: "Finished Batch",
+                short_label: "Short",
+                intro: "Intro",
+                example_count: 0,
+                total_items: 5,
+                completed_count: 5,
+              },
+            ],
+          }),
+        );
+      }
+      if (url.includes("/api/admin/ranking/screens")) {
+        return new Promise<Response>((r) => {
+          resolveScreens = r;
+        });
+      }
+      if (url.includes("/api/admin/ranking/screen-grades")) {
+        return Promise.resolve(
+          jsonRes({ week: "2026-w50", surface: "screens", screens: [{ n: 1, id: "s1", grades: {} }] }),
+        );
+      }
+      if (url.includes("/api/admin/ranking/game-nuggets/deck")) {
+        return new Promise<Response>((r) => {
+          resolveGameNuggets = r;
+        });
+      }
+      return Promise.resolve(jsonRes({}, false, 404));
+    }) as unknown as typeof fetch;
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(React.createElement(UnifiedLabelPage));
+    });
+    await flushEffects();
+
+    // Batch list resolved, but extra probes are still out: must hold initial draw rather than shift later.
+    expect(container.querySelector('[data-testid="label-inbox-waiting"]')).toBeNull();
+    expect(container.textContent).toContain("Loading labeling set");
+
+    // Resolve Screens within the 2s window, leaving Game nuggets still pending past 2s.
+    await act(async () => {
+      resolveScreens(jsonRes({ week: "2026-w50", screens: [{ n: 1, image: "/a.png" }] }));
+      await Promise.resolve();
+    });
+    await flushEffects();
+
+    // Still holding until remaining check finishes or 2s deadline hits.
+    expect(container.querySelector('[data-testid="label-inbox-waiting"]')).toBeNull();
+
+    await act(async () => {
+      jest.advanceTimersByTime(2000);
+    });
+    await flushEffects();
+
+    // Drawn once at 2s: Open Batch + Screens in Waiting, Finished Batch in Finished, and 1 probe timeout warning.
+    const snapshotOrder = Array.from(
+      container.querySelectorAll('[data-testid="label-inbox-waiting"] > *, [data-testid="label-inbox-finished"] > *'),
+    ).map((el) => el.textContent);
+    expect(container.querySelector('[data-testid="label-inbox-other-screens"]')?.textContent).toContain("1 left");
+    expect(container.querySelector('[data-testid="label-inbox-probe-error"]')?.textContent).toContain("Couldn't check 1");
+
+    // Late check resolves after 2s: must NEVER enter the inbox or move any row on this visit.
+    await act(async () => {
+      resolveGameNuggets(
+        jsonRes({
+          slate_id: "s1",
+          surface: "game_nuggets",
+          games_count: 1,
+          games: [{ event_id: 1, nugget_count: 3, graded_count: 0 }],
+          summary: { graded_count: 0 },
+        }),
+      );
+      await Promise.resolve();
+    });
+    await flushEffects();
+
+    expect(container.querySelector('[data-testid="label-inbox-other-game-nuggets"]')).toBeNull();
+    const afterLateOrder = Array.from(
+      container.querySelectorAll('[data-testid="label-inbox-waiting"] > *, [data-testid="label-inbox-finished"] > *'),
+    ).map((el) => el.textContent);
+    expect(afterLateOrder).toEqual(snapshotOrder);
+
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
   });
 });
