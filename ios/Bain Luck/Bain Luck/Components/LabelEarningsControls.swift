@@ -84,8 +84,8 @@ struct LabelEarningsBreakdown: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(detail.checkLine)
             Text(detail.accuracyApplies
-                 ? "Recent fact checks affect the rate. Taste never does."
-                 : "Answers earn the full rate until there are enough fact checks.")
+                 ? "For some cards we already know the answer. How many you get right sets what each answer earns. Your opinions never affect the rate."
+                 : "For some cards we already know the answer. You earn the full rate until you’ve answered enough of those checks.")
                 .font(.footnote).foregroundStyle(DS.textSecondaryReadable)
         }
         VStack(alignment: .leading, spacing: 4) {

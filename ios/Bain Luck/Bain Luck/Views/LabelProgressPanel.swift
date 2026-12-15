@@ -124,6 +124,10 @@ final class LabelProgressModel: ObservableObject {
         sharedEdit = nil
     }
 
+    var trialCounts: LabelReviewProgress.TrialCounts.Values? {
+        owner ? data?.personal.trialCounts?.values : nil
+    }
+
     var sharedPlan: LabelPlanOffer? { activeSession && owner ? data?.planEditor : nil }
 
     func values(for offer: LabelPlanOffer) -> LabelPlan {
@@ -407,7 +411,7 @@ private struct LabelProgressDetails: View {
                     }
                     scoreSection(data.personal)
                     effectsSection(data.personal)
-                    if let counts = data.personal.trialCounts?.values {
+                    if let counts = model.trialCounts {
                         Section("Offline ranking or layout tests") {
                             LabeledContent("Kept for further review", value: counts.kept.formatted())
                             LabeledContent("Discarded after testing", value: counts.discarded.formatted())
@@ -491,7 +495,7 @@ private struct LabelProgressDetails: View {
         } header: {
             Text(local ? "Inbox checks" : "Checks in assigned reviews")
         } footer: {
-            Text("Only facts have a right answer. Repeated choices show how often your preferences matched.")
+            Text("Only facts have a right answer. Giving the same answer twice does not change what you earn.")
         }
     }
 
@@ -501,9 +505,11 @@ private struct LabelProgressDetails: View {
         if let misses = row.facts.misses {
             Text(misses).font(.caption.weight(.medium)).foregroundStyle(DS.textSecondaryReadable)
         }
-        LabeledContent("Preferences matched on repeats", value: row.consistency.score ?? "No repeats yet")
-        LabeledContent("Pending review", value: row.pending.formatted())
-        LabeledContent("On hold", value: row.held.formatted())
+        LabeledContent("Same answer when asked twice", value: row.consistency.score ?? "No repeats yet")
+        if owner {
+            LabeledContent("Answers awaiting review", value: row.pending.formatted())
+            LabeledContent("Answers held out of training", value: row.held.formatted())
+        }
     }
 
     @ViewBuilder
@@ -516,13 +522,13 @@ private struct LabelProgressDetails: View {
         if row.effects.isEmpty {
             Text("No updates on assigned reviews yet.").foregroundStyle(DS.textSecondaryReadable)
         }
-        if let status = row.reviewLine {
+        if owner, let status = row.reviewLine {
             Text(status).font(.subheadline).foregroundStyle(DS.textSecondaryReadable)
         }
         ForEach(Array((row.verified + row.proposed).enumerated()), id: \.offset) { _, effect in
             let confirmed = effect.stage == "verified"
             VStack(alignment: .leading, spacing: 5) {
-                Label(confirmed ? "Verified" : "Proposed",
+                Label(confirmed ? "Tested" : "Suggested",
                       systemImage: confirmed ? "checkmark.seal.fill" : "clock")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(confirmed ? Color.accentColor : DS.textSecondaryReadable)

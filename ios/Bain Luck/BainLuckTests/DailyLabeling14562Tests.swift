@@ -1888,6 +1888,10 @@ final class DailyLabeling14562Tests: XCTestCase {
                 "Card \(item.position) (\(item.itemKey)) prompt/question resolved blank"
             )
             let choices = detail.effectiveChoices(for: item)
+            XCTAssertEqual(vm.activeChoices, choices)
+            for stale in detail.choices where !choices.contains(where: { $0.value == stale.value }) {
+                XCTAssertFalse(vm.canSubmit(stale))
+            }
             XCTAssertFalse(choices.isEmpty, "Card \(item.position) (\(item.itemKey)) resolved empty choices")
             for choice in choices {
                 XCTAssertNotNil(

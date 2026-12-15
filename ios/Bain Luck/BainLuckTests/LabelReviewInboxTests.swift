@@ -424,6 +424,16 @@ final class LabelReviewInboxTests: XCTestCase {
         return try decoded(["personal": row, "helpers": [row]])
     }
 
+    func testOnlyAnOwnerCanDisplayOfflineCountsEvenIfIncludedInTheResponse() async throws {
+        let report = try trialReport(["kept": 1, "discarded": 2, "waiting": 0, "excluded": 3])
+        for owner in [false, true] {
+            let model = LabelProgressModel(owner: owner, read: { report })
+            await model.refresh()
+            XCTAssertEqual(model.trialCounts != nil, owner)
+            XCTAssertEqual(model.data?.personal.facts.correct, report.personal.facts.correct)
+        }
+    }
+
     func testOfflineCountsSurvivePersonalProjectionWithoutHelpers() async throws {
         let report = try trialReport(["kept": 1, "discarded": 2, "waiting": 0, "excluded": 3])
         let model = LabelProgressModel(localRead: { report })

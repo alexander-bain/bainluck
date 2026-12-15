@@ -180,8 +180,9 @@ final class DailyLabelingViewModel14562: ObservableObject {
     func canSubmit(_ choice: LabelChoiceSpec14562) -> Bool {
         guard !isSubmitting, !isLoading, currentItem?.hasCardWords == true,
               selectedBatchId == detail?.batchId else { return false }
-        guard isInbox else { return true }
-        guard activeChoices.contains(where: { $0.value == choice.value }) else { return false }
+        if isInbox || currentItem?.choices?.isEmpty == false {
+            guard activeChoices.contains(where: { $0.value == choice.value }) else { return false }
+        }
         if isSearchTask {
             guard hasLocalSearch else { return false }
             if choice.value == "skip" { return true }
