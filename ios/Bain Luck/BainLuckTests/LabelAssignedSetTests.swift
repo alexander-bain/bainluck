@@ -340,15 +340,98 @@ final class LabelAssignedSetTests: XCTestCase {
         await model.answer(.nothingFits, key: "a", owner: true)
         XCTAssertEqual(writes, 1)
         XCTAssertEqual(model.remaining, 1)
-        XCTAssertNil(model.completedTotal)
+        XCTAssertNil(model.answeredAtEnd)
         await model.answer(.nothingFits, key: "b", owner: true)
         XCTAssertEqual(writes, 2)
         XCTAssertEqual(model.remaining, 0)
         XCTAssertEqual(model.inboxCount, 0)
-        XCTAssertEqual(model.completedTotal, deck.total)
+        XCTAssertEqual(model.answeredAtEnd, deck.total)
         XCTAssertNil(model.current)
         DailyLabelingStore14562.shared.reset()
-        XCTAssertNil(model.completedTotal)
+        XCTAssertNil(model.answeredAtEnd)
+    }
+
+    func testUnreadableSearchHoldsItsWholeChoiceListButNotOtherSearches() async throws {
+        let source = try makeDeck()
+        let valid = source.items[0]
+        let empty = source.items[1]
+        let missing = OwnerSearchSet.Card(cardId: "missing", kind: "market", title: "<hidden>",
+                                          subtitle: nil, category: nil, outcomes: nil)
+        let blank = OwnerSearchSet.Item(itemKey: "blank", query: "   ", cards: [])
+        let mixed = OwnerSearchSet.Item(itemKey: "mixed", query: "Ferry times", cards: valid.cards + [missing])
+        let hidden = OwnerSearchSet.Item(itemKey: "hidden", query: "Ferry service", cards: [missing])
+        let deck = OwnerSearchSet(total: 6, graded: 1, passDayPt: nil, items: [blank, valid, mixed, empty, hidden])
+        var sent: [String] = []
+        let model = OwnerSearchReview(read: { deck }, write: { grade in
+            sent.append(grade.itemKey)
+            return .init(ok: true, itemKey: grade.itemKey, answer: grade.answer, chosenCardId: grade.chosenCardId)
+        })
+        await model.load(owner: true)
+        XCTAssertFalse(model.needsRefresh)
+        XCTAssertEqual(model.inboxCount, 2)
+        XCTAssertEqual(model.held, 3)
+        XCTAssertEqual(model.countLine, "2 left · 3 on hold")
+        XCTAssertEqual(model.current?.itemKey, valid.itemKey)
+        for item in [blank, mixed, hidden] {
+            XCTAssertNil(OwnerSearchGrade(item: item, answer: .nothingFits))
+            XCTAssertNil(OwnerSearchGrade(item: item, answer: .unclear))
+            await model.answer(.nothingFits, key: item.itemKey, owner: true)
+        }
+        XCTAssertNil(OwnerSearchGrade(item: mixed, answer: .pick, cardId: valid.cards[0].cardId))
+        await model.answer(.pick, key: valid.itemKey, cardId: valid.cards[0].cardId, owner: true)
+        XCTAssertEqual(model.current?.itemKey, empty.itemKey)
+        XCTAssertTrue(try XCTUnwrap(model.current).cards.isEmpty)
+        await model.answer(.nothingFits, key: empty.itemKey, owner: true)
+        XCTAssertEqual(sent, [valid.itemKey, empty.itemKey])
+        XCTAssertEqual(model.answeredAtEnd, 3)
+        XCTAssertEqual(model.countLine, "3 answered · 3 on hold")
+        XCTAssertEqual(model.inboxCount, 0)
+        XCTAssertNil(model.current)
+    }
+
+    func testAllSearchesHeldStayOutOfFinishedAndNeverSendGrades() async throws {
+        let blank = OwnerSearchSet.Item(itemKey: "held", query: "<missing>", cards: [])
+        let deck = OwnerSearchSet(total: 1, graded: 0, passDayPt: nil, items: [blank])
+        let model = OwnerSearchReview(read: { deck }, write: { _ in
+            XCTFail("Unreadable searches cannot be graded.")
+            throw URLError(.unsupportedURL)
+        })
+        await model.load(owner: true)
+        XCTAssertFalse(model.needsRefresh)
+        XCTAssertNil(model.current)
+        XCTAssertFalse(deck.needsGuide(for: 1))
+        XCTAssertEqual(model.inboxCount, 0)
+        XCTAssertEqual(model.answeredAtEnd, 0)
+        XCTAssertEqual(model.countLine, "0 answered · 1 on hold")
+        await model.answer(.nothingFits, key: blank.itemKey, owner: true)
+        let rows = LabelInboxRows(batches: [], selectedId: nil, searchesLeft: model.inboxCount,
+                                  searchesHeld: model.held, open: { _ in }) {
+            LabelSetRow(title: "Searches", purpose: "Choose the first result.", count: model.countLine, selected: false)
+        }
+        XCTAssertTrue(rows.onlyHeldSearches)
+        XCTAssertFalse(rows.hasWaiting)
+        try Self.capture("search-held") {
+            rows
+            OwnerSearchFinish(answered: 0, held: 1, nextSet: nil) {}
+        }
+    }
+
+    func testStructuralErrorsCannotHideBehindMissingSearchWords() async throws {
+        let valid = try makeDeck().items[0]
+        let duplicate = OwnerSearchSet.Item(itemKey: valid.itemKey, query: "", cards: [])
+        let missingID = OwnerSearchSet.Card(cardId: " ", kind: "market", title: "",
+                                           subtitle: nil, category: nil, outcomes: nil)
+        for bad in [duplicate, .init(itemKey: "", query: "", cards: []),
+                    .init(itemKey: "other", query: "", cards: [missingID]),
+                    .init(itemKey: "other", query: "", cards: valid.cards + valid.cards)] {
+            let deck = OwnerSearchSet(total: 2, graded: 0, passDayPt: nil, items: [valid, bad])
+            let model = OwnerSearchReview(read: { deck })
+            await model.load(owner: true)
+            XCTAssertTrue(model.needsRefresh)
+            XCTAssertNil(model.batch)
+        }
+        XCTAssertFalse(OwnerSearchSet(total: 3, graded: 0, passDayPt: nil, items: [valid]).hasValidStructure)
+        XCTAssertFalse(OwnerSearchSet(total: 1, graded: 2, passDayPt: nil, items: []).hasValidStructure)
     }
 
     func testUnconfirmedSearchWriteRequiresReadBeforeAnyRetry() async throws {
@@ -375,7 +458,7 @@ final class LabelAssignedSetTests: XCTestCase {
     func testInvalidOrLateDeckIsNeverDisplayed() async throws {
         let deck = try makeDeck()
         let duplicate = OwnerSearchSet(total: 2, graded: 0, passDayPt: nil, items: [deck.items[0], deck.items[0]])
-        XCTAssertFalse(duplicate.valid)
+        XCTAssertFalse(duplicate.hasValidStructure)
         let model = OwnerSearchReview(read: {
             DailyLabelingStore14562.shared.reset()
             return deck
@@ -481,13 +564,13 @@ final class LabelAssignedSetTests: XCTestCase {
             LabelInboxRows(batches: [daily], selectedId: daily.id, searchesLeft: nil, open: { _ in }) { EmptyView() }
         }
         try Self.capture("search-guide") {
-            OwnerSearchGuide(total: 3, remaining: 2) {}
+            OwnerSearchGuide(total: 3, countLine: "2 left") {}
         }
         try Self.capture("search-finish") {
-            OwnerSearchFinish(total: 3, nextSet: "Assigned reviews") {}
+            OwnerSearchFinish(answered: 3, held: 0, nextSet: "Assigned reviews") {}
         }
         try Self.capture("search-after") {
-            OwnerSearchCard(item: Self.exampleItem, remaining: 2, day: LabelDisplay.calendarDay("2000-02-29")) { _, _ in }
+            OwnerSearchCard(item: Self.exampleItem, countLine: "2 left", day: LabelDisplay.calendarDay("2000-02-29")) { _, _ in }
         }
     }
 

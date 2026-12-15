@@ -879,7 +879,8 @@ private struct DailyLabelingSession: View {
 
     private var reviewRows: some View {
         LabelInboxRows(batches: vm.batches, selectedId: vm.selectedBatchId,
-                       searchesLeft: showsSearches ? ownerSearch.inboxCount : nil, open: openSet) {
+                       searchesLeft: showsSearches ? ownerSearch.inboxCount : nil,
+                       searchesHeld: showsSearches ? ownerSearch.held : 0, open: openSet) {
             if showsSearches {
                 let next = vm.batches.first { $0.batchId == vm.selectedBatchId && $0.remainingCount > 0 }
                     ?? vm.batches.first { $0.remainingCount > 0 }
