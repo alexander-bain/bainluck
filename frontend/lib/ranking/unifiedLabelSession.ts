@@ -133,6 +133,22 @@ export interface CheckScoreSummary {
   accuracy_pct: number | null;
 }
 
+function validChecks(score: CheckScoreSummary, answers: number) {
+  const { checks_correct: right, checks_total: checked } = score;
+  return Number.isSafeInteger(right) && Number.isSafeInteger(checked) &&
+    right >= 0 && right <= checked && checked <= answers;
+}
+
+// Ordinary sets have no skip breakdown. Show their own check score, without
+// counting preference votes or mixing these checks into assigned reviews.
+export function inboxBreakdown(row: UnifiedBatchSummaryOption): string | null {
+  const { completed_count: completed, total_items: total, check_score: score } = row;
+  if (!Number.isSafeInteger(completed) || !Number.isSafeInteger(total) || completed <= 0) return null;
+  if (row.batch_id.startsWith("label-cu-")) return assignedBreakdown(row, completed, total);
+  if (!score || completed !== total || !validChecks(score, completed) || !score.checks_total) return null;
+  return `${score.checks_correct} of ${score.checks_total} checks right`;
+}
+
 // One completion can be an answer or a skip. Only answered facts have a score.
 export function assignedBreakdown(
   row: Pick<UnifiedBatchSummaryOption, "answered_count" | "skipped_count" | "check_score">,
@@ -145,8 +161,7 @@ export function assignedBreakdown(
   const parts = [`${answers} answered`, `${skips} skipped`];
   if (score != null) {
     const { checks_correct: right, checks_total: checked } = score;
-    if (!Number.isSafeInteger(right) || !Number.isSafeInteger(checked) ||
-        right < 0 || right > checked || checked > answers || completed !== total) return null;
+    if (!validChecks(score, answers) || completed !== total) return null;
     if (checked > 0) parts.push(`${right} of ${checked} checks right`);
   }
   return parts.join(" · ");
