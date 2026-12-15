@@ -8,6 +8,8 @@ import re
 from pathlib import Path
 
 import pytest
+from alembic.operations import Operations
+from alembic.runtime.migration import MigrationContext
 from sqlalchemy import CheckConstraint, create_engine, text
 
 from app.models.models import RankingGrade
@@ -16,9 +18,14 @@ from app.utils.label_flagged_list import _ANSWER_ALIASES, normalize_triage_flag_
 from app.utils.ranking_eval import grading_sheet
 from app.utils.sibling_family_exam import GROUPING_GRADE_TO_EXAM_BUCKET, normalize_exam_human_grade
 from app.utils.unified_labeling import (
+    DB_TO_DISCOVER_SINGLE_ANSWER,
+    DB_TO_TRIAGE_ANSWER,
     _ANSWER_REVIEW_PRIORITY,
+    _DISCOVER_SINGLE_TO_DB,
+    _TRIAGE_TO_DB,
     compute_owner_agreement,
     decode_label_grade,
+    encode_label_grade,
 )
 
 REPO_BACKEND = Path(__file__).resolve().parents[1]
@@ -57,6 +64,10 @@ def _assert_every_reader_knows(grade_values: set[str]) -> None:
         "ranking_eval.grading_sheet.grades_allowed": set(
             grading_sheet({"candidates": [], "served_order": []})["grades_allowed"]
         ),
+        "unified_labeling._TRIAGE_TO_DB": set(_TRIAGE_TO_DB.values()),
+        "unified_labeling.DB_TO_TRIAGE_ANSWER": set(DB_TO_TRIAGE_ANSWER),
+        "unified_labeling._DISCOVER_SINGLE_TO_DB": set(_DISCOVER_SINGLE_TO_DB.values()),
+        "unified_labeling.DB_TO_DISCOVER_SINGLE_ANSWER": set(DB_TO_DISCOVER_SINGLE_ANSWER),
         "unified_labeling._ANSWER_REVIEW_PRIORITY": set(_ANSWER_REVIEW_PRIORITY),
         "label_flagged_list._ANSWER_ALIASES": set(_ANSWER_ALIASES),
         "sibling_family_exam.GROUPING_GRADE_TO_EXAM_BUCKET": set(GROUPING_GRADE_TO_EXAM_BUCKET),
@@ -87,7 +98,9 @@ def test_ck_ranking_grades_accepts_dull_and_every_reader_knows_all_values():
 
 
 def test_dull_round_trips_through_readers():
+    assert encode_label_grade("label_triage", "dull") == "dull"
     assert decode_label_grade("label_triage", "dull") == "dull"
+    assert encode_label_grade("label_outside_100", "dull") == "dull"
     assert decode_label_grade("label_outside_100", "dull") == "dull"
 
     class _Row:
@@ -139,7 +152,7 @@ def test_migration_811a_widens_ck_ranking_grades_grade_in_sqlite():
                 ")"
             )
         )
-        # Before migration: 'dull' is rejected by ck_ranking_grades_grade.
+        # Before upgrade: 'dull' is rejected by ck_ranking_grades_grade.
         with pytest.raises(Exception):
             conn.execute(
                 text(
@@ -147,4 +160,30 @@ def test_migration_811a_widens_ck_ranking_grades_grade_in_sqlite():
                     "VALUES (1, 's1', 'label_triage', 'g1', 1, 1, 'k1', 'dull')"
                 )
             )
+
+        ctx = MigrationContext.configure(conn)
+        orig_op = mod.op
+        mod.op = Operations(ctx)
+        try:
+            mod.upgrade()
+            conn.execute(
+                text(
+                    "INSERT INTO ranking_grades (id, slate_id, surface, grader, expert, position, item_key, grade) "
+                    "VALUES (1, 's1', 'label_triage', 'g1', 1, 1, 'k1', 'dull')"
+                )
+            )
+            inserted = conn.execute(text("SELECT grade FROM ranking_grades WHERE id = 1")).scalar_one()
+            assert inserted == "dull"
+
+            conn.execute(text("DELETE FROM ranking_grades WHERE id = 1"))
+            mod.downgrade()
+            with pytest.raises(Exception):
+                conn.execute(
+                    text(
+                        "INSERT INTO ranking_grades (id, slate_id, surface, grader, expert, position, item_key, grade) "
+                        "VALUES (2, 's1', 'label_triage', 'g1', 1, 1, 'k2', 'dull')"
+                    )
+                )
+        finally:
+            mod.op = orig_op
     engine.dispose()
