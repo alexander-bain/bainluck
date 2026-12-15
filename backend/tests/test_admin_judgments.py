@@ -1503,7 +1503,7 @@ def test_call377_item4_non_owner_account_ignores_supplied_owner_name_and_uses_he
             if getattr(obj, "id", None) is None:
                 obj.id = 901 + len(self.added)
             if getattr(obj, "created_at", None) is None:
-                obj.created_at = datetime(2026, 12, 15, 14, 0, tzinfo=timezone.utc)
+                obj.created_at = datetime(2025, 1, 15, 14, 0, tzinfo=timezone.utc)
             self.added.append(obj)
 
         async def commit(self):
