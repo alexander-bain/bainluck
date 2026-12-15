@@ -531,6 +531,13 @@ export interface EventDetailResponse extends Event {
    * Absent/malformed: no claim. See `lib/foldRevision.ts`.
    */
   blend_fold_revision?: Record<string, number> | null;
+  /**
+   * #14341 Call 365: computed on `GET /api/events/{id}` — whether the event (or
+   * its absorbed twins) holds any stored odds, win-probability, or ESPN row.
+   * When `false` on a begun event, the chart card is suppressed from first paint
+   * rather than mounting a 642 pt loading box only to delete it after fetch.
+   */
+  has_price_history?: boolean;
   bookmaker_odds?: BookmakerOddsDetail[];
   ei?: EIData;
   /** @deprecated Use `ei` instead */

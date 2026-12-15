@@ -138,6 +138,16 @@ struct DailyGameGroupBoardCard12619: View {
                 .stroke(DS.border, lineWidth: 1)
         )
         .accessibilityIdentifier("dailyGame12619.groupBoard")
+        .onChange(of: reportController.lastReportSuccess15642) { _, event in
+            guard let event,
+                  case .loaded(let board) = vm.state,
+                  board.day == event.day else {
+                return
+            }
+            Task {
+                await vm.load(groupCode: groupCode, day: day)
+            }
+        }
     }
 
     private static func updatedTimeText(_ date: Date) -> String {
