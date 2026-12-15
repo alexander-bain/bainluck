@@ -281,6 +281,7 @@ test("inbox blocks typed text and notes, excludes blur, resets the timer and ref
   expect(batchesPath()).toBe("/api/admin/ranking/label/batches");
   expect(host.textContent).not.toContain("Review 0 practice");
   await click("Start labeling");
+  if (host.querySelector('[data-testid="label-pre-card-guide"]')) await click("Start cards");
   expect(host.textContent).not.toContain("typed");
   expect(host.querySelector("input")).toBeNull();
   await press("2");
@@ -323,6 +324,7 @@ test("a change of account immediately drops the open card and draft, even for th
   });
   await act(async () => root.render(<LabelPage />));
   await click("Continue");
+  await click("Start cards");
   const draft = enter("draft the next account must never see");
   expect(draft.isConnected).toBe(true);
   mockUid = "second";
@@ -355,6 +357,7 @@ test("an assigned set must be the one the signed-in reviewer opened", async () =
   accountAssignment({ ...batch, batch_id: "label-cu-other" });
   await act(async () => root.render(<LabelPage />));
   await click("Start labeling");
+  if (host.querySelector('[data-testid="label-pre-card-guide"]')) await click("Start cards");
   expect(host.textContent).toContain("Could not verify this");
   expect(host.textContent).not.toContain(typing.prompt);
   await press("1");
@@ -365,6 +368,7 @@ test("a signed-in reviewer advances only on a matching receipt, including a skip
   accountAssignment();
   await act(async () => root.render(<LabelPage />));
   await click("Start labeling");
+  if (host.querySelector('[data-testid="label-pre-card-guide"]')) await click("Start cards");
   const reply = { ...previewRow, status: "ok", answer: "skip" };
   for (const invalid of [null, {}, { status: "saved" }, { batch_id: "other" },
     { position: 2 }, { item_key: "other" }, { answer: "keep" }]) {
@@ -402,10 +406,12 @@ test.each(["success", "error"])("a late summary %s cannot change a newly opened 
   write.mockResolvedValueOnce(saved("skip"));
   await act(async () => root.render(<LabelPage />));
   await click("Start labeling");
+  if (host.querySelector('[data-testid="label-pre-card-guide"]')) await click("Start cards");
   await press("1");
-  await click("Back to inbox");
+  await click("Back to Labeling");
   await click(next.title);
   await click("Start labeling");
+  if (host.querySelector('[data-testid="label-pre-card-guide"]')) await click("Start cards");
   expect(host.textContent).toContain("Card 1 of 3");
   await act(async () => release());
   expect(host.textContent).not.toMatch(/1 of 1 right|Earlier set unavailable|Could not load batch summary/);
@@ -439,10 +445,12 @@ test.each([
     write.mockResolvedValueOnce(saved("skip"));
     await act(async () => root.render(<LabelPage />));
     await click("Start labeling");
+    if (host.querySelector('[data-testid="label-pre-card-guide"]')) await click("Start cards");
     await press("1");
     expect(host.textContent).toContain("0 answered · 1 skipped");
     const shortcut = host.querySelector('a[href="/grade/search"]');
     expect(Boolean(shortcut)).toBe(expected);
+    if (waiting) expect(host.querySelector('[data-testid="label-summary-next-waiting"]')?.textContent).toContain(extra.title);
     if (expected) expect(shortcut?.textContent).toContain("Searches (2 left)");
     if (access !== "owner") expect(read.mock.calls.some(([path]) => path === searches)).toBe(false);
   });
@@ -485,6 +493,7 @@ async function startSearch(session: typeof local | null = local) {
   await act(async () => root.render(localPage(session)));
   if (session) expect(host.textContent).not.toContain("Other batch");
   await click("Start labeling");
+  if (host.querySelector('[data-testid="label-pre-card-guide"]')) await click("Start cards");
 }
 
 test.each([
@@ -683,6 +692,7 @@ async function startPlayed(day: string, session: typeof local | null) {
   });
   await act(async () => root.render(localPage(session)));
   await click("Start labeling");
+  if (host.querySelector('[data-testid="label-pre-card-guide"]')) await click("Start cards");
 }
 
 test.each(["Great", "Good", "Meh", "Bad", "Skip"])("played card saves %s once on loopback", async (label) => {
@@ -994,6 +1004,7 @@ test("Dull is submitted as a distinct collection choice and Skip stays separate"
   write.mockResolvedValue(saved("dull"));
   await act(async () => root.render(<LabelPage />));
   await click("Start labeling");
+  if (host.querySelector('[data-testid="label-pre-card-guide"]')) await click("Start cards");
   expect(button("skip").className).toContain("col-span-2");
   await click("dull");
   expect(JSON.parse(write.mock.calls[0][2].body)).toMatchObject({ answer: "dull", note: null });
@@ -1246,10 +1257,52 @@ test.each([
   });
   await act(async () => root.render(<LabelPage />));
   await click("Start labeling");
+  if (host.querySelector('[data-testid="label-pre-card-guide"]')) await click("Start cards");
   await press("1");
   expect(write).not.toHaveBeenCalled();
   expect(host.textContent).toContain("This card is missing its wording");
   expect(host.textContent).not.toContain("<empty>");
   await click("Back to inbox");
   expect(host.textContent).toContain(meta.title);
+});
+
+test.each([
+  { query: "<empty>", titles: [], held: true },
+  { query: "When is <missing> due?", titles: [], held: true },
+  { query: "Harbor arrival", titles: ["Arrival of <missing>"], held: true },
+  { query: "Harbor arrival", titles: ["<skipped>"], held: true },
+  { query: "Harbor arrival", titles: ["Mist forecast", "<skipped>"], held: false },
+  { query: "Harbor arrival", titles: [], held: false },
+])("withheld searches do not count as waiting or answered %#", async ({ query, titles, held }) => {
+  mockAccess = "owner";
+  mockSession = "signed-in-fixture";
+  const current = { ...meta, total_items: 1 };
+  const items = [
+    { item_key: "one", query: "<empty>", cards: [] },
+    { item_key: "two", query, cards: titles.map((title, id) => ({ title, id, card_id: String(id), kind: "market" })) },
+  ];
+  read.mockImplementation(async (path: string) => {
+    if (path === "/api/admin/ranking/search-eval") return { total: 3, graded: 1, items };
+    if (path === batchesPath(true)) return { batches: [current] };
+    if (path.includes("/batch/")) return { ...batch, ...current, items: batch.items.slice(0, 1) };
+    if (path.includes("/summary")) return { ...current, done_count: 1, answered_count: 0, skipped_count: 1 };
+    if (path.endsWith("/progress")) return { personal: review, helpers: [] };
+    return {};
+  });
+  write.mockResolvedValueOnce(saved("skip"));
+  await act(async () => root.render(<LabelPage />));
+  const row = host.querySelector('[data-testid="label-inbox-searches-row"]');
+  expect(row?.textContent).toContain(held ? "2 on hold" : "1 on hold");
+  expect(row?.textContent).not.toContain("Done");
+  expect(row?.closest('[data-testid="label-inbox-finished"]')).toBeNull();
+  if (held) expect(row?.textContent).not.toContain("left");
+  else expect(row?.textContent).toContain("1 left");
+  expect(host.textContent).not.toContain("Harbor arrival");
+  await click("Start labeling");
+  if (host.querySelector('[data-testid="label-pre-card-guide"]')) await click("Start cards");
+  await press("1");
+  expect(host.textContent).toContain("0 answered · 1 skipped");
+  if (held) expect(host.querySelector('a[href="/grade/search"]')).toBeNull();
+  else expect(host.textContent).toContain("Searches (1 left)");
+  expect(write).toHaveBeenCalledTimes(1);
 });

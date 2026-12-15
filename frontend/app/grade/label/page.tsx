@@ -14,6 +14,7 @@ import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthPro
 import UnifiedLabelCard from "@/components/admin/UnifiedLabelCard";
 import PlayedCardTask, { isPlayedCard, pastPlay } from "@/components/admin/PlayedCardTask";
 import SearchLabelTask, { type SearchPreview } from "@/components/admin/SearchLabelTask";
+import { sanitizeSearchEvalItems, type SearchEvalBatchResponse } from "@/lib/searchEval";
 import LabelProgress, { FlagUpdates, LocalLabelProgress } from "@/components/admin/LabelProgress";
 import { useVisibleLabelTime } from "@/lib/ranking/useVisibleLabelTime";
 import { useLocalInbox, type LocalInbox } from "@/lib/ranking/localSearchLabel";
@@ -150,6 +151,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const [searchEvalCounts, setSearchEvalCounts] = useState<{
     total: number;
     graded: number;
+    held: number;
   } | null>(null);
   const [searchEvalSettled, setSearchEvalSettled] = useState(
     () => !(accessLevel === "owner" && Boolean(secret)),
@@ -245,7 +247,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       setSearchEvalSettled(true);
     }, OTHER_GRADING_PROBE_TIMEOUT_MS);
 
-    adminFetchJSON<{ total: number; graded: number }>(
+    adminFetchJSON<SearchEvalBatchResponse>(
       "/api/admin/ranking/search-eval",
       secret,
     )
@@ -259,7 +261,12 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           Number.isSafeInteger(res.graded) &&
           res.graded >= 0 && res.graded <= res.total
         ) {
-          setSearchEvalCounts({ total: res.total, graded: res.graded });
+          // Reuse the Search screen's filter. A real zero-result search is still gradable.
+          const { items, refusedQueryCount } = sanitizeSearchEvalItems(res.items);
+          const held = refusedQueryCount + items.filter(
+            (item) => !item.cards.length && (item.refusedCardCount ?? 0) > 0,
+          ).length;
+          setSearchEvalCounts({ total: res.total, graded: res.graded, held });
         } else {
           setSearchEvalCounts(null);
         }
@@ -604,6 +611,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     );
   }
 
+  const searchHeld = accessLevel === "owner" ? searchEvalCounts?.held ?? 0 : 0;
+  const searchRemaining = accessLevel === "owner" && searchEvalCounts
+    ? Math.max(0, searchEvalCounts.total - searchEvalCounts.graded - searchHeld)
+    : null;
   if (stage === "intro") {
     const waitingBatches = batches.filter(
       (b) => b.total_items === 0 || b.total_items - b.completed_count > 0,
@@ -611,12 +622,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     const finishedBatches = batches.filter(
       (b) => b.total_items > 0 && b.total_items - b.completed_count <= 0,
     );
-    const searchRemaining =
-      accessLevel === "owner" && searchEvalCounts !== null && searchEvalCounts.total > 0
-        ? Math.max(0, searchEvalCounts.total - searchEvalCounts.graded)
-        : null;
     const hasWaitingSearches = searchRemaining !== null && searchRemaining > 0;
-    const hasFinishedSearches = searchRemaining !== null && searchRemaining === 0;
+    const hasFinishedSearches = searchRemaining === 0 && !searchHeld;
     const hasAnyWaiting =
       waitingBatches.length > 0 || hasWaitingSearches || otherGradingRows.length > 0;
     const hasAnyFinished = finishedBatches.length > 0 || hasFinishedSearches;
@@ -665,6 +672,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         </div>
         <p className="mt-1 text-xs text-text-secondary-strong">
           First result for real searches
+          {searchHeld > 0 && <span className="block">{searchHeld} on hold because wording is missing.</span>}
         </p>
       </Link>
     );
@@ -799,6 +807,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             })()}
           </div>
 
+          {searchRemaining === 0 && searchHeld > 0 && (
+            <p role="status" data-testid="label-inbox-searches-row" className="mt-3 text-sm text-text-secondary-strong">
+              Searches · {searchHeld} on hold because wording is missing.
+            </p>
+          )}
           {hasAnyFinished && (
             <>
               <p className="mt-5 text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
@@ -904,7 +917,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           </p>
 
           <div className="mt-4 space-y-2" data-testid="label-guide-choices">
-            {batchDetail.choices.map((c) => (
+            {(inInbox ? (batchDetail.items[itemIdx]?.choices ?? []).filter(c => c.value !== "typed") : batchDetail.choices).map((c) => (
               <div
                 key={c.value}
                 className="rounded-lg border border-surface-border bg-surface-deep px-3 py-2.5"
@@ -1163,6 +1176,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               {typing ? "What would you type in Search?" : "Optional note"}
               <input
                 key={item.item_key}
+                aria-label={typing ? "What would you type in Search?" : "Optional note"}
                 className="mt-1 min-h-11 w-full rounded-lg border border-surface-border bg-surface-card px-3 py-2 text-base font-normal text-text-primary"
                 placeholder={typing ? "Use your own words" : "What looks wrong?"}
                 value={note}
@@ -1213,8 +1227,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const usedForText =
     (summary?.used_for || batchDetail?.used_for || selectedBatchMeta?.used_for || "").trim() ||
     "What this set is used for is not listed yet; your answers are saved with this set.";
-  const searchesNext = accessLevel === "owner" && !nextWaitingBatch && secret && searchEvalCounts
-    ? searchEvalCounts.total - searchEvalCounts.graded : 0;
+  const searchesNext = !nextWaitingBatch && secret ? searchRemaining ?? 0 : 0;
 
   return (
     <Shell>
