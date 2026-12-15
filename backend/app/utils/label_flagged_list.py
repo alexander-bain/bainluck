@@ -12,9 +12,19 @@ import re
 from datetime import datetime
 from typing import Any, Iterable, Mapping
 
-from app.utils.daily_label_set import feed_candidate_to_triage_card
+from app.utils.daily_label_set import (
+    feed_candidate_to_triage_card,
+    item_matches_allowed_categories,
+)
 
 _NUMBER_RE = re.compile(r"[+-]?\d+(?:\.\d+)?\s*%?")
+
+# Only a leading quote of the displayed chance can move without an edit.
+# Keep every threshold, date and other part of the title in the comparison.
+_TITLE_CHANCE = re.compile(
+    r"^(?:an? )?(100|[0-9]{1,2})(?:%| percent) (?:chance|probability) (?:of|that)\b",
+    re.IGNORECASE,
+)
 
 _ANSWER_ALIASES: dict[str, str] = {
     "drop": "drop",
@@ -401,6 +411,43 @@ def format_daily_flagged_issue_markdown(
     return "\n".join(lines)
 
 
+def _only_chance_moved(before: Mapping[str, Any], after: Mapping[str, Any]) -> bool:
+    prior, *old_fields = _card_snapshot(before)
+    current, *new_fields = _card_snapshot(after)
+    old, new = _TITLE_CHANCE.match(prior), _TITLE_CHANCE.match(current)
+    if not old or not new or old_fields != new_fields:
+        return False
+    if (
+        prior[: old.start(1)] != current[: new.start(1)]
+        or prior[old.end(1) :] != current[new.end(1) :]
+    ):
+        return False
+    # Match the same row on both slates. Quoting a different outcome is an edit.
+    return any(
+        isinstance(a, Mapping)
+        and isinstance(b, Mapping)
+        and a.get("percent") == int(old[1])
+        and b.get("percent") == int(new[1])
+        for a, b in zip(
+            before.get("preview_rows") or (), after.get("preview_rows") or ()
+        )
+    )
+
+
+def _feedback_title(
+    card: Mapping[str, Any] | None, allowed_categories: tuple[str, ...]
+) -> str | None:
+    if not card or not item_matches_allowed_categories(
+        {"card": card}, allowed_categories
+    ):
+        return None
+    value = card.get("title")
+    title = " ".join(value.split()) if isinstance(value, str) else ""
+    if not title or re.fullmatch(r"(?:<[^<>]*>\s*)+", title):
+        return None
+    return title
+
+
 def count_helper_resolved_flags(
     helper_daily_grades_by_day: Mapping[str, Iterable[Mapping[str, Any]]],
     slates_by_day: Mapping[str, Mapping[str, Any] | None],
@@ -408,14 +455,21 @@ def count_helper_resolved_flags(
     *,
     latest_day: str,
     check_keys: Iterable[str] = (),
+    grader: str | None = None,
+    allowed_categories: Iterable[str] | None = None,
 ) -> dict[str, Any]:
-    """Count unique real cards a helper flagged that were fixed or left Discover."""
+    """Compare the last flag on each card with a newer Discover snapshot.
+
+    Only an explicit grader can receive titles from the flagged day’s slate.
+    The comparison cannot establish the reason for a change.
+    """
     if not isinstance(latest_slate, Mapping) or not helper_daily_grades_by_day:
         return {
             "resolved_count": 0,
             "fixed_count": 0,
             "removed_count": 0,
             "banner_message": None,
+            "flagged_changes": [],
         }
 
     check_key_set = {str(k) for k in check_keys}
@@ -427,7 +481,8 @@ def count_helper_resolved_flags(
     }
     latest_ts = _parse_captured_at(latest_slate)
 
-    latest_flag_by_key: dict[str, tuple[str, Mapping[str, Any] | None]] = {}
+    allowed = tuple(allowed_categories or ())
+    latest_flag_by_key: dict[str, tuple[str, str, dict[str, Any] | None]] = {}
     for day_str in sorted(helper_daily_grades_by_day.keys()):
         flagged_slate = slates_by_day.get(day_str)
         flagged_ts = _parse_captured_at(flagged_slate)
@@ -435,36 +490,64 @@ def count_helper_resolved_flags(
         is_older_ts = bool(flagged_ts and latest_ts and latest_ts > flagged_ts)
         if not (is_older_day or is_older_ts):
             continue
+        flagged_cands = _slate_candidate_map(flagged_slate)
         for entry in helper_daily_grades_by_day.get(day_str) or ():
             if not isinstance(entry, Mapping):
+                continue
+            if grader is not None and (not grader or entry.get("grader") != grader):
                 continue
             item_key = str(entry.get("item_key") or "").strip()
             if not item_key or _is_check_item_key(item_key, check_key_set):
                 continue
+            # The legacy owner report treats skip as drop. Skipping a card
+            # isn't a personal request to remove it.
+            if str(entry.get("grade") or "").strip().lower() == "skip":
+                continue
             answer = normalize_triage_flag_answer(entry.get("grade"))
             if answer not in ("drop", "fix"):
                 continue
-            latest_flag_by_key[item_key] = (day_str, flagged_slate)
+            latest_flag_by_key[item_key] = (
+                day_str,
+                answer,
+                flagged_cands.get(item_key),
+            )
 
     fixed_count = 0
     removed_count = 0
-    for item_key, (day_str, flagged_slate) in latest_flag_by_key.items():
-        flagged_cand = _slate_candidate_map(flagged_slate).get(item_key)
+    changes: list[dict[str, str]] = []
+    for item_key, (day_str, action, flagged_cand) in latest_flag_by_key.items():
         flagged_card = _card_from_slate_candidate(flagged_cand)
+        title = _feedback_title(flagged_card, allowed)
+        if title is None:
+            continue
         status, _ = _compare_card_discover_status(
             item_key,
             flagged_day=day_str,
             flagged_card=flagged_card,
-            flagged_slate=flagged_slate,
+            flagged_slate=slates_by_day.get(day_str),
             latest_slate=latest_slate,
             latest_day=latest_day,
             latest_cand_map=latest_cand_map,
             latest_served=latest_served,
         )
         if status == "updated":
+            current = _card_from_slate_candidate(latest_cand_map.get(item_key))
+            if _feedback_title(current, allowed) is None:
+                continue
+            if flagged_card and current and _only_chance_moved(flagged_card, current):
+                continue
             fixed_count += 1
-        elif status == "left_discover":
+            change = "changed"
+        elif status == "left_discover" and latest_cand_map:
+            # An empty capture cannot prove that every card disappeared.
             removed_count += 1
+            change = "removed"
+        else:
+            continue
+        if grader:
+            changes.append(
+                {"day": day_str, "title": title, "action": action, "change": change}
+            )
 
     resolved_count = fixed_count
     if fixed_count <= 0:
@@ -479,4 +562,5 @@ def count_helper_resolved_flags(
         "fixed_count": fixed_count,
         "removed_count": removed_count,
         "banner_message": banner_message,
+        "flagged_changes": sorted(changes, key=lambda row: row["day"], reverse=True),
     }

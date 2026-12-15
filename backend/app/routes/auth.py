@@ -14,7 +14,7 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, status
 from pydantic import BaseModel
-from sqlalchemy import delete as sa_delete, func, select, update as sa_update
+from sqlalchemy import case, delete as sa_delete, func, select, update as sa_update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -27,6 +27,7 @@ from app.models.models import (
     BugReport,
     DeviceToken,
     DiscoverInteraction,
+    DurableStateSnapshot,
     GuessCardUserRating,
     GuessGroupEntry,
     GuessReturnUserForecast,
@@ -918,6 +919,8 @@ async def erase_account_rows(user: User, db: AsyncSession) -> dict[str, str]:
     deleted at all. Every row is therefore removed with Core, children first
     (gotcha #5), and the user row last.
     """
+    from app.utils import cu_label_inbox as inbox
+
     user_id = user.id
 
     # 808: A (#15642) — hide board rows this account typed before its games are erased.
@@ -965,6 +968,13 @@ async def erase_account_rows(user: User, db: AsyncSession) -> dict[str, str]:
     for model, column in _ACCOUNT_OWNED_ROWS:
         await db.execute(sa_delete(model).where(column == user_id))
 
+    # The private inbox and its payment history use a namespaced identity, not a FK.
+    await db.execute(
+        sa_delete(DurableStateSnapshot).where(
+            DurableStateSnapshot.identity == f"{inbox.ROOT}{user_id}"
+        )
+    )
+
     # Shared or operational artifacts that outlive the account: the row stays,
     # every link back to the person is erased.
     for model, column, blanked in _ACCOUNT_DEIDENTIFIED_ROWS:
@@ -974,12 +984,19 @@ async def erase_account_rows(user: User, db: AsyncSession) -> dict[str, str]:
     # #14679 follow-up: helper ranking grades store `"user:<uid>"` as a plain string
     # grader identifier (no FK to users.id). Replace with a fresh random per-deletion
     # name so each deleted helper's answers stay distinct and countable with zero link
-    # back to the account or user_id.
+    # back to the account or user_id. Strip typed searches and free text from
+    # both inbox surfaces while retaining the anonymized votes.
     anon_grader = f"deleted:{secrets.token_hex(6)}"
     await db.execute(
         sa_update(RankingGrade)
         .where(RankingGrade.grader == f"user:{user_id}")
-        .values(grader=anon_grader)
+        .values(
+            grader=anon_grader,
+            note=case(
+                (RankingGrade.surface.in_((inbox.SURFACE, inbox.PASS)), None),
+                else_=RankingGrade.note,
+            ),
+        )
     )
 
     # The ORM object is now stale. `expunge` RAISES on an instance that is not

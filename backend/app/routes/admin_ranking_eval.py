@@ -44,7 +44,7 @@ import urllib.parse
 from typing import Any, Iterable, Mapping, Sequence
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import DBAPIError, OperationalError
@@ -54,6 +54,9 @@ from sqlalchemy.orm import selectinload
 from app.models.models import Event, FuturesMarket, RankingGrade, RankingSlateSnapshot, User
 from app.routes.admin_utils import _check_admin_secret
 from app.services.database import get_db, get_db_rw
+from app.services import cu_label_inbox as cu_inbox_service
+from app.services import cu_label_search_local
+from app.utils import cu_label_inbox as cu_inbox_types
 from app.utils.game_nuggets import reader_league_name
 from app.utils.sport_keys import SPORT_PREFIX_TO_LLM_CATEGORY
 from app.utils.ranking_eval import (
@@ -689,7 +692,7 @@ async def get_grades(
         RankingGrade.surface != SURFACE_SCREENS,
         RankingGrade.surface != SURFACE_SCREENS_UNDONE,
         # #11996 (506: A): unified phone labeling rows stay on /label/* and never mix into /grade card tallies.
-        RankingGrade.surface.notin_(LABEL_SURFACES),
+        RankingGrade.surface.notin_((*LABEL_SURFACES, cu_inbox_types.SURFACE, cu_inbox_types.PASS, cu_inbox_types.PLAYED_UP, cu_inbox_types.PLAYED_DOWN)),
         RankingGrade.surface != "label_search",
     )
     if slate_id:
@@ -3956,7 +3959,57 @@ async def _resolve_label_batch_spec(
     return daily_spec, daily_spec
 
 
+class LabelSettlement(BaseModel):
+    settlement_id: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+    model_config = {"extra": "forbid"}
+
+
+@router.get("/label/progress")
+async def get_label_progress(
+    request: Request,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    personal_only: bool = False,
+) -> dict[str, Any]:
+    _check_admin_secret(request=request, min_level="labeler")
+    response.headers["Cache-Control"] = "private, no-store"
+    return await cu_inbox_service.report(db, request, personal_only=personal_only)
+
+
+def _label_owner(request: Request) -> int:
+    from app.routes.admin_utils import require_owner_account
+    from app.services.cu_label_search_local import catalog
+
+    _check_admin_secret(request=request, min_level="owner")
+    owner, _ = require_owner_account(request)
+    if catalog(request) is not None:
+        raise HTTPException(403, "Unavailable during practice.")
+    return owner
+
+
+@router.post("/label/terms")
+async def save_label_terms(
+    request: Request, response: Response, db: AsyncSession = Depends(get_db_rw)
+) -> dict[str, str]:
+    from app.services.cu_label_terms import save_terms
+
+    response.headers["Cache-Control"] = "private, no-store"
+    return await save_terms(db, request, _label_owner(request))
+
+
+@router.post("/label/paid")
+async def record_label_payment(
+    request: Request, response: Response, body: LabelSettlement, db: AsyncSession = Depends(get_db_rw)
+) -> dict[str, str]:
+    response.headers["Cache-Control"] = "private, no-store"
+    return await cu_inbox_service.record_paid(db, _label_owner(request), body.settlement_id)
+
+
 class UnifiedLabelAnswerIn(BaseModel):
+    played_reason: str | None = Field(None, max_length=32)
+    preview_receipt: str | None = Field(None, pattern=r"^[a-f0-9]{64}$")
+    elapsed_ms: int | None = Field(None, ge=1, le=60000, strict=True)
     batch_id: str = Field(..., min_length=1, max_length=64)
     grader: str | None = Field(None, max_length=40)
     expert: bool = False
@@ -3966,17 +4019,39 @@ class UnifiedLabelAnswerIn(BaseModel):
     note: str | None = Field(None, max_length=300)
 
 
+@router.post("/label/search-preview")
+async def preview_label_search(
+    request: Request, response: Response, db: AsyncSession = Depends(get_db)
+) -> dict[str, Any]:
+    _check_admin_secret(request=request, min_level="labeler")
+    response.headers["Cache-Control"] = "private, no-store"
+    return await cu_inbox_service.search_preview(
+        db, request, await _caller_allowed_categories(db, request)
+    )
+
+
 @router.get("/label/batches")
 async def list_unified_label_batches(
     request: Request,
+    cu_inbox: bool = Query(False),
     grader: str | None = Query(None, max_length=40),
     secret: str = Query(None),
     db: AsyncSession = Depends(get_db),
+    response: Response = None,
 ) -> dict[str, Any]:
     """List the daily Discover card set (when captured) plus static 506: A sets (#11996, #14562)."""
     _check_admin_secret(secret, request=request, min_level="labeler")
+    if response is not None:
+        response.headers["Cache-Control"] = "private, no-store"
+    from app.routes.admin_utils import account_access_level
+
     clean_grader = _resolve_label_grader(request, grader)
     allowed_categories = await _caller_allowed_categories(db, request)
+
+    # Rehearsals need only the assigned inbox. Never open unrelated decks.
+    if cu_inbox is True and cu_label_search_local.catalog(request) is not None:
+        option = await cu_inbox_service.option(db, request, allowed_categories)
+        return {"grader": clean_grader, "batches": [option] if option else []}
 
     completed: dict[tuple[str, str], set[str]] = {}
     all_triage_pairs: list[tuple[str, str]] = []
@@ -4063,6 +4138,8 @@ async def list_unified_label_batches(
             db,
             clean_grader,
             triage_rows=all_triage_grade_rows,
+            personal=account_access_level(request) is not None,
+            allowed_categories=allowed_categories,
             slate_cache=slate_cache,
         )
         if clean_grader
@@ -4074,19 +4151,26 @@ async def list_unified_label_batches(
     if game_cards_spec.get("real_items"):
         extra_specs.append(game_cards_spec)
 
+    batches = list_batches_payload(
+        completed,
+        daily_spec=daily_spec,
+        extra_specs=extra_specs or None,
+        allowed_categories=allowed_categories,
+    )
+    if cu_inbox is True:
+        option = await cu_inbox_service.option(db, request, allowed_categories)
+        if option:
+            batches.insert(int(daily_spec is not None), option)
+
     return {
         "grader": clean_grader or None,
         "allowed_categories": allowed_categories,
         "daily_streak": daily_streak,
         "flagged_resolved_count": resolved_summary["resolved_count"],
         "flagged_resolved_message": resolved_summary["banner_message"],
+        "flagged_changes": resolved_summary.get("flagged_changes", []),
         "daily_status_message": STALE_SLATE_REFUSAL_MESSAGE if refused_stale else None,
-        "batches": list_batches_payload(
-            completed,
-            daily_spec=daily_spec,
-            extra_specs=extra_specs or None,
-            allowed_categories=allowed_categories,
-        ),
+        "batches": batches,
     }
 
 
@@ -4098,14 +4182,21 @@ async def get_unified_label_batch(
     include_completed: bool = Query(False),
     secret: str = Query(None),
     db: AsyncSession = Depends(get_db),
+    response: Response = None,
 ) -> dict[str, Any]:
     """Return instructions, 5 worked examples, and check-mixed cards for one 506: A or daily batch."""
     if batch_id == "search-first-200-v1":
         _check_admin_secret(secret, request=request, min_level="owner")
     else:
         _check_admin_secret(secret, request=request, min_level="labeler")
+    if response is not None:
+        response.headers["Cache-Control"] = "private, no-store"
+    from app.routes.admin_utils import account_access_level
+
     clean_grader = _resolve_label_grader(request, grader)
     allowed_categories = await _caller_allowed_categories(db, request)
+    if batch_id.startswith(cu_inbox_types.PREFIX):
+        return await cu_inbox_service.detail(db, request, batch_id, allowed_categories)
     slate_cache: dict[str, dict[str, Any] | None] = {}
     owner_kept_cards = await _load_owner_kept_triage_cards(db, slate_cache=slate_cache)
     spec, spec_override = await _resolve_label_batch_spec(
@@ -4178,13 +4269,16 @@ async def get_unified_label_batch(
     )
     resolved_summary = (
         await _helper_flagged_resolution_summary(
-            db, clean_grader, slate_cache=slate_cache
+            db, clean_grader, slate_cache=slate_cache,
+            personal=account_access_level(request) is not None,
+            allowed_categories=allowed_categories,
         )
         if clean_grader
         else {"resolved_count": 0, "banner_message": None}
     )
     payload["flagged_resolved_count"] = resolved_summary["resolved_count"]
     payload["flagged_resolved_message"] = resolved_summary["banner_message"]
+    payload["flagged_changes"] = resolved_summary.get("flagged_changes", [])
     return payload
 
 
@@ -4202,6 +4296,12 @@ async def post_unified_label_answer(
         raise HTTPException(status_code=422, detail="grader needs a name")
 
     allowed_categories = await _caller_allowed_categories(db, request)
+    if body.batch_id.startswith(cu_inbox_types.PREFIX):
+        return await cu_inbox_service.submit(db, request, body, allowed_categories)
+    if body.played_reason is not None:
+        raise HTTPException(422, "This assignment has no card rating.")
+    if body.preview_receipt is not None:
+        raise HTTPException(422, "This assignment has no search preview.")
     slate_cache: dict[str, dict[str, Any] | None] = {}
     owner_kept_cards = await _load_owner_kept_triage_cards(db, slate_cache=slate_cache)
     spec, spec_override = await _resolve_label_batch_spec(
@@ -4311,6 +4411,7 @@ async def get_unified_label_summary(
     grader: str | None = Query(None, max_length=40),
     secret: str = Query(None),
     db: AsyncSession = Depends(get_db),
+    response: Response = None,
 ) -> dict[str, Any]:
     """Return batch completion, peer match rate, check metrics, and expert-vs-helper split."""
     from app.routes.admin_utils import account_access_level
@@ -4319,8 +4420,12 @@ async def get_unified_label_summary(
         _check_admin_secret(secret, request=request, min_level="owner")
     else:
         _check_admin_secret(secret, request=request, min_level="labeler")
+    if response is not None:
+        response.headers["Cache-Control"] = "private, no-store"
     clean_grader = _resolve_label_grader(request, grader)
     allowed_categories = await _caller_allowed_categories(db, request)
+    if batch_id.startswith(cu_inbox_types.PREFIX):
+        return await cu_inbox_service.detail(db, request, batch_id, allowed_categories, summary=True)
     slate_cache: dict[str, dict[str, Any] | None] = {}
     owner_kept_cards = await _load_owner_kept_triage_cards(db, slate_cache=slate_cache)
     spec, spec_override = await _resolve_label_batch_spec(
@@ -4386,6 +4491,12 @@ async def get_unified_label_summary(
         if clean_grader
         else 0
     )
+    if acct_level is not None and clean_grader and spec["surface"] == SURFACE_LABEL_TRIAGE:
+        flags = await _helper_flagged_resolution_summary(
+            db, clean_grader, slate_cache=slate_cache, personal=True,
+            allowed_categories=allowed_categories,
+        )
+        out["flagged_changes"] = flags.get("flagged_changes", [])
     return out
 
 
@@ -4565,6 +4676,8 @@ async def _helper_flagged_resolution_summary(
     clean_grader: str,
     *,
     triage_rows: Sequence[Any] | None = None,
+    personal: bool = False,
+    allowed_categories: list[str] | None = None,
     slate_cache: dict[str, dict[str, Any] | None] | None = None,
 ) -> dict[str, Any]:
     """Count real cards flagged Drop/Fix by ``clean_grader`` whose wording/shape changed in the last 7 days."""
@@ -4573,6 +4686,7 @@ async def _helper_flagged_resolution_summary(
         "fixed_count": 0,
         "removed_count": 0,
         "banner_message": None,
+        "flagged_changes": [],
     }
     if not clean_grader:
         return empty
@@ -4656,6 +4770,8 @@ async def _helper_flagged_resolution_summary(
         latest_slate,
         latest_day=latest_day,
         check_keys=static_check_keys,
+        grader=clean_grader if personal else None,
+        allowed_categories=allowed_categories,
     )
 
 
