@@ -107,6 +107,8 @@ function UnifiedLabelSession() {
     graded: number;
   } | null>(null);
   const [otherGradingRows, setOtherGradingRows] = useState<OtherGradingRow[]>([]);
+  const [otherGradingLoading, setOtherGradingLoading] = useState(false);
+  const [otherGradingFailedCount, setOtherGradingFailedCount] = useState(0);
   const { notice, startWait, clearNotice } = useRetryNotice();
 
   useEffect(() => {
@@ -198,15 +200,24 @@ function UnifiedLabelSession() {
   useEffect(() => {
     if ((accessLevel !== "admin" && accessLevel !== "owner") || !secret) {
       setOtherGradingRows([]);
+      setOtherGradingLoading(false);
+      setOtherGradingFailedCount(0);
       return;
     }
     let cancelled = false;
+    setOtherGradingLoading(true);
     const probeName = isAccountLabeler
       ? accountDisplayName
       : normalizeLabelerName(nameInput) || accountDisplayName;
-    void loadWaitingAdminGradingRows(secret, accessLevel, probeName).then((rows) => {
-      if (!cancelled) setOtherGradingRows(rows);
-    });
+    void loadWaitingAdminGradingRows(secret, accessLevel, probeName)
+      .then((res) => {
+        if (cancelled) return;
+        setOtherGradingRows(res.rows);
+        setOtherGradingFailedCount(res.failedCount);
+      })
+      .finally(() => {
+        if (!cancelled) setOtherGradingLoading(false);
+      });
     return () => {
       cancelled = true;
     };
@@ -625,7 +636,22 @@ function UnifiedLabelSession() {
                 <p className="mt-1 text-xs text-text-secondary-strong">{row.description}</p>
               </Link>
             ))}
-            {!hasAnyWaiting && (
+            {!hasAnyWaiting && otherGradingLoading && (
+              <p className="rounded-lg border border-surface-border bg-surface-deep p-3 text-xs text-text-secondary-strong">
+                Checking other grading screens…
+              </p>
+            )}
+            {otherGradingFailedCount > 0 && (
+              <p
+                role="status"
+                data-testid="label-inbox-probe-error"
+                className="rounded-lg border border-accent-warning bg-accent-warning/10 p-3 text-xs text-text-primary"
+              >
+                Couldn&apos;t check {otherGradingFailedCount} other grading{" "}
+                {otherGradingFailedCount === 1 ? "screen" : "screens"} right now.
+              </p>
+            )}
+            {!hasAnyWaiting && !otherGradingLoading && otherGradingFailedCount === 0 && (
               <p className="rounded-lg border border-surface-border bg-surface-deep p-3 text-xs text-text-secondary-strong">
                 Nothing waiting right now.
               </p>

@@ -230,6 +230,9 @@ describe("Call 371 item 2 & Call 373 item 2 (#14562) — one inbox at /grade", (
         if (url.includes("/api/admin/ranking/grades?")) {
           return jsonRes({ tally: [{ grader: "Devon", count: 0 }] });
         }
+        if (url.includes("/api/admin/ranking/pair-picks")) {
+          return jsonRes({ slate_id: "2026-12-14", surface: "morning_pair", picks: [] });
+        }
         if (url.includes("/api/admin/ranking/pair")) {
           return jsonRes({
             slate_id: "2026-12-14",
@@ -269,6 +272,13 @@ describe("Call 371 item 2 & Call 373 item 2 (#14562) — one inbox at /grade", (
             status: "ready",
             deck_date: "2026-12-14",
             items: [{ item_id: "sc-1" }, { item_id: "sc-2" }],
+          });
+        }
+        if (url.includes("/api/admin/ranking/screen-grades")) {
+          return jsonRes({
+            week: "2026-w50",
+            surface: "screens",
+            screens: [{ n: 1, id: "s1", grades: {} }],
           });
         }
         if (url.includes("/api/admin/ranking/screens")) {
@@ -341,5 +351,121 @@ describe("Call 371 item 2 & Call 373 item 2 (#14562) — one inbox at /grade", (
       root.unmount();
     });
     container.remove();
+  });
+
+  test("done means no row across probes (screens, pair, etc.) and rejected probes do not say Nothing waiting right now", async () => {
+    mockAuthState = {
+      secret: "tok-admin",
+      mode: "account",
+      email: "admin@example.com",
+      displayName: "Devon",
+      accessLevel: "admin",
+      clearSecret: jest.fn(),
+    };
+    const jsonRes = (body: unknown, ok = true, status = 200) =>
+      ({ ok, status, json: async () => body }) as unknown as Response;
+
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/admin/ranking/label/batches")) {
+        return jsonRes({ grader: "Devon", batches: [] });
+      }
+      if (url.includes("/api/admin/ranking/grade-deck")) {
+        return jsonRes({
+          switch_on: true,
+          slate_id: "2026-12-14",
+          surface: "morning_opening",
+          captured_at: "2026-12-14T15:15:00Z",
+          ranker_version: "v1",
+          already_graded: 1,
+          items: [{ position: 1, item_key: "m1", title: "Card 1", probability: 0.5, card: { type: "event", data: {} } }],
+        });
+      }
+      if (url.includes("/api/admin/ranking/pair-picks")) {
+        return jsonRes({ slate_id: "2026-12-14", surface: "morning_pair", picks: [{ pair: "p1", grader: "Devon" }] });
+      }
+      if (url.includes("/api/admin/ranking/pair")) {
+        return jsonRes({ slate_id: "2026-12-14", pair: "p1", captured_at: "2026-12-14T15:15:00Z", left: [{ card: {} }], right: [{ card: {} }] });
+      }
+      if (url.includes("/api/admin/ranking/grouping-deck")) {
+        return jsonRes({ slate_id: "2026-12-14", items: [{ item_key: "g1" }] });
+      }
+      if (url.includes("/api/admin/ranking/grouping-grades")) {
+        return jsonRes({ tally: [{ grader: "Devon", count: 1 }] });
+      }
+      if (url.includes("/api/containers/preview/kit-pages")) {
+        return jsonRes({ status: "ready", deck_id: "kit-v2-test", pages: [{ slug: "a", title: "A", kicker: "K", variants: [] }] });
+      }
+      if (url.includes("surface=grade_containers_v2")) {
+        return jsonRes([{ market_name: "a", reviewer: "Devon", label: "Keep", label_metadata: { deck_id: "kit-v2-test", slug: "a", grade: "Keep", timestamp: "2026-12-14T19:00:00Z" } }]);
+      }
+      if (url.includes("surface=grade_containers_deck")) {
+        return jsonRes(Array.from({ length: 20 }, (_, i) => ({ market_name: `c-${i}`, label_metadata: { deck_id: "containers-blind-20-2026-11-23" } })));
+      }
+      if (url.includes("surface=grade_forms_deck")) {
+        return jsonRes([{ created_at: "2026-12-14T19:00:00Z", label_metadata: { ui_version: 2, timestamp: "2026-12-14T19:00:00Z", deck_id: "forms-blind-deck-2026-11-27", piles: [{ item_ids: Array.from({ length: 11 }, (_, i) => `f-${i}`) }] } }]);
+      }
+      if (url.includes("/api/admin/ranking/game-nuggets/deck")) {
+        return jsonRes({ slate_id: "s1", surface: "game_nuggets", games_count: 1, games: [{ event_id: 1, nugget_count: 2, graded_count: 2 }], summary: { graded_count: 2 } });
+      }
+      if (url.includes("/api/admin/ranking/scout-deck")) {
+        return jsonRes({ status: "ready", deck_date: "2026-12-14", items: [{ item_id: "sc-1" }] });
+      }
+      if (url.includes("surface=grade_scout_morning_deck")) {
+        return jsonRes([{ market_name: "sc-1", label_metadata: { deck_date: "2026-12-14" } }]);
+      }
+      if (url.includes("/api/admin/ranking/screen-grades")) {
+        return jsonRes({ week: "2026-w50", surface: "screens", screens: [{ n: 1, id: "s1", grades: { Devon: "good" } }] });
+      }
+      if (url.includes("/api/admin/ranking/screens")) {
+        return jsonRes({ week: "2026-w50", screens: [{ n: 1, image: "/a.png" }] });
+      }
+      if (url.includes("surface=grade_sets_v2_deck")) {
+        return jsonRes(Array.from({ length: 40 }, (_, i) => ({ market_name: `s-${i}`, label_metadata: { deck_id: "discover-blind-40-v2-2026-11-23" } })));
+      }
+      if (url.includes("/api/admin/ranking/size-pairs")) {
+        return jsonRes({ slate_id: "size-pairs-v1", surface: "size_pairs", total_pairs: 2, graded_ids: ["1", "2"], pairs: [] });
+      }
+      return jsonRes({}, false, 404);
+    }) as unknown as typeof fetch;
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(React.createElement(UnifiedLabelPage));
+    });
+    await flushEffects();
+
+    expect(container.querySelectorAll('[data-testid^="label-inbox-other-"]')).toHaveLength(0);
+    expect(container.querySelector('[data-testid="label-inbox-probe-error"]')).toBeNull();
+    expect(container.textContent).toContain("Nothing waiting right now.");
+
+    // Now simulate HTTP 500 across extra probes: must surface probe error and never claim Nothing waiting.
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/admin/ranking/label/batches")) {
+        return jsonRes({ grader: "Devon", batches: [] });
+      }
+      return jsonRes({ detail: "boom" }, false, 500);
+    }) as unknown as typeof fetch;
+
+    const containerErr = document.createElement("div");
+    document.body.appendChild(containerErr);
+    const rootErr = createRoot(containerErr);
+    await act(async () => {
+      rootErr.render(React.createElement(UnifiedLabelPage));
+    });
+    await flushEffects();
+
+    expect(containerErr.querySelector('[data-testid="label-inbox-probe-error"]')?.textContent).toContain("Couldn't check");
+    expect(containerErr.textContent).not.toContain("Nothing waiting right now.");
+
+    await act(async () => {
+      root.unmount();
+      rootErr.unmount();
+    });
+    container.remove();
+    containerErr.remove();
   });
 });
