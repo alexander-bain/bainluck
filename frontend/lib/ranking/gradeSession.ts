@@ -15,6 +15,13 @@ export const GRADE_LABELS: Record<Grade, string> = {
   neither: "Neither",
 };
 
+/** Call 377 item 6 (#14562) one-line choice descriptions for Morning grading. */
+export const GRADE_LINES: Record<Grade, string> = {
+  shareable: "You would send this to someone.",
+  interesting: "You would stop and read it.",
+  neither: "You would scroll past.",
+};
+
 /** One card of `GET /api/admin/ranking/grade-deck`. */
 export interface GradeDeckItem {
   position: number;

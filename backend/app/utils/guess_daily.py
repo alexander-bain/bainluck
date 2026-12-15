@@ -1961,6 +1961,59 @@ def _pick_step_primaries(
     return chosen
 
 
+def _fill_short_slots_from_bank(
+    day_pt: date,
+    day_entry: Mapping[str, Any],
+    sched: Mapping[str, Any],
+    *,
+    extra_recent_fps: Optional[set[str]] = None,
+    per_step_cap: int = 15,
+) -> tuple[dict[str, Any], int]:
+    """Append deduplicated Call 116 bank spares so short steps fill only empty slots (#15843)."""
+    bank, _ref_meta = _extract_schedule_bank(sched, before_day=day_pt)
+    augmented = copy.deepcopy(dict(day_entry))
+    step_cards = augmented.get("step_cards") or {}
+    spares = augmented.setdefault("spares", {})
+
+    existing_fps: set[str] = set()
+    for bucket in (step_cards, spares):
+        for step_key in _STEP_KEYS:
+            for tmpl in bucket.get(step_key) or ():
+                if isinstance(tmpl, Mapping):
+                    existing_fps.add(_template_fingerprint(tmpl))
+
+    recent_fps: set[str] = set(extra_recent_fps or ())
+    days_map = sched.get("days") or {}
+    for offset in range(1, _BANK_NO_REPEAT_WINDOW_DAYS):
+        prior_obj = days_map.get((day_pt - timedelta(days=offset)).isoformat())
+        if isinstance(prior_obj, Mapping):
+            recent_fps.update(_scheduled_primary_fps(prior_obj))
+
+    day_str = day_pt.isoformat()
+    day_topics = set(augmented.get("topics") or ())
+    added = 0
+    for step_key in _STEP_KEYS:
+        pool = [
+            (fp, tmpl)
+            for fp, tmpl in bank.get(step_key) or ()
+            if fp not in existing_fps
+        ]
+        pool.sort(
+            key=lambda item: (
+                0 if item[1].get("topic") in day_topics else 1,
+                1 if item[0] in recent_fps else 0,
+                _deterministic_rank(day_str, item[0]),
+            )
+        )
+        extras = [copy.deepcopy(tmpl) for _, tmpl in pool[:per_step_cap]]
+        if extras:
+            step_spares = list(spares.get(step_key) or ())
+            step_spares.extend(extras)
+            spares[step_key] = step_spares
+            added += len(extras)
+    return augmented, added
+
+
 def synthesize_daily_schedule_day(
     day_pt: date,
     sched: Mapping[str, Any],
@@ -2677,43 +2730,97 @@ async def get_or_freeze_daily_edition(
                     )
                     return frozen_draft
             logger.error(
-                "Guess scheduled day for %s PT failed freeze (%s); attempting Call 116 stock fallback.",
+                "Guess scheduled day for %s PT failed freeze (%s); checking short-slot Call 116 bank fill.",
                 day.isoformat(),
                 exc,
             )
             extra_recent = await _recent_frozen_bank_fps(db, day)
-            bank_entry = synthesize_daily_schedule_day(
-                day,
-                sched,
-                extra_recent_fps=extra_recent,
-                allow_scheduled_target=True,
-            )
-            if not isinstance(bank_entry, Mapping):
-                logger.warning(
-                    "Guess auto-daily fallback for %s PT: stock bank could not form 5 cards per step.",
-                    day.isoformat(),
-                )
-                raise
-            bank_market_ids = _schedule_market_ids(bank_entry)
-            bank_details = (
-                market_details
-                if market_details is not None
-                else await load_site_market_details(db, bank_market_ids)
-            )
-            try:
-                pack, provenance = build_daily_pack(day, bank_entry, bank_details, now)
-            except GuessEditionUnavailableError as bank_exc:
-                try:
-                    pack, provenance = _repair_or_raise_auto_bank_pack(
-                        day, bank_entry, bank_details, now, bank_exc
+            day_str_pt = day.isoformat()
+            all_steps_have_written = all(
+                any(
+                    isinstance(tmpl, Mapping)
+                    and resolve_card_from_markets(
+                        tmpl, resolved_details, now, day_seed=day_str_pt
                     )
-                except GuessEditionUnscheduledError as unsched_exc:
-                    raise exc from unsched_exc
-            logger.error(
-                "Guess scheduled day for %s PT failed freeze (%s); serving Call 116 stock fallback.",
-                day.isoformat(),
-                exc,
+                    is not None
+                    for tmpl in (
+                        list((day_entry.get("step_cards") or {}).get(sk) or ())
+                        + list((day_entry.get("spares") or {}).get(sk) or ())
+                    )
+                )
+                for sk in _STEP_KEYS
             )
+            filled_pack: Optional[tuple[dict[str, Any], list[dict[str, Any]]]] = None
+            if all_steps_have_written:
+                topped_entry, added_spares = _fill_short_slots_from_bank(
+                    day,
+                    day_entry,
+                    sched,
+                    extra_recent_fps=extra_recent,
+                )
+                if added_spares > 0:
+                    if market_details is not None:
+                        topped_details = market_details
+                    else:
+                        missing_ids = [
+                            mid
+                            for mid in _schedule_market_ids(topped_entry)
+                            if mid not in resolved_details
+                        ]
+                        if missing_ids:
+                            extra_details = await load_site_market_details(db, missing_ids)
+                            topped_details = {**resolved_details, **extra_details}
+                        else:
+                            topped_details = resolved_details
+                    try:
+                        filled_pack = build_daily_pack(day, topped_entry, topped_details, now)
+                    except GuessEditionUnavailableError as fill_exc:
+                        logger.warning(
+                            "Guess short-slot Call 116 bank fill could not repair %s PT (%s); trying full stock fallback.",
+                            day.isoformat(),
+                            fill_exc,
+                        )
+            if filled_pack is not None:
+                pack, provenance = filled_pack
+                fallback_reason = f"scheduled_freeze_failed:short_slot_bank_fill:{exc}"
+            else:
+                logger.error(
+                    "Guess scheduled day for %s PT failed freeze (%s); attempting Call 116 stock fallback.",
+                    day.isoformat(),
+                    exc,
+                )
+                bank_entry = synthesize_daily_schedule_day(
+                    day,
+                    sched,
+                    extra_recent_fps=extra_recent,
+                    allow_scheduled_target=True,
+                )
+                if not isinstance(bank_entry, Mapping):
+                    logger.warning(
+                        "Guess auto-daily fallback for %s PT: stock bank could not form 5 cards per step.",
+                        day.isoformat(),
+                    )
+                    raise
+                bank_market_ids = _schedule_market_ids(bank_entry)
+                bank_details = (
+                    market_details
+                    if market_details is not None
+                    else await load_site_market_details(db, bank_market_ids)
+                )
+                try:
+                    pack, provenance = build_daily_pack(day, bank_entry, bank_details, now)
+                except GuessEditionUnavailableError as bank_exc:
+                    try:
+                        pack, provenance = _repair_or_raise_auto_bank_pack(
+                            day, bank_entry, bank_details, now, bank_exc
+                        )
+                    except GuessEditionUnscheduledError as unsched_exc:
+                        raise exc from unsched_exc
+                logger.error(
+                    "Guess scheduled day for %s PT failed freeze (%s); serving Call 116 stock fallback.",
+                    day.isoformat(),
+                    exc,
+                )
     code = str(pack["code"])
     snapshot_out: list[dict[str, Any]] = list(provenance)
     if fallback_used:

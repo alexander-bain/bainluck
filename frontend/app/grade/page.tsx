@@ -26,6 +26,7 @@ import { setDiscoverLearningGate } from "@/lib/discoverInteractions";
 import {
   GRADES,
   GRADE_LABELS,
+  GRADE_LINES,
   deckHeadline,
   drawnOnly,
   formatTally,
@@ -352,15 +353,17 @@ function GradeSession() {
         maxLength={300}
         onChange={(e) => setNote(e.target.value)}
       />
-      <div className="mt-3 grid grid-cols-3 gap-2">
+      <div className="mt-3 space-y-2">
         {GRADES.map((g) => (
           <button
             key={g}
-            className="rounded-lg border border-surface-border bg-surface-elevated px-2 py-3 font-semibold text-text-primary disabled:opacity-50"
+            type="button"
+            className="w-full min-h-[44px] rounded-lg border border-surface-border bg-surface-elevated px-3.5 py-2.5 text-left text-text-primary hover:border-accent-brand disabled:opacity-50"
             disabled={saving || dealing}
             onClick={() => void submit(g)}
           >
-            {GRADE_LABELS[g]}
+            <span className="block text-sm font-bold">{GRADE_LABELS[g]}</span>
+            <span className="mt-0.5 block text-xs font-normal text-text-secondary">{GRADE_LINES[g]}</span>
           </button>
         ))}
       </div>

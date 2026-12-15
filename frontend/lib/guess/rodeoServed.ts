@@ -18,7 +18,7 @@
 import { useEffect, useState } from "react";
 
 import { API_URL } from "../api";
-import { RODEO_TOPICS, type RodeoCard, type RodeoTopic } from "./rodeo";
+import { cleanRodeoCardSub, hasRodeoCardWords, RODEO_TOPICS, sanitizeRodeoBank, type RodeoCard, type RodeoTopic } from "./rodeo";
 import { RODEO_BANK, RODEO_BANK_READ } from "./rodeoBank";
 import { SHOWDOWN_CARDS } from "./showdown";
 
@@ -42,13 +42,12 @@ function readCard(raw: unknown): RodeoCard | null {
   const c = raw as Record<string, unknown>;
   const id = typeof c.id === "string" ? c.id.trim() : "";
   const prompt = typeof c.prompt === "string" ? c.prompt.trim() : "";
-  const sub = typeof c.sub === "string" ? c.sub.trim() : "";
   const topic = typeof c.topic === "string" ? c.topic : "";
   const answer = c.answer;
-  if (!id || !prompt) return null;
+  if (!id || !hasRodeoCardWords({ prompt })) return null;
   if (!(RODEO_TOPICS as string[]).includes(topic)) return null;
   if (typeof answer !== "number" || !Number.isInteger(answer) || answer < 1 || answer > 99) return null;
-  return { id, topic: topic as RodeoTopic, prompt, sub, answer };
+  return { id, topic: topic as RodeoTopic, prompt, sub: cleanRodeoCardSub(c.sub), answer };
 }
 
 /**
@@ -106,7 +105,7 @@ export interface RodeoDeck {
   readLabel: string;
 }
 
-const PAGE_DECK = { served: false, cards: RODEO_BANK, readLabel: RODEO_BANK_READ };
+const PAGE_DECK = { served: false, cards: sanitizeRodeoBank(RODEO_BANK), readLabel: RODEO_BANK_READ };
 
 /**
  * The cards this visit deals: the served ones when they arrive in time and can
