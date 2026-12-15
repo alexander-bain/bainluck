@@ -769,6 +769,11 @@ final class LabelReviewInboxTests: XCTestCase {
         XCTAssertEqual(store.batches, original)
     }
 
+    func testPracticeExplainsPayAndPrivacyBeforeAnAnswer() {
+        XCTAssertEqual(LabelProgressPanel.practiceNotice,
+                       "Practice on this device is unpaid. Your answers stay here.")
+    }
+
     func testOrdinaryInboxCannotSendLocalPreviewOrSearchAnswer() async throws {
         let batch = try detail(search: true)
         let model = DailyLabelingViewModel14562(preloadedDetail: batch)

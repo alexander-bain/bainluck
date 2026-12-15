@@ -1033,8 +1033,11 @@ private struct DailyLabelingSession: View {
             if let scenario = item.card.title, scenario != item.prompt {
                 Text(scenario).fixedSize(horizontal: false, vertical: true)
             }
+            Text(LabelProgressPanel.practiceNotice)
+                .font(.subheadline).foregroundStyle(DS.textSecondaryReadable)
+                .fixedSize(horizontal: false, vertical: true)
             if !vm.hasLocalSearch {
-                Text("Search feedback is available only in the local inbox.")
+                Text("Search practice isn’t available in this inbox.")
             } else if let preview = vm.searchPreview {
                 Text("Your search · \(vm.searchText)").foregroundStyle(DS.textSecondaryReadable)
                 Text("First result").font(.caption.weight(.bold))

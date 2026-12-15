@@ -188,6 +188,8 @@ final class LabelProgressModel: ObservableObject {
 }
 
 struct LabelProgressPanel: View {
+    static let practiceNotice = "Practice on this device is unpaid. Your answers stay here."
+
     let owner: Bool
     let savedAnswers: UInt64
     private let local: Bool
@@ -268,10 +270,11 @@ struct LabelProgressPanel: View {
                 .foregroundStyle(Color.accentColor)
                 .imageScale(.large)
             VStack(alignment: .leading, spacing: 3) {
-                Text(local ? "View local progress" : "Your progress and helper earnings")
+                Text(local ? "View practice progress" : "Your progress and helper earnings")
                     .font(.subheadline.weight(.semibold))
                 if local {
-                    Text("Practice only · No pay")
+                    Text(Self.practiceNotice)
+                        .fixedSize(horizontal: false, vertical: true)
                         .font(.caption).foregroundStyle(DS.textSecondaryReadable)
                 } else if let progress = model.data?.personal {
                     Text(Self.summary(progress))
@@ -314,7 +317,7 @@ private struct LabelProgressDetails: View {
         NavigationStack {
             List {
                 if local {
-                    Text("Local practice only. Totals cover all tasks in this inbox. Times are Pacific.")
+                    Text(LabelProgressPanel.practiceNotice)
                         .font(.subheadline).foregroundStyle(DS.textSecondaryReadable)
                 }
                 if let message = model.message {
@@ -363,9 +366,7 @@ private struct LabelProgressDetails: View {
                             LabeledContent("Skipped because examples repeated", value: counts.excluded.formatted())
                         }
                     }
-                    if local {
-                        Section("Practice") { Text("Practice answers don’t earn pay.") }
-                    } else if data.personal.earningDetail == nil, !owner {
+                    if !local, data.personal.earningDetail == nil, !owner {
                         Section("Your earnings") {
                             if let earnings = data.personal.earnings {
                                 amounts(earnings)
@@ -381,7 +382,7 @@ private struct LabelProgressDetails: View {
             #if os(iOS)
             .scrollDismissesKeyboard(.immediately)
             #endif
-            .navigationTitle(local ? "Local progress" : "Your progress")
+            .navigationTitle(local ? "Practice progress" : "Your progress")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }.disabled(model.recording || model.hasEdits)
