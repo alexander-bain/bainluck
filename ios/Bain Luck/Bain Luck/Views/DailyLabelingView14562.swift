@@ -877,6 +877,17 @@ struct DailyLabelingView14562: View {
                 }
             }
 
+            if !detail.instructions.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(detail.instructions, id: \.self) { line in
+                        Text("• \(line)")
+                            .font(.subheadline)
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(detail.choices) { choice in
                     let tint = choiceColor(for: choice.value)

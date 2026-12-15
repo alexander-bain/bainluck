@@ -1389,6 +1389,8 @@ final class DailyLabeling14562Tests: XCTestCase {
         let introText = try ocrText(introImg)
         for expected in [
             "Should a casual fan see this card on Discover today?",
+            "Keep cards that are clear, timely, and accurate.",
+            "Fix cards with confusing text or minor wording issues.",
             "2 cards",
             "Keep", "Good as it is.",
             "Fix", "Good subject, wrong words.",
