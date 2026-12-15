@@ -179,8 +179,9 @@ def test_unified_batches_satisfy_506a_five_examples_three_question_kinds_and_cle
     assert set(LABEL_SURFACES) == {spec["surface"] for spec in UNIFIED_LABEL_BATCHES.values()}
 
     for batch_id, spec in UNIFIED_LABEL_BATCHES.items():
-        # 4 choices for Rodeo keep_fix_drop (Call 373 / 810: B); 3 for other batches here.
-        expected_choices = 4 if batch_id.startswith("label-rodeo-pair-") else 3
+        # 4 choices (Keep/Fix/Dull/Drop) for keep_fix_drop per Call 373 (810: B); 3 otherwise.
+        # Discover batches have 5 worked examples; owner-graded Rodeo has none (Call 369).
+        expected_choices = 4 if spec["question_kind"] == "keep_fix_drop" else 3
         assert len(spec["choices"]) == expected_choices
         if batch_id.startswith("label-rodeo-pair-"):
             assert spec["examples"] == []

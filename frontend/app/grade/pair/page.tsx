@@ -162,16 +162,25 @@ function PairSession() {
   const count = deck.left.length;
   const countWord = count === 10 ? "ten" : String(count);
   const sideLabelPrefix = count === 10 ? "" : ` (${count})`;
+  const inMorningRoutine = !ref?.slate;
+  const deckNextHref = inMorningRoutine
+    ? `${gradeDeckHref(deck.slate_id, deck.pair)}&step=2`
+    : gradeDeckHref(deck.slate_id, deck.pair);
   return (
     <Shell>
-      <p className="text-xs font-semibold uppercase tracking-wide text-accent-brand">
-        Step 1 of 3: pick{captureDay ? ` · ${captureDay}` : ""}
-      </p>
+      {inMorningRoutine && (
+        <p className="text-xs font-semibold uppercase tracking-wide text-accent-brand">
+          Step 1 of 3: pick{captureDay ? ` · ${captureDay}` : ""}
+        </p>
+      )}
       <h1 className="mt-1 text-base font-semibold text-text-primary">
         Which first {countWord} would you rather open Discover to?
       </h1>
       <p className="mt-1 text-sm text-text-secondary">
-        Two orders of {captureDay ? `${captureDay}'s` : "this morning's"} cards{sideLabelPrefix}. Pick first, then grade Step 2 (the deck) and Step 3 (extra set, if any).
+        Two orders of {captureDay ? `${captureDay}'s` : "this morning's"} cards{sideLabelPrefix}.{" "}
+        {inMorningRoutine
+          ? "Pick first, then grade Step 2 (the deck) and Step 3 (extra set, if any)."
+          : "Pick first, then grade this slate's deck."}
       </p>
       {!normalizeGraderName(grader) && (
         <input
@@ -239,16 +248,16 @@ function PairSession() {
       {alreadyPicked && (
         <p className="mt-1 text-sm text-text-secondary" role="status">
           Already picked for this morning. The first pick stands.{" "}
-          <a className="font-semibold text-accent-brand hover:underline" href={gradeDeckHref(deck.slate_id, deck.pair)}>
-            Continue to Step 2 of 3: the deck →
+          <a className="font-semibold text-accent-brand hover:underline" href={deckNextHref}>
+            {inMorningRoutine ? "Continue to Step 2 of 3: the deck →" : "Continue to this slate's deck →"}
           </a>
         </p>
       )}
       {saved && (
         <p className="mt-1 text-sm text-text-secondary" role="status">
           Saved: {PAIR_CHOICE_LABELS[saved]}.{" "}
-          <a className="font-semibold text-accent-brand hover:underline" href={gradeDeckHref(deck.slate_id, deck.pair)}>
-            Continue to Step 2 of 3: the deck →
+          <a className="font-semibold text-accent-brand hover:underline" href={deckNextHref}>
+            {inMorningRoutine ? "Continue to Step 2 of 3: the deck →" : "Continue to this slate's deck →"}
           </a>
         </p>
       )}

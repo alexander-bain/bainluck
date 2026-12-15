@@ -39,6 +39,7 @@ PINNED_READONLY_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/admin/analytics/realtime"),
         ("GET", "/api/admin/analytics/retention"),
         ("GET", "/api/admin/board-sentinel/last"),
+        ("GET", "/api/admin/bug-reports/{report_id}"),
         ("GET", "/api/admin/calibration-sentinel/last"),
         ("GET", "/api/admin/celery/task-metrics/{task_name}"),
         ("GET", "/api/admin/cohort-market-type"),

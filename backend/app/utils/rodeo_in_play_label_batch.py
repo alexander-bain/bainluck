@@ -1,0 +1,181 @@
+"""Dynamic ``Rodeo cards in play`` labeling batch (#15868, Call 378 item 3).
+
+Walks the exact live bank served to players (`load_served_rodeo_cards`) using
+Keep, Fix, Dull, and Drop triage buttons stored in ``ranking_grades``
+(``surface="label_triage"``, ``slate_id="label-rodeo-in-play-v1"``). Answers
+act immediately on the served bank with no new stored schema:
+
+- Drop (``neither``) and Dull (``dull``) remove the card at once.
+- Fix (``interesting``) hides the card until its wording is rewritten
+  (``version`` incremented past the graded version, returning with ``:v<n>``).
+- Keep (``shareable``) leaves the card in play.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any, Mapping, Sequence
+
+from sqlalchemy.exc import DBAPIError, OperationalError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.utils.daily_label_set import is_placeholder_card_text, item_lacks_card_words
+from app.utils.game_cards_label_batch import _game_card_triage_item
+from app.utils.guess_rodeo_bank import (
+    RodeoBankUnavailableError,
+    load_served_rodeo_cards,
+    rodeo_card_item_key,
+)
+
+BATCH_RODEO_IN_PLAY = "label-rodeo-in-play-v1"
+RODEO_IN_PLAY_SURFACE = "label_triage"
+RODEO_IN_PLAY_QUESTION_KIND = "keep_fix_drop"
+RODEO_IN_PLAY_BATCH_TITLE = "Rodeo cards in play"
+RODEO_IN_PLAY_BATCH_SHORT_LABEL = "Rodeo in play"
+RODEO_IN_PLAY_USED_FOR = (
+    "Your answers change what stays in Rodeo: Drop, Dull, and Fix take a card out of play, "
+    "and Keep leaves it in. Fix notes go to the card writer review."
+)
+RODEO_IN_PLAY_INTRO = (
+    "Cards players can be dealt in Rodeo right now. Judge each card on its own: "
+    "Keep leaves it in play, and Fix, Dull, or Drop takes it out of play "
+    "(Fix notes go to the card writer review)."
+)
+RODEO_IN_PLAY_INSTRUCTIONS: tuple[str, ...] = (
+    "Keep: Good as it is; leaves the card in play.",
+    "Fix: Good subject, wrong words. Takes the card out of play; say what to change in the note for the card writer.",
+    "Dull: Accurate, not fun or surprising enough to play; takes it out of play.",
+    "Drop: Wrong, broken, or not worth fixing; takes it out of play.",
+)
+RODEO_IN_PLAY_CHOICES: tuple[dict[str, str], ...] = (
+    {"value": "keep", "label": "Keep", "hint": "Good as it is; leaves it in play."},
+    {
+        "value": "fix",
+        "label": "Fix",
+        "hint": "Good subject, wrong words; takes it out of play and logs your note.",
+    },
+    {
+        "value": "dull",
+        "label": "Dull",
+        "hint": "Not fun or surprising enough; takes it out of play.",
+    },
+    {"value": "drop", "label": "Drop", "hint": "Not worth fixing; takes it out of play."},
+)
+RODEO_IN_PLAY_MAX_ITEMS = 120
+
+
+def _is_missing_table_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return "no such table" in msg or "undefinedtable" in msg or "does not exist" in msg
+
+
+def _item_from_served_rodeo_card(card: Mapping[str, Any]) -> dict[str, Any] | None:
+    prompt = str(card.get("prompt") or "").strip()
+    if is_placeholder_card_text(prompt):
+        return None
+    card_id_num = card.get("card_id")
+    if card_id_num is None:
+        return None
+    version = int(card.get("version") or 1)
+    card_slug = str(card.get("id") or f"srv-{int(card_id_num)}")
+    source = str(card.get("source") or "machine")
+    topic = str(card.get("topic") or "Sports")
+    sub = str(card.get("sub") or "").strip()
+    clean_sub = "" if is_placeholder_card_text(sub) else sub
+    ans = card.get("answer")
+    pct = int(ans) if isinstance(ans, (int, float)) and not isinstance(ans, bool) else None
+    source_word = "stock" if source == "daily_stock" else "machine"
+    ver_tag = f" v{version}" if version > 1 else ""
+    preview_rows: list[dict[str, Any]] = [
+        {
+            "label": "The answer",
+            "percent": pct,
+            "display_value": None if pct is not None else "Live at serve",
+        },
+        {
+            "label": "Card status",
+            "percent": None,
+            "display_value": f"In play · {source_word}{ver_tag}",
+        },
+    ]
+    market_id = card.get("market_id")
+    item = _game_card_triage_item(
+        item_key=rodeo_card_item_key(int(card_id_num), version),
+        category=f"Rodeo · {topic}",
+        date_line=f"{card_slug}{ver_tag} · {source_word}",
+        prompt_text=prompt,
+        sub_text=clean_sub,
+        preview_rows=preview_rows,
+        footer_note=f"Card {card_slug}{ver_tag} ({source_word})",
+        source=f"guess_rodeo:{source}",
+        issue_context=f"rodeo_id={card_slug}",
+        market_ids=[int(market_id)] if market_id is not None else (),
+    )
+    item["prompt"] = "Keep, fix, dull, or drop this game card?"
+    if item_lacks_card_words(item):
+        return None
+    return item
+
+
+def build_rodeo_in_play_spec(items: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Assemble the unified-labeling batch spec for live served Rodeo cards."""
+    return {
+        "batch_id": BATCH_RODEO_IN_PLAY,
+        "surface": RODEO_IN_PLAY_SURFACE,
+        "question_kind": RODEO_IN_PLAY_QUESTION_KIND,
+        "title": RODEO_IN_PLAY_BATCH_TITLE,
+        "short_label": RODEO_IN_PLAY_BATCH_SHORT_LABEL,
+        "used_for": RODEO_IN_PLAY_USED_FOR,
+        "intro": RODEO_IN_PLAY_INTRO,
+        "instructions": list(RODEO_IN_PLAY_INSTRUCTIONS),
+        "choices": [dict(c) for c in RODEO_IN_PLAY_CHOICES],
+        "custom_mixer": "sequential",
+        "skip_category_filter": True,
+        "examples": [],
+        "real_items": list(items),
+        "planted_items": [],
+        "known_clean_items": [],
+    }
+
+
+async def load_rodeo_in_play_spec(
+    db: AsyncSession,
+    *,
+    now_utc: datetime | None = None,
+    limit: int = RODEO_IN_PLAY_MAX_ITEMS,
+    include_grade_retired: bool = False,
+) -> dict[str, Any]:
+    """Build ``label-rodeo-in-play-v1`` directly from live served Rodeo cards."""
+    cards: list[dict[str, Any]] = []
+    try:
+        if hasattr(db, "begin_nested"):
+            async with db.begin_nested():
+                payload = await load_served_rodeo_cards(
+                    db,
+                    now_utc=now_utc,
+                    limit=limit,
+                    include_all=False,
+                    include_grade_retired=include_grade_retired,
+                )
+        else:
+            payload = await load_served_rodeo_cards(
+                db,
+                now_utc=now_utc,
+                limit=limit,
+                include_all=False,
+                include_grade_retired=include_grade_retired,
+            )
+        cards = list(payload.get("cards") or ())
+    except RodeoBankUnavailableError:
+        cards = []
+    except (OperationalError, DBAPIError) as exc:
+        if not _is_missing_table_error(exc):
+            raise
+        cards = []
+
+    items: list[dict[str, Any]] = []
+    for card in cards:
+        item = _item_from_served_rodeo_card(card)
+        if item is not None:
+            items.append(item)
+    return build_rodeo_in_play_spec(items)

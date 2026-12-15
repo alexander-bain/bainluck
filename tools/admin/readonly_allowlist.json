@@ -82,10 +82,18 @@
       "description": "Read-only daily anonymous funnel step counts once #14583 is live (620, #14353)."
     },
     {
+      "name": "bug_report_detail",
+      "path": null,
+      "templates": [
+        "/api/admin/bug-reports/{report_id}"
+      ],
+      "description": "Read-only single app bug report: words, screenshot, app_state; zero writes (820: A)."
+    },
+    {
       "name": "ranking_label_answers_export",
       "path": "/api/admin/ranking/label/answers-export",
       "templates": [],
-      "description": "Owner-only read-only export of unified labeling answers with item keys and game-card metadata (Call 379 #5, #14562)."
+      "description": "Owner-only read-only export of unified labeling answers with item keys and game-card metadata (Call 379 #5, #14562, 823: A)."
     }
   ]
 }

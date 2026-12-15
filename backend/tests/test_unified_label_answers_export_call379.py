@@ -66,7 +66,18 @@ def test_call379_item5_answers_export_is_owner_only_and_returns_item_keys(monkey
             item_key="futures:777:a",
             surface="label_triage",
             grade="fine",
+            note="Clear title",
             graded_at=datetime(2025, 1, 10, 15, 10, tzinfo=timezone.utc),
+            grader="owner@example.com",
+        ),
+        SimpleNamespace(
+            id=4,
+            slate_id="label-outside-test-100",
+            item_key="discover:real-1",
+            surface="label_outside_100",
+            grade="love",
+            note="Great card",
+            graded_at=datetime(2025, 1, 10, 15, 12, tzinfo=timezone.utc),
             grader="owner@example.com",
         ),
     ]
@@ -80,8 +91,8 @@ def test_call379_item5_answers_export_is_owner_only_and_returns_item_keys(monkey
     res = owner.get("/api/admin/ranking/label/answers-export?grader=owner@example.com")
     assert res.status_code == 200, res.text
     body = res.json()
-    assert body["count"] == 3
-    r_daily, r_rodeo, r_other = body["rows"]
+    assert body["count"] == 4
+    r_daily, r_rodeo, r_other, r_outside = body["rows"]
     assert r_daily["set"] == "label-triage-daily-2025-01-10"
     assert r_daily["item_key"] == "daily:2025-01-10:e1"
     assert r_daily["game"] == "daily"
@@ -94,7 +105,11 @@ def test_call379_item5_answers_export_is_owner_only_and_returns_item_keys(monkey
     assert r_rodeo["answer"] == "bad"
 
     assert r_other["item_key"] == "futures:777:a"
+    assert r_other["note"] == "Clear title"
     assert "game" not in r_other
+    assert r_outside["set"] == "label-outside-test-100"
+    assert r_outside["note"] == "Great card"
+    assert isinstance(r_outside["answer"], str)
 
     # Read-only admin token fallback (readonly_read.py) is also accepted when no signed-in account
     monkeypatch.setattr(admin_ranking_eval, "_check_admin_secret", lambda *_a, **_kw: True)

@@ -23,6 +23,7 @@ from app.models.models import (
     BugReport,
     DeviceToken,
     DiscoverInteraction,
+    DurableStateSnapshot,
     FuturesMarket,
     FuturesOutcome,
     GuessCardUserRating,
@@ -315,6 +316,7 @@ async def test_delete_account_removes_guess_user_games_and_answers():
         BugReport.__table__,
         SearchQueryLog.__table__,
         RankingGrade.__table__,
+        DurableStateSnapshot.__table__,
     ]
     for tbl in tables:
         tbl.create(bind=engine, checkfirst=True)

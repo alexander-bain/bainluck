@@ -132,11 +132,11 @@ async def db():
     from app.services.database import Base
 
     engine = create_async_engine(DB_URL)
-    from app.models.models import RankingGrade
+    from app.models.models import DurableStateSnapshot, RankingGrade
     from app.routes.auth import _ACCOUNT_DEIDENTIFIED_ROWS, _ACCOUNT_OWNED_ROWS
 
     tables = {Base.metadata.tables[name] for name in _TABLES}
-    tables.add(RankingGrade.__table__)
+    tables.update([DurableStateSnapshot.__table__, RankingGrade.__table__])
     tables.update(model.__table__ for model, _ in _ACCOUNT_OWNED_ROWS)
     tables.update(model.__table__ for model, _, _ in _ACCOUNT_DEIDENTIFIED_ROWS)
     async with engine.begin() as conn:
