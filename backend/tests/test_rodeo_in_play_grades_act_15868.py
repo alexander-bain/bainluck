@@ -337,6 +337,10 @@ async def test_rodeo_in_play_batch_contract_spacing_and_permissions(rodeo_in_pla
 
         items = payload["items"]
         assert len(items) == 16
+        assert all(
+            "dull" in it["prompt"].lower() and "game card" in it["prompt"].lower()
+            for it in items
+        )
         # Cards 1 and 2 share market 7001 and must be spaced >= 12 positions apart.
         positions_7001 = [
             it["position"]

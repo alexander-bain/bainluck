@@ -111,7 +111,7 @@ def _item_from_served_rodeo_card(card: Mapping[str, Any]) -> dict[str, Any] | No
         issue_context=f"rodeo_id={card_slug}",
         market_ids=[int(market_id)] if market_id is not None else (),
     )
-    item["prompt"] = "Keep, fix, dull, or drop this Rodeo card?"
+    item["prompt"] = "Keep, fix, dull, or drop this game card?"
     if item_lacks_card_words(item):
         return None
     return item
