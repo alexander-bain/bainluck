@@ -25,7 +25,7 @@ from typing import Annotated, Any, Optional, Sequence
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import select, and_, or_, union, union_all, func, case, cast, any_, literal, Date, Integer, String, literal_column, text, true, false, Interval, exists
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import contains_eager, selectinload, aliased, load_only, defer
+from sqlalchemy.orm import contains_eager, joinedload, selectinload, aliased, load_only, defer
 from sqlalchemy.orm.attributes import set_committed_value
 from sqlalchemy.sql.visitors import replacement_traverse
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
@@ -23015,6 +23015,39 @@ async def _cached_live_detail_is_stale(
     return True, "rebuilt"
 
 
+async def _check_event_has_price_history(
+    db: AsyncSession,
+    series_event_ids: Sequence[int],
+    *,
+    espn_event_id: Optional[int] = None,
+    latest_raw_snapshots: Sequence[Any] = (),
+) -> bool:
+    """Return True iff the history route has any row to read for this event (#14341)."""
+    if latest_raw_snapshots:
+        return True
+
+    ids: list[int] = []
+    seen: set[int] = set()
+    for raw_id in series_event_ids:
+        if raw_id is None:
+            continue
+        eid = int(raw_id)
+        if eid not in seen:
+            seen.add(eid)
+            ids.append(eid)
+    if not ids:
+        return False
+
+    from app.models.models import ESPNSnapshot, WinProbSnapshot
+
+    espn_eid = int(espn_event_id) if espn_event_id is not None else ids[0]
+    odds_cond = or_(*(exists().where(OddsSnapshot.event_id == eid) for eid in ids))
+    wp_cond = or_(*(exists().where(WinProbSnapshot.event_id == eid) for eid in ids))
+    espn_cond = exists().where(ESPNSnapshot.event_id == espn_eid)
+    res = await db.execute(select(or_(odds_cond, wp_cond, espn_cond)))
+    return bool(res.scalar_one_or_none())
+
+
 @router.get("/{event_id}")
 async def get_event(
     event_id: int,
@@ -23897,6 +23930,12 @@ async def get_event(
         )
     )
     response.update(_state_read_window)
+    response["has_price_history"] = await _check_event_has_price_history(
+        db,
+        (event.id, *(_unified_ev.absorbed_ids or ())),
+        espn_event_id=event.id,
+        latest_raw_snapshots=_latest_rows,
+    )
 
     # Q050: cache under the id the caller ASKED FOR as well as the one we
     # served. `event_id` is rebound above when a duplicate resolves, so caching
@@ -36280,7 +36319,7 @@ def _wp_sources_cte_pg(event_id: int):
         select(
             cast(literal(eid), Integer).label("event_id"),
             select(func.min(WinProbSnapshot.source))
-            .where(WinProbSnapshot.event_id == eid)
+            .where(WinProbSnapshot.event_id.in_((eid,)))
             .scalar_subquery()
             .label("source"),
         )
@@ -36306,6 +36345,7 @@ def _build_odds_window_query_pg(
     lower_bound=None,
     upper_lt=None,
     upper_le=None,
+    extra_filter=None,
     limit: Optional[int] = None,
     _bookmakers=None,
     _columns_only: bool = False,
@@ -36327,6 +36367,8 @@ def _build_odds_window_query_pg(
         lateral_q = lateral_q.where(OddsSnapshot.captured_at < upper_lt)
     if upper_le is not None:
         lateral_q = lateral_q.where(OddsSnapshot.captured_at <= upper_le)
+    if extra_filter is not None:
+        lateral_q = lateral_q.where(extra_filter)
     lateral_q = lateral_q.order_by(OddsSnapshot.captured_at.asc())
     if limit is not None:
         lateral_q = lateral_q.limit(limit)
@@ -36523,13 +36565,15 @@ def _build_odds_split_budget_combined_query_pg(
     end_cap=None,
     pre_limit: int = EVENT_HISTORY_PRE_WINDOW_SNAPSHOT_CAP,
     in_limit: int = EVENT_HISTORY_IN_WINDOW_SNAPSHOT_CAP,
+    pre_extra_filter=None,
 ):
     """Single-roundtrip shared-CTE UNION ALL of pre-split and in-window odds budgets on PG."""
     bookmakers = _odds_bookmakers_cte_pg(event_id)
     pre_stmt = _build_odds_window_query_pg(
         event_id,
         upper_lt=split_at,
-        upper_le=end_cap,
+        upper_le=None if pre_extra_filter is not None else end_cap,
+        extra_filter=pre_extra_filter,
         limit=pre_limit,
         _bookmakers=bookmakers,
         _columns_only=True,
@@ -36590,6 +36634,44 @@ async def _read_odds_since_start_pg(
     return sorted(rows, key=lambda s: s.captured_at)
 
 
+def _build_win_prob_window_query_pg(
+    event_id: int,
+    *,
+    lower_bound=None,
+    upper_le=None,
+    _sources=None,
+):
+    """Composite-index LATERAL window/all read for ``win_prob_snapshots`` on PostgreSQL.
+
+    Walks distinct sources via ``_wp_sources_cte_pg`` and seeks inside
+    ``ix_winprob_event_source_captured (event_id, source, captured_at)``,
+    avoiding ``ix_winprob_captured`` traps on live/scheduled windows and
+    pre-cutoff heap scans.
+    """
+    from app.models.models import WinProbSnapshot
+
+    sources = _sources if _sources is not None else _wp_sources_cte_pg(event_id)
+    lateral_q = select(WinProbSnapshot).where(
+        WinProbSnapshot.event_id == sources.c.event_id,
+        WinProbSnapshot.source == sources.c.source,
+    )
+    if lower_bound is not None:
+        lateral_q = lateral_q.where(WinProbSnapshot.captured_at >= lower_bound)
+    if upper_le is not None:
+        lateral_q = lateral_q.where(WinProbSnapshot.captured_at <= upper_le)
+    lateral_q = lateral_q.order_by(WinProbSnapshot.captured_at.asc()).lateral(
+        "wp_window_snap"
+    )
+    snap = aliased(WinProbSnapshot, lateral_q)
+    return (
+        select(snap)
+        .select_from(sources)
+        .join(lateral_q, true())
+        .where(sources.c.source.isnot(None))
+        .order_by(snap.captured_at.asc())
+    )
+
+
 async def _read_win_prob_since_start_pg(
     db,
     event_id: int,
@@ -36613,19 +36695,24 @@ async def _count_pre_window_venue_win_prob_pg(
     end_cap=None,
     limit: int,
 ) -> int:
-    """Bounded count of pre-window venue rows so ``plan_on_demand_fill`` stays exact."""
+    """Bounded count of pre-window venue rows via per-source exact seeks on ``ix_winprob_event_source_captured``."""
     if limit <= 0:
         return 0
     from app.models.models import WinProbSnapshot
 
-    subq = select(WinProbSnapshot.id).where(
-        WinProbSnapshot.event_id == int(event_id),
-        WinProbSnapshot.source.in_(("kalshi", "polymarket")),
-        WinProbSnapshot.captured_at < before,
-    )
-    if end_cap is not None:
-        subq = subq.where(WinProbSnapshot.captured_at <= end_cap)
-    subq = subq.order_by(WinProbSnapshot.captured_at.desc()).limit(limit).subquery()
+    per_source_arms = []
+    for src in ("kalshi", "polymarket"):
+        arm = select(WinProbSnapshot.id).where(
+            WinProbSnapshot.event_id == int(event_id),
+            WinProbSnapshot.source == src,
+            WinProbSnapshot.captured_at < before,
+        )
+        if end_cap is not None:
+            arm = arm.where(WinProbSnapshot.captured_at <= end_cap)
+        per_source_arms.append(
+            arm.order_by(WinProbSnapshot.captured_at.desc()).limit(limit)
+        )
+    subq = union_all(*per_source_arms).limit(limit).subquery()
     count_val = (await db.execute(select(func.count()).select_from(subq))).scalar_one()
     return int(count_val or 0)
 
@@ -36714,13 +36801,14 @@ async def _snapshots_with_split_budget(
         result = await db.execute(stmt)
         return list(result.scalars().all())
 
-    if use_pg_lateral and pre_window_extra is None:
+    if use_pg_lateral:
         combined_stmt = _build_odds_split_budget_combined_query_pg(
             event_id,
             split_at=split_at,
             end_cap=end_cap,
             pre_limit=EVENT_HISTORY_PRE_WINDOW_SNAPSHOT_CAP,
             in_limit=EVENT_HISTORY_IN_WINDOW_SNAPSHOT_CAP,
+            pre_extra_filter=pre_window_extra,
         )
         rows = (await db.execute(combined_stmt)).scalars().all()
         return sorted(rows, key=lambda s: s.captured_at)
@@ -38199,7 +38287,7 @@ async def get_event_odds_history(
     # Verify event exists
     event_result = await db.execute(
         select(Event)
-        .options(selectinload(Event.sport))
+        .options(joinedload(Event.sport))
         .where(Event.id == event_id)
     )
     event = event_result.scalar_one_or_none()
@@ -38431,6 +38519,7 @@ async def get_event_odds_history(
                 OddsSnapshot.event_id.in_(oriented_series_ids)
             ),
             split_at=event.commence_time,
+            event_id=_series_single_id,
         )
         cutoff = None
     elif is_finished:
@@ -38678,6 +38767,7 @@ async def get_event_odds_history(
                 # Include if valid_until is NULL (snapshot never superseded)
                 OddsSnapshot.valid_until.is_(None),
             ),
+            event_id=_series_single_id,
         )
     snapshots = snapshots_override if snapshots_override is not None else []
     if since_start_pushed:
@@ -39040,6 +39130,16 @@ async def get_event_odds_history(
                 _series_single_id,
                 window_start=_since_start_window,
                 end_cap=end_cap,
+            )
+        elif _series_single_id is not None and _is_postgresql_session(db):
+            wp_stmt = _build_win_prob_window_query_pg(
+                _series_single_id,
+                lower_bound=cutoff,
+                upper_le=end_cap if (is_finished and end_cap) else None,
+            )
+            wp_snapshots = sorted(
+                (await db.execute(wp_stmt)).scalars().all(),
+                key=lambda s: (s.captured_at, getattr(s, "id", 0) or 0),
             )
         else:
             wp_query = select(WinProbSnapshot).where(
@@ -39472,9 +39572,14 @@ async def get_event_odds_history(
     # ── Prediction market spread/total binary contracts ──
     # Query FuturesMarkets linked to this event for spread/total data,
     # then derive implied spread, total, and projected final score.
+    from app.tasks.event_chart_backfill import (
+        FIRST_VENUE_MARKET_UNSET as _FIRST_VENUE_MARKET_UNSET,
+    )
+
     folded_blend_view = None
     folded_blend_revision = None
     pm_spread_data = {}
+    _prefetched_first_venue_market_at: Any = _FIRST_VENUE_MARKET_UNSET
     try:
         from app.utils.binary_spread import (
             binary_to_implied_spread,
@@ -39502,6 +39607,22 @@ async def get_event_odds_history(
             .where(FuturesMarket.event_id == event_id)
         )
         linked_markets = fm_result.scalars().all()
+        _venue_markets = [
+            m
+            for m in linked_markets
+            if getattr(m, "source", None) in ("kalshi", "polymarket")
+        ]
+        _venue_created = [
+            ca
+            for m in _venue_markets
+            if isinstance((ca := getattr(m, "created_at", None)), datetime)
+        ]
+        if not _venue_markets:
+            _prefetched_first_venue_market_at = None
+        elif len(_venue_created) == len(_venue_markets):
+            _prefetched_first_venue_market_at = min(_venue_created)
+        else:
+            _prefetched_first_venue_market_at = _FIRST_VENUE_MARKET_UNSET
 
         # Separate spread vs total contracts by source
         spread_contracts_by_source: dict[str, list] = {}
@@ -40756,6 +40877,7 @@ async def get_event_odds_history(
             event,
             served_points=venue_points,
             allow_claim=not _in_finished_materializer(),
+            prefetched_first_venue_market_at=_prefetched_first_venue_market_at,
         )
         if on_demand_backfill and on_demand_backfill.get("enqueue"):
             from app.tasks import backfill_event_chart_history
@@ -41005,7 +41127,7 @@ async def get_line_movement_analysis(
     # Verify event exists
     event_result = await db.execute(
         select(Event)
-        .options(selectinload(Event.sport))
+        .options(joinedload(Event.sport))
         .where(Event.id == event_id)
     )
     event = event_result.scalar_one_or_none()
@@ -41352,7 +41474,7 @@ async def debug_event_snapshots(
     # Verify event exists
     event_result = await db.execute(
         select(Event)
-        .options(selectinload(Event.sport))
+        .options(joinedload(Event.sport))
         .where(Event.id == event_id)
     )
     event = event_result.scalar_one_or_none()

@@ -28,6 +28,7 @@ from app.models.models import (
     DeviceToken,
     DiscoverInteraction,
     GuessCardUserRating,
+    GuessGroupEntry,
     GuessReturnUserForecast,
     GuessUserAnswer,
     GuessUserGame,
@@ -918,6 +919,46 @@ async def erase_account_rows(user: User, db: AsyncSession) -> dict[str, str]:
     (gotcha #5), and the user row last.
     """
     user_id = user.id
+
+    # 808: A (#15642) — hide board rows this account typed before its games are erased.
+    board_entry_ids = [
+        int(eid)
+        for eid in (
+            await db.execute(
+                select(GuessUserGame.board_entry_id).where(
+                    GuessUserGame.user_id == user_id,
+                    GuessUserGame.board_entry_id.is_not(None),
+                )
+            )
+        ).scalars().all()
+    ]
+    if board_entry_ids:
+        hidden_days = [
+            d.isoformat()
+            for d in (
+                await db.execute(
+                    select(GuessGroupEntry.day_pt)
+                    .where(
+                        GuessGroupEntry.id.in_(board_entry_ids),
+                        GuessGroupEntry.hidden_at.is_(None),
+                    )
+                    .distinct()
+                )
+            ).scalars().all()
+            if d is not None
+        ]
+        await db.execute(
+            sa_update(GuessGroupEntry)
+            .where(
+                GuessGroupEntry.id.in_(board_entry_ids),
+                GuessGroupEntry.hidden_at.is_(None),
+            )
+            .values(hidden_at=datetime.now(timezone.utc))
+        )
+        from app.routes.guess import _invalidate_public_board_cache
+
+        for day_str in hidden_days:
+            await _invalidate_public_board_cache(day_str)
 
     # The user's own data: removed outright.
     for model, column in _ACCOUNT_OWNED_ROWS:

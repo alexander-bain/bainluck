@@ -300,7 +300,7 @@ def test_rodeo_card_batches_carry_no_discover_practice_examples() -> None:
             assert payload["examples"] == [], f"{batch_id} leaked practice examples"
             assert batches_by_id[batch_id]["example_count"] == 0
 
-    # Part two / synthetic Rodeo-card batch without an explicit examples list
+    # Part three / synthetic Rodeo-card batch without an explicit examples list
     # must not fall back to the Discover triage practice examples by surface.
     part3_spec = {
         "batch_id": "label-rodeo-pair-v3",

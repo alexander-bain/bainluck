@@ -552,7 +552,7 @@ enum DailyGameCopy12619 {
         return "Early read from \(daysPlayed) \(unit) played."
     }
 
-    // MARK: - Board Name Report Control (`#15010`, Decision `666: A`)
+    // MARK: - Board Name Report & Device Block (`#15010` / `#15642` Call 366, Decisions `666: A` & `806: A`)
     static let boardReportButton = "Report"
     static let boardReportConfirmPrompt = "Report this name?"
     static let boardReportConfirmAction = "Report name"
@@ -561,6 +561,18 @@ enum DailyGameCopy12619 {
     static let boardReportConfirmed = "Reported. Hidden on this device."
     static let boardReportError = "Could not send that report right now."
     static let boardReportRetry = "Try again"
+
+    static let boardBlockButton = "Block"
+    static let boardBlockUndo = "Undo"
+    static let boardUnblockButton = "Unblock"
+
+    static func boardBlockedConfirmed(_ name: String) -> String {
+        "Blocked \(name). Hidden on this device."
+    }
+
+    static func boardBlockedListToggle(count: Int) -> String {
+        count == 1 ? "1 blocked name on this device" : "\(count) blocked names on this device"
+    }
 
     // MARK: - Daily Reveal Card Rating (`#15018`, `#15020`, Decision `691: A`)
     static let cardRatingPrompt = "Was this a good card?"
