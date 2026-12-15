@@ -9,7 +9,7 @@
       ],
       "batch_id": "label-triage-daily-2025-04-15",
       "completed_count": 0,
-      "example_count": 5,
+      "example_count": 1,
       "intro": "Today's Discover cards (2025-04-15): decide whether each real card should be kept for readers, needs wording/detail fixed, is dull, or should be dropped.",
       "question_kind": "keep_fix_drop",
       "short_label": "Daily Discover",
@@ -21,7 +21,7 @@
     {
       "batch_id": "label-claim-v1",
       "completed_count": 0,
-      "example_count": 5,
+      "example_count": 1,
       "intro": "Read the market card and decide whether the claim underneath matches what is printed on the card.",
       "question_kind": "claim_truth",
       "short_label": "True / False / Can't tell",
@@ -33,7 +33,7 @@
     {
       "batch_id": "label-compare-v1",
       "completed_count": 0,
-      "example_count": 5,
+      "example_count": 2,
       "intro": "Compare Card A and Card B as a casual reader seeing them on a phone, and pick which one is clearer.",
       "question_kind": "compare_pair",
       "short_label": "Which of two is better",
@@ -45,7 +45,7 @@
     {
       "batch_id": "label-triage-v1",
       "completed_count": 0,
-      "example_count": 5,
+      "example_count": 0,
       "intro": "Decide if a Discover card is ready for readers as-is, needs a headline/detail fix, is dull, or should be dropped.",
       "question_kind": "keep_fix_drop",
       "short_label": "Keep / Fix / Drop",
@@ -57,7 +57,7 @@
     {
       "batch_id": "label-outside-test-100-v1",
       "completed_count": 0,
-      "example_count": 5,
+      "example_count": 1,
       "intro": "One hundred cards, each shown as it looked on the day we saved it. Read the question at the top of each card. The three buttons stay in the same place.",
       "question_kind": "discover_single",
       "short_label": "100 cards",

@@ -267,6 +267,10 @@ async def test_outside_100_e2e_roundtrip_and_owner_agreement_isolation(
     )
     sync_db.commit()
 
+    from tests.test_daily_real_card_label_set_14562 import _install_empty_label_store
+
+    _install_empty_label_store(monkeypatch)
+
     async def _override_db():
         yield _AsyncSessionAdapter(sync_db)
 

@@ -1,5 +1,6 @@
 """Verify DELETE /api/auth/me strips user:<id> from RankingGrade.grader (#14679 follow-up)."""
 
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -32,6 +33,7 @@ from app.models.models import (
     BugReport,
     DeviceToken,
     DiscoverInteraction,
+    DurableStateSnapshot,
     FuturesMarket,
     FuturesOutcome,
     GuessCardUserRating,
@@ -52,6 +54,7 @@ from app.models.models import (
 )
 from app.models.push_device import PushDevice
 from app.services.database import get_db_rw
+from app.utils import cu_label_inbox as inbox
 
 
 class _SyncAsyncSession:
@@ -109,6 +112,7 @@ async def test_delete_account_deidentifies_helper_ranking_grades():
         BugReport.__table__,
         SearchQueryLog.__table__,
         RankingGrade.__table__,
+        DurableStateSnapshot.__table__,
     ]
     Base.metadata.create_all(engine, tables=tables)
     session_factory = sessionmaker(engine, expire_on_commit=False)
@@ -143,6 +147,7 @@ async def test_delete_account_deidentifies_helper_ranking_grades():
                     position=1,
                     item_key="card-a",
                     grade="interesting",
+                    note="Ordinary review",
                 ),
                 RankingGrade(
                     id=2,
@@ -166,6 +171,33 @@ async def test_delete_account_deidentifies_helper_ranking_grades():
                 ),
             ]
         )
+        for i, (surface, uid) in enumerate(
+            [(inbox.SURFACE, 42), (inbox.PASS, 42), (inbox.SURFACE, 420)], start=4
+        ):
+            s.add(
+                RankingGrade(
+                    id=i,
+                    slate_id=f"{inbox.PREFIX}example",
+                    surface=surface,
+                    grader=f"user:{uid}",
+                    expert=False,
+                    position=i,
+                    item_key=f"sample-{i}",
+                    grade="shareable",
+                    note=f"Private search {i}",
+                )
+            )
+        for identity in (f"{inbox.ROOT}42", f"{inbox.ROOT}420", "other:42"):
+            s.add(
+                DurableStateSnapshot(
+                    identity=identity,
+                    schema_version="example",
+                    generation=1,
+                    generated_at=datetime.now(timezone.utc),
+                    payload={"signals": {}},
+                    checksum="0" * 64,
+                )
+            )
         s.add(
             User(
                 id=101,
@@ -237,6 +269,17 @@ async def test_delete_account_deidentifies_helper_ranking_grades():
             assert g1 != g2
             assert g1 != "deleted_user" and g2 != "deleted_user"
             assert g3 == "staff-reviewer"
+            assert rows_by_id[1].note == "Ordinary review"
+            for i in (4, 5):
+                assert rows_by_id[i].grader == g1
+                assert rows_by_id[i].note is None
+                assert rows_by_id[i].grade == "shareable"
+            assert rows_by_id[6].grader == "user:420"
+            assert rows_by_id[6].note == "Private search 6"
+            assert set(s.scalars(select(DurableStateSnapshot.identity))) == {
+                f"{inbox.ROOT}420",
+                "other:42",
+            }
     finally:
         app.dependency_overrides.clear()
         engine.dispose()

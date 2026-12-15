@@ -1840,4 +1840,35 @@ final class ShowdownSharePlay15250Tests: XCTestCase {
         return (image, axStrings)
     }
     #endif
+
+    func testItem7SharePlayDropsPlaceholderCardsFromBankAndIncomingDeal15868() {
+        let bad = RodeoCard14919(id: "sp-bad", topic: .sports, prompt: "TBD", sub: "", answer: 50)
+        let good = (0..<10).map { i in
+            RodeoCard14919(id: "sp-\(i)", topic: .sports, prompt: "Readable SharePlay card #\(i).", sub: "Made-up sub.", answer: 40 + i)
+        }
+        let starter = ShowdownSharePlayViewModel15250(
+            localPlayerID: "p1",
+            localNickname: "Maya",
+            bank: [bad] + good,
+            winChanceRounds: 10
+        )
+        XCTAssertEqual(starter.bank.count, 10)
+        starter.dealRound(roundID: "sp-r1")
+        XCTAssertEqual(starter.cards.count, 10)
+        XCTAssertFalse(starter.cards.contains(where: { $0.id == "sp-bad" }))
+
+        let follower = ShowdownSharePlayViewModel15250(localPlayerID: "p2", localNickname: "Devon", winChanceRounds: 10)
+        var badDeal = good
+        badDeal[0] = bad
+        follower.receive(.roundDealt(
+            roundID: "sp-r2",
+            starterID: "p1",
+            cards: badDeal,
+            cardIDs: badDeal.map(\.id),
+            luckGuesses: Array(repeating: 50, count: 10),
+            seats: [],
+            initialHistory: []
+        ))
+        XCTAssertEqual(follower.phase, .lobby, "Incoming SharePlay deal holding an unreadable card must not open")
+    }
 }

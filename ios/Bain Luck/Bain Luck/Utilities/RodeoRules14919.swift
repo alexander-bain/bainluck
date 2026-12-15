@@ -237,6 +237,85 @@ nonisolated enum RodeoRules14919 {
         return "The numbers on these cards were read at \(label)."
     }
 
+    private static let placeholderWords15868: Set<String> = [
+        "tbd", "tba", "tbc", "na", "none", "null", "undefined",
+        "nan", "empty", "placeholder", "untitled", "todo", "lorem",
+        "ipsum", "loremipsum",
+    ]
+
+    private static let invisibleFillerScalars15868: Set<UInt32> = [
+        0x115F, 0x1160, 0x3164, 0xFFA0,
+    ]
+
+    private static func isLetterOrNumberScalar(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.properties.generalCategory {
+        case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter,
+             .decimalNumber, .letterNumber, .otherNumber:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func stripFormatAndFillers(_ text: String) -> String {
+        String(String.UnicodeScalarView(text.unicodeScalars.filter { scalar in
+            scalar.properties.generalCategory != .format
+                && !invisibleFillerScalars15868.contains(scalar.value)
+        }))
+    }
+
+    /// Call 379 item 1 / #15868 item 7 shared no-words rule (v2, matching `frontend/lib/text/noWordsRule.ts`):
+    /// 1. Drop anything inside `<...>`.
+    /// 2. Drop Unicode `Cf` scalars and the four filler scalars (`0x115F/1160/3164/FFA0`).
+    /// 3. Fold compatibility forms (`NFKC`) and drop `Cf` / fillers again.
+    /// 4. If no letter or digit remains, it has no readable words.
+    /// 5. Split on whitespace, lower-case, keep only letters and digits in each word.
+    /// 6. No words if every word is in `placeholderWords15868`.
+    /// 7. No words if the words joined together are in `placeholderWords15868`.
+    static func hasReadableWords(_ raw: String?) -> Bool {
+        guard let raw else { return false }
+        let noTags = raw.replacingOccurrences(of: "<[^<>]*>", with: " ", options: .regularExpression)
+        let cleanedOnce = stripFormatAndFillers(noTags)
+        let folded = stripFormatAndFillers(cleanedOnce.precomposedStringWithCompatibilityMapping)
+        guard folded.unicodeScalars.contains(where: isLetterOrNumberScalar) else {
+            return false
+        }
+        let words: [String] = folded.unicodeScalars
+            .split(whereSeparator: { $0.properties.isWhitespace })
+            .compactMap { slice in
+                let token = String(String.UnicodeScalarView(slice)).lowercased()
+                let kept = String(String.UnicodeScalarView(token.unicodeScalars.filter(isLetterOrNumberScalar)))
+                return kept.isEmpty ? nil : kept
+            }
+        guard !words.isEmpty else { return false }
+        if words.allSatisfy({ placeholderWords15868.contains($0) }) {
+            return false
+        }
+        return !placeholderWords15868.contains(words.joined())
+    }
+
+    static func sanitizedCard(_ card: RodeoCard14919) -> RodeoCard14919? {
+        guard hasReadableWords(card.prompt) else { return nil }
+        let cleanSub = hasReadableWords(card.sub) ? card.sub : ""
+        guard cleanSub != card.sub else { return card }
+        return RodeoCard14919(
+            id: card.id,
+            cardId: card.cardId,
+            marketId: card.marketId,
+            outcomeId: card.outcomeId,
+            topic: card.topic,
+            prompt: card.prompt,
+            sub: cleanSub,
+            answer: card.answer,
+            tags: card.tags,
+            version: card.version
+        )
+    }
+
+    static func sanitizedCards(_ cards: [RodeoCard14919]) -> [RodeoCard14919] {
+        cards.compactMap(sanitizedCard)
+    }
+
     private static func mean(_ values: [Double]) -> Double? {
         guard !values.isEmpty else { return nil }
         return values.reduce(0, +) / Double(values.count)

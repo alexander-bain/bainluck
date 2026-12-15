@@ -600,26 +600,26 @@ final class DailyLabeling14562Tests: XCTestCase {
             accessLevel: "labeler"
         )
 
+        let model = DailyLabelingViewModel14562(
+            preloadedDetail: Self.sampleBatchDetail(
+                itemCount: 2,
+                title: "Today's Discover cards (2026-12-04)"
+            ),
+            batches: Self.sampleBatchList(remaining: 2).batches
+        )
+        XCTAssertEqual(model.activeChoices.map(\.label), ["Keep", "Fix", "Drop"])
         let view = VStack(spacing: 12) {
             TodayLabelingRow14562(remainingCount: 3, dailyStreak: 4, surfaceStyle: .card)
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
-            DailyLabelingView14562(
-                viewModelForTest: DailyLabelingViewModel14562(
-                    preloadedDetail: Self.sampleBatchDetail(
-                        itemCount: 2,
-                        title: "Today's Discover cards (2026-12-04)"
-                    ),
-                    batches: Self.sampleBatchList(remaining: 2).batches
-                )
-            )
-            .environmentObject(auth)
+            DailyLabelingView14562(viewModelForTest: model)
+                .environmentObject(auth)
         }
         .background(Color.pageBackground)
 
         let configs: [(String, UIUserInterfaceStyle, DynamicTypeSize, CGFloat)] = [
-            ("light-default", .light, .large, 844),
-            ("dark-default", .dark, .large, 844),
+            ("light-default", .light, .large, 980),
+            ("dark-default", .dark, .large, 980),
             ("light-ax5", .light, .accessibility5, 1650),
             ("dark-ax5", .dark, .accessibility5, 1650),
         ]
@@ -634,13 +634,17 @@ final class DailyLabeling14562Tests: XCTestCase {
             let root = view.frame(width: 390)
             let image = renderAt390(root: root, style: style, dynamicTypeSize: dynSize, height: height)
             XCTAssertGreaterThan(image.size.width, 380)
-            if slug.hasSuffix("-default"), let cg = image.cgImage {
+            if slug.hasSuffix("-default") {
                 let req = VNRecognizeTextRequest()
+                // Read the same screenshot we export. Check spelling separately on the model above.
+                req.recognitionLanguages = ["en-US"]
                 req.recognitionLevel = .accurate
-                req.usesLanguageCorrection = false
-                try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
+                req.usesLanguageCorrection = true
+                try VNImageRequestHandler(data: XCTUnwrap(image.pngData()), options: [:]).perform([req])
                 let lines = (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }
                 let text = lines.joined(separator: " ")
+                XCTAssertTrue(text.localizedCaseInsensitiveContains("Waiting for you"),
+                              "A single ordinary set needs a visible inbox row.")
                 XCTAssertTrue(text.contains("Fri Dec 4"), "Expected 'Fri Dec 4' in [\(slug)]: \(text)")
                 XCTAssertFalse(text.contains("2026-12-04"), "ISO date leaked in [\(slug)]: \(text)")
                 XCTAssertTrue(text.contains("Keep") && text.contains("Fix") && text.contains("Drop"),
@@ -1988,7 +1992,7 @@ final class DailyLabeling14562Tests: XCTestCase {
                 guard let matching = detail.items.first(where: { $0.itemKey == req.itemKey }) else {
                     throw NSError(domain: "Outside100Mock", code: 404, userInfo: [NSLocalizedDescriptionKey: "unknown item"])
                 }
-                guard let encoded = encodeOutsideGrade(matching.kind, req.answer) else {
+                guard encodeOutsideGrade(matching.kind, req.answer) != nil else {
                     throw NSError(
                         domain: "Outside100Mock",
                         code: 422,
@@ -2000,12 +2004,13 @@ final class DailyLabeling14562Tests: XCTestCase {
                 submittedKinds[matching.kind, default: 0] += 1
                 submittedCount += 1
                 return UnifiedLabelAnswerResponse14562(
-                    status: "saved",
+                    // The route stores the encoded grade but echoes the submitted choice.
+                    status: "ok",
                     batchId: req.batchId,
                     surface: detail.surface,
                     itemKey: req.itemKey,
                     position: req.position,
-                    answer: encoded,
+                    answer: req.answer,
                     grader: req.grader ?? "helper",
                     expert: req.expert,
                     checkFeedback: nil,
@@ -2024,6 +2029,10 @@ final class DailyLabeling14562Tests: XCTestCase {
                 "Card \(item.position) (\(item.itemKey)) prompt/question resolved blank"
             )
             let choices = detail.effectiveChoices(for: item)
+            XCTAssertEqual(vm.activeChoices, choices)
+            for stale in detail.choices where !choices.contains(where: { $0.value == stale.value }) {
+                XCTAssertFalse(vm.canSubmit(stale))
+            }
             XCTAssertFalse(choices.isEmpty, "Card \(item.position) (\(item.itemKey)) resolved empty choices")
             for choice in choices {
                 XCTAssertNotNil(
