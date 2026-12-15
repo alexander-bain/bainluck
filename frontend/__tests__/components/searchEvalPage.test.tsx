@@ -336,6 +336,7 @@ describe("SearchEvalWorkspace & /grade/search page (#15675 Calls 363 & 368)", ()
     // Card titles require at least one Unicode letter or digit outside <...> tokens.
     expect(isBlankOrPlaceholderSearchText("\u200B")).toBe(true);
     expect(isBlankOrPlaceholderSearchText("\u200B\uFEFF \u00AD")).toBe(true);
+    expect(isBlankOrPlaceholderSearchText("\u3164")).toBe(true);
     expect(isBlankOrPlaceholderSearchText("...")).toBe(true);
     expect(isBlankOrPlaceholderSearchText("—")).toBe(true);
     expect(isBlankOrPlaceholderSearchText("???")).toBe(true);

@@ -104,7 +104,8 @@ export const REFUSED_CARDS_COPY =
 const PLACEHOLDER_ONLY_RE = /^<[^>]+>$/;
 const EMBEDDED_PLACEHOLDER_RE = /<[^\s<>]{1,32}>/;
 const HAS_LETTER_OR_DIGIT_RE = /[\p{L}\p{N}]/u;
-const ONLY_INVISIBLE_OR_SPACE_RE = /^[\s\p{C}\p{Z}\u2800\u3164]*$/u;
+const INVISIBLE_FILLER_RE = /[\u2800\u3164\uFFA0]/g;
+const ONLY_INVISIBLE_OR_SPACE_RE = /^[\s\p{C}\p{Z}\u2800\u3164\uFFA0]*$/u;
 
 function stripSearchPlaceholders(raw?: string | null): string | null {
   const trimmed = (raw || "").trim();
@@ -117,12 +118,13 @@ function stripSearchPlaceholders(raw?: string | null): string | null {
 
 /**
  * Call 372 card-title rule: true when a card title is blank, has `<...>`
- * placeholders, or lacks any Unicode letter or digit (matches #15832 server rule).
+ * placeholders, or lacks any visible Unicode letter or digit (matches #15832,
+ * plus invisible Hangul/Braille fillers).
  */
 export function isBlankOrPlaceholderSearchText(raw?: string | null): boolean {
   const cleaned = stripSearchPlaceholders(raw);
   if (!cleaned) return true;
-  return !HAS_LETTER_OR_DIGIT_RE.test(cleaned);
+  return !HAS_LETTER_OR_DIGIT_RE.test(cleaned.replace(INVISIBLE_FILLER_RE, ""));
 }
 
 /**
