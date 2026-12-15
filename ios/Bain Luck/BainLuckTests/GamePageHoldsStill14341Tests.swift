@@ -1495,28 +1495,59 @@ final class GamePageHoldsStill14341Tests: XCTestCase {
             previous?.makeKeyAndVisible()
         }
 
-        // Wait for initial reveal (`Game Info` rendered after loading clears).
+        // 1. As soon as primary event decodes (`!vm.loading`), headline/score/number & chart draw
+        //    at once while optional sections are still pending (`!vm.initialRevealSettled`), and the
+        //    below-chart stack waits without drawing partial cards.
+        let decodeDeadline = Date().addingTimeInterval(3.0)
+        var headlineWhileOptionalPending: CGRect?
+        while Date() < decodeDeadline {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            if !vm.loading, !vm.initialRevealSettled {
+                headlineWhileOptionalPending = elementFrame(identifier: "__none__", labelPrefix: "Harbor Hawks", in: host.view)
+                    ?? elementFrame(identifier: "__none__", labelPrefix: "Metro Owls", in: host.view)
+                XCTAssertNil(
+                    elementFrame(identifier: "__none__", labelPrefix: "Game Info", in: host.view),
+                    "Below-chart sections must not paint piecemeal before initialRevealSettled"
+                )
+                break
+            }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let headlineBefore = try XCTUnwrap(
+            headlineWhileOptionalPending,
+            "Headline team/number must appear on screen immediately once game decodes while optional reads are pending"
+        )
+
+        // 2. Wait for below-chart reveal (`initialRevealSettled`), then assert the whole stack
+        //    appears once and neither the headline nor `Game Info` shifts afterwards (`<= 1.0 pt`).
         let revealDeadline = Date().addingTimeInterval(5.0)
         var initialGameInfoFrame: CGRect?
         while Date() < revealDeadline {
             host.view.setNeedsLayout()
             host.view.layoutIfNeeded()
-            if !vm.loading, let frame = elementFrame(identifier: "__none__", labelPrefix: "Game Info", in: host.view) {
+            if vm.initialRevealSettled, let frame = elementFrame(identifier: "__none__", labelPrefix: "Game Info", in: host.view) {
                 initialGameInfoFrame = frame
                 break
             }
             try await Task.sleep(nanoseconds: 10_000_000)
         }
 
-        let firstGameInfo = try XCTUnwrap(initialGameInfoFrame, "Expected Game Info to appear after initial load")
+        let firstGameInfo = try XCTUnwrap(initialGameInfoFrame, "Expected Game Info to appear once below-chart sections settled")
 
-        // Let delayed optional fetches finish and verify zero post-reveal shift.
+        // Let any remaining work settle and verify zero post-reveal shift above or below the chart.
         try await Task.sleep(for: .milliseconds(450))
         for _ in 0..<6 {
             host.view.setNeedsLayout()
             host.view.layoutIfNeeded()
             try await Task.sleep(nanoseconds: 30_000_000)
         }
+
+        let headlineAfter = try XCTUnwrap(
+            elementFrame(identifier: "__none__", labelPrefix: "Harbor Hawks", in: host.view)
+                ?? elementFrame(identifier: "__none__", labelPrefix: "Metro Owls", in: host.view)
+        )
+        XCTAssertEqual(headlineBefore.minY, headlineAfter.minY, accuracy: 1.0, "Headline shifted between decode and below-chart settle")
 
         let settledGameInfo = try XCTUnwrap(
             elementFrame(identifier: "__none__", labelPrefix: "Game Info", in: host.view),
@@ -1719,13 +1750,30 @@ final class GamePageHoldsStill14341Tests: XCTestCase {
             previous?.makeKeyAndVisible()
         }
 
-        // Wait for prompt reveal right after the 80ms budget expires (well before 350ms slow discovery fetches).
+        // Verify headline renders immediately once primary event decodes while slow discovery waits.
+        let decodeDeadline = Date().addingTimeInterval(3.0)
+        var headlineWhileWaiting = false
+        while Date() < decodeDeadline {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            if !vm.loading, !vm.initialRevealSettled {
+                if elementFrame(identifier: "__none__", labelPrefix: "Harbor Hawks", in: host.view) != nil
+                    || elementFrame(identifier: "__none__", labelPrefix: "Metro Owls", in: host.view) != nil {
+                    headlineWhileWaiting = true
+                    break
+                }
+            }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(headlineWhileWaiting, "Headline should be on screen immediately after decode while slow discovery waits")
+
+        // Wait for prompt below-chart reveal right after the 80ms budget expires (well before 350ms slow discovery fetches).
         let revealDeadline = Date().addingTimeInterval(3.0)
         var initialGameInfoFrame: CGRect?
         while Date() < revealDeadline {
             host.view.setNeedsLayout()
             host.view.layoutIfNeeded()
-            if !vm.loading, let frame = elementFrame(identifier: "__none__", labelPrefix: "Game Info", in: host.view) {
+            if vm.initialRevealSettled, let frame = elementFrame(identifier: "__none__", labelPrefix: "Game Info", in: host.view) {
                 initialGameInfoFrame = frame
                 break
             }
@@ -1746,6 +1794,9 @@ final class GamePageHoldsStill14341Tests: XCTestCase {
             elementFrame(identifier: "__none__", labelPrefix: "Game Info", in: host.view),
             "Expected Game Info after slow discovery tasks finished"
         )
+        XCTAssertNil(elementFrame(identifier: "__none__", labelPrefix: "Make Playoffs", in: host.view), "Timed-out teamProgression must not insert post-reveal")
+        XCTAssertNil(elementFrame(identifier: "__none__", labelPrefix: "2027 Harbor Championship", in: host.view), "Timed-out relatedFutures must not insert post-reveal")
+        XCTAssertNil(elementFrame(identifier: "__none__", labelPrefix: "River Bears", in: host.view), "Timed-out RelatedByTagView must not insert post-reveal")
         XCTAssertEqual(
             firstGameInfo.minY,
             settledGameInfo.minY,

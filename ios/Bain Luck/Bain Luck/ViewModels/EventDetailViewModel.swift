@@ -709,6 +709,9 @@ final class EventDetailViewModel: ObservableObject {
     func load(fresh: Bool = true, awaitingOptionalSections: Bool = true) async {
         let isInitialReveal = (loading && event == nil)
         loading = event == nil
+        if isInitialReveal && awaitingOptionalSections {
+            initialRevealSettled = false
+        }
         let visit = self.visit
         if !isInitialReveal && awaitingOptionalSections && fresh {
             suppressLateProgressionAfterInitialTimeout = false
@@ -791,13 +794,21 @@ final class EventDetailViewModel: ObservableObject {
         }
         detailTaken.open()
 
+        // Clear `loading` as soon as the primary event detail has decoded so the
+        // headline, score, number, and win-probability chart draw immediately (#14341).
+        loading = false
+
         if isInitialReveal && awaitingOptionalSections && event != nil && error == nil {
             let pendingTag = tagTask
-            await Self.awaitWithinBudget(optionalWaitBudget) {
+            let decodeCompletedAt = ContinuousClock.now
+            let timedOut = await Self.awaitWithinBudget(optionalWaitBudget) {
                 for read in optional { await read.value }
                 await pendingTag?.value
                 await self.upgradeDelayedUnstartedHistoryIfNeeded()
             }
+            let settledMs = decodeCompletedAt.duration(to: ContinuousClock.now)
+            let ms = Int64(settledMs.components.seconds) * 1000 + settledMs.components.attoseconds / 1_000_000_000_000_000
+            logger.info("Event \(self.eventId, privacy: .public) optional sections settled in \(ms, privacy: .public)ms (timedOut=\(timedOut, privacy: .public))")
             if teamProgression == nil {
                 suppressLateProgressionAfterInitialTimeout = true
             }
@@ -809,9 +820,6 @@ final class EventDetailViewModel: ObservableObject {
             }
             initialRevealSettled = true
         }
-
-        // Unblock the page after fast/budgeted optional sections commit atomically.
-        loading = false
 
         // Stamp the honest "last updated" moment once every section this load
         // asked for has settled — whether or not the caller waits for that.
@@ -847,21 +855,22 @@ final class EventDetailViewModel: ObservableObject {
     }
 
     @MainActor
+    @discardableResult
     private static func awaitWithinBudget(
         _ budget: Duration,
         operation: @escaping @MainActor () async -> Void
-    ) async {
-        guard budget > .zero else { return }
+    ) async -> Bool {
+        guard budget > .zero else { return true }
         nonisolated final class OnceGate: @unchecked Sendable {
             private let lock = NSLock()
-            private var continuation: CheckedContinuation<Void, Never>?
+            private var continuation: CheckedContinuation<Bool, Never>?
             private var finished = false
             private var timeoutTask: Task<Void, Never>?
 
-            func arm(_ cont: CheckedContinuation<Void, Never>) {
+            func arm(_ cont: CheckedContinuation<Bool, Never>) {
                 lock.withLock {
                     if finished {
-                        cont.resume()
+                        cont.resume(returning: false)
                     } else {
                         continuation = cont
                     }
@@ -878,8 +887,8 @@ final class EventDetailViewModel: ObservableObject {
                 }
             }
 
-            func complete() {
-                let (cont, timer): (CheckedContinuation<Void, Never>?, Task<Void, Never>?) = lock.withLock {
+            func complete(timedOut: Bool) {
+                let (cont, timer): (CheckedContinuation<Bool, Never>?, Task<Void, Never>?) = lock.withLock {
                     guard !finished else { return (nil, nil) }
                     finished = true
                     let c = continuation
@@ -889,27 +898,27 @@ final class EventDetailViewModel: ObservableObject {
                     return (c, t)
                 }
                 timer?.cancel()
-                cont?.resume()
+                cont?.resume(returning: timedOut)
             }
         }
 
         let gate = OnceGate()
-        await withTaskCancellationHandler {
+        return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 gate.arm(continuation)
                 let work = Task { @MainActor in
                     await operation()
-                    gate.complete()
+                    gate.complete(timedOut: false)
                 }
                 let timer = Task {
                     try? await Task.sleep(for: budget)
                     _ = work
-                    gate.complete()
+                    gate.complete(timedOut: true)
                 }
                 gate.setTimeout(timer)
             }
         } onCancel: {
-            gate.complete()
+            gate.complete(timedOut: true)
         }
     }
 

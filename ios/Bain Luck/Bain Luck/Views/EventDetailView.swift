@@ -1154,9 +1154,11 @@ struct EventDetailView: View {
                 ScrollView {
                     VStack(spacing: 12) {
                         heroAndChartCard
-                        postChartBlock
-                        propsAndMapsBlock
-                        footerMarketsBlock
+                        if previewEventForTest12278 != nil || vm.initialRevealSettled {
+                            postChartBlock
+                            propsAndMapsBlock
+                            footerMarketsBlock
+                        }
                     }
                     .padding(.horizontal)
                     .padding(.bottom)
