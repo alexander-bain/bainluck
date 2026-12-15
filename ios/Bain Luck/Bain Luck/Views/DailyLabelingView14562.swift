@@ -533,7 +533,7 @@ struct DailyLabelingView14562: View {
 
                     UnifiedLabelCard14562(
                         kind: item.kind,
-                        prompt: item.prompt,
+                        prompt: detail.effectivePrompt(for: item),
                         card: item.card
                     )
                     .contentShape(Rectangle())
@@ -556,7 +556,7 @@ struct DailyLabelingView14562: View {
                         )
                         .accessibilityIdentifier("daily-labeling-note-field-14562")
 
-                    answerButtonsRow(choices: detail.choices)
+                    answerButtonsRow(choices: detail.effectiveChoices(for: item))
                 }
             } else {
                 completedView(detail: detail)
@@ -697,11 +697,11 @@ struct DailyLabelingView14562: View {
 
     private func choiceColor(for value: String) -> Color {
         switch value.lowercased() {
-        case "keep", "true", "card_a":
+        case "keep", "true", "card_a", "shareable", "amazing", "a":
             return .green
-        case "fix", "unclear", "tie":
+        case "fix", "unclear", "tie", "interesting", "fine":
             return .orange
-        case "drop", "false", "card_b":
+        case "drop", "false", "card_b", "neither", "no", "b":
             return .red
         default:
             return Color.accentColor
