@@ -2,6 +2,7 @@
 /* eslint-disable @next/next/no-img-element */
 
 import Link from "next/link";
+import GradeUsedForNotice from "@/components/ranking/GradeUsedForNotice";
 import {
   formatDeckBuiltDate,
   formatDeckCountLine,
@@ -49,6 +50,16 @@ export default function GameNuggetsDeckView({
   const pct =
     deck.summary.repeat_rate !== null ? Math.round(deck.summary.repeat_rate * 100) : null;
   const builtLabel = formatDeckBuiltDate(deck.built_at);
+  const allGamesGraded =
+    deck.games.length > 0 &&
+    deck.games.every((g) => {
+      const loaded = gamesById[g.event_id];
+      const gDone = loaded
+        ? loaded.nuggets.filter((n) => n.saved_grade).length
+        : (g.graded_count ?? 0);
+      const gTotal = loaded ? loaded.nuggets.length : (g.nugget_count ?? 8);
+      return gTotal > 0 && gDone >= gTotal;
+    });
 
   return (
     <main className="mx-auto max-w-5xl px-4 py-6">
@@ -68,6 +79,18 @@ export default function GameNuggetsDeckView({
       </div>
 
       <p className="mb-4 text-xs text-text-secondary">{formatDeckCountLine(deck)}</p>
+
+      {allGamesGraded && (
+        <div
+          data-testid="game-nuggets-complete"
+          className="mb-4 rounded-xl border border-surface-border bg-surface-card p-4 space-y-2.5"
+        >
+          <p className="text-sm font-semibold text-text-primary">
+            All {deck.summary.graded_count} nuggets graded across {deck.games.length} games.
+          </p>
+          <GradeUsedForNotice surface="game_nuggets" />
+        </div>
+      )}
 
       {notice && (
         <p className="mb-3 text-sm text-text-muted" role="status">
