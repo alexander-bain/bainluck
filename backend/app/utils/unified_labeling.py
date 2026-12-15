@@ -20,6 +20,8 @@ from typing import Any, Mapping, Sequence
 
 from app.utils.daily_label_set import (
     filter_batch_spec_by_categories,
+    is_placeholder_card_text as is_placeholder_card_text,
+    item_lacks_card_words as item_lacks_card_words,
     mix_spec_items,
 )
 from app.utils.outside_test_set import (
@@ -1320,6 +1322,14 @@ def get_mixed_batch_items(
     spec = spec_override if spec_override is not None else UNIFIED_LABEL_BATCHES[batch_id]
     if allowed_categories and not spec.get("skip_category_filter"):
         spec = filter_batch_spec_by_categories(spec, allowed_categories)
+    else:
+        spec = dict(spec)
+    # Call 372: never serve any item whose title and headline are both empty or '<...>' placeholders.
+    for bucket in ("real_items", "planted_items", "known_clean_items"):
+        if bucket in spec and spec[bucket] is not None:
+            spec[bucket] = [
+                it for it in spec[bucket] if not item_lacks_card_words(it)
+            ]
     if spec.get("custom_mixer") == "sequential":
         return [
             {**item, "position": idx + 1}

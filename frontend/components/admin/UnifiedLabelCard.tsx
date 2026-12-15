@@ -1,6 +1,7 @@
 "use client";
 
 import { QuietFillPercentBox } from "@/components/discover/QuietFillPercentBox";
+import { formatDeclaredOrInstantDate } from "@/lib/gameTimeLabel";
 import { BELOW_ONE_PERCENT } from "@/lib/probabilityDisplay";
 import {
   type ClaimTruthCardData,
@@ -11,6 +12,38 @@ import {
   type ReaderCardLayout,
   type ReaderCardRow,
 } from "@/lib/ranking/unifiedLabelSession";
+
+const ISO_CALENDAR_DATE_PATTERN =
+  /\b(\d{4}-\d{2}-\d{2})(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?\b/g;
+
+function isValidCalendarDate(ymd: string): boolean {
+  const [y, m, d] = ymd.split("-").map(Number);
+  const probe = new Date(Date.UTC(y, m - 1, d));
+  return (
+    probe.getUTCFullYear() === y &&
+    probe.getUTCMonth() === m - 1 &&
+    probe.getUTCDate() === d
+  );
+}
+
+/**
+ * Call 371 item 7: replace raw wire ISO dates (e.g. `2028-07-26`) in a card's
+ * top eyebrow line with the reader-facing format (`Jul 26, 2028`), leaving
+ * pre-formatted labels ("2026 Season", "Nov 30, 2026") untouched.
+ */
+export function formatLabelCardEyebrowDate(raw: string | null | undefined): string {
+  const trimmed = raw?.trim() ?? "";
+  if (!trimmed) return "";
+  return trimmed.replace(ISO_CALENDAR_DATE_PATTERN, (match, ymd: string) => {
+    if (!isValidCalendarDate(ymd)) return match;
+    const formatted = formatDeclaredOrInstantDate(
+      match,
+      { month: "short", day: "numeric", year: "numeric" },
+      [],
+    );
+    return formatted || match;
+  });
+}
 
 interface UnifiedLabelCardProps {
   kind: QuestionKind;
@@ -66,7 +99,7 @@ function ClaimTruthBody({ card }: { card: ClaimTruthCardData }) {
     <div className="mt-3 space-y-3">
       <div className="rounded-2xl border border-surface-border bg-surface-deep p-3.5 shadow-sm">
         <div className="text-[11px] font-bold uppercase tracking-wider text-accent-brand">
-          {[card.category, card.date_line].filter(Boolean).join(" · ")}
+          {[card.category, formatLabelCardEyebrowDate(card.date_line)].filter(Boolean).join(" · ")}
         </div>
         <h2 className="mt-1.5 text-base font-semibold leading-snug text-text-primary">
           {card.title}
@@ -163,7 +196,7 @@ function DiscoverReaderCard({
   rows: ReaderCardRow[];
   footerNote?: string | null;
 }) {
-  const eyebrow = [category, eyebrowDate].filter(Boolean).join(" · ");
+  const eyebrow = [category, formatLabelCardEyebrowDate(eyebrowDate)].filter(Boolean).join(" · ");
   const hasHeadline = Boolean(headline && headline.trim());
   const firstRow = rows[0];
   const secondRow = rows[1];

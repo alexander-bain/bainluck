@@ -968,6 +968,206 @@ final class DailyLabeling14562Tests: XCTestCase {
         }
     }
 
+    func testCall373OneLabelingRowAndNoDiscoverLabelingForAnyone() async throws {
+        let exportDir = "/tmp/bf-call371-item6-renders"
+        let shouldExport = FileManager.default.fileExists(atPath: "\(exportDir)/.capture-after")
+
+        func ocrLines(_ image: UIImage) throws -> [String] {
+            let cg = try XCTUnwrap(image.cgImage)
+            let req = VNRecognizeTextRequest()
+            req.recognitionLevel = .accurate
+            req.usesLanguageCorrection = false
+            try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
+            return (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+        }
+
+        let prefsJSON = """
+        {
+          "home_location": null,
+          "sport_affinities": {},
+          "onboarding_completed": true,
+          "favorites": [],
+          "push_preferences": {
+            "daily_challenge": true,
+            "big_moves": true,
+            "morning_digest": true
+          }
+        }
+        """
+        let dec = JSONDecoder()
+        dec.keyDecodingStrategy = .convertFromSnakeCase
+        let prefs = try dec.decode(PreferencesResponse.self, from: Data(prefsJSON.utf8))
+
+        // Non-owner listed helper whose access is elevated to `admin` (`isAdmin == true && isOwnerAccount == false`).
+        let helperAdminAuth = AuthManager(restoreOnInit: false)
+        helperAdminAuth.setAuthenticatedUserForTest14562(
+            AuthUser(
+                id: 905,
+                email: "helper@example.com",
+                displayName: "Listed Helper",
+                photoUrl: nil,
+                onboardingCompleted: true,
+                createdAt: nil
+            ),
+            accessLevel: "admin"
+        )
+        XCTAssertTrue(helperAdminAuth.isListedLabeler)
+        XCTAssertTrue(helperAdminAuth.isAdmin)
+        XCTAssertFalse(helperAdminAuth.isOwnerAccount)
+
+        let helperPrefsView = NavigationStack {
+            PreferencesView(loadedPrefsForTest: prefs)
+                .frame(maxWidth: 390, maxHeight: .infinity)
+        }
+        .environmentObject(helperAdminAuth)
+        .environment(\.colorScheme, .light)
+        .frame(width: 390, height: 844)
+
+        let helperPrefsImg = try await renderScrolledAt390(view: helperPrefsView, height: 844, scrollFraction: 1.0)
+        let helperPrefsText = try ocrLines(helperPrefsImg).joined(separator: " ")
+        XCTAssertTrue(helperPrefsText.contains("Labeling"), "Expected single 'Labeling' row in Preferences: \(helperPrefsText)")
+        XCTAssertFalse(helperPrefsText.contains("Today's Labeling"), "Old row title leaked: \(helperPrefsText)")
+        XCTAssertFalse(helperPrefsText.contains("Discover Labeling"), "Discover Labeling row must be removed: \(helperPrefsText)")
+
+        let helperLabelingView = NavigationStack {
+            DailyLabelingView14562(
+                viewModelForTest: DailyLabelingViewModel14562(
+                    preloadedDetail: Self.sampleBatchDetail(itemCount: 0, title: "Discover cards"),
+                    batches: Self.sampleBatchList(remaining: 0).batches
+                )
+            )
+            .environmentObject(helperAdminAuth)
+        }
+        .environment(\.colorScheme, .light)
+        .frame(width: 390, height: 844)
+
+        let helperLabelingImg = try await renderScrolledAt390(view: helperLabelingView, height: 844, scrollFraction: 0.0)
+        let helperLabelingText = try ocrLines(helperLabelingImg).joined(separator: " ")
+        XCTAssertTrue(helperLabelingText.contains("Labeling"), "Expected 'Labeling' title: \(helperLabelingText)")
+        XCTAssertFalse(helperLabelingText.contains("Today's Labeling"), "Old nav title leaked: \(helperLabelingText)")
+        XCTAssertFalse(helperLabelingText.contains("Older tool"), "Older tool must not appear: \(helperLabelingText)")
+        XCTAssertFalse(helperLabelingText.contains("Discover Labeling"), "Discover Labeling must not appear: \(helperLabelingText)")
+
+        // Owner account (`isOwnerAccount == true`): also sees one Labeling row and NO Discover Labeling / Older tool.
+        let ownerAuth = AuthManager(restoreOnInit: false)
+        ownerAuth.setAuthenticatedUserForTest14562(
+            AuthUser(
+                id: GroupingMachineryGate12288.ownerUserId,
+                email: "owner@example.com",
+                displayName: "Owner",
+                photoUrl: nil,
+                onboardingCompleted: true,
+                createdAt: nil
+            ),
+            accessLevel: "owner"
+        )
+        XCTAssertTrue(ownerAuth.isOwnerAccount)
+
+        let ownerPrefsView = NavigationStack {
+            PreferencesView(loadedPrefsForTest: prefs)
+                .frame(maxWidth: 390, maxHeight: .infinity)
+        }
+        .environmentObject(ownerAuth)
+        .environment(\.colorScheme, .light)
+        .frame(width: 390, height: 844)
+
+        let ownerPrefsImg = try await renderScrolledAt390(view: ownerPrefsView, height: 844, scrollFraction: 1.0)
+        let ownerPrefsText = try ocrLines(ownerPrefsImg).joined(separator: " ")
+        XCTAssertTrue(ownerPrefsText.contains("Labeling"), "Owner should see 'Labeling' row in Preferences: \(ownerPrefsText)")
+        XCTAssertFalse(ownerPrefsText.contains("Discover Labeling"), "Discover Labeling must not appear in Preferences: \(ownerPrefsText)")
+
+        let ownerLabelingView = NavigationStack {
+            DailyLabelingView14562(
+                viewModelForTest: DailyLabelingViewModel14562(
+                    preloadedDetail: Self.sampleBatchDetail(itemCount: 0, title: "Discover cards"),
+                    batches: Self.sampleBatchList(remaining: 0).batches
+                )
+            )
+            .environmentObject(ownerAuth)
+        }
+        .environment(\.colorScheme, .light)
+        .frame(width: 390, height: 844)
+
+        let ownerLabelingImg = try await renderScrolledAt390(view: ownerLabelingView, height: 844, scrollFraction: 0.0)
+        let ownerLabelingText = try ocrLines(ownerLabelingImg).joined(separator: " ")
+        XCTAssertTrue(ownerLabelingText.contains("Labeling"), "Owner Labeling screen missing title: \(ownerLabelingText)")
+        XCTAssertFalse(ownerLabelingText.contains("Older tool"), "Owner Labeling screen must not keep Older tool under Call 373: \(ownerLabelingText)")
+        XCTAssertFalse(ownerLabelingText.contains("Discover Labeling"), "Owner Labeling screen must not keep Discover Labeling under Call 373: \(ownerLabelingText)")
+
+        // Source contract: DiscoverLabelingView and the separate entry rows are gone.
+        let iosRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Bain Luck")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: iosRoot.appendingPathComponent("Views/DiscoverLabelingView.swift").path))
+        for rel in ["Views/MyStuffView.swift", "Views/PreferencesView.swift", "Views/DailyLabelingView14562.swift"] {
+            let src = try String(contentsOf: iosRoot.appendingPathComponent(rel), encoding: .utf8)
+            XCTAssertFalse(src.contains("Discover Labeling"), "\(rel) must not contain 'Discover Labeling'")
+        }
+
+        if shouldExport {
+            try FileManager.default.createDirectory(atPath: exportDir, withIntermediateDirectories: true)
+            try XCTUnwrap(helperPrefsImg.pngData()).write(to: URL(fileURLWithPath: "\(exportDir)/after-prefs-helper-390.png"))
+            try XCTUnwrap(ownerLabelingImg.pngData()).write(to: URL(fileURLWithPath: "\(exportDir)/after-labeling-owner-390.png"))
+        }
+    }
+
+    private func renderScrolledAt390<V: View>(
+        view: V,
+        height: CGFloat,
+        scrollFraction: CGFloat
+    ) async throws -> UIImage {
+        let host = hostForMeasurement(view, at: .large)
+        host.overrideUserInterfaceStyle = .light
+        host.additionalSafeAreaInsets = .zero
+        host.view.frame = CGRect(x: 0, y: 0, width: 390, height: height)
+        host.view.backgroundColor = .systemGroupedBackground
+
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: host.view.frame)
+        window.frame = host.view.frame
+        window.overrideUserInterfaceStyle = .light
+        window.rootViewController = host
+        window.isHidden = false
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        for _ in 0..<5 {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            try? await Task.sleep(nanoseconds: 40_000_000)
+        }
+
+        func findScrollView(in root: UIView) -> UIScrollView? {
+            if let s = root as? UIScrollView { return s }
+            for sub in root.subviews {
+                if let found = findScrollView(in: sub) { return found }
+            }
+            return nil
+        }
+
+        if let scrollView = findScrollView(in: host.view) {
+            let maxOffsetY = max(0, scrollView.contentSize.height - scrollView.bounds.height)
+            let targetY = min(maxOffsetY, max(0, maxOffsetY * scrollFraction))
+            scrollView.setContentOffset(CGPoint(x: 0, y: targetY), animated: false)
+            for _ in 0..<4 {
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                try? await Task.sleep(nanoseconds: 30_000_000)
+            }
+        }
+
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 2.0
+        fmt.opaque = true
+        return UIGraphicsImageRenderer(bounds: host.view.bounds, format: fmt).image { _ in
+            _ = host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
+        }
+    }
+
     // MARK: - Helpers
 
     private func renderAt390<V: View>(
