@@ -467,6 +467,7 @@ def build_game_cards_triage_spec(items: Sequence[dict[str, Any]]) -> dict[str, A
         "question_kind": GAME_CARDS_QUESTION_KIND,
         "title": GAME_CARDS_BATCH_TITLE,
         "short_label": GAME_CARDS_BATCH_SHORT_LABEL,
+        "used_for": "Teaches our automated card writers which game cards to keep, fix, or drop.",
         "intro": GAME_CARDS_BATCH_INTRO,
         "instructions": list(GAME_CARDS_INSTRUCTIONS),
         "choices": [dict(c) for c in GAME_CARDS_CHOICES],

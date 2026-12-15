@@ -732,3 +732,36 @@ def test_call372_all_batches_never_emit_empty_or_placeholder_cards() -> None:
     assert "discover:real-1" in {it["item_key"] for it in daily_items}
     for item in daily_items:
         _assert_item_has_words(daily_spec["batch_id"], item)
+
+
+def test_call371_every_batch_declares_used_for_and_has_no_market_repeats_within_12_cards() -> None:
+    """Call 371 item 5: walk every set in UNIFIED_LABEL_BATCHES for `used_for` and 12-card market spacing."""
+    from app.utils.label_batch_mixing import (
+        find_market_repeat_conflicts,
+    )
+    from app.utils.unified_labeling import build_batch_payload, list_batches_payload
+
+    picker = {b["batch_id"]: b for b in list_batches_payload()}
+    assert set(picker) == set(UNIFIED_LABEL_BATCHES)
+
+    for batch_id, spec in UNIFIED_LABEL_BATCHES.items():
+        used_for = str(spec.get("used_for") or "").strip()
+        assert used_for, f"{batch_id} must define non-empty `used_for`"
+        assert used_for[0].isupper() and used_for.endswith("."), (
+            f"{batch_id} `used_for` should be one plain sentence: {used_for!r}"
+        )
+        assert picker[batch_id]["used_for"] == used_for
+
+        payload = build_batch_payload(batch_id)
+        assert payload["used_for"] == used_for
+
+        conflicts = find_market_repeat_conflicts(payload["items"])
+        if spec.get("allow_market_repeats"):
+            intro_low = str(payload.get("intro") or "").lower()
+            assert "twice" in intro_low or "same market" in intro_low or "repeat" in intro_low, (
+                f"{batch_id} repeats markets within 12 cards without disclosing it in `intro`"
+            )
+        else:
+            assert conflicts == [], (
+                f"{batch_id} shows the same market twice within 12 cards: {conflicts}"
+            )

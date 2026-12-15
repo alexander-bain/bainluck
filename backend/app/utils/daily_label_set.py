@@ -16,7 +16,11 @@ import re
 from typing import Any, Iterable, Mapping, Sequence
 from zoneinfo import ZoneInfo
 
-from app.utils.label_batch_mixing import mix_batch_items
+from app.utils.label_batch_mixing import (
+    extract_item_market_keys,
+    mix_batch_items,
+    separate_market_repeats,
+)
 
 MAX_DAILY_SLATE_AGE_HOURS = 48
 STALE_SLATE_REFUSAL_MESSAGE = "No fresh cards to check yet"
@@ -1172,11 +1176,20 @@ def build_daily_triage_spec(
             real_items.append(card_item)
 
     used_source_keys = {str(item["item_key"]) for item in real_items}
+    used_market_keys: set[str] = set()
+    for item in real_items:
+        used_market_keys.update(extract_item_market_keys(item))
+
     spare_cards = [
-        c for c in all_eligible_cards if str(c["item_key"]) not in used_source_keys
+        c
+        for c in all_eligible_cards
+        if str(c["item_key"]) not in used_source_keys
+        and not (extract_item_market_keys(c) & used_market_keys)
     ]
+    # Never fall back to all_eligible_cards on a thin slate: reusing real_items creates
+    # same-market repeats within 12 cards; static checks supply distinct markets below.
     donor_pool = sorted(
-        spare_cards if len(spare_cards) >= planted_limit else all_eligible_cards,
+        spare_cards,
         key=lambda item: _deterministic_check_rank(day_str, grader, str(item["item_key"])),
     )
 
@@ -1198,9 +1211,10 @@ def build_daily_triage_spec(
             planted_items.append(mutated)
             planted_src_keys.add(src_key)
             used_source_keys.add(src_key)
+            used_market_keys.update(extract_item_market_keys(card_item))
             break
     if len(planted_items) < planted_limit:
-        # Fallback: try either mistake maker over donor pool before static checks
+        # Fallback: try either mistake maker over unused spare donor pool before static checks
         for card_item in donor_pool:
             if len(planted_items) >= planted_limit:
                 break
@@ -1213,10 +1227,14 @@ def build_daily_triage_spec(
                     planted_items.append(mutated)
                     planted_src_keys.add(src_key)
                     used_source_keys.add(src_key)
+                    used_market_keys.update(extract_item_market_keys(card_item))
                     break
     if len(planted_items) < planted_limit:
         eligible_static_planted = [
-            chk for chk in DAILY_TRIAGE_PLANTED_CHECKS if item_matches_allowed_categories(chk, allowed)
+            chk
+            for chk in DAILY_TRIAGE_PLANTED_CHECKS
+            if item_matches_allowed_categories(chk, allowed)
+            and not (extract_item_market_keys(chk) & used_market_keys)
         ]
         # Prefer unused static checks first, then deterministic day-cycled copies so checks never exhaust.
         for chk in sorted(eligible_static_planted, key=lambda c: c["item_key"] in prior_done):
@@ -1225,6 +1243,7 @@ def build_daily_triage_spec(
             cycled = _cycle_static_check(chk, day_str=day_str, prior_done=prior_done)
             if cycled["item_key"] not in {x["item_key"] for x in planted_items}:
                 planted_items.append(cycled)
+                used_market_keys.update(extract_item_market_keys(cycled))
 
     clean_items: list[dict[str, Any]] = []
     eligible_kept = sorted(
@@ -1233,6 +1252,7 @@ def build_daily_triage_spec(
             for c in (owner_kept_cards or ())
             if item_matches_allowed_categories(c, allowed)
             and str(c.get("item_key") or "") not in used_source_keys
+            and not (extract_item_market_keys(c) & used_market_keys)
         ),
         key=lambda item: _deterministic_check_rank(day_str, grader, str(item["item_key"])),
     )
@@ -1243,10 +1263,14 @@ def build_daily_triage_spec(
         if clean_chk["item_key"] not in prior_done:
             clean_items.append(clean_chk)
             used_source_keys.add(str(kept["item_key"]))
+            used_market_keys.update(extract_item_market_keys(kept))
 
     if len(clean_items) < clean_limit:
         eligible_static_clean = [
-            chk for chk in DAILY_TRIAGE_CLEAN_CHECKS if item_matches_allowed_categories(chk, allowed)
+            chk
+            for chk in DAILY_TRIAGE_CLEAN_CHECKS
+            if item_matches_allowed_categories(chk, allowed)
+            and not (extract_item_market_keys(chk) & used_market_keys)
         ]
         for chk in sorted(eligible_static_clean, key=lambda c: c["item_key"] in prior_done):
             if len(clean_items) >= clean_limit:
@@ -1254,6 +1278,7 @@ def build_daily_triage_spec(
             cycled = _cycle_static_check(chk, day_str=day_str, prior_done=prior_done)
             if cycled["item_key"] not in {x["item_key"] for x in clean_items}:
                 clean_items.append(cycled)
+                used_market_keys.update(extract_item_market_keys(cycled))
 
     title_prefix = "Today's Discover cards" if is_today else "Discover cards"
     return {
@@ -1263,6 +1288,7 @@ def build_daily_triage_spec(
         "question_kind": "keep_fix_drop",
         "title": f"{title_prefix} ({day_str})",
         "short_label": "Daily Discover",
+        "used_for": "Updates what gets shown in Discover and teaches the card ranker.",
         "intro": (
             f"{title_prefix} ({day_str}): decide whether each real card should be "
             "kept for readers, needs wording/detail fixed, or dropped."
@@ -1287,13 +1313,17 @@ def build_daily_triage_spec(
 def mix_spec_items(spec: Mapping[str, Any], *, seed_override: str | None = None) -> list[dict[str, Any]]:
     """Deterministically mix any batch spec's real and hidden check cards."""
     batch_id = str(spec["batch_id"])
-    return mix_batch_items(
+    mixed = mix_batch_items(
         spec.get("real_items") or (),
         planted_items=spec.get("planted_items") or (),
         known_clean_items=spec.get("known_clean_items") or (),
         seed=seed_override or f"506a:{batch_id}",
         first_slot_real=True,
     )
+    if spec.get("allow_market_repeats"):
+        return mixed
+    spaced = separate_market_repeats(mixed, keep_first_fixed=True)
+    return [{**item, "position": idx} for idx, item in enumerate(spaced, start=1)]
 
 
 def _dialect_name(db: Any) -> str:
