@@ -669,15 +669,17 @@ final class AmazingHeadlinesOvernight4Tests: XCTestCase {
         )
         .frame(width: 358)
 
-        for (label, card) in [
-            ("soccerBefore", AnyView(sbCard)),
-            ("soccerAfter", AnyView(saCard)),
-            ("nhlDuring", AnyView(nhlCard)),
+        for (label, card, maxHeight) in [
+            // Decision 815: A renders the pre-spread pending-projection notice on
+            // unstarted projected-league headlines (+40pt above pre-815 3-row baseline).
+            ("soccerBefore", AnyView(sbCard), CGFloat(275)),
+            ("soccerAfter", AnyView(saCard), CGFloat(245)),
+            ("nhlDuring", AnyView(nhlCard), CGFloat(245)),
         ] {
             let host = hostForMeasurement(card, at: .large)
             let size = host.sizeThatFits(in: CGSize(width: 358, height: 1000))
             XCTAssertLessThanOrEqual(size.width, 358.5, "\(label) width")
-            XCTAssertLessThanOrEqual(size.height, 245, "\(label) height (\(size.height)pt) keeps chart above 852pt fold")
+            XCTAssertLessThanOrEqual(size.height, maxHeight, "\(label) height (\(size.height)pt) keeps chart above 852pt fold")
 
             let a11yHost = hostForMeasurement(card, at: .accessibility2)
             let a11ySize = a11yHost.sizeThatFits(in: CGSize(width: 358, height: 2000))
