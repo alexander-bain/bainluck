@@ -689,8 +689,13 @@ async def ordinary_credit(db, request, body, item, grade) -> dict:
     if prior is None:
         answer = body.answer.strip().lower()
         kind = ledger.BY_KIND.get(item.get("kind"))
-        if not kind:
-            raise HTTPException(409, "This review needs a rate before you can save.")
+        if not kind or kind not in plan["rates"]:
+            # The validated answer still belongs on the grade, even when
+            # bookkeeping has no mapping for a newly offered kind.
+            receipt = ledger.summary(book, uid, "You", today, False, current=plan)
+            return {
+                "earning_detail": dict(receipt["earning_detail"], missing_rate=True)
+            }
         correct = None
         if item.get("check_kind") in {"planted", "known_clean"}:
             facts = score_labeler_checks({body.item_key: answer}, {body.item_key: item})

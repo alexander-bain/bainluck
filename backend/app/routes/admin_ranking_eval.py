@@ -4107,18 +4107,6 @@ def _add_finished_check_scores(
             )
 
 
-def _label_use(batch_id: str, kind: str) -> str:
-    if batch_id in {BATCH_GAME_CARDS_TRIAGE, "label-rodeo-pair-v1"}:
-        return "Your answers help writers find game cards that need clearer wording."
-    if batch_id == BATCH_OUTSIDE_TEST_100:
-        return "Your answers help us compare ways to show markets and group related stories."
-    if kind == "claim_truth":
-        return "Your checks help us spot claims that do not match the record."
-    if kind == "compare_pair":
-        return "Your choices show which version of a card is easier to understand."
-    return "Your answers help editors find Discover cards to fix or remove."
-
-
 @router.get("/label/batches")
 async def list_unified_label_batches(
     request: Request,
@@ -4247,13 +4235,16 @@ async def list_unified_label_batches(
         extra_specs=extra_specs or None,
         allowed_categories=allowed_categories,
     )
+    dynamic_specs = {spec["batch_id"]: spec for spec in extra_specs}
+    if daily_spec is not None:
+        dynamic_specs[daily_spec["batch_id"]] = daily_spec
     for option in batches:
-        option.setdefault("used_for", _label_use(option["batch_id"], option["question_kind"]))
+        key = option["batch_id"]
+        source = dynamic_specs.get(key) or get_batch_spec(key)
+        if source and source.get("used_for"):
+            option["used_for"] = source["used_for"]
     if cu_inbox is True:
         if clean_grader and account_access_level(request) is not None:
-            dynamic_specs = {spec["batch_id"]: spec for spec in extra_specs}
-            if daily_spec is not None:
-                dynamic_specs[daily_spec["batch_id"]] = daily_spec
             _add_finished_check_scores(
                 batches,
                 rows,
@@ -4348,7 +4339,8 @@ async def get_unified_label_batch(
         spec_override=spec_override,
         allowed_categories=allowed_categories,
     )
-    payload["used_for"] = _label_use(batch_id, spec["question_kind"])
+    if spec.get("used_for"):
+        payload["used_for"] = spec["used_for"]
     # Only summarize checks that this helper ALREADY answered (never reveal un-answered checks).
     answered_check_specs = {
         item["item_key"]: item
@@ -4584,7 +4576,8 @@ async def get_unified_label_summary(
         spec_override=spec_override,
         allowed_categories=allowed_categories,
     )
-    out["used_for"] = _label_use(batch_id, spec["question_kind"])
+    if spec.get("used_for"):
+        out["used_for"] = spec["used_for"]
     out["daily_streak"] = (
         await _compute_helper_daily_streak(
             db,

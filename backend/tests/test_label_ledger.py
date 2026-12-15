@@ -244,7 +244,18 @@ async def test_terms_and_catches_on_real_routes(monkeypatch):
                     and report["personal"]["earning_detail"]["counted"] == 0
                 )
             batch = "label-triage-v1"
+            description = (
+                "Your choices show which example cards need a clearer caption."
+            )
+            monkeypatch.setitem(routes.get_batch_spec(batch), "used_for", description)
+            listing = (await c.get("batches", headers=who)).json()
+            offered = next(b for b in listing["batches"] if b["batch_id"] == batch)
             data = (await c.get("batch/" + batch, headers=who)).json()
+            summary = (
+                await c.get("summary", params={"batch_id": batch}, headers=who)
+            ).json()
+            for entry in (offered, data, summary):
+                assert entry["used_for"] == description
             first = data["items"][0]
             choice = dict(
                 batch_id=batch,
@@ -314,6 +325,32 @@ async def test_terms_and_catches_on_real_routes(monkeypatch):
                 )
                 assert response.json()["earning_detail"]["counted"] == 1
             assert response.json()["earning_detail"]["checks_total"] == 1
+
+            # A newly offered type can precede its bookkeeping mapping.
+            other_item = data["items"][1]
+            unrated = dict(
+                batch_id=batch,
+                position=other_item["position"],
+                item_key=other_item["item_key"],
+                answer="keep",
+            )
+            with monkeypatch.context() as patch:
+                patch.delitem(ledger.BY_KIND, "keep_fix_drop")
+                saved = await c.post("answers", headers=who, json=unrated)
+                assert saved.status_code == 200
+                receipt = saved.json()
+                assert receipt["status"] == "ok" and receipt["answer"] == "keep"
+                detail = receipt["earning_detail"]
+                assert detail["missing_rate"] and not detail["limit_reached"]
+                assert not detail["counted"]
+                assert (
+                    db.query(RankingGrade)
+                    .filter_by(slate_id=batch, item_key=other_item["item_key"])
+                    .count()
+                    == 1
+                )
+            retry = (await c.post("answers", headers=who, json=unrated)).json()
+            assert not retry["earning_detail"]["counted"]
     finally:
         app.dependency_overrides.clear()
         app.dependency_overrides.update(prior)
@@ -377,15 +414,102 @@ def test_unpaid_card_does_not_resume_after_late_accuracy_change():
     assert read(b)["earning_detail"]["unpaid_answers"] == len(b["work"]) - 1
 
 
-def test_every_card_kind_has_an_owner_rate_and_a_use():
-    from app.routes.admin_ranking_eval import _label_use
-    from app.utils.unified_labeling import UNIFIED_LABEL_BATCHES, get_mixed_batch_items
+def test_midnight_clock_skew_keeps_the_later_day_and_its_limit():
+    b = inbox.new_book()
+    plan = schedule()
+    plan["daily_cap"] = plan["rates"]["triage"]
+    midnight = (START.astimezone(ledger.PT) + timedelta(days=1)).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    slower = midnight - timedelta(seconds=1)
+    assert add(b, plan, "first", midnight)
+    assert add(b, plan, "second", slower)
+    assert {r["day"] for r in b["work"]} == {midnight.date().isoformat()}
+    for clock in (slower, midnight):
+        detail = read(b, clock)["earning_detail"]
+        assert detail["counted"] == detail["unpaid_answers"] == 1
+        assert detail["limit_reached"] and detail["provisional"]
+        assert not detail["ready"]["cents"]
 
-    keys = set()
-    for batch_id, spec in UNIFIED_LABEL_BATCHES.items():
-        assert _label_use(batch_id, spec["question_kind"]).endswith(".")
-        keys.update(
-            ledger.BY_KIND[item["kind"]] for item in get_mixed_batch_items(batch_id)
+
+def test_late_save_and_catch_after_recording_never_reopen_a_closed_day():
+    b = inbox.new_book()
+    plan = schedule()
+    midnight = (START.astimezone(ledger.PT) + timedelta(days=1)).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    slower = midnight - timedelta(seconds=1)
+    assert add(b, plan, "before", slower, catch=dict(answer="fix", grade=UID))
+    token = read(b, midnight)["settlement_id"]
+    assert ledger.settle(b, UID, "Reviewer", token, UID + 1, midnight)
+    assert ledger.confirm(b, UID, ledger.catch_receipt(UID, b["work"][0]), slower)
+    assert add(b, plan, "after", slower)
+    assert (
+        b["work"][0]["confirmed"] == b["work"][1]["day"] == midnight.date().isoformat()
+    )
+    detail = read(b, slower)["earning_detail"]
+    assert detail["counted"] == 1 and not detail["ready"]["cents"]
+    expected = Fraction(plan["rates"]["triage"]) + Fraction(plan["catch_bonus"])
+    assert detail["since_payment"]["cents"] == cents(expected)
+
+
+@pytest.mark.parametrize("broken", ["empty", "equal", "reversed", "window"])
+def test_old_accuracy_inputs_cannot_divide_by_zero_or_deduct_pay(broken):
+    b = inbox.new_book()
+    plan = schedule()
+    if broken == "empty":
+        plan["minimum_checks"] = str(0)
+    elif broken == "equal":
+        plan["full_percent"] = plan["zero_percent"]
+    elif broken == "reversed":
+        plan["full_percent"], plan["zero_percent"] = (
+            plan["zero_percent"],
+            plan["full_percent"],
         )
+    else:
+        plan["recent_checks"] = str(0)
+    size = max(1, int(plan["minimum_checks"]))
+    for idx in range(size):
+        assert add(b, plan, idx, correct=None if broken == "empty" else False)
+    detail = read(b)["earning_detail"]
+    assert not detail["accuracy_applies"]
+    assert detail["since_payment"]["cents"] == cents(
+        size * Fraction(plan["rates"]["triage"])
+    )
+
+
+def test_every_served_card_kind_is_covered_by_the_shared_schedule():
+    from app.utils.daily_label_set import build_daily_triage_spec
+    from app.utils.game_cards_label_batch import (
+        _game_card_triage_item,
+        build_game_cards_triage_spec,
+    )
+    from app.utils.unified_labeling import UNIFIED_LABEL_BATCHES, get_mixed_batch_items
+    from tests.test_daily_real_card_label_set_14562 import _make_discover_slate
+
+    day = START.date().isoformat()
+    slate = _make_discover_slate(day)
+    daily = build_daily_triage_spec(
+        dict(candidates=slate.candidates, served_order=slate.served_order),
+        day_str=day,
+        today_str=day,
+    )
+    game = build_game_cards_triage_spec(
+        [
+            _game_card_triage_item(
+                item_key="fixture",
+                category="weather",
+                date_line=day,
+                prompt_text="Will the harbor freeze?",
+                sub_text="",
+                preview_rows=[],
+            )
+        ]
+    )
+    keys = set()
+    for spec in [daily, game, *UNIFIED_LABEL_BATCHES.values()]:
+        items = get_mixed_batch_items(spec["batch_id"], spec_override=spec)
+        assert items, spec["batch_id"]
+        keys.update(ledger.BY_KIND[item["kind"]] for item in items)
     keys.update(set(inbox.KINDS) - {"fact"})
     assert keys == ledger.KINDS.keys()
