@@ -1960,14 +1960,15 @@ actor APIClient {
 
     /// Lists today's daily Discover labeling batch and allowed 506: A batches (#14562).
     func fetchUnifiedLabelBatches14562(grader: String? = nil) async throws -> UnifiedBatchListResponse14562 {
-        var query: [String: String] = [:]
+        var query = ["cu_inbox": "1"]
         if let grader, !grader.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             query["grader"] = grader
         }
         return try await fetch(
             "/api/admin/ranking/label/batches",
             query: query,
-            cacheTTL: nil
+            cacheTTL: nil,
+            requiresNetwork: true
         )
     }
 
@@ -1988,13 +1989,57 @@ actor APIClient {
         return try await fetch(
             "/api/admin/ranking/label/batch/\(escaped)",
             query: query,
-            cacheTTL: nil
+            cacheTTL: nil,
+            requiresNetwork: true
         )
     }
 
     /// Saves one Keep / Fix / Drop (or comparison / claim check) answer to `/api/admin/ranking/label/answers`.
     func submitUnifiedLabelAnswer14562(_ body: UnifiedLabelAnswerRequest14562) async throws -> UnifiedLabelAnswerResponse14562 {
         return try await postEncodable("/api/admin/ranking/label/answers", body: body)
+    }
+
+    func fetchLabelAssignmentSummary(batchId: String) async throws -> LabelAssignmentSummary {
+        try await fetch("/api/admin/ranking/label/summary", query: ["batch_id": batchId],
+                        cacheTTL: nil, requiresNetwork: true)
+    }
+
+    /// The owner's existing Search grading deck. This call never sends a query.
+    func fetchOwnerSearchSet() async throws -> OwnerSearchSet {
+        try await fetch("/api/admin/ranking/search-eval", cacheTTL: nil, requiresNetwork: true)
+    }
+
+    func gradeOwnerSearch(_ grade: OwnerSearchGrade) async throws -> OwnerSearchReceipt {
+        try await postEncodable("/api/admin/ranking/search-eval/grade", body: grade)
+    }
+
+    /// Personal progress must never come from a previous account's local cache.
+    func fetchLabelReviewProgress() async throws -> LabelReviewProgress {
+        try await fetch("/api/admin/ranking/label/progress", cacheTTL: nil, requiresNetwork: true)
+    }
+
+    func saveLabelPlan(_ request: LabelPlanRequest) async throws -> LabelTermsResponse {
+        try await submitPrivateLabelUpdate("/api/admin/ranking/label/plan", request)
+    }
+
+    func confirmLabelCatch(_ request: LabelCatchRequest) async throws -> LabelTermsResponse {
+        try await submitPrivateLabelUpdate("/api/admin/ranking/label/catch", request)
+    }
+
+    private func submitPrivateLabelUpdate<Body: Encodable & Sendable>(
+        _ path: String, _ body: Body
+    ) async throws -> LabelTermsResponse {
+        do {
+            return try await postEncodable(path, body: body)
+        } catch APIError.httpError(let code, _) {
+            throw APIError.httpError(statusCode: code, body: nil)
+        } catch {
+            throw URLError(.badServerResponse)
+        }
+    }
+
+    func recordLabelBalancePaid(_ receipt: LabelSettlementRequest) async throws -> LabelSettlementResponse {
+        try await postEncodable("/api/admin/ranking/label/paid", body: receipt)
     }
 
     // MARK: - Bug Reports
