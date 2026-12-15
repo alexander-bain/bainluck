@@ -1125,18 +1125,28 @@ struct EventDetailView: View {
                     preloadedData: vm.relatedFutures,
                     // #10238 — the same payload the Series section above draws.
                     seriesMarketIdsDrawnAbove: EventQuestionMatrixAdapter.drawnMarketIds(
-                        in: vm.relatedFutures?.seriesQuestionMatrix, scope: .series)
+                        in: vm.relatedFutures?.seriesQuestionMatrix, scope: .series),
+                    suppressStandaloneFetchWhenUnpreloaded: vm.initialRevealSettled && vm.relatedFutures == nil
                 )
                 // League page link
                 leaguePageLink(event)
                 // Related by sport tag — cross-content discovery
                 if let sport = event.sport, let cat = sportCategoryForKey(sport) {
-                    RelatedByTagView(
-                        tags: ["sport:\(cat.key)"],
-                        excludeEventId: event.id,
-                        title: "More \(cat.name)",
-                        limit: 4
-                    )
+                    if let preloadedRelated = vm.relatedByTagItems {
+                        RelatedByTagView(
+                            preloadedItems: preloadedRelated,
+                            excludeEventId: event.id,
+                            title: "More \(cat.name)",
+                            limit: 4
+                        )
+                    } else if !vm.initialRevealSettled {
+                        RelatedByTagView(
+                            tags: ["sport:\(cat.key)"],
+                            excludeEventId: event.id,
+                            title: "More \(cat.name)",
+                            limit: 4
+                        )
+                    }
                 }
                 espnSection(event)
             }
@@ -3979,21 +3989,8 @@ struct EventDetailView: View {
 
     // MARK: - Sport Category Mapping
 
-    private struct SportCategory {
-        let key: String
-        let name: String
-    }
-
-    private func sportCategoryForKey(_ sportKey: String) -> SportCategory? {
-        let key = sportKey.lowercased()
-        if key.hasPrefix("basketball_") { return SportCategory(key: "basketball", name: "Basketball") }
-        if key.hasPrefix("americanfootball_") { return SportCategory(key: "football", name: "Football") }
-        if key.hasPrefix("baseball_") { return SportCategory(key: "baseball", name: "Baseball") }
-        if key.hasPrefix("icehockey_") { return SportCategory(key: "hockey", name: "Hockey") }
-        if key.hasPrefix("soccer_") { return SportCategory(key: "soccer", name: "Soccer") }
-        if key.hasPrefix("mma_") { return SportCategory(key: "mma", name: "MMA") }
-        if key.hasPrefix("golf_") { return SportCategory(key: "golf", name: "Golf") }
-        return nil
+    private func sportCategoryForKey(_ sportKey: String) -> EventDetailViewModel.SportCategory? {
+        EventDetailViewModel.sportCategoryForKey(sportKey)
     }
 
     // MARK: - Helpers

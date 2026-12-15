@@ -1303,4 +1303,454 @@ final class GamePageHoldsStill14341Tests: XCTestCase {
             "Below-graphs anchor moved from \(beforeFrame.minY)pt to \(afterFrame.minY)pt when board arrived"
         )
     }
+
+    func testColdOpenGamePageHoldsBelowChartSectionsStillWhenOptionalSectionsArrive14341() async throws {
+        let dec = JSONDecoder()
+        dec.keyDecodingStrategy = .convertFromSnakeCase
+
+        let liveEvent = try dec.decode(EventDetail.self, from: Data("""
+        {
+          "id": 9143421,
+          "sport": "basketball_nba",
+          "home_team": "Harbor Hawks",
+          "away_team": "Metro Owls",
+          "commence_time": "2026-11-13T16:30:00Z",
+          "status": "live",
+          "home_score": 79,
+          "away_score": 84,
+          "has_price_history": true,
+          "home_team_data": { "slug": "harbor-hawks", "abbreviation": "HHK", "primary_color": "#0055AA", "record": "9-2" },
+          "away_team_data": { "slug": "metro-owls", "abbreviation": "MOW", "primary_color": "#AA2200", "record": "7-4" },
+          "current_odds": {
+            "home_probability": 0.44,
+            "away_probability": 0.56,
+            "home_rendered_percent": 44,
+            "away_rendered_percent": 56,
+            "updated_at": "2026-11-13T17:59:58Z"
+          },
+          "win_probability_sources": {
+            "betting": { "value": 0.44, "display_name": "Sportsbooks" },
+            "kalshi": { "value": 0.45, "display_name": "Kalshi" }
+          }
+        }
+        """.utf8))
+
+        let history = try dec.decode(EventHistoryResponse.self, from: Data("""
+        {
+          "event_id": 9143421,
+          "home_team": "Harbor Hawks",
+          "away_team": "Metro Owls",
+          "status": "live",
+          "history": [],
+          "aggregate_line": [
+            { "timestamp": "2026-11-13T16:35:00Z", "home_probability": 0.50 },
+            { "timestamp": "2026-11-13T17:10:00Z", "home_probability": 0.44 }
+          ],
+          "win_prob_sources": {
+            "betting": { "display_name": "Sportsbooks", "weight": 3.0 },
+            "kalshi": { "display_name": "Kalshi", "weight": 0.8 }
+          },
+          "espn_history": [
+            { "timestamp": "2026-11-13T16:35:00Z", "home_win_prob": 0.50, "home_score": 0, "away_score": 0, "period": "1" },
+            { "timestamp": "2026-11-13T16:50:00Z", "home_win_prob": 0.46, "home_score": 28, "away_score": 32, "period": "1" },
+            { "timestamp": "2026-11-13T17:05:00Z", "home_win_prob": 0.48, "home_score": 55, "away_score": 58, "period": "2" },
+            { "timestamp": "2026-11-13T17:20:00Z", "home_win_prob": 0.44, "home_score": 79, "away_score": 84, "period": "3" }
+          ]
+        }
+        """.utf8))
+
+        let progression = try dec.decode(TeamProgressionResponse.self, from: Data("""
+        {
+          "event_id": 9143421,
+          "league": "nba",
+          "league_name": "NBA",
+          "home_team": {
+            "name": "Harbor Hawks",
+            "short_name": "HHK",
+            "stages": [
+              { "key": "make_playoffs", "label": "Make Playoffs", "probability": 0.78 }
+            ]
+          },
+          "away_team": {
+            "name": "Metro Owls",
+            "short_name": "MOW",
+            "stages": [
+              { "key": "make_playoffs", "label": "Make Playoffs", "probability": 0.62 }
+            ]
+          }
+        }
+        """.utf8))
+
+        let relatedFutures = try dec.decode(RelatedFuturesResponse.self, from: Data("""
+        {
+          "event_id": 9143421,
+          "home_team": "Harbor Hawks",
+          "away_team": "Metro Owls",
+          "home_team_futures": [
+            {
+              "market_id": 88201,
+              "market_name": "2027 Harbor Championship",
+              "display_category": "season_stat",
+              "outcome_id": 901,
+              "outcome_name": "Harbor Hawks",
+              "probability": 0.55
+            }
+          ],
+          "away_team_futures": []
+        }
+        """.utf8))
+
+        let gameMarkets = try dec.decode(GameMarketsResponse.self, from: Data("""
+        {
+          "event_id": 9143421,
+          "home_team": "Harbor Hawks",
+          "away_team": "Metro Owls",
+          "status": "live"
+        }
+        """.utf8))
+
+        final class StagedOptionalClient: EventDetailProviding, @unchecked Sendable {
+            let event: EventDetail
+            let history: EventHistoryResponse
+            let progression: TeamProgressionResponse
+            let relatedFutures: RelatedFuturesResponse
+            let gameMarkets: GameMarketsResponse
+
+            init(
+                event: EventDetail,
+                history: EventHistoryResponse,
+                progression: TeamProgressionResponse,
+                relatedFutures: RelatedFuturesResponse,
+                gameMarkets: GameMarketsResponse
+            ) {
+                self.event = event
+                self.history = history
+                self.progression = progression
+                self.relatedFutures = relatedFutures
+                self.gameMarkets = gameMarkets
+            }
+
+            func fetchEvent(id: Int) async throws -> EventDetail {
+                try? await Task.sleep(for: .milliseconds(20))
+                return event
+            }
+            func fetchFreshEvent(id: Int) async throws -> EventDetail {
+                try await fetchEvent(id: id)
+            }
+            func fetchEventHistory(id: Int, hours: Int) async throws -> EventHistoryResponse {
+                try? await Task.sleep(for: .milliseconds(160))
+                return history
+            }
+            func fetchRelatedFutures(eventId: Int) async throws -> RelatedFuturesResponse {
+                try? await Task.sleep(for: .milliseconds(180))
+                return relatedFutures
+            }
+            func fetchTeamProgression(eventId: Int) async throws -> TeamProgressionResponse {
+                try? await Task.sleep(for: .milliseconds(200))
+                return progression
+            }
+            func fetchGameMarkets(eventId: Int) async throws -> GameMarketsResponse {
+                try? await Task.sleep(for: .milliseconds(160))
+                return gameMarkets
+            }
+            func fetchLineMovement(eventId: Int) async throws -> LineMovementResponse {
+                struct EmptyErr: Error {}
+                throw EmptyErr()
+            }
+        }
+
+        let client = StagedOptionalClient(
+            event: liveEvent,
+            history: history,
+            progression: progression,
+            relatedFutures: relatedFutures,
+            gameMarkets: gameMarkets
+        )
+        let vm = EventDetailViewModel(eventId: 9143421, client: client)
+
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let deadlineScene = Date().addingTimeInterval(5)
+        while scenes.isEmpty && Date() < deadlineScene {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        let activeScenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = try XCTUnwrap(activeScenes.first { $0.activationState == .foregroundActive } ?? activeScenes.first)
+        let previous = scene.windows.first { $0.isKeyWindow }
+        let host = hostForMeasurement(
+            NavigationStack {
+                EventDetailView(eventId: 9143421, viewModel: vm, displayAsOf: fixedNow)
+            }
+            .environment(\.scenePhase, .active)
+            .environment(\.colorScheme, .light)
+            .environmentObject(PinManager(allowLegacyGuestPins: false))
+        )
+        host.view.frame = CGRect(x: 0, y: 0, width: 390, height: 2200)
+        let window = UIWindow(windowScene: scene)
+        window.frame = host.view.frame
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            vm.stopRefresh()
+            window.isHidden = true
+            previous?.makeKeyAndVisible()
+        }
+
+        // Wait for initial reveal (`Game Info` rendered after loading clears).
+        let revealDeadline = Date().addingTimeInterval(5.0)
+        var initialGameInfoFrame: CGRect?
+        while Date() < revealDeadline {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            if !vm.loading, let frame = elementFrame(identifier: "__none__", labelPrefix: "Game Info", in: host.view) {
+                initialGameInfoFrame = frame
+                break
+            }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        let firstGameInfo = try XCTUnwrap(initialGameInfoFrame, "Expected Game Info to appear after initial load")
+
+        // Let delayed optional fetches finish and verify zero post-reveal shift.
+        try await Task.sleep(for: .milliseconds(450))
+        for _ in 0..<6 {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            try await Task.sleep(nanoseconds: 30_000_000)
+        }
+
+        let settledGameInfo = try XCTUnwrap(
+            elementFrame(identifier: "__none__", labelPrefix: "Game Info", in: host.view),
+            "Expected Game Info after optional sections settled"
+        )
+        XCTAssertNotNil(vm.history, "Expected history to be loaded")
+        XCTAssertNotNil(vm.teamProgression, "Expected teamProgression to be loaded")
+        XCTAssertNotNil(vm.relatedFutures, "Expected relatedFutures to be loaded")
+        XCTAssertEqual(
+            firstGameInfo.minY,
+            settledGameInfo.minY,
+            accuracy: 1.0,
+            "Game Info shifted from \(firstGameInfo.minY)pt to \(settledGameInfo.minY)pt after cold-open reveal while optional sections loaded"
+        )
+    }
+
+    func testColdOpenGamePageSlowOptionalSectionsPastBudgetDoNotPostInsert14341() async throws {
+        let dec = JSONDecoder()
+        dec.keyDecodingStrategy = .convertFromSnakeCase
+
+        let liveEvent = try dec.decode(EventDetail.self, from: Data("""
+        {
+          "id": 9143422,
+          "sport": "basketball_nba",
+          "home_team": "Harbor Hawks",
+          "away_team": "Metro Owls",
+          "commence_time": "2026-11-13T16:30:00Z",
+          "status": "scheduled",
+          "has_price_history": true,
+          "home_team_data": { "slug": "harbor-hawks", "abbreviation": "HHK", "primary_color": "#0055AA", "record": "9-2" },
+          "away_team_data": { "slug": "metro-owls", "abbreviation": "MOW", "primary_color": "#AA2200", "record": "7-4" },
+          "current_odds": {
+            "home_probability": 0.56,
+            "away_probability": 0.44,
+            "home_rendered_percent": 56,
+            "away_rendered_percent": 44,
+            "updated_at": "2026-11-13T17:59:58Z"
+          },
+          "win_probability_sources": {
+            "betting": { "value": 0.56, "display_name": "Sportsbooks" }
+          }
+        }
+        """.utf8))
+
+        let progression = try dec.decode(TeamProgressionResponse.self, from: Data("""
+        {
+          "event_id": 9143422,
+          "league": "nba",
+          "league_name": "NBA",
+          "home_team": {
+            "name": "Harbor Hawks",
+            "short_name": "HHK",
+            "stages": [
+              { "key": "make_playoffs", "label": "Make Playoffs", "probability": 0.78 }
+            ]
+          },
+          "away_team": {
+            "name": "Metro Owls",
+            "short_name": "MOW",
+            "stages": [
+              { "key": "make_playoffs", "label": "Make Playoffs", "probability": 0.62 }
+            ]
+          }
+        }
+        """.utf8))
+
+        let relatedFutures = try dec.decode(RelatedFuturesResponse.self, from: Data("""
+        {
+          "event_id": 9143422,
+          "home_team": "Harbor Hawks",
+          "away_team": "Metro Owls",
+          "home_team_futures": [
+            {
+              "market_id": 88202,
+              "market_name": "2027 Harbor Championship",
+              "display_category": "season_stat",
+              "outcome_id": 904,
+              "outcome_name": "Harbor Hawks",
+              "probability": 0.55
+            }
+          ],
+          "away_team_futures": []
+        }
+        """.utf8))
+
+        let gameMarkets = try dec.decode(GameMarketsResponse.self, from: Data("""
+        {
+          "event_id": 9143422,
+          "home_team": "Harbor Hawks",
+          "away_team": "Metro Owls",
+          "status": "scheduled"
+        }
+        """.utf8))
+
+        let feedByTag = try dec.decode(FeedResponse.self, from: Data("""
+        {
+          "items": [
+            {
+              "id": "event-9143499",
+              "type": "event",
+              "event": {
+                "id": 9143499,
+                "sport": "basketball_nba",
+                "home_team": "River Bears",
+                "away_team": "Summit Foxes",
+                "commence_time": "2026-11-14T20:00:00Z",
+                "status": "scheduled"
+              }
+            }
+          ],
+          "has_more": false,
+          "total": 1
+        }
+        """.utf8))
+
+        final class SlowDiscoveryClient: EventDetailProviding, @unchecked Sendable {
+            struct Declined: Error {}
+            let event: EventDetail
+            let progression: TeamProgressionResponse
+            let relatedFutures: RelatedFuturesResponse
+            let gameMarkets: GameMarketsResponse
+            let feedByTag: FeedResponse
+
+            init(
+                event: EventDetail,
+                progression: TeamProgressionResponse,
+                relatedFutures: RelatedFuturesResponse,
+                gameMarkets: GameMarketsResponse,
+                feedByTag: FeedResponse
+            ) {
+                self.event = event
+                self.progression = progression
+                self.relatedFutures = relatedFutures
+                self.gameMarkets = gameMarkets
+                self.feedByTag = feedByTag
+            }
+
+            func fetchEvent(id: Int) async throws -> EventDetail {
+                try? await Task.sleep(for: .milliseconds(20))
+                return event
+            }
+            func fetchFreshEvent(id: Int) async throws -> EventDetail {
+                try await fetchEvent(id: id)
+            }
+            func fetchEventHistory(id: Int, hours: Int) async throws -> EventHistoryResponse {
+                throw Declined()
+            }
+            func fetchGameMarkets(eventId: Int) async throws -> GameMarketsResponse {
+                gameMarkets
+            }
+            func fetchRelatedFutures(eventId: Int) async throws -> RelatedFuturesResponse {
+                try? await Task.sleep(for: .milliseconds(350))
+                return relatedFutures
+            }
+            func fetchTeamProgression(eventId: Int) async throws -> TeamProgressionResponse {
+                try? await Task.sleep(for: .milliseconds(350))
+                return progression
+            }
+            func fetchLineMovement(eventId: Int) async throws -> LineMovementResponse {
+                throw Declined()
+            }
+            func fetchRelatedByTagFeed(tags: [String], limit: Int) async throws -> FeedResponse? {
+                try? await Task.sleep(for: .milliseconds(350))
+                return feedByTag
+            }
+        }
+
+        let client = SlowDiscoveryClient(
+            event: liveEvent,
+            progression: progression,
+            relatedFutures: relatedFutures,
+            gameMarkets: gameMarkets,
+            feedByTag: feedByTag
+        )
+        let vm = EventDetailViewModel(
+            eventId: 9143422,
+            client: client,
+            optionalWaitBudget: .milliseconds(80)
+        )
+
+        let activeScenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = try XCTUnwrap(activeScenes.first { $0.activationState == .foregroundActive } ?? activeScenes.first)
+        let previous = scene.windows.first { $0.isKeyWindow }
+        let host = hostForMeasurement(
+            NavigationStack {
+                EventDetailView(eventId: 9143422, viewModel: vm, displayAsOf: fixedNow)
+            }
+            .environment(\.scenePhase, .active)
+            .environment(\.colorScheme, .light)
+            .environmentObject(PinManager(allowLegacyGuestPins: false))
+        )
+        host.view.frame = CGRect(x: 0, y: 0, width: 390, height: 2200)
+        let window = UIWindow(windowScene: scene)
+        window.frame = host.view.frame
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            vm.stopRefresh()
+            window.isHidden = true
+            previous?.makeKeyAndVisible()
+        }
+
+        // Wait for prompt reveal right after the 80ms budget expires (well before 350ms slow discovery fetches).
+        let revealDeadline = Date().addingTimeInterval(3.0)
+        var initialGameInfoFrame: CGRect?
+        while Date() < revealDeadline {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            if !vm.loading, let frame = elementFrame(identifier: "__none__", labelPrefix: "Game Info", in: host.view) {
+                initialGameInfoFrame = frame
+                break
+            }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        let firstGameInfo = try XCTUnwrap(initialGameInfoFrame, "Expected Game Info to reveal promptly after optional wait budget expired")
+
+        // Now wait well past the 350ms slow discovery fetches and assert zero post-reveal insertion.
+        try await Task.sleep(for: .milliseconds(550))
+        for _ in 0..<6 {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            try await Task.sleep(nanoseconds: 30_000_000)
+        }
+
+        let settledGameInfo = try XCTUnwrap(
+            elementFrame(identifier: "__none__", labelPrefix: "Game Info", in: host.view),
+            "Expected Game Info after slow discovery tasks finished"
+        )
+        XCTAssertEqual(
+            firstGameInfo.minY,
+            settledGameInfo.minY,
+            accuracy: 1.0,
+            "Timed-out optional sections shifted Game Info post-reveal from \(firstGameInfo.minY)pt to \(settledGameInfo.minY)pt"
+        )
+    }
 }
