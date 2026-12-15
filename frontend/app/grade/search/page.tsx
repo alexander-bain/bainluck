@@ -21,7 +21,9 @@ import { adminFetchJSON, isAdminAuthError } from "@/lib/adminFetch";
 import { setDiscoverLearningGate } from "@/lib/discoverInteractions";
 import {
   buildGradePayload,
+  filterPlayableSearchEvalCards,
   keyToSearchEvalAction,
+  sanitizeSearchEvalItems,
   type SearchEvalAnswer,
   type SearchEvalBatchResponse,
   type SearchEvalItem,
@@ -82,7 +84,7 @@ function SearchEvalSession() {
       setTotal(res.total || 0);
       setGradedCount(res.graded || 0);
       setPassDay(res.pass_day_pt ?? res.pass_day ?? res.as_of_day ?? res.captured_at ?? null);
-      setItems(Array.isArray(res.items) ? res.items : []);
+      setItems(sanitizeSearchEvalItems(res.items));
       setIdx(0);
       answeredKeysRef.current = new Set();
     } catch (err) {
@@ -188,11 +190,12 @@ function SearchEvalSession() {
       ) {
         return;
       }
-      const action = keyToSearchEvalAction(e.key, currentItem.cards.length);
+      const playableCards = filterPlayableSearchEvalCards(currentItem.cards);
+      const action = keyToSearchEvalAction(e.key, playableCards.length);
       if (!action) return;
       e.preventDefault();
       if (action.answer === "pick") {
-        const chosen = currentItem.cards[action.cardIndex];
+        const chosen = playableCards[action.cardIndex];
         if (chosen) void submitAnswer("pick", chosen.card_id);
       } else {
         void submitAnswer(action.answer);

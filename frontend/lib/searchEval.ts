@@ -98,6 +98,35 @@ export const NOTHING_FITS_LABEL = "Nothing here fits";
 export const UNCLEAR_LABEL = "Can't tell what they wanted";
 export const NO_CARDS_FOUND_COPY = "No cards were found for this search.";
 
+const PLACEHOLDER_ONLY_RE = /^<[^>]+>$/;
+
+/** Call 372: true when a string has no real words (empty or only `<...>` placeholder). */
+export function isBlankOrPlaceholderSearchText(raw?: string | null): boolean {
+  const trimmed = (raw || "").trim();
+  if (!trimmed) return true;
+  return PLACEHOLDER_ONLY_RE.test(trimmed);
+}
+
+/** Drop cards with empty or `<...>` placeholder titles so /grade/search never draws one. */
+export function filterPlayableSearchEvalCards(
+  cards?: readonly SearchEvalCard[] | null
+): SearchEvalCard[] {
+  if (!Array.isArray(cards)) return [];
+  return cards.filter((c) => c && !isBlankOrPlaceholderSearchText(c.title));
+}
+
+export function sanitizeSearchEvalItems(
+  items?: readonly SearchEvalItem[] | null
+): SearchEvalItem[] {
+  if (!Array.isArray(items)) return [];
+  return items
+    .filter((item) => item && !isBlankOrPlaceholderSearchText(item.query))
+    .map((item) => ({
+      ...item,
+      cards: filterPlayableSearchEvalCards(item.cards),
+    }));
+}
+
 export const CARD_KIND_LABELS: Record<string, string> = {
   team: "Team",
   collection: "Collection",

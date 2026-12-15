@@ -6,6 +6,7 @@ import {
   UNCLEAR_LABEL,
   cardKindLabel,
   extractOutcomeCounts,
+  filterPlayableSearchEvalCards,
   formatCardMetaLine,
   formatHeadlineShare,
   formatPassDay,
@@ -71,6 +72,8 @@ export default function SearchEvalWorkspace({
   const pctDone = safeTotal > 0 ? Math.min(100, Math.round((safeGraded / safeTotal) * 100)) : 0;
   const allComplete = safeTotal > 0 && safeGraded >= safeTotal;
   const passDayLabel = formatPassDay(passDay);
+
+  const playableCards = currentItem ? filterPlayableSearchEvalCards(currentItem.cards) : [];
 
   return (
     <div className="min-h-screen bg-surface-deep px-4 pt-5 pb-36">
@@ -245,12 +248,13 @@ export default function SearchEvalWorkspace({
                   </div>
                 )}
 
-                {currentItem.cards.length > 0 ? (
+                {playableCards.length > 0 ? (
                   <div className="space-y-2 pb-2" data-testid="search-eval-cards">
-                    {currentItem.cards.map((card, idx) => {
+                    {playableCards.map((card, idx) => {
                       const kindText = cardKindLabel(card);
                       const meta = formatCardMetaLine(card);
                       const outcomes = visibleCardOutcomes(card);
+
                       return (
                         <button
                           key={card.card_id}
@@ -455,6 +459,7 @@ function TotalsPanel({
               <div className="divide-y divide-surface-border">
                 {groupRows.map(([key, row]) => {
                   const counts = extractOutcomeCounts(row);
+
                   return (
                     <div
                       key={key}

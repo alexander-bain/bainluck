@@ -3,7 +3,13 @@ import { join } from "path";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import SearchEvalWorkspace from "@/components/admin/SearchEvalWorkspace";
-import type { SearchEvalItem, SearchEvalScoresResponse } from "@/lib/searchEval";
+import {
+  filterPlayableSearchEvalCards,
+  isBlankOrPlaceholderSearchText,
+  sanitizeSearchEvalItems,
+  type SearchEvalItem,
+  type SearchEvalScoresResponse,
+} from "@/lib/searchEval";
 
 const REPO_ROOT = join(__dirname, "../../..");
 
@@ -219,6 +225,55 @@ describe("SearchEvalWorkspace & /grade/search page (#15675 Calls 363 & 368)", ()
     expect(pageSrc).toContain("/api/admin/ranking/search-eval/grade");
     expect(pageSrc).toContain("/api/admin/ranking/search-eval/scores");
     expect(pageSrc).not.toContain("served_first_card_id");
+    expect(pageSrc).toContain("sanitizeSearchEvalItems");
+    expect(pageSrc).toContain("filterPlayableSearchEvalCards");
     expect(layoutSrc).toContain("robots: { index: false, follow: false }");
+  });
+
+  test("Call 372: /grade/search refuses empty and <placeholder> cards both in loader helpers and rendered workspace", () => {
+    expect(isBlankOrPlaceholderSearchText("")).toBe(true);
+    expect(isBlankOrPlaceholderSearchText("   ")).toBe(true);
+    expect(isBlankOrPlaceholderSearchText("<empty>")).toBe(true);
+    expect(isBlankOrPlaceholderSearchText("<skipped>")).toBe(true);
+    expect(isBlankOrPlaceholderSearchText("<placeholder>")).toBe(true);
+    expect(isBlankOrPlaceholderSearchText("Meadowlark Owls")).toBe(false);
+
+    const dirtyItem: SearchEvalItem = {
+      ...SAMPLE_ITEM,
+      cards: [
+        { card_id: "bad-1", kind: "market", id: 1, title: "<empty>" },
+        { card_id: "bad-2", kind: "market", id: 2, title: "   " },
+        { card_id: "bad-3", kind: "event", id: 3, title: "<skipped>" },
+        SAMPLE_ITEM.cards[0],
+      ],
+    };
+    const playable = filterPlayableSearchEvalCards(dirtyItem.cards);
+    expect(playable.map((c) => c.card_id)).toEqual(["market:901"]);
+
+    const html = renderWorkspace({ currentItem: dirtyItem });
+    expect(html).not.toContain("&lt;empty&gt;");
+    expect(html).not.toContain("&lt;skipped&gt;");
+    expect(html).toContain("Meadowlark Cup Winner");
+    expect(html).not.toContain('data-testid="search-eval-card-1"');
+
+    // If all cards are placeholders/empty, show the empty-cards message with zero card buttons.
+    const allBadItem: SearchEvalItem = {
+      ...SAMPLE_ITEM,
+      cards: [
+        { card_id: "bad-1", kind: "market", id: 1, title: "<empty>" },
+        { card_id: "bad-2", kind: "market", id: 2, title: "<skipped>" },
+      ],
+    };
+    const allBadHtml = renderWorkspace({ currentItem: allBadItem });
+    expect(allBadHtml).toContain("No cards were found for this search.");
+    expect(allBadHtml).not.toContain('data-testid="search-eval-card-0"');
+    expect(allBadHtml).toContain("Nothing here fits");
+
+    const sanitized = sanitizeSearchEvalItems([
+      { ...SAMPLE_ITEM, item_key: "bad-q", query: "<skipped>" },
+      dirtyItem,
+    ]);
+    expect(sanitized.map((i) => i.item_key)).toEqual(["7"]);
+    expect(sanitized[0].cards.map((c) => c.card_id)).toEqual(["market:901"]);
   });
 });
