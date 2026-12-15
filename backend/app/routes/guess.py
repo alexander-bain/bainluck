@@ -1215,6 +1215,7 @@ async def get_public_guess_board(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=25, ge=1, le=100),
     entry_id: Optional[int] = Query(default=None),
+    typed_names: bool = Query(default=False),
     db: AsyncSession = Depends(get_db_rw),
 ):
     """Return one PT day's paged public board across visible games (1-min cached)."""
@@ -1273,7 +1274,7 @@ async def get_public_guess_board(
 
     response.headers["Cache-Control"] = (
         "private, no-store"
-        if entry_id is not None
+        if (entry_id is not None or typed_names)
         else f"public, max-age={_PUBLIC_BOARD_CACHE_TTL_S}"
     )
     return slice_public_board_page(
@@ -1281,6 +1282,7 @@ async def get_public_guess_board(
         page=page,
         page_size=page_size,
         entry_id=entry_id,
+        include_typed_names=typed_names,
     )
 
 

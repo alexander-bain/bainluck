@@ -1506,7 +1506,7 @@ struct PreferencesView: View {
                                 .fontWeight(.medium)
                                 .foregroundStyle(.primary)
                                 .fixedSize(horizontal: false, vertical: true)
-                            Text("Show source counts and weights beside source marks (owner dev view, default off)")
+                            Text("Show source counts and weights in the source sheet (owner dev view, default off)")
                                 .font(.caption2)
                                 .foregroundStyle(Color.secondary.opacity(0.75))
                                 .fixedSize(horizontal: false, vertical: true)

@@ -4,7 +4,7 @@
     {
       "item_key": "rh2h-001",
       "kind": "keep_fix_drop",
-      "prompt": "Keep, fix, or drop this game card?",
+      "prompt": "Keep, fix, dull, or drop this game card?",
       "card": {
         "title": "Only numbered executive orders count, even if Trump later revokes them. The final tally is due January 21, 2029.",
         "headline": "Trump signs between 400 and 449 executive orders in his second term",
@@ -39,7 +39,7 @@
     {
       "item_key": "rh2h-002",
       "kind": "keep_fix_drop",
-      "prompt": "Keep, fix, or drop this game card?",
+      "prompt": "Keep, fix, dull, or drop this game card?",
       "card": {
         "title": "Companies are ranked by market cap at the close of trading on December 31, 2026.",
         "headline": "Alphabet ends December 2026 as the world's second-largest company",
@@ -74,7 +74,7 @@
     {
       "item_key": "rh2h-003",
       "kind": "keep_fix_drop",
-      "prompt": "Keep, fix, or drop this game card?",
+      "prompt": "Keep, fix, dull, or drop this game card?",
       "card": {
         "title": "It settles by December 31, 2027.",
         "headline": "Kylian Mbappe wins the men's Ballon d'Or in 2027",
@@ -109,7 +109,7 @@
     {
       "item_key": "rh2h-004",
       "kind": "keep_fix_drop",
-      "prompt": "Keep, fix, or drop this game card?",
+      "prompt": "Keep, fix, dull, or drop this game card?",
       "card": {
         "title": "The Bears must move or officially confirm the move by the 2028-29 regular season. An announcement counts even if they still play at their current stadium that season.",
         "headline": "The Chicago Bears move or announce a move to a new home stadium site in Illinois",
@@ -144,7 +144,7 @@
     {
       "item_key": "rh2h-005",
       "kind": "keep_fix_drop",
-      "prompt": "Keep, fix, or drop this game card?",
+      "prompt": "Keep, fix, dull, or drop this game card?",
       "card": {
         "title": "The ranking comes from arena.ai\u2019s overall Text Arena leaderboard with style control off. The standings are checked at noon ET on January 31, 2027.",
         "headline": "Google ranks as the best AI lab at the end of January 2027",
@@ -179,7 +179,7 @@
     {
       "item_key": "rh2h-006",
       "kind": "keep_fix_drop",
-      "prompt": "Keep, fix, or drop this game card?",
+      "prompt": "Keep, fix, dull, or drop this game card?",
       "card": {
         "title": "It counts if Chapman joins Boston before March 25, 2027, or stays with Boston through that date.",
         "headline": "Boston is Aroldis Chapman's next team",
@@ -214,7 +214,7 @@
     {
       "item_key": "rh2h-007",
       "kind": "keep_fix_drop",
-      "prompt": "Keep, fix, or drop this game card?",
+      "prompt": "Keep, fix, dull, or drop this game card?",
       "card": {
         "title": "The Artificial Analysis Intelligence Index is the first ranking used.",
         "headline": "The United States has the best LLM at the end of the decade",
@@ -249,7 +249,7 @@
     {
       "item_key": "rh2h-008",
       "kind": "keep_fix_drop",
-      "prompt": "Keep, fix, or drop this game card?",
+      "prompt": "Keep, fix, dull, or drop this game card?",
       "card": {
         "title": "The result is due by May 16, 2027.",
         "headline": "Italy wins the Eurovision Song Contest 2027",
@@ -284,7 +284,7 @@
     {
       "item_key": "rh2h-009",
       "kind": "keep_fix_drop",
-      "prompt": "Keep, fix, or drop this game card?",
+      "prompt": "Keep, fix, dull, or drop this game card?",
       "card": {
         "title": "The first government approved by the Knesset elected on October 27, 2026 counts. Parties that only back it from outside the coalition don't count toward its seats.",
         "headline": "Israel forms a minority government",
@@ -319,7 +319,7 @@
     {
       "item_key": "rh2h-010",
       "kind": "keep_fix_drop",
-      "prompt": "Keep, fix, or drop this game card?",
+      "prompt": "Keep, fix, dull, or drop this game card?",
       "card": {
         "title": "Settles on market cap rank at market close on December 31, 2026, based on a consensus of credible reporting.",
         "headline": "Alphabet ends December 2026 as the world's second-largest company by market cap",
@@ -354,7 +354,7 @@
     {
       "item_key": "rh2h-011",
       "kind": "keep_fix_drop",
-      "prompt": "Keep, fix, or drop this game card?",
+      "prompt": "Keep, fix, dull, or drop this game card?",
       "card": {
         "title": "The December 2026 FT-900 report gives the full-year trade balance for goods and services, adjusted for seasonal changes.",
         "headline": "The US trade deficit for 2026 is above $170 billion",
@@ -389,7 +389,7 @@
     {
       "item_key": "rh2h-012",
       "kind": "keep_fix_drop",
-      "prompt": "Keep, fix, or drop this game card?",
+      "prompt": "Keep, fix, dull, or drop this game card?",
       "card": {
         "title": "Forbes must report that Bezos is the second person to reach a net worth of at least $1 trillion USD before Jan 1, 2033.",
         "headline": "Jeff Bezos becomes the world's second trillionaire before Jan 1, 2033",
@@ -424,7 +424,7 @@
     {
       "item_key": "rh2h-013",
       "kind": "keep_fix_drop",
-      "prompt": "Keep, fix, or drop this game card?",
+      "prompt": "Keep, fix, dull, or drop this game card?",
       "card": {
         "title": "Counts if US average Math scores for eighth graders show no significant difference in 2026. It settles by December 31, 2027.",
         "headline": "US eighth grade Math test scores show no significant difference in 2026",
@@ -459,7 +459,7 @@
     {
       "item_key": "rh2h-014",
       "kind": "keep_fix_drop",
-      "prompt": "Keep, fix, or drop this game card?",
+      "prompt": "Keep, fix, dull, or drop this game card?",
       "card": {
         "title": "Strickland must be the UFC Middleweight Title holder at 12 PM ET on Dec 31, 2027.",
         "headline": "Sean Strickland holds the UFC Middleweight title on Dec 31, 2027",
@@ -494,7 +494,7 @@
     {
       "item_key": "rh2h-015",
       "kind": "keep_fix_drop",
-      "prompt": "Keep, fix, or drop this game card?",
+      "prompt": "Keep, fix, dull, or drop this game card?",
       "card": {
         "title": "Only the first personal saving rate published by FRED for December 2026 counts. Later revisions don't count.",
         "headline": "Americans save at least 4 cents per dollar of disposable income at year-end 2026",
@@ -529,7 +529,7 @@
     {
       "item_key": "rh2h-016",
       "kind": "keep_fix_drop",
-      "prompt": "Keep, fix, or drop this game card?",
+      "prompt": "Keep, fix, dull, or drop this game card?",
       "card": {
         "title": "The song needs to rank No. 1 on Luminate\u2019s year-end list of the top 10 U.S. radio songs by audience impressions, published by Billboard.",
         "headline": "\u201cI Just Might\u201d tops U.S. radio by audience impressions in 2026",
@@ -564,7 +564,7 @@
     {
       "item_key": "rh2h-017",
       "kind": "keep_fix_drop",
-      "prompt": "Keep, fix, or drop this game card?",
+      "prompt": "Keep, fix, dull, or drop this game card?",
       "card": {
         "title": "Only formally numbered Executive Orders published in the Federal Register count, including ones later revoked. The total settles on January 21, 2029.",
         "headline": "Donald Trump signs between 400 and 449 executive orders in his second term",
@@ -599,7 +599,7 @@
     {
       "item_key": "rh2h-018",
       "kind": "keep_fix_drop",
-      "prompt": "Keep, fix, or drop this game card?",
+      "prompt": "Keep, fix, dull, or drop this game card?",
       "card": {
         "title": "Only total revenue guidance for fiscal year 2027 in Anthropic's fourth quarter fiscal 2026 earnings materials counts, not run-rate revenue. Settles by May 1, 2027.",
         "headline": "Anthropic gives 2027 revenue guidance above $140B",
@@ -634,7 +634,7 @@
     {
       "item_key": "rh2h-019",
       "kind": "keep_fix_drop",
-      "prompt": "Keep, fix, or drop this game card?",
+      "prompt": "Keep, fix, dull, or drop this game card?",
       "card": {
         "title": "Only the central bank\u2019s primary policy rate counts. Emergency changes between scheduled meetings don\u2019t count.",
         "headline": "South Africa raises interest rates by up to a quarter point in January",
@@ -669,7 +669,7 @@
     {
       "item_key": "rh2h-020",
       "kind": "keep_fix_drop",
-      "prompt": "Keep, fix, or drop this game card?",
+      "prompt": "Keep, fix, dull, or drop this game card?",
       "card": {
         "title": "Official league tiebreakers apply.",
         "headline": "Carolina tops the NFC South, followed by Tampa Bay, Atlanta and New Orleans in that order",
@@ -704,7 +704,7 @@
     {
       "item_key": "rh2h-021",
       "kind": "keep_fix_drop",
-      "prompt": "Keep, fix, or drop this game card?",
+      "prompt": "Keep, fix, dull, or drop this game card?",
       "card": {
         "title": "Strickland needs to hold the title at noon ET. An interim title doesn't count.",
         "headline": "Sean Strickland holds the UFC middleweight title on Dec 31, 2027",
@@ -739,7 +739,7 @@
     {
       "item_key": "rh2h-022",
       "kind": "keep_fix_drop",
-      "prompt": "Keep, fix, or drop this game card?",
+      "prompt": "Keep, fix, dull, or drop this game card?",
       "card": {
         "title": "The pick is for the men's award. It settles on December 31, 2027.",
         "headline": "Kylian Mbapp\u00e9 wins the 2027 men's Ballon d'Or",
@@ -774,7 +774,7 @@
     {
       "item_key": "rh2h-023",
       "kind": "keep_fix_drop",
-      "prompt": "Keep, fix, or drop this game card?",
+      "prompt": "Keep, fix, dull, or drop this game card?",
       "card": {
         "title": "The fight must be a sanctioned professional MMA bout that starts before January 1, 2028. Exhibitions don\u2019t count.",
         "headline": "Islam Makhachev fights Carlos Prates next",
@@ -809,7 +809,7 @@
     {
       "item_key": "rh2h-024",
       "kind": "keep_fix_drop",
-      "prompt": "Keep, fix, or drop this game card?",
+      "prompt": "Keep, fix, dull, or drop this game card?",
       "card": {
         "title": "Staying with Baltimore through May 1, 2027, counts. So does signing with Baltimore after becoming a free agent.",
         "headline": "Baltimore is Lamar Jackson\u2019s next team",
@@ -844,7 +844,7 @@
     {
       "item_key": "rh2h-025",
       "kind": "keep_fix_drop",
-      "prompt": "Keep, fix, or drop this game card?",
+      "prompt": "Keep, fix, dull, or drop this game card?",
       "card": {
         "title": "He or an authorized representative also has to publicly declare he\u2019s running for president.",
         "headline": "Ron DeSantis is the first listed Republican to announce a presidential run",
@@ -879,7 +879,7 @@
     {
       "item_key": "rh2h-026",
       "kind": "keep_fix_drop",
-      "prompt": "Keep, fix, or drop this game card?",
+      "prompt": "Keep, fix, dull, or drop this game card?",
       "card": {
         "title": "The call comes on August 9, 2027.",
         "headline": "Spain wins the 2027 FIFA Women's World Cup",
@@ -914,7 +914,7 @@
     {
       "item_key": "rh2h-027",
       "kind": "keep_fix_drop",
-      "prompt": "Keep, fix, or drop this game card?",
+      "prompt": "Keep, fix, dull, or drop this game card?",
       "card": {
         "title": "It counts only if Steve Cherundolo becomes the next permanent manager of the United States Men's National Team before July 1, 2028.",
         "headline": "Steve Cherundolo becomes the next permanent USMNT manager before July 1, 2028",
@@ -949,7 +949,7 @@
     {
       "item_key": "rh2h-028",
       "kind": "keep_fix_drop",
-      "prompt": "Keep, fix, or drop this game card?",
+      "prompt": "Keep, fix, dull, or drop this game card?",
       "card": {
         "title": "Forbes must report that Bezos is the second person to reach a net worth of at least $1 trillion before January 1, 2033.",
         "headline": "Jeff Bezos becomes the world's second trillionaire",
@@ -984,7 +984,7 @@
     {
       "item_key": "rh2h-029",
       "kind": "keep_fix_drop",
-      "prompt": "Keep, fix, or drop this game card?",
+      "prompt": "Keep, fix, dull, or drop this game card?",
       "card": {
         "title": "The scores are for eighth graders across the US. The call comes on December 31, 2027.",
         "headline": "US eighth graders\u2019 average math scores show no significant difference in 2026",
@@ -1019,7 +1019,7 @@
     {
       "item_key": "rh2h-030",
       "kind": "keep_fix_drop",
-      "prompt": "Keep, fix, or drop this game card?",
+      "prompt": "Keep, fix, dull, or drop this game card?",
       "card": {
         "title": "Sleeper\u2019s points-per-reception scoring counts across the full 2026-27 pro football regular season.",
         "headline": "Jaxon Smith-Njigba finishes first among fantasy wide receivers",
@@ -1054,7 +1054,7 @@
     {
       "item_key": "rh2h-031",
       "kind": "keep_fix_drop",
-      "prompt": "Keep, fix, or drop this game card?",
+      "prompt": "Keep, fix, dull, or drop this game card?",
       "card": {
         "title": "Anthropic\u2019s fourth-quarter 2026 earnings report must forecast total revenue for fiscal 2027, not an annualized run rate.",
         "headline": "Anthropic forecasts 2027 revenue above $140 billion",

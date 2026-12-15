@@ -600,16 +600,19 @@ async def publish_cas_snapshot_in_txn(
         result = await db.execute(sql, params)
         written = result.scalar_one_or_none()
     except Exception as exc:  # noqa: BLE001 — classified for the caller
+        # Driver errors may echo SQL parameters including private payload data.
+        private = envelope.source == "labeling"
         logger.warning(
             "durable in-txn CAS publish failed for %s (expected %s): %s",
-            envelope.identity, expected_generation, exc,
+            envelope.source if private else envelope.identity,
+            expected_generation, type(exc).__name__ if private else exc,
         )
         return {
             "status": "error",
             "identity": envelope.identity,
             "generation": envelope.generation,
             "error_class": exc.__class__.__name__,
-            "error": str(exc)[:200],
+            "error": type(exc).__name__ if private else str(exc)[:200],
         }
 
     if written is None:

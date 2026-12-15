@@ -193,6 +193,50 @@ export function projectedFinalLabel(sportKey: string | null | undefined): string
 }
 
 /**
+ * Ruling 815: A (#15829) — leagues where the card and event page project a final
+ * once a spread and total are posted (`americanfootball_*`, `basketball_*`,
+ * `soccer_*`). Excludes baseball, hockey, tennis, fighting, golf, and unknown sports.
+ */
+export function projectsPreGameFinalScore(
+  sportKey: string | null | undefined,
+): boolean {
+  return (
+    sportsbookProjectionDrawable(sportKey ?? undefined) &&
+    projectedFinalFormat(sportKey) !== null
+  );
+}
+
+/**
+ * Returns true when pregame sportsbook spread/total produced a valid projected
+ * pair, yet Ruling 240: A Rule 2 withheld it because the pair favoured the
+ * opposite side from the card's chance.
+ */
+export function isPreGameProjectedFinalConflict(
+  odds: SportsbookProjectionFields | null | undefined,
+  sportKey: string | null | undefined,
+  chance?: ProjectedChancePair | null,
+): boolean {
+  const pair = sportsbookProjectedPair(odds, sportKey);
+  if (!pair) return false;
+  const format = projectedFinalFormat(sportKey);
+  if (!format) return false;
+  if (format.unit === "goals") {
+    if (pair.home <= 0 && pair.away <= 0) return false;
+    const rounded = {
+      home: Math.round(pair.home * 10) / 10,
+      away: Math.round(pair.away * 10) / 10,
+    };
+    return projectedPairConflictsWithChance(rounded, chance, sportKey);
+  }
+  if (pair.home <= 0 || pair.away <= 0) return false;
+  const rounded = {
+    home: Math.round(pair.home),
+    away: Math.round(pair.away),
+  };
+  return projectedPairConflictsWithChance(rounded, chance, sportKey);
+}
+
+/**
  * The sportsbook pair as a CARD prints it: rounded per side exactly as the event
  * page rounds it. Ruling 240: A:
  *   1. A level rounded pair prints in every sport ("111" and "111").

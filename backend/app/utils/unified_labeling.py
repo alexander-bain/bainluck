@@ -22,6 +22,7 @@ from app.utils.daily_label_set import (
     filter_batch_spec_by_categories,
     is_placeholder_card_text as is_placeholder_card_text,
     item_lacks_card_words as item_lacks_card_words,
+    item_matches_allowed_categories,
     mix_spec_items,
 )
 from app.utils.outside_test_set import (
@@ -431,7 +432,7 @@ _CLAIM_REAL_ITEMS: tuple[dict[str, Any], ...] = (
         date_line="Snapshot date Nov 30, 2026",
         outcomes=["NVIDIA", "Microsoft", "Alphabet", "TSMC"],
         rules_note="Global market-cap ranking at market close on Nov 30, 2026.",
-        claim_text="No company name appears in the market title itself — companies appear only as candidates.",
+        claim_text="No company name appears in the market title itself: companies appear only as candidates.",
         what_to_check=["Read the title '3rd Largest Company end of November 2026?' to see if any company name is written in it."],
     ),
 )
@@ -654,7 +655,7 @@ _COMPARE_EXAMPLES: tuple[dict[str, Any], ...] = (
         ),
         what_to_check=["Check which card uses plain percentages instead of -180/+240 betting numbers."],
         correct_answer="b",
-        rule_tip="Bain Luck always shows plain percentages and everyday words — never -180/+240 or betting slang.",
+        rule_tip="Bain Luck always shows plain percentages and everyday words, never -180/+240 or betting slang.",
         explanation="Card B is better: readers see clear percentages and a plain headline instead of -180/+240 odds.",
     ),
 )
@@ -868,6 +869,7 @@ _COMPARE_KNOWN_CLEAN_ITEMS: tuple[dict[str, Any], ...] = (
     _compare_card(
         item_key="compare:voice_season_30_70160372",
         prompt="Which Voice Season 30 card is ready for readers?",
+        _market_keys=["mid:70160372"],
         card_a=_reader_card_side(
             label="Card A",
             category="Entertainment",
@@ -901,6 +903,7 @@ _COMPARE_PLANTED_ITEMS: tuple[dict[str, Any], ...] = (
     _compare_card(
         item_key="compare:china_philippines_57017758",
         prompt="Which China-Philippines card is written for casual readers?",
+        _market_keys=["mid:57017758"],
         card_a=_reader_card_side(
             label="Card A",
             category="World",
@@ -932,6 +935,7 @@ _COMPARE_PLANTED_ITEMS: tuple[dict[str, Any], ...] = (
     _compare_card(
         item_key="compare:spx_close_114285",
         prompt="Which S&P 500 card matches its own date?",
+        _market_keys=["mid:114285"],
         card_a=_reader_card_side(
             label="Card A",
             category="Economics",
@@ -1206,7 +1210,7 @@ UNIFIED_LABEL_BATCHES: dict[str, dict[str, Any]] = {
         "used_for": "Your checks measure how well we catch a card that says something its market does not.",
         "intro": "Read the market card and decide whether the claim underneath matches what is printed on the card.",
         "instructions": [
-            "Judge strictly from what is printed on the card — never look up dates or facts elsewhere.",
+            "Judge strictly from what is printed on the card, and never look up dates or facts elsewhere.",
             "Choose Can't tell whenever an example leaves out the key date or fact needed to decide.",
         ],
         "choices": [
@@ -1409,6 +1413,31 @@ def _is_rodeo_card_batch(spec: Mapping[str, Any]) -> bool:
     return False
 
 
+def _visible_examples(
+    spec: Mapping[str, Any], allowed_categories: list[str] | None
+) -> list[dict[str, Any]]:
+    """Practice follows the reviewer's limits, including examples inherited by surface."""
+    examples = _batch_examples(spec)
+    allowed = allowed_categories or spec.get("allowed_categories")
+    if not allowed:
+        return examples
+
+    visible = []
+    for example in examples:
+        if not item_matches_allowed_categories(example, allowed):
+            continue
+        card = example["card"]
+        # One classified side cannot vouch for its unclassified partner.
+        if "card_a" in card or "card_b" in card:
+            if not all(
+                item_matches_allowed_categories({"card": card.get(key)}, allowed)
+                for key in ("card_a", "card_b")
+            ):
+                continue
+        visible.append(example)
+    return visible
+
+
 def _batch_examples(spec: Mapping[str, Any]) -> list[dict[str, Any]]:
     if _is_rodeo_card_batch(spec):
         return []
@@ -1434,13 +1463,10 @@ def build_batch_payload(
 ) -> dict[str, Any]:
     """Build client-safe payload for ``GET /api/admin/ranking/label/batch/{batch_id}``."""
     spec = spec_override if spec_override is not None else UNIFIED_LABEL_BATCHES[batch_id]
-    mixed = _enforce_market_spacing(
-        get_mixed_batch_items(
-            batch_id,
-            spec_override=spec,
-            allowed_categories=allowed_categories,
-        ),
-        spec,
+    mixed = get_mixed_batch_items(
+        batch_id,
+        spec_override=spec,
+        allowed_categories=allowed_categories,
     )
     done_keys = completed_keys or set()
     visible_raw = (
@@ -1448,6 +1474,18 @@ def build_batch_payload(
         if include_completed
         else [item for item in mixed if item["item_key"] not in done_keys]
     )
+    if (
+        not include_completed
+        and done_keys
+        and not spec.get("allow_market_repeats")
+        and len(visible_raw) > 1
+    ):
+        # Keep original canonical `position` values intact for POST /label/answers
+        # while re-spacing only the remaining visible slice on resume (#14562).
+        visible_raw = separate_market_repeats(
+            visible_raw,
+            keep_first_fixed=(spec.get("custom_mixer") != "sequential"),
+        )
     items = strip_check_answers(visible_raw)
     if spec["surface"] == SURFACE_LABEL_OUTSIDE_100:
         for item in items:
@@ -1462,7 +1500,7 @@ def build_batch_payload(
         "intro": spec["intro"],
         "instructions": list(spec["instructions"]),
         "choices": list(spec["choices"]),
-        "examples": _batch_examples(spec),
+        "examples": _visible_examples(spec, allowed_categories),
         "allowed_categories": allowed_categories if allowed_categories else spec.get("allowed_categories"),
         "total_items": len(mixed),
         "already_completed": len({item["item_key"] for item in mixed} & done_keys),
@@ -1499,7 +1537,7 @@ def _summarize_dynamic_batch_option(
         "short_label": spec["short_label"],
         "used_for": str(spec.get("used_for") or "").strip(),
         "intro": spec["intro"],
-        "example_count": len(_batch_examples(spec)),
+        "example_count": len(_visible_examples(spec, allowed_categories)),
         "allowed_categories": eff_cats,
         "total_items": len(mixed),
         "completed_count": done,
@@ -1548,7 +1586,7 @@ def list_batches_payload(
                 "short_label": spec["short_label"],
                 "used_for": str(spec.get("used_for") or "").strip(),
                 "intro": spec["intro"],
-                "example_count": len(_batch_examples(spec)),
+                "example_count": len(_visible_examples(spec, allowed_categories)),
                 "total_items": len(mixed),
                 "completed_count": done,
             }

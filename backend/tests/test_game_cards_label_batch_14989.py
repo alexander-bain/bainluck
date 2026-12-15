@@ -66,6 +66,11 @@ class _AsyncSessionAdapter:
             return self._s.execute(statement, params)
         return self._s.execute(statement)
 
+    async def scalar(self, statement, params=None):
+        if params is not None:
+            return self._s.scalar(statement, params)
+        return self._s.scalar(statement)
+
     def add(self, obj):
         self._s.add(obj)
 
@@ -512,6 +517,10 @@ def game_cards_env(monkeypatch):
             self._s.close()
 
     monkeypatch.setattr("app.services.database.async_session_maker", _SessionMaker())
+
+    from tests.test_daily_real_card_label_set_14562 import _install_empty_label_store
+
+    _install_empty_label_store(monkeypatch)
 
     async def _override_db():
         with SessionLocal() as s:
@@ -965,6 +974,319 @@ async def test_call372_excludes_rejected_and_placeholder_cards_and_ignores_their
             .all()
         )
         assert {r.item_key for r in stored} == {"rodeo:srv-502", "rodeo:srv-507"}
+
+
+@pytest.mark.asyncio
+async def test_call372_in_place_rodeo_rewrite_is_never_masked_by_prior_grade(game_cards_env):
+    """512 test (#15824): an answer under a prior version (bare or explicit :vN) never masks a rewrite."""
+    from datetime import timedelta
+
+    from app.utils.guess_rodeo_bank import _upsert_proposed_card
+
+    SessionLocal = game_cards_env
+    rewrite_at = datetime(2025, 2, 1, 18, 0, tzinfo=timezone.utc)
+    prior_grade_at = rewrite_at - timedelta(days=5)
+    with SessionLocal() as seed:
+        for row in seed.query(GuessRodeoCard).all():
+            if row.id in (501, 506):
+                row.active = True
+                row.tags = {"source": "machine"}
+        seed.add_all(
+            [
+                GuessRodeoCard(
+                    id=512,
+                    card_kind="single_outcome",
+                    market_id=8001,
+                    outcome_id=9012,
+                    card_key="rodeo:512",
+                    prompt="<empty>",
+                    sub="",
+                    topic="Sports",
+                    tags={"source": "machine"},
+                    active=False,
+                    version=1,
+                    created_at=prior_grade_at - timedelta(days=1),
+                    updated_at=prior_grade_at - timedelta(days=1),
+                ),
+                RankingGrade(
+                    slate_id=BATCH_GAME_CARDS_TRIAGE,
+                    surface="label_triage",
+                    grader="user:101",
+                    expert=True,
+                    position=1,
+                    item_key="rodeo:srv-512",
+                    grade="neither",
+                    note="Legacy answer before rewrite",
+                    graded_at=prior_grade_at,
+                ),
+            ]
+        )
+        seed.commit()
+
+        # Run in-place replacement (bumps version=2 and updated_at=rewrite_at > prior_grade_at),
+        # then set inactive to re-enter labeling.
+        unreached: dict[int, str] = {512: "Sports"}
+        async_s = _AsyncSessionAdapter(seed)
+        await _upsert_proposed_card(
+            async_s,
+            existing_id=512,
+            unreached_kept_topics=unreached,
+            market_id=8001,
+            outcome_id=9012,
+            prompt="Fictional Metro Rail reaches Airport before 2027",
+            sub="Clean rewritten subtitle",
+            topic="Sports",
+            tags={"source": "machine"},
+            active=False,
+            now=rewrite_at,
+        )
+        # Re-bump version to 3 with a stale explicit :v2 grade (even with graded_at >= updated_at):
+        # older explicit :vN answers NEVER count.
+        row_512 = seed.get(GuessRodeoCard, 512)
+        assert row_512 is not None and int(row_512.version) == 2
+        seed.add(
+            RankingGrade(
+                slate_id=BATCH_GAME_CARDS_TRIAGE,
+                surface="label_triage",
+                grader="user:101",
+                expert=True,
+                position=2,
+                item_key="rodeo:srv-512:v2",
+                grade="interesting",
+                note="Older v2 answer before v3 rewrite",
+                graded_at=rewrite_at + timedelta(days=1),
+            )
+        )
+        row_512.version = 3
+        row_512.updated_at = rewrite_at + timedelta(hours=12)
+        seed.commit()
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        r_detail = await client.get(
+            f"/api/admin/ranking/label/batch/{BATCH_GAME_CARDS_TRIAGE}",
+            headers={"Authorization": "Bearer tok-owner"},
+        )
+        assert r_detail.status_code == 200
+        detail = r_detail.json()
+        item_keys = [it["item_key"] for it in detail["items"]]
+        assert "rodeo:srv-512:v3" in item_keys
+        assert "rodeo:srv-512" not in item_keys
+        assert "rodeo:srv-512:v2" not in item_keys
+        assert detail["already_completed"] == 0
+
+        r_sum = await client.get(
+            "/api/admin/ranking/label/summary",
+            params={"batch_id": BATCH_GAME_CARDS_TRIAGE},
+            headers={"Authorization": "Bearer tok-owner"},
+        )
+        assert r_sum.status_code == 200
+        assert r_sum.json()["done_count"] == 0
+
+        r_batches = await client.get(
+            "/api/admin/ranking/label/batches",
+            headers={"Authorization": "Bearer tok-owner"},
+        )
+        assert r_batches.status_code == 200
+        gc_opt = next(b for b in r_batches.json()["batches"] if b["batch_id"] == BATCH_GAME_CARDS_TRIAGE)
+        assert gc_opt["completed_count"] == 0
+
+        r_res = await client.get(
+            "/api/admin/ranking/label/results",
+            headers={"Authorization": "Bearer tok-owner"},
+        )
+        assert r_res.status_code == 200
+        gc_res = next(b for b in r_res.json()["batches"] if b["batch_id"] == BATCH_GAME_CARDS_TRIAGE)
+        rewritten = next(c for c in gc_res["cards"] if c["item_key"] == "rodeo:srv-512:v3")
+        assert rewritten["answers"] == []
+
+
+@pytest.mark.asyncio
+async def test_call372_owner_answer_after_rewrite_on_bare_key_stays_completed(game_cards_env):
+    """613 test (#15824): a legacy bare-key grade >= updated_at on v2 counts for :v2 and is not re-asked."""
+    SessionLocal = game_cards_env
+    rewritten_at = datetime(2025, 1, 20, 12, 0, tzinfo=timezone.utc)
+    graded_at = datetime(2025, 1, 30, 12, 0, tzinfo=timezone.utc)
+    with SessionLocal() as seed:
+        for row in seed.query(GuessRodeoCard).all():
+            if row.id in (501, 506):
+                row.active = True
+                row.tags = {"source": "machine"}
+        seed.add_all(
+            [
+                GuessRodeoCard(
+                    id=613,
+                    card_kind="single_outcome",
+                    market_id=8001,
+                    outcome_id=9013,
+                    card_key="rodeo:613",
+                    prompt="Fictional Harbor Ferry runs all night in 2027",
+                    sub="Clean v2 text graded after rewrite",
+                    topic="Sports",
+                    tags={"source": "machine"},
+                    active=False,
+                    version=2,
+                    created_at=datetime(2025, 1, 10, 12, 0, tzinfo=timezone.utc),
+                    updated_at=rewritten_at,
+                ),
+                RankingGrade(
+                    slate_id=BATCH_GAME_CARDS_TRIAGE,
+                    surface="label_triage",
+                    grader="user:101",
+                    expert=True,
+                    position=1,
+                    item_key="rodeo:srv-613",
+                    grade="shareable",
+                    note="Owner Keep after v2 rewrite",
+                    graded_at=graded_at,
+                ),
+            ]
+        )
+        seed.commit()
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        r_detail = await client.get(
+            f"/api/admin/ranking/label/batch/{BATCH_GAME_CARDS_TRIAGE}",
+            headers={"Authorization": "Bearer tok-owner"},
+        )
+        assert r_detail.status_code == 200
+        detail = r_detail.json()
+        assert "rodeo:srv-613:v2" not in {it["item_key"] for it in detail["items"]}
+        assert "rodeo:srv-613" not in {it["item_key"] for it in detail["items"]}
+        assert detail["already_completed"] == 1
+
+        r_batches = await client.get(
+            "/api/admin/ranking/label/batches",
+            headers={"Authorization": "Bearer tok-owner"},
+        )
+        assert r_batches.status_code == 200
+        gc_opt = next(b for b in r_batches.json()["batches"] if b["batch_id"] == BATCH_GAME_CARDS_TRIAGE)
+        assert gc_opt["completed_count"] == 1
+
+        r_sum = await client.get(
+            "/api/admin/ranking/label/summary",
+            params={"batch_id": BATCH_GAME_CARDS_TRIAGE},
+            headers={"Authorization": "Bearer tok-owner"},
+        )
+        assert r_sum.status_code == 200
+        sum_body = r_sum.json()
+        assert sum_body["done_count"] == 1
+        assert sum_body["expert_labeler_count"] == 1
+
+        r_res = await client.get(
+            "/api/admin/ranking/label/results",
+            headers={"Authorization": "Bearer tok-owner"},
+        )
+        assert r_res.status_code == 200
+        gc_res = next(b for b in r_res.json()["batches"] if b["batch_id"] == BATCH_GAME_CARDS_TRIAGE)
+        card = next(c for c in gc_res["cards"] if c["item_key"] == "rodeo:srv-613:v2")
+        assert len(card["answers"]) == 1
+        assert card["answers"][0]["answer"] == "keep"
+
+
+@pytest.mark.asyncio
+async def test_call372_current_version_key_survives_sweep_updated_at_move_714(game_cards_env):
+    """714 test (#15824): an answer on the current key (v1 bare or v2 :v2) stays done even if updated_at moves."""
+    from datetime import timedelta
+
+    SessionLocal = game_cards_env
+    graded_at = datetime(2025, 1, 20, 12, 0, tzinfo=timezone.utc)
+    swept_at = graded_at + timedelta(days=1)
+    with SessionLocal() as seed:
+        for row in seed.query(GuessRodeoCard).all():
+            if row.id in (501, 506):
+                row.active = True
+                row.tags = {"source": "machine"}
+        seed.add_all(
+            [
+                GuessRodeoCard(
+                    id=714,
+                    card_kind="single_outcome",
+                    market_id=8001,
+                    outcome_id=9014,
+                    card_key="rodeo:714",
+                    prompt="Fictional Alpine Tram opens before 2028",
+                    sub="Unchanged v1 text later deactivated by sweep",
+                    topic="Sports",
+                    tags={"source": "machine"},
+                    active=False,
+                    version=1,
+                    created_at=graded_at - timedelta(days=2),
+                    updated_at=swept_at,
+                ),
+                GuessRodeoCard(
+                    id=715,
+                    card_kind="single_outcome",
+                    market_id=8003,
+                    outcome_id=9015,
+                    card_key="rodeo:715",
+                    prompt="Fictional Coastal Bridge tolls drop before 2028",
+                    sub="Versioned v2 text later deactivated by sweep",
+                    topic="Sports",
+                    tags={"source": "machine"},
+                    active=False,
+                    version=2,
+                    created_at=graded_at - timedelta(days=2),
+                    updated_at=swept_at,
+                ),
+                RankingGrade(
+                    slate_id=BATCH_GAME_CARDS_TRIAGE,
+                    surface="label_triage",
+                    grader="user:101",
+                    expert=True,
+                    position=1,
+                    item_key="rodeo:srv-714",
+                    grade="neither",
+                    note="Owner Drop on v1 before sweep deactivated row",
+                    graded_at=graded_at,
+                ),
+                RankingGrade(
+                    slate_id=BATCH_GAME_CARDS_TRIAGE,
+                    surface="label_triage",
+                    grader="user:101",
+                    expert=True,
+                    position=2,
+                    item_key="rodeo:srv-715:v2",
+                    grade="shareable",
+                    note="Owner Keep on v2 before sweep updated_at moved",
+                    graded_at=graded_at,
+                ),
+            ]
+        )
+        seed.commit()
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        r_detail = await client.get(
+            f"/api/admin/ranking/label/batch/{BATCH_GAME_CARDS_TRIAGE}",
+            headers={"Authorization": "Bearer tok-owner"},
+        )
+        assert r_detail.status_code == 200
+        detail = r_detail.json()
+        detail_keys = {it["item_key"] for it in detail["items"]}
+        assert "rodeo:srv-714" not in detail_keys
+        assert "rodeo:srv-715:v2" not in detail_keys
+        assert detail["already_completed"] == 2
+
+        r_batches = await client.get(
+            "/api/admin/ranking/label/batches",
+            headers={"Authorization": "Bearer tok-owner"},
+        )
+        assert r_batches.status_code == 200
+        gc_opt = next(b for b in r_batches.json()["batches"] if b["batch_id"] == BATCH_GAME_CARDS_TRIAGE)
+        assert gc_opt["completed_count"] == 2
+
+        r_sum = await client.get(
+            "/api/admin/ranking/label/summary",
+            params={"batch_id": BATCH_GAME_CARDS_TRIAGE},
+            headers={"Authorization": "Bearer tok-owner"},
+        )
+        assert r_sum.status_code == 200
+        assert r_sum.json()["done_count"] == 2
 
 
 @pytest.mark.asyncio

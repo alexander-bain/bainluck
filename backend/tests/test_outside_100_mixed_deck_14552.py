@@ -267,6 +267,10 @@ async def test_outside_100_e2e_roundtrip_and_owner_agreement_isolation(
     )
     sync_db.commit()
 
+    from tests.test_daily_real_card_label_set_14562 import _install_empty_label_store
+
+    _install_empty_label_store(monkeypatch)
+
     async def _override_db():
         yield _AsyncSessionAdapter(sync_db)
 
@@ -305,8 +309,8 @@ async def test_outside_100_e2e_roundtrip_and_owner_agreement_isolation(
             assert b_resp.status_code == 200
             b_json = b_resp.json()
             assert b_json["total_items"] == 126
-            assert b_json["title"] == "100 cards"
-            assert b_json["short_label"] == "100 cards"
+            assert b_json["title"] == "126 cards"
+            assert b_json["short_label"] == "126 cards"
             assert b_json["instructions"] == [
                 "Judge each card as it looked on its date, not as things stand today.",
                 "Most cards ask the same question. A few ask a different one, so read the question first.",
