@@ -45,18 +45,27 @@ struct LabelInboxRows<SearchRow: View>: View {
     let selectedId: String?
     let searchesLeft: Int?
     var searchesHeld = 0
+    var openDiscover: (() -> Void)? = nil
     let open: (String) -> Void
     @ViewBuilder let searches: () -> SearchRow
 
     var waiting: [UnifiedBatchSummaryOption14562] { batches.filter { $0.remainingCount > 0 } }
     var finished: [UnifiedBatchSummaryOption14562] { batches.filter { $0.remainingCount == 0 } }
-    var hasWaiting: Bool { !waiting.isEmpty || (searchesLeft ?? 0) > 0 }
+    var hasWaiting: Bool { !waiting.isEmpty || (searchesLeft ?? 0) > 0 || openDiscover != nil }
     var onlyHeldSearches: Bool { searchesLeft == 0 && searchesHeld > 0 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if hasWaiting { Text("Waiting for you").font(.headline).accessibilityAddTraits(.isHeader) }
             ForEach(waiting) { batch in row(batch) }
+            if let openDiscover {
+                Button(action: openDiscover) {
+                    LabelSetRow(title: "Discover cards", purpose: "Rank the current feed or hide a card for everyone.",
+                                count: "Up to 20", selected: false)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("label-owner-discover")
+            }
             // Keep the Search sheet mounted through its last answer. Move the
             // heading around the row so finishing does not reopen the deck.
             if onlyHeldSearches {

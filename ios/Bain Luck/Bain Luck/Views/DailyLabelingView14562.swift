@@ -708,6 +708,7 @@ private struct DailyLabelingSession: View {
     @State private var showingProgress = false
     @StateObject private var ownerSearch = OwnerSearchReview()
     @State private var showingSearches = false
+    @State private var showingDiscover = false
     @State private var showingSearchGuide = false
     @State private var openedSet = 0
     @State private var reminderTime: LabelerDailyReminder14562.ReminderTimeOfDay = .defaultTime
@@ -724,6 +725,10 @@ private struct DailyLabelingSession: View {
         return manualIntroOverride ?? DailyLabelingIntroGate371.shouldShowAutomatically(
             detail: detail, userId: authManager.user?.id, defaults: introDefaults
         )
+    }
+
+    private var timingAnswer: Bool {
+        scenePhase == .active && !showingProgress && !showingSearches && !showingDiscover && !showingIntro
     }
 
     private func dismissNoteKeyboard() {
@@ -762,8 +767,7 @@ private struct DailyLabelingSession: View {
             .onChange(of: openedSet) { _, _ in
                 reader.scrollTo(vm.currentItem?.id ?? "finished", anchor: .top)
             }
-            .onChange(of: showingIntro) { _, shown in
-                vm.setActive(!shown && scenePhase == .active && !showingProgress && !showingSearches)
+            .onChange(of: showingIntro) { _, _ in
                 if let id = vm.currentItem?.id { reader.scrollTo(id, anchor: .top) }
             }
             .onChange(of: vm.savedAnswers) { _, _ in
@@ -804,19 +808,17 @@ private struct DailyLabelingSession: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .onAppear {
-            vm.setActive(scenePhase == .active && !showingProgress && !showingSearches && !showingIntro)
+            vm.setActive(timingAnswer)
             if !vm.isLocalInbox {
                 AnalyticsService.trackScreen(name: "daily_labeling", type: "labeling")
             }
             refreshReminderState()
         }
+        .sheet(isPresented: $showingDiscover) {
+            if showsOwnerSets { OwnerDiscoverSheet() }
+        }
         .onDisappear { vm.setActive(false) }
-        .onChange(of: showingProgress) { _, expanded in
-            vm.setActive(!expanded && !showingSearches && scenePhase == .active && !showingIntro)
-        }
-        .onChange(of: showingSearches) { _, expanded in
-            vm.setActive(!expanded && !showingProgress && scenePhase == .active && !showingIntro)
-        }
+        .onChange(of: timingAnswer) { _, active in vm.setActive(active) }
         .onChange(of: authManager.user?.id) { _, _ in
             refreshReminderState()
         }
@@ -847,7 +849,6 @@ private struct DailyLabelingSession: View {
             }
         }
         .onChange(of: scenePhase) { _, phase in
-            vm.setActive(phase == .active && !showingProgress && !showingSearches && !showingIntro)
             if phase == .active, authManager.isListedLabeler {
                 Task { await vm.reloadIfPacificDayChanged() }
                 if reminderPermissionNotGranted || awaitingReminderSettingsReturn {
@@ -920,7 +921,7 @@ private struct DailyLabelingSession: View {
         }
 
         if !vm.isLocalInbox && reminderPermissionNotGranted { reminderOptInCard }
-        if !vm.batches.isEmpty || showsSearches { reviewRows }
+        if !vm.batches.isEmpty || showsOwnerSets { reviewRows }
 
         if let dailyNotice = vm.dailyStatusMessage, !dailyNotice.isEmpty {
             bannerBox(text: dailyNotice, icon: "clock.badge.exclamationmark", tint: .orange)
@@ -935,16 +936,16 @@ private struct DailyLabelingSession: View {
         if !vm.isLocalInbox && !reminderPermissionNotGranted { reminderOptInCard }
     }
 
-    private var showsSearches: Bool {
+    private var showsOwnerSets: Bool {
         allowsProgress && !vm.isLocalInbox && authManager.accessLevel == "owner" && authManager.user?.id != nil
     }
 
     private var nextSearchCount: Int? {
-        vm.nextSearchCount(owner: showsSearches, remaining: ownerSearch.needsRefresh ? nil : ownerSearch.inboxCount)
+        vm.nextSearchCount(owner: showsOwnerSets, remaining: ownerSearch.needsRefresh ? nil : ownerSearch.inboxCount)
     }
 
     private func openSearches() {
-        guard showsSearches, scenePhase == .active, !showingProgress,
+        guard showsOwnerSets, scenePhase == .active, !showingProgress,
               !vm.isLoading, !vm.isSubmitting, !ownerSearch.busy,
               let account = authManager.user?.id, let set = ownerSearch.batch,
               ownerSearch.inboxCount != nil else { return }
@@ -963,11 +964,20 @@ private struct DailyLabelingSession: View {
         }
     }
 
+    private func openDiscover() {
+        guard showsOwnerSets, scenePhase == .active, !showingProgress, !showingSearches,
+              !vm.isLoading, !vm.isSubmitting else { return }
+        dismissNoteKeyboard()
+        showingDiscover = true
+    }
+
     private var reviewRows: some View {
-        LabelInboxRows(batches: vm.batches, selectedId: vm.selectedBatchId,
-                       searchesLeft: showsSearches ? ownerSearch.inboxCount : nil,
-                       searchesHeld: showsSearches ? ownerSearch.held : 0, open: openSet) {
-            if showsSearches {
+        let start: (() -> Void)? = showsOwnerSets ? { openDiscover() } : nil
+        return LabelInboxRows(batches: vm.batches, selectedId: vm.selectedBatchId,
+                       searchesLeft: showsOwnerSets ? ownerSearch.inboxCount : nil,
+                       searchesHeld: showsOwnerSets ? ownerSearch.held : 0,
+                       openDiscover: start, open: openSet) {
+            if showsOwnerSets {
                 let next = vm.batches.first { $0.batchId == vm.selectedBatchId && $0.remainingCount > 0 }
                     ?? vm.batches.first { $0.remainingCount > 0 }
                 OwnerSearchInboxRow(
