@@ -900,9 +900,19 @@ async def test_per_pass_restamp_cap_keeps_pass_counts_flat_and_never_caps_moved_
 
     async def _fake_write_market(_s, *, venue, market_id, priced, poll, deferred, stats):
         await fpr._write_prices(_s, market_id, venue, priced, stats, poll=poll)
-        for oid in poll.restamp:
-            stored[oid][3] = poll.now
-            stats["legs_restamped"] = stats.get("legs_restamped", 0) + 1
+        if poll.restamp:
+            restamp_only = not poll.moved and not poll.withdrawn
+            cap = v.UNCHANGED_RESTAMP_MAX_MARKETS_PER_PASS
+            if restamp_only and cap > 0 and stats.get("restamp_only_markets_written", 0) >= cap:
+                stats["restamp_markets_deferred"] = stats.get("restamp_markets_deferred", 0) + 1
+            else:
+                for oid in poll.restamp:
+                    stored[oid][3] = poll.now
+                    stats["legs_restamped"] = stats.get("legs_restamped", 0) + 1
+                if restamp_only:
+                    stats["restamp_only_markets_written"] = (
+                        stats.get("restamp_only_markets_written", 0) + 1
+                    )
         if poll.moved:
             stats["markets_moved"] = stats.get("markets_moved", 0) + 1
 
@@ -945,6 +955,100 @@ async def test_per_pass_restamp_cap_keeps_pass_counts_flat_and_never_caps_moved_
     # Pass 4: steady state — 0 writes, all 11 markets skipped cleanly on unchanged fast path.
     assert pass_results[3].get("legs_restamped", 0) == 0
     assert pass_results[3]["markets_unchanged"] == 11
+
+
+@pytest.mark.asyncio
+async def test_forty_one_zero_row_restamps_do_not_consume_cap_before_healthy_market(
+    monkeypatch,
+):
+    """41 zero-row restamp markets in a pass never spend the 40-market cap blocking #42."""
+    from sqlalchemy.dialects import postgresql
+
+    from app.tasks import futures_price_refresh as fpr
+    from app.tasks import pm_hot_props
+
+    monkeypatch.setattr(v, "WRITERS", 1)
+    monkeypatch.setattr(v, "UNCHANGED_RESTAMP_MAX_MARKETS_PER_PASS", 40)
+    monkeypatch.setattr(v, "_redis", lambda: _FakeRedis())
+    monkeypatch.setattr(v.DeferredPoints, "read", classmethod(lambda cls, ids: v.DeferredPoints()))
+    monkeypatch.setattr(v.DeferredPoints, "save", lambda self: None)
+    monkeypatch.setattr(pm_hot_props, "enabled", lambda: False)
+
+    async def _fake_write_prices(_s, _market_id, _venue, items, s, *, poll=None):
+        oid = next(iter(poll.allowed))
+        item = items[0]
+        poll.admit(
+            oid,
+            item["probability"],
+            item["yes_bid"],
+            item["yes_ask"],
+            s,
+            volume_24h=item.get("volume_24h"),
+        )
+        return 0
+
+    monkeypatch.setattr(fpr, "_write_prices", _fake_write_prices)
+
+    t0 = datetime(2026, 12, 15, 12, 0, tzinfo=timezone.utc)
+    stale_at = t0 - timedelta(hours=30)
+    units = [
+        v.Unit(f"ev{i}", {200 + i: [(2000 + i, f"0xz{i}_yes")]})
+        for i in range(42)
+    ]
+    found = {
+        f"ev{i}": [{"external_id": f"0xz{i}", "probability": 0.45, "yes_bid": 0.44, "yes_ask": 0.46}]
+        for i in range(42)
+    }
+    stored = {2000 + i: (0.45, 0.44, 0.46, stale_at) for i in range(42)}
+    monkeypatch.setattr(
+        v,
+        "load_state",
+        lambda _s, oids: _async_val({oid: stored[oid] for oid in oids if oid in stored}),
+    )
+
+    class _ZeroOrOneResult:
+        def __init__(self, rowcount: int):
+            self.rowcount = rowcount
+
+        def fetchall(self):
+            return []
+
+    attempted_oids: list[int] = []
+    restamped_oids: list[int] = []
+
+    class _CountingSession:
+        async def execute(self, stmt, _params=None):
+            compiled = stmt.compile(dialect=postgresql.dialect())
+            sql_str = str(compiled)
+            if not sql_str.lstrip().upper().startswith("UPDATE"):
+                return _ZeroOrOneResult(0)
+            params = compiled.params or {}
+            oid_lists = [val for val in params.values() if isinstance(val, list)]
+            oids = oid_lists[0] if oid_lists else []
+            attempted_oids.extend(oids)
+            if 2041 in oids:
+                restamped_oids.extend(oids)
+                return _ZeroOrOneResult(len(oids))
+            return _ZeroOrOneResult(0)
+
+        async def commit(self):
+            pass
+
+        async def rollback(self):
+            pass
+
+    stats = {"errors": [], "unknown_outcomes": 0}
+    session = _CountingSession()
+    # Call per unit group (mirroring poll()) so all 41 zero-row markets run before healthy #42.
+    for unit in units:
+        await v._write_group(session, "polymarket", [unit], found, t0, stats)
+
+    assert stats["errors"] == []
+    assert attempted_oids == list(range(2000, 2042))
+    assert restamped_oids == [2041]
+    assert stats["legs_restamped"] == 1
+    assert stats["restamp_only_markets_written"] == 1
+    assert stats.get("restamp_markets_deferred", 0) == 0
 
 
 async def _async_val(val):

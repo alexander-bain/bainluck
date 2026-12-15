@@ -1849,10 +1849,9 @@ def _queue_pm_market_job(
         stats["markets_unchanged"] = stats.get("markets_unchanged", 0) + 1
         return False
     cap = UNCHANGED_RESTAMP_MAX_MARKETS_PER_PASS
-    if cap > 0 and stats.get("restamp_markets_queued", 0) >= cap:
+    if cap > 0 and stats.get("restamp_only_markets_written", 0) >= cap:
         stats["restamp_markets_deferred"] = stats.get("restamp_markets_deferred", 0) + 1
         return False
-    stats["restamp_markets_queued"] = stats.get("restamp_markets_queued", 0) + 1
     return True
 
 
