@@ -184,9 +184,11 @@ import {
   saveOrQueueGuessGame,
 } from "@/lib/guess/sync";
 import {
+  addBlockedBoardName,
   clearGame,
   hasAnsweredBetCheck,
   hasAnsweredSendNameAsk,
+  loadBlockedBoardNames,
   loadGame,
   loadGuessLastSignedIn,
   loadLastPlayerName,
@@ -195,7 +197,9 @@ import {
   loadReportedBoardEntryIds,
   loadSavedDailySubmission,
   markSendNameAskAnswered,
+  normalizeBlockedBoardName,
   pickAvailableDefaultBoardName,
+  removeBlockedBoardName,
   saveBetCheckAnswer,
   saveGame,
   saveGuessLastSignedIn,
@@ -850,6 +854,79 @@ interface BoardReportProps {
   onCancelReport: () => void;
 }
 
+interface BoardBlockProps {
+  blockedNames: string[];
+  blockedKeySet: Set<string>;
+  onBlockName: (name: string) => void;
+  onUnblockName: (name: string) => void;
+}
+
+function BlockedNamesUndoStrip({
+  names,
+  onUnblock,
+  testIdPrefix,
+}: {
+  names: string[];
+  onUnblock: (name: string) => void;
+  testIdPrefix: string;
+}) {
+  const [showNames, setShowNames] = useState(false);
+  if (names.length === 0) return null;
+  const label =
+    names.length === 1
+      ? "1 name hidden on this device."
+      : `${names.length} names hidden on this device.`;
+  return (
+    <div
+      className="mt-2 rounded-2xl border border-surface-border bg-surface-elevated px-3 py-2"
+      data-testid={`${testIdPrefix}-blocked-strip`}
+      role="status"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs font-semibold text-text-secondary">{label}</span>
+        {names.length === 1 ? (
+          <button
+            type="button"
+            onClick={() => onUnblock(names[0])}
+            data-testid={`${testIdPrefix}-unblock`}
+            className="inline-flex min-h-[44px] items-center rounded-xl border border-surface-border bg-surface-card px-3 text-xs font-bold text-text-primary hover:bg-surface-hover active:scale-95"
+          >
+            Unblock
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setShowNames((v) => !v)}
+            data-testid={`${testIdPrefix}-unblock-toggle`}
+            className="inline-flex min-h-[44px] items-center rounded-xl border border-surface-border bg-surface-card px-3 text-xs font-bold text-text-primary hover:bg-surface-hover active:scale-95"
+          >
+            {showNames ? "Hide" : "Manage"}
+          </button>
+        )}
+      </div>
+      {names.length > 1 && showNames && (
+        <div className="mt-2 flex flex-wrap gap-2">
+          {names.map((name) => {
+            const key = normalizeBlockedBoardName(name);
+            return (
+              <button
+                key={key}
+                type="button"
+                onClick={() => onUnblock(name)}
+                data-testid={`${testIdPrefix}-unblock-${key}`}
+                aria-label={`Unblock ${name}`}
+                className="inline-flex min-h-[44px] items-center rounded-xl border border-surface-border bg-surface-card px-2.5 text-xs font-bold text-text-primary hover:bg-surface-hover active:scale-95"
+              >
+                Unblock {name}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function BoardReportConfirmStrip({
   target,
   busy,
@@ -930,17 +1007,36 @@ function StepTable({
   shown,
   adminModeration,
   boardReport,
+  boardBlock,
+  hiddenBlockedNames = [],
 }: {
   pack: GamePack;
   rows: StepRow[];
   shown: number;
   adminModeration?: BoardAdminModerationProps;
   boardReport?: BoardReportProps;
+  boardBlock?: BoardBlockProps;
+  hiddenBlockedNames?: string[];
 }) {
   const steps = pack.steps.slice(0, shown);
-  const [openMenuEntryId, setOpenMenuEntryId] = useState<number | null>(null);
+  const [openMenuKey, setOpenMenuKey] = useState<string | null>(null);
   const confirmHere = adminModeration?.confirmTarget?.board === "group" ? adminModeration.confirmTarget : null;
   const reportConfirmHere = boardReport?.confirmTarget?.board === "group" ? boardReport.confirmTarget : null;
+  const visibleRows: StepRow[] = [];
+  const mergedHiddenNames = [...hiddenBlockedNames];
+  const hiddenSeenKeys = new Set(hiddenBlockedNames.map((n) => normalizeBlockedBoardName(n)).filter(Boolean));
+  for (const row of rows) {
+    const isMineRow = !row.earlier && !row.isHouse;
+    const nameKey = normalizeBlockedBoardName(row.name);
+    if (!row.isHouse && !isMineRow && nameKey && boardBlock?.blockedKeySet.has(nameKey)) {
+      if (!hiddenSeenKeys.has(nameKey)) {
+        hiddenSeenKeys.add(nameKey);
+        mergedHiddenNames.push(row.name.trim());
+      }
+      continue;
+    }
+    visibleRows.push(row);
+  }
   return (
     <div className="rounded-3xl border-2 border-surface-border bg-surface-card p-2.5 sm:p-4 overflow-x-auto" data-testid="step-table">
       {confirmHere && adminModeration && (
@@ -978,14 +1074,18 @@ function StepTable({
           </tr>
         </thead>
         <tbody>
-          {rows.map((row, rowIdx) => {
+          {visibleRows.map((row, rowIdx) => {
             const isMineRow = !row.earlier && !row.isHouse;
             const entryId = row.entryId;
+            const menuKey = entryId !== null ? `id:${entryId}` : `row:${rowIdx}:${normalizeBlockedBoardName(row.name)}`;
+            const rowTestKey = entryId !== null ? String(entryId) : String(rowIdx);
             const hasReported = Boolean(boardReport && entryId !== null && boardReport.reportedEntryIds.has(entryId));
             const canReportRow = Boolean(boardReport && !row.isHouse && entryId !== null && !row.isMine && !hasReported);
             const canHideRow = Boolean(adminModeration && !row.isHouse && entryId !== null && !row.isMine);
-            const showRowMenu = entryId !== null && (canReportRow || canHideRow);
-            const menuOpen = showRowMenu && openMenuEntryId === entryId;
+            const nameKey = normalizeBlockedBoardName(row.name);
+            const canBlockRow = Boolean(boardBlock && !row.isHouse && !isMineRow && !row.isMine && nameKey && nameKey !== "you");
+            const showRowMenu = canBlockRow || (entryId !== null && (canReportRow || canHideRow));
+            const menuOpen = showRowMenu && openMenuKey === menuKey;
             return (
               <tr
                 key={row.isHouse ? "house-row" : row.entryId !== null ? `entry-${row.entryId}` : `player-${row.name}-${rowIdx}`}
@@ -1019,8 +1119,8 @@ function StepTable({
                       className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl px-1.5 text-sm font-black text-text-secondary hover:bg-surface-elevated hover:text-text-primary active:scale-95"
                       aria-label={`More options for ${row.name}`}
                       aria-expanded={menuOpen}
-                      data-testid={`group-row-menu-${entryId}`}
-                      onClick={() => setOpenMenuEntryId((prev) => (prev === entryId ? null : entryId))}
+                      data-testid={`group-row-menu-${rowTestKey}`}
+                      onClick={() => setOpenMenuKey((prev) => (prev === menuKey ? null : menuKey))}
                     >
                       ⋯
                     </button>
@@ -1035,20 +1135,35 @@ function StepTable({
                     Reported. Thank you.
                   </p>
                 )}
-                {menuOpen && entryId !== null && (
+                {menuOpen && (
                   <div
                     role="menu"
-                    data-testid={`group-row-menu-panel-${entryId}`}
+                    data-testid={`group-row-menu-panel-${rowTestKey}`}
                     className="mt-1 inline-flex flex-nowrap items-center gap-1 whitespace-nowrap rounded-2xl border border-surface-border bg-surface-card p-1"
                   >
-                    {canReportRow && (
+                    {canBlockRow && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl px-2.5 text-xs font-bold text-text-secondary-strong hover:bg-surface-elevated hover:text-text-primary active:scale-95"
+                        aria-label={`Block ${row.name}`}
+                        onClick={() => {
+                          setOpenMenuKey(null);
+                          boardBlock!.onBlockName(row.name);
+                        }}
+                        data-testid={`group-block-${rowTestKey}`}
+                      >
+                        Block
+                      </button>
+                    )}
+                    {canReportRow && entryId !== null && (
                       <button
                         type="button"
                         role="menuitem"
                         className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl px-2.5 text-xs font-bold text-text-secondary-strong hover:bg-surface-elevated hover:text-text-primary active:scale-95"
                         aria-label={`Report ${row.name}`}
                         onClick={() => {
-                          setOpenMenuEntryId(null);
+                          setOpenMenuKey(null);
                           boardReport!.onRequestReport({
                             board: "group",
                             entryId,
@@ -1060,13 +1175,13 @@ function StepTable({
                         Report
                       </button>
                     )}
-                    {canHideRow && (
+                    {canHideRow && entryId !== null && (
                       <button
                         type="button"
                         role="menuitem"
                         className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-surface-border px-2.5 text-xs font-bold text-text-secondary hover:bg-surface-elevated hover:text-text-primary active:scale-95"
                         onClick={() => {
-                          setOpenMenuEntryId(null);
+                          setOpenMenuKey(null);
                           adminModeration!.onRequestHide({
                             board: "group",
                             entryId,
@@ -1105,8 +1220,15 @@ function StepTable({
       </table>
       <p className="mt-2 text-sm text-text-secondary">
         The time is how long you took to decide. It is not part of the score.
-        {rows.some((row) => row.chance !== null) && " The chance to win is our estimate, from the cards so far."}
+        {visibleRows.some((row) => row.chance !== null) && " The chance to win is our estimate, from the cards so far."}
       </p>
+      {boardBlock && (
+        <BlockedNamesUndoStrip
+          names={mergedHiddenNames}
+          onUnblock={boardBlock.onUnblockName}
+          testIdPrefix="group"
+        />
+      )}
     </div>
   );
 }
@@ -1322,6 +1444,7 @@ function PublicBoardPanel({
   checklistOpen = false,
   adminModeration,
   boardReport,
+  boardBlock,
   groupEntryIds,
 }: {
   pack: GamePack;
@@ -1339,6 +1462,7 @@ function PublicBoardPanel({
   checklistOpen?: boolean;
   adminModeration?: BoardAdminModerationProps;
   boardReport?: BoardReportProps;
+  boardBlock?: BoardBlockProps;
   groupEntryIds?: Set<number>;
 }) {
   const [openMenuEntryId, setOpenMenuEntryId] = useState<number | null>(null);
@@ -1383,12 +1507,22 @@ function PublicBoardPanel({
     }
     return null;
   }, [readyBoard, isSoloBoard, multiHere, myRankedEntries]);
-  const visibleBoardRows = useMemo(() => {
-    if (!readyBoard) return [];
+  const { visibleBoardRows, hiddenBlockedNames } = useMemo(() => {
+    if (!readyBoard) {
+      return {
+        visibleBoardRows: [] as Array<
+          | { kind: "human"; entry: PublicBoardResponse["entries"][number] }
+          | { kind: "pure_luck"; entry: NonNullable<PublicBoardResponse["pure_luck"]> }
+        >,
+        hiddenBlockedNames: [] as string[],
+      };
+    }
     const items: Array<
       | { kind: "human"; entry: PublicBoardResponse["entries"][number] }
       | { kind: "pure_luck"; entry: NonNullable<PublicBoardResponse["pure_luck"]> }
     > = [];
+    const hiddenNames: string[] = [];
+    const hiddenKeys = new Set<string>();
     const pureLuck = readyBoard.pure_luck ?? null;
     const entries = readyBoard.entries;
     const isLastPage = readyBoard.page >= readyBoard.total_pages;
@@ -1401,6 +1535,15 @@ function PublicBoardPanel({
     );
     let inserted = false;
     for (const entry of entries) {
+      const isMine = effectiveMyEntryIds.has(entry.entry_id);
+      const nameKey = normalizeBlockedBoardName(entry.nickname);
+      if (!isMine && nameKey && boardBlock?.blockedKeySet.has(nameKey)) {
+        if (!hiddenKeys.has(nameKey)) {
+          hiddenKeys.add(nameKey);
+          hiddenNames.push(entry.nickname.trim());
+        }
+        continue;
+      }
       if (
         includePureLuck &&
         !inserted &&
@@ -1415,8 +1558,8 @@ function PublicBoardPanel({
     if (includePureLuck && !inserted && pureLuck) {
       items.push({ kind: "pure_luck", entry: pureLuck });
     }
-    return items;
-  }, [readyBoard]);
+    return { visibleBoardRows: items, hiddenBlockedNames: hiddenNames };
+  }, [readyBoard, effectiveMyEntryIds, boardBlock]);
   return (
     <section className="rounded-3xl border-2 border-surface-border bg-surface-card p-2.5 sm:p-4 space-y-2.5" data-testid="public-board">
       <div className="flex items-baseline justify-between gap-2">
@@ -1560,7 +1703,9 @@ function PublicBoardPanel({
                 const hasReported = Boolean(boardReport && boardReport.reportedEntryIds.has(entry.entry_id));
                 const canReportRow = Boolean(boardReport && !isMine && !hasReported);
                 const canHideRow = Boolean(adminModeration && !isMine);
-                const showRowMenu = canReportRow || canHideRow;
+                const nameKey = normalizeBlockedBoardName(entry.nickname);
+                const canBlockRow = Boolean(boardBlock && !isMine && nameKey && nameKey !== "you");
+                const showRowMenu = canReportRow || canHideRow || canBlockRow;
                 const menuOpen = showRowMenu && openMenuEntryId === entry.entry_id;
                 return (
                   <tr
@@ -1632,6 +1777,21 @@ function PublicBoardPanel({
                           data-testid={`public-row-menu-panel-${entry.entry_id}`}
                           className="mt-1 inline-flex flex-nowrap items-center gap-1 whitespace-nowrap rounded-2xl border border-surface-border bg-surface-card p-1"
                         >
+                          {canBlockRow && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl px-2.5 text-xs font-bold text-text-secondary-strong hover:bg-surface-elevated hover:text-text-primary active:scale-95"
+                              aria-label={`Block ${entry.nickname}`}
+                              onClick={() => {
+                                setOpenMenuEntryId(null);
+                                boardBlock!.onBlockName(entry.nickname);
+                              }}
+                              data-testid={`public-block-${entry.entry_id}`}
+                            >
+                              Block
+                            </button>
+                          )}
                           {canReportRow && (
                             <button
                               type="button"
@@ -1696,6 +1856,14 @@ function PublicBoardPanel({
           </table>
         </div>
         )
+      )}
+
+      {boardBlock && (
+        <BlockedNamesUndoStrip
+          names={hiddenBlockedNames}
+          onUnblock={boardBlock.onUnblockName}
+          testIdPrefix="public"
+        />
       )}
 
       {readyBoard && readyBoard.total_pages > 1 && (
@@ -1963,6 +2131,13 @@ export default function ChanceGame({
   const [pendingReport, setPendingReport] = useState<BoardReportTarget | null>(null);
   const [reportBusy, setReportBusy] = useState(false);
   const [reportError, setReportError] = useState<string | null>(null);
+  const [blockedNames, setBlockedNames] = useState<string[]>(() =>
+    isLegacyPack ? [] : loadBlockedBoardNames(),
+  );
+  const blockedNameKeySet = useMemo(
+    () => new Set(blockedNames.map((n) => normalizeBlockedBoardName(n)).filter(Boolean)),
+    [blockedNames],
+  );
   const [cardVotes, setCardVotes] = useState<Record<string, CardRatingVote>>({});
   const [cardDownReasons, setCardDownReasons] = useState<Record<string, CardDownReason>>({});
   const [dismissedDownCards, setDismissedDownCards] = useState<Record<string, boolean>>({});
@@ -2739,16 +2914,36 @@ export default function ChanceGame({
     hiddenIdSet,
     savedEntryIds,
   ]);
-  const coinOn = people.length <= 2;
-  const board = useMemo(() => (coinOn ? [...people, coin] : people), [coinOn, people, coin]);
+  const { visiblePeople, hiddenGroupBlockedNames } = useMemo(() => {
+    if (isLegacyPack || blockedNameKeySet.size === 0) {
+      return { visiblePeople: people, hiddenGroupBlockedNames: [] as string[] };
+    }
+    const kept: PlayerEntry[] = [];
+    const hiddenNames: string[] = [];
+    const hiddenKeys = new Set<string>();
+    for (const p of people) {
+      const nameKey = normalizeBlockedBoardName(p.name);
+      if (p.from !== "here" && p.from !== "house" && nameKey && blockedNameKeySet.has(nameKey)) {
+        if (!hiddenKeys.has(nameKey)) {
+          hiddenKeys.add(nameKey);
+          hiddenNames.push(p.name.trim());
+        }
+        continue;
+      }
+      kept.push(p);
+    }
+    return { visiblePeople: kept, hiddenGroupBlockedNames: hiddenNames };
+  }, [people, isLegacyPack, blockedNameKeySet]);
+  const coinOn = visiblePeople.length <= 2;
+  const board = useMemo(() => (coinOn ? [...visiblePeople, coin] : visiblePeople), [coinOn, visiblePeople, coin]);
   const done = game.phase === "play" || game.phase === "home" ? game.index : game.phase === "results" ? total : game.index + 1;
 
   const dotOf = useCallback(
     (name: string) => {
-      const i = people.findIndex((p) => p.name === name);
+      const i = visiblePeople.findIndex((p) => p.name === name);
       return i < 0 ? HOUSE_DOT : DOTS[i % DOTS.length];
     },
-    [people],
+    [visiblePeople],
   );
 
   const chances = useMemo(() => winChances(pack, board, done), [pack, board, done]);
@@ -2829,9 +3024,9 @@ export default function ChanceGame({
 
   const line: RoastLine | null = useMemo(() => {
     if (game.phase !== "reveal") return null;
-    const history = roastHistory(pack, game.index, people, coinOn ? coin : null);
+    const history = roastHistory(pack, game.index, visiblePeople, coinOn ? coin : null);
     return history[game.index] ?? null;
-  }, [pack, game.phase, game.index, people, coinOn, coin]);
+  }, [pack, game.phase, game.index, visiblePeople, coinOn, coin]);
 
   // A slider starts in the middle and a tap card with nothing tapped. The guess
   // being made belongs to one card and one turn, so a new card or a new player
@@ -3637,9 +3832,32 @@ export default function ChanceGame({
   useEffect(() => {
     setReportedEntryIds(isLegacyPack ? [] : loadReportedBoardEntryIds(pack.id));
     setOwnBoardEntryIds(isLegacyPack ? [] : loadOwnBoardEntryIds(pack.id));
+    setBlockedNames(isLegacyPack ? [] : loadBlockedBoardNames());
     setPendingReport(null);
     setReportError(null);
   }, [pack.id, isLegacyPack]);
+
+  const handleBlockName = useCallback(
+    (name: string) => {
+      if (isLegacyPack) return;
+      const updated = addBlockedBoardName(name);
+      setBlockedNames(updated);
+      const blockedKey = normalizeBlockedBoardName(name);
+      if (pendingReport && normalizeBlockedBoardName(pendingReport.nickname) === blockedKey) {
+        setPendingReport(null);
+        setReportError(null);
+      }
+    },
+    [isLegacyPack, pendingReport],
+  );
+
+  const handleUnblockName = useCallback(
+    (name: string) => {
+      if (isLegacyPack) return;
+      setBlockedNames(removeBlockedBoardName(name));
+    },
+    [isLegacyPack],
+  );
 
   const reportedEntryIdSet = useMemo(() => new Set(reportedEntryIds), [reportedEntryIds]);
 
@@ -4307,6 +4525,19 @@ export default function ChanceGame({
     [isLegacyPack, reportedEntryIdSet, pendingReport, reportBusy, reportError, handleConfirmReport],
   );
 
+  const boardBlock = useMemo<BoardBlockProps | undefined>(
+    () =>
+      !isLegacyPack
+        ? {
+            blockedNames,
+            blockedKeySet: blockedNameKeySet,
+            onBlockName: handleBlockName,
+            onUnblockName: handleUnblockName,
+          }
+        : undefined,
+    [isLegacyPack, blockedNames, blockedNameKeySet, handleBlockName, handleUnblockName],
+  );
+
   // ---- screens -------------------------------------------------------------
 
   if (autoStartFromDoor && !hydrated) {
@@ -4314,7 +4545,7 @@ export default function ChanceGame({
   }
 
   if (game.phase === "home") {
-    const earlier = people.filter((p) => p.from !== "here").map((p) => p.name);
+    const earlier = visiblePeople.filter((p) => p.from !== "here").map((p) => p.name);
     return (
       <div className="px-1 pb-4 lg:px-6">
         <div
@@ -4689,7 +4920,7 @@ export default function ChanceGame({
       );
     }
     const who = game.here[game.turn];
-    const earlier = people.filter((p) => p.from !== "here" && p.guesses[game.index] !== null).map((p) => p.name);
+    const earlier = visiblePeople.filter((p) => p.from !== "here" && p.guesses[game.index] !== null).map((p) => p.name);
     // A tap card has nothing to lock in until something is tapped.
     const action = ready ? `lock in ${guessLabel(card, draft)}` : "tap your answer";
     const lockLabel = game.here.length > 1 ? `${who.name}: ${action}` : `${action.charAt(0).toUpperCase()}${action.slice(1)}`;
@@ -4708,7 +4939,7 @@ export default function ChanceGame({
           <GameBoardWithGraphs
             rows={rows}
             pack={pack}
-            people={people}
+            people={visiblePeople}
             board={board}
             done={done}
             canToggle={game.index > 0}
@@ -4809,7 +5040,7 @@ export default function ChanceGame({
     const lastOfGame = game.index + 1 >= total;
     const lastOfRound = (game.index + 1) % pack.perRound === 0;
     const nextWord = lastOfGame ? `See ${dayPossessive} result` : lastOfRound ? `See how ${pack.steps[step].name} went` : "Next card";
-    const answered = people.filter((p) => p.guesses[game.index] !== null);
+    const answered = visiblePeople.filter((p) => p.guesses[game.index] !== null);
     const note = isTap(card)
       ? tapNote(
           answered.map((p) => p.name),
@@ -4843,7 +5074,7 @@ export default function ChanceGame({
           <GameBoardWithGraphs
             rows={rows}
             pack={pack}
-            people={people}
+            people={visiblePeople}
             board={board}
             done={done}
             canToggle={game.index > 0}
@@ -5018,7 +5249,7 @@ export default function ChanceGame({
             </p>
           )}
           {!last && (() => {
-            const chartData = buildChartData(pack, people, board, game.index + 1, ownEntryIdSet);
+            const chartData = buildChartData(pack, visiblePeople, board, game.index + 1, ownEntryIdSet);
             return (
               <div className="space-y-3" data-testid="step-end-graphs">
                 <GameChartsPair
@@ -5063,13 +5294,13 @@ export default function ChanceGame({
     return entry.name;
   });
   const coinPoints = totalPoints(pack, coin);
-  const report = togetherReport(pack, people);
-  const wins = topicWins(pack, people);
-  const byStep = stepWins(pack, people);
-  const solo = people.length === 1;
+  const report = togetherReport(pack, visiblePeople);
+  const wins = topicWins(pack, visiblePeople);
+  const byStep = stepWins(pack, visiblePeople);
+  const solo = visiblePeople.length === 1;
   const me = game.here[0];
 
-  const { pointSeries, chanceSeries, topPoints } = buildChartData(pack, people, board, total, ownEntryIdSet);
+  const { pointSeries, chanceSeries, topPoints } = buildChartData(pack, visiblePeople, board, total, ownEntryIdSet);
 
   const challengeScore = me
     ? totalPoints(pack, me)
@@ -5164,7 +5395,7 @@ export default function ChanceGame({
       ? `Together you scored ${together}. That is better than any one of you.`
       : report.beat === 0
         ? `Together you scored ${together}. Every one of you did better alone.`
-        : `Together you scored ${together}. That beats ${report.beat} of the ${people.length} of you.`;
+        : `Together you scored ${together}. That beats ${report.beat} of the ${visiblePeople.length} of you.`;
   const coinLine =
     together > report.coin
       ? `Pure Luck scored ${report.coin}. Together you beat it by ${together - report.coin}.`
@@ -5192,10 +5423,14 @@ export default function ChanceGame({
       !accountMatchedOwnNames.has(cleanUrlInviteSender) &&
       !(boardNickname && cleanUrlInviteSender === boardNickname.trim().toLowerCase()) &&
       !urlSenderMatchesAccountName &&
-      !hydratedFromAccount
+      !hydratedFromAccount &&
+      !blockedNameKeySet.has(cleanUrlInviteSender)
         ? inviteSenderFromUrl
         : null;
-    const otherPeople = people.filter((p) => p.from !== "here" && p.from !== "house");
+    const otherPeople = visiblePeople.filter((p) => p.from !== "here" && p.from !== "house");
+    const visibleLinks = game.link.filter(
+      (l) => !blockedNameKeySet.has(normalizeBlockedBoardName(l.name)),
+    );
     const cleanLinkSender = linkSenderName?.trim().toLowerCase() ?? null;
     const linkSenderIsSelf = Boolean(
       (linkSenderEntryId !== null && ownEntryIdSet.has(linkSenderEntryId)) ||
@@ -5205,7 +5440,11 @@ export default function ChanceGame({
             (auth?.user?.displayName &&
               cleanLinkSender === cleanDailyNickname(auth.user.displayName).toLowerCase()))),
     );
-    const hasNamedInviteSender = Boolean((linkSenderName || linkSenderEntryId !== null) && !linkSenderIsSelf);
+    const hasNamedInviteSender = Boolean(
+      (linkSenderName || linkSenderEntryId !== null) &&
+        !linkSenderIsSelf &&
+        !(cleanLinkSender && blockedNameKeySet.has(cleanLinkSender)),
+    );
     const matchedInviteSender =
       linkSenderEntryId !== null
         ? (otherPeople.find((p) => p.entryId === linkSenderEntryId) ??
@@ -5225,11 +5464,11 @@ export default function ChanceGame({
       game.here.length === 1 && me
         ? hasNamedInviteSender
           ? matchedInviteSender
-          : (game.link[0] ?? null)
+          : (visibleLinks[0] ?? null)
         : null;
     const inviteSenderName = hasNamedInviteSender
       ? (matchedInviteSender?.name ?? safeUrlInviteSender)
-      : (senderEntry?.name ?? game.link[0]?.name ?? otherPeople[0]?.name ?? safeUrlInviteSender);
+      : (senderEntry?.name ?? visibleLinks[0]?.name ?? otherPeople[0]?.name ?? safeUrlInviteSender);
     const handleSendChallenge = async () => {
       setManualChallengeLink(undefined);
       let method: "native_share" | "copy" | null = null;
@@ -5652,6 +5891,8 @@ export default function ChanceGame({
           shown={pack.steps.length}
           adminModeration={boardAdminModeration}
           boardReport={boardReport}
+          boardBlock={boardBlock}
+          hiddenBlockedNames={hiddenGroupBlockedNames}
         />
 
         {!isLegacyPack && (
@@ -6129,9 +6370,18 @@ export default function ChanceGame({
                   }
                   adminModeration={boardAdminModeration}
                   boardReport={boardReport}
+                  boardBlock={boardBlock}
                   groupEntryIds={groupHumanEntryIds}
                 />
               </div>
+            )}
+
+            {!isLegacyPack && blockedNames.length > 0 && (
+              <BlockedNamesUndoStrip
+                names={blockedNames}
+                onUnblock={handleUnblockName}
+                testIdPrefix="device"
+              />
             )}
           </div>
         </details>

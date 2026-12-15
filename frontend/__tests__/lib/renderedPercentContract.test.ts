@@ -777,10 +777,8 @@ d("native implements the card rule, not just the scalar one", () => {
 });
 
 d("the labeling card renders through the shared function, not a second copy", () => {
-  const view = readFileSync(
-    join(REPO_ROOT, "ios/Bain Luck/Bain Luck/Views/DiscoverLabelingView.swift"),
-    "utf8"
-  );
+  // Call 373 part 2 removed `ios/.../DiscoverLabelingView.swift` (retired in favor
+  // of `DailyLabelingView14562` / `UnifiedLabelCard14562`).
   const page = readFileSync(
     join(REPO_ROOT, "frontend/app/admin/label-pass/page.tsx"),
     "utf8"
@@ -798,11 +796,6 @@ d("the labeling card renders through the shared function, not a second copy", ()
     join(REPO_ROOT, "frontend/components/admin/LabelingCard.tsx"),
     "utf8"
   );
-
-  it("native calls renderedPercent", () => {
-    expect(view).toContain("renderedPercent(value)");
-    expect(view).not.toMatch(/Int\(\(value \* 100\)\.rounded\(\)\)/);
-  });
 
   it("web calls renderedPercent", () => {
     expect(page).toContain("renderedPercent");

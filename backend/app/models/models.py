@@ -2281,7 +2281,7 @@ class RankingGrade(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "grade IN ('shareable', 'interesting', 'neither')",
+            "grade IN ('shareable', 'interesting', 'neither', 'dull')",
             name="ck_ranking_grades_grade",
         ),
         Index("ix_ranking_grades_slate", "slate_id", "grader"),
@@ -4007,6 +4007,7 @@ class GuessGroupEntry(Base):
     hidden_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    hidden_non_restorable: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
 
     __table_args__ = (
         UniqueConstraint(

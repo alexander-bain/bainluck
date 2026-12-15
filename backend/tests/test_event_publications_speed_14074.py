@@ -257,3 +257,137 @@ async def test_publications_finished_without_checkpoint_or_completed_at_keeps_li
     assert ttl == pub_cache.LIVE_TTL
     assert allow_stale is False
     pub_cache._reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_publications_incremental_tail_matches_full_build_and_handles_edge_cases(monkeypatch):
+    from sqlalchemy.dialects import postgresql
+
+    pub_cache._reset_for_tests()
+    clock = {"utc": NOW + timedelta(hours=1), "mono": 100.0}
+    monkeypatch.setattr(route, "_now_utc", lambda: clock["utc"])
+    monkeypatch.setattr(pub_cache, "_monotonic", lambda: clock["mono"])
+
+    stored_by_event: dict[int, list[tuple[int, datetime, float | None]]] = {
+        7001: [
+            (i, NOW + timedelta(seconds=i), None if i % 11 == 0 else round(0.2 + i * 0.001, 4))
+            for i in range(1, 31)
+        ],
+        7002: [
+            (i, NOW + timedelta(seconds=i), 0.55)
+            for i in range(1, 25)
+        ],
+    }
+    state = {
+        "events": {
+            7001: SimpleNamespace(id=7001, status="live", completed_at=None, event_tags=None, sport=None),
+            7002: SimpleNamespace(id=7002, status="live", completed_at=None, event_tags=None, sport=None),
+        },
+        "resolve_to": {7001: 7001, 7002: 7002},
+        "folded": {},
+        "queries": [],
+    }
+
+    async def _fake_resolve(_db, ev, *, requested_id):
+        target = state["resolve_to"][requested_id]
+        return SimpleNamespace(event=state["events"][target], event_id=target)
+
+    async def _fake_absorbed(_db, _ev):
+        return []
+
+    async def _fake_fold(_db, eid, _abs=()):
+        return [eid, 9999] if state["folded"].get(eid) else [eid]
+
+    monkeypatch.setattr(route, "resolve_served_event", _fake_resolve)
+    monkeypatch.setattr(route, "serve_fold_absorbed_rows", _fake_absorbed)
+    monkeypatch.setattr(route, "folded_series_event_ids", _fake_fold)
+
+    class _FilteringFakeDB:
+        async def execute(self, stmt):
+            froms = {getattr(f, "name", None) for f in stmt.get_final_froms()}
+            if "probability_publications" not in froms:
+                eid = stmt.whereclause.right.value
+                return _Result(scalar=state["events"].get(eid))
+            sql = stmt.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}).string
+            eid = int(sql.split("probability_publications.event_id = ")[1].split()[0])
+            after_rev = None
+            if "probability_publications.rev > " in sql:
+                after_rev = int(sql.split("probability_publications.rev > ")[1].split()[0])
+            limit_val = int(sql.split(" LIMIT ")[1].split()[0])
+            rows = [r for r in stored_by_event[eid] if after_rev is None or r[0] > after_rev]
+            rows = sorted(rows, key=lambda r: r[0])[:limit_val]
+            state["queries"].append((eid, after_rev, limit_val, len(rows)))
+            return _Result(rows=rows)
+
+    app = FastAPI()
+    app.include_router(route.router, prefix="/api/events")
+
+    async def _get_db():
+        yield _FilteringFakeDB()
+
+    app.dependency_overrides[get_db] = _get_db
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        # 1. Initial cold miss reads full prefix+tail (after_rev=None, 30 rows).
+        r1 = await client.get("/api/events/7001/publications")
+        assert r1.status_code == 200
+        assert r1.headers["X-Feed-Cache"] == "miss"
+        assert state["queries"][-1] == (7001, None, 5001, 30)
+
+        # 2. Append 20 live rows while LIVE_TTL=45s expires: refresh reads ONLY tail > safe_rev=14.
+        stored_by_event[7001].extend(
+            (i, NOW + timedelta(seconds=i), round(0.25 + i * 0.001, 4))
+            for i in range(31, 51)
+        )
+        clock["mono"] = 150.0
+        r2 = await client.get("/api/events/7001/publications")
+        assert r2.status_code == 200
+        assert state["queries"][-1][0:2] == (7001, 14)
+        assert state["queries"][-1][3] == 36  # only 15..50 read from DB, not 1..14
+        r2_fresh = await client.get("/api/events/7001/publications?fresh=true")
+        assert state["queries"][-1] == (7001, None, 5001, 50)
+        assert json.loads(r2.content) == json.loads(r2_fresh.content)
+
+        # 3. Prefix advanced to safe_rev=34; zero new rows on next expiry reads only 16 rows.
+        clock["mono"] = 200.0
+        r3 = await client.get("/api/events/7001/publications")
+        assert r3.status_code == 200
+        assert state["queries"][-1] == (7001, 34, 4967, 16)
+        assert json.loads(r3.content) == json.loads(r2_fresh.content)
+
+        # 4. If served_event_id changes mid-flight, stale prefix is discarded -> full read for new id.
+        state["resolve_to"][7001] = 7002
+        clock["mono"] = 250.0
+        r4 = await client.get("/api/events/7001/publications")
+        assert r4.status_code == 200
+        assert state["queries"][-1] == (7002, None, 5001, 24)
+        assert json.loads(r4.content)["event_id"] == 7002
+
+        # 5. If event becomes folded, serves empty vertices with 0 DB reads and clears prefix.
+        state["resolve_to"][7001] = 7001
+        state["folded"][7001] = True
+        clock["mono"] = 300.0
+        q_before = len(state["queries"])
+        r5 = await client.get("/api/events/7001/publications")
+        assert len(state["queries"]) == q_before
+        assert json.loads(r5.content)["vertices"] == []
+
+        # 6. Crossing MAX_VERTICES across prefix + tail marks truncated=True cleanly.
+        state["folded"][7001] = False
+        stored_by_event[7001] = [(i, NOW + timedelta(seconds=i), 0.5) for i in range(1, 5000)]
+        clock["mono"] = 350.0
+        r6 = await client.get("/api/events/7001/publications")
+        assert json.loads(r6.content)["truncated"] is False
+        assert len(json.loads(r6.content)["vertices"]) == 4999
+        stored_by_event[7001].extend([(5000, NOW, 0.5), (5001, NOW, 0.5)])
+        clock["mono"] = 400.0
+        r7 = await client.get("/api/events/7001/publications")
+        body7 = json.loads(r7.content)
+        assert body7["truncated"] is True
+        assert body7["vertices"] == []
+
+    # Verify extended finished stale grace retains immutable finished body for > 30 minutes.
+    assert pub_cache.FINISHED_STALE_GRACE >= 21600.0
+    pub_cache.write(88, route._encode_body(body7), pub_cache.FINISHED_TTL, now=100.0, allow_stale=True)
+    assert pub_cache.read_stale(88, now=100.0 + pub_cache.FINISHED_TTL + 7200.0) is not None
+    pub_cache._reset_for_tests()

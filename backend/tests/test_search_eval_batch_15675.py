@@ -635,3 +635,52 @@ async def test_apply_refuses_when_grades_already_exist(monkeypatch):
                 "summary": {},
             }
         )
+
+
+def test_game_and_team_cards_map_sport_key_when_stored_under_sport(tmp_path: Path):
+    from app.utils.search_eval_batch import load_catalog_snapshot_items
+
+    # Served game and team rows carry their key under "sport" with no "sport_name".
+    payload = {
+        "teams": [{"id": 7, "name": "Alpha Hawks", "sport": "basketball_nba"}],
+        "results": [
+            {
+                "id": 2001,
+                "title": "Beta Wolves @ Alpha Hawks",
+                "sport": "basketball_nba",
+                "status": "scheduled",
+                "commence_time": f"{date.today().isoformat()}T23:00:00Z",
+            }
+        ],
+    }
+    ordered = ordered_served_cards(payload)
+    assert ordered[0]["subtitle"] == "NBA"
+    assert "basketball_nba" not in ordered[0]["subtitle"]
+    assert "NBA" in ordered[1]["subtitle"]
+    assert "basketball_nba" not in ordered[1]["subtitle"]
+
+    # Wide catalog game row carries its key under "sport" with no "sport_name".
+    cat_dir = tmp_path / "cat"
+    cat_dir.mkdir()
+    (cat_dir / "events-page-0001.json").write_text(
+        json.dumps(
+            {
+                "events": [
+                    {
+                        "id": 2001,
+                        "title": "Beta Wolves @ Alpha Hawks",
+                        "home_team": "Alpha Hawks",
+                        "away_team": "Beta Wolves",
+                        "sport": "basketball_nba",
+                        "status": "scheduled",
+                        "commence_time": f"{date.today().isoformat()}T23:00:00Z",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    items, skipped = load_catalog_snapshot_items(cat_dir)
+    assert skipped == 0 and len(items) == 1
+    assert "NBA" in items[0]["subtitle"]
+    assert "basketball_nba" not in items[0]["subtitle"]

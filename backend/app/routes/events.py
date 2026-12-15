@@ -29331,6 +29331,19 @@ def _expunge_orm_rows(db: Any, rows: Sequence[Any]) -> None:
             db.expunge(row)
 
 
+def _stable_int_id(value: Any) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _prop_row_tie_id(row: dict[str, Any]) -> tuple[int, int]:
+    """Deterministic `(market_id, first_outcome_id)` tiebreak for prop rows (#14341)."""
+    oids = row.get("contributor_outcome_ids") or ()
+    return (
+        _stable_int_id(row.get("_market_id")),
+        _stable_int_id(oids[0] if oids else None),
+    )
+
+
 async def _build_game_markets(
     event_id: int,
     db: AsyncSession,
@@ -29353,7 +29366,7 @@ async def _build_game_markets(
     # 1. Load event with sport
     result = await db.execute(
         select(Event)
-        .options(selectinload(Event.sport))
+        .options(joinedload(Event.sport))
         .where(Event.id == event_id)
     )
     event = result.scalar_one_or_none()
@@ -29444,6 +29457,7 @@ async def _build_game_markets(
         select(FuturesMarket)
         .options(*_GAME_MARKET_DEFER_OPTIONS)
         .where(*linked_filters)
+        .order_by(FuturesMarket.id.asc())
     )
     market_result = await db.execute(linked_query)
     markets = list(market_result.scalars().all())
@@ -29543,9 +29557,14 @@ async def _build_game_markets(
                     FuturesMarket.commence_time >= time_lower,
                     FuturesMarket.commence_time <= time_upper,
                 )
-                .limit(5)
             )
-            poly_group_ids = [r[0] for r in poly_parent_result.all() if r[0]]
+            # Sort and slice [:5] in Python rather than SQL LIMIT 5 so PostgreSQL's planner
+            # never picks an early-termination Index Scan on ix_futures_markets_group_id
+            # across all grouped rows instead of ix_futures_markets_name_trgm.
+            poly_group_ids = sorted(
+                {r[0] for r in poly_parent_result.all() if r[0]},
+                key=str,
+            )[:5]
 
             if poly_group_ids:
                 existing_ids = {m.id for m in markets}
@@ -29558,6 +29577,7 @@ async def _build_game_markets(
                         FuturesMarket.group_type == "polymarket_sub_market",
                         status_filter,
                     )
+                    .order_by(FuturesMarket.id.asc())
                 )
                 for sub in poly_sub_result.scalars().all():
                     if sub.id not in existing_ids:
@@ -29578,6 +29598,7 @@ async def _build_game_markets(
                     FuturesMarket.commence_time >= time_lower,
                     FuturesMarket.commence_time <= time_upper,
                 )
+                .order_by(FuturesMarket.id.asc())
             )
             linked_ids = {m.id for m in markets}
             from app.utils.prediction_market_matching import (
@@ -29636,7 +29657,7 @@ async def _build_game_markets(
         select(FuturesOutcome)
         .options(*_GAME_OUTCOME_DEFER_OPTIONS)
         .where(FuturesOutcome.market_id.in_(market_ids))
-        .order_by(FuturesOutcome.current_probability.desc().nullslast())
+        .order_by(FuturesOutcome.current_probability.desc().nullslast(), FuturesOutcome.id.asc())
     )
     outcomes = outcomes_result.scalars().all()
 
@@ -29726,42 +29747,11 @@ async def _build_game_markets(
         seen = _observed_at_by_outcome.get(outcome.id)
         return seen.isoformat() if seen is not None else None
 
-    # Build market_id → market lookup
+    # Build market_id → market lookup and group outcomes by market before
+    # finished-game ladder thinning / opening-quote validity so thinned or
+    # unrendered outcomes do not trigger snapshot lookups.
     market_map = {m.id: m for m in markets}
-    if skip_opening_validity:
-        _unsupported_opening_ids = set()
-    else:
-        _unsupported_opening_ids = await load_unsupported_opening_ids(
-            db, outcomes, market_map
-        )
 
-    def _trusted_opening_prob(outcome) -> Optional[float]:
-        """Return opening_probability iff quote/trade-supported (#13511 Item 3)."""
-        if outcome.id in _unsupported_opening_ids:
-            return None
-        return _stored_number(outcome.opening_probability)
-
-    # 5. Classify and group
-    #
-    # Period markets (half_spread, half_total, quarter_*, half_winner,
-    # quarter_winner) are all routed into period_markets[].  The frontend
-    # currently renders half_spread as margin maps and half_total as total
-    # maps for both 1H and 2H.  half_winner/quarter_winner entries are
-    # included in the response but the frontend does not yet have a
-    # dedicated visualization for binary period winner markets — they
-    # appear only when a frontend component iterates period_markets
-    # generically (a known display gap, not a data gap).
-    totals_thresholds: list[dict] = []
-    player_props: list[dict] = []
-    spreads: list[dict] = []
-    period_markets: list[dict] = []
-    matchups: list[dict] = []
-    other_markets: list[dict] = []
-    # Spread rungs the deep-OTM floor drops, held for the window carve-out
-    # ~370 lines below (#4845) — never for a price bucket.
-    _deep_otm_spreads: list[dict] = []
-
-    # Group outcomes by market
     from collections import defaultdict
     outcomes_by_market: dict[int, list] = defaultdict(list)
     for o in outcomes:
@@ -29773,43 +29763,6 @@ async def _build_game_markets(
     # Queue #190 Item 3: build the settled player-prop grading context once.
     # Only reads box_score_data for completed/closed events — None otherwise.
     _prop_ctx = _build_prop_grade_context(event) if event_is_finished else None
-
-    # #4189 / CERT-2335 / CERT-2340: a decomposed container parent is not served
-    # beside its own children — but only once those children have reached THE
-    # READER. `_decomposed_container_parent_candidates` says which parents are
-    # worth watching; the verdict is taken at the very bottom of this function,
-    # against the assembled payload, under "the redundant parent leaves".
-    #
-    # 🔴 NOTHING IS SUPPRESSED IN THIS LOOP, AND THAT IS THE REPAIR. Two earlier
-    # cuts decided here and both deleted groups. The first suppressed on the
-    # SERVED set, so children dropped by this loop's own gates (no outcomes,
-    # `has_no_real_price`, placeholder name) took the parent with them. The
-    # second suppressed on the BUCKETS this loop appends to, which is one layer
-    # better and still not the reader's: ten filters run after the loop, and a
-    # real-priced 99%/1% player prop appends a bucket row and is then deleted by
-    # the 5–95% guard at step 9. Both left the page empty.
-    #
-    # So the parent renders exactly as it does today and its rows are removed at
-    # the end if — and only if — a row from one of its own group's members is
-    # still standing. Every predicate short of the payload is a guess about ten
-    # filters that were written for other reasons and will change again; the
-    # payload is not a guess, and it is the only thing a reader ever sees.
-    #
-    # The cost of rendering first is that a redundant parent's rows take part in
-    # the dedup/cap/merge passes below. That is EXACTLY what master does today,
-    # so it is not a new behaviour — but two of those passes pick one row and
-    # discard the others, and a parent row that wins and is then removed takes
-    # the member's row with it. Both are given an explicit preference for the
-    # non-candidate row where they choose (steps 7 and 9b).
-    #
-    # #5273: plus the parents whose legs are, by id, their own children's lead
-    # legs — the shape test above misses them whenever the parent is not typed
-    # `field` or the children are not yet shaped. Same candidate rules, same
-    # payload verdict; only the members are named per parent rather than by shape.
-    _leg_copy_members = _leg_copy_parent_members(markets, outcomes_by_market)
-    _parent_candidates = _decomposed_container_parent_candidates(markets) | set(
-        _leg_copy_members
-    )
 
     # 🔴 #6169: WHICH MARKETS ACTUALLY SETTLED TO A WINNER. A voided market is
     # graded on EVERY leg and won by none, so "this leg lost" proves nothing
@@ -29823,9 +29776,13 @@ async def _build_game_markets(
         if any(o.is_winner is True for o in outs)
     }
 
+    # Compute leg-copy parent links BEFORE finished-game ladder thinning, as on
+    # master, because parent suppression inspects every leg of a market.
+    _leg_copy_members = _leg_copy_parent_members(markets, outcomes_by_market)
+
     # #14022 / Ruling 487: A — on finished games only, thin one-step player-prop
-    # ladders in assembly BEFORE building or grading individual rungs. Live and
-    # upcoming games keep every step untouched.
+    # ladders in assembly BEFORE building, checking opening validity, or grading
+    # individual rungs. Live and upcoming games keep every step untouched.
     if event_is_finished and outcomes_by_market:
         from app.utils.finished_ladder_thinning import thin_finished_one_step_prop_outcomes
         from app.utils.game_prop_sources import _PROTECTED_SERIES
@@ -29861,6 +29818,106 @@ async def _build_game_markets(
             leg_price_refuted_by_its_book=_leg_price_refuted_by_its_book,
             has_no_real_price=has_no_real_price,
         )
+
+    _empty_book_outcome_objs = {
+        id(_o)
+        for _mkt in markets
+        for _o in outcomes_by_market.get(_mkt.id, ())
+        if is_empty_book_midpoint(
+            _o.current_probability, _o.current_yes_bid, _o.current_yes_ask
+        )
+    }
+
+    if skip_opening_validity:
+        _unsupported_opening_ids = set()
+    else:
+        _opening_check_outcomes = []
+        for _mkt in markets:
+            _mkt_outs = outcomes_by_market.get(_mkt.id)
+            if not _mkt_outs:
+                continue
+            _mkt_name = _mkt.name or ""
+            if _PLACEHOLDER_TEAM_RE.search(_mkt_name):
+                continue
+            _mtype = _classify_game_market(_mkt_name, external_id=_mkt.external_id)
+            if _mtype in ("h2h", "3ball"):
+                continue
+            for _o in _mkt_outs:
+                if _o.opening_probability is None:
+                    continue
+                if not (event_is_finished and _mtype == "team_total") and (
+                    id(_o) in _empty_book_outcome_objs
+                    or _leg_price_refuted_by_its_book(_mkt, _o)
+                ):
+                    continue
+                _opening_check_outcomes.append(_o)
+        _unsupported_opening_ids = (
+            await load_unsupported_opening_ids(db, _opening_check_outcomes, market_map)
+            if _opening_check_outcomes
+            else set()
+        )
+
+    def _trusted_opening_prob(outcome) -> Optional[float]:
+        """Return opening_probability iff quote/trade-supported (#13511 Item 3)."""
+        if outcome.id in _unsupported_opening_ids:
+            return None
+        return _stored_number(outcome.opening_probability)
+
+    # 5. Classify and group
+    #
+    # Period markets (half_spread, half_total, quarter_*, half_winner,
+    # quarter_winner) are all routed into period_markets[].  The frontend
+    # currently renders half_spread as margin maps and half_total as total
+    # maps for both 1H and 2H.  half_winner/quarter_winner entries are
+    # included in the response but the frontend does not yet have a
+    # dedicated visualization for binary period winner markets — they
+    # appear only when a frontend component iterates period_markets
+    # generically (a known display gap, not a data gap).
+    totals_thresholds: list[dict] = []
+    player_props: list[dict] = []
+    spreads: list[dict] = []
+    period_markets: list[dict] = []
+    matchups: list[dict] = []
+    other_markets: list[dict] = []
+    # Spread rungs the deep-OTM floor drops, held for the window carve-out
+    # ~370 lines below (#4845) — never for a price bucket.
+    _deep_otm_spreads: list[dict] = []
+
+    # #4189 / CERT-2335 / CERT-2340: a decomposed container parent is not served
+    # beside its own children — but only once those children have reached THE
+    # READER. `_decomposed_container_parent_candidates` says which parents are
+    # worth watching; the verdict is taken at the very bottom of this function,
+    # against the assembled payload, under "the redundant parent leaves".
+    #
+    # 🔴 NOTHING IS SUPPRESSED IN THIS LOOP, AND THAT IS THE REPAIR. Two earlier
+    # cuts decided here and both deleted groups. The first suppressed on the
+    # SERVED set, so children dropped by this loop's own gates (no outcomes,
+    # `has_no_real_price`, placeholder name) took the parent with them. The
+    # second suppressed on the BUCKETS this loop appends to, which is one layer
+    # better and still not the reader's: ten filters run after the loop, and a
+    # real-priced 99%/1% player prop appends a bucket row and is then deleted by
+    # the 5–95% guard at step 9. Both left the page empty.
+    #
+    # So the parent renders exactly as it does today and its rows are removed at
+    # the end if — and only if — a row from one of its own group's members is
+    # still standing. Every predicate short of the payload is a guess about ten
+    # filters that were written for other reasons and will change again; the
+    # payload is not a guess, and it is the only thing a reader ever sees.
+    #
+    # The cost of rendering first is that a redundant parent's rows take part in
+    # the dedup/cap/merge passes below. That is EXACTLY what master does today,
+    # so it is not a new behaviour — but two of those passes pick one row and
+    # discard the others, and a parent row that wins and is then removed takes
+    # the member's row with it. Both are given an explicit preference for the
+    # non-candidate row where they choose (steps 7 and 9b).
+    #
+    # #5273: plus the parents whose legs are, by id, their own children's lead
+    # legs — the shape test above misses them whenever the parent is not typed
+    # `field` or the children are not yet shaped. Same candidate rules, same
+    # payload verdict; only the members are named per parent rather than by shape.
+    _parent_candidates = _decomposed_container_parent_candidates(markets) | set(
+        _leg_copy_members
+    )
 
     # #10965: every leg below whose price was refused but whose result is served.
     _all_price_withheld_ids: set = set()
@@ -29933,16 +29990,7 @@ async def _build_game_markets(
         _price_withheld_ids: set = set()
         _price_refused = [
             o for o in market_outcomes
-            if is_empty_book_midpoint(
-                o.current_probability, o.current_yes_bid, o.current_yes_ask
-            )
-            # #8753 — and a price its own live book prices out (#6532's arm,
-            # the one `/futures/{id}` already refuses on these same rows).
-            # `/events/15315945` served Indiana "scores first TD" 0.96 above its
-            # own 0.95 ask in `other[]`, so the card's three exclusive legs
-            # summed to 139% while the board's detail page withheld that leg.
-            # Same placement as #5247 so every section is covered by one rule;
-            # the predicate owns the graded-winner exemption and the Kalshi scope.
+            if id(o) in _empty_book_outcome_objs
             or _leg_price_refuted_by_its_book(market, o)
         ]
         if (
@@ -31602,9 +31650,14 @@ async def _build_game_markets(
                 # The value rule lives in ONE helper so the #10236 matrix's
                 # wider union fold cannot drift from this one (v1.1 A1).
                 avg_prob = blend_mean(probs)
-                best = max(entries, key=lambda e: 1 if e.get("source") == "kalshi" else 0)
+                best = min(
+                    entries,
+                    key=lambda e: (0 if e.get("source") == "kalshi" else 1, *_prop_row_tie_id(e)),
+                )
                 best["over_probability"] = avg_prob
-                best["all_sources"] = list({e.get("source") for e in entries})
+                best["all_sources"] = sorted(
+                    {s for e in entries if (s := e.get("source")) is not None}
+                )
                 best["source_count"] = len(best["all_sources"])
                 best["source_mark"] = fold_prop_source_marks(
                     entry.get("source_mark") for entry in entries
@@ -31697,7 +31750,7 @@ async def _build_game_markets(
             player_stat_groups[(player_part, stat, _prop_side(p.get("outcome_name")))].append(p)
         monotonic_props = []
         for group in player_stat_groups.values():
-            group.sort(key=lambda x: x.get("threshold", 0) or 0)
+            group.sort(key=lambda x: (x.get("threshold", 0) or 0, *_prop_row_tie_id(x)))
             monotonic_props.extend(_enforce_monotonicity(group))
         player_props = monotonic_props
 
@@ -33257,7 +33310,7 @@ async def _build_related_futures(
     # 1. Load event with sport
     result = await db.execute(
         select(Event)
-        .options(selectinload(Event.sport))
+        .options(joinedload(Event.sport))
         .where(Event.id == event_id)
     )
     event = result.scalar_one_or_none()
