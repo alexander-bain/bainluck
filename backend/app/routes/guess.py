@@ -1686,6 +1686,8 @@ async def unhide_guess_entry(
     )
     if entry is None:
         raise HTTPException(status_code=404, detail="Entry not found.")
+    if entry.hidden_non_restorable:
+        raise HTTPException(status_code=409, detail="Entry cannot be restored.")
     if entry.hidden_at is not None:
         entry.hidden_at = None
         await db.commit()
@@ -1723,6 +1725,10 @@ async def list_hidden_guess_entries(
             .where(
                 GuessGroupEntry.day_pt == target_day,
                 GuessGroupEntry.hidden_at.is_not(None),
+                or_(
+                    GuessGroupEntry.hidden_non_restorable.is_(None),
+                    GuessGroupEntry.hidden_non_restorable.is_(False),
+                ),
             )
             .order_by(GuessGroupEntry.hidden_at.desc(), GuessGroupEntry.id.desc())
         )

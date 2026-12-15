@@ -45,7 +45,7 @@ final class MacNotificationDelivery10878 {
         pending = nil
         switch destination {
         case .labeling:
-            navigation.navigate(to: .discoverLabeling, tab: .feed)
+            navigation.navigate(to: .dailyLabeling14562(), tab: .myStuff)
         case .dailyGame:
             if navigation.dailyGameEnabledForTabRouting {
                 navigation.selectedTab = .play

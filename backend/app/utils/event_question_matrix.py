@@ -1135,24 +1135,36 @@ def _unblended_option(entries: list, side: str, lifecycle_state: str, shared: di
 def _named_groups(named_entries: list) -> list:
     """One named question per served market-id set (§4.1): a matchup entry, or
     rows grouped by the union of their market ids."""
-    groups: list = []  # [(id set, [(entry, reason)])]
+    groups_by_slot: dict[int, tuple[set, list]] = {}
+    slot_by_id: dict[Any, int] = {}
     matchup_groups: dict = {}
+    next_slot = 0
     for item in named_entries:
         entry = item[0]
         if entry["matchup"] is not None:
             matchup_groups.setdefault(entry["matchup"]["index"], []).append(item)
             continue
-        ids = set(entry["market_ids"])
-        joined = [g for g in groups if g[0] & ids]
+        ids = entry["market_ids"]
+        hit_slots = {slot_by_id[mid] for mid in ids if mid in slot_by_id}
+        target_slot = next_slot
+        next_slot += 1
+        if not hit_slots:
+            id_set = set(ids)
+            groups_by_slot[target_slot] = (id_set, [item])
+            for mid in id_set:
+                slot_by_id[mid] = target_slot
+            continue
         merged_ids = set(ids)
         merged_items: list = []
-        for g in joined:
-            merged_ids |= g[0]
-            merged_items.extend(g[1])
-            groups.remove(g)
+        for s in sorted(hit_slots):
+            g_ids, g_items = groups_by_slot.pop(s)
+            merged_ids |= g_ids
+            merged_items.extend(g_items)
         merged_items.append(item)
-        groups.append((merged_ids, merged_items))
-    return [items for _, items in groups] + list(matchup_groups.values())
+        groups_by_slot[target_slot] = (merged_ids, merged_items)
+        for mid in merged_ids:
+            slot_by_id[mid] = target_slot
+    return [items for _, items in groups_by_slot.values()] + list(matchup_groups.values())
 
 
 def _missing_options(legs: list, sides: dict, shared: dict) -> list:

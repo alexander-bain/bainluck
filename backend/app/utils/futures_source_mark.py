@@ -6,6 +6,7 @@ Keep their ages unknown until the writer supplies that evidence.
 
 from __future__ import annotations
 
+from datetime import datetime
 from decimal import Decimal
 from typing import Any, Iterable
 
@@ -86,7 +87,11 @@ def futures_outcome_source_mark(
             {
                 "key": getattr(market, "source", None),
                 "probability": getattr(outcome, "current_probability", None),
-                "observed_at": trade_at.isoformat() if trade_at is not None else None,
+                "observed_at": (
+                    trade_at
+                    if trade_at is None or isinstance(trade_at, datetime)
+                    else trade_at.isoformat()
+                ),
             }
         ]
     )
