@@ -253,9 +253,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         settled = true;
         clearTimeout(timer);
         if (
-          typeof res?.total === "number" &&
+          Number.isSafeInteger(res?.total) &&
           res.total > 0 &&
-          typeof res?.graded === "number"
+          Number.isSafeInteger(res.graded) &&
+          res.graded >= 0 && res.graded <= res.total
         ) {
           setSearchEvalCounts({ total: res.total, graded: res.graded });
         } else {
@@ -1219,6 +1220,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const usedForText =
     (summary?.used_for || batchDetail?.used_for || selectedBatchMeta?.used_for || "").trim() ||
     "What this set is used for is not listed yet; your answers are saved with this set.";
+  const searchesNext = accessLevel === "owner" && !nextWaitingBatch && secret && searchEvalCounts
+    ? searchEvalCounts.total - searchEvalCounts.graded : 0;
 
   return (
     <Shell>
@@ -1333,7 +1336,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         </p>
 
         <div className="mt-5 space-y-2.5">
-          {nextWaitingBatch ? (
+          {nextWaitingBatch && (
             <>
               <button
                 type="button"
@@ -1349,31 +1352,29 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               >
                 Next set: {formatLabelCardEyebrowDate(nextWaitingBatch.title)}
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  summaryRequest.current += 1;
-                  setStage("intro");
-                  void loadBatches(grader);
-                }}
-                className="w-full rounded-lg border border-surface-border bg-surface-elevated px-4 py-2.5 text-sm font-semibold text-text-secondary-strong"
-              >
-                Back to Labeling
-              </button>
             </>
-          ) : (
-            <button
-              type="button"
-              onClick={() => {
-                summaryRequest.current += 1;
-                setStage("intro");
-                void loadBatches(grader);
-              }}
-              className="w-full min-h-[50px] rounded-xl bg-accent-brand px-4 py-3 text-base font-semibold text-text-inverse"
-            >
-              Back to Labeling
-            </button>
           )}
+          {searchesNext > 0 && (
+            <Link
+              href="/grade/search"
+              className="flex min-h-[50px] w-full items-center justify-center rounded-xl bg-accent-brand px-4 py-3 text-base font-semibold text-text-inverse"
+            >
+              Next set: Searches ({searchesNext} left)
+            </Link>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              summaryRequest.current += 1;
+              setStage("intro");
+              void loadBatches(grader);
+            }}
+            className={nextWaitingBatch || searchesNext > 0
+              ? "w-full min-h-11 rounded-xl border border-surface-border px-4 py-3 text-sm font-semibold text-text-primary"
+              : "w-full min-h-[50px] rounded-xl bg-accent-brand px-4 py-3 text-base font-semibold text-text-inverse"}
+          >
+            Back to Labeling
+          </button>
           {!isAccountLabeler && (
             <button
               type="button"
