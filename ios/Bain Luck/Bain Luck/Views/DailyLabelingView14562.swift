@@ -298,7 +298,7 @@ struct DailyLabelingView14562: View {
             .padding(16)
         }
         .background(Color.pageBackground)
-        .navigationTitle("Today's Labeling")
+        .navigationTitle("Labeling")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
