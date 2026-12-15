@@ -901,9 +901,15 @@ struct DailyGameView12619: View {
                 DailyGameResultGraphsViewCall213(
                     pack: pack,
                     playerAnswers: vm.answers,
-                    playerName: groupStore.boardName ?? "You",
+                    playerName: activeGroupBoardCode.flatMap { activeBoardDisplayNickname(for: $0) }
+                        ?? savedBoardNameState
+                        ?? groupStore.boardName
+                        ?? "You",
                     coinSliders: pack.coinSliders,
-                    completedCount: scoreboard.completedCount
+                    completedCount: scoreboard.completedCount,
+                    groupEntries: activeResultGraphEntries15797(forPackId: pack.id),
+                    selfGroupEntryId: resolvedResultGraphSelfEntryId15797(forPackId: pack.id),
+                    blockedNicknames: Set(boardReportController.blockedEntries.map(\.key))
                 )
             }
         }
@@ -1755,9 +1761,15 @@ struct DailyGameView12619: View {
             DailyGameResultGraphsViewCall213(
                 pack: pack,
                 playerAnswers: vm.answers,
-                playerName: groupStore.boardName ?? "You",
+                playerName: activeGroupBoardCode.flatMap { activeBoardDisplayNickname(for: $0) }
+                    ?? savedBoardNameState
+                    ?? groupStore.boardName
+                    ?? "You",
                 coinSliders: pack.coinSliders,
-                completedCount: completedCards
+                completedCount: completedCards,
+                groupEntries: activeResultGraphEntries15797(forPackId: pack.id),
+                selfGroupEntryId: resolvedResultGraphSelfEntryId15797(forPackId: pack.id),
+                blockedNicknames: Set(boardReportController.blockedEntries.map(\.key))
             )
 
             if let nextStep {
@@ -2199,9 +2211,13 @@ struct DailyGameView12619: View {
                         pack: pack,
                         playerAnswers: vm.answers,
                         playerName: activeGroupBoardCode.flatMap { activeBoardDisplayNickname(for: $0) }
+                            ?? savedBoardNameState
                             ?? groupStore.boardName
                             ?? "You",
-                        coinSliders: pack.coinSliders
+                        coinSliders: pack.coinSliders,
+                        groupEntries: activeResultGraphEntries15797(forPackId: pack.id),
+                        selfGroupEntryId: resolvedResultGraphSelfEntryId15797(forPackId: pack.id),
+                        blockedNicknames: Set(boardReportController.blockedEntries.map(\.key))
                     )
 
                     switch publicBoardVM.state {
@@ -2320,6 +2336,40 @@ struct DailyGameView12619: View {
             return false
         }
         return dayHumanEntries.allSatisfy { groupHumanEntryIds.contains($0.entryId) }
+    }
+
+    private func activeResultGraphEntries15797(forPackId packId: String) -> [DailyGameGroupBoardEntry12619] {
+        guard case .loaded(let board) = groupBoardVM.state,
+              board.day == packId else {
+            return []
+        }
+        let selfId = currentPlayerGroupEntryId(
+            for: board.groupCode,
+            dayPT: board.day,
+            boardEntries: board.entries
+        )
+        let selfName = activeBoardDisplayNickname(for: board.groupCode)
+            ?? savedBoardNameState
+            ?? groupStore.boardName
+            ?? playerName
+        return boardReportController.visibleGroupEntries(
+            from: board.entries,
+            day: board.day,
+            currentPlayerEntryId: selfId,
+            currentPlayerNickname: selfName
+        )
+    }
+
+    private func resolvedResultGraphSelfEntryId15797(forPackId packId: String) -> Int? {
+        guard case .loaded(let board) = groupBoardVM.state,
+              board.day == packId else {
+            return activeGroupBoardCode.flatMap { currentPlayerGroupEntryId(for: $0, dayPT: packId) }
+        }
+        return currentPlayerGroupEntryId(
+            for: board.groupCode,
+            dayPT: board.day,
+            boardEntries: board.entries
+        )
     }
 
     private func activeGroupAnnotatedRows() -> [DailyGameGroupBoardLogic12619.AnnotatedRow15024] {

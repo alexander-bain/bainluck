@@ -279,5 +279,147 @@ final class DailyGameResultGraphsCall213Tests: XCTestCase {
             playerName: "Taylor"
         )
         XCTAssertEqual(namedModel.playerName, "Taylor")
+        XCTAssertFalse(namedModel.hasOtherGroupPlayers)
+        XCTAssertTrue(namedModel.coinOn)
+        XCTAssertEqual(
+            DailyGameResultGraphsCopyCall213.aloneOnBoardNote,
+            "Nobody else on the board has played yet."
+        )
+    }
+
+    func testThreeBoardPlayersDrawThreeNamedLinesAndOmitPureLuck15797() {
+        let pack = makeFifteenCardPack()
+        let aliceAnswers: [Int?] = [0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 72, 72, 72, 72, 72]
+        let bobAnswers: [Int?] = [0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 60, 65, 70, 75, 80]
+        let carolAnswers: [Int?] = [1, 1, 1, 0, 0, 0, 0, 1, 1, 0, 40, 45, 50, 55, 60]
+
+        let groupEntries: [DailyGameGroupBoardEntry12619] = [
+            DailyGameGroupBoardEntry12619(entryId: 101, nickname: "Alice", answers: aliceAnswers, points: 240, totalTimeSeconds: 45),
+            DailyGameGroupBoardEntry12619(entryId: 102, nickname: "Bob", answers: bobAnswers, points: 185, totalTimeSeconds: 52),
+            DailyGameGroupBoardEntry12619(entryId: 103, nickname: "Carol", answers: carolAnswers, points: 110, totalTimeSeconds: 60),
+        ]
+
+        let model = DailyGameResultGraphsModelCall213.build(
+            pack: pack,
+            playerAnswers: aliceAnswers,
+            playerName: "Alice",
+            groupEntries: groupEntries,
+            selfGroupEntryId: 101
+        )
+
+        XCTAssertTrue(model.hasOtherGroupPlayers)
+        XCTAssertFalse(model.coinOn, "Website coinOn = people.length <= 2 omits Pure Luck with 3 players")
+        XCTAssertGreaterThanOrEqual(model.series.count, 3, "Three board players must yield at least three named lines")
+        XCTAssertEqual(Set(model.series.map(\.name)), Set(["Alice", "Bob", "Carol"]))
+        XCTAssertFalse(model.series.contains(where: { $0.isPureLuck }))
+
+        for line in model.series {
+            XCTAssertEqual(line.points.count, 16)
+            XCTAssertEqual(line.winChancePct.count, 16)
+            XCTAssertEqual(line.pointMarks.count, 16)
+            XCTAssertEqual(line.winChanceMarks.count, 16)
+        }
+
+        // Website coinOn rule with 2 players keeps Pure Luck as a 3rd line.
+        let twoPlayerModel = DailyGameResultGraphsModelCall213.build(
+            pack: pack,
+            playerAnswers: aliceAnswers,
+            playerName: "Alice",
+            groupEntries: Array(groupEntries.prefix(2)),
+            selfGroupEntryId: 101
+        )
+        XCTAssertTrue(twoPlayerModel.hasOtherGroupPlayers)
+        XCTAssertTrue(twoPlayerModel.coinOn)
+        XCTAssertEqual(Set(twoPlayerModel.series.map(\.name)), Set(["Alice", "Bob", "Pure Luck"]))
+    }
+
+    func testBlockedPlayerIsOmittedFromResultGraphsAndRendersAt390Width15797() {
+        let pack = makeFifteenCardPack()
+        let aliceAnswers: [Int?] = [0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 72, 72, 72, 72, 72]
+        let bobAnswers: [Int?] = [0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 60, 65, 70, 75, 80]
+        let carolAnswers: [Int?] = [1, 1, 1, 0, 0, 0, 0, 1, 1, 0, 40, 45, 50, 55, 60]
+
+        let groupEntries: [DailyGameGroupBoardEntry12619] = [
+            DailyGameGroupBoardEntry12619(entryId: 201, nickname: "Alice", answers: aliceAnswers, points: 240, totalTimeSeconds: 45),
+            DailyGameGroupBoardEntry12619(entryId: 202, nickname: "Bob", answers: bobAnswers, points: 185, totalTimeSeconds: 52),
+            DailyGameGroupBoardEntry12619(entryId: 203, nickname: "BlockedBen", answers: carolAnswers, points: 150, totalTimeSeconds: 55),
+            DailyGameGroupBoardEntry12619(entryId: 204, nickname: "Carol", answers: carolAnswers, points: 110, totalTimeSeconds: 60),
+        ]
+
+        let model = DailyGameResultGraphsModelCall213.build(
+            pack: pack,
+            playerAnswers: aliceAnswers,
+            playerName: "Alice",
+            groupEntries: groupEntries,
+            selfGroupEntryId: 201,
+            blockedNicknames: [" blockedben "]
+        )
+
+        XCTAssertFalse(model.series.contains(where: { $0.name.localizedCaseInsensitiveContains("BlockedBen") }))
+        XCTAssertEqual(Set(model.series.map(\.name)), Set(["Alice", "Bob", "Carol"]))
+
+        #if canImport(UIKit)
+        let afterView = DailyGameResultGraphsViewCall213(model: model)
+            .padding(16)
+            .frame(width: 390)
+            .background(DS.surface)
+        let renderer = rendererForMeasurement(afterView)
+        renderer.proposedSize = ProposedViewSize(width: 390, height: nil)
+        renderer.scale = 2.0
+        let afterImage = renderer.uiImage
+        XCTAssertNotNil(afterImage)
+
+        if let dir = ProcessInfo.processInfo.environment["BAINLUCK_RENDER_15797_DIR"], !dir.isEmpty {
+            let dirURL = URL(fileURLWithPath: dir, isDirectory: true)
+            try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+
+            if let data = afterImage?.pngData() {
+                try? data.write(to: dirURL.appendingPathComponent("15797-after-3player-390.png"))
+            }
+
+            let aloneModel = DailyGameResultGraphsModelCall213.build(
+                pack: pack,
+                playerAnswers: aliceAnswers,
+                playerName: "Alice"
+            )
+            let aloneView = DailyGameResultGraphsViewCall213(model: aloneModel)
+                .padding(16)
+                .frame(width: 390)
+                .background(DS.surface)
+            let aloneRenderer = rendererForMeasurement(aloneView)
+            aloneRenderer.proposedSize = ProposedViewSize(width: 390, height: nil)
+            aloneRenderer.scale = 2.0
+            if let data = aloneRenderer.uiImage?.pngData() {
+                try? data.write(to: dirURL.appendingPathComponent("15797-after-alone-390.png"))
+            }
+
+            // Before state (master): only player + Pure Luck shown, no friend lines and no alone note.
+            let beforeModel = DailyGameResultGraphsModelCall213(
+                playerName: aloneModel.playerName,
+                totalCards: aloneModel.totalCards,
+                completedCount: aloneModel.completedCount,
+                perRound: aloneModel.perRound,
+                roundDividerIndices: aloneModel.roundDividerIndices,
+                hasOtherGroupPlayers: true,
+                coinOn: true,
+                series: aloneModel.series,
+                playerPoints: aloneModel.playerPoints,
+                pureLuckPoints: aloneModel.pureLuckPoints,
+                topPoints: aloneModel.topPoints,
+                playerWinChancePct: aloneModel.playerWinChancePct,
+                pureLuckWinChancePct: aloneModel.pureLuckWinChancePct
+            )
+            let beforeView = DailyGameResultGraphsViewCall213(model: beforeModel)
+                .padding(16)
+                .frame(width: 390)
+                .background(DS.surface)
+            let beforeRenderer = rendererForMeasurement(beforeView)
+            beforeRenderer.proposedSize = ProposedViewSize(width: 390, height: nil)
+            beforeRenderer.scale = 2.0
+            if let data = beforeRenderer.uiImage?.pngData() {
+                try? data.write(to: dirURL.appendingPathComponent("15797-before-390.png"))
+            }
+        }
+        #endif
     }
 }
