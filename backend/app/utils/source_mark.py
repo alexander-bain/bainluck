@@ -69,6 +69,35 @@ def quote_source_mark(
     does not carry its own away or draw price must be named with
     ``probability: None`` rather than shown a worked-out figure.
     """
+    if isinstance(inputs, (list, tuple)) and len(inputs) == 1:
+        item = inputs[0]
+        key = item.get("key")
+        key = "betting" if key == "odds_api" else key
+        raw_prob = item.get("probability")
+        if key not in SOURCE_NAMES:
+            return no_source_mark("source_evidence_incomplete")
+        if raw_prob is None:
+            if not allow_unpriced:
+                return no_source_mark("source_evidence_incomplete")
+            merged_prob = None
+        else:
+            probability = _probability(raw_prob)
+            if probability is None:
+                return no_source_mark("source_evidence_incomplete")
+            merged_prob = round(probability, 6)
+        stamp = observation_stamp(item.get("observed_at"))
+        source = {
+            "key": key,
+            "name": SOURCE_NAMES[key],
+            "probability": merged_prob,
+            "observed_at": stamp,
+        }
+        if stamp is None:
+            source["reason"] = "observation_unknown"
+        count = item.get("count")
+        if key == "betting" and type(count) is int and count > 0:
+            source["count"] = count
+        return {"state": "single", "sources": [source]}
     by_source: dict[str, list[dict]] = {}
     for item in inputs:
         key = item.get("key")

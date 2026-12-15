@@ -17826,7 +17826,8 @@ async def _score_futures(
         # here and rebuilds instead of decoding to an empty pool. And it says so
         # — a corrupt shared artifact on the flagship route is an event, not a
         # quietly-absorbed cost ("it returned" is not "it worked").
-        if not _futures_snapshot.is_snapshot_payload(_snapshot_payload):
+        _decoded_snapshots = _futures_snapshot.try_from_plain(_snapshot_payload)
+        if _decoded_snapshots is None:
             logger.warning(
                 "market_load shared artifact was unreadable — rebuilding "
                 "(candidate_ids=%d, payload_type=%s)",
@@ -17834,9 +17835,10 @@ async def _score_futures(
                 type(_snapshot_payload).__name__,
             )
             _snapshot_payload = await _build_market_rows()
+            _decoded_snapshots = _futures_snapshot.from_plain(_snapshot_payload)
         markets_by_id = {
             market.id: market
-            for market in _futures_snapshot.from_plain(_snapshot_payload)
+            for market in _decoded_snapshots
         }
         markets = [markets_by_id[mid] for mid in market_ids if mid in markets_by_id]
         nominee_fields = await grammy_nominee_fields(

@@ -93,16 +93,18 @@ describe("#11996 (506: A) unified phone-first labeling page", () => {
       clearSecret: jest.fn(),
     };
     const adminHtml = renderToStaticMarkup(React.createElement(UnifiedLabelPage));
-    expect(adminHtml).toContain("Morning card grade");
-    expect(adminHtml).toContain("/grade/pair");
-    expect(adminHtml).toContain("/grade/groupings");
+    // Call 373 item 2: footer links to other grading screens are removed from Shell;
+    // waiting admin screens appear as inbox rows only when they have work waiting.
+    expect(adminHtml).not.toContain("Morning card grade");
+    expect(adminHtml).not.toContain("/grade/pair");
+    expect(adminHtml).not.toContain("/grade/groupings");
 
     const labelPageSrc = fs.readFileSync(
       path.resolve(__dirname, "../../app/grade/label/page.tsx"),
       "utf-8",
     );
-    expect(labelPageSrc).toContain("examples ·");
-    expect(labelPageSrc).not.toContain("ex ·");
+    expect(labelPageSrc).toContain("left");
+    expect(labelPageSrc).not.toContain("examples ·");
     expect(labelPageSrc).toContain("aria-pressed={false}");
     expect(labelPageSrc).toContain("[@media(hover:hover)]:hover:bg-surface-elevated");
   });

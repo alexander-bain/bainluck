@@ -27,6 +27,37 @@ final class DailyLabelingStore14562: ObservableObject {
         batches.first(where: { $0.isDailyTriage })
     }
 
+    /// Matches the batch-selection priority of `DailyLabelingViewModel14562.load`:
+    /// today's unfinished daily set first, then the next unfinished set in server order,
+    /// then the first available set when all are finished.
+    static func nextOpenBatch(from batches: [UnifiedBatchSummaryOption14562]) -> UnifiedBatchSummaryOption14562? {
+        batches.first(where: { $0.isDailyTriage && $0.remainingCount > 0 })
+            ?? batches.first(where: { $0.remainingCount > 0 })
+            ?? batches.first
+    }
+
+    var nextOpenBatch: UnifiedBatchSummaryOption14562? {
+        Self.nextOpenBatch(from: batches)
+    }
+
+    var nextOpenRemainingCount: Int {
+        nextOpenBatch?.remainingCount ?? 0
+    }
+
+    var nextOpenNonDailyLabel: String? {
+        guard let batch = nextOpenBatch,
+              batch.remainingCount > 0,
+              !batch.isDailyTriage else {
+            return nil
+        }
+        let short = batch.shortLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !short.isEmpty {
+            return short
+        }
+        let title = batch.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return title.isEmpty ? nil : title
+    }
+
     var remainingDailyCount: Int {
         batches.first(where: { $0.isDailyTriage })?.remainingCount ?? 0
     }

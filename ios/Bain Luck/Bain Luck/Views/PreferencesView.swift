@@ -1009,9 +1009,10 @@ struct PreferencesView: View {
                     DailyLabelingView14562()
                 } label: {
                     TodayLabelingRow14562(
-                        remainingCount: dailyLabelingStore14562.remainingDailyCount,
+                        remainingCount: dailyLabelingStore14562.nextOpenRemainingCount,
                         dailyStreak: dailyLabelingStore14562.dailyStreak,
-                        surfaceStyle: .card
+                        surfaceStyle: .card,
+                        nextSetLabel: dailyLabelingStore14562.nextOpenNonDailyLabel
                     )
                 }
                 .buttonStyle(.plain)
@@ -1031,38 +1032,6 @@ struct PreferencesView: View {
                     titleWeight: .medium,
                     subtitleFont: .caption2
                 )
-            }
-
-            if authManager.isAdmin {
-                NavigationLink {
-                    DiscoverLabelingView()
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "tag.circle.fill")
-                            .font(.system(size: 20))
-                            .foregroundStyle(Color.accentColor)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Discover Labeling")
-                                .font(.subheadline)
-                                .fontWeight(.medium)
-                                .foregroundStyle(.primary)
-                            Text("Admin-gated review of Discover debug cards")
-                                .font(.caption2)
-                                .foregroundStyle(DS.textSecondaryReadable)
-                        }
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(DS.textSecondaryReadable)
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 14)
-                    .background(Color.cardBackground)
-                    .clipShape(RoundedRectangle(cornerRadius: 14))
-                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.accentColor.opacity(0.12), lineWidth: 0.5))
-                    .shadow(color: .black.opacity(0.03), radius: 4, x: 0, y: 2)
-                }
-                .buttonStyle(.plain)
             }
 
             #if DEBUG

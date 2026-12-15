@@ -156,7 +156,7 @@ final class LabelerDailyReminder14562: @unchecked Sendable {
         locale: Locale = .current
     ) -> String {
         let time = formattedTime(hour: hour, minute: minute, locale: locale)
-        return "One reminder at \(time) that opens Today's Labeling."
+        return "One reminder at \(time) that opens Labeling."
     }
 
     nonisolated static func dateForTimePicker(

@@ -336,8 +336,9 @@ struct MyStuffView: View {
                             landingVM.removeCommittedPin14337(pin)
                         },
                         showsDailyLabeling14562: authManager.isListedLabeler,
-                        dailyLabelingRemainingCount14562: dailyLabelingStore14562.remainingDailyCount,
-                        dailyLabelingStreak14562: dailyLabelingStore14562.dailyStreak
+                        dailyLabelingRemainingCount14562: dailyLabelingStore14562.nextOpenRemainingCount,
+                        dailyLabelingStreak14562: dailyLabelingStore14562.dailyStreak,
+                        dailyLabelingNextSetLabel14562: dailyLabelingStore14562.nextOpenNonDailyLabel
                     )
                     .onAppear {
                         let hasStrip = hasTopStripForInitialLock14460
@@ -1167,15 +1168,11 @@ struct MyStuffView: View {
                     if authManager.isListedLabeler {
                         NavigationLink(value: Route.dailyLabeling14562()) {
                             TodayLabelingRow14562(
-                                remainingCount: dailyLabelingStore14562.remainingDailyCount,
+                                remainingCount: dailyLabelingStore14562.nextOpenRemainingCount,
                                 dailyStreak: dailyLabelingStore14562.dailyStreak,
-                                surfaceStyle: .listRow
+                                surfaceStyle: .listRow,
+                                nextSetLabel: dailyLabelingStore14562.nextOpenNonDailyLabel
                             )
-                        }
-                    }
-                    if authManager.isAdmin {
-                        NavigationLink(value: Route.discoverLabeling) {
-                            Label("Discover Labeling", systemImage: "tag.circle.fill")
                         }
                     }
                     NavigationLink(value: Route.about) {

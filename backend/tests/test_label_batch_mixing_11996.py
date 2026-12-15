@@ -193,12 +193,12 @@ def test_unified_batches_satisfy_506a_five_examples_three_question_kinds_and_cle
             assert ex["explanation"].strip()
             assert ex["rule_tip"].strip()
 
-        # Lossless bijection onto RankingGrade check values ('shareable', 'interesting', 'neither').
+        # Lossless bijection onto RankingGrade check values ('shareable', 'interesting', 'neither', 'dull').
         surface = spec["surface"]
         db_map = SURFACE_TO_DB_MAP[surface]
-        assert set(db_map.keys()) == valid_values
-        assert set(db_map.values()) == {"shareable", "interesting", "neither"}
-        assert set(SURFACE_FROM_DB_MAP[surface].keys()) == {"shareable", "interesting", "neither"}
+        assert valid_values <= set(db_map.keys())
+        assert set(db_map.values()) <= {"shareable", "interesting", "neither", "dull"}
+        assert set(SURFACE_FROM_DB_MAP[surface].keys()) == set(db_map.values())
         for ans in valid_values:
             assert decode_label_grade(surface, db_map[ans]) == ans
 
@@ -677,3 +677,85 @@ async def test_unified_label_http_routes_auth_isolation_and_empty_peer_rate(
         event.remove(RankingGrade, "load", _restore_utc)
         sync_session.close()
         engine.dispose()
+
+
+def test_call372_all_batches_never_emit_empty_or_placeholder_cards() -> None:
+    """Call 372 class guard: fixed and live labeling batches contain no item lacking words."""
+    from app.utils.daily_label_set import build_daily_triage_spec
+    from app.utils.unified_labeling import is_placeholder_card_text, item_lacks_card_words
+
+    def _assert_item_has_words(batch_name: str, item: dict) -> None:
+        card = item.get("card") or {}
+        if "card_a" in card or "card_b" in card:
+            for side_key in ("card_a", "card_b"):
+                side = card[side_key]
+                assert not (
+                    is_placeholder_card_text(side.get("title"))
+                    and is_placeholder_card_text(side.get("headline"))
+                ), f"{batch_name} {item.get('item_key')} {side_key} lacks words"
+        else:
+            assert not item_lacks_card_words(item), (
+                f"{batch_name} {item.get('item_key')} has empty/placeholder title and headline"
+            )
+
+    for batch_id in UNIFIED_LABEL_BATCHES:
+        for item in get_mixed_batch_items(batch_id):
+            _assert_item_has_words(batch_id, item)
+
+    # Synthetic live Daily slate mixing real card and placeholder-only card drops the placeholder.
+    slate = {
+        "candidates": [
+            {
+                "item_key": "discover:real-1",
+                "category": "Sports",
+                "card": {
+                    "type": "futures",
+                    "headline": "Harbor Falcons reach playoffs",
+                    "data": {"id": 1, "name": "Harbor Falcons playoffs", "top_outcomes": [{"name": "Yes", "rendered_percent": 61}]},
+                },
+            },
+            {
+                "item_key": "discover:placeholder-2",
+                "category": "Sports",
+                "card": {
+                    "type": "futures",
+                    "headline": "<empty>",
+                    "data": {"id": 2, "name": "", "top_outcomes": [{"name": "Yes", "rendered_percent": 50}]},
+                },
+            },
+        ],
+        "served_order": ["discover:placeholder-2", "discover:real-1"],
+    }
+    daily_spec = build_daily_triage_spec(slate, day_str="2025-02-01", today_str="2025-02-01")
+    daily_items = get_mixed_batch_items(daily_spec["batch_id"], spec_override=daily_spec)
+    assert "discover:placeholder-2" not in {it["item_key"] for it in daily_items}
+    assert "discover:real-1" in {it["item_key"] for it in daily_items}
+    for item in daily_items:
+        _assert_item_has_words(daily_spec["batch_id"], item)
+
+
+def test_call372_drops_zero_width_punctuation_multi_token_and_empty_examples() -> None:
+    """Checker walk follow-up: U+200B, punctuation-only, stacked tokens, and empty examples drop."""
+    from app.utils.unified_labeling import build_batch_payload, is_placeholder_card_text
+
+    for bad in ("\u200b", "\u200b \u200c\ufeff", "...", "— ?!", "<empty> <skipped>", "<tbd> / <na>"):
+        assert is_placeholder_card_text(bad), f"expected placeholder refusal for {bad!r}"
+    for good in ("Harbor Falcons win 2026 Cup", "Will <team> reach the finals?", "Game 7", "Élan"):
+        assert not is_placeholder_card_text(good), f"expected real card kept for {good!r}"
+
+    base_spec = dict(UNIFIED_LABEL_BATCHES["label-triage-v1"])
+    base_spec["planted_items"] = []
+    base_spec["known_clean_items"] = []
+    base_spec["real_items"] = [
+        {"item_key": "zwsp", "card": {"title": "\u200b", "headline": "", "category": "Sports"}},
+        {"item_key": "punct", "card": {"title": "...", "headline": "?!", "category": "Sports"}},
+        {"item_key": "stacked", "card": {"title": "<empty> <skipped>", "headline": None, "category": "Sports"}},
+        {"item_key": "real", "card": {"title": "Metro FC makes the playoff", "headline": None, "category": "Sports"}},
+    ]
+    base_spec["examples"] = [
+        {"item_key": "ex-bad", "card": {"title": "\u200b", "headline": "...", "category": "Sports"}},
+        {"item_key": "ex-good", "card": {"title": "Northside transit opens on time", "headline": None, "category": "Politics"}},
+    ]
+    payload = build_batch_payload("label-triage-v1", spec_override=base_spec)
+    assert [it["item_key"] for it in payload["items"]] == ["real"]
+    assert [ex["item_key"] for ex in payload["examples"]] == ["ex-good"]
