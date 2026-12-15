@@ -340,8 +340,11 @@ describe("Call 377 (#14562) — inbox readiness, active grader identity, and emp
     await flushEffects();
 
     const waiting = inboxEl.querySelector('[data-testid="label-inbox-waiting"]');
-    expect(waiting?.querySelector('[data-testid="label-inbox-other-containers-v2"]')?.textContent).toContain("5 left");
-    expect(waiting?.querySelector('[data-testid="label-inbox-other-game-nuggets"]')?.textContent).toContain("6 left");
+    const recordOnly = inboxEl.querySelector('[data-testid="label-inbox-record-only"]');
+    expect(waiting?.querySelector('[data-testid="label-inbox-other-containers-v2"]')).toBeNull();
+    expect(waiting?.querySelector('[data-testid="label-inbox-other-game-nuggets"]')).toBeNull();
+    expect(recordOnly?.querySelector('[data-testid="label-inbox-other-containers-v2"]')?.textContent).toContain("Open");
+    expect(recordOnly?.querySelector('[data-testid="label-inbox-other-game-nuggets"]')?.textContent).toContain("Open");
     expect(seenNuggetHeaders).toContain("Devon");
 
     // Screen behind Containers v2 sees 0/5 for Devon.

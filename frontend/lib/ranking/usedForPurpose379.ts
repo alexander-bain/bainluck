@@ -32,7 +32,7 @@ export const CALL379_USED_FOR_COPY: Record<GradeUsedForSurface, string> = {
   scout: SCOUT_DEDUPE_SENTENCE,
   sets_v2: SCOUT_DEDUPE_SENTENCE,
   search:
-    "Your answers score Search by kind of search once all 200 are graded, so we know which kinds to fix first.",
+    "Your answers score Search by kind of search from the searches that could be graded, so we know which kinds to fix first.",
   size_pairs:
     "Your picks check whether a card's size on screen matches how big its story is, so sizing can be tuned.",
   containers:

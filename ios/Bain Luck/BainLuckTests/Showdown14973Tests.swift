@@ -419,7 +419,12 @@ final class Showdown14973Tests: XCTestCase {
             fileName: "showdown-setup-default-390.png",
             dynamicType: .large,
             height: 844,
-            expectedWords: ["Who is playing?", "Deal ten cards"],
+            expectedWords: [
+                "Who is playing?",
+                "Deal ten cards",
+                "whole number from 0 to 100",
+                "never sees the answer",
+            ],
             forbiddenWords: ["stay on this device"]
         )
 
@@ -478,7 +483,7 @@ final class Showdown14973Tests: XCTestCase {
             fileName: "showdown-reveal-default-390.png",
             dynamicType: .large,
             height: 980,
-            expectedWords: ["Next card", "AFTER CARD 4", "CARDS", "CHANCE"]
+            expectedWords: ["Next card", "AFTER CARD 4", "CARDS", "CHANCE", "won", "Smaller miss is better: closest wins each card"]
         )
         try renderAndVerify(
             view: ShowdownStandingsBoardView14973(
@@ -496,7 +501,7 @@ final class Showdown14973Tests: XCTestCase {
             fileName: "showdown-board-ax5-390.png",
             dynamicType: .accessibility5,
             height: 2200,
-            expectedWords: ["AFTER CARD 4", "Maya", "Cards:", "Chance 1st:", "Chance 2nd:", "Pure Luck"]
+            expectedWords: ["AFTER CARD 4", "Maya", "Cards:", "won", "Smaller miss is better: closest wins each card", "Chance 1st:", "Chance 2nd:", "Pure Luck"]
         )
 
         // 4) Final phase
@@ -538,7 +543,7 @@ final class Showdown14973Tests: XCTestCase {
                     "Maya",
                     "Devon",
                     "Pure Luck",
-                    "card 1",
+                    "start",
                     "card 5",
                     "card 10",
                 ]
@@ -578,12 +583,12 @@ final class Showdown14973Tests: XCTestCase {
         XCTAssertEqual(chart.series.count, 3)
         XCTAssertEqual(chart.series.map(\.seatIndex), vm.cardStandings.map(\.seat))
 
-        let expectedSnapshots = Array(vm.history.dropFirst())
-        XCTAssertEqual(expectedSnapshots.count, ShowdownRules14919.cardsPerRound)
+        let expectedSnapshots = vm.history
+        XCTAssertEqual(expectedSnapshots.count, ShowdownRules14919.cardsPerRound + 1)
 
         for series in chart.series {
-            XCTAssertEqual(series.points.count, ShowdownRules14919.cardsPerRound)
-            XCTAssertEqual(series.points.map(\.cardNumber), Array(1...ShowdownRules14919.cardsPerRound))
+            XCTAssertEqual(series.points.count, ShowdownRules14919.cardsPerRound + 1)
+            XCTAssertEqual(series.points.map(\.cardNumber), Array(0...ShowdownRules14919.cardsPerRound))
             for (idx, point) in series.points.enumerated() {
                 XCTAssertEqual(point.value, expectedSnapshots[idx][series.seatIndex], accuracy: 1e-9)
             }
@@ -632,6 +637,98 @@ final class Showdown14973Tests: XCTestCase {
         vm.setGuess(99, forSeat: 0)
         vm.setGuess(vm.guessValue(forSeat: 0) + 1, forSeat: 0)
         XCTAssertEqual(vm.guessValue(forSeat: 0), 99)
+    }
+
+    func testItem7DropsPlaceholderCardsFromBankAndReplacesInvalidCardInSavedRound15868() async throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let badPrompts = ["<empty>", "TBD", "N/A", "--- none ---", "\u{115F}\u{3164}\u{200B}"]
+        let badCards = badPrompts.enumerated().map { idx, text in
+            RodeoCard14919(
+                id: "bad-\(idx)",
+                topic: .sports,
+                prompt: text,
+                sub: "empty sub",
+                answer: 50
+            )
+        }
+        let goodCards = makeBank(count: 12)
+        let mixedFetcher = ShowdownViewModel14973(
+            cardsFetcher: {
+                RodeoCardsResponse14919(
+                    cards: badCards + goodCards,
+                    readAt: "2026-12-15T06:00:00Z",
+                    count: badCards.count + goodCards.count,
+                    byTopic: [:],
+                    minPercent: 5,
+                    maxPercent: 95,
+                    readyForSwitch: true
+                )
+            },
+            randomSource: fixedRNG(0.1),
+            winChanceRounds: 10,
+            seenStore: ShowdownSeenStore14973(defaults: defaults)
+        )
+        await mixedFetcher.loadIfNeeded()
+        XCTAssertEqual(mixedFetcher.phase, .setup)
+        XCTAssertEqual(mixedFetcher.bank.count, goodCards.count)
+        XCTAssertTrue(mixedFetcher.bank.allSatisfy { RodeoRules14919.hasReadableWords($0.prompt) })
+
+        // Now save an in-progress round whose card #2 is `<empty>` while card #1 is already played/revealed.
+        let store = ShowdownSeenStore14973(defaults: defaults)
+        let poisonCard = RodeoCard14919(
+            id: "bad-saved",
+            topic: .sports,
+            prompt: "<empty>",
+            sub: "",
+            answer: 45
+        )
+        let initialVM = ShowdownViewModel14973(
+            randomSource: fixedRNG(0.25),
+            winChanceRounds: 10,
+            seenStore: store,
+            initialBank: goodCards
+        )
+        initialVM.startRound()
+        initialVM.revealCurrentCard()
+        initialVM.advanceAfterReveal() // index 1, phase .guess
+
+        // Inject the poisoned card at index 1 in the persisted deck and reload.
+        let corruptedBank = [goodCards[0], poisonCard] + Array(goodCards.dropFirst())
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+        let deckKey = try XCTUnwrap(
+            defaults.dictionaryRepresentation().keys.first(where: { $0.hasSuffix(".deck") }),
+            "Expected persisted Showdown deck key"
+        )
+        let rawDeck = try XCTUnwrap(defaults.data(forKey: deckKey))
+        struct DeckShadow: Codable {
+            let id: UUID
+            var bank: [RodeoCard14919]
+            var positions: [Int]
+            let readAt: String?
+        }
+        var decodedDeck = try decoder.decode(DeckShadow.self, from: rawDeck)
+        var rewrittenBank = corruptedBank
+        let replacementIndexInPositions = 1
+        // Put poisonCard at bank index 0 and point slot `1` (current unrevealed guess) at it.
+        rewrittenBank.insert(poisonCard, at: 0)
+        decodedDeck.positions[replacementIndexInPositions] = 0
+        decodedDeck.bank = rewrittenBank
+        defaults.set(try encoder.encode(decodedDeck), forKey: deckKey)
+
+        let reloaded = ShowdownViewModel14973(
+            cardsFetcher: { throw URLError(.notConnectedToInternet) },
+            randomSource: fixedRNG(0.35),
+            winChanceRounds: 10,
+            seenStore: store
+        )
+        XCTAssertEqual(reloaded.phase, .guess)
+        XCTAssertEqual(reloaded.currentIndex, 1)
+        XCTAssertNotEqual(reloaded.currentCard?.id, "bad-saved")
+        XCTAssertTrue(RodeoRules14919.hasReadableWords(reloaded.currentCard?.prompt))
+        XCTAssertTrue(reloaded.cards.allSatisfy { RodeoRules14919.hasReadableWords($0.prompt) })
     }
 
     private func renderOutDir() -> URL? {

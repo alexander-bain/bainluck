@@ -914,6 +914,28 @@ def test_call371_thin_pool_drops_unspaceable_repeats_and_spaces_sequential_sets(
     assert picker_row["used_for"] == "Your answers check card spacing."
 
 
+def test_call379_item1_matches_all_49_shared_cases() -> None:
+    """Call 379 item 1: server 7-step rule matches every case in shared/text/no_words_cases_call379.json."""
+    import json
+    from pathlib import Path
+
+    from app.utils.daily_label_set import is_placeholder_card_text
+
+    cases_path = (
+        Path(__file__).resolve().parents[2]
+        / "shared"
+        / "text"
+        / "no_words_cases_call379.json"
+    )
+    cases = json.loads(cases_path.read_text(encoding="utf-8"))
+    assert len(cases) == 49
+    for row in cases:
+        got = is_placeholder_card_text(row["subject"])
+        assert got is row["no_words"], (
+            f"Call 379 case mismatch for {row['subject']!r}: expected {row['no_words']}, got {got}"
+        )
+
+
 def test_distinct_markets_sharing_footer_title_or_key_digits_are_never_dropped() -> None:
     """Fable/Checker (#14562): generic footers or 5-digit runs in unrelated keys never collide."""
     from app.utils.label_batch_mixing import extract_item_market_keys, separate_market_repeats

@@ -417,4 +417,33 @@ describe("SearchEvalWorkspace & /grade/search page (#15675 Calls 363 & 368)", ()
     });
     expect(rawPartialHtml).toContain("1 returned card had no title and is not shown.");
   });
+
+  test("withheld finish states say totals cover gradable searches at 198 and never claim all 200 or 0 graded totals", () => {
+    const partialHtml = renderWorkspace({
+      currentItem: null,
+      gradedCount: 198,
+      total: 198,
+      withheldCount: 2,
+      canGoBack: true,
+    });
+    expect(partialHtml).toContain("Graded searches complete (2 withheld)");
+    expect(partialHtml).toContain("Totals cover only the 198 graded searches.");
+    expect(partialHtml).toContain("from the searches that could be graded");
+    expect(partialHtml).not.toContain("once all 200 are graded");
+    expect(partialHtml).toContain("View totals");
+
+    const allWithheldHtml = renderWorkspace({
+      currentItem: null,
+      gradedCount: 0,
+      total: 0,
+      withheldCount: 200,
+      canGoBack: true,
+    });
+    expect(allWithheldHtml).toContain("Graded searches complete (200 withheld)");
+    expect(allWithheldHtml).toContain("so there are no graded searches to score.");
+    expect(allWithheldHtml).toContain("from the searches that could be graded");
+    expect(allWithheldHtml).not.toContain("0 graded searches.");
+    expect(allWithheldHtml).not.toContain("once all 200 are graded");
+    expect(allWithheldHtml).not.toContain("View totals");
+  });
 });

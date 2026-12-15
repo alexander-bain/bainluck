@@ -293,6 +293,7 @@ struct EventDetailView: View {
                 // on one line with short team codes ("SF 24 - WAS 21"), capped at .xxxLarge.
                 ViewThatFits(in: .horizontal) {
                     Text(rungs.compact.text).font(.headline).lineLimit(1)
+                    Text(rungs.compact.text).font(.headline).lineLimit(1).minimumScaleFactor(0.75)
                     scoreProtectedTitle(rungs.compact)
                 }
                 .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
@@ -337,12 +338,13 @@ struct EventDetailView: View {
     private func scoreProtectedTitle(_ c: EventNavTitle.Candidate) -> some View {
         HStack(spacing: 4) {
             Text(c.away).lineLimit(1).truncationMode(.tail)
-            Text(c.awayScore).layoutPriority(1)
-            Text("-").layoutPriority(1)
+            Text(c.awayScore).lineLimit(1).layoutPriority(1)
+            Text("-").lineLimit(1).layoutPriority(1)
             Text(c.home).lineLimit(1).truncationMode(.tail)
-            Text(c.homeScore).layoutPriority(1)
+            Text(c.homeScore).lineLimit(1).layoutPriority(1)
         }
         .font(.headline)
+        .lineLimit(1)
         .minimumScaleFactor(0.65)
     }
     #endif
@@ -429,7 +431,7 @@ struct EventDetailView: View {
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .animation(nil, value: isLive)
+                            .transaction { $0.animation = nil }
                             .accessibilityLabel("Refresh now")
                         }
                     }
@@ -617,10 +619,10 @@ struct EventDetailView: View {
             let chartBlock = stackBoundary12278 {
                 VStack(spacing: 0) {
                     TimelineView(.periodic(from: .now, by: 60)) { tick in
-                        let currentNow = displayNow(tick.date)
+                        let tickNow = displayNow(tick.date)
                         let suppressChartSeat365 = Self.shouldSuppressChartFromFirstPaint365(
                             for: event,
-                            now: currentNow
+                            now: tickNow
                         )
                         if !suppressChartSeat365 {
                             let endedNoResult = EventState.isEndedWithoutResult(
@@ -630,7 +632,7 @@ struct EventDetailView: View {
                                 venueSettled: event.venueSettled,
                                 venueClosedNoWinner: event.venueClosedNoWinner,
                                 authorityPeriod: event.espn?.period,
-                                now: currentNow
+                                now: displayNow(tick.date)
                             )
                             let legendExpectation = Self.loadingChartLegendExpectation14341(for: event)
                             OddsChartView(eventId: event.id, teamColors: teamColors(event),
@@ -674,14 +676,12 @@ struct EventDetailView: View {
                                          quoteIsCurrent: !endedNoResult
                                              && EventHeadlinePhase9483.isCurrent(
                                                  status: event.status, commenceTime: event.commenceTime?.asDate,
-                                                 isOpeningLine: event.currentOdds.map {
-                                                     OpeningLineHero.resolve($0, for: event).isOpeningLine } ?? false,
-                                                 observedAt: vm.displayedProbabilityAgeClock(event),
-                                                 deliveryInterrupted: vm.liveUpdateStatus == .interrupted,
-                                                 now: currentNow)
+                                                 isOpeningLine: event.currentOdds.map { OpeningLineHero.resolve($0, for: event).isOpeningLine } ?? false,
+                                                 observedAt: vm.displayedProbabilityAgeClock(event), deliveryInterrupted: vm.liveUpdateStatus == .interrupted,
+                                                 now: displayNow(tick.date))
                                              && !EventState.showsVenueSettledVerdict(
                                                  event.status, venueSettled: event.venueSettled,
-                                                 commenceTime: event.commenceTime?.asDate, now: currentNow),
+                                                 commenceTime: event.commenceTime?.asDate, now: displayNow(tick.date)),
                                           pairedAwayLabel9483: LivePriceActivity.displayedLabels(in: vm.headline(event)).away,
                                          // #10456 — the served winner pair, both
                                          // sides: admission for the balance ink.
@@ -738,7 +738,8 @@ struct EventDetailView: View {
                     // that is itself empty. With the chart collapsed and
                     // `sourcesToggle` already self-hiding, it was the last
                     // thing left in the card and read as stranded.
-                    if Self.hasAnyProbabilityEvidence(event: event, history: vm.history, now: displayNow()) {
+                    let evidenceNow = displayNow()
+                    if Self.hasAnyProbabilityEvidence(event: event, history: vm.history, now: evidenceNow) {
                         NavigationLink(value: Route.eventModels(id: event.id)) {
                             Group {
                                 if dynamicTypeSize >= .xxxLarge {
