@@ -1,4 +1,6 @@
 /** @jest-environment jsdom */
+import fs from "node:fs";
+import path from "node:path";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 
@@ -50,35 +52,12 @@ async function flushEffects(rounds = 8) {
   }
 }
 
-describe("Call 377 item 5 (#14562) — no-words rule across 23 subjects and every website set", () => {
-  const BLANK_OR_PLACEHOLDER = [
-    "",
-    "   \t\n ",
-    "<empty>",
-    "<tbd> <na>",
-    "\u200b\u200c\ufeff",
-    "\u115f\u1160\u3164\uffa0",
-    "... — ?!",
-    "TBD",
-    "  tba! ",
-    "(N/A)",
-    "None",
-    "Lorem ipsum",
-    "<draft> untitled.",
-  ] as const;
-
-  const REAL_SUBJECTS = [
-    "TBD vs Riverton",
-    "None of the above teams",
-    "Untitled Harbor Cup",
-    "서울 마라톤 우승",
-    "7",
-    "Game 7",
-    "Harbor Falcons win 2026 Cup",
-    "Will <team> reach the finals?",
-    "Élan",
-    "Northside transit opens on time",
-  ] as const;
+describe("Call 377 item 5 + Call 379 v2 (#14562) — shared no-words rule across 49 cases and every website set", () => {
+  const casesPath = path.resolve(__dirname, "../../../shared/text/no_words_cases_call379.json");
+  const SHARED_CASES = JSON.parse(fs.readFileSync(casesPath, "utf8")) as Array<{
+    subject: string;
+    no_words: boolean;
+  }>;
 
   beforeAll(() => {
     (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -103,18 +82,15 @@ describe("Call 377 item 5 (#14562) — no-words rule across 23 subjects and ever
     jest.restoreAllMocks();
   });
 
-  test("23 Call 377 subjects: 13 blank/placeholder refused, 10 real kept in isPlaceholderCardText and Search Eval", () => {
-    expect(BLANK_OR_PLACEHOLDER).toHaveLength(13);
-    expect(REAL_SUBJECTS).toHaveLength(10);
+  test("49 Call 379 subjects: 31 no-words refused, 18 real kept in isPlaceholderCardText and Search Eval", () => {
+    expect(SHARED_CASES).toHaveLength(49);
+    expect(SHARED_CASES.filter((c) => c.no_words)).toHaveLength(31);
+    expect(SHARED_CASES.filter((c) => !c.no_words)).toHaveLength(18);
 
-    for (const s of BLANK_OR_PLACEHOLDER) {
-      expect(isPlaceholderCardText(s)).toBe(true);
-      expect(isBlankOrPlaceholderSearchText(s)).toBe(true);
+    for (const c of SHARED_CASES) {
+      expect(isPlaceholderCardText(c.subject)).toBe(c.no_words);
+      expect(isBlankOrPlaceholderSearchText(c.subject)).toBe(c.no_words);
     }
-    for (const s of REAL_SUBJECTS) {
-      expect(isPlaceholderCardText(s)).toBe(false);
-    }
-    // Search Eval also keeps normal real titles and rejects embedded placeholder tags.
     expect(isBlankOrPlaceholderSearchText("TBD vs Riverton")).toBe(false);
     expect(isBlankOrPlaceholderSearchText("서울 마라톤 우승")).toBe(false);
     expect(isBlankOrPlaceholderSearchText("Untitled Harbor Cup")).toBe(false);

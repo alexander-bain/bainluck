@@ -4,48 +4,9 @@ import type {
   KeepFixDropCardData,
   UnifiedLabelItem,
 } from "@/lib/ranking/unifiedLabelSession";
+import { isPlaceholderCardText, PLACEHOLDER_WORDS } from "@/lib/text/noWordsRule";
 
-const PLACEHOLDER_TOKEN_RE = /<[^<>]*>/g;
-const FORMAT_CHARS_RE = new RegExp("\\p{Cf}", "gu");
-const FILLER_LO_CHARS_RE = /[\u115F\u1160\u3164\uFFA0]/g;
-const HAS_LETTER_OR_DIGIT_RE = new RegExp("[\\p{L}\\p{N}]", "u");
-const EDGE_SPACE_OR_PUNCT_RE = new RegExp("^[\\s\\p{P}]+|[\\s\\p{P}]+$", "gu");
-
-export const PLACEHOLDER_WORDS: ReadonlySet<string> = new Set([
-  "tbd",
-  "tba",
-  "tbc",
-  "n/a",
-  "none",
-  "null",
-  "undefined",
-  "nan",
-  "empty",
-  "placeholder",
-  "untitled",
-  "todo",
-  "lorem ipsum",
-]);
-
-/**
- * Call 377 item 5 (#14562) website twin of `is_placeholder_card_text`:
- * 1. Remove anything inside `<...>`.
- * 2. Remove Unicode format characters (`Cf`) and the four `Lo` fillers
- *    (U+115F, U+1160, U+3164, U+FFA0).
- * 3. If no letter or digit remains, it has no words; otherwise trim spaces and
- *    edge punctuation, lower-case, and check whole-subject placeholder words.
- */
-export function isPlaceholderCardText(value?: string | null): boolean {
-  const raw = String(value ?? "");
-  const stripped = raw.replace(PLACEHOLDER_TOKEN_RE, " ");
-  const cleaned = stripped.replace(FORMAT_CHARS_RE, "").replace(FILLER_LO_CHARS_RE, "");
-  if (!HAS_LETTER_OR_DIGIT_RE.test(cleaned)) {
-    return true;
-  }
-  const trimmed = cleaned.replace(EDGE_SPACE_OR_PUNCT_RE, "");
-  const normalized = trimmed.toLowerCase().split(/\s+/).filter(Boolean).join(" ");
-  return PLACEHOLDER_WORDS.has(normalized);
-}
+export { isPlaceholderCardText, PLACEHOLDER_WORDS };
 
 /**
  * Check whether a rendered labeling item lacks usable card subject words across
