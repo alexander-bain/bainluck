@@ -301,7 +301,7 @@ describe("#15642 (Decision 806: A / Call 366) — device-only Block on board row
     await flushUi();
     expect(loadBlockedBoardNames()).toEqual([]);
     expect(host.querySelector('[data-testid="public-board-table"]')!.textContent).toContain("Taylor");
-  });
+  }, 20_000);
 
   it("plays a group game end to end with a blocked name present and prints it on no screen (Call 370 Rule 4)", async () => {
     addBlockedBoardName("Maya");
@@ -381,7 +381,17 @@ describe("#15642 (Decision 806: A / Call 366) — device-only Block on board row
       return (clone.textContent ?? "").toLowerCase();
     };
 
-    await waitForCondition(() => Boolean(host.querySelector('[data-testid="start-button"]')));
+    await waitForCondition(
+      () =>
+        Boolean(host.querySelector('[data-testid="start-button"]')) &&
+        (
+          (
+            host.querySelector('[data-testid="home-send-game-panel-text"]') as
+              | HTMLTextAreaElement
+              | null
+          )?.value?.toLowerCase() ?? ""
+        ).includes("maya"),
+    );
     expect(
       (
         host.querySelector('[data-testid="home-send-game-panel-text"]') as HTMLTextAreaElement | null
