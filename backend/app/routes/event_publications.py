@@ -42,7 +42,14 @@ from app.routes.events import resolve_served_event
 from app.services.database import get_db
 from app.utils import event_publications_cache as _pub_cache
 from app.utils.proven_duplicates import folded_series_event_ids
-from app.utils.publication_reader import READ_LIMIT, publications_body
+from app.utils.publication_reader import (
+    MAX_VERTICES,
+    READ_LIMIT,
+    SCHEMA_VERSION,
+    TIME_BASIS,
+    checkpoint_vertices,
+    publications_body,
+)
 from app.utils.serve_fold_absorbed import serve_fold_absorbed_rows
 
 router = APIRouter()
@@ -55,16 +62,28 @@ def _now_utc() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _finished_reference_time(event: Event, rows) -> datetime | None:
+def _row_recorded_at(row) -> datetime | None:
+    raw_t = getattr(row, "recorded_at", None)
+    if raw_t is None and isinstance(row, (tuple, list)) and len(row) >= 2:
+        raw_t = row[1]
+    return raw_t if isinstance(raw_t, datetime) else None
+
+
+def _last_recorded_at_of(rows) -> datetime | None:
+    for row in reversed(rows or ()):
+        dt = _row_recorded_at(row)
+        if dt is not None:
+            return dt
+    return None
+
+
+def _finished_reference_time(
+    event: Event, rows, *, fallback_recorded_at: datetime | None = None
+) -> datetime | None:
     """Return finished timestamp from last checkpoint when present, else completed_at (#14074)."""
-    candidate: datetime | None = None
-    if rows:
-        last_row = rows[-1]
-        raw_t = getattr(last_row, "recorded_at", None)
-        if raw_t is None and isinstance(last_row, (tuple, list)) and len(last_row) >= 2:
-            raw_t = last_row[1]
-        if isinstance(raw_t, datetime):
-            candidate = raw_t
+    candidate: datetime | None = _last_recorded_at_of(rows)
+    if candidate is None:
+        candidate = fallback_recorded_at
     if candidate is None:
         raw_completed = getattr(event, "completed_at", None)
         if isinstance(raw_completed, datetime):
@@ -80,22 +99,53 @@ def _encode_body(payload: dict) -> bytes:
     return json.dumps(payload, separators=(",", ":")).encode("utf-8")
 
 
-def publications_statement(event_id: int):
+def publications_statement(
+    event_id: int,
+    *,
+    after_rev: int | None = None,
+    limit: int = READ_LIMIT,
+):
     """The one read: three columns of one event's rows, by ``rev``, capped."""
-    return (
-        select(
-            ProbabilityPublication.rev,
-            ProbabilityPublication.recorded_at,
-            ProbabilityPublication.blend_probability,
-        )
-        .where(ProbabilityPublication.event_id == event_id)
-        .order_by(ProbabilityPublication.rev)
-        .limit(READ_LIMIT)
+    stmt = select(
+        ProbabilityPublication.rev,
+        ProbabilityPublication.recorded_at,
+        ProbabilityPublication.blend_probability,
+    ).where(ProbabilityPublication.event_id == event_id)
+    if after_rev is not None:
+        stmt = stmt.where(ProbabilityPublication.rev > int(after_rev))
+    return stmt.order_by(ProbabilityPublication.rev).limit(int(limit))
+
+
+def _store_prefix_from_rows(
+    requested_event_id: int,
+    served_event_id: int,
+    sorted_rows: list,
+    *,
+    existing_vertices: list[dict] | None = None,
+    existing_raw_count: int = 0,
+    existing_recorded_at: datetime | None = None,
+) -> None:
+    """Persist append-only checkpoint prefix leaving a safety margin below head."""
+    total_raw = existing_raw_count + len(sorted_rows)
+    if total_raw <= _pub_cache.TAIL_SAFETY_ROWS or total_raw > MAX_VERTICES:
+        return
+    cut = len(sorted_rows) - _pub_cache.TAIL_SAFETY_ROWS
+    if cut <= 0:
+        return
+    adv_rows = sorted_rows[:cut]
+    last_dt = _last_recorded_at_of(adv_rows) or existing_recorded_at
+    _pub_cache.write_prefix(
+        requested_event_id,
+        served_event_id=served_event_id,
+        safe_rev=int(adv_rows[-1][0]),
+        prefix_raw_count=existing_raw_count + cut,
+        last_recorded_at=last_dt,
+        vertices=(existing_vertices or []) + checkpoint_vertices(adv_rows),
     )
 
 
 async def _build_publications_payload(
-    db: AsyncSession, requested_event_id: int
+    db: AsyncSession, requested_event_id: int, *, use_incremental: bool = True
 ) -> tuple[bytes, float, bool]:
     event = (
         await db.execute(
@@ -114,13 +164,74 @@ async def _build_publications_payload(
     folded = len(fold_ids) > 1
 
     rows = None
-    if not folded:
-        rows = (await db.execute(publications_statement(served_event_id))).all()
+    fallback_recorded_at: datetime | None = None
+    payload: dict
+    if folded:
+        _pub_cache.drop_prefix(requested_event_id)
+        payload = publications_body(served_event_id, None, folded=True)
+    else:
+        prefix = (
+            _pub_cache.read_prefix(requested_event_id, served_event_id=served_event_id)
+            if use_incremental
+            else None
+        )
+        if prefix is not None:
+            remaining_limit = max(1, READ_LIMIT - prefix.prefix_raw_count)
+            tail_rows = (
+                await db.execute(
+                    publications_statement(
+                        served_event_id,
+                        after_rev=prefix.safe_rev,
+                        limit=remaining_limit,
+                    )
+                )
+            ).all()
+            tail_sorted = sorted(tail_rows, key=lambda row: int(row[0]))
+            rows = tail_sorted
+            fallback_recorded_at = prefix.last_recorded_at
+            total_raw = prefix.prefix_raw_count + len(tail_sorted)
+            if total_raw > MAX_VERTICES:
+                _pub_cache.drop_prefix(requested_event_id)
+                payload = {
+                    "event_id": int(served_event_id),
+                    "schema_version": SCHEMA_VERSION,
+                    "time_basis": TIME_BASIS,
+                    "truncated": True,
+                    "vertices": [],
+                }
+            else:
+                payload = {
+                    "event_id": int(served_event_id),
+                    "schema_version": SCHEMA_VERSION,
+                    "time_basis": TIME_BASIS,
+                    "truncated": False,
+                    "vertices": prefix.vertices + checkpoint_vertices(tail_sorted),
+                }
+                _store_prefix_from_rows(
+                    requested_event_id,
+                    served_event_id,
+                    tail_sorted,
+                    existing_vertices=prefix.vertices,
+                    existing_raw_count=prefix.prefix_raw_count,
+                    existing_recorded_at=prefix.last_recorded_at,
+                )
+        else:
+            rows = (await db.execute(publications_statement(served_event_id))).all()
+            payload = publications_body(served_event_id, rows, folded=False)
+            if not payload["truncated"] and len(rows) > _pub_cache.TAIL_SAFETY_ROWS:
+                _store_prefix_from_rows(
+                    requested_event_id,
+                    served_event_id,
+                    sorted(rows, key=lambda row: int(row[0])),
+                )
 
-    payload = publications_body(served_event_id, rows, folded=folded)
     status = str(getattr(event, "status", None) or "").lower()
     is_finished = status in _pub_cache.FINISHED_STATUSES
-    finished_at = _finished_reference_time(event, rows) if is_finished else None
+    finished_at = (
+        _finished_reference_time(event, rows, fallback_recorded_at=fallback_recorded_at)
+        if is_finished
+        else None
+    )
     recently_finished = is_finished and (
         finished_at is None or (_now_utc() - finished_at) < RECENTLY_FINISHED_WINDOW
     )
@@ -143,12 +254,12 @@ async def get_event_publications(
         from app.services.database import async_session_maker
 
         async with async_session_maker() as refresh_db:
-            return await _build_publications_payload(refresh_db, event_id)
+            return await _build_publications_payload(refresh_db, event_id, use_incremental=True)
 
     return await _pub_cache.serve_cached_or_build(
         event_id=event_id,
         fresh=fresh,
         cache_control=CACHE_CONTROL,
-        build=lambda: _build_publications_payload(db, event_id),
+        build=lambda: _build_publications_payload(db, event_id, use_incremental=not fresh),
         refresh_build=_refresh,
     )
