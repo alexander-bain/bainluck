@@ -10,10 +10,15 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
+import { useOptionalAuthContext } from "@/components/AuthProvider";
 import UnifiedLabelCard from "@/components/admin/UnifiedLabelCard";
 import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
 import { setDiscoverLearningGate } from "@/lib/discoverInteractions";
 import { handleGradeDeckReadError, saveWithOneRetry } from "@/lib/ranking/gradeSession";
+import {
+  loadWaitingAdminGradingRows,
+  type OtherGradingRow,
+} from "@/lib/ranking/otherGradingInbox373";
 import {
   GRADER_NAME_STORAGE_KEY,
   batchDetailPath,
@@ -61,7 +66,9 @@ export default function UnifiedLabelPage() {
 
 function UnifiedLabelSession() {
   const { secret, mode, email, displayName, accessLevel, clearSecret } = useAdminAuth();
+  const authCtx = useOptionalAuthContext();
   const isAccountLabeler = mode === "account";
+  const isSignedInPerson = isAccountLabeler || Boolean(authCtx?.user);
   const accountDisplayName =
     (displayName || "").trim() || (email ? email.split("@")[0] : "") || "Helper";
   const [batches, setBatches] = useState<UnifiedBatchSummaryOption[]>([]);
@@ -93,6 +100,7 @@ function UnifiedLabelSession() {
     total: number;
     graded: number;
   } | null>(null);
+  const [otherGradingRows, setOtherGradingRows] = useState<OtherGradingRow[]>([]);
   const { notice, startWait, clearNotice } = useRetryNotice();
 
   useEffect(() => {
@@ -128,7 +136,10 @@ function UnifiedLabelSession() {
           setFlaggedResolvedMessage(res.flagged_resolved_message ?? null);
         }
         if (res.batches.length && !res.batches.some((b) => b.batch_id === selectedBatchId)) {
-          setSelectedBatchId(res.batches[0].batch_id);
+          const firstWaiting = res.batches.find(
+            (b) => b.total_items === 0 || b.total_items - b.completed_count > 0,
+          );
+          setSelectedBatchId((firstWaiting ?? res.batches[0]).batch_id);
         }
         setError(null);
       } catch (e: unknown) {
@@ -176,6 +187,23 @@ function UnifiedLabelSession() {
       cancelled = true;
     };
   }, [accessLevel, secret]);
+
+  useEffect(() => {
+    if ((accessLevel !== "admin" && accessLevel !== "owner") || !secret) {
+      setOtherGradingRows([]);
+      return;
+    }
+    let cancelled = false;
+    const probeName = isAccountLabeler
+      ? accountDisplayName
+      : normalizeLabelerName(nameInput) || accountDisplayName;
+    void loadWaitingAdminGradingRows(secret, accessLevel, probeName).then((rows) => {
+      if (!cancelled) setOtherGradingRows(rows);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [accessLevel, secret, isAccountLabeler, accountDisplayName, nameInput]);
 
   const loadSummary = useCallback(
     async (batchId: string, graderName: string) => {
@@ -373,8 +401,6 @@ function UnifiedLabelSession() {
   const cleanName = isAccountLabeler
     ? accountDisplayName
     : normalizeLabelerName(nameInput);
-  const showAdminFooterLinks =
-    !isAccountLabeler || accessLevel === "admin" || accessLevel === "owner";
   const showOwnerResultsLink = accessLevel === "owner";
   const selectedBatchMeta = batches.find((b) => b.batch_id === selectedBatchId) || batches[0] || null;
   const alreadyDidExamples = Boolean(
@@ -385,18 +411,80 @@ function UnifiedLabelSession() {
 
   if (loading && stage === "intro" && batches.length === 0) {
     return (
-      <Shell showAdminFooterLinks={showAdminFooterLinks} showOwnerResultsLink={showOwnerResultsLink}>
+      <Shell showOwnerResultsLink={showOwnerResultsLink}>
         <p className="text-sm text-text-secondary-strong">Loading labeling set…</p>
       </Shell>
     );
   }
 
   if (stage === "intro") {
+    const waitingBatches = batches.filter(
+      (b) => b.total_items === 0 || b.total_items - b.completed_count > 0,
+    );
+    const finishedBatches = batches.filter(
+      (b) => b.total_items > 0 && b.total_items - b.completed_count <= 0,
+    );
+    const searchRemaining =
+      accessLevel === "owner" && searchEvalCounts !== null && searchEvalCounts.total > 0
+        ? Math.max(0, searchEvalCounts.total - searchEvalCounts.graded)
+        : null;
+    const hasWaitingSearches = searchRemaining !== null && searchRemaining > 0;
+    const hasFinishedSearches = searchRemaining !== null && searchRemaining === 0;
+    const hasAnyWaiting =
+      waitingBatches.length > 0 || hasWaitingSearches || otherGradingRows.length > 0;
+    const hasAnyFinished = finishedBatches.length > 0 || hasFinishedSearches;
+
+    const renderBatchButton = (b: UnifiedBatchSummaryOption) => {
+      const active = b.batch_id === (selectedBatchMeta?.batch_id || selectedBatchId);
+      const remaining = Math.max(0, b.total_items - b.completed_count);
+      const progressBadge =
+        b.total_items > 0 && remaining === 0 ? "Done" : `${remaining} left`;
+      return (
+        <button
+          key={b.batch_id}
+          type="button"
+          onClick={() => setSelectedBatchId(b.batch_id)}
+          className={`w-full rounded-lg border p-3 text-left transition-colors ${
+            active
+              ? "border-accent-brand bg-accent-brand/5"
+              : "border-surface-border bg-surface-deep hover:bg-surface-elevated"
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-sm font-semibold text-text-primary">{b.title}</span>
+            <span className="shrink-0 whitespace-nowrap rounded bg-surface-card px-2 py-0.5 text-xs font-medium text-text-secondary-strong border border-surface-border">
+              {progressBadge}
+            </span>
+          </div>
+          <p className="mt-1 text-xs text-text-secondary-strong">{b.short_label}</p>
+        </button>
+      );
+    };
+
+    const renderSearchesRow = () => (
+      <Link
+        key="searches-eval"
+        href="/grade/search"
+        data-testid="label-inbox-searches-row"
+        className="block w-full rounded-lg border border-surface-border bg-surface-deep p-3 text-left transition-colors hover:bg-surface-elevated"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-sm font-semibold text-text-primary">Searches</span>
+          <span className="shrink-0 whitespace-nowrap rounded bg-surface-card px-2 py-0.5 text-xs font-medium text-text-secondary-strong border border-surface-border">
+            {searchRemaining === 0 ? "Done" : `${searchRemaining} left`}
+          </span>
+        </div>
+        <p className="mt-1 text-xs text-text-secondary-strong">
+          First result for real searches
+        </p>
+      </Link>
+    );
+
     return (
-      <Shell showAdminFooterLinks={showAdminFooterLinks} showOwnerResultsLink={showOwnerResultsLink}>
+      <Shell showOwnerResultsLink={showOwnerResultsLink}>
         <div className="rounded-xl border border-surface-border bg-surface-card p-4 shadow-sm">
           <p className="text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
-            Quick Phone Labeling
+            Labeling
           </p>
           <h1 className="mt-1 text-xl font-semibold text-text-primary">
             {batchHasPractice
@@ -429,18 +517,20 @@ function UnifiedLabelSession() {
                 onChange={(e) => setNameInput(e.target.value)}
               />
 
-              <label className="mt-3 flex items-start gap-2.5 rounded-lg border border-surface-border bg-surface-elevated p-2.5 text-xs text-text-secondary-strong">
-                <input
-                  type="checkbox"
-                  className="mt-0.5"
-                  checked={expert}
-                  onChange={(e) => setExpert(e.target.checked)}
-                />
-                <span>
-                  <strong className="font-semibold text-text-primary">Owner / gold reviewer</strong>
-                  {" "}— leave unchecked for helper runs so your answers stay in their own helper pool.
-                </span>
-              </label>
+              {!isSignedInPerson && (
+                <label className="mt-3 flex items-start gap-2.5 rounded-lg border border-surface-border bg-surface-elevated p-2.5 text-xs text-text-secondary-strong">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
+                    checked={expert}
+                    onChange={(e) => setExpert(e.target.checked)}
+                  />
+                  <span>
+                    <strong className="font-semibold text-text-primary">Owner / gold reviewer</strong>
+                    {" "}— leave unchecked for helper runs so your answers stay in their own helper pool.
+                  </span>
+                </label>
+              )}
             </>
           )}
 
@@ -472,61 +562,45 @@ function UnifiedLabelSession() {
           )}
 
           <p className="mt-4 text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
-            Choose a question style
+            Waiting for you
           </p>
-          <div className="mt-2 space-y-2">
-            {batches.map((b) => {
-              const active = b.batch_id === (selectedBatchMeta?.batch_id || selectedBatchId);
-              const remaining = Math.max(0, b.total_items - b.completed_count);
-              const progressBadge =
-                b.total_items > 0 && remaining === 0
-                  ? "Done"
-                  : b.completed_count > 0
-                    ? `${remaining} left`
-                    : b.example_count > 0
-                      ? `${b.example_count} examples · ${b.total_items} cards`
-                      : `${b.total_items} cards`;
-              return (
-                <button
-                  key={b.batch_id}
-                  type="button"
-                  onClick={() => setSelectedBatchId(b.batch_id)}
-                  className={`w-full rounded-lg border p-3 text-left transition-colors ${
-                    active
-                      ? "border-accent-brand bg-accent-brand/5"
-                      : "border-surface-border bg-surface-deep hover:bg-surface-elevated"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-semibold text-text-primary">{b.title}</span>
-                    <span className="shrink-0 whitespace-nowrap rounded bg-surface-card px-2 py-0.5 text-xs font-medium text-text-secondary-strong border border-surface-border">
-                      {progressBadge}
-                    </span>
-                  </div>
-                  <p className="mt-1 text-xs text-text-secondary-strong">{b.short_label}</p>
-                </button>
-              );
-            })}
-            {accessLevel === "owner" && searchEvalCounts !== null && searchEvalCounts.total > 0 && (
+          <div className="mt-2 space-y-2" data-testid="label-inbox-waiting">
+            {waitingBatches.map(renderBatchButton)}
+            {hasWaitingSearches && renderSearchesRow()}
+            {otherGradingRows.map((row) => (
               <Link
-                href="/grade/search"
-                data-testid="label-inbox-searches-row"
+                key={row.id}
+                href={row.href}
+                data-testid={`label-inbox-other-${row.id}`}
                 className="block w-full rounded-lg border border-surface-border bg-surface-deep p-3 text-left transition-colors hover:bg-surface-elevated"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-semibold text-text-primary">Searches</span>
+                  <span className="text-sm font-semibold text-text-primary">{row.title}</span>
                   <span className="shrink-0 whitespace-nowrap rounded bg-surface-card px-2 py-0.5 text-xs font-medium text-text-secondary-strong border border-surface-border">
-                    {Math.max(0, searchEvalCounts.total - searchEvalCounts.graded) === 0
-                      ? "Done"
-                      : `${Math.max(0, searchEvalCounts.total - searchEvalCounts.graded)} left`}
+                    {row.badge}
                   </span>
                 </div>
-                <p className="mt-1 text-xs text-text-secondary-strong">
-                  First result for real searches
-                </p>
+                <p className="mt-1 text-xs text-text-secondary-strong">{row.description}</p>
               </Link>
+            ))}
+            {!hasAnyWaiting && (
+              <p className="rounded-lg border border-surface-border bg-surface-deep p-3 text-xs text-text-secondary-strong">
+                Nothing waiting right now.
+              </p>
             )}
           </div>
+
+          {hasAnyFinished && (
+            <>
+              <p className="mt-5 text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
+                Finished
+              </p>
+              <div className="mt-2 space-y-2" data-testid="label-inbox-finished">
+                {finishedBatches.map(renderBatchButton)}
+                {hasFinishedSearches && renderSearchesRow()}
+              </div>
+            </>
+          )}
 
           {(() => {
             const remainingCount = selectedBatchMeta
@@ -602,7 +676,7 @@ function UnifiedLabelSession() {
     const correctChoice = exChoices.find((c) => c.value === ex.correct_answer);
 
     return (
-      <Shell showAdminFooterLinks={showAdminFooterLinks}>
+      <Shell>
         <div className="mb-3 flex items-center justify-between text-xs text-text-secondary-strong">
           <span>
             Practice {exampleIdx + 1} of {batchDetail.examples.length}
@@ -676,7 +750,7 @@ function UnifiedLabelSession() {
     const item = batchDetail.items[itemIdx];
     if (!item) {
       return (
-        <Shell showAdminFooterLinks={showAdminFooterLinks}>
+        <Shell>
           <p className="text-sm text-text-secondary-strong">Loading summary…</p>
         </Shell>
       );
@@ -686,7 +760,7 @@ function UnifiedLabelSession() {
     const progressPct = Math.round(((itemIdx + 1) / Math.max(1, total)) * 100);
 
     return (
-      <Shell showAdminFooterLinks={showAdminFooterLinks}>
+      <Shell>
         <div className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-text-secondary-strong">
           <span>
             {grader} · Card {itemIdx + 1} of {total}
@@ -768,7 +842,7 @@ function UnifiedLabelSession() {
   }
 
   return (
-    <Shell showAdminFooterLinks={showAdminFooterLinks}>
+    <Shell>
       <div className="rounded-xl border border-surface-border bg-surface-card p-5 shadow-sm">
         <p className="text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
           Finished
@@ -924,11 +998,9 @@ function ChoiceButton({
 
 function Shell({
   children,
-  showAdminFooterLinks = false,
   showOwnerResultsLink = false,
 }: {
   children: React.ReactNode;
-  showAdminFooterLinks?: boolean;
   showOwnerResultsLink?: boolean;
 }) {
   return (
@@ -945,21 +1017,6 @@ function Shell({
           </div>
         )}
         {children}
-        {showAdminFooterLinks && (
-          <p className="mt-6 text-center text-xs text-text-muted">
-            <Link href="/grade" className="hover:underline">
-              Morning card grade
-            </Link>
-            {" · "}
-            <Link href="/grade/pair" className="hover:underline">
-              Side-by-side pair
-            </Link>
-            {" · "}
-            <Link href="/grade/groupings" className="hover:underline">
-              Groupings
-            </Link>
-          </p>
-        )}
       </div>
     </div>
   );

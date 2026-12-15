@@ -164,7 +164,7 @@ describe("/grade/label owner-graded batch with no practice (#15676 Call 369)", (
     expect(container.textContent).toContain("One card at a time.");
     expect(container.textContent).not.toContain("Five examples");
     expect(container.textContent).not.toContain("practice examples");
-    expect(container.textContent).toContain("2 cards");
+    expect(container.textContent).toContain("2 left");
     expect(container.textContent).not.toContain("0 examples");
 
     const buttons = Array.from(container.querySelectorAll("button"));
@@ -262,7 +262,7 @@ describe("/grade/label owner-graded batch with no practice (#15676 Call 369)", (
     await flushEffects();
 
     expect(container.textContent).toContain("One card at a time. 2 examples first.");
-    expect(container.textContent).toContain("2 examples · 4 cards");
+    expect(container.textContent).toContain("4 left");
     const buttons = Array.from(container.querySelectorAll("button"));
     const startPracticeBtn = buttons.find((b) =>
       b.textContent?.includes("Start 2 practice examples"),
