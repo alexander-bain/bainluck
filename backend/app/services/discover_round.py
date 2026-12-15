@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 from uuid import uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -33,7 +35,6 @@ from app.utils.gold_label_store import (
 )
 from app.utils.graded_card import drift_outcome
 from app.utils.labeling_queue import review_key_for_feed_item
-from app.utils.ranking_slate_capture import read_served_discover_deck
 from app.utils.reviewer_tier import gold_filter
 
 # A short-lived copy of IDs only. The existing judgment rows are authoritative.
@@ -85,7 +86,7 @@ async def _hidden_ids(db: AsyncSession) -> set[int]:
             if isinstance(ids, list) and all(type(i) is int and i > 0 for i in ids):
                 return set(ids)
         except (TypeError, ValueError):
-            pass
+            return await _stored_hides(db)
     if not result.is_miss:
         return await _stored_hides(db)
     marker = json.dumps(uuid4().hex)
@@ -131,9 +132,18 @@ async def apply_owner_hides(db: AsyncSession, payload: dict) -> dict:
     return {**payload, "items": items}
 
 
-async def history(db: AsyncSession, reviewer: str) -> History:
+@dataclass(frozen=True)
+class Owner:
+    uid: int
+    reviewer: str
+    legacy_reviewers: frozenset[str]
+
+
+Renderer = Callable[..., dict[str, Any]]
+
+
+async def history(db: AsyncSession, owner: Owner) -> History:
     """Keep old web and native votes together, including untagged legacy rows."""
-    from app.routes.admin_judgments import _UNATTRIBUTED_REVIEWERS
 
     j = RankingJudgment
     m = FuturesMarket
@@ -157,7 +167,7 @@ async def history(db: AsyncSession, reviewer: str) -> History:
             j.surface.in_(SURFACES),
             j.label.in_(GOLD_LABELS),
             gold_filter(),
-            or_(j.reviewer == reviewer, j.reviewer.in_(_UNATTRIBUTED_REVIEWERS)),
+            j.reviewer.in_(owner.legacy_reviewers | {owner.reviewer}),
         )
     )
     prior = History()
@@ -210,10 +220,8 @@ async def _markets(db: AsyncSession, ids: list[int]) -> dict[int, FuturesMarket]
     return {row.id: row for row in (await db.scalars(query)).all()}
 
 
-def _candidate(market: FuturesMarket, rank: int) -> Candidate:
-    from app.routes.admin_judgments import _serialize_labeling_candidate
-
-    card = _serialize_labeling_candidate(market, rank=rank, stratum=GATE)
+def _candidate(market: FuturesMarket, rank: int, render: Renderer) -> Candidate:
+    card = render(market, rank=rank, stratum=GATE)
     # Only the feed position is known at write time. Do not record the
     # sampler's placeholder score or infer a draw reason from a later rank.
     card.pop("score", None)
@@ -242,10 +250,9 @@ def _candidate(market: FuturesMarket, rank: int) -> Candidate:
     return Candidate(card, keys)
 
 
-async def draw(db: AsyncSession, reviewer: str) -> dict[str, Any]:
-    # Use the feed's full page limit. The nightly snapshot's smaller cap would
-    # exclude the tail of the deck from the random draw.
-    deck = await read_served_discover_deck(db, limit=5000)
+async def draw(
+    db: AsyncSession, owner: Owner, deck: dict, render: Renderer
+) -> dict[str, Any]:
     if (
         not isinstance(deck, dict)
         or deck.get("build_quality", "complete") != "complete"
@@ -253,7 +260,7 @@ async def draw(db: AsyncSession, reviewer: str) -> dict[str, Any]:
         or deck.get("has_more")
     ):
         raise HTTPException(503, "Could not check the full Discover list. Try again.")
-    prior = await history(db, reviewer)
+    prior = await history(db, owner)
     positions: dict[int, int] = {}
     for rank, item in enumerate(deck["items"], 1):
         if not isinstance(item, dict) or not isinstance(item.get("data"), dict):
@@ -268,7 +275,7 @@ async def draw(db: AsyncSession, reviewer: str) -> dict[str, Any]:
             positions.setdefault(key[1], rank)
     markets = await _markets(db, list(positions))
     candidates = [
-        _candidate(markets[mid], rank)
+        _candidate(markets[mid], rank, render)
         for mid, rank in positions.items()
         if mid in markets
     ]
@@ -283,7 +290,8 @@ async def _serialize_writes(db: AsyncSession, uid: int) -> None:
 
 async def save(
     db: AsyncSession,
-    owner: tuple[int, str],
+    owner: Owner,
+    render: Renderer,
     *,
     market_id: int,
     card_fingerprint: str,
@@ -291,23 +299,22 @@ async def save(
     label: str,
     reason_tags: list[str],
 ) -> dict[str, Any]:
-    uid, reviewer = owner
-    await _serialize_writes(db, uid)
+    await _serialize_writes(db, owner.uid)
     market = (await _markets(db, [market_id])).get(market_id)
     if market is None:
         raise HTTPException(409, "This card is no longer available.")
-    offered = _candidate(market, rank_seen)
+    offered = _candidate(market, rank_seen, render)
     card = offered.card
     gate = drift_outcome(card_fingerprint, card["card_fingerprint"])
     if gate["status"] != "bound" or not readable(card):
         raise HTTPException(409, "This card changed. No answer was stored.")
-    prior = await history(db, reviewer)
+    prior = await history(db, owner)
     if not prior.seen.isdisjoint(offered.keys):
         raise HTTPException(409, "You already reviewed this story.")
     row = gold_label_row(
         label=label,
         surface="discover",
-        reviewer=reviewer,
+        reviewer=owner.reviewer,
         market_id=market_id,
         market_name=card["name"],
         rank_seen=rank_seen,
@@ -340,18 +347,15 @@ async def save(
     return result
 
 
-async def undo(
-    db: AsyncSession, owner: tuple[int, str], judgment_id: int
-) -> dict[str, Any]:
-    uid, reviewer = owner
-    await _serialize_writes(db, uid)
+async def undo(db: AsyncSession, owner: Owner, judgment_id: int) -> dict[str, Any]:
+    await _serialize_writes(db, owner.uid)
     j = RankingJudgment
     row = await db.scalar(
         select(j)
         .where(
             j.id == judgment_id,
             j.surface == "discover",
-            j.reviewer == reviewer,
+            j.reviewer == owner.reviewer,
             j.label_metadata["drift_gate"]["surface"].astext == GATE,
             gold_filter(),
         )
@@ -362,6 +366,6 @@ async def undo(
     label = row.label
     await db.delete(row)
     await db.flush()
-    prior = await history(db, reviewer)
+    prior = await history(db, owner)
     await _commit(db, label)
     return {"status": "deleted", "id": judgment_id, "label": label, **prior.counts()}

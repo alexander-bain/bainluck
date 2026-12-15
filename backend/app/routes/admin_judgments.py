@@ -27,6 +27,7 @@ from app.routes.admin_utils import (
 )
 from app.services import discover_round as rounds
 from app.services import get_db, get_db_rw
+from app.utils.ranking_slate_capture import read_served_discover_deck
 from app.utils.card_integrity import display_scale, field_coherence, is_unlabelable
 from app.utils.sport_keys import NON_SPORT_LLM_CATEGORIES
 from app.utils.discover_reason_tags import canonical_reason_tags
@@ -1080,7 +1081,7 @@ class DiscoverVote(BaseModel):
     ] = Field(default_factory=list, max_length=6)
 
 
-def _discover_owner(request: Request, response: Response) -> tuple[int, str]:
+def _discover_owner(request: Request, response: Response) -> rounds.Owner:
     from app.routes.admin_utils import require_owner_account
     from app.services.cu_label_search_local import catalog
 
@@ -1089,40 +1090,42 @@ def _discover_owner(request: Request, response: Response) -> tuple[int, str]:
     if not owner[1] or catalog(request) is not None:
         raise HTTPException(403, "A signed-in owner account is required.")
     response.headers["Cache-Control"] = "private, no-store"
-    return owner
+    return rounds.Owner(*owner, frozenset(_UNATTRIBUTED_REVIEWERS))
 
 
 @router.get("/discover-round")
 async def discover_round(
-    owner: tuple[int, str] = Depends(_discover_owner),
+    owner: rounds.Owner = Depends(_discover_owner),
     db: AsyncSession = Depends(get_db),
 ):
-    return await rounds.draw(db, owner[1])
+    # Use the full page limit so the random draw can reach the tail of the deck.
+    deck = await read_served_discover_deck(db, limit=5000)
+    return await rounds.draw(db, owner, deck, _serialize_labeling_candidate)
 
 
 @router.get("/discover-round/counts")
 async def discover_counts(
-    owner: tuple[int, str] = Depends(_discover_owner),
+    owner: rounds.Owner = Depends(_discover_owner),
     db: AsyncSession = Depends(get_db),
 ):
-    return (await rounds.history(db, owner[1])).counts()
+    return (await rounds.history(db, owner)).counts()
 
 
 @router.post("/discover-round")
 async def save_discover_vote(
     vote: DiscoverVote,
-    owner: tuple[int, str] = Depends(_discover_owner),
+    owner: rounds.Owner = Depends(_discover_owner),
     db: AsyncSession = Depends(get_db_rw),
 ):
     if vote.label != "bad" and vote.reason_tags:
         raise HTTPException(422, "Only Bad takes reasons.")
-    return await rounds.save(db, owner, **vote.model_dump())
+    return await rounds.save(db, owner, _serialize_labeling_candidate, **vote.model_dump())
 
 
 @router.delete("/discover-round/{judgment_id}")
 async def undo_discover_vote(
     judgment_id: int,
-    owner: tuple[int, str] = Depends(_discover_owner),
+    owner: rounds.Owner = Depends(_discover_owner),
     db: AsyncSession = Depends(get_db_rw),
 ):
     return await rounds.undo(db, owner, judgment_id)

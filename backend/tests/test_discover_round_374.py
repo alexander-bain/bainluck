@@ -114,7 +114,9 @@ async def test_prior_event_is_typed_and_old_story_and_current_group_both_count()
         55,
     )
     db = SimpleNamespace(execute=AsyncMock(return_value=[event, changed]))
-    prior = await service.history(db, "reviewer@example.invalid")
+    prior = await service.history(
+        db, service.Owner(9, "reviewer@example.invalid", frozenset())
+    )
     assert prior.counts() == {
         "total": 2,
         "held_back": int(held_back("event:41")) + int(held_back("futures:3")),
@@ -226,7 +228,7 @@ def client(monkeypatch, cache):
         ]
     }
     monkeypatch.setattr(
-        service, "read_served_discover_deck", AsyncMock(return_value=deck)
+        route, "read_served_discover_deck", AsyncMock(return_value=deck)
     )
     monkeypatch.setattr(service, "_markets", AsyncMock(return_value={m.id: m}))
     monkeypatch.setattr(service, "history", AsyncMock(side_effect=lambda *_: History()))
@@ -269,7 +271,7 @@ def test_only_owner_can_read_change_or_hide(client, role):
     ):
         assert response.status_code == 403
     assert not added
-    service.read_served_discover_deck.assert_not_awaited()
+    route.read_served_discover_deck.assert_not_awaited()
 
 
 @pytest.mark.parametrize("label", ["love", "fine", "bad", "kill"])
@@ -340,15 +342,15 @@ def test_changed_or_already_judged_cards_never_store_a_vote(client):
 @pytest.mark.parametrize("problem", [{"has_more": True}, {"build_quality": "degraded"}])
 def test_never_draw_from_a_partial_page(client, problem):
     c, _, added, db = client
-    service.read_served_discover_deck.return_value.update(problem)
+    route.read_served_discover_deck.return_value.update(problem)
     assert c.get(ROOT).status_code == 503
-    service.read_served_discover_deck.assert_awaited_once_with(db, limit=5000)
+    route.read_served_discover_deck.assert_awaited_once_with(db, limit=5000)
     assert not added
 
 
 def test_keeps_positions_around_missing_malformed_and_duplicate_items(client):
     c, _, _, _ = client
-    items = service.read_served_discover_deck.return_value["items"]
+    items = route.read_served_discover_deck.return_value["items"]
     items[:0] = [
         None,
         {"type": "futures", "data": "bad"},
