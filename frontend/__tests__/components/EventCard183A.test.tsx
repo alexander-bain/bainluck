@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import EventCard183A, {
   alignPregameReasonTeamNames,
   buildUnifiedCardFromEvent,
+  buildUnifiedCardFromFeed,
   extractPregameProjectedPair,
   formatGameCardProjection,
   formatLivePregameSummary,
@@ -15,7 +16,7 @@ import EventCard183A, {
 } from "@/components/EventCard183A";
 import { PIN_PATH } from "@/components/PinButton";
 import { cleanDiscoverGameReason, isWebGameCard183AEnabled } from "@/lib/gameCard183AFlag";
-import type { Event } from "@/lib/types";
+import type { Event, FeedEventData, FeedItem } from "@/lib/types";
 
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }
@@ -696,12 +697,22 @@ describe("EventCard183A unified web game card (#12616, Rulings 199, 200-B, 201)"
       projected_away: null,
     };
 
-    for (const [sport, sportName] of [
-      ["americanfootball_nfl", "NFL"],
-      ["basketball_nba", "NBA"],
-      ["soccer_epl", "EPL"],
+    for (const [sport, sportName, sources] of [
+      ["americanfootball_nfl", "NFL", undefined],
+      ["basketball_nba", "NBA", undefined],
+      ["soccer_epl", "EPL", { betting: 0.58, betting_book_count: 4 }],
     ] as const) {
-      render(<EventCard183A card={{ ...missingBase, sport, sport_name: sportName }} surface="standard" />);
+      render(
+        <EventCard183A
+          card={{
+            ...missingBase,
+            sport,
+            sport_name: sportName,
+            win_probability_sources: sources,
+          }}
+          surface="standard"
+        />,
+      );
       expect(byTestId("col-header-proj")?.textContent).toBe("Proj.");
       expect(byTestId("proj-score-away")?.textContent).toBe("—");
       expect(byTestId("proj-score-home")?.textContent).toBe("—");
@@ -732,11 +743,104 @@ describe("EventCard183A unified web game card (#12616, Rulings 199, 200-B, 201)"
       { sport: "mma_mixed_martial_arts", sport_name: "UFC" },
       { sport: "boxing_boxing", sport_name: "Boxing" },
       { sport: "golf_pga_championship", sport_name: "PGA" },
+      { sport: "basketball_ncaab", sport_name: "NCAAB", win_probability_sources: { polymarket: 0.61 } },
+      { sport: "basketball_other", sport_name: "EuroLeague", win_probability_sources: { polymarket: 0.55 } },
+      { sport: "soccer_epl", sport_name: "EPL", win_probability_sources: { polymarket: 0.52, betting_book_count: 0 } },
     ]) {
       render(<EventCard183A card={{ ...missingBase, ...patch }} surface="standard" />);
       expect(byTestId("col-header-proj")).toBeNull();
       expect(byTestId("proj-score-away")).toBeNull();
       expect(byTestId("proj-score-home")).toBeNull();
     }
+  });
+
+  it("Call 386 (#15829) — pins card builders across sportsbook-priced, PM-only, basketball_other, empty NBA, and sportsbook-priced soccer", () => {
+    const baseEventInput = {
+      id: 99100,
+      external_id: "call386-card",
+      sport: "basketball_ncaab",
+      sport_name: "NCAAB",
+      away_team: "Away State",
+      home_team: "Home Tech",
+      commence_time: "2026-11-16T22:00:00Z",
+      status: "scheduled",
+      home_score: null,
+      away_score: null,
+      current_odds: {
+        home_probability: 0.62,
+        away_probability: 0.38,
+        home_rendered_percent: 62,
+        away_rendered_percent: 38,
+      },
+      bookmaker_odds: [],
+    } as unknown as Event;
+
+    // 1. Sportsbook-priced non-NBA/NFL -> shows dash via event builder & feed builder
+    const pricedCard = buildUnifiedCardFromEvent({
+      ...baseEventInput,
+      win_probability_sources: {
+        betting: { value: 0.62, display_name: "Sportsbooks", type: "betting", color: "#000" },
+        betting_book_count: { value: 5, display_name: "betting_book_count", type: "model", color: "#000" },
+      },
+    });
+    expect(pricedCard.has_sportsbook_pricing).toBe(true);
+    render(<EventCard183A card={pricedCard} surface="standard" />);
+    expect(byTestId("col-header-proj")?.textContent).toBe("Proj.");
+    expect(byTestId("proj-score-away")?.textContent).toBe("—");
+    expect(byTestId("proj-score-home")?.textContent).toBe("—");
+
+    // 2. Prediction market only -> no Proj. column
+    const pmOnlyFeedData = {
+      ...baseEventInput,
+      win_probability_sources: { polymarket: 0.62, betting_book_count: 0 },
+    } as unknown as FeedEventData;
+    const pmCard = buildUnifiedCardFromFeed(
+      { id: "game:99100", item_type: "game", data: pmOnlyFeedData } as unknown as FeedItem,
+      pmOnlyFeedData,
+    );
+    expect(pmCard.has_sportsbook_pricing).toBe(false);
+    render(<EventCard183A card={pmCard} surface="discover" />);
+    expect(byTestId("col-header-proj")).toBeNull();
+    expect(byTestId("proj-score-away")).toBeNull();
+
+    // 3. basketball_other -> no Proj. column
+    const otherBasketCard = buildUnifiedCardFromEvent({
+      ...baseEventInput,
+      sport: "basketball_other",
+      sport_name: "Basketball",
+      win_probability_sources: { kalshi: { value: 0.58, display_name: "Kalshi", type: "prediction_market", color: "#000" } },
+    });
+    render(<EventCard183A card={otherBasketCard} surface="standard" />);
+    expect(byTestId("col-header-proj")).toBeNull();
+    expect(byTestId("proj-score-away")).toBeNull();
+
+    // 4. NBA with no source yet -> shows dash under SCHEDULED_FULL_MARKET_SPORTS
+    const nbaNoSourceCard = buildUnifiedCardFromEvent({
+      ...baseEventInput,
+      sport: "basketball_nba",
+      sport_name: "NBA",
+      win_probability_sources: {},
+    });
+    render(<EventCard183A card={nbaNoSourceCard} surface="standard" />);
+    expect(byTestId("col-header-proj")?.textContent).toBe("Proj.");
+    expect(byTestId("proj-score-away")?.textContent).toBe("—");
+    expect(byTestId("proj-score-home")?.textContent).toBe("—");
+
+    // 5. Soccer priced by sportsbook -> shows dash
+    const soccerPricedFeed = {
+      ...baseEventInput,
+      sport: "soccer_epl",
+      sport_name: "EPL",
+      win_probability_sources: { betting_book_count: 3, kalshi: 0.52 },
+    } as unknown as FeedEventData;
+    const soccerPricedCard = buildUnifiedCardFromFeed(
+      { id: "game:99101", item_type: "game", data: soccerPricedFeed } as unknown as FeedItem,
+      soccerPricedFeed,
+    );
+    expect(soccerPricedCard.has_sportsbook_pricing).toBe(true);
+    render(<EventCard183A card={soccerPricedCard} surface="discover" />);
+    expect(byTestId("col-header-proj")?.textContent).toBe("Proj.");
+    expect(byTestId("proj-score-away")?.textContent).toBe("—");
+    expect(byTestId("proj-score-home")?.textContent).toBe("—");
   });
 });

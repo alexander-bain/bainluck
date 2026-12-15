@@ -24,6 +24,10 @@
  */
 
 import { sportVocab } from "@/lib/marketMapUtils";
+import {
+  readSourceValue,
+  type WinProbabilitySources,
+} from "@/lib/probabilityEvidence";
 import { sportsbookProjectionDrawable } from "@/lib/scoreDifferentialHeading";
 
 export interface ProjectedScorePair {
@@ -204,6 +208,48 @@ export function projectsPreGameFinalScore(
     sportsbookProjectionDrawable(sportKey ?? undefined) &&
     projectedFinalFormat(sportKey) !== null
   );
+}
+
+/**
+ * Call 386 (#15829) — the leagues (`SCHEDULED_FULL_MARKET_SPORTS`) for which
+ * the server polls spread and total every hour at any range.
+ */
+export const SCHEDULED_FULL_MARKET_SPORTS_CALL386: ReadonlySet<string> = new Set([
+  "americanfootball_nfl",
+  "basketball_nba",
+]);
+
+/**
+ * True when `win_probability_sources` shows sportsbook pricing (`betting`
+ * entry or `betting_book_count > 0`) in either decorated or bare-number form.
+ */
+export function hasSportsbookPricingForMissingProj(
+  sources: WinProbabilitySources,
+): boolean {
+  if (!sources || typeof sources !== "object") return false;
+  if (readSourceValue(sources.betting) !== null) return true;
+  const bookCount = readSourceValue(sources.betting_book_count);
+  return bookCount !== null && bookCount > 0;
+}
+
+/**
+ * Call 386 (#15829) — narrows Ruling 815: A so the pregame missing-Proj. dash
+ * and game-page sentence only appear when the sport projects a final AND either
+ * a sportsbook prices the game (`betting` entry or `betting_book_count > 0`)
+ * or the league is in `SCHEDULED_FULL_MARKET_SPORTS`.
+ */
+export function showsMissingPreGameProjDash(
+  sportKey: string | null | undefined,
+  opts?: {
+    winProbabilitySources?: WinProbabilitySources;
+    hasSportsbookPricing?: boolean;
+  },
+): boolean {
+  if (!projectsPreGameFinalScore(sportKey)) return false;
+  const normalized = (sportKey ?? "").trim().toLowerCase();
+  if (SCHEDULED_FULL_MARKET_SPORTS_CALL386.has(normalized)) return true;
+  if (opts?.hasSportsbookPricing === true) return true;
+  return hasSportsbookPricingForMissingProj(opts?.winProbabilitySources);
 }
 
 /**

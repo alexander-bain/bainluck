@@ -36,7 +36,7 @@ import { sportVocab } from "@/lib/marketMapUtils";
 import {
   projectedFinalFormat,
   projectedPairConflictsWithChance,
-  projectsPreGameFinalScore,
+  showsMissingPreGameProjDash,
   type ProjectedChancePair,
 } from "@/lib/projectedFinalPair";
 import {
@@ -62,8 +62,10 @@ import {
   HEADLINE_STYLE_199,
   NO_PROBABILITY_YET_250A,
   NO_PROJECTED_FINAL_YET_815A,
+  NO_PROJECTED_FINAL_YET_SOCCER_CALL386,
   NO_RECENT_PROBABILITY_250A,
   isUnavailableProbabilityCellText250A,
+  noProjectedFinalNotice815A,
   resolveWithheldAwayCellLabel250A,
   type HeadlineBottomBar199,
   type HeadlineColumnRole199,
@@ -80,8 +82,10 @@ export {
   HEADLINE_STYLE_199,
   NO_PROBABILITY_YET_250A,
   NO_PROJECTED_FINAL_YET_815A,
+  NO_PROJECTED_FINAL_YET_SOCCER_CALL386,
   NO_RECENT_PROBABILITY_250A,
   isUnavailableProbabilityCellText250A,
+  noProjectedFinalNotice815A,
   resolveWithheldAwayCellLabel250A,
   type HeadlineBottomBar199,
   type HeadlineColumnRole199,
@@ -1054,7 +1058,9 @@ export function resolveEventPageHeadline199(
           !isStoppedBeforePlay &&
           !projectedWithheldByConflict &&
           (!awayProjCell || !homeProjCell) &&
-          projectsPreGameFinalScore(event.sport);
+          showsMissingPreGameProjDash(event.sport, {
+            winProbabilitySources: event.win_probability_sources,
+          });
         if (showPreGameMissingProj) {
           awayProjCell = "—";
           homeProjCell = "—";
@@ -1127,7 +1133,9 @@ export function resolveEventPageHeadline199(
             awayShare: snap.openShares.away,
           },
           livePregameSummary: null,
-          projectedMissingNotice: showPreGameMissingProj ? NO_PROJECTED_FINAL_YET_815A : null,
+          projectedMissingNotice: showPreGameMissingProj
+            ? noProjectedFinalNotice815A(event.sport)
+            : null,
           colors,
         };
       }
@@ -1176,7 +1184,9 @@ export function resolveEventPageHeadline199(
       !isStoppedBeforePlay &&
       !projectedWithheldByConflict &&
       (!awayProjCell || !homeProjCell) &&
-      projectsPreGameFinalScore(event.sport);
+      showsMissingPreGameProjDash(event.sport, {
+        winProbabilitySources: event.win_probability_sources,
+      });
     if (showPreGameMissingProj) {
       awayProjCell = "—";
       homeProjCell = "—";
@@ -1226,7 +1236,9 @@ export function resolveEventPageHeadline199(
       rows,
       bottomBar,
       livePregameSummary: null,
-      projectedMissingNotice: showPreGameMissingProj ? NO_PROJECTED_FINAL_YET_815A : null,
+      projectedMissingNotice: showPreGameMissingProj
+        ? noProjectedFinalNotice815A(event.sport)
+        : null,
       colors,
     };
   }
