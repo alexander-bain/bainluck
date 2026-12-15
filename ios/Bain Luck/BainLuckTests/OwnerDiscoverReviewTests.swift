@@ -170,6 +170,23 @@ final class OwnerDiscoverReviewTests: XCTestCase {
         }
     }
 
+    func testConflictCoversPreviouslyReviewedAndUnavailableStoriesWithoutEchoingServerText() async throws {
+        let packet = try round([card(3)])
+        for detail in ["This card changed.", "This card is no longer available.", "You already reviewed this story."] {
+            let model = OwnerDiscoverReview(draw: { packet }, write: { _ in
+                throw APIError.httpError(statusCode: 409, body: detail)
+            })
+            await model.start(owner: true)
+            await model.answer(.love, marketId: 3, owner: true)
+            let message = try XCTUnwrap(model.error)
+            XCTAssertTrue(message.contains("changed or closed"))
+            XCTAssertTrue(message.contains("already reviewed this story"))
+            XCTAssertTrue(message.contains("No new answer was saved"))
+            XCTAssertEqual(model.answered, 0)
+            XCTAssertNil(model.current)
+        }
+    }
+
     func testUnconfirmedUndoDoesNotRewindOrAllowAnotherVote() async throws {
         let packet = try round([card(3)])
         let model = OwnerDiscoverReview(draw: { packet }, readCounts: { throw URLError(.notConnectedToInternet) },

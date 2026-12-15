@@ -84,7 +84,10 @@ final class OwnerDiscoverReview: ObservableObject {
             counts = saved.counts
             notice = label == .kill ? "Hidden from everyone" : "Saved for the Discover ranker."
         } catch APIError.httpError(statusCode: 409, _) {
-            if currentSession { self.error = "This card changed. Nothing was saved. Start a new round for fresh cards." }
+            if currentSession {
+                self.error = "No new answer was saved. The card may have changed or closed, "
+                    + "or you may have already reviewed this story. Start a new round."
+            }
         } catch {
             await uncertain("Couldn’t confirm that answer. Only confirmed answers are counted here.")
         }
