@@ -513,6 +513,10 @@ def game_cards_env(monkeypatch):
 
     monkeypatch.setattr("app.services.database.async_session_maker", _SessionMaker())
 
+    from tests.test_daily_real_card_label_set_14562 import _install_empty_label_store
+
+    _install_empty_label_store(monkeypatch)
+
     async def _override_db():
         with SessionLocal() as s:
             yield _AsyncSessionAdapter(s)
@@ -599,7 +603,8 @@ async def test_game_cards_batch_never_includes_unended_days_and_draws_cards_whol
     assert [c["hint"] for c in spec["choices"]] == [
         "Good as it is.",
         "Good subject, wrong words. Say what to change in the note.",
-        "Not worth fixing.",
+        "Nothing wrong with it, but not interesting.",
+        "Wrong or broken. Not worth fixing.",
     ]
 
     side_card = by_key["daily:2025-11-14:e1"]["card"]

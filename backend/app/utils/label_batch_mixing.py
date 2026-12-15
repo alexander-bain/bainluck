@@ -46,7 +46,10 @@ def _interleave_spread_indices(total_slots: int, check_count: int) -> list[int]:
 
 
 MIN_MARKET_REPEAT_DISTANCE = 13
-_MARKET_NUM_RE = re.compile(r"\d{5,}")
+_STRUCTURED_MARKET_ITEM_KEY_RE = re.compile(
+    r"^(?:outside:)?(?:claim|triage|compare|futures|market):(\d+)(?:$|:)"
+)
+_BUNDLE_MARKET_IDS_RE = re.compile(r"^bundle:(?:[^:]+:)+(\d+(?:-\d+)*)$")
 
 
 def extract_item_market_keys(item: Mapping[str, Any]) -> set[str]:
@@ -77,18 +80,22 @@ def extract_item_market_keys(item: Mapping[str, Any]) -> set[str]:
 
     item_key = str(item.get("item_key") or "").strip()
     if item_key:
-        for num in _MARKET_NUM_RE.findall(item_key):
-            keys.add(f"mid:{num}")
         if item_key.startswith("rodeo:srv-"):
             srv_id = item_key[len("rodeo:srv-") :].split(":", 1)[0]
             if srv_id:
                 keys.add(f"rodeo_srv:{srv_id}")
+        elif not any(k.startswith(("mid:", "rodeo_srv:")) for k in keys):
+            m_key = _STRUCTURED_MARKET_ITEM_KEY_RE.match(item_key)
+            if m_key:
+                keys.add(f"mid:{m_key.group(1)}")
+            else:
+                m_bundle = _BUNDLE_MARKET_IDS_RE.match(item_key)
+                if m_bundle:
+                    for mid_str in m_bundle.group(1).split("-"):
+                        keys.add(f"mid:{mid_str}")
 
     card = item.get("card")
-    if isinstance(card, Mapping):
-        footer = " ".join(str(card.get("footer_note") or "").split()).strip().lower()
-        if footer and not footer.startswith("card srv-"):
-            keys.add(f"footer:{footer}")
+    if isinstance(card, Mapping) and not keys:
         title = " ".join(str(card.get("title") or "").split()).strip().lower()
         if len(title) >= 12:
             keys.add(f"title:{title}")
@@ -379,7 +386,7 @@ def evaluate_single_check_answer(
         caught = ans not in alarm_set
         line = (
             "This card was fine, and you kept it."
-            if caught
+            if caught and ans == "keep"
             else "This card was fine."
         )
 

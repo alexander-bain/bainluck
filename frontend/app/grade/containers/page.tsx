@@ -13,6 +13,7 @@ import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import ContainerGradeAnswerPanel, {
   useScrollTopOnCardChange,
 } from "@/components/ranking/ContainerGradeAnswerPanel";
+import GradeUsedForNotice from "@/components/ranking/GradeUsedForNotice";
 import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import containersDeckRaw from "@/data/containers_blind_20_deck_2026_11_23.json";
 import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
@@ -284,6 +285,7 @@ function ContainersDeckSession() {
             >
               {copiedSha ? "Copied SHA-256" : "Copy SHA-256"}
             </button>
+            <GradeUsedForNotice surface="containers" />
           </section>
         )}
 

@@ -179,8 +179,9 @@ def test_unified_batches_satisfy_506a_five_examples_three_question_kinds_and_cle
     assert set(LABEL_SURFACES) == {spec["surface"] for spec in UNIFIED_LABEL_BATCHES.values()}
 
     for batch_id, spec in UNIFIED_LABEL_BATCHES.items():
-        # 4 choices for Rodeo keep_fix_drop (Call 373 / 810: B); 3 for other batches here.
-        expected_choices = 4 if batch_id.startswith("label-rodeo-pair-") else 3
+        # 4 choices (Keep/Fix/Dull/Drop) for keep_fix_drop per Call 373 (810: B); 3 otherwise.
+        # Discover batches have 5 worked examples; owner-graded Rodeo has none (Call 369).
+        expected_choices = 4 if spec["question_kind"] == "keep_fix_drop" else 3
         assert len(spec["choices"]) == expected_choices
         if batch_id.startswith("label-rodeo-pair-"):
             assert spec["examples"] == []
@@ -933,3 +934,59 @@ def test_call379_item1_matches_all_49_shared_cases() -> None:
         assert got is row["no_words"], (
             f"Call 379 case mismatch for {row['subject']!r}: expected {row['no_words']}, got {got}"
         )
+
+
+def test_distinct_markets_sharing_footer_title_or_key_digits_are_never_dropped() -> None:
+    """Fable/Checker (#14562): generic footers or 5-digit runs in unrelated keys never collide."""
+    from app.utils.label_batch_mixing import extract_item_market_keys, separate_market_repeats
+
+    two_distinct = [
+        {
+            "item_key": "batch12345:slotA",
+            "card": {
+                "title": "Fictional Cup Matchup",
+                "footer_note": "Standard official league settlement rules.",
+                "market_id": 71001,
+            },
+        },
+        {
+            "item_key": "group12345:slotB",
+            "card": {
+                "title": "Fictional Cup Matchup",
+                "footer_note": "Standard official league settlement rules.",
+                "market_id": 71002,
+            },
+        },
+    ]
+    assert extract_item_market_keys(two_distinct[0]) == {"mid:71001"}
+    assert extract_item_market_keys(two_distinct[1]) == {"mid:71002"}
+    assert len(separate_market_repeats(two_distinct, keep_first_fixed=False)) == 2
+
+    # Even without explicit market_id, unrelated 5-digit key numbers and shared footers stay distinct.
+    no_mid_two = [
+        {
+            "item_key": "group-54321-alpha",
+            "card": {
+                "title": "Harbor Falcons regular season wins",
+                "footer_note": "Official league rules.",
+            },
+        },
+        {
+            "item_key": "other-54321-beta",
+            "card": {
+                "title": "Metro Owls regular season wins",
+                "footer_note": "Official league rules.",
+            },
+        },
+    ]
+    assert extract_item_market_keys(no_mid_two[0]) != extract_item_market_keys(no_mid_two[1])
+    assert len(separate_market_repeats(no_mid_two, keep_first_fixed=False)) == 2
+
+    # Structured market keys without embedded card.market_id still link the same market.
+    same_structured = [
+        {"item_key": "futures:880001:v1", "card": {"title": "Northside rail first wording"}},
+        {"item_key": "futures:880001:v2", "card": {"title": "Northside rail alternate wording"}},
+    ]
+    assert extract_item_market_keys(same_structured[0]) == {"mid:880001"}
+    assert extract_item_market_keys(same_structured[1]) == {"mid:880001"}
+    assert len(separate_market_repeats(same_structured, keep_first_fixed=False)) == 1

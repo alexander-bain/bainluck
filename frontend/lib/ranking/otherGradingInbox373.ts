@@ -65,7 +65,7 @@ function allSettledWithinDeadline(
           if (s.value) rows.push(s.value);
         } else if (s.status === "pending") {
           failedCount += 1;
-        } else if (!isNotFoundError(s.reason)) {
+        } else if (!isNotReadyOrNotFoundError(s.reason)) {
           failedCount += 1;
         }
       }
@@ -104,8 +104,32 @@ interface ScreenGradesRow {
   grades?: Record<string, string>;
 }
 
-function isNotFoundError(err: unknown): boolean {
-  return err instanceof AdminApiError && err.status === 404;
+function isNotReadyOrNotFoundError(err: unknown): boolean {
+  return err instanceof AdminApiError && (err.status === 404 || err.status === 409);
+}
+
+function formatProgressRow({
+  id,
+  title,
+  description,
+  href,
+  remaining,
+}: {
+  id: string;
+  title: string;
+  description: string;
+  href: string;
+  remaining: number;
+}): OtherGradingRow {
+  const safeRemaining = Math.max(0, remaining);
+  return {
+    id,
+    title,
+    description,
+    href,
+    remaining: safeRemaining,
+    badge: safeRemaining === 0 ? "Done" : `${safeRemaining} left`,
+  };
 }
 
 interface JudgmentRowLike {
@@ -149,12 +173,16 @@ function tallyCountForGrader(tally: readonly TallyEntry[] | undefined, graderNam
   if (!Array.isArray(tally) || !graderName.trim()) return 0;
   const target = graderName.trim().toLowerCase();
   const entry = tally.find((t) => (t.grader || "").trim().toLowerCase() === target);
-  return entry && typeof entry.count === "number" ? entry.count : 0;
+  return entry && typeof entry.today === "number" ? entry.today : 0;
 }
 
 async function probeMorningRoutine(secret: string, graderName: string): Promise<OtherGradingRow | null> {
-  const raw = await adminFetchJSON<GradeDeck>("/api/admin/ranking/grade-deck", secret);
+  const raw = await adminFetchJSON<GradeDeck>("/api/admin/ranking/grade-deck", secret).catch((err) => {
+    if (isNotReadyOrNotFoundError(err)) return null;
+    throw err;
+  });
   if (!raw || !Array.isArray(raw.items)) return null;
+  if (!isCapturedTodayPt(raw.captured_at)) return null;
   const drawn = drawnOnly(raw);
   if (drawn.items.length === 0) return null;
   let done = typeof raw.already_graded === "number" ? raw.already_graded : 0;
@@ -166,29 +194,31 @@ async function probeMorningRoutine(secret: string, graderName: string): Promise<
       );
       done = tallyCountForGrader(g?.tally, graderName);
     } catch (err) {
-      if (!isNotFoundError(err)) throw err;
+      if (!isNotReadyOrNotFoundError(err)) throw err;
       done = 0;
     }
   }
   const remaining = Math.max(0, drawn.items.length - done);
-  if (remaining <= 0) return null;
-  return {
+  return formatProgressRow({
     id: "morning",
     title: "Morning card grade",
     description: "Discover's top ten cards",
     href: "/grade?morning=1",
     remaining,
-    badge: `${remaining} left`,
-  };
+  });
 }
 
 async function probePair(secret: string, graderName: string): Promise<OtherGradingRow | null> {
-  const deck = await adminFetchJSON<PairDeck>("/api/admin/ranking/pair", secret);
-  if (!deck || !Array.isArray(deck.left) || !Array.isArray(deck.right)) {
+  const deck = await adminFetchJSON<PairDeck>("/api/admin/ranking/pair", secret).catch((err) => {
+    if (isNotReadyOrNotFoundError(err)) return null;
+    throw err;
+  });
+  if (!deck) return null;
+  if (!Array.isArray(deck.left) || !Array.isArray(deck.right)) {
     throw new Error("Unexpected /api/admin/ranking/pair payload");
   }
   if (deck.left.length === 0 || deck.right.length === 0) return null;
-  if (deck.captured_at && !isCapturedTodayPt(deck.captured_at)) return null;
+  if (!isCapturedTodayPt(deck.captured_at)) return null;
   const picksRes = await adminFetchJSON<{ picks?: PairPickRow[] }>(
     `/api/admin/ranking/pair-picks?slate_id=${encodeURIComponent(deck.slate_id)}&days=7`,
     secret,
@@ -202,19 +232,20 @@ async function probePair(secret: string, graderName: string): Promise<OtherGradi
       p.pair === deck.pair &&
       (!targetGrader || (p.grader || "").trim().toLowerCase() === targetGrader),
   );
-  if (alreadyPicked) return null;
-  return {
+  return formatProgressRow({
     id: "pair",
     title: "Side-by-side pairs",
     description: "Pick the better morning first ten",
     href: "/grade/pair",
-    remaining: 1,
-    badge: "1 left",
-  };
+    remaining: alreadyPicked ? 0 : 1,
+  });
 }
 
 async function probeGroupings(secret: string, graderName: string): Promise<OtherGradingRow | null> {
-  const deck = await adminFetchJSON<GroupingGradeDeck>("/api/admin/ranking/grouping-deck", secret);
+  const deck = await adminFetchJSON<GroupingGradeDeck>("/api/admin/ranking/grouping-deck", secret).catch((err) => {
+    if (isNotReadyOrNotFoundError(err)) return null;
+    throw err;
+  });
   if (!deck || !Array.isArray(deck.items) || deck.items.length === 0) return null;
   let done = 0;
   if (deck.slate_id && graderName.trim()) {
@@ -225,55 +256,56 @@ async function probeGroupings(secret: string, graderName: string): Promise<Other
       );
       done = tallyCountForGrader(g?.tally, graderName);
     } catch (err) {
-      if (!isNotFoundError(err)) throw err;
+      if (!isNotReadyOrNotFoundError(err)) throw err;
       done = 0;
     }
   }
   const remaining = Math.max(0, deck.items.length - done);
-  if (remaining <= 0) return null;
-  return {
+  return formatProgressRow({
     id: "groupings",
     title: "Groupings",
     description: "Proposed cards beside best single member",
     href: "/grade/groupings",
     remaining,
-    badge: `${remaining} left`,
-  };
+  });
 }
 
-async function probeContainersV2(secret: string): Promise<OtherGradingRow | null> {
+async function probeContainersV2(secret: string, graderName: string): Promise<OtherGradingRow | null> {
   const [previewRes, judgmentsRaw] = await Promise.all([
     adminFetchJSON<{
       status?: string;
       deck_id?: string | null;
       pages?: KitContainerPageSpec[];
-    }>("/api/containers/preview/kit-pages", secret),
+    }>("/api/containers/preview/kit-pages", secret).catch((err) => {
+      if (isNotReadyOrNotFoundError(err)) return null;
+      throw err;
+    }),
     adminFetchJSON<unknown>(
       `/api/admin/ranking-judgments?surface=${CONTAINERS_V2_SURFACE}&limit=100`,
       secret,
     ).catch((err) => {
-      if (isNotFoundError(err)) return [];
+      if (isNotReadyOrNotFoundError(err)) return [];
       throw err;
     }),
   ]);
   const pages = Array.isArray(previewRes?.pages) ? previewRes.pages : [];
-  if (previewRes?.status !== "ready" && pages.length === 0) return null;
-  if (previewRes?.status === "not_built_yet" || pages.length === 0) return null;
+  if (!previewRes || (previewRes.status && previewRes.status !== "ready") || pages.length === 0) {
+    return null;
+  }
   const rows = extractJudgmentRows(judgmentsRaw) ?? [];
   const restored = restoreContainerV2Grades(rows as SavedContainerV2JudgmentRow[], {
     deckId: previewRes?.deck_id ?? null,
     pages,
+    reviewer: graderName.trim() || null,
   });
   const remaining = Math.max(0, pages.length - Object.keys(restored).length);
-  if (remaining <= 0) return null;
-  return {
+  return formatProgressRow({
     id: "containers-v2",
     title: "Containers v2",
     description: "Collection pages in the kit layout",
     href: "/grade/containers-v2",
     remaining,
-    badge: `${remaining} left`,
-  };
+  });
 }
 
 async function probeStaticBlindDeck({
@@ -297,6 +329,7 @@ async function probeStaticBlindDeck({
   secret: string;
   limit?: number;
 }): Promise<OtherGradingRow | null> {
+  if (total <= 0) return null;
   const raw = await adminFetchJSON<unknown>(
     `/api/admin/ranking-judgments?surface=${encodeURIComponent(surface)}&limit=${limit}`,
     secret,
@@ -313,18 +346,17 @@ async function probeStaticBlindDeck({
     }
   }
   const remaining = Math.max(0, total - gradedIds.size);
-  if (remaining <= 0) return null;
-  return {
+  return formatProgressRow({
     id,
     title,
     description,
     href,
     remaining,
-    badge: `${remaining} left`,
-  };
+  });
 }
 
 async function probeFormsDeck(secret: string): Promise<OtherGradingRow | null> {
+  if (FORMS_BLIND_TOTAL <= 0) return null;
   const raw = await adminFetchJSON<unknown>(
     `/api/admin/ranking-judgments?surface=grade_forms_deck&limit=20`,
     secret,
@@ -348,52 +380,63 @@ async function probeFormsDeck(secret: string): Promise<OtherGradingRow | null> {
     maxSorted = Math.max(maxSorted, ids.size);
   }
   const remaining = Math.max(0, FORMS_BLIND_TOTAL - maxSorted);
-  if (remaining <= 0) return null;
-  return {
+  return formatProgressRow({
     id: "forms",
     title: "Forms pile sort",
     description: "Visual forms pile sort",
     href: "/grade/forms",
     remaining,
-    badge: `${remaining} left`,
-  };
+  });
 }
 
-async function probeGameNuggets(secret: string): Promise<OtherGradingRow | null> {
+async function probeGameNuggets(secret: string, graderName: string): Promise<OtherGradingRow | null> {
+  const cleanGrader = graderName.trim();
+  const init = cleanGrader
+    ? { headers: { "X-Grader-Name": encodeURIComponent(cleanGrader) } }
+    : undefined;
   const deck = await adminFetchJSON<GameNuggetsDeckResponse>(
     "/api/admin/ranking/game-nuggets/deck?limit=20",
     secret,
-  );
+    init,
+  ).catch((err) => {
+    if (isNotReadyOrNotFoundError(err)) return null;
+    throw err;
+  });
   if (!deck || !Array.isArray(deck.games) || deck.games.length === 0) return null;
+  let totalCount = 0;
   let remaining = 0;
+  let hasUnknownCount = false;
   for (const g of deck.games) {
-    const count = typeof g.nugget_count === "number" ? g.nugget_count : 0;
-    const done = typeof g.graded_count === "number" ? g.graded_count : 0;
-    remaining += Math.max(0, count - done);
+    if (typeof g.nugget_count === "number") {
+      totalCount += g.nugget_count;
+      const done = typeof g.graded_count === "number" ? g.graded_count : 0;
+      remaining += Math.max(0, g.nugget_count - done);
+    } else {
+      hasUnknownCount = true;
+    }
   }
-  if (
-    remaining <= 0 &&
-    (deck.summary?.graded_count ?? 0) === 0 &&
-    deck.games.some((g) => typeof g.nugget_count !== "number")
-  ) {
-    remaining = deck.games.length;
+  if (totalCount === 0 && hasUnknownCount) {
+    remaining = (deck.summary?.graded_count ?? 0) === 0 ? deck.games.length : 0;
+    totalCount = deck.games.length;
   }
-  if (remaining <= 0) return null;
-  return {
+  if (totalCount === 0) return null;
+  return formatProgressRow({
     id: "game-nuggets",
     title: "Game nuggets",
     description: "Facts beneath live game charts",
     href: "/grade/game-nuggets",
     remaining,
-    badge: `${remaining} left`,
-  };
+  });
 }
 
 async function probeScout(secret: string): Promise<OtherGradingRow | null> {
   const deck = await adminFetchJSON<ScoutMorningDeckResponse>(
     "/api/admin/ranking/scout-deck",
     secret,
-  );
+  ).catch((err) => {
+    if (isNotReadyOrNotFoundError(err)) return null;
+    throw err;
+  });
   if (!deck || deck.status !== "ready" || !Array.isArray(deck.items) || deck.items.length === 0) {
     return null;
   }
@@ -401,7 +444,7 @@ async function probeScout(secret: string): Promise<OtherGradingRow | null> {
     `/api/admin/ranking-judgments?surface=${SCOUT_DECK_DEFAULT_SURFACE}&limit=100`,
     secret,
   ).catch((err) => {
-    if (isNotFoundError(err)) return [];
+    if (isNotReadyOrNotFoundError(err)) return [];
     throw err;
   });
   const rows = extractJudgmentRows(judgmentsRaw) ?? [];
@@ -414,20 +457,22 @@ async function probeScout(secret: string): Promise<OtherGradingRow | null> {
     }
   }
   const remaining = Math.max(0, deck.items.length - gradedIds.size);
-  if (remaining <= 0) return null;
-  return {
+  return formatProgressRow({
     id: "scout",
     title: "Scout",
     description: "Morning blind theme check",
     href: "/grade/scout",
     remaining,
-    badge: `${remaining} left`,
-  };
+  });
 }
 
 async function probeScreens(secret: string, graderName: string): Promise<OtherGradingRow | null> {
-  const week = await adminFetchJSON<ScreenWeek>("/api/admin/ranking/screens", secret);
-  if (!week || !Array.isArray(week.screens)) {
+  const week = await adminFetchJSON<ScreenWeek>("/api/admin/ranking/screens", secret).catch((err) => {
+    if (isNotReadyOrNotFoundError(err)) return null;
+    throw err;
+  });
+  if (!week) return null;
+  if (!Array.isArray(week.screens)) {
     throw new Error("Unexpected /api/admin/ranking/screens payload");
   }
   if (week.screens.length === 0) return null;
@@ -447,15 +492,13 @@ async function probeScreens(secret: string, graderName: string): Promise<OtherGr
       : keys.length > 0;
     if (!doneByGrader) remaining += 1;
   }
-  if (remaining <= 0) return null;
-  return {
+  return formatProgressRow({
     id: "screens",
     title: "Screens",
     description: "Weekly phone screen feel check",
     href: "/grade/screens",
     remaining,
-    badge: `${remaining} left`,
-  };
+  });
 }
 
 async function probeSizePairs(secret: string, graderName: string): Promise<OtherGradingRow | null> {
@@ -463,19 +506,20 @@ async function probeSizePairs(secret: string, graderName: string): Promise<Other
     "/api/admin/ranking/size-pairs",
     secret,
     sizePairsInit(graderName || null),
-  );
+  ).catch((err) => {
+    if (isNotReadyOrNotFoundError(err)) return null;
+    throw err;
+  });
   if (!deck || typeof deck.total_pairs !== "number" || deck.total_pairs <= 0) return null;
   const done = Array.isArray(deck.graded_ids) ? deck.graded_ids.length : 0;
   const remaining = Math.max(0, deck.total_pairs - done);
-  if (remaining <= 0) return null;
-  return {
+  return formatProgressRow({
     id: "size-pairs",
     title: "Size pairs",
     description: "Pick the bigger game, team, or market",
     href: "/grade/size-pairs",
     remaining,
-    badge: `${remaining} left`,
-  };
+  });
 }
 
 /**
@@ -496,7 +540,7 @@ export async function loadWaitingAdminGradingRows(
       probeMorningRoutine(secret, graderName),
       probePair(secret, graderName),
       probeGroupings(secret, graderName),
-      probeContainersV2(secret),
+      probeContainersV2(secret, graderName),
       probeStaticBlindDeck({
         id: "containers",
         title: "Containers blind 20",
@@ -508,7 +552,7 @@ export async function loadWaitingAdminGradingRows(
         secret,
       }),
       probeFormsDeck(secret),
-      probeGameNuggets(secret),
+      probeGameNuggets(secret, graderName),
       probeScout(secret),
       probeScreens(secret, graderName),
       probeStaticBlindDeck({
