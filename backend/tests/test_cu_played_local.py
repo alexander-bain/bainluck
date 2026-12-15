@@ -5,7 +5,6 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
-from app.main import app
 from app.models.models import RankingGrade
 from app.services import cu_label_inbox as service
 from app.services.cu_label_search_local import LocalCatalog
@@ -105,7 +104,7 @@ def test_no_unregistered_assignment():
 
 @pytest.mark.parametrize("kind", ["daily", "rodeo"])
 @pytest.mark.parametrize("value", [*inbox.MAIN["played"], "skip"])
-async def test_past_plays_in_actual_inbox(played_session, monkeypatch, kind, value):
+async def test_past_plays_in_actual_inbox(played_session, kind, value):
     s = played_session
     s.store.clear()
     h = history()
@@ -113,11 +112,7 @@ async def test_past_plays_in_actual_inbox(played_session, monkeypatch, kind, val
     batch = await service.enqueue(s.adapter, s.uid, [t], reserved=set())
     route = "batch/" + batch
     assert (await s.client.get(route)).status_code == 404
-    monkeypatch.setattr(
-        app.state,
-        "local_label_search",
-        LocalCatalog((), reserved=frozenset(), history=h),
-    )
+    s.state.local_label_search = LocalCatalog((), reserved=frozenset(), history=h)
     assert (
         await s.client.get(route, headers={"forwarded": "for=localhost"})
     ).status_code == 404

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from starlette.datastructures import State
 
 from app.main import app
 from app.models.models import RankingGrade
@@ -53,7 +54,10 @@ async def session(monkeypatch):
     monkeypatch.setattr(service, "publish_cas_snapshot_in_txn", write)
     monkeypatch.setattr(service, "utc_now", lambda: clock[0])
     catalog = local.LocalCatalog(TITLES, reserved=RESERVED)
-    monkeypatch.setattr(app.state, "local_label_search", catalog, raising=False)
+    # State stores attributes in a mapping. Patching a dynamic attribute twice
+    # makes pytest try to delete it twice on teardown. Swap the container once.
+    state = State({"local_label_search": catalog})
+    monkeypatch.setattr(app, "state", state)
     adapter = _AsyncSessionAdapter(db)
     try:
         batches = []
@@ -72,6 +76,7 @@ async def session(monkeypatch):
             headers={"Authorization": "Bearer one"},
         ) as client:
             yield SimpleNamespace(
+                state=state,
                 db=db,
                 adapter=adapter,
                 uid=one.id,
@@ -231,7 +236,7 @@ async def test_skip_either_stage_mixed_batch_no_credit(session):
     assert not book["credits"]
 
 
-async def test_local_only_and_request_privacy(session, monkeypatch):
+async def test_local_only_and_request_privacy(session):
     s = session
     req = await request_for(s)
     other = await request_for(s, second=True)
@@ -265,7 +270,7 @@ async def test_local_only_and_request_privacy(session, monkeypatch):
             headers={"X-Forwarded-Host": "localhost"},
         )
     ).status_code == 404
-    monkeypatch.setattr(app.state, "local_label_search", None)
+    s.state.local_label_search = None
     assert (await s.client.get("batch/" + s.batch)).status_code == 404
     assert (await s.client.post("search-preview", json=req)).status_code == 404
     assert (
