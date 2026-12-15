@@ -272,6 +272,15 @@ final class DailyLabelingViewModel14562: ObservableObject {
         remainingItems.first
     }
 
+    static let feedbackAnchor = "daily-labeling-feedback-14562"
+
+    var answerScrollTarget: String? {
+        // Keep the correction above the next card (or the finish screen) in view.
+        if let lastFeedbackLine, !lastFeedbackLine.isEmpty { return Self.feedbackAnchor }
+        guard isInbox else { return nil }
+        return currentItem?.id ?? "finished"
+    }
+
     var completedCount: Int {
         guard let detail else { return 0 }
         return max(detail.alreadyCompleted, detail.totalItems - remainingItems.count)
@@ -685,8 +694,9 @@ private struct DailyLabelingSession: View {
                 reader.scrollTo(vm.currentItem?.id ?? "finished", anchor: .top)
             }
             .onChange(of: vm.savedAnswers) { _, _ in
-                guard vm.isInbox else { return }
-                reader.scrollTo(vm.currentItem?.id ?? "finished", anchor: .top)
+                if let target = vm.answerScrollTarget {
+                    reader.scrollTo(target, anchor: .top)
+                }
             }
         }
         .background(
@@ -876,7 +886,8 @@ private struct DailyLabelingSession: View {
         if let feedback = vm.lastFeedbackLine, !feedback.isEmpty {
             let tint: Color = vm.lastFeedbackCaught == true ? .green : (vm.lastFeedbackCaught == false ? .orange : Color.accentColor)
             bannerBox(text: feedback, icon: "sparkles", tint: tint)
-                .accessibilityIdentifier("daily-labeling-feedback-14562")
+                .accessibilityIdentifier(DailyLabelingViewModel14562.feedbackAnchor)
+                .id(DailyLabelingViewModel14562.feedbackAnchor)
         }
 
         if vm.isLoading && vm.detail == nil {
