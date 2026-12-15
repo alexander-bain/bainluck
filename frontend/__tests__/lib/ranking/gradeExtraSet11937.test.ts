@@ -16,11 +16,13 @@ describe("setFromSearch", () => {
 });
 
 describe("gradeDeckPath with a set", () => {
-  it("adds the set only with a slate", () => {
+  it("adds the set with explicit slate or latest fallback", () => {
     expect(gradeDeckPath("c5a077361cd9e2dc", "round-1")).toBe(
       "/api/admin/ranking/grade-deck?slate=c5a077361cd9e2dc&set=round-1",
     );
-    expect(gradeDeckPath(null, "round-1")).toBe("/api/admin/ranking/grade-deck");
+    expect(gradeDeckPath(null, "round-1")).toBe(
+      "/api/admin/ranking/grade-deck?slate=latest&set=round-1",
+    );
   });
   it("is unchanged with no set", () => {
     expect(gradeDeckPath("2026-11-11")).toBe("/api/admin/ranking/grade-deck?slate=2026-11-11");
