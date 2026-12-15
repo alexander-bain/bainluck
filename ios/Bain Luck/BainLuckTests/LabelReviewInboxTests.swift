@@ -268,6 +268,9 @@ final class LabelReviewInboxTests: XCTestCase {
 
     func testProgressSeparatesMissingChecksMissesAndProposals() throws {
         let own = try progress().personal
+        XCTAssertEqual(LabelProgressPanel.summary(own), "2 of 3 fact checks right · 2 pending")
+        let empty = try windowReport(NSNull(), right: 0, total: 0).personal
+        XCTAssertEqual(LabelProgressPanel.summary(empty), "No assigned checks scored yet · 3 pending")
         XCTAssertEqual(own.facts.misses, "1 miss on checked facts.")
         XCTAssertNil(own.consistency.misses)
         XCTAssertEqual(own.reviewLine, "0 verified · 1 awaiting verification")
@@ -440,22 +443,53 @@ final class LabelReviewInboxTests: XCTestCase {
     }
 
     func testConfirmedPaymentRefreshesFromServer() async throws {
-        let before = try progress()
-        let after = try progress(receipt: "")
+        let initial = try progress(receipt: revision())
+        let untouched = try XCTUnwrap(initial.helpers.first)
+        let earnings = try XCTUnwrap(progress().helpers.first?.earnings)
+        let receipt = revision()
+        let cleared = LabelReviewProgress.Amount(cents: .zero)
+        let paid = LabelReviewProgress.Earnings(
+            today: earnings.today, week: earnings.week, allTime: earnings.allTime,
+            sincePayment: cleared, unpaid: cleared, lastPaidAt: "2038-02-08T01:30:00Z", byKind: earnings.byKind
+        )
+        func row(_ balance: LabelReviewProgress.Earnings, label: String = "You", id: String? = nil) -> LabelReviewProgress.Summary {
+            .init(label: label, facts: initial.personal.facts, consistency: initial.personal.consistency,
+                  pending: 0, held: 0, effects: [], earnings: balance, settlementId: id, factWindows: nil, trialCounts: nil)
+        }
+        let selected = row(earnings, label: "Reviewer", id: receipt)
+        let settled = row(paid, label: selected.label)
+        let before = LabelReviewProgress(personal: initial.personal, helpers: [untouched, selected])
+        let after = LabelReviewProgress(personal: initial.personal, helpers: [untouched, settled])
         var sent: LabelSettlementRequest?
-        let vm = LabelProgressModel(owner: true, read: { sent == nil ? before : after }, record: { request in
+        let owner = LabelProgressModel(owner: true, read: { sent == nil ? before : after }, record: { request in
+            XCTAssertEqual(request.settlementId, receipt)
             sent = request
             return LabelSettlementResponse(status: "ok")
         })
-        await vm.refresh()
-        await vm.recordPaid(before.helpers[0])
-        XCTAssertEqual(vm.data, after)
-        XCTAssertFalse(vm.canRecord(before.helpers[0]))
-        XCTAssertFalse(vm.canRecord(after.helpers[0]))
+        let helper = LabelProgressModel(owner: false, read: {
+            LabelReviewProgress(personal: row(sent == nil ? earnings : paid), helpers: [])
+        })
+        await owner.refresh()
+        await helper.refresh()
+        XCTAssertEqual(helper.data?.personal.earnings, earnings)
+        XCTAssertTrue(owner.canRecord(selected))
+        await owner.recordPaid(selected)
+        XCTAssertEqual(owner.data, after)
+        XCTAssertTrue(owner.canRecord(untouched))
+        XCTAssertFalse(owner.canRecord(selected))
+        XCTAssertFalse(owner.canRecord(settled))
+        await helper.refresh()
+        let balance = try XCTUnwrap(helper.data?.personal.earnings)
+        XCTAssertEqual(balance, owner.data?.helpers.last?.earnings)
+        XCTAssertEqual(balance.unpaid, cleared)
+        XCTAssertEqual(balance.sincePayment, cleared)
+        XCTAssertEqual(balance.allTime, earnings.allTime)
+        XCTAssertTrue(balance.hasRecordedPayment)
+        XCTAssertEqual(helper.data?.helpers, [])
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase
         let body = try JSONSerialization.jsonObject(with: encoder.encode(XCTUnwrap(sent))) as? [String: String]
-        XCTAssertEqual(body, ["settlement_id": "example"])
+        XCTAssertEqual(body, ["settlement_id": receipt])
     }
 
     func testProgressReadFailureRemovesStaleAmounts() async throws {
