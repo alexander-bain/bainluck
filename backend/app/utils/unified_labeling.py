@@ -74,7 +74,6 @@ _DISCOVER_SINGLE_TO_DB: dict[str, str] = {
     "shareable": "shareable",
     "interesting": "interesting",
     "neither": "neither",
-    "dull": "dull",
 }
 
 DB_TO_CLAIM_ANSWER: dict[str, str] = {v: k for k, v in _CLAIM_TO_DB.items()}

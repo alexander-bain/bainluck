@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import json
 import re
+import sys
 from pathlib import Path
 
 import pytest
 from alembic.operations import Operations
 from alembic.runtime.migration import MigrationContext
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import CheckConstraint, create_engine, text
 
+from app.main import app
 from app.models.models import RankingGrade
 from app.routes.admin_ranking_eval import GRADES, _decode_grade_row
 from app.utils.label_flagged_list import _ANSWER_ALIASES, build_daily_flagged_list, normalize_triage_flag_answer
@@ -31,6 +35,7 @@ from app.utils.unified_labeling import (
 REPO_BACKEND = Path(__file__).resolve().parents[1]
 MIGRATION_PATH = REPO_BACKEND / "alembic" / "versions" / "ranking_grades_dull_811a.py"
 RODEO_H2H_SCRIPT = REPO_BACKEND / "scripts" / "rodeo_head_to_head_800.py"
+DISCOVER_THREE = {"shareable", "interesting", "neither"}
 
 
 def _ck_ranking_grades_values() -> set[str]:
@@ -43,53 +48,61 @@ def _ck_ranking_grades_values() -> set[str]:
     raise AssertionError("ck_ranking_grades_grade constraint not found on RankingGrade")
 
 
-def _rodeo_h2h_grade_norm_keys() -> set[str]:
+def _rodeo_h2h_grade_norm() -> dict[str, str]:
     tree = ast.parse(RODEO_H2H_SCRIPT.read_text(encoding="utf-8"))
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign):
             for target in node.targets:
                 if isinstance(target, ast.Name) and target.id == "grade_norm" and isinstance(node.value, ast.Dict):
                     return {
-                        k.value
-                        for k in node.value.keys
-                        if isinstance(k, ast.Constant) and isinstance(k.value, str)
+                        k.value: v.value
+                        for k, v in zip(node.value.keys, node.value.values)
+                        if isinstance(k, ast.Constant)
+                        and isinstance(k.value, str)
+                        and isinstance(v, ast.Constant)
+                        and isinstance(v.value, str)
                     }
     raise AssertionError("grade_norm dict not found in scripts/rodeo_head_to_head_800.py")
 
 
 def _assert_every_reader_knows(grade_values: set[str]) -> None:
     missing: dict[str, set[str]] = {}
-    readers: dict[str, set[str]] = {
-        "admin_ranking_eval.GRADES": set(GRADES),
-        "ranking_eval.grading_sheet.grades_allowed": set(
-            grading_sheet({"candidates": [], "served_order": []})["grades_allowed"]
-        ),
+    triage_readers: dict[str, set[str]] = {
         "unified_labeling._TRIAGE_TO_DB": set(_TRIAGE_TO_DB.values()),
         "unified_labeling.DB_TO_TRIAGE_ANSWER": set(DB_TO_TRIAGE_ANSWER),
-        "unified_labeling._DISCOVER_SINGLE_TO_DB": set(_DISCOVER_SINGLE_TO_DB.values()),
-        "unified_labeling.DB_TO_DISCOVER_SINGLE_ANSWER": set(DB_TO_DISCOVER_SINGLE_ANSWER),
         "unified_labeling._ANSWER_REVIEW_PRIORITY": set(_ANSWER_REVIEW_PRIORITY),
         "label_flagged_list._ANSWER_ALIASES": set(_ANSWER_ALIASES),
         "sibling_family_exam.GROUPING_GRADE_TO_EXAM_BUCKET": set(GROUPING_GRADE_TO_EXAM_BUCKET),
-        "scripts.rodeo_head_to_head_800.grade_norm": _rodeo_h2h_grade_norm_keys(),
+        "scripts.rodeo_head_to_head_800.grade_norm": set(_rodeo_h2h_grade_norm().keys()),
     }
-    for name, known in readers.items():
+    for name, known in triage_readers.items():
         diff = grade_values - known
         if diff:
             missing[name] = diff
-    for val in grade_values:
-        if decode_label_grade("label_triage", val) not in {"keep", "fix", "drop", "dull"}:
-            missing.setdefault("unified_labeling.decode_label_grade(label_triage)", set()).add(val)
-        if decode_label_grade("label_outside_100", val) not in {"shareable", "interesting", "neither", "dull"}:
-            missing.setdefault("unified_labeling.decode_label_grade(label_outside_100)", set()).add(val)
+
+    # Keep/fix/drop readers must return 'dull' as 'dull'.
+    if "dull" in grade_values:
+        if decode_label_grade("label_triage", "dull") != "dull":
+            missing.setdefault("unified_labeling.decode_label_grade(label_triage)", set()).add("dull")
+        if normalize_triage_flag_answer("dull") != "dull":
+            missing.setdefault("label_flagged_list.normalize_triage_flag_answer", set()).add("dull")
+        if _rodeo_h2h_grade_norm().get("dull") != "dull":
+            missing.setdefault("scripts.rodeo_head_to_head_800.grade_norm['dull']=='dull'", set()).add("dull")
+
+    # Discover three-value readers must stay at three values and refuse 'dull'.
+    assert set(GRADES) == DISCOVER_THREE
+    assert set(grading_sheet({"candidates": [], "served_order": []})["grades_allowed"]) == DISCOVER_THREE
+    assert set(_DISCOVER_SINGLE_TO_DB.values()) == DISCOVER_THREE
+    assert set(DB_TO_DISCOVER_SINGLE_ANSWER) == DISCOVER_THREE
+
     assert not missing, f"Readers missing ck_ranking_grades_grade values: {missing}"
 
 
-def test_ck_ranking_grades_accepts_dull_and_every_reader_knows_all_values():
+def test_ck_ranking_grades_accepts_dull_and_readers_match_contract():
     ck_values = _ck_ranking_grades_values()
     assert ck_values == {"shareable", "interesting", "neither", "dull"}
 
-    # Every reader knows every allowed DB value.
+    # Every keep/fix/drop reader knows all ck values and keeps 'dull' as 'dull'; Discover stays 3-value.
     _assert_every_reader_knows(ck_values)
 
     # Fails on a value a reader doesn't know.
@@ -97,11 +110,41 @@ def test_ck_ranking_grades_accepts_dull_and_every_reader_knows_all_values():
         _assert_every_reader_knows(ck_values | {"unknown_grade_xyz"})
 
 
-def test_dull_round_trips_through_readers():
+@pytest.mark.asyncio
+async def test_discover_grade_route_and_encode_refuse_dull(monkeypatch):
+    from app.services.database import get_db_rw
+
+    assert encode_label_grade("label_outside_100", "dull") is None
+
+    async def _dummy_db():
+        yield None
+
+    monkeypatch.setenv("ADMIN_TOKEN", "test-admin-secret-811a")
+    monkeypatch.setenv("RANKING_SNAPSHOTS", "true")
+    app.dependency_overrides[get_db_rw] = _dummy_db
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            res = await client.post(
+                "/api/admin/ranking/grades",
+                headers={"Authorization": "Bearer test-admin-secret-811a"},
+                json={
+                    "slate_id": "slate-test",
+                    "surface": "discover",
+                    "grader": "tester",
+                    "expert": True,
+                    "position": 1,
+                    "item_key": "m:1",
+                    "grade": "dull",
+                },
+            )
+        assert res.status_code == 422
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_dull_stays_dull_across_triage_flagged_list_and_rodeo_h2h(tmp_path):
     assert encode_label_grade("label_triage", "dull") == "dull"
     assert decode_label_grade("label_triage", "dull") == "dull"
-    assert encode_label_grade("label_outside_100", "dull") == "dull"
-    assert decode_label_grade("label_outside_100", "dull") == "dull"
 
     class _Row:
         id = 1
@@ -116,7 +159,7 @@ def test_dull_round_trips_through_readers():
         graded_at = None
 
     assert _decode_grade_row(_Row())["grade"] == "dull"
-    assert normalize_triage_flag_answer("dull") == "drop"
+    assert normalize_triage_flag_answer("dull") == "dull"
     assert normalize_exam_human_grade("dull") == "worse"
 
     flagged = build_daily_flagged_list(
@@ -135,9 +178,45 @@ def test_dull_round_trips_through_readers():
         latest_slate={"surface": "discover", "slate_id": "s2", "served_order": ["m:1"], "candidates": [{"item_key": "m:1", "title": "Test"}]},
     )
     assert len(flagged["items"]) == 1
-    assert flagged["items"][0]["drop_count"] == 1
+    assert flagged["items"][0]["dull_count"] == 1
+    assert flagged["items"][0]["drop_count"] == 0
     assert flagged["items"][0]["flag_count"] == 1
-    assert flagged["items"][0]["majority_answer"] == "Drop"
+    assert flagged["items"][0]["majority_answer"] == "Dull"
+    assert "Dull: 1" in flagged["issue_markdown"]
+
+    # Rodeo head-to-head cmd_score counts 'dull' separately for owner and helpers.
+    scripts_dir = REPO_BACKEND / "scripts"
+    if str(scripts_dir) not in sys.path:
+        sys.path.insert(0, str(scripts_dir))
+    import rodeo_head_to_head_800 as h2h  # noqa: E402
+
+    grades_path = tmp_path / "grades.json"
+    key_map_path = tmp_path / "key_map.json"
+    grades_path.write_text(
+        json.dumps(
+            [
+                {"slate_id": "label-rodeo-pair-v1", "item_key": "k1", "grader": "user:1", "grade": "dull"},
+                {"slate_id": "label-rodeo-pair-v1", "item_key": "k2", "grader": "user:2", "grade": "dull"},
+            ]
+        ),
+        encoding="utf-8",
+    )
+    key_map_path.write_text(
+        json.dumps({"items": {"k1": {"writer": "current"}, "k2": {"writer": "challenger"}}}),
+        encoding="utf-8",
+    )
+
+    class _Args:
+        grades = str(grades_path)
+        key_map = str(key_map_path)
+        owner_grader = "user:1"
+        batch_id = "label-rodeo-pair-v1"
+
+    score_res = h2h.cmd_score(_Args())
+    assert score_res["owner"]["current"]["dull"] == 1
+    assert score_res["owner"]["current"]["drop"] == 0
+    assert score_res["helpers"]["challenger"]["dull"] == 1
+    assert score_res["helpers"]["challenger"]["drop"] == 0
 
     agreement = compute_owner_agreement({"m:1": "dull", "m:2": "dull"}, {"m:1": "dull", "m:2": "shareable"})
     assert agreement["owner_overlap_items"] == 2
@@ -172,7 +251,6 @@ def test_migration_811a_widens_ck_ranking_grades_grade_in_sqlite():
                 ")"
             )
         )
-        # Before upgrade: 'dull' is rejected by ck_ranking_grades_grade.
         with pytest.raises(Exception):
             conn.execute(
                 text(

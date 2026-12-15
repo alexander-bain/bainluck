@@ -273,7 +273,7 @@ async def capture_ranking_slate(
     return await snapshot_ranking_slate(db)
 
 
-GRADES = ("shareable", "interesting", "neither", "dull")
+GRADES = ("shareable", "interesting", "neither")
 #: The family tally counts a grader's cards graded since local midnight here.
 TALLY_TZ = ZoneInfo("America/Los_Angeles")
 
