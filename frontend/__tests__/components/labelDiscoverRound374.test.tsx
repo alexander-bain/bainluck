@@ -207,15 +207,20 @@ test.each([
   expect(text()).toContain("1 of 3");
 });
 
-test("a stale card stays ungradable through Skip and Undo", async () => {
+test.each([
+  "This card changed. No answer was stored.",
+  "You already reviewed this story.",
+  "This card is no longer available.",
+])("a 409 blocks another vote after Skip and Undo: %s", async (detail) => {
+  const message = "No new answer saved. The card changed or is unavailable, or you already reviewed this story.";
   await start();
-  request.mockResolvedValueOnce(response({}, 409));
+  request.mockResolvedValueOnce(response({ detail }, 409));
   await click("Fine");
-  expect(text()).toContain("This card changed");
+  expect(text()).toContain(message);
   expect(text()).not.toContain("Saved for Discover");
   await click("Skip");
   await click("Undo");
-  expect(text()).toContain("This card changed");
+  expect(text()).toContain(message);
   expect(text()).not.toContain("Move up");
   expect(request).toHaveBeenCalledTimes(2);
 });

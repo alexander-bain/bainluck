@@ -180,7 +180,7 @@ function Review({ secret, close }: { secret: string; close: () => void }) {
           </div>
           <div className="[overflow-wrap:anywhere]"><LabelingCard inbox card={card} /></div>
           {stale.includes(card.market_id) ? (
-            <p role="alert" className="mt-3 text-sm text-kit-warn">This card changed. Nothing was saved. Skip it or finish this round.</p>
+            <p role="alert" className="mt-3 text-sm text-kit-warn">No new answer saved. The card changed or is unavailable, or you already reviewed this story.</p>
           ) : choice === "bad" ? (
             <div className="mt-4 space-y-2">
               <p className="font-semibold">Why Bad?</p>
