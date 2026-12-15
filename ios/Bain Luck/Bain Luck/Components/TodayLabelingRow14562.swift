@@ -5,6 +5,7 @@ struct TodayLabelingRow14562: View {
     let remainingCount: Int
     var dailyStreak: Int = 0
     var surfaceStyle: SurfaceStyle = .card
+    var nextSetLabel: String? = nil
 
     enum SurfaceStyle {
         case listRow
@@ -18,6 +19,13 @@ struct TodayLabelingRow14562: View {
     private var subtitleText: String {
         if remainingCount > 0 {
             let cardWord = remainingCount == 1 ? "card" : "cards"
+            if let nextSetLabel = nextSetLabel?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !nextSetLabel.isEmpty {
+                if dailyStreak > 0 {
+                    return "\(remainingCount) \(cardWord) left in \(nextSetLabel) · \(Self.streakText(dailyStreak))"
+                }
+                return "\(remainingCount) \(cardWord) left in \(nextSetLabel)"
+            }
             if dailyStreak > 0 {
                 return "\(remainingCount) \(cardWord) left · \(Self.streakText(dailyStreak))"
             }

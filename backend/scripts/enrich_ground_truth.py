@@ -2,7 +2,8 @@
 Enrich Polymarket Ground Truth sheet rows with LLM classification.
 
 Reads the Google Sheet via service account, finds rows without LLM enrichment,
-calls GPT-4o-mini to classify each market, writes results back.
+calls the registered classifier for each market and writes the results back.
+Model calls require the Redis budget ledger (REDIS_URL, default localhost).
 
 Usage:
     heroku run --app bainluck -- python3 scripts/enrich_ground_truth.py --dry-run
@@ -40,7 +41,6 @@ Respond with ONLY valid JSON, no markdown."""
 
 def _get_sheets_service():
     """Build Google Sheets API client from Firebase service account credentials."""
-    import google.auth
     from google.oauth2 import service_account
     from googleapiclient.discovery import build
 
@@ -97,14 +97,13 @@ def _write_row(service, row_num, values):
 
 
 def enrich_rows(limit: int = 50, dry_run: bool = False):
-    from openai import OpenAI
+    from app.services.llm import _get_client
+    from app.services.llm_request import complete_chat
 
-    api_key = os.getenv("OPENAI_API_KEY")
-    if not api_key:
-        print("OPENAI_API_KEY not set")
+    client = _get_client()
+    if client is None:
+        print("OpenAI client unavailable")
         return
-
-    client = OpenAI(api_key=api_key, timeout=30.0)
 
     print("Connecting to Google Sheets...")
     try:
@@ -165,11 +164,12 @@ def enrich_rows(limit: int = 50, dry_run: bool = False):
                 email_subject=item["email_subject"],
             )
 
-            response = client.chat.completions.create(
-                model="gpt-4o-mini",
+            response = complete_chat(
+                "enrich_ground_truth",
+                client,
                 messages=[{"role": "user", "content": prompt}],
                 temperature=0.3,
-                max_tokens=300,
+                max_output_tokens=300,
             )
 
             text = response.choices[0].message.content.strip()
@@ -194,7 +194,7 @@ def enrich_rows(limit: int = 50, dry_run: bool = False):
 
             time.sleep(0.3)
 
-        except json.JSONDecodeError as e:
+        except json.JSONDecodeError:
             errors += 1
             print(f"  Row {item['row_num']}: JSON parse error — {text[:100]}")
         except Exception as e:

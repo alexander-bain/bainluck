@@ -221,7 +221,8 @@ final class DailyLabelingViewModel14562: ObservableObject {
                     intro: existing.intro,
                     exampleCount: existing.exampleCount,
                     totalItems: existing.totalItems,
-                    completedCount: min(existing.totalItems, existing.completedCount + 1)
+                    completedCount: min(existing.totalItems, existing.completedCount + 1),
+                    usedFor: existing.usedFor
                 )
             }
             DailyLabelingStore14562.shared.applyAnsweredCard(
@@ -526,7 +527,7 @@ struct DailyLabelingView14562: View {
                                     .foregroundStyle(DS.textSecondaryReadable)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
-                            ForEach(detail.examples.prefix(3)) { ex in
+                            ForEach(detail.examples) { ex in
                                 VStack(alignment: .leading, spacing: 4) {
                                     HStack(spacing: 6) {
                                         Text(ex.correctAnswer.uppercased())
@@ -582,7 +583,7 @@ struct DailyLabelingView14562: View {
 
                         UnifiedLabelCard14562(
                             kind: item.kind,
-                            prompt: item.prompt,
+                            prompt: detail.effectivePrompt(for: item),
                             card: item.card
                         )
                         .contentShape(Rectangle())
@@ -605,7 +606,7 @@ struct DailyLabelingView14562: View {
                             )
                             .accessibilityIdentifier("daily-labeling-note-field-14562")
 
-                        answerButtonsRow(choices: detail.choices)
+                        answerButtonsRow(choices: detail.effectiveChoices(for: item))
 
                         Button {
                             manualIntroOverride = true
@@ -772,13 +773,13 @@ struct DailyLabelingView14562: View {
 
     private func choiceColor(for value: String) -> Color {
         switch value.lowercased() {
-        case "keep", "true", "card_a":
+        case "keep", "true", "card_a", "shareable", "amazing", "a":
             return .green
-        case "fix", "unclear", "tie":
+        case "fix", "unclear", "tie", "interesting", "fine":
             return .orange
         case "dull":
             return Color(red: 0.44, green: 0.47, blue: 0.54)
-        case "drop", "false", "card_b":
+        case "drop", "false", "card_b", "neither", "no", "b":
             return .red
         default:
             return Color.accentColor
@@ -819,18 +820,78 @@ struct DailyLabelingView14562: View {
     }
 
     private func completedView(detail: UnifiedBatchDetailResponse14562) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let answeredCount = vm.completedCount
+        let cardWord = detail.totalItems == 1 ? "card" : "cards"
+        let rawUsedFor = detail.usedFor
+            ?? vm.batches.first(where: { $0.batchId == detail.batchId })?.usedFor
+        let trimmedUsedFor = rawUsedFor?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let usedForText = (trimmedUsedFor?.isEmpty == false)
+            ? trimmedUsedFor!
+            : "This set does not yet list what it is used for."
+        let flaggedText = (detail.flaggedResolvedMessage ?? vm.flaggedResolvedMessage)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let nextWaiting = vm.batches.first { $0.batchId != detail.batchId && $0.remainingCount > 0 }
+
+        return VStack(alignment: .leading, spacing: 12) {
             Label("All caught up on \(detail.shortLabel)", systemImage: "checkmark.circle.fill")
                 .font(.headline)
                 .foregroundStyle(.green)
-            Text("You finished all \(detail.totalItems) cards in this set.")
-                .font(.subheadline)
-                .foregroundStyle(DS.textSecondaryReadable)
+
+            Text("You answered \(answeredCount) of \(detail.totalItems) \(cardWord).")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("daily-labeling-done-answered-371")
+
             if let score = vm.checkScore, score.checksTotal > 0 {
                 Text("Hidden test cards: \(score.checksCorrect) of \(score.checksTotal) right.")
-                    .font(.caption.weight(.semibold))
+                    .font(.subheadline)
                     .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("daily-labeling-done-checks-371")
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("What this set is used for")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(DS.textSecondaryReadable)
+                Text(usedForText)
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityIdentifier("daily-labeling-done-used-for-371")
+
+            if let flaggedText, !flaggedText.isEmpty {
+                Text("Flags that changed a card: \(flaggedText)")
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("daily-labeling-done-flags-371")
+            }
+
+            Text("Saved.")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(DS.textSecondaryReadable)
+                .accessibilityIdentifier("daily-labeling-done-saved-371")
+
+            if let nextWaiting {
+                Button {
+                    Task { try? await vm.selectBatch(nextWaiting.batchId) }
+                } label: {
+                    Text("Next waiting set: \(nextWaiting.shortLabel) (\(nextWaiting.remainingCount) left)")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(Color.accentColor)
+                        )
+                }
+                .buttonStyle(.plain)
+                .disabled(vm.isSubmitting)
+                .accessibilityIdentifier("daily-labeling-done-next-batch-371")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

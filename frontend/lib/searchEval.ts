@@ -37,6 +37,7 @@ export interface SearchEvalItem {
   count_band?: string;
   query: string;
   cards: SearchEvalCard[];
+  refusedCardCount?: number;
 }
 
 export interface SearchEvalBatchResponse {
@@ -97,6 +98,87 @@ export type SearchEvalAction =
 export const NOTHING_FITS_LABEL = "Nothing here fits";
 export const UNCLEAR_LABEL = "Can't tell what they wanted";
 export const NO_CARDS_FOUND_COPY = "No cards were found for this search.";
+export const REFUSED_CARDS_COPY =
+  "Returned cards had no usable titles and were withheld.";
+
+const PLACEHOLDER_ONLY_RE = /^<[^>]+>$/;
+const EMBEDDED_PLACEHOLDER_RE = /<[^\s<>]{1,32}>/;
+const HAS_LETTER_OR_DIGIT_RE = /[\p{L}\p{N}]/u;
+const INVISIBLE_FILLER_RE = /[\u2800\u3164\uFFA0]/g;
+const ONLY_INVISIBLE_OR_SPACE_RE = /^[\s\p{C}\p{Z}\u2800\u3164\uFFA0]*$/u;
+
+function stripSearchPlaceholders(raw?: string | null): string | null {
+  const trimmed = (raw || "").trim();
+  if (!trimmed) return null;
+  if (PLACEHOLDER_ONLY_RE.test(trimmed) || EMBEDDED_PLACEHOLDER_RE.test(trimmed)) {
+    return null;
+  }
+  return trimmed;
+}
+
+/**
+ * Call 372 card-title rule: true when a card title is blank, has `<...>`
+ * placeholders, or lacks any visible Unicode letter or digit (matches #15832,
+ * plus invisible Hangul/Braille fillers).
+ */
+export function isBlankOrPlaceholderSearchText(raw?: string | null): boolean {
+  const cleaned = stripSearchPlaceholders(raw);
+  if (!cleaned) return true;
+  return !HAS_LETTER_OR_DIGIT_RE.test(cleaned.replace(INVISIBLE_FILLER_RE, ""));
+}
+
+/**
+ * Call 372 query rule: refuse `<...>` placeholders and strings made solely of
+ * characters that draw nothing (whitespace / zero-width / format chars), while
+ * keeping punctuation-only queries that a person typed (e.g. `...` or `???`).
+ */
+export function isBlankOrUnusableSearchQuery(raw?: string | null): boolean {
+  const cleaned = stripSearchPlaceholders(raw);
+  if (!cleaned) return true;
+  return ONLY_INVISIBLE_OR_SPACE_RE.test(cleaned);
+}
+
+export function formatPartialWithheldCardsCopy(withheldCount: number): string | null {
+  if (withheldCount <= 0) return null;
+  return withheldCount === 1
+    ? "1 returned card had no title and is not shown."
+    : `${withheldCount} returned cards had no titles and are not shown.`;
+}
+
+/** Drop cards with empty or placeholder titles so /grade/search never draws one. */
+export function filterPlayableSearchEvalCards(
+  cards?: readonly SearchEvalCard[] | null
+): SearchEvalCard[] {
+  if (!Array.isArray(cards)) return [];
+  return cards.filter((c) => c && !isBlankOrPlaceholderSearchText(c.title));
+}
+
+export interface SanitizedSearchEvalItems {
+  items: SearchEvalItem[];
+  refusedQueryCount: number;
+}
+
+export function sanitizeSearchEvalItems(
+  items?: readonly SearchEvalItem[] | null
+): SanitizedSearchEvalItems {
+  if (!Array.isArray(items)) return { items: [], refusedQueryCount: 0 };
+  const kept: SearchEvalItem[] = [];
+  let refusedQueryCount = 0;
+  for (const item of items) {
+    if (!item || isBlankOrUnusableSearchQuery(item.query)) {
+      refusedQueryCount += 1;
+      continue;
+    }
+    const rawCards = Array.isArray(item.cards) ? item.cards : [];
+    const playable = filterPlayableSearchEvalCards(rawCards);
+    kept.push({
+      ...item,
+      cards: playable,
+      refusedCardCount: Math.max(0, rawCards.length - playable.length),
+    });
+  }
+  return { items: kept, refusedQueryCount };
+}
 
 export const CARD_KIND_LABELS: Record<string, string> = {
   team: "Team",
