@@ -2004,6 +2004,25 @@ actor APIClient {
                         cacheTTL: nil, requiresNetwork: true)
     }
 
+    // Drawing a round is an explicit owner action. The counts read never draws a card.
+    private static let discoverRoundPath = "/api/admin/ranking-judgments/discover-round"
+
+    func fetchOwnerDiscoverRound() async throws -> OwnerDiscoverRound {
+        try await fetch(Self.discoverRoundPath, requiresNetwork: true)
+    }
+
+    func fetchOwnerDiscoverCounts() async throws -> OwnerDiscoverCounts {
+        try await fetch(Self.discoverRoundPath + "/counts", requiresNetwork: true)
+    }
+
+    func gradeOwnerDiscoverCard(_ grade: OwnerDiscoverGrade) async throws -> OwnerDiscoverReceipt {
+        try await postEncodable(Self.discoverRoundPath, body: grade)
+    }
+
+    func undoOwnerDiscoverGrade(_ id: Int) async throws -> OwnerDiscoverReceipt {
+        try await delete(Self.discoverRoundPath + "/\(id)")
+    }
+
     /// The owner's existing Search grading deck. This call never sends a query.
     func fetchOwnerSearchSet() async throws -> OwnerSearchSet {
         try await fetch("/api/admin/ranking/search-eval", cacheTTL: nil, requiresNetwork: true)
