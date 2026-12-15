@@ -12277,8 +12277,6 @@ def _score_market_trace(
         top_mover_change=top_mover_change,
         top_surprise_name=top_surprise_name,
         top_surprise_change=top_surprise_change,
-        top_surprise_is_printed=top_surprise_is_printed,
-        top_mover_is_printed=top_mover_is_printed,
         leader_name=leader_name,
         leader_is_team=_leader_outcome_is_team(outcomes_data),
         leader_team_name=_leader_outcome_team_name(outcomes_data),
@@ -12292,11 +12290,19 @@ def _score_market_trace(
         now=now,
     )
     headline = select_served_futures_headline(
-        generate_futures_headline(**_headline_kwargs),
+        generate_futures_headline(
+            **_headline_kwargs,
+            top_surprise_is_printed=top_surprise_is_printed,
+            top_mover_is_printed=top_mover_is_printed,
+        ),
         highlight_result.primary_reason,
     )
     ranking_headline = (
-        generate_futures_ranking_headline(**_headline_kwargs)
+        generate_futures_ranking_headline(
+            **_headline_kwargs,
+            top_surprise_is_printed=top_surprise_is_printed,
+            top_mover_is_printed=top_mover_is_printed,
+        )
         or highlight_result.primary_reason
     )
     context_summary = generate_futures_context_summary(
@@ -16618,31 +16624,40 @@ async def _score_sports_mode_futures(
             top_mover_change=top_mover_change,
             top_surprise_name=_h_surprise,
             top_surprise_change=top_surprise_change,
-            top_surprise_is_printed=top_surprise_is_printed,
-            top_mover_is_printed=top_mover_is_printed,
             leader_name=_h_leader,
             leader_is_team=_leader_outcome_is_team(outcomes_data),
             leader_team_name=_leader_outcome_team_name(outcomes_data),
             leader_is_ladder_rung=_leader_is_ladder_rung(outcomes_data, market.name),
             leader_deadline_preposition=deadline_preposition,
             leader_probability=display_leader_prob,
-            rendered_leader_percent=_printed_leader,
-            rendered_runner_up_percent=_printed_runner_up,
             card_field_is_a_race=_field_is_a_race,
             source_count=source_count,
             market_name=display_name,
             affirmative_probability=affirmative_probability,
-            rendered_affirmative_percent=_printed_affirmative,
             top_surprise_opened_at=top_surprise_opened_at,
             now=now,
             even_two_way_tie=_even_two_way,
         )
         headline = select_served_futures_headline(
-            generate_futures_headline(**_headline_kwargs),
+            generate_futures_headline(
+                **_headline_kwargs,
+                top_surprise_is_printed=top_surprise_is_printed,
+                top_mover_is_printed=top_mover_is_printed,
+                rendered_leader_percent=_printed_leader,
+                rendered_runner_up_percent=_printed_runner_up,
+                rendered_affirmative_percent=_printed_affirmative,
+            ),
             highlight_result.primary_reason,
         )
         ranking_headline = (
-            generate_futures_ranking_headline(**_headline_kwargs)
+            generate_futures_ranking_headline(
+                **_headline_kwargs,
+                top_surprise_is_printed=top_surprise_is_printed,
+                top_mover_is_printed=top_mover_is_printed,
+                rendered_leader_percent=_printed_leader,
+                rendered_runner_up_percent=_printed_runner_up,
+                rendered_affirmative_percent=_printed_affirmative,
+            )
             or highlight_result.primary_reason
         )
         context_summary = generate_futures_context_summary(
@@ -18728,31 +18743,40 @@ async def _score_futures(
                 top_mover_change=top_mover_change,
                 top_surprise_name=_h_surprise,
                 top_surprise_change=top_surprise_change,
-                top_surprise_is_printed=top_surprise_is_printed,
-                top_mover_is_printed=top_mover_is_printed,
                 leader_name=_h_leader,
                 leader_is_team=_leader_outcome_is_team(outcomes_data),
                 leader_team_name=_leader_outcome_team_name(outcomes_data),
                 leader_is_ladder_rung=_leader_is_ladder_rung(outcomes_data, market.name),
                 leader_deadline_preposition=deadline_preposition,
                 leader_probability=display_leader_prob,
-                rendered_leader_percent=_printed_leader,
-                rendered_runner_up_percent=_printed_runner_up,
                 card_field_is_a_race=_field_is_a_race,
                 source_count=source_count,
                 market_name=display_name,
                 affirmative_probability=affirmative_probability,
-                rendered_affirmative_percent=_printed_affirmative,
                 top_surprise_opened_at=top_surprise_opened_at,
                 now=now,
                 even_two_way_tie=_even_two_way,
             )
             headline = select_served_futures_headline(
-                generate_futures_headline(**_headline_kwargs),
+                generate_futures_headline(
+                    **_headline_kwargs,
+                    top_surprise_is_printed=top_surprise_is_printed,
+                    top_mover_is_printed=top_mover_is_printed,
+                    rendered_leader_percent=_printed_leader,
+                    rendered_runner_up_percent=_printed_runner_up,
+                    rendered_affirmative_percent=_printed_affirmative,
+                ),
                 highlight_result.primary_reason,
             )
             ranking_headline = (
-                generate_futures_ranking_headline(**_headline_kwargs)
+                generate_futures_ranking_headline(
+                    **_headline_kwargs,
+                    top_surprise_is_printed=top_surprise_is_printed,
+                    top_mover_is_printed=top_mover_is_printed,
+                    rendered_leader_percent=_printed_leader,
+                    rendered_runner_up_percent=_printed_runner_up,
+                    rendered_affirmative_percent=_printed_affirmative,
+                )
                 or highlight_result.primary_reason
             )
             context_summary = generate_futures_context_summary(
