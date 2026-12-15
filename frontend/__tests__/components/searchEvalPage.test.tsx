@@ -4,6 +4,8 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import SearchEvalWorkspace from "@/components/admin/SearchEvalWorkspace";
 import {
+  NO_CARDS_FOUND_COPY,
+  REFUSED_CARDS_COPY,
   filterPlayableSearchEvalCards,
   isBlankOrPlaceholderSearchText,
   sanitizeSearchEvalItems,
@@ -230,12 +232,13 @@ describe("SearchEvalWorkspace & /grade/search page (#15675 Calls 363 & 368)", ()
     expect(layoutSrc).toContain("robots: { index: false, follow: false }");
   });
 
-  test("Call 372: /grade/search refuses empty and <placeholder> cards both in loader helpers and rendered workspace", () => {
+  test("Call 372: /grade/search refuses empty, <placeholder>, and embedded placeholder cards without masking them as empty search results", () => {
     expect(isBlankOrPlaceholderSearchText("")).toBe(true);
     expect(isBlankOrPlaceholderSearchText("   ")).toBe(true);
     expect(isBlankOrPlaceholderSearchText("<empty>")).toBe(true);
     expect(isBlankOrPlaceholderSearchText("<skipped>")).toBe(true);
     expect(isBlankOrPlaceholderSearchText("<placeholder>")).toBe(true);
+    expect(isBlankOrPlaceholderSearchText("Hockey Game <empty>")).toBe(true);
     expect(isBlankOrPlaceholderSearchText("Meadowlark Owls")).toBe(false);
 
     const dirtyItem: SearchEvalItem = {
@@ -243,7 +246,7 @@ describe("SearchEvalWorkspace & /grade/search page (#15675 Calls 363 & 368)", ()
       cards: [
         { card_id: "bad-1", kind: "market", id: 1, title: "<empty>" },
         { card_id: "bad-2", kind: "market", id: 2, title: "   " },
-        { card_id: "bad-3", kind: "event", id: 3, title: "<skipped>" },
+        { card_id: "bad-3", kind: "event", id: 3, title: "Hockey Game <skipped>" },
         SAMPLE_ITEM.cards[0],
       ],
     };
@@ -256,7 +259,8 @@ describe("SearchEvalWorkspace & /grade/search page (#15675 Calls 363 & 368)", ()
     expect(html).toContain("Meadowlark Cup Winner");
     expect(html).not.toContain('data-testid="search-eval-card-1"');
 
-    // If all cards are placeholders/empty, show the empty-cards message with zero card buttons.
+    // When cards were returned by search but every card was refused, show a distinct refusal state
+    // and hide pick/nothing-fits/unclear controls so producer bugs never write empty-search grades.
     const allBadItem: SearchEvalItem = {
       ...SAMPLE_ITEM,
       cards: [
@@ -264,16 +268,52 @@ describe("SearchEvalWorkspace & /grade/search page (#15675 Calls 363 & 368)", ()
         { card_id: "bad-2", kind: "market", id: 2, title: "<skipped>" },
       ],
     };
-    const allBadHtml = renderWorkspace({ currentItem: allBadItem });
-    expect(allBadHtml).toContain("No cards were found for this search.");
+    const allBadHtml = renderWorkspace({
+      currentItem: allBadItem,
+      onSkipRefusedItem: jest.fn(),
+      refusedQueryNotice: "1 search was withheld because the query had no usable words.",
+    });
+    expect(allBadHtml).toContain(REFUSED_CARDS_COPY);
+    expect(allBadHtml).not.toContain(NO_CARDS_FOUND_COPY);
     expect(allBadHtml).not.toContain('data-testid="search-eval-card-0"');
-    expect(allBadHtml).toContain("Nothing here fits");
+    expect(allBadHtml).not.toContain("Nothing here fits");
+    expect(allBadHtml).not.toContain("Can&#x27;t tell what they wanted");
+    expect(allBadHtml).toContain('data-testid="search-eval-skip-refused"');
+    expect(allBadHtml).toContain("1 search was withheld because the query had no usable words.");
+
+    // Truly empty search (zero cards returned) still renders NO_CARDS_FOUND_COPY and normal grades.
+    const trueEmptyHtml = renderWorkspace({
+      currentItem: { ...SAMPLE_ITEM, cards: [] },
+    });
+    expect(trueEmptyHtml).toContain(NO_CARDS_FOUND_COPY);
+    expect(trueEmptyHtml).toContain("Nothing here fits");
 
     const sanitized = sanitizeSearchEvalItems([
       { ...SAMPLE_ITEM, item_key: "bad-q", query: "<skipped>" },
       dirtyItem,
+      allBadItem,
     ]);
-    expect(sanitized.map((i) => i.item_key)).toEqual(["7"]);
-    expect(sanitized[0].cards.map((c) => c.card_id)).toEqual(["market:901"]);
+    expect(sanitized.refusedQueryCount).toBe(1);
+    expect(sanitized.items.map((i) => i.item_key)).toEqual(["7", "7"]);
+    expect(sanitized.items[0].cards.map((c) => c.card_id)).toEqual(["market:901"]);
+    expect(sanitized.items[0].refusedCardCount).toBe(3);
+    expect(sanitized.items[1].cards).toEqual([]);
+    expect(sanitized.items[1].refusedCardCount).toBe(2);
+
+    // Passing sanitized all-bad item (cards: [], refusedCardCount: 2) still shows withheld state end-to-end.
+    const sanitizedAllBadHtml = renderWorkspace({
+      currentItem: sanitized.items[1],
+      onSkipRefusedItem: jest.fn(),
+    });
+    expect(sanitizedAllBadHtml).toContain(REFUSED_CARDS_COPY);
+    expect(sanitizedAllBadHtml).not.toContain(NO_CARDS_FOUND_COPY);
+    expect(sanitizedAllBadHtml).not.toContain("Nothing here fits");
+
+    const pageSrc = readFileSync(
+      join(REPO_ROOT, "frontend/app/grade/search/page.tsx"),
+      "utf8"
+    );
+    expect(pageSrc).toContain("currentItem.refusedCardCount");
+    expect(pageSrc).toContain("sanitized.refusedQueryCount");
   });
 });

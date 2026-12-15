@@ -59,6 +59,7 @@ function SearchEvalSession() {
   const [gradedCount, setGradedCount] = useState(0);
   const [passDay, setPassDay] = useState<string | null>(null);
   const [items, setItems] = useState<SearchEvalItem[]>([]);
+  const [refusedQueryNotice, setRefusedQueryNotice] = useState<string | null>(null);
   const [idx, setIdx] = useState(0);
   const answeredKeysRef = useRef<Set<string>>(new Set());
 
@@ -75,16 +76,27 @@ function SearchEvalSession() {
     if (!secret) return;
     setLoading(true);
     setLoadError(null);
+    setRefusedQueryNotice(null);
     setOwnerForbidden(false);
     try {
       const res = await adminFetchJSON<SearchEvalBatchResponse>(
         "/api/admin/ranking/search-eval",
         secret
       );
-      setTotal(res.total || 0);
-      setGradedCount(res.graded || 0);
+      const sanitized = sanitizeSearchEvalItems(res.items);
+      const graded = res.graded || 0;
+      const adjustedTotal = Math.max(graded, (res.total || 0) - sanitized.refusedQueryCount);
+      setTotal(adjustedTotal);
+      setGradedCount(graded);
       setPassDay(res.pass_day_pt ?? res.pass_day ?? res.as_of_day ?? res.captured_at ?? null);
-      setItems(sanitizeSearchEvalItems(res.items));
+      setItems(sanitized.items);
+      setRefusedQueryNotice(
+        sanitized.refusedQueryCount > 0
+          ? `${sanitized.refusedQueryCount} ${
+              sanitized.refusedQueryCount === 1 ? "search was" : "searches were"
+            } withheld because the query had no usable words.`
+          : null
+      );
       setIdx(0);
       answeredKeysRef.current = new Set();
     } catch (err) {
@@ -143,6 +155,12 @@ function SearchEvalSession() {
     setIdx((i) => Math.max(0, i - 1));
   }, [idx]);
 
+  const handleSkipRefusedItem = useCallback(() => {
+    if (submittingRef.current) return;
+    setSubmitError(null);
+    setIdx((i) => i + 1);
+  }, []);
+
   const submitAnswer = useCallback(
     async (answer: SearchEvalAnswer, chosenCardId?: string | null) => {
       if (!secret || !currentItem || submittingRef.current) return;
@@ -191,6 +209,12 @@ function SearchEvalSession() {
         return;
       }
       const playableCards = filterPlayableSearchEvalCards(currentItem.cards);
+      if (
+        playableCards.length === 0 &&
+        (currentItem.cards.length > 0 || (currentItem.refusedCardCount ?? 0) > 0)
+      ) {
+        return;
+      }
       const action = keyToSearchEvalAction(e.key, playableCards.length);
       if (!action) return;
       e.preventDefault();
@@ -212,6 +236,7 @@ function SearchEvalSession() {
       loading={loading}
       ownerForbidden={ownerForbidden}
       loadError={loadError}
+      refusedQueryNotice={refusedQueryNotice}
       onRetryLoad={() => void loadBatch()}
       total={total}
       gradedCount={gradedCount}
@@ -219,6 +244,7 @@ function SearchEvalSession() {
       currentItem={currentItem}
       canGoBack={canGoBack}
       onBackOne={handleBackOne}
+      onSkipRefusedItem={handleSkipRefusedItem}
       submitting={submitting}
       submitError={submitError}
       onSubmitAnswer={(answer, chosen) => void submitAnswer(answer, chosen)}
