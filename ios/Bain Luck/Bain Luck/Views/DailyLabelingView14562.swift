@@ -647,6 +647,20 @@ struct DailyLabelingView14562: View {
                     choiceButton(choice)
                 }
             }
+        } else if choices.count >= 4 {
+            let rows = stride(from: 0, to: choices.count, by: 2).map { start in
+                Array(choices[start..<min(start + 2, choices.count)])
+            }
+            VStack(spacing: 8) {
+                ForEach(Array(rows.enumerated()), id: \.offset) { _, rowChoices in
+                    HStack(alignment: .top, spacing: 8) {
+                        ForEach(rowChoices) { choice in
+                            choiceButton(choice)
+                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+            }
         } else {
             HStack(alignment: .top, spacing: 8) {
                 ForEach(choices) { choice in
@@ -701,6 +715,8 @@ struct DailyLabelingView14562: View {
             return .green
         case "fix", "unclear", "tie":
             return .orange
+        case "dull":
+            return Color(red: 0.44, green: 0.47, blue: 0.54)
         case "drop", "false", "card_b":
             return .red
         default:
