@@ -1296,6 +1296,20 @@ _RODEO_PART2_INTRO = (
 )
 
 
+_RODEO_KEEP_FIX_DROP_INSTRUCTIONS: tuple[str, ...] = (
+    "Keep: Good as it is.",
+    "Fix: Good subject, wrong words. Say what to change in the note.",
+    "Dull: Nothing wrong with it, but not interesting.",
+    "Drop: Wrong or broken. Not worth fixing.",
+)
+_RODEO_KEEP_FIX_DROP_CHOICES: tuple[dict[str, str], ...] = (
+    {"value": "keep", "label": "Keep", "hint": "Good as it is."},
+    {"value": "fix", "label": "Fix", "hint": "Good subject, wrong words. Say what to change in the note."},
+    {"value": "dull", "label": "Dull", "hint": "Nothing wrong with it, but not interesting."},
+    {"value": "drop", "label": "Drop", "hint": "Wrong or broken. Not worth fixing."},
+)
+
+
 def _register_rodeo_h2h_batch(
     *,
     batch_id: str,
@@ -1313,17 +1327,11 @@ def _register_rodeo_h2h_batch(
         "question_kind": "keep_fix_drop",
         "title": title,
         "short_label": short_label,
+        "used_for": "Compares different ways to write Rodeo cards so only clear, fun cards reach players.",
         "intro": intro,
-        "instructions": [
-            "Keep: Good as it is.",
-            "Fix: Good subject, wrong words. Say what to change in the note.",
-            "Drop: Not worth fixing.",
-        ],
-        "choices": [
-            {"value": "keep", "label": "Keep", "hint": "Good as it is."},
-            {"value": "fix", "label": "Fix", "hint": "Good subject, wrong words. Say what to change in the note."},
-            {"value": "drop", "label": "Drop", "hint": "Not worth fixing."},
-        ],
+        "allow_market_repeats": True,
+        "instructions": list(_RODEO_KEEP_FIX_DROP_INSTRUCTIONS),
+        "choices": [dict(c) for c in _RODEO_KEEP_FIX_DROP_CHOICES],
         "custom_mixer": "sequential",
         "skip_category_filter": True,
         # Call 369: owner-graded Rodeo batches carry no practice step.
