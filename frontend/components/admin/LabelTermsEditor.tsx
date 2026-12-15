@@ -41,19 +41,23 @@ export function validEditor(editor: TermsEditor) {
       Object.keys(editor.values).length === fields.length && valid(editor.values)));
 }
 
-export default function LabelTermsEditor({ editor, onRefresh }: {
+export default function LabelTermsEditor({ editor, blocked, onChange, onRefresh }: {
   editor: TermsEditor;
+  blocked: boolean;
+  onChange: (dirty: boolean) => void;
   onRefresh: (message: string) => void;
 }) {
   const { accessLevel, mode, secret } = useAdminAuth();
   const [draft, setDraft] = useState<Values | null>(null);
   const [saving, setSaving] = useState(false);
   const pending = useRef<AbortController | null>(null);
-  useEffect(() => () => pending.current?.abort(), [secret, editor.revision]);
+  useEffect(() => () => pending.current?.abort(), [editor.revision]);
   if (mode !== "account" || accessLevel !== "owner" || !validEditor(editor)) return null;
 
+  const changed = (next: Values) => fields.some(([key]) => next[key] !== (editor.values?.[key] ?? ""));
+
   async function save() {
-    if (!draft || !valid(draft) || pending.current) return;
+    if (blocked || !draft || !changed(draft) || !valid(draft) || pending.current) return;
     const controller = new AbortController();
     pending.current = controller;
     setSaving(true);
@@ -76,7 +80,7 @@ export default function LabelTermsEditor({ editor, onRefresh }: {
   }
 
   if (!draft) return (
-    <button type="button" className="mt-3 min-h-11 w-full rounded-lg border border-surface-border px-3 text-sm font-semibold"
+    <button type="button" disabled={blocked} className="mt-3 min-h-11 w-full rounded-lg border border-surface-border px-3 text-sm font-semibold disabled:opacity-50"
       onClick={() => setDraft(editor.values ?? {
         rate: "", daily_cap: "", minimum_multiplier: "", maximum_multiplier: "", catch_bonus: "",
       })}>
@@ -84,9 +88,10 @@ export default function LabelTermsEditor({ editor, onRefresh }: {
     </button>
   );
 
+  const dirty = changed(draft);
   const complete = fields.every(([key]) => draft[key] !== "");
   return (
-    <fieldset className="mt-4 min-w-0 rounded-xl border border-surface-border p-3" disabled={saving}>
+    <fieldset className="mt-4 min-w-0 rounded-xl border border-surface-border p-3 disabled:opacity-50" disabled={blocked || saving}>
       <legend className="px-1 text-sm font-semibold">Private pay settings</legend>
       <p className="text-xs leading-relaxed text-text-secondary-strong">
         Only you can see this draft. Saving it leaves earnings and recorded payments unchanged.
@@ -97,7 +102,13 @@ export default function LabelTermsEditor({ editor, onRefresh }: {
             {label}
             <input type="text" inputMode="decimal" autoComplete="off" spellCheck={false}
               className="mt-1 block min-h-11 w-full min-w-0 rounded-lg border border-surface-border bg-surface-card px-3 text-base tabular-nums"
-              required value={draft[key]} onChange={(event) => setDraft({ ...draft, [key]: event.currentTarget.value })} />
+              required value={draft[key]} onChange={(event) => {
+                if (blocked || saving) return;
+                const next = { ...draft, [key]: event.currentTarget.value };
+                setDraft(next);
+                const edited = changed(next);
+                if (edited !== dirty) onChange(edited);
+              }} />
           </label>
         ))}
       </div>
@@ -107,9 +118,9 @@ export default function LabelTermsEditor({ editor, onRefresh }: {
           : "The minimum multiplier must be at or below the maximum."}
       </p>}
       <div className="mt-3 flex flex-wrap gap-2">
-        <button type="button" onClick={() => setDraft(null)}
+        <button type="button" onClick={() => { setDraft(null); onChange(false); }}
           className="min-h-11 rounded-lg border border-surface-border px-3 text-sm font-semibold">Discard</button>
-        <button type="button" disabled={!valid(draft)} onClick={() => void save()}
+        <button type="button" disabled={!dirty || !valid(draft)} onClick={() => void save()}
           className="min-h-11 grow rounded-lg bg-kit-accent px-3 text-sm font-semibold text-text-inverse disabled:opacity-50">
           {saving ? "Saving…" : "Save private draft"}
         </button>

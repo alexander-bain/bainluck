@@ -590,12 +590,15 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
 
   const batchHasPractice = Boolean(selectedBatchMeta && selectedBatchMeta.example_count > 0);
 
+  // Keep progress in the same position when the set list reloads mid-edit.
+  const progress = local ? <LocalLabelProgress local={local} /> : isAccountLabeler && <LabelProgress />;
   if (
     stage === "intro" &&
     (!initialBatchesLoaded || !otherGradingSettled || !searchEvalSettled)
   ) {
     return (
       <Shell showOwnerResultsLink={showOwnerResultsLink}>
+        {progress}
         <p className="text-sm text-text-secondary-strong">Loading labeling set…</p>
       </Shell>
     );
@@ -668,7 +671,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
 
     return (
       <Shell showOwnerResultsLink={showOwnerResultsLink}>
-        {local ? <LocalLabelProgress local={local} /> : isAccountLabeler && <LabelProgress />}
+        {progress}
         <div className="rounded-xl border border-surface-border bg-surface-card p-4 shadow-sm">
           <p className="text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
             Labeling
@@ -972,7 +975,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     : stage === "examples" ? batchDetail?.examples[exampleIdx] : undefined;
   if (displayed && !hasCardWords(displayed)) {
     return (
-      <Shell showAdminFooterLinks={showAdminFooterLinks}>
+      <Shell>
         <p role="alert" className="text-sm text-text-primary">This card is missing its wording. Reopen the set to try again.</p>
         <button type="button" className="mt-2 min-h-11 text-sm font-semibold" onClick={() => setStage("intro")}>Back to inbox</button>
       </Shell>
@@ -1076,7 +1079,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     if ((played && (!local || !pastPlay(item))) || (inInbox && choices.length === 0) ||
         (searchTask && (!local || !choices.some((c) => c.value === "skip")))) {
       return (
-        <Shell showAdminFooterLinks={showAdminFooterLinks}>
+        <Shell>
           <p role="alert" className="text-sm text-text-primary">These choices are unavailable.</p>
           <button type="button" className="mt-2 min-h-11 text-sm font-semibold" onClick={() => setStage("intro")}>Back to inbox</button>
         </Shell>
