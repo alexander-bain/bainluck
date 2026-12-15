@@ -30,6 +30,7 @@ import {
 } from "@/lib/ranking/fixReasons";
 import {
   OTHER_GRADING_PROBE_TIMEOUT_MS,
+  RECORD_ONLY_OTHER_GRADING_IDS,
   loadWaitingAdminGradingRows,
   type OtherGradingRow,
 } from "@/lib/ranking/otherGradingInbox373";
@@ -701,10 +702,16 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     const finishedBatches = batches.filter(
       (b) => b.total_items - b.completed_count <= 0,
     );
-    const waitingOtherRows = otherGradingRows.filter(
+    const activeOtherRows = otherGradingRows.filter(
+      (row) => !row.recordOnly && !RECORD_ONLY_OTHER_GRADING_IDS.has(row.id),
+    );
+    const recordOnlyOtherRows = otherGradingRows.filter(
+      (row) => row.recordOnly || RECORD_ONLY_OTHER_GRADING_IDS.has(row.id),
+    );
+    const waitingOtherRows = activeOtherRows.filter(
       (row) => row.remaining === null || row.remaining > 0,
     );
-    const finishedOtherRows = otherGradingRows.filter(
+    const finishedOtherRows = activeOtherRows.filter(
       (row) => row.remaining !== null && row.remaining <= 0,
     );
     const hasWaitingSearches = searchRemaining !== null && searchRemaining > 0;
@@ -909,6 +916,17 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                 {finishedBatches.map(renderBatchButton)}
                 {hasFinishedSearches && renderSearchesRow()}
                 {finishedOtherRows.map(renderOtherGradingRow)}
+              </div>
+            </>
+          )}
+
+          {recordOnlyOtherRows.length > 0 && (
+            <>
+              <p className="mt-5 text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
+                Record only: nothing reads these yet
+              </p>
+              <div className="mt-2 space-y-2" data-testid="label-inbox-record-only">
+                {recordOnlyOtherRows.map(renderOtherGradingRow)}
               </div>
             </>
           )}
