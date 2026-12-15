@@ -1887,7 +1887,12 @@ async def _write_prices(
             fresher: list = []
             if poll is not None:
                 if not poll.admit(
-                    outcome_id, side_prob, side.get("yes_bid"), side.get("yes_ask"), stats
+                    outcome_id,
+                    side_prob,
+                    side.get("yes_bid"),
+                    side.get("yes_ask"),
+                    stats,
+                    volume_24h=volume_24h,
                 ):
                     continue
                 fresher.append(
