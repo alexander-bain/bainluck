@@ -9,6 +9,7 @@ Verifies:
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import re
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -412,3 +413,234 @@ async def test_built_feed_has_zero_second_lines_that_only_repeat_the_card():
             repeating.append((item["data"]["id"], "second_line", second_line))
 
     assert repeating == [], f"repeating second lines found: {repeating}"
+
+
+@pytest.mark.asyncio
+async def test_call383_nameless_or_blank_mover_emits_no_line_in_any_slot():
+    # Direct copy generators: both whitespace/blank and None/empty mover emit nothing.
+    for mover in ("   ", "", None):
+        for sig in ("major_movement_24h", "moderate_movement_24h"):
+            headline = generate_futures_headline(
+                market_name="Who wins the Metro Cup?",
+                highlight_reasons=[sig],
+                leader_name="Harbor City",
+                leader_probability=0.44,
+                top_mover_name=mover,
+                top_mover_change=0.07,
+                now=NOW,
+            )
+            reason = generate_futures_reason(
+                market_name="Who wins the Metro Cup?",
+                highlight_reasons=[sig],
+                leader_name="Harbor City",
+                leader_probability=0.44,
+                top_mover_name=mover,
+                top_mover_change=0.07,
+                now=NOW,
+            )
+            ctx = generate_futures_context_summary(
+                headline=headline,
+                market_name="Who wins the Metro Cup?",
+                highlight_reasons=[sig],
+                leader_name="Harbor City",
+                leader_probability=0.44,
+                top_mover_change=0.07,
+                now=NOW,
+            )
+            assert (headline, reason, ctx) == ("", "", ""), (mover, sig, (headline, reason, ctx))
+
+    # Full feed scorer path: blank outcome or missing dated mover must not fall back to
+    # `primary_reason` ("Big odds movement") or `"<market> odds up 7 points"`.
+    m_blank = _Market(
+        901,
+        "Who wins the Metro Cup?",
+        outcomes=[
+            _Outcome(9011, "Harbor City", 0.55, change_24h=0.0, rank=1),
+            _Outcome(9012, "   ", 0.45, change_24h=0.07, rank=2),
+        ],
+    )
+    m_blank.curation_score_adj = 20
+    m_blank.outcomes[1].price_changed_at = NOW - timedelta(hours=2)
+
+    m_undated_missing = _Market(
+        902,
+        "Who wins the Harbor Cup?",
+        outcomes=[
+            _Outcome(9021, "Harbor City", 0.55, change_24h=0.07, rank=1),
+            _Outcome(9022, "Silver Lake", 0.45, change_24h=0.0, rank=2),
+        ],
+    )
+    m_undated_missing.curation_score_adj = 20
+    # Without price_changed_at/dated basis, top_mover_change is None while major_movement_24h fires.
+    db = AsyncMock()
+    mkts = [m_blank, m_undated_missing]
+
+    def _result(*a, **k):
+        r = MagicMock()
+        scalars = MagicMock()
+        scalars.all.return_value = [m.id for m in mkts]
+        unique = MagicMock()
+        unique.all.return_value = mkts
+        scalars.unique.return_value = unique
+        r.scalars.return_value = scalars
+        r.unique.return_value = unique
+        r.all.return_value = []
+        r.__iter__ = lambda self: iter([])
+        return r
+
+    db.execute = AsyncMock(side_effect=_result)
+    with (
+        patch("app.routes.feed._external_curator_recall_market_ids", new=AsyncMock(return_value=[])),
+        patch(
+            "app.routes.feed._get_canonical_source_counts",
+            new=AsyncMock(return_value={m.canonical_market_key: 2 for m in mkts}),
+        ),
+        patch(
+            "app.tasks.redis_state.get_async_redis_client",
+            side_effect=Exception("no redis in test"),
+        ),
+    ):
+        items = await feed_route._score_futures(db, NOW, None, PersonalizationContext())
+
+    futures = {i["data"]["id"]: i for i in items if i["type"] == "futures"}
+    assert set(futures) == {901, 902}
+    for mid, card in futures.items():
+        assert (card.get("headline") or "") == "", (mid, card.get("headline"))
+        assert (card.get("reason") or "") == "", (mid, card.get("reason"))
+        assert (card.get("data", {}).get("context_summary") or "") == "", (
+            mid,
+            card.get("data", {}).get("context_summary"),
+        )
+
+
+@pytest.mark.asyncio
+async def test_call383_ranking_order_and_scores_match_master_across_20_market_slate():
+    """20-market synthetic slate: Call 383 wording never alters feed scores or order."""
+    from app.routes.feed import _score_sports_mode_futures
+    from app.utils.feed_reasons import generate_futures_ranking_headline
+
+    def _m(mid, name, *, days=120, cat="politics", outcomes=None, tier=1, curation=0, vol=250_000):
+        default_outcomes = [
+            _Outcome(mid * 10 + 1, "Harbor City", 0.45, rank=1),
+            _Outcome(mid * 10 + 2, "Silver Lake", 0.30, rank=2),
+            _Outcome(mid * 10 + 3, "Northbridge", 0.25, rank=3),
+        ]
+        m = _Market(mid, name, resolving_days=days, outcomes=outcomes or default_outcomes)
+        m.category = cat
+        m.llm_sport_category = cat
+        m.market_tier = tier
+        m.curation_score_adj = curation
+        m.volume_24h = vol
+        return m
+
+    moved_o1 = _Outcome(1011, "Silver Lake", 0.44, change_24h=0.07, rank=1)
+    moved_o1.price_changed_at = NOW - timedelta(hours=2)
+    moved_rival = _Outcome(1022, "Riverbend", 0.36, change_24h=0.08, rank=2)
+    moved_rival.price_changed_at = NOW - timedelta(hours=2)
+
+    yr_far = datetime.now(timezone.utc).year + 5
+    slate = [
+        _m(101, "Metro League Champion?", curation=12),
+        _m(102, "Harbor City Award?", outcomes=[_Outcome(1021, "Harbor City", 0.55, rank=1), moved_rival]),
+        _m(103, "30d Field Winner?", cat="football", days=20, curation=25),
+        _m(104, "Capital Marathon Winner?", cat="football", days=5, curation=20),
+        _m(
+            105,
+            "Project completes by?",
+            outcomes=[
+                _Outcome(1051, f"Before July {yr_far}", 0.44, rank=1),
+                _Outcome(1052, f"Before Dec {yr_far}", 0.30, rank=2),
+            ],
+        ),
+        _m(106, "Leader Moved Today?", outcomes=[moved_o1, _Outcome(1012, "Harbor City", 0.32, rank=2)]),
+        _m(107, "New Favorite Race?", outcomes=[_Outcome(1071, "Mara Quill", 0.48, rank=1, rank_change_24h=1), _Outcome(1072, "Devon Brooks", 0.42, rank=2, rank_change_24h=-1)]),
+        _m(108, "Lifetime Shift Recent?", outcomes=[_Outcome(1081, "Oakfield", 0.62, rank=1, opening=0.40, opening_captured_at=NOW - timedelta(days=3)), _Outcome(1082, "Pinewood", 0.38, rank=2)]),
+        _m(109, "Lifetime Shift Stale?", outcomes=[_Outcome(1091, "Crestline", 0.60, rank=1, opening=0.35, opening_captured_at=FEB_18), _Outcome(1092, "Valley", 0.40, rank=2)]),
+        _m(110, "Will Binary Move Today?", outcomes=[_Outcome(1101, "Yes", 0.61, change_24h=0.06), _Outcome(1102, "No", 0.39)]),
+        _m(111, "Will Binary Resolve 7d?", days=5, outcomes=[_Outcome(1111, "Yes", 0.61), _Outcome(1112, "No", 0.39)]),
+        _m(112, "Will Oakfield Transit open?", cat="tech", days=18, curation=15, outcomes=[_Outcome(1121, "Yes", 0.61), _Outcome(1122, "No", 0.39)]),
+        _m(113, "Will Binary Lifetime Move?", outcomes=[_Outcome(1131, "Yes", 0.58, opening=0.38, opening_captured_at=FEB_18), _Outcome(1132, "No", 0.42)]),
+        _m(114, "Will Binary Stationary?", curation=10, outcomes=[_Outcome(1141, "Yes", 0.44), _Outcome(1142, "No", 0.56)]),
+        _m(
+            115,
+            "Will Binary Deadline by?",
+            outcomes=[
+                _Outcome(1151, "March 15, 2032", 0.48),
+                _Outcome(1152, "July 20, 2033", 0.25),
+            ],
+        ),
+        _m(116, "Oscars Best Picture?", cat="entertainment", days=40, curation=15),
+        _m(117, "Grammys Album?", cat="entertainment", days=115, curation=10),
+        _m(118, "Pro Football Trophy?", cat="football", days=90, curation=5),
+        _m(119, "Tied Leaders Open?", outcomes=[_Outcome(1191, "Alpha Club", 0.44, rank=1), _Outcome(1192, "Beta Club", 0.44, rank=2)]),
+        _m(120, "Multi-Source Quiet Politics?", cat="politics", days=150, curation=8),
+    ]
+    # Give binary moved market a dated timestamp.
+    slate[9].outcomes[0].price_changed_at = NOW - timedelta(hours=2)
+
+    db = AsyncMock()
+
+    def _result(*a, **k):
+        r = MagicMock()
+        scalars = MagicMock()
+        scalars.all.return_value = [m.id for m in slate]
+        unique = MagicMock()
+        unique.all.return_value = slate
+        scalars.unique.return_value = unique
+        r.scalars.return_value = scalars
+        r.unique.return_value = unique
+        r.all.return_value = []
+        r.__iter__ = lambda self: iter([])
+        return r
+
+    db.execute = AsyncMock(side_effect=_result)
+
+    async def _run_both():
+        @contextmanager
+        def _freeze_time(instant: datetime):
+            class _FrozenDatetime(datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return instant if tz is None else instant.astimezone(tz)
+
+            from app.utils import feed_reasons as fr_mod, market_staleness as ms_mod
+
+            with (
+                patch.object(fr_mod, "datetime", _FrozenDatetime),
+                patch.object(ms_mod, "datetime", _FrozenDatetime),
+            ):
+                yield
+
+        freeze_time = _freeze_time
+        with (
+            freeze_time(NOW),
+            patch("app.routes.feed._external_curator_recall_market_ids", new=AsyncMock(return_value=[116])),
+            patch(
+                "app.routes.feed._get_canonical_source_counts",
+                new=AsyncMock(return_value={m.canonical_market_key: 2 for m in slate}),
+            ),
+            patch(
+                "app.tasks.redis_state.get_async_redis_client",
+                side_effect=Exception("no redis in test"),
+            ),
+        ):
+            disc = await feed_route._score_futures(db, NOW, None, PersonalizationContext())
+            sprt = await _score_sports_mode_futures(db, NOW, None, PersonalizationContext())
+        return (
+            [(i["data"]["id"], i["score"], i["_rank_score"]) for i in disc if i["type"] == "futures"],
+            [(i["data"]["id"], i["score"], i["_rank_score"]) for i in sprt if i["type"] == "futures"],
+        )
+
+    actual_disc, actual_sprt = await _run_both()
+    assert len(actual_disc) == 20
+
+    # Baseline simulation: master used `generate_futures_ranking_headline` as BOTH headline & rank input.
+    with patch.object(feed_route, "generate_futures_headline", new=generate_futures_ranking_headline):
+        master_disc, master_sprt = await _run_both()
+
+    assert sorted(actual_disc, key=lambda x: (-x[2], -x[1], x[0])) == sorted(
+        master_disc, key=lambda x: (-x[2], -x[1], x[0])
+    )
+    assert sorted(actual_sprt, key=lambda x: (-x[2], -x[1], x[0])) == sorted(
+        master_sprt, key=lambda x: (-x[2], -x[1], x[0])
+    )

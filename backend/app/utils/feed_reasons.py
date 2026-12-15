@@ -1071,7 +1071,7 @@ def _points(value: float) -> str:
     return f"{magnitude} point{'' if magnitude == 1 else 's'}"
 
 
-def compose_binary_card_copy(
+def _compose_binary_card_copy_impl(
     *,
     market_name: Optional[str],
     highlight_reasons: list[str],
@@ -1081,21 +1081,10 @@ def compose_binary_card_copy(
     top_surprise_change: Optional[float] = None,
     top_surprise_opened_at: Optional[datetime] = None,
     deadline_label: Optional[str] = None,
+    deadline_preposition: Optional[str] = None,
     now: Optional[datetime] = None,
+    legacy_ranking: bool = False,
 ) -> BinaryCardCopy:
-    """Compose a yes/no card's three strings, freshest real signal first.
-
-    The order below IS the editorial rule: what moved today, then what resolves
-    within a week, then a dated lifetime move, then what resolves within a
-    month, then the deadline this leg is a bound on, then resolving within one
-    or two days, then nothing. A lifetime move never outranks a live one and
-    never appears undated.
-
-    ``deadline_label`` is :func:`deadline_level_label`'s verdict — the bare date
-    this single leg is a bound on, or None. Defaults to None so a caller that
-    does not know stays byte-identical, which is every caller of a genuine
-    Yes/No pair.
-    """
     reasons = set(highlight_reasons or [])
     if "stale_past_resolution" in reasons:
         return BinaryCardCopy("", "", "")
@@ -1130,12 +1119,57 @@ def compose_binary_card_copy(
             RESOLVING_WITHIN_MONTH_HEADLINE, "Resolves within a month"
         )
 
+    if legacy_ranking and deadline_label:
+        pct = _display_pct(affirmative_probability, rendered_affirmative_percent)
+        prep = deadline_preposition or DEADLINE_PREPOSITION
+        clause = f"{pct}% chance {prep} {deadline_label}"
+        return composed(clause, clause)
+
     if "resolving_soon_1d" in reasons:
         return composed("", "Resolves within a day")
     if "resolving_soon_2d" in reasons:
         return composed("", "Resolves within two days")
 
     return BinaryCardCopy("", "", "")
+
+
+def compose_binary_card_copy(
+    *,
+    market_name: Optional[str],
+    highlight_reasons: list[str],
+    affirmative_probability: float,
+    rendered_affirmative_percent: Optional[int] = None,
+    top_mover_change: Optional[float] = None,
+    top_surprise_change: Optional[float] = None,
+    top_surprise_opened_at: Optional[datetime] = None,
+    deadline_label: Optional[str] = None,
+    now: Optional[datetime] = None,
+) -> BinaryCardCopy:
+    """Compose a yes/no card's three strings, freshest real signal first.
+
+    The order below IS the editorial rule: what moved today, then what resolves
+    within a week, then a dated lifetime move, then what resolves within a
+    month, then the deadline this leg is a bound on, then resolving within one
+    or two days, then nothing. A lifetime move never outranks a live one and
+    never appears undated.
+
+    ``deadline_label`` is :func:`deadline_level_label`'s verdict — the bare date
+    this single leg is a bound on, or None. Defaults to None so a caller that
+    does not know stays byte-identical, which is every caller of a genuine
+    Yes/No pair.
+    """
+    return _compose_binary_card_copy_impl(
+        market_name=market_name,
+        highlight_reasons=highlight_reasons,
+        affirmative_probability=affirmative_probability,
+        rendered_affirmative_percent=rendered_affirmative_percent,
+        top_mover_change=top_mover_change,
+        top_surprise_change=top_surprise_change,
+        top_surprise_opened_at=top_surprise_opened_at,
+        deadline_label=deadline_label,
+        now=now,
+        legacy_ranking=False,
+    )
 
 
 class LiveClaim(NamedTuple):
@@ -2343,6 +2377,7 @@ def generate_futures_reason(
     # every outcome-label input rather than to the nine f-strings below, so a
     # tenth template cannot reintroduce the defect.
     leader_name = _answering_side_label(leader_name, market_name)
+    leader_name = (_answering_side_label(leader_name, market_name) or "").strip() or None
     if not _lead_visible and tied_leader_names and not _no_leader_subject and not _even_two_way:
         leader_name = (
             format_tied_leaders(
@@ -2350,8 +2385,8 @@ def generate_futures_reason(
             )
             or leader_name
         )
-    top_mover_name = _answering_side_label(top_mover_name, market_name)
-    top_surprise_name = _answering_side_label(top_surprise_name, market_name)
+    top_mover_name = (_answering_side_label(top_mover_name, market_name) or "").strip() or None
+    top_surprise_name = (_answering_side_label(top_surprise_name, market_name) or "").strip() or None
 
     if "stale_past_resolution" in reasons:
         return ""
@@ -2378,20 +2413,21 @@ def generate_futures_reason(
     # sources is a data bug to fix, not news to print. A card that reaches here on
     # divergence alone falls to the leader sentence below and says what it knows.)
 
-    # Major movement
-    if "major_movement_24h" in reasons and (
-        top_mover_change is None or _is_printable_move(top_mover_change)
+    # Major movement — Call 383 (#15903): a move with no mover name emits nothing.
+    if (
+        "major_movement_24h" in reasons
+        and top_mover_name
+        and _is_printable_move(top_mover_change)
+        and _mover_sayable
     ):
-        if top_mover_name and _is_printable_move(top_mover_change) and _mover_sayable:
-            # #6903's residual: a bare date IS nameable on a board of bare
-            # dates, and naming it is the only way this sentence can carry the
-            # number without hanging it on a board that has no probability.
-            if movement_subject(top_mover_name, leader_name) != MOVEMENT_SUBJECT_NAMED:
-                return f"Big odds movement in {market_name}"
-            direction = "up" if top_mover_change > 0 else "down"
-            pts = _points(top_mover_change)
-            return f"{_side_label(top_mover_name)} moved {direction} {pts} today in {market_name}"
-        return f"Big odds movement in {market_name}"
+        # #6903's residual: a bare date IS nameable on a board of bare
+        # dates, and naming it is the only way this sentence can carry the
+        # number without hanging it on a board that has no probability.
+        if movement_subject(top_mover_name, leader_name) != MOVEMENT_SUBJECT_NAMED:
+            return f"Big odds movement in {market_name}"
+        direction = "up" if top_mover_change > 0 else "down"
+        pts = _points(top_mover_change)
+        return f"{_side_label(top_mover_name)} moved {direction} {pts} today in {market_name}"
 
     # (No `rank_shakeup` branch. "Multiple ranking changes" described the ordering
     # of our own leaderboard, and the honest replacement is not available here:
@@ -2399,18 +2435,19 @@ def generate_futures_reason(
     # — the one development a reader could restate — is its own branch above. So
     # the card falls through to a movement or leader sentence it can support.)
 
-    # Moderate movement
-    if "moderate_movement_24h" in reasons and (
-        top_mover_change is None or _is_printable_move(top_mover_change)
+    # Moderate movement — Call 383 (#15903): a move with no mover name emits nothing.
+    if (
+        "moderate_movement_24h" in reasons
+        and top_mover_name
+        and _is_printable_move(top_mover_change)
+        and _mover_sayable
     ):
-        if top_mover_name and _is_printable_move(top_mover_change) and _mover_sayable:
-            # Same resolver as the major rung above — see `movement_subject`.
-            if movement_subject(top_mover_name, leader_name) != MOVEMENT_SUBJECT_NAMED:
-                return f"Odds shifting in {market_name}"
-            direction = "up" if top_mover_change > 0 else "down"
-            pts = _points(top_mover_change)
-            return f"{_side_label(top_mover_name)} odds shifted {direction} {pts} today in {market_name}"
-        return f"Odds shifting in {market_name}"
+        # Same resolver as the major rung above — see `movement_subject`.
+        if movement_subject(top_mover_name, leader_name) != MOVEMENT_SUBJECT_NAMED:
+            return f"Odds shifting in {market_name}"
+        direction = "up" if top_mover_change > 0 else "down"
+        pts = _points(top_mover_change)
+        return f"{_side_label(top_mover_name)} odds shifted {direction} {pts} today in {market_name}"
 
     # Resolving soon
     # (#4842 — the day rung. Same shape as the week rung below it, one duration
@@ -2481,7 +2518,30 @@ def generate_futures_reason(
     return ""
 
 
-def generate_futures_headline(
+_SUPPRESSED_MOVEMENT_OR_INVENTORY_FALLBACKS = frozenset(
+    {
+        "Big odds movement",
+        "Odds moving",
+        "Trading surge",
+    }
+)
+
+
+def select_served_futures_headline(
+    headline: str | None,
+    primary_reason: str | None,
+) -> str | None:
+    """Return Call 383 Part 1 reader headline, blocking nameless movement fallbacks."""
+    clean = (headline or "").strip()
+    if clean:
+        return clean
+    fallback = (primary_reason or "").strip()
+    if not fallback or fallback in _SUPPRESSED_MOVEMENT_OR_INVENTORY_FALLBACKS:
+        return None
+    return fallback
+
+
+def _generate_futures_headline_core(
     highlight_reasons: list[str],
     top_mover_name: Optional[str] = None,
     top_mover_change: Optional[float] = None,
@@ -2490,26 +2550,13 @@ def generate_futures_headline(
     leader_name: Optional[str] = None,
     leader_probability: Optional[float] = None,
     rendered_leader_percent: Optional[int] = None,
-    # #6187: see `generate_futures_reason`. Defaults None -> comparative kept.
     rendered_runner_up_percent: Optional[int] = None,
-    # #7844: see `generate_futures_reason`. Defaults None -> comparative kept.
     card_field_is_a_race: Optional[bool] = None,
-    # #6219: see `generate_futures_reason`. Defaults None -> wording kept.
     top_surprise_is_printed: Optional[bool] = None,
     top_mover_is_printed: Optional[bool] = None,
-    # #4700: proven team-ness of `leader_name`, for subject-verb agreement.
-    # Defaults False so an uninformed caller keeps the singular verbatim.
     leader_is_team: bool = False,
-    # #6550: the team's FULL stored name (`teams.name`), so the verb can tell a
-    # printed nickname from a printed place. Defaults None so an uninformed
-    # caller keeps #4700's wording verbatim — see `leader_agreement_verb`.
     leader_team_name: Optional[str] = None,
-    # #4640: see `generate_futures_reason`. Defaults False -> copy unchanged.
     leader_is_ladder_rung: bool = False,
-    # #6470: the preposition the display rule elided from the title
-    # (`market_display_name.elided_trailing_preposition`). Defaults None so an
-    # uninformed caller stays silent exactly as before — see
-    # `leader_deadline_clause`.
     leader_deadline_preposition: Optional[str] = None,
     source_count: int = 1,
     market_name: Optional[str] = None,
@@ -2519,17 +2566,13 @@ def generate_futures_headline(
     now: Optional[datetime] = None,
     tied_leader_names: Optional[Sequence[str]] = None,
     even_two_way_tie: bool = False,
+    *,
+    legacy_ranking: bool = False,
 ) -> str:
-    """Generate compact, specific card text for futures Discover cards."""
+    """Compose futures headline for either Call 383 display or ranking compatibility."""
     reasons = set(highlight_reasons)
-    # #4700: resolved once, above every branch (see `generate_futures_reason`).
     _verb = leader_agreement_verb(leader_name, leader_is_team, leader_team_name)
-    # #4640: likewise resolved once — see `_leader_is_unnameable`.
     _no_leader_subject = _leader_is_unnameable(leader_name, leader_is_ladder_rung)
-    # #6470: resolved once beside the refusal it answers, so a template can
-    # never print the level clause without having consulted that refusal.
-    # #12428: the headline is the one slot `explanation_score_rank` reads, so
-    # it alone keeps the ladder refusal — see `_deadline_fallback`.
     _deadline = _deadline_fallback(
         leader_name,
         leader_probability,
@@ -2538,7 +2581,6 @@ def generate_futures_headline(
         leader_deadline_preposition=leader_deadline_preposition,
         ranking_input=True,
     )
-    # #6187 + #7844: likewise — see `generate_futures_reason`.
     _lead_visible = lead_is_printable(
         rendered_leader_percent, rendered_runner_up_percent
     ) and (card_field_is_a_race is not False)
@@ -2553,14 +2595,13 @@ def generate_futures_headline(
     if _even_two_way:
         _no_leader_subject = True
         _deadline = ""
-    # #6219: likewise — see `generate_futures_reason`.
     _surprise_sayable = movement_subject_is_printable(
         top_surprise_name, top_surprise_is_printed
     )
     _mover_sayable = movement_subject_is_printable(top_mover_name, top_mover_is_printed)
 
     if affirmative_probability is not None:
-        return compose_binary_card_copy(
+        return _compose_binary_card_copy_impl(
             market_name=market_name,
             highlight_reasons=highlight_reasons,
             affirmative_probability=affirmative_probability,
@@ -2573,13 +2614,12 @@ def generate_futures_headline(
                 leader_is_ladder_rung=leader_is_ladder_rung,
                 deadline_preposition=leader_deadline_preposition,
             ),
+            deadline_preposition=leader_deadline_preposition,
             now=now,
+            legacy_ranking=legacy_ranking,
         ).headline
 
-    # Same single point as the other two generators. `market_name` is optional
-    # here, and `_answering_side_label` is a no-op without it — a headline with
-    # no question to negate is left exactly as it renders today.
-    leader_name = _answering_side_label(leader_name, market_name)
+    leader_name = (_answering_side_label(leader_name, market_name) or "").strip() or None
     if not _lead_visible and tied_leader_names and not _no_leader_subject and not _even_two_way:
         leader_name = (
             format_tied_leaders(
@@ -2587,16 +2627,12 @@ def generate_futures_headline(
             )
             or leader_name
         )
-    top_mover_name = _answering_side_label(top_mover_name, market_name)
-    top_surprise_name = _answering_side_label(top_surprise_name, market_name)
+    top_mover_name = (_answering_side_label(top_mover_name, market_name) or "").strip() or None
+    top_surprise_name = (_answering_side_label(top_surprise_name, market_name) or "").strip() or None
 
     if "stale_past_resolution" in reasons:
         return ""
 
-    # #4640 — a cumulative ladder has no favorite to change; fall through to the
-    # next real signal rather than emit the claim with the subject removed.
-    # #6187 — nor does a board whose top rows print the same percent; see the
-    # matching branch in `generate_futures_reason`.
     if "leader_change" in reasons and not leader_is_ladder_rung and _lead_visible:
         if leader_name and leader_probability is not None:
             pct = _display_pct(leader_probability, rendered_leader_percent)
@@ -2606,8 +2642,6 @@ def generate_futures_headline(
             )
         return "New favorite"
 
-    # (No `source_divergence` branch — see `generate_futures_reason`.)
-
     if (
         "major_movement_24h" in reasons
         and top_mover_name
@@ -2615,10 +2649,6 @@ def generate_futures_headline(
         and _mover_sayable
     ):
         direction = "up" if top_mover_change > 0 else "down"
-        # The badge slot, and the one the reader binds to the number beside it.
-        # `movement_subject` is the whole of #6903's residual: MARKET only where
-        # the moving rung IS the rung the card leads with, SILENT where a rung
-        # the card cannot name moved and the title would take the credit.
         _subject = movement_subject(top_mover_name, leader_name)
         if _subject == MOVEMENT_SUBJECT_SILENT:
             pass
@@ -2626,8 +2656,6 @@ def generate_futures_headline(
             return f"{_short_market_name(market_name)} odds {direction} {_points(top_mover_change)}"
         else:
             return f"{_side_label(top_mover_name)} {direction} {_points(top_mover_change)} today"
-
-    # (No `rank_shakeup` branch — see `generate_futures_reason`.)
 
     if (
         "moderate_movement_24h" in reasons
@@ -2636,7 +2664,6 @@ def generate_futures_headline(
         and _mover_sayable
     ):
         direction = "up" if top_mover_change > 0 else "down"
-        # Same resolver as the major rung above — see `movement_subject`.
         _subject = movement_subject(top_mover_name, leader_name)
         if _subject == MOVEMENT_SUBJECT_SILENT:
             pass
@@ -2645,16 +2672,33 @@ def generate_futures_headline(
         else:
             return f"{_side_label(top_mover_name)} {direction} {_points(top_mover_change)} today"
 
-    # (#4842's day rungs are deliberately absent from this generator — the
-    # headline is a ranking input and they are captions. The argument is written
-    # out once, at the last rung of `compose_binary_card_copy`.)
     if "resolving_soon_7d" in reasons:
+        if legacy_ranking:
+            if leader_name and leader_probability is not None:
+                if _no_leader_subject and market_name:
+                    return f"{_short_market_name(market_name)} resolving soon"
+                clause = leader_standing_clause(
+                    leader_name,
+                    _display_pct(leader_probability, rendered_leader_percent),
+                    verb=_verb,
+                    lead_is_visible=_lead_visible,
+                )
+                return f"Resolving soon: {clause}"
+            return "Resolving soon"
         return RESOLVING_WITHIN_WEEK_HEADLINE
 
     if "resolving_soon_30d" in reasons:
+        if legacy_ranking:
+            if leader_name and leader_probability is not None:
+                if _no_leader_subject and market_name:
+                    return f"{_short_market_name(market_name)} resolves within a month"
+                if _lead_visible:
+                    return f"{leader_name} {_verb}; resolves within a month"
+                pct = _display_pct(leader_probability, rendered_leader_percent)
+                return f"{leader_name} at {pct}%; resolves within a month"
+            return RESOLVING_WITHIN_MONTH_HEADLINE
         return RESOLVING_WITHIN_MONTH_HEADLINE
 
-    # Lifetime move — dated baseline (#4066, Call 383): keep only the mover and move.
     since_opening = format_baseline_date(top_surprise_opened_at, now=now)
     if (
         since_opening
@@ -2668,9 +2712,147 @@ def generate_futures_headline(
             return f"{_short_market_name(market_name)} shifted since {since_opening}"
         subject = _side_label(top_surprise_name)
         move = f"{direction} {_points(top_surprise_change)} since {since_opening}"
+        if (
+            legacy_ranking
+            and _baseline_is_older_than_news(top_surprise_opened_at, now=now)
+            and leader_name
+            and leader_probability is not None
+            and not _no_leader_subject
+        ):
+            standing = leader_standing_clause(
+                leader_name,
+                _display_pct(leader_probability, rendered_leader_percent),
+                verb=_verb,
+                lead_is_visible=_lead_visible,
+            )
+            if subject.strip().lower() == leader_name.strip().lower():
+                return f"{standing}, {move}"
+            return f"{standing}, {subject} {move}"
         return f"{subject} {move}"
 
+    if legacy_ranking and leader_name and leader_probability is not None:
+        if _no_leader_subject and market_name:
+            return _deadline
+        return leader_standing_clause(
+            leader_name,
+            _display_pct(leader_probability, rendered_leader_percent),
+            verb=_verb,
+            lead_is_visible=_lead_visible,
+        )
+
     return ""
+
+
+def generate_futures_ranking_headline(
+    highlight_reasons: list[str],
+    top_mover_name: Optional[str] = None,
+    top_mover_change: Optional[float] = None,
+    top_surprise_name: Optional[str] = None,
+    top_surprise_change: Optional[float] = None,
+    leader_name: Optional[str] = None,
+    leader_probability: Optional[float] = None,
+    rendered_leader_percent: Optional[int] = None,
+    rendered_runner_up_percent: Optional[int] = None,
+    card_field_is_a_race: Optional[bool] = None,
+    top_surprise_is_printed: Optional[bool] = None,
+    top_mover_is_printed: Optional[bool] = None,
+    leader_is_team: bool = False,
+    leader_team_name: Optional[str] = None,
+    leader_is_ladder_rung: bool = False,
+    leader_deadline_preposition: Optional[str] = None,
+    source_count: int = 1,
+    market_name: Optional[str] = None,
+    affirmative_probability: Optional[float] = None,
+    rendered_affirmative_percent: Optional[int] = None,
+    top_surprise_opened_at: Optional[datetime] = None,
+    now: Optional[datetime] = None,
+    tied_leader_names: Optional[Sequence[str]] = None,
+    even_two_way_tie: bool = False,
+) -> str:
+    """Private ranking input so Call 383 wording changes stay ranking-neutral."""
+    return _generate_futures_headline_core(
+        highlight_reasons=highlight_reasons,
+        top_mover_name=top_mover_name,
+        top_mover_change=top_mover_change,
+        top_surprise_name=top_surprise_name,
+        top_surprise_change=top_surprise_change,
+        leader_name=leader_name,
+        leader_probability=leader_probability,
+        rendered_leader_percent=rendered_leader_percent,
+        rendered_runner_up_percent=rendered_runner_up_percent,
+        card_field_is_a_race=card_field_is_a_race,
+        top_surprise_is_printed=top_surprise_is_printed,
+        top_mover_is_printed=top_mover_is_printed,
+        leader_is_team=leader_is_team,
+        leader_team_name=leader_team_name,
+        leader_is_ladder_rung=leader_is_ladder_rung,
+        leader_deadline_preposition=leader_deadline_preposition,
+        source_count=source_count,
+        market_name=market_name,
+        affirmative_probability=affirmative_probability,
+        rendered_affirmative_percent=rendered_affirmative_percent,
+        top_surprise_opened_at=top_surprise_opened_at,
+        now=now,
+        tied_leader_names=tied_leader_names,
+        even_two_way_tie=even_two_way_tie,
+        legacy_ranking=True,
+    )
+
+
+def generate_futures_headline(
+    highlight_reasons: list[str],
+    top_mover_name: Optional[str] = None,
+    top_mover_change: Optional[float] = None,
+    top_surprise_name: Optional[str] = None,
+    top_surprise_change: Optional[float] = None,
+    leader_name: Optional[str] = None,
+    leader_probability: Optional[float] = None,
+    rendered_leader_percent: Optional[int] = None,
+    rendered_runner_up_percent: Optional[int] = None,
+    card_field_is_a_race: Optional[bool] = None,
+    top_surprise_is_printed: Optional[bool] = None,
+    top_mover_is_printed: Optional[bool] = None,
+    leader_is_team: bool = False,
+    leader_team_name: Optional[str] = None,
+    leader_is_ladder_rung: bool = False,
+    leader_deadline_preposition: Optional[str] = None,
+    source_count: int = 1,
+    market_name: Optional[str] = None,
+    affirmative_probability: Optional[float] = None,
+    rendered_affirmative_percent: Optional[int] = None,
+    top_surprise_opened_at: Optional[datetime] = None,
+    now: Optional[datetime] = None,
+    tied_leader_names: Optional[Sequence[str]] = None,
+    even_two_way_tie: bool = False,
+) -> str:
+    """Generate compact, specific card text for futures Discover cards (Call 383 Part 1)."""
+    return _generate_futures_headline_core(
+        highlight_reasons=highlight_reasons,
+        top_mover_name=top_mover_name,
+        top_mover_change=top_mover_change,
+        top_surprise_name=top_surprise_name,
+        top_surprise_change=top_surprise_change,
+        leader_name=leader_name,
+        leader_probability=leader_probability,
+        rendered_leader_percent=rendered_leader_percent,
+        rendered_runner_up_percent=rendered_runner_up_percent,
+        card_field_is_a_race=card_field_is_a_race,
+        top_surprise_is_printed=top_surprise_is_printed,
+        top_mover_is_printed=top_mover_is_printed,
+        leader_is_team=leader_is_team,
+        leader_team_name=leader_team_name,
+        leader_is_ladder_rung=leader_is_ladder_rung,
+        leader_deadline_preposition=leader_deadline_preposition,
+        source_count=source_count,
+        market_name=market_name,
+        affirmative_probability=affirmative_probability,
+        rendered_affirmative_percent=rendered_affirmative_percent,
+        top_surprise_opened_at=top_surprise_opened_at,
+        now=now,
+        tied_leader_names=tied_leader_names,
+        even_two_way_tie=even_two_way_tie,
+        legacy_ranking=False,
+    )
 
 
 def generate_futures_context_summary(
@@ -2774,7 +2956,7 @@ def generate_futures_context_summary(
         "",
         RESOLVING_WITHIN_WEEK_HEADLINE,
         RESOLVING_WITHIN_MONTH_HEADLINE,
-    )
+    ) or headline in _SUPPRESSED_MOVEMENT_OR_INVENTORY_FALLBACKS
     _headline_is_bare_leader = bool(
         headline
         and re.match(r"^(?:.+\s+leads\s+at\s+\d+%|\d+%\s+chance\b.*)$", headline.strip(), re.IGNORECASE)

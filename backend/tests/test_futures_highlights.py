@@ -597,9 +597,19 @@ class TestDeterministicFuturesHeadlines:
             source_count=3,
         )
         assert headline == ""
-        # The movement it also has speaks instead, unnamed here only because
-        # this fixture passes the generator no mover.
-        assert reason == "Big odds movement in NBA Championship"
+        # Call 383 (#15903): a move with no mover name emits no movement line;
+        # once the mover is named, that real movement speaks without "disagree".
+        assert reason == ""
+        named_reason = generate_futures_reason(
+            "NBA Championship",
+            result.reasons,
+            leader_name="Thunder",
+            leader_probability=0.31,
+            top_mover_name="Thunder",
+            top_mover_change=0.06,
+            source_count=3,
+        )
+        assert named_reason == "Thunder moved up 6 points today in NBA Championship"
         assert "disagree" not in (headline or result.primary_reason or "").lower()
 
     def test_opening_probability_surprise_gets_named_headline(self):

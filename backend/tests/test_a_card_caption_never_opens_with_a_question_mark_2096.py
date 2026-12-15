@@ -116,7 +116,10 @@ def test_object_position_keeps_the_titles_own_question_mark():
     than described in a comment.
     """
     reason = generate_futures_reason(
-        "Will Ukraine target Moscow?", ["major_movement_24h"]
+        "Will Ukraine target Moscow?",
+        ["major_movement_24h"],
+        top_mover_name="Over 5",
+        top_mover_change=0.08,
     )
     assert reason.endswith("Will Ukraine target Moscow?"), reason
 
