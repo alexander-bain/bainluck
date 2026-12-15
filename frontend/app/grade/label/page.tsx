@@ -91,6 +91,7 @@ function UnifiedLabelSession() {
   const [guideFromCard, setGuideFromCard] = useState(false);
   const [itemIdx, setItemIdx] = useState(0);
   const [note, setNote] = useState("");
+  const [fixNote, setFixNote] = useState("");
   const [noteOpen, setNoteOpen] = useState(false);
   const [pendingFix, setPendingFix] = useState(false);
   const fixNoteInputRef = useRef<HTMLInputElement | null>(null);
@@ -326,6 +327,7 @@ function UnifiedLabelSession() {
         setExamplePick(null);
         setItemIdx(0);
         setNote("");
+        setFixNote("");
         setNoteOpen(false);
         setPendingFix(false);
         setGuideFromCard(false);
@@ -403,13 +405,14 @@ function UnifiedLabelSession() {
       setError(null);
       const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
       try {
+        const outgoingNote = answer === "fix" ? fixNote.trim() || note.trim() : note.trim();
         const payloadBody: Record<string, unknown> = {
           batch_id: batchDetail.batch_id,
           expert: effectiveExpert,
           position: item.position,
           item_key: item.item_key,
           answer,
-          note: note.trim() || null,
+          note: outgoingNote || null,
         };
         if (!isAccountLabeler) {
           payloadBody.grader = grader;
@@ -447,6 +450,7 @@ function UnifiedLabelSession() {
           setDailyStreak(answerPayload.daily_streak);
         }
         setNote("");
+        setFixNote("");
         setNoteOpen(false);
         setPendingFix(false);
         setSessionSaved((s) => s + 1);
@@ -471,11 +475,12 @@ function UnifiedLabelSession() {
         setSaving(false);
       }
     },
-    [batchDetail, grader, isAccountLabeler, saving, itemIdx, effectiveExpert, note, secret, startWait, clearNotice, clearSecret, loadSummary],
+    [batchDetail, grader, isAccountLabeler, saving, itemIdx, effectiveExpert, fixNote, note, secret, startWait, clearNotice, clearSecret, loadSummary],
   );
 
   const handleChoiceTrigger = useCallback(
     (choiceValue: string) => {
+      // Every labeling batch that offers Fix uses choice value "fix".
       if (choiceValue === "fix") {
         setPendingFix(true);
         return;
@@ -1090,9 +1095,9 @@ function UnifiedLabelSession() {
                 aria-label="What should change? A few words is enough."
                 placeholder="What should change? A few words is enough."
                 className="mt-2 w-full rounded-lg border border-surface-border bg-surface-base px-3 py-2 text-sm text-text-primary"
-                value={note}
+                value={fixNote}
                 maxLength={300}
-                onChange={(e) => setNote(e.target.value)}
+                onChange={(e) => setFixNote(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !saving) {
                     e.preventDefault();

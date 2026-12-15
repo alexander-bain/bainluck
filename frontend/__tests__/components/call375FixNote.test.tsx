@@ -201,7 +201,7 @@ describe("Call 375 (#14562): Fix asks for its note when tapped", () => {
     expect(host.querySelector('input[aria-label="Optional note"]')).toBeNull();
     expect(host.querySelector('[data-testid="label-add-note-link"]')?.textContent).toBe("Add a note");
 
-    // 1. Tapping Fix does NOT post yet; opens prompt, focuses field, Back returns with nothing saved.
+    // 1. Tapping Fix does NOT post yet; typing a Fix note, tapping Back, and tapping Dull must not leak the Fix note.
     const fixBtn1 = Array.from(host.querySelectorAll("button")).find((b) =>
       b.textContent?.includes("Fix"),
     ) as HTMLButtonElement;
@@ -217,6 +217,12 @@ describe("Call 375 (#14562): Fix asks for its note when tapped", () => {
     expect(fixInput1).toBeTruthy();
     expect(document.activeElement).toBe(fixInput1);
 
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(fixInput1, "Abandoned fix draft");
+      fixInput1.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
     const backBtn = Array.from(host.querySelectorAll("button")).find(
       (b) => b.textContent?.trim() === "Back",
     ) as HTMLButtonElement;
@@ -228,15 +234,45 @@ describe("Call 375 (#14562): Fix asks for its note when tapped", () => {
     expect(host.querySelector('[data-testid="label-fix-note-panel"]')).toBeNull();
     expect(host.textContent).toContain("Card 1 of 3");
 
-    // 2. Keyboard shortcut "2" opens Fix note without posting; typing + Enter saves Fix.
+    // Re-opening Fix preserves the card's draft, and Escape returns without saving.
+    const fixBtn1Again = Array.from(host.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Fix"),
+    ) as HTMLButtonElement;
+    await act(async () => {
+      fixBtn1Again.click();
+    });
+    await flushEffects();
+    const fixInput1Again = host.querySelector(
+      'input[aria-label="What should change? A few words is enough."]',
+    ) as HTMLInputElement;
+    expect(fixInput1Again.value).toBe("Abandoned fix draft");
+    await act(async () => {
+      fixInput1Again.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    await flushEffects();
+    expect(host.querySelector('[data-testid="label-fix-note-panel"]')).toBeNull();
+
+    // Tapping Dull on Card 1 after abandoning the Fix note must post note: null (no hidden Fix note leak).
+    const dullBtnCard1 = Array.from(host.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Dull"),
+    ) as HTMLButtonElement;
+    await act(async () => {
+      dullBtnCard1.click();
+    });
+    await flushEffects();
+    expect(submitted).toEqual([{ item_key: "r-1", answer: "dull", note: null }]);
+
+    // 2. Card 2: Keyboard shortcut "2" opens Fix note without posting (blank initial note); typing + Enter saves Fix.
+    expect(host.textContent).toContain("Card 2 of 3");
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "2" }));
     });
     await flushEffects();
-    expect(submitted).toHaveLength(0);
+    expect(submitted).toHaveLength(1);
     const fixInput2 = host.querySelector(
       'input[aria-label="What should change? A few words is enough."]',
     ) as HTMLInputElement;
+    expect(fixInput2.value).toBe("");
     expect(document.activeElement).toBe(fixInput2);
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
@@ -247,18 +283,21 @@ describe("Call 375 (#14562): Fix asks for its note when tapped", () => {
       fixInput2.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     });
     await flushEffects();
-    expect(submitted).toEqual([{ item_key: "r-1", answer: "fix", note: "Shorten the lead" }]);
+    expect(submitted).toEqual([
+      { item_key: "r-1", answer: "dull", note: null },
+      { item_key: "r-2", answer: "fix", note: "Shorten the lead" },
+    ]);
 
-    // 3. Card 2: Save Fix with empty note works via Save Fix button.
-    expect(host.textContent).toContain("Card 2 of 3");
-    const fixBtn2 = Array.from(host.querySelectorAll("button")).find((b) =>
+    // 3. Card 3: Save Fix with empty note works via Save Fix button (does not carry Card 2's Fix note).
+    expect(host.textContent).toContain("Card 3 of 3");
+    const fixBtn3 = Array.from(host.querySelectorAll("button")).find((b) =>
       b.textContent?.includes("Fix"),
     ) as HTMLButtonElement;
     await act(async () => {
-      fixBtn2.click();
+      fixBtn3.click();
     });
     await flushEffects();
-    expect(submitted).toHaveLength(1);
+    expect(submitted).toHaveLength(2);
     const saveFixBtn = Array.from(host.querySelectorAll("button")).find(
       (b) => b.textContent?.trim() === "Save Fix",
     ) as HTMLButtonElement;
@@ -267,23 +306,9 @@ describe("Call 375 (#14562): Fix asks for its note when tapped", () => {
     });
     await flushEffects();
     expect(submitted).toEqual([
-      { item_key: "r-1", answer: "fix", note: "Shorten the lead" },
-      { item_key: "r-2", answer: "fix", note: null },
-    ]);
-
-    // 4. Card 3: Dull saves immediately on tap.
-    expect(host.textContent).toContain("Card 3 of 3");
-    const dullBtn = Array.from(host.querySelectorAll("button")).find((b) =>
-      b.textContent?.includes("Dull"),
-    ) as HTMLButtonElement;
-    await act(async () => {
-      dullBtn.click();
-    });
-    await flushEffects();
-    expect(submitted).toEqual([
-      { item_key: "r-1", answer: "fix", note: "Shorten the lead" },
-      { item_key: "r-2", answer: "fix", note: null },
-      { item_key: "r-3", answer: "dull", note: null },
+      { item_key: "r-1", answer: "dull", note: null },
+      { item_key: "r-2", answer: "fix", note: "Shorten the lead" },
+      { item_key: "r-3", answer: "fix", note: null },
     ]);
 
     await act(async () => {
