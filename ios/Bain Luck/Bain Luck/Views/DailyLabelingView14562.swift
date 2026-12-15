@@ -327,7 +327,7 @@ struct DailyLabelingView14562: View {
             }
         }
         #endif
-        .navigationTitle("Today's Labeling")
+        .navigationTitle("Labeling")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
