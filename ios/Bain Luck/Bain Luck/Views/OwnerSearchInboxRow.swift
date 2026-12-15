@@ -7,6 +7,11 @@ struct LabelSetRow: View {
     let count: String
     let selected: Bool
 
+    var purposeLine: String {
+        guard let purpose, LabelDisplay.hasText(purpose) else { return "No purpose listed for this set yet." }
+        return purpose
+    }
+
     var body: some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
@@ -21,9 +26,7 @@ struct LabelSetRow: View {
                         Text(count).font(.caption.bold())
                     }
                 }
-                if let purpose, LabelDisplay.hasText(purpose) {
-                    Text(purpose).font(.caption).foregroundStyle(DS.textSecondaryReadable)
-                }
+                Text(purposeLine).font(.caption).foregroundStyle(DS.textSecondaryReadable)
             }
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -34,6 +37,48 @@ struct LabelSetRow: View {
         .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(selected ? Color.accentColor : Color.barTrack.opacity(0.45)))
         .accessibilityElement(children: .combine)
+    }
+}
+
+struct LabelInboxRows<SearchRow: View>: View {
+    let batches: [UnifiedBatchSummaryOption14562]
+    let selectedId: String?
+    let searchesLeft: Int?
+    let open: (String) -> Void
+    @ViewBuilder let searches: () -> SearchRow
+
+    var waiting: [UnifiedBatchSummaryOption14562] { batches.filter { $0.remainingCount > 0 } }
+    var finished: [UnifiedBatchSummaryOption14562] { batches.filter { $0.remainingCount == 0 } }
+    var hasWaiting: Bool { !waiting.isEmpty || (searchesLeft ?? 0) > 0 }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if hasWaiting { Text("Waiting for you").font(.headline).accessibilityAddTraits(.isHeader) }
+            ForEach(waiting) { batch in row(batch) }
+            // Keep the Search sheet mounted through its last answer. Move the
+            // heading around the row so finishing does not reopen the deck.
+            if searchesLeft == 0 { finishedHeading }
+            searches()
+            if searchesLeft != 0 && !finished.isEmpty { finishedHeading }
+            ForEach(finished) { batch in row(batch) }
+        }
+    }
+
+    private var finishedHeading: some View {
+        Text("Finished").font(.headline).accessibilityAddTraits(.isHeader)
+            .padding(.top, hasWaiting ? 8 : 0)
+    }
+
+    private func row(_ batch: UnifiedBatchSummaryOption14562) -> some View {
+        let selected = batch.batchId == selectedId
+        return Button { open(batch.batchId) } label: {
+            LabelSetRow(
+                title: DailyLabelingView14562.formattedHeadingTitle(batch.title),
+                purpose: batch.usedFor, count: batch.summaryLine, selected: selected
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -56,6 +101,10 @@ final class OwnerSearchReview: ObservableObject {
 
     private var currentSession: Bool { session == DailyLabelingStore14562.shared.sessionGeneration && !Task.isCancelled }
     var remaining: Int { (batch?.items.count ?? 0) - index }
+    var inboxCount: Int? {
+        guard currentSession, let batch, batch.total > 0 else { return nil }
+        return remaining
+    }
     var completedTotal: Int? {
         guard currentSession, !needsRefresh, let batch, batch.total > 0,
               remaining == 0, batch.graded + index == batch.total else { return nil }
@@ -100,7 +149,7 @@ final class OwnerSearchReview: ObservableObject {
 struct OwnerSearchInboxRow: View {
     @EnvironmentObject private var auth: AuthManager
     @Environment(\.scenePhase) private var phase
-    @StateObject private var review = OwnerSearchReview()
+    @ObservedObject var review: OwnerSearchReview
     @Binding var presented: Bool
     let nextSet: String?
     let openNext: () -> Void

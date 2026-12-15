@@ -220,9 +220,11 @@ final class LabelAssignedSetTests: XCTestCase {
         })
         await model.load(owner: false)
         XCTAssertNil(model.current)
+        XCTAssertNil(model.inboxCount)
         XCTAssertEqual(reads, 0)
         await model.load(owner: true)
         XCTAssertEqual(model.remaining, 2)
+        XCTAssertEqual(model.inboxCount, 2)
         XCTAssertEqual(model.current?.cards.first?.context, "Team · Example League")
         XCTAssertEqual(model.current?.cards.first?.options, "Another")
         await model.answer(.pick, key: "a", cardId: "option", owner: false)
@@ -237,6 +239,7 @@ final class LabelAssignedSetTests: XCTestCase {
         await model.answer(.nothingFits, key: "b", owner: true)
         XCTAssertEqual(writes, 2)
         XCTAssertEqual(model.remaining, 0)
+        XCTAssertEqual(model.inboxCount, 0)
         XCTAssertEqual(model.completedTotal, deck.total)
         XCTAssertNil(model.current)
         DailyLabelingStore14562.shared.reset()
@@ -275,21 +278,52 @@ final class LabelAssignedSetTests: XCTestCase {
         await model.load(owner: true)
         XCTAssertNil(model.batch)
     }
+    private func inboxSet(_ id: String, title: String, count: Int, done: Int, purpose: String?) -> UnifiedBatchSummaryOption14562 {
+        .init(batchId: id, surface: "example", questionKind: "keep_fix_drop",
+              title: title, shortLabel: title, intro: "Read each card.", exampleCount: 0,
+              totalItems: count, completedCount: done, usedFor: purpose)
+    }
+
+    func testOneOrdinarySetAndMixedSetsKeepWaitingAndFinishedSeparate() {
+        let single = inboxSet("label-triage-v1", title: "Cards", count: 3, done: 1, purpose: nil)
+        let only = LabelInboxRows(batches: [single], selectedId: single.id, searchesLeft: nil, open: { _ in }) { EmptyView() }
+        XCTAssertEqual(only.waiting.map(\.id), [single.id])
+        XCTAssertTrue(only.finished.isEmpty)
+        XCTAssertTrue(only.hasWaiting)
+        for purpose in [nil, "", "<missing>"] as [String?] {
+            let row = LabelSetRow(title: single.title, purpose: purpose, count: single.summaryLine, selected: true)
+            XCTAssertEqual(row.purposeLine, "No purpose listed for this set yet.")
+        }
+        let done = inboxSet("label-cu-done", title: "Groups", count: 4, done: 4, purpose: "Review groups.")
+        let assigned = inboxSet("label-cu-active", title: "Charts", count: 2, done: 0, purpose: "Review charts.")
+        let rows = LabelInboxRows(batches: [done, single, assigned], selectedId: single.id, searchesLeft: 0, open: { _ in }) { EmptyView() }
+        XCTAssertEqual(rows.waiting.map(\.id), [single.id, assigned.id])
+        XCTAssertEqual(rows.finished.map(\.id), [done.id])
+        for left in [nil, 0, 2] as [Int?] {
+            let inbox = LabelInboxRows(batches: [done], selectedId: done.id, searchesLeft: left, open: { _ in }) { EmptyView() }
+            XCTAssertEqual(inbox.hasWaiting, left == 2)
+        }
+    }
+
     func testInboxAndSearchComponentsAt390Points() throws {
         let changes = [
             LabelObservedChange(title: "Will the Cloudberry Fair open early?", action: "fix", change: "changed", day: "2000-02-28"),
             LabelObservedChange(title: "Mooncup opening day", action: "drop", change: "removed", day: "2000-02-25")
         ]
+        let daily = inboxSet("daily", title: "Today’s Discover cards", count: 3, done: 0, purpose: "Choose what belongs on Discover.")
+        var assigned = inboxSet("label-cu-sample", title: "Assigned reviews", count: 6, done: 6, purpose: "Choose groups to review.")
+        assigned.answeredCount = 5
+        assigned.skippedCount = 1
+        assigned.checkScore = .init(checksCorrect: 2, checksTotal: 2, accuracyPct: nil)
         try Self.capture("inbox-after") {
-            VStack(spacing: 8) {
-                LabelSetRow(title: "Today’s Discover cards", purpose: "Choose what belongs on Discover.",
-                            count: "3 left", selected: true)
-                LabelSetRow(title: "Assigned reviews", purpose: "Choose groups to review.",
-                            count: "Done · 5 answered · 1 skipped · 2 of 2 checks right", selected: false)
+            LabelInboxRows(batches: [assigned, daily], selectedId: daily.id, searchesLeft: 2, open: { _ in }) {
                 LabelSetRow(title: "Searches", purpose: "Choose the best first result for each search.",
                             count: "2 left", selected: false)
             }
             LabelObservedChanges(changes: changes, expanded: true)
+        }
+        try Self.capture("inbox-single") {
+            LabelInboxRows(batches: [daily], selectedId: daily.id, searchesLeft: nil, open: { _ in }) { EmptyView() }
         }
         try Self.capture("search-guide") {
             OwnerSearchGuide(total: 3, remaining: 2) {}

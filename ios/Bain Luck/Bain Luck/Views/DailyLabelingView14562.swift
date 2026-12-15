@@ -643,6 +643,7 @@ private struct DailyLabelingSession: View {
     @FocusState private var isNoteFieldFocused: Bool
     @State private var reminderEnabled = false
     @State private var showingProgress = false
+    @StateObject private var ownerSearch = OwnerSearchReview()
     @State private var showingSearches = false
     @State private var openedSet = 0
     @State private var reminderTime: LabelerDailyReminder14562.ReminderTimeOfDay = .defaultTime
@@ -814,13 +815,8 @@ private struct DailyLabelingSession: View {
             )
         }
 
-        if vm.batches.count > 1 || vm.isInbox || authManager.accessLevel == "owner" {
-            reviewRows
-        }
-
-        if !vm.isLocalInbox { reminderOptInCard }
-
-        observedChanges
+        if !vm.isLocalInbox && reminderPermissionNotGranted { reminderOptInCard }
+        if !vm.batches.isEmpty || showsSearches { reviewRows }
 
         if let dailyNotice = vm.dailyStatusMessage, !dailyNotice.isEmpty {
             bannerBox(text: dailyNotice, icon: "clock.badge.exclamationmark", tint: .orange)
@@ -831,46 +827,41 @@ private struct DailyLabelingSession: View {
         }
 
         currentReview
+        observedChanges
+        if !vm.isLocalInbox && !reminderPermissionNotGranted { reminderOptInCard }
+    }
+
+    private var showsSearches: Bool {
+        allowsProgress && !vm.isLocalInbox && authManager.accessLevel == "owner" && authManager.user?.id != nil
+    }
+
+    private func openSet(_ id: String) {
+        dismissNoteKeyboard()
+        Task {
+            if vm.detail?.batchId != id || vm.selectedBatchId != id {
+                try? await vm.selectBatch(id)
+            }
+            if vm.detail?.batchId == id && vm.selectedBatchId == id { openedSet += 1 }
+        }
     }
 
     private var reviewRows: some View {
-        VStack(spacing: 8) {
-            ForEach(vm.batches) { batch in
-                let selected = batch.batchId == vm.selectedBatchId
-                Button {
-                    dismissNoteKeyboard()
-                    Task {
-                        if vm.detail?.batchId != batch.batchId || vm.selectedBatchId != batch.batchId {
-                            try? await vm.selectBatch(batch.batchId)
-                        }
-                        if vm.detail?.batchId == batch.batchId { openedSet += 1 }
-                    }
-                } label: {
-                    LabelSetRow(
-                        title: DailyLabelingView14562.formattedHeadingTitle(batch.title),
-                        purpose: batch.usedFor, count: batch.summaryLine, selected: selected
-                    )
-                }
-                .buttonStyle(.plain)
-                .disabled(vm.isSubmitting)
-                .accessibilityAddTraits(selected ? .isSelected : [])
-            }
-            if allowsProgress, !vm.isLocalInbox, authManager.accessLevel == "owner", authManager.user?.id != nil {
+        LabelInboxRows(batches: vm.batches, selectedId: vm.selectedBatchId,
+                       searchesLeft: showsSearches ? ownerSearch.inboxCount : nil, open: openSet) {
+            if showsSearches {
                 let next = vm.batches.first { $0.batchId == vm.selectedBatchId && $0.remainingCount > 0 }
                     ?? vm.batches.first { $0.remainingCount > 0 }
                 OwnerSearchInboxRow(
+                    review: ownerSearch,
                     presented: $showingSearches,
                     nextSet: next.map { DailyLabelingView14562.formattedHeadingTitle($0.title) }
                 ) {
-                    guard let next else { return }
-                    Task {
-                        if vm.detail?.batchId != next.batchId { try? await vm.selectBatch(next.batchId) }
-                        if vm.detail?.batchId == next.batchId { openedSet += 1 }
-                    }
+                    if let next { openSet(next.batchId) }
                 }
-                .disabled(vm.isSubmitting || vm.isLoading)
+                .disabled(vm.isLoading)
             }
         }
+        .disabled(vm.isSubmitting)
     }
 
     @ViewBuilder private var observedChanges: some View {
