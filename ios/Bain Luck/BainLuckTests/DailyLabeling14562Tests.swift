@@ -787,7 +787,7 @@ final class DailyLabeling14562Tests: XCTestCase {
             surface: base.surface,
             questionKind: base.questionKind,
             title: base.title,
-            shortLabel: base.shortLabel,
+            shortLabel: "Mixed cards",
             intro: base.intro,
             instructions: base.instructions,
             choices: fourChoices,
@@ -912,7 +912,7 @@ final class DailyLabeling14562Tests: XCTestCase {
             surface: base.surface,
             questionKind: base.questionKind,
             title: base.title,
-            shortLabel: base.shortLabel,
+            shortLabel: "Mixed cards",
             intro: base.intro,
             instructions: [],
             choices: customChoices,
@@ -1358,7 +1358,7 @@ final class DailyLabeling14562Tests: XCTestCase {
             surface: base.surface,
             questionKind: base.questionKind,
             title: base.title,
-            shortLabel: base.shortLabel,
+            shortLabel: "Mixed cards",
             intro: base.intro,
             instructions: base.instructions,
             choices: [
@@ -2185,11 +2185,23 @@ final class DailyLabeling14562Tests: XCTestCase {
             try png.write(to: URL(fileURLWithPath: target))
         }
         let cg = try XCTUnwrap(image.cgImage)
-        let req = VNRecognizeTextRequest()
-        req.recognitionLevel = .accurate
-        req.usesLanguageCorrection = false
-        try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
-        let joined = (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+        let bandHeight = max(1, cg.height / 2)
+        let stepY = max(1, cg.height / 4)
+        var ocrTokens: [String] = []
+        var y = 0
+        while y < cg.height {
+            let rect = CGRect(x: 0, y: y, width: cg.width, height: min(bandHeight, cg.height - y))
+            if let slice = cg.cropping(to: rect) {
+                let req = VNRecognizeTextRequest()
+                req.recognitionLevel = .accurate
+                req.usesLanguageCorrection = false
+                try VNImageRequestHandler(cgImage: slice, options: [:]).perform([req])
+                ocrTokens.append(contentsOf: (req.results ?? []).compactMap { $0.topCandidates(1).first?.string })
+            }
+            if y + bandHeight >= cg.height { break }
+            y += stepY
+        }
+        let joined = ocrTokens.joined(separator: " ")
 
         XCTAssertTrue(joined.contains("Do these items belong together as one card?"), "Missing per-card question: \(joined)")
         XCTAssertTrue(joined.contains("Amazing"), "Missing Amazing button: \(joined)")
@@ -2261,7 +2273,7 @@ final class DailyLabeling14562Tests: XCTestCase {
             surface: base.surface,
             questionKind: base.questionKind,
             title: base.title,
-            shortLabel: base.shortLabel,
+            shortLabel: "Mixed cards",
             intro: base.intro,
             instructions: ["Check headline clarity first."],
             choices: base.choices,
@@ -2294,7 +2306,7 @@ final class DailyLabeling14562Tests: XCTestCase {
             DailyLabelingView14562(viewModelForTest: vm, showIntroForTest: false)
                 .environmentObject(auth)
         }
-        let image = renderAt390(root: view, style: .light, dynamicTypeSize: .large, height: 1120)
+        let image = renderAt390(root: view, style: .light, dynamicTypeSize: .large, height: 2650)
         if FileManager.default.fileExists(atPath: "/tmp/bf-14562-examples-renders/.capture"),
            let png = image.pngData()
         {
@@ -2304,15 +2316,346 @@ final class DailyLabeling14562Tests: XCTestCase {
         }
 
         let cg = try XCTUnwrap(image.cgImage)
-        let req = VNRecognizeTextRequest()
-        req.recognitionLevel = .accurate
-        req.usesLanguageCorrection = false
-        try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
-        let joined = (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+        let bandHeight = max(1, cg.height / 2)
+        let stepY = max(1, cg.height / 4)
+        var ocrTokens: [String] = []
+        var y = 0
+        while y < cg.height {
+            let rect = CGRect(x: 0, y: y, width: cg.width, height: min(bandHeight, cg.height - y))
+            if let slice = cg.cropping(to: rect) {
+                let req = VNRecognizeTextRequest()
+                req.recognitionLevel = .accurate
+                req.usesLanguageCorrection = false
+                try VNImageRequestHandler(cgImage: slice, options: [:]).perform([req])
+                ocrTokens.append(contentsOf: (req.results ?? []).compactMap { $0.topCandidates(1).first?.string })
+            }
+            if y + bandHeight >= cg.height { break }
+            y += stepY
+        }
+        let joined = ocrTokens.joined(separator: " ")
 
         XCTAssertTrue(joined.contains("5 worked examples"), "Expected header promising 5 worked examples: \(joined)")
         for spec in exampleSpecs {
             XCTAssertTrue(joined.contains(spec.title), "Missing \(spec.title) when 5 worked examples promised: \(joined)")
         }
+    }
+
+    func test14562WorkedExamplesRenderClaimBothPairSidesAndHumanChoiceLabel() throws {
+        let auth = AuthManager(restoreOnInit: false)
+        auth.setAuthenticatedUserForTest14562(
+            AuthUser(
+                id: 912,
+                email: "helper@example.com",
+                displayName: "Listed Helper",
+                photoUrl: nil,
+                onboardingCompleted: true,
+                createdAt: nil
+            ),
+            accessLevel: "labeler"
+        )
+
+        let claimChoices = [
+            LabelChoiceSpec14562(value: "supported", label: "Supported", hint: "Evidence backs the claim."),
+            LabelChoiceSpec14562(value: "not_supported", label: "Not supported", hint: "Evidence disagrees or is missing."),
+        ]
+        let pairChoices = [
+            LabelChoiceSpec14562(value: "card_a", label: "Card A", hint: "Left framing is clearer."),
+            LabelChoiceSpec14562(value: "tie", label: "Tie", hint: "Both read equally well."),
+            LabelChoiceSpec14562(value: "card_b", label: "Card B", hint: "Right framing is clearer."),
+        ]
+
+        let claimExample = UnifiedLabelExample14562(
+            itemKey: "ex-claim-1",
+            kind: "claim_truth",
+            prompt: "Does the source back this claim?",
+            card: UnifiedCardPayload14562(
+                marketId: nil,
+                title: "Metro Rail Schedule Market",
+                headline: nil,
+                source: nil,
+                category: "Transit",
+                dateLine: "Jun 15, 2027",
+                layout: nil,
+                previewRows: nil,
+                footerNote: nil,
+                probabilityText: nil,
+                outcomes: ["Yes", "No"],
+                rulesNote: "Checks opening revenue service date.",
+                claimText: "Metro rail Phase 2 opens in spring 2027.",
+                issueContext: nil,
+                contextLine: nil,
+                cardA: nil,
+                cardB: nil,
+                whatToCheck: nil
+            ),
+            choices: claimChoices,
+            correctAnswer: "not_supported",
+            ruleTip: "Check exact dates in rules.",
+            explanation: "Official rules list fall instead of spring."
+        )
+
+        let pairExample = UnifiedLabelExample14562(
+            itemKey: "ex-pair-2",
+            kind: "compare_pair",
+            prompt: "Which framing is clearer?",
+            card: UnifiedCardPayload14562(
+                marketId: nil,
+                title: nil,
+                headline: nil,
+                source: nil,
+                category: nil,
+                dateLine: nil,
+                layout: nil,
+                previewRows: nil,
+                footerNote: nil,
+                probabilityText: nil,
+                outcomes: nil,
+                rulesNote: nil,
+                claimText: nil,
+                issueContext: nil,
+                contextLine: nil,
+                cardA: ComparePairSide14562(
+                    label: "Card A",
+                    category: "Transit",
+                    eyebrowDate: "Jul 10",
+                    title: "Harbor Ferry Express",
+                    headline: nil,
+                    layout: "binary",
+                    previewRows: [
+                        ReaderCardRow14562(label: "Yes", percent: 68, displayValue: nil),
+                        ReaderCardRow14562(label: "No", percent: 32, displayValue: nil),
+                    ],
+                    footerNote: nil,
+                    subtitle: nil,
+                    bullets: nil
+                ),
+                cardB: ComparePairSide14562(
+                    label: "Card B",
+                    category: "Transit",
+                    eyebrowDate: "Jul 10",
+                    title: "Harbor Ferry Local",
+                    headline: nil,
+                    layout: "binary",
+                    previewRows: [
+                        ReaderCardRow14562(label: "Yes", percent: 41, displayValue: nil),
+                        ReaderCardRow14562(label: "No", percent: 59, displayValue: nil),
+                    ],
+                    footerNote: nil,
+                    subtitle: nil,
+                    bullets: nil
+                ),
+                whatToCheck: nil
+            ),
+            choices: pairChoices,
+            correctAnswer: "card_a",
+            ruleTip: "Prefer the plainest rider wording.",
+            explanation: "Card A states the route name clearly."
+        )
+
+        let base = Self.sampleBatchDetail(itemCount: 1, title: "Mixed examples set")
+        let detail = UnifiedBatchDetailResponse14562(
+            batchId: "mixed-examples-guide-guard",
+            surface: "label_triage",
+            questionKind: "claim_truth",
+            title: "Mixed examples set",
+            shortLabel: "Mixed examples",
+            intro: base.intro,
+            instructions: ["Check the claim or both cards before grading."],
+            choices: claimChoices,
+            examples: [claimExample, pairExample],
+            totalItems: 4,
+            alreadyCompleted: 1,
+            checkScore: nil,
+            dailyStreak: nil,
+            flaggedResolvedCount: 0,
+            flaggedResolvedMessage: nil,
+            items: base.items
+        )
+        let summary = UnifiedBatchSummaryOption14562(
+            batchId: detail.batchId,
+            surface: detail.surface,
+            questionKind: detail.questionKind,
+            title: detail.title,
+            shortLabel: detail.shortLabel,
+            intro: detail.intro,
+            exampleCount: detail.examples.count,
+            totalItems: detail.totalItems,
+            completedCount: detail.alreadyCompleted
+        )
+        let vm = DailyLabelingViewModel14562(preloadedDetail: detail, batches: [summary])
+        vm.showExamples = true
+
+        let view = NavigationStack {
+            DailyLabelingView14562(viewModelForTest: vm, showIntroForTest: false)
+                .environmentObject(auth)
+        }
+        let image = renderAt390(root: view, style: .light, dynamicTypeSize: .large, height: 1700)
+        if FileManager.default.fileExists(atPath: "/tmp/bf-14562-examples-guide-renders/.capture"),
+           let png = image.pngData()
+        {
+            let target = ProcessInfo.processInfo.environment["BF_14562_EXAMPLES_RENDER_OUT"]
+                ?? "/tmp/bf-14562-examples-guide-renders/after-examples-claim-pair-390.png"
+            try png.write(to: URL(fileURLWithPath: target))
+        }
+
+        let cg = try XCTUnwrap(image.cgImage)
+        let bandHeight = max(1, cg.height / 2)
+        let stepY = max(1, cg.height / 4)
+        var ocrTokens: [String] = []
+        var y = 0
+        while y < cg.height {
+            let rect = CGRect(x: 0, y: y, width: cg.width, height: min(bandHeight, cg.height - y))
+            if let slice = cg.cropping(to: rect) {
+                let req = VNRecognizeTextRequest()
+                req.recognitionLevel = .accurate
+                req.usesLanguageCorrection = false
+                try VNImageRequestHandler(cgImage: slice, options: [:]).perform([req])
+                ocrTokens.append(contentsOf: (req.results ?? []).compactMap { $0.topCandidates(1).first?.string })
+            }
+            if y + bandHeight >= cg.height { break }
+            y += stepY
+        }
+        let joined = ocrTokens.joined(separator: " ")
+
+        XCTAssertTrue(joined.contains("Metro rail Phase 2 opens in spring 2027"), "Claim example omitted claimText: \(joined)")
+        XCTAssertTrue(joined.contains("Not supported"), "Expected human choice label 'Not supported': \(joined)")
+        XCTAssertFalse(joined.contains("NOT_SUPPORTED"), "Raw internal underscore value leaked: \(joined)")
+        XCTAssertFalse(joined.contains("CARD_A"), "Raw internal underscore value leaked: \(joined)")
+        XCTAssertFalse(joined.contains("_"), "Underscore leaked in example answer: \(joined)")
+        XCTAssertTrue(joined.contains("Harbor Ferry Express"), "Compare example omitted Card A title: \(joined)")
+        XCTAssertTrue(joined.contains("Harbor Ferry Local"), "Compare example omitted Card B title: \(joined)")
+    }
+
+    func test14562ReopenedGuideOnMixedSetShowsCurrentCardChoicesQuestionAndLiveCountLeft() throws {
+        let auth = AuthManager(restoreOnInit: false)
+        auth.setAuthenticatedUserForTest14562(
+            AuthUser(
+                id: 913,
+                email: "helper@example.com",
+                displayName: "Listed Helper",
+                photoUrl: nil,
+                onboardingCompleted: true,
+                createdAt: nil
+            ),
+            accessLevel: "labeler"
+        )
+
+        let setChoices = [
+            LabelChoiceSpec14562(value: "shareable", label: "Shareable", hint: "Send to a friend."),
+            LabelChoiceSpec14562(value: "interesting", label: "Interesting", hint: "Worth showing."),
+            LabelChoiceSpec14562(value: "neither", label: "Neither", hint: "Skip this card."),
+        ]
+        let groupingChoices = [
+            LabelChoiceSpec14562(value: "amazing", label: "Amazing", hint: "Cleanly belong together."),
+            LabelChoiceSpec14562(value: "fine", label: "Fine", hint: "Reasonable grouping."),
+            LabelChoiceSpec14562(value: "no", label: "No", hint: "Mismatched markets."),
+        ]
+
+        let remainingItems = (3...10).map { pos in
+            UnifiedLabelItem14562(
+                itemKey: "mixed-item-\(pos)",
+                position: pos,
+                kind: "grouping_judge",
+                prompt: "",
+                question: "Do these items belong together as one card?",
+                card: UnifiedCardPayload14562(
+                    marketId: nil,
+                    title: "Midwest Rail Bundle \(pos)",
+                    headline: nil,
+                    source: nil,
+                    category: "Transit",
+                    dateLine: "Nov 24",
+                    layout: "rows",
+                    previewRows: [
+                        ReaderCardRow14562(label: "Lakeshore extension opens", percent: 62, displayValue: nil),
+                        ReaderCardRow14562(label: "River bridge funded", percent: 78, displayValue: nil),
+                    ],
+                    footerNote: nil,
+                    probabilityText: nil,
+                    outcomes: nil,
+                    rulesNote: nil,
+                    claimText: nil,
+                    issueContext: nil,
+                    contextLine: nil,
+                    cardA: nil,
+                    cardB: nil,
+                    whatToCheck: nil
+                ),
+                choices: groupingChoices
+            )
+        }
+
+        let detail = UnifiedBatchDetailResponse14562(
+            batchId: "mixed-100-guide-guard",
+            surface: "label_outside_100",
+            questionKind: "discover_single",
+            title: "100 cards",
+            shortLabel: "100 cards",
+            intro: "Set level fallback intro.",
+            instructions: ["Judge the card currently on screen."],
+            choices: setChoices,
+            examples: [],
+            totalItems: 10,
+            alreadyCompleted: 0,
+            checkScore: nil,
+            dailyStreak: nil,
+            flaggedResolvedCount: 0,
+            flaggedResolvedMessage: nil,
+            items: remainingItems
+        )
+        let summary = UnifiedBatchSummaryOption14562(
+            batchId: detail.batchId,
+            surface: detail.surface,
+            questionKind: detail.questionKind,
+            title: detail.title,
+            shortLabel: detail.shortLabel,
+            intro: detail.intro,
+            exampleCount: 0,
+            totalItems: detail.totalItems,
+            completedCount: 2
+        )
+        let vm = DailyLabelingViewModel14562(preloadedDetail: detail, batches: [summary])
+
+        let view = DailyLabelingView14562(viewModelForTest: vm, showIntroForTest: true)
+            .environmentObject(auth)
+            .frame(width: 390)
+            .background(Color.pageBackground)
+
+        let image = renderAt390(root: view, style: .light, dynamicTypeSize: .large, height: 844)
+        if FileManager.default.fileExists(atPath: "/tmp/bf-14562-examples-guide-renders/.capture"),
+           let png = image.pngData()
+        {
+            let target = ProcessInfo.processInfo.environment["BF_14562_GUIDE_RENDER_OUT"]
+                ?? "/tmp/bf-14562-examples-guide-renders/after-reopened-mixed-guide-390.png"
+            try png.write(to: URL(fileURLWithPath: target))
+        }
+
+        let cg = try XCTUnwrap(image.cgImage)
+        let bandHeight = max(1, cg.height / 2)
+        let stepY = max(1, cg.height / 4)
+        var ocrTokens: [String] = []
+        var y = 0
+        while y < cg.height {
+            let rect = CGRect(x: 0, y: y, width: cg.width, height: min(bandHeight, cg.height - y))
+            if let slice = cg.cropping(to: rect) {
+                let req = VNRecognizeTextRequest()
+                req.recognitionLevel = .accurate
+                req.usesLanguageCorrection = false
+                try VNImageRequestHandler(cgImage: slice, options: [:]).perform([req])
+                ocrTokens.append(contentsOf: (req.results ?? []).compactMap { $0.topCandidates(1).first?.string })
+            }
+            if y + bandHeight >= cg.height { break }
+            y += stepY
+        }
+        let joined = ocrTokens.joined(separator: " ")
+
+        XCTAssertTrue(joined.contains("8 left of 10 cards"), "Expected live remaining count in reopened guide: \(joined)")
+        XCTAssertTrue(joined.contains("Do these items belong together as one card?"), "Expected active card question: \(joined)")
+        XCTAssertTrue(joined.contains("Amazing"), "Missing active card choice Amazing: \(joined)")
+        XCTAssertTrue(joined.contains("Fine"), "Missing active card choice Fine: \(joined)")
+        XCTAssertTrue(joined.contains("No"), "Missing active card choice No: \(joined)")
+        XCTAssertFalse(joined.contains("Shareable"), "Reopened guide leaked default set choices Shareable: \(joined)")
+        XCTAssertFalse(joined.contains("Interesting"), "Reopened guide leaked default set choices Interesting: \(joined)")
+        XCTAssertFalse(joined.contains("Neither"), "Reopened guide leaked default set choices Neither: \(joined)")
     }
 }

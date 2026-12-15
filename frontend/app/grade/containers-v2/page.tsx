@@ -11,6 +11,7 @@ import Link from "next/link";
 import ContainerGradeAnswerPanel, {
   useScrollTopOnCardChange,
 } from "@/components/ranking/ContainerGradeAnswerPanel";
+import GradeUsedForNotice from "@/components/ranking/GradeUsedForNotice";
 import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import {
   KitContainerPageView,
@@ -421,6 +422,7 @@ function ContainersV2Session() {
                 >
                   {copiedSha ? "Copied SHA-256" : "Copy SHA-256"}
                 </button>
+                <GradeUsedForNotice surface="containers_v2" />
               </div>
             )}
 
