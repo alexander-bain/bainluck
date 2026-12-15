@@ -60,7 +60,7 @@ _PLACEHOLDER_WORDS: frozenset[str] = frozenset(
         "tbd",
         "tba",
         "tbc",
-        "n/a",
+        "na",
         "none",
         "null",
         "undefined",
@@ -69,34 +69,41 @@ _PLACEHOLDER_WORDS: frozenset[str] = frozenset(
         "placeholder",
         "untitled",
         "todo",
-        "lorem ipsum",
+        "lorem",
+        "ipsum",
+        "loremipsum",
     }
 )
 
 
-def is_placeholder_card_text(value: Any) -> bool:
-    """Return True when card text has no usable words or is a bare placeholder word (Call 377)."""
-    raw = str(value or "")
-    stripped = _PLACEHOLDER_TOKEN_RE.sub(" ", raw)
-    cleaned = "".join(
+def _strip_format_and_fillers(text: str) -> str:
+    return "".join(
         ch
-        for ch in stripped
+        for ch in text
         if unicodedata.category(ch) != "Cf" and ch not in _FILLER_LO_CHARS
     )
-    if not any(unicodedata.category(ch)[0] in ("L", "N") for ch in cleaned):
+
+
+def is_placeholder_card_text(value: Any) -> bool:
+    """Return True when card text has no usable words by the Call 379 7-step rule."""
+    raw = str(value or "")
+    step1 = _PLACEHOLDER_TOKEN_RE.sub(" ", raw)
+    step2 = _strip_format_and_fillers(step1)
+    step3 = _strip_format_and_fillers(unicodedata.normalize("NFKC", step2))
+    if not any(unicodedata.category(ch)[0] in ("L", "N") for ch in step3):
         return True
-    start = 0
-    end = len(cleaned)
-    while start < end and (
-        cleaned[start].isspace() or unicodedata.category(cleaned[start])[0] == "P"
-    ):
-        start += 1
-    while end > start and (
-        cleaned[end - 1].isspace() or unicodedata.category(cleaned[end - 1])[0] == "P"
-    ):
-        end -= 1
-    normalized = " ".join(cleaned[start:end].lower().split())
-    return normalized in _PLACEHOLDER_WORDS
+    words: list[str] = []
+    for token in step3.split():
+        cleaned_word = "".join(
+            ch for ch in token.lower() if unicodedata.category(ch)[0] in ("L", "N")
+        )
+        if cleaned_word:
+            words.append(cleaned_word)
+    if not words:
+        return True
+    if all(word in _PLACEHOLDER_WORDS for word in words):
+        return True
+    return "".join(words) in _PLACEHOLDER_WORDS
 
 
 def item_lacks_card_words(item: Mapping[str, Any]) -> bool:
