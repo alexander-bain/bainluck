@@ -77,9 +77,12 @@ _SCRIPT_MODEL_ID = re.compile(
     r"text-embedding|dall-e|whisper|o\d+)-[\w.-]+|o\d+(?=$|['\"]))",
     re.IGNORECASE,
 )
-#: Slice 3: the one file allowed to send a completion. Everything else calls
-#: ``complete_chat``/``complete_chat_detailed`` with a literal registered task.
+# Production calls use the request layer with a literal registered task.
 REQUEST_LAYER = APP / "services" / "llm_request.py"
+# The one-off Rodeo comparison needs both provider clients and a fixed
+# challenger. It checks its own run budget. Keep this exact path separate
+# from the product task inventory and check its two calls independently.
+RODEO_COMPARISON = APP.parent / "scripts" / "rodeo_head_to_head_800.py"
 _ENTRY_POINTS = {"complete_chat", "complete_chat_detailed"}
 
 
@@ -88,7 +91,7 @@ def _app_files():
 
 
 def _script_files() -> list[pathlib.Path]:
-    return sorted((APP.parent / "scripts").rglob("*.py"))
+    return sorted(p for p in (APP.parent / "scripts").rglob("*.py") if p != RODEO_COMPARISON)
 
 
 def _is_completion_call(node: ast.AST) -> bool:
@@ -105,6 +108,24 @@ def _entry_task(node: ast.AST) -> str | None:
     if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
         return node.args[0].value
     return None
+
+
+def test_one_off_comparison_is_limited_to_the_two_writers():
+    if not RODEO_COMPARISON.exists():
+        return  # Removing the comparison also removes the exception.
+    tree = ast.parse(RODEO_COMPARISON.read_text())
+    calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)]
+    assert sorted(ast.unparse(c.func) for c in calls if _is_completion_call(c)) == [
+        "anth_client.messages.create",
+        "oai_client.chat.completions.create",
+    ]
+    assert [_entry_task(c) for c in calls if ast.unparse(c.func) == "chat_request_kwargs"] == [
+        "guess_rodeo_writer"
+    ]
+    assert any(
+        isinstance(node, ast.If) and ast.unparse(node.test) == "total_spend_usd >= max_usd"
+        for node in ast.walk(tree)
+    )
 
 
 def _completion_sites():
@@ -199,6 +220,11 @@ def test_guard_checks_nested_scripts_and_model_ids_inside_strings(tmp_path, monk
     assert _completion_sites() == [("scripts/nested/example.py", 1, None, ("model",))]
     with pytest.raises(AssertionError, match=r"scripts/nested/example\.py"):
         test_no_model_id_literal_outside_the_registry()
+    copy = script.with_name(RODEO_COMPARISON.name)
+    copy.write_bytes(script.read_bytes())
+    assert copy in _script_files()
+    assert any(site[0] == f"scripts/nested/{copy.name}" for site in _completion_sites())
+    copy.unlink()
     for model in (LEGACY_MODEL, "gpt-image-99", "claude-future-99", "o9-mini-2099"):
         script.write_text(f"payload = '{{\"model\": \"{model}\"}}'\n")
         with pytest.raises(AssertionError, match=r"scripts/nested/example\.py"):
