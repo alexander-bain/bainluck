@@ -170,6 +170,7 @@ struct DailyGamePublicBoardCard12619: View {
                     return !reportController.isEntryHidden(
                         entryId: entry.entryId,
                         day: board.day,
+                        nickname: entry.nickname,
                         isCurrentPlayer: isMine,
                         isHouseRow: false
                     )
@@ -184,6 +185,7 @@ struct DailyGamePublicBoardCard12619: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("dailyGame.publicBoard.reportConfirmed")
             }
+            DailyGameBoardBlockedBar15642(controller: reportController, board: .publicBoard)
             if rows.isEmpty {
                 Text(DailyGameCopy12619.publicBoardEmpty)
                     .font(.subheadline)
@@ -221,6 +223,7 @@ struct DailyGamePublicBoardCard12619: View {
                                     board: .publicBoard,
                                     groupCode: nil,
                                     entryId: entry.entryId,
+                                    nickname: entry.nickname,
                                     controller: reportController
                                 )
                                 : nil
