@@ -189,6 +189,11 @@ describe("Call 382 item 1 (#14562): record-only sets sit apart below Waiting/Fin
       Object.keys(expectedRoutes).sort(),
     );
 
+    expect(recordOnlyEl?.textContent).toContain("Collections v2");
+    expect(recordOnlyEl?.textContent).toContain("Collections blind 20");
+    expect(recordOnlyEl?.textContent).toContain("Collection pairs check");
+    expect(recordOnlyEl?.textContent).not.toContain("Container");
+
     for (const [id, href] of Object.entries(expectedRoutes)) {
       expect(waitingEl?.querySelector(`[data-testid="label-inbox-other-${id}"]`)).toBeNull();
       expect(finishedEl?.querySelector(`[data-testid="label-inbox-other-${id}"]`)).toBeNull();

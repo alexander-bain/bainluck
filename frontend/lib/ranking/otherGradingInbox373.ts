@@ -335,7 +335,7 @@ async function probeContainersV2(secret: string, graderName: string): Promise<Ot
   const remaining = Math.max(0, pages.length - Object.keys(restored).length);
   return formatProgressRow({
     id: "containers-v2",
-    title: "Containers v2",
+    title: "Collections v2",
     description: "Collection pages in the kit layout",
     href: "/grade/containers-v2",
     remaining,
@@ -592,8 +592,8 @@ export async function loadWaitingAdminGradingRows(
       {
         promise: probeStaticBlindDeck({
           id: "containers",
-          title: "Containers blind 20",
-          description: "Container pairs check",
+          title: "Collections blind 20",
+          description: "Collection pairs check",
           href: "/grade/containers",
           surface: "grade_containers_deck",
           deckId: CONTAINERS_BLIND_DECK_ID,
