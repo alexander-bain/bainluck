@@ -112,6 +112,9 @@ export interface UnifiedLabelExample {
 }
 
 export interface UnifiedBatchSummaryOption {
+  answered_count?: number;
+  skipped_count?: number;
+  check_score?: CheckScoreSummary;
   batch_id: string;
   surface: string;
   question_kind: QuestionKind;
@@ -128,6 +131,25 @@ export interface CheckScoreSummary {
   checks_correct: number;
   checks_total: number;
   accuracy_pct: number | null;
+}
+
+// One completion can be an answer or a skip. Only answered facts have a score.
+export function assignedBreakdown(
+  row: Pick<UnifiedBatchSummaryOption, "answered_count" | "skipped_count" | "check_score">,
+  completed: number,
+  total: number,
+): string | null {
+  const { answered_count: answers, skipped_count: skips, check_score: score } = row;
+  if (answers == null || skips == null || !Number.isSafeInteger(answers) || !Number.isSafeInteger(skips) ||
+      answers < 0 || skips < 0 || answers + skips !== completed || completed > total) return null;
+  const parts = [`${answers} answered`, `${skips} skipped`];
+  if (score != null) {
+    const { checks_correct: right, checks_total: checked } = score;
+    if (!Number.isSafeInteger(right) || !Number.isSafeInteger(checked) ||
+        right < 0 || right > checked || checked > answers || completed !== total) return null;
+    if (checked > 0) parts.push(`${right} of ${checked} checks right`);
+  }
+  return parts.join(" · ");
 }
 
 export interface AnswerCheckFeedback {
