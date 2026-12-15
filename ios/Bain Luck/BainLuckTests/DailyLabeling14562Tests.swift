@@ -762,6 +762,174 @@ final class DailyLabeling14562Tests: XCTestCase {
         }
     }
 
+    func testCall371Item4AndCall373Part3EndScreenOrderUsedForSavedAndNextWaitingSet() async throws {
+        let exportDir = "/tmp/bf-call371-item4-renders"
+        let shouldExport = FileManager.default.fileExists(atPath: "\(exportDir)/.capture-after")
+
+        // 1. Decode optional `used_for` when supplied and allow omission cleanly.
+        let listJSON = """
+        {
+          "grader": "helper",
+          "daily_streak": 4,
+          "batches": [
+            {
+              "batch_id": "label-triage-daily-2026-12-04",
+              "surface": "label_triage",
+              "question_kind": "keep_fix_drop",
+              "title": "Discover cards",
+              "short_label": "Today's set",
+              "intro": "Check cards.",
+              "example_count": 0,
+              "total_items": 5,
+              "completed_count": 5,
+              "used_for": "Trains which market cards appear at the top of Discover."
+            }
+          ]
+        }
+        """
+        let dec = JSONDecoder()
+        dec.keyDecodingStrategy = .convertFromSnakeCase
+        let decodedList = try dec.decode(UnifiedBatchListResponse14562.self, from: Data(listJSON.utf8))
+        XCTAssertEqual(decodedList.batches.first?.usedFor, "Trains which market cards appear at the top of Discover.")
+
+        let auth = AuthManager(restoreOnInit: false)
+        auth.setAuthenticatedUserForTest14562(
+            AuthUser(id: 903, email: "helper@example.com", displayName: "Listed Helper", photoUrl: nil, onboardingCompleted: true, createdAt: nil),
+            accessLevel: "labeler"
+        )
+
+        let baseDone = Self.sampleBatchDetail(itemCount: 0, title: "Discover cards")
+        let doneWithUsedFor = UnifiedBatchDetailResponse14562(
+            batchId: baseDone.batchId,
+            surface: baseDone.surface,
+            questionKind: baseDone.questionKind,
+            title: baseDone.title,
+            shortLabel: baseDone.shortLabel,
+            intro: baseDone.intro,
+            instructions: baseDone.instructions,
+            choices: baseDone.choices,
+            examples: baseDone.examples,
+            totalItems: baseDone.totalItems,
+            alreadyCompleted: baseDone.alreadyCompleted,
+            checkScore: baseDone.checkScore,
+            dailyStreak: baseDone.dailyStreak,
+            flaggedResolvedCount: baseDone.flaggedResolvedCount,
+            flaggedResolvedMessage: "1 card you flagged was changed this week",
+            items: [],
+            usedFor: "Trains which market cards appear at the top of Discover."
+        )
+        let nextWaiting = UnifiedBatchSummaryOption14562(
+            batchId: "label-rodeo-v1",
+            surface: "rodeo",
+            questionKind: "keep_fix_drop",
+            title: "Rodeo cards",
+            shortLabel: "Rodeo",
+            intro: "Check Rodeo picks.",
+            exampleCount: 0,
+            totalItems: 10,
+            completedCount: 3
+        )
+
+        func recognizeObservations(_ image: UIImage) throws -> [(text: String, box: CGRect)] {
+            let cg = try XCTUnwrap(image.cgImage)
+            let req = VNRecognizeTextRequest()
+            req.recognitionLevel = .accurate
+            req.usesLanguageCorrection = false
+            try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
+            return (req.results ?? []).compactMap { obs in
+                guard let top = obs.topCandidates(1).first?.string else { return nil }
+                return (top, obs.boundingBox)
+            }
+        }
+
+        let view = DailyLabelingView14562(
+            viewModelForTest: DailyLabelingViewModel14562(
+                preloadedDetail: doneWithUsedFor,
+                batches: Self.sampleBatchList(remaining: 0).batches + [nextWaiting]
+            )
+        )
+        .environmentObject(auth)
+        .frame(width: 390)
+        .background(Color.pageBackground)
+
+        let image = renderAt390(root: view, style: .light, dynamicTypeSize: .large, height: 844)
+        let obs = try recognizeObservations(image)
+        let joined = obs.map(\.text).joined(separator: " ")
+
+        XCTAssertFalse(joined.contains("Saved under owner"), "Old saved line leaked: \(joined)")
+        XCTAssertFalse(joined.contains("separate helper pool"), "Old saved line leaked: \(joined)")
+
+        func midY(containing needle: String, below upperY: CGFloat = 1.0) throws -> CGFloat {
+            let match = try XCTUnwrap(
+                obs.first(where: { $0.box.midY < upperY && $0.text.contains(needle) }),
+                "Missing '\(needle)' below \(upperY) in end screen: \(obs.map(\.text))"
+            )
+            return match.box.midY
+        }
+
+        // Strict Call 371 item 4 + Call 373 part 3 vertical order (higher Vision midY = higher on screen).
+        let yAnswered = try midY(containing: "You answered 5 of 5 cards.")
+        let yChecks = try midY(containing: "Hidden test cards: 2 of 2 right.", below: yAnswered)
+        let yUsedFor = try midY(containing: "Trains which market cards", below: yAnswered)
+        let yFlags = try midY(containing: "Flags that changed a card:", below: yAnswered)
+        let ySaved = try midY(containing: "Saved.", below: yAnswered)
+        let yNext = try midY(containing: "Next waiting set: Rodeo (7 left)", below: yAnswered)
+
+        XCTAssertGreaterThan(yAnswered, yChecks)
+        XCTAssertGreaterThan(yChecks, yUsedFor)
+        XCTAssertGreaterThan(yUsedFor, yFlags)
+        XCTAssertGreaterThan(yFlags, ySaved)
+        XCTAssertGreaterThan(ySaved, yNext)
+
+        // 2. When `used_for` is absent, show non-blank plain-words fallback; omit next button when no waiting set remains.
+        let fallbackView = DailyLabelingView14562(
+            viewModelForTest: DailyLabelingViewModel14562(
+                preloadedDetail: Self.sampleBatchDetail(itemCount: 0, title: "Discover cards"),
+                batches: Self.sampleBatchList(remaining: 0).batches
+            )
+        )
+        .environmentObject(auth)
+        .frame(width: 390)
+        .background(Color.pageBackground)
+
+        let fallbackJoined = try recognizeObservations(
+            renderAt390(root: fallbackView, style: .light, dynamicTypeSize: .large, height: 844)
+        ).map(\.text).joined(separator: " ")
+        XCTAssertTrue(fallbackJoined.contains("This set does not yet list what it is used for."), "Expected non-blank fallback when used_for is absent: \(fallbackJoined)")
+        XCTAssertFalse(fallbackJoined.contains("Next waiting set:"), "Next waiting set button must not show when no waiting set exists: \(fallbackJoined)")
+
+        // 3. Selecting the next waiting set switches to it cleanly.
+        var selectedBatches: [String] = []
+        let switchVM = DailyLabelingViewModel14562(
+            fetchBatchesHandler: {
+                UnifiedBatchListResponse14562(
+                    grader: "helper",
+                    allowedCategories: nil,
+                    dailyStreak: 4,
+                    flaggedResolvedCount: 0,
+                    flaggedResolvedMessage: nil,
+                    dailyStatusMessage: nil,
+                    batches: Self.sampleBatchList(remaining: 0).batches + [nextWaiting]
+                )
+            },
+            fetchBatchDetailHandler: { batchId in
+                selectedBatches.append(batchId)
+                return batchId == nextWaiting.batchId
+                    ? Self.sampleBatchDetail(itemCount: 1, batchId: nextWaiting.batchId, title: "Rodeo cards")
+                    : doneWithUsedFor
+            }
+        )
+        try await switchVM.selectBatch(nextWaiting.batchId)
+        XCTAssertEqual(selectedBatches, [nextWaiting.batchId])
+        XCTAssertEqual(switchVM.selectedBatchId, nextWaiting.batchId)
+        XCTAssertEqual(switchVM.remainingCount, 1)
+
+        if shouldExport {
+            try FileManager.default.createDirectory(atPath: exportDir, withIntermediateDirectories: true)
+            try XCTUnwrap(image.pngData()).write(to: URL(fileURLWithPath: "\(exportDir)/after-end-screen-390.png"))
+        }
+    }
+
     // MARK: - Helpers
 
     private func renderAt390<V: View>(
