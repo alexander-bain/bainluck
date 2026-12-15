@@ -156,6 +156,12 @@ describe("Call 377 item 6 choice descriptions", () => {
     assertButtonHasLine(view.container, "Shareable", "You would send this to someone.");
     assertButtonHasLine(view.container, "Interesting", "You would stop and read it.");
     assertButtonHasLine(view.container, "Neither", "You would scroll past.");
+    const card = view.container.querySelector('[data-testid="mock-discover-card"]');
+    const firstBtn = Array.from(view.container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Shareable"),
+    );
+    expect(card && firstBtn).toBeTruthy();
+    expect(card!.compareDocumentPosition(firstBtn!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     view.unmount();
   });
 
@@ -233,12 +239,13 @@ describe("Call 377 item 6 choice descriptions", () => {
       return { ok: true, status: 200, json: async () => ({}) } as Response;
     }) as unknown as typeof fetch;
 
-    for (const Comp of [
-      GradeContainersDeckPage,
-      GradeContainersV2Page,
-      GradeSetsV2Page,
-      GradeScoutPage,
-    ]) {
+    const pages: Array<[React.ComponentType, string]> = [
+      [GradeContainersDeckPage, "img"],
+      [GradeContainersV2Page, "h1, h2"],
+      [GradeSetsV2Page, "article"],
+      [GradeScoutPage, "article"],
+    ];
+    for (const [Comp, subjectSelector] of pages) {
       const view = renderComponent(React.createElement(Comp));
       await view.render();
       assertButtonHasLine(view.container, "Keep", "Good as it is.");
@@ -248,6 +255,15 @@ describe("Call 377 item 6 choice descriptions", () => {
         "Good subject, wrong words. Say what to change in the note.",
       );
       assertButtonHasLine(view.container, "Drop", "Wrong or broken. Not worth fixing.");
+
+      // Phone height guard: graded subject renders above the answers panel so choices never push it off screen.
+      const subject = view.container.querySelector(subjectSelector);
+      const answers = view.container.querySelector('[data-testid="grade-answers-panel"]');
+      expect(subject).not.toBeNull();
+      expect(answers).not.toBeNull();
+      const orderMask = subject!.compareDocumentPosition(answers!);
+      expect(orderMask & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
       view.unmount();
     }
   });

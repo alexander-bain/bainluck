@@ -10,6 +10,7 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
+import ContainerGradeAnswerPanel from "@/components/ranking/ContainerGradeAnswerPanel";
 import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import containersDeckRaw from "@/data/containers_blind_20_deck_2026_11_23.json";
 import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
@@ -17,8 +18,6 @@ import { setDiscoverLearningGate } from "@/lib/discoverInteractions";
 import {
   canonicalContainerGradesString,
   computeSha256Hex,
-  CONTAINER_GRADE_LINES,
-  CONTAINER_GRADE_OPTIONS,
   type BlindContainersDeck,
   type ContainerGrade,
   type ContainerGradeEntry,
@@ -285,8 +284,7 @@ function ContainersDeckSession() {
           </section>
         )}
 
-        {/* Grade controls (sticky or placed cleanly right above opened page for quick thumb reach) */}
-        <section className="rounded-xl border border-surface-border bg-surface-card p-3.5 space-y-2.5">
+        <section className="rounded-xl border border-surface-border bg-surface-card p-3">
           <div className="flex items-center justify-between text-xs text-text-muted">
             <span>
               Current grade:{" "}
@@ -313,45 +311,6 @@ function ContainersDeckSession() {
               </button>
             </div>
           </div>
-
-          <input
-            type="text"
-            value={noteInput}
-            onChange={(e) => setNoteInput(e.target.value)}
-            maxLength={300}
-            placeholder="Note (optional: what to fix or why drop)"
-            className="w-full rounded-lg border border-surface-border bg-surface-base px-3 py-2 text-xs text-text-primary placeholder:text-text-muted"
-          />
-
-          <div className="space-y-2">
-            {CONTAINER_GRADE_OPTIONS.map((option) => {
-              const selected = grades[currentItem.item_id]?.grade === option;
-              return (
-                <button
-                  key={option}
-                  type="button"
-                  disabled={saving}
-                  onClick={() => void submitGrade(option)}
-                  className={`w-full min-h-[44px] rounded-lg border px-3.5 py-2.5 text-left disabled:opacity-50 ${
-                    selected
-                      ? "border-accent-brand bg-accent-brand text-text-inverse"
-                      : "border-surface-border bg-surface-elevated text-text-primary hover:border-accent-brand"
-                  }`}
-                >
-                  <span className="block text-sm font-bold">{option}</span>
-                  <span
-                    className={`mt-0.5 block text-xs font-normal ${
-                      selected ? "text-text-inverse/90" : "text-text-secondary"
-                    }`}
-                  >
-                    {CONTAINER_GRADE_LINES[option]}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-          {statusMsg && <p className="text-xs font-medium text-accent-live">{statusMsg}</p>}
-          {errorMsg && <p className="text-xs font-medium text-accent-danger">{errorMsg}</p>}
         </section>
 
         {/* Card on top, opened set page underneath */}
@@ -380,6 +339,16 @@ function ContainersDeckSession() {
             />
           </div>
         </section>
+
+        <ContainerGradeAnswerPanel
+          currentGrade={grades[currentItem.item_id]?.grade}
+          noteInput={noteInput}
+          onNoteChange={setNoteInput}
+          saving={saving}
+          onSubmit={(option) => void submitGrade(option)}
+          statusMsg={statusMsg}
+          errorMsg={errorMsg}
+        />
       </div>
     </main>
   );
