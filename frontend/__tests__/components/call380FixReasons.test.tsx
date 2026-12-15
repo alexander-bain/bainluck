@@ -260,6 +260,8 @@ describe("Call 380 item 3 (#15876, revised): three one-tap Fix reasons store sho
       // Card 4: both optional note AND Fix field filled + tap a reason -> tag + Fix text + optional note, nothing dropped.
       await addOptionalNote("From morning walk");
       await tapFix();
+      const preview4 = container.querySelector('[data-testid="label-fix-optional-note-preview"]');
+      expect(preview4?.textContent).toContain("From morning walk");
       const fixInput4 = container.querySelector(
         'input[aria-label="What should change? A few words is enough."]',
       ) as HTMLInputElement;
@@ -312,6 +314,182 @@ describe("Call 380 item 3 (#15876, revised): three one-tap Fix reasons store sho
         { item_key: "d-5", answer: "fix", note: "Trim title Seen on phone" },
         { item_key: "d-6", answer: "fix", note: "Devon's league label is stale" },
       ]);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
+
+  test("Fix input becomes readOnly while a slow save is in flight and keeps the note preview intact", async () => {
+    window.localStorage.setItem("bainluck_grader_name", "Devon");
+    const jsonRes = (body: unknown, ok = true, status = 200) =>
+      ({ ok, status, json: async () => body, text: async () => JSON.stringify(body) }) as unknown as Response;
+    let resolveAnswer: (() => void) | null = null;
+    const submitted: Array<{ item_key: string; answer: string; note: string }> = [];
+
+    global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/admin/ranking/label/batches")) {
+        return jsonRes({
+          grader: "Devon",
+          batches: [
+            {
+              batch_id: "b-slow",
+              surface: "label_discover",
+              question_kind: "keep_fix_drop",
+              title: "Daily Discover",
+              short_label: "Daily Discover",
+              intro: "Keep, Fix, or Drop.",
+              example_count: 0,
+              total_items: 2,
+              completed_count: 0,
+            },
+          ],
+        });
+      }
+      if (url.includes("/api/admin/ranking/label/batch/b-slow")) {
+        return jsonRes({
+          batch_id: "b-slow",
+          surface: "label_discover",
+          question_kind: "keep_fix_drop",
+          title: "Daily Discover",
+          short_label: "Daily Discover",
+          intro: "Keep, Fix, or Drop.",
+          instructions: [],
+          total_items: 2,
+          already_completed: 0,
+          examples: [],
+          choices: [
+            { value: "keep", label: "Keep", hint: "Good" },
+            { value: "fix", label: "Fix", hint: "Needs edit" },
+            { value: "drop", label: "Drop", hint: "Remove" },
+          ],
+          items: [
+            {
+              item_key: "s-1",
+              position: 1,
+              kind: "keep_fix_drop",
+              prompt: "Synthetic card one",
+              card: { title: "Synthetic card one", category: "Sports", outcomes: ["A 55%", "B 45%"], what_to_check: ["Check."] },
+            },
+            {
+              item_key: "s-2",
+              position: 2,
+              kind: "keep_fix_drop",
+              prompt: "Synthetic card two",
+              card: { title: "Synthetic card two", category: "Sports", outcomes: ["A 45%", "B 55%"], what_to_check: ["Check."] },
+            },
+          ],
+        });
+      }
+      if (url.includes("/api/admin/ranking/label/answers")) {
+        const body = JSON.parse(String(init?.body || "{}"));
+        submitted.push({
+          item_key: String(body.item_key ?? ""),
+          answer: String(body.answer ?? ""),
+          note: String(body.note ?? ""),
+        });
+        await new Promise<void>((resolve) => {
+          resolveAnswer = resolve;
+        });
+        return jsonRes({ status: "ok" });
+      }
+      return jsonRes({
+        batch_id: "b-slow",
+        total_items: 2,
+        done_count: 1,
+        check_performance: { planted_seen: 0, planted_caught: 0, known_clean_seen: 0, known_clean_right: 0 },
+        counts: { keep: 0, fix: 1, dull: 0, drop: 0 },
+      });
+    }) as unknown as typeof fetch;
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    try {
+      await act(async () => {
+        root.render(React.createElement(UnifiedLabelPage));
+      });
+      await flushEffects();
+
+      const startBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes("Start cards"),
+      ) as HTMLButtonElement;
+      expect(startBtn).toBeDefined();
+      await act(async () => {
+        startBtn.click();
+      });
+      await flushEffects();
+
+      const guideStartBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes("Start cards"),
+      ) as HTMLButtonElement | undefined;
+      if (guideStartBtn) {
+        await act(async () => {
+          guideStartBtn.click();
+        });
+        await flushEffects();
+      }
+
+      const addLink = container.querySelector('[data-testid="label-add-note-link"]') as HTMLButtonElement | null;
+      if (addLink) {
+        await act(async () => {
+          addLink.click();
+        });
+        await flushEffects(2);
+      }
+      const optInput = container.querySelector('input[aria-label="Optional note"]') as HTMLInputElement;
+      await act(async () => {
+        setInputValue(optInput, "Wait note");
+      });
+
+      const fixBtn = Array.from(container.querySelectorAll("button")).find(
+        (b) => b.textContent?.includes("Fix") && !b.textContent?.includes("Save"),
+      ) as HTMLButtonElement;
+      await act(async () => {
+        fixBtn.click();
+      });
+      await flushEffects(3);
+
+      const preview = container.querySelector('[data-testid="label-fix-optional-note-preview"]');
+      expect(preview?.textContent).toContain("Wait note");
+
+      const fixInput = container.querySelector(
+        'input[aria-label="What should change? A few words is enough."]',
+      ) as HTMLInputElement;
+      await act(async () => {
+        setInputValue(fixInput, "Clarify team");
+      });
+
+      const saveFixBtn = Array.from(container.querySelectorAll("button")).find(
+        (b) => b.textContent?.trim() === "Save Fix",
+      ) as HTMLButtonElement;
+      await act(async () => {
+        saveFixBtn.click();
+      });
+      await flushEffects(2);
+
+      // While save is in flight, input is readOnly and further onChange edits are ignored.
+      expect(fixInput.readOnly).toBe(true);
+      await act(async () => {
+        setInputValue(fixInput, "Ignored late typing");
+      });
+      expect(fixInput.value).toBe("Clarify team");
+      expect(container.querySelector('[data-testid="label-fix-optional-note-preview"]')?.textContent).toContain(
+        "Wait note",
+      );
+
+      expect(resolveAnswer).not.toBeNull();
+      await act(async () => {
+        resolveAnswer?.();
+      });
+      await flushEffects(6);
+
+      expect(submitted).toEqual([{ item_key: "s-1", answer: "fix", note: "Clarify team Wait note" }]);
+      expect(container.textContent).toContain("Synthetic card two");
     } finally {
       await act(async () => {
         root.unmount();
