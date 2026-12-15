@@ -331,4 +331,86 @@ describe("SearchEvalWorkspace & /grade/search page (#15675 Calls 363 & 368)", ()
     expect(pageSrc).toContain("currentItem.refusedCardCount");
     expect(pageSrc).toContain("sanitized.refusedQueryCount");
   });
+
+  test("Call 372 follow-up: refuses punctuation/zero-width card titles, keeps punctuation-only queries, and notes partly withheld cards", () => {
+    // Card titles require at least one Unicode letter or digit outside <...> tokens.
+    expect(isBlankOrPlaceholderSearchText("\u200B")).toBe(true);
+    expect(isBlankOrPlaceholderSearchText("\u200B\uFEFF \u00AD")).toBe(true);
+    expect(isBlankOrPlaceholderSearchText("\u3164")).toBe(true);
+    expect(isBlankOrPlaceholderSearchText("...")).toBe(true);
+    expect(isBlankOrPlaceholderSearchText("—")).toBe(true);
+    expect(isBlankOrPlaceholderSearchText("???")).toBe(true);
+    expect(isBlankOrPlaceholderSearchText("Åland Cup 2026")).toBe(false);
+
+    // Search queries keep visible punctuation typed by a person, while refusing zero-width/invisible-only strings.
+    const { isBlankOrUnusableSearchQuery, formatPartialWithheldCardsCopy } =
+      require("@/lib/searchEval") as typeof import("@/lib/searchEval");
+    expect(isBlankOrUnusableSearchQuery("\u200B")).toBe(true);
+    expect(isBlankOrUnusableSearchQuery("\u200B\uFEFF \u00AD")).toBe(true);
+    expect(isBlankOrUnusableSearchQuery("   ")).toBe(true);
+    expect(isBlankOrUnusableSearchQuery("<empty>")).toBe(true);
+    expect(isBlankOrUnusableSearchQuery("...")).toBe(false);
+    expect(isBlankOrUnusableSearchQuery("—")).toBe(false);
+    expect(isBlankOrUnusableSearchQuery("???")).toBe(false);
+    expect(isBlankOrUnusableSearchQuery("Teams < 50%")).toBe(false);
+
+    expect(formatPartialWithheldCardsCopy(0)).toBeNull();
+    expect(formatPartialWithheldCardsCopy(1)).toBe(
+      "1 returned card had no title and is not shown."
+    );
+    expect(formatPartialWithheldCardsCopy(2)).toBe(
+      "2 returned cards had no titles and are not shown."
+    );
+
+    const sanitized = sanitizeSearchEvalItems([
+      { ...SAMPLE_ITEM, item_key: "zwsp-q", query: "\u200B\uFEFF" },
+      {
+        ...SAMPLE_ITEM,
+        item_key: "punct-q-mixed-cards",
+        query: "???",
+        cards: [
+          { card_id: "bad-punct", kind: "market", id: 1, title: "..." },
+          { card_id: "bad-dash", kind: "market", id: 2, title: "—" },
+          { card_id: "bad-zwsp", kind: "market", id: 3, title: "\u200B" },
+          SAMPLE_ITEM.cards[0],
+        ],
+      },
+      {
+        ...SAMPLE_ITEM,
+        item_key: "single-withheld-card",
+        query: "meadowlark",
+        cards: [
+          SAMPLE_ITEM.cards[0],
+          { card_id: "bad-one", kind: "market", id: 4, title: "\u200B" },
+        ],
+      },
+    ]);
+    expect(sanitized.refusedQueryCount).toBe(1);
+    expect(sanitized.items.map((i) => i.item_key)).toEqual([
+      "punct-q-mixed-cards",
+      "single-withheld-card",
+    ]);
+    expect(sanitized.items[0].cards.map((c) => c.card_id)).toEqual(["market:901"]);
+    expect(sanitized.items[0].refusedCardCount).toBe(3);
+    expect(sanitized.items[1].refusedCardCount).toBe(1);
+
+    const oneWithheldHtml = renderWorkspace({ currentItem: sanitized.items[1] });
+    expect(oneWithheldHtml).toContain("Meadowlark Cup Winner");
+    expect(oneWithheldHtml).toContain("1 returned card had no title and is not shown.");
+
+    const threeWithheldHtml = renderWorkspace({ currentItem: sanitized.items[0] });
+    expect(threeWithheldHtml).toContain("3 returned cards had no titles and are not shown.");
+
+    // Raw dirty item without pre-sanitization also shows the partial withheld note.
+    const rawPartialHtml = renderWorkspace({
+      currentItem: {
+        ...SAMPLE_ITEM,
+        cards: [
+          SAMPLE_ITEM.cards[0],
+          { card_id: "bad-dash", kind: "market", id: 9, title: "—" },
+        ],
+      },
+    });
+    expect(rawPartialHtml).toContain("1 returned card had no title and is not shown.");
+  });
 });

@@ -54,13 +54,49 @@ DEFAULT_DAILY_CLEAN_LIMIT = 2
 _DAILY_TZ = ZoneInfo("America/Los_Angeles")
 _DATE_BATCH_RE = re.compile(r"^label-triage-daily-(\d{4}-\d{2}-\d{2})$")
 _PLACEHOLDER_TOKEN_RE = re.compile(r"<[^<>]*>")
+_FILLER_LO_CHARS: frozenset[str] = frozenset("\u115f\u1160\u3164\uffa0")
+_PLACEHOLDER_WORDS: frozenset[str] = frozenset(
+    {
+        "tbd",
+        "tba",
+        "tbc",
+        "n/a",
+        "none",
+        "null",
+        "undefined",
+        "nan",
+        "empty",
+        "placeholder",
+        "untitled",
+        "todo",
+        "lorem ipsum",
+    }
+)
 
 
 def is_placeholder_card_text(value: Any) -> bool:
-    """Return True when card text lacks any letter/digit outside '<...>' tokens (Call 372)."""
+    """Return True when card text has no usable words or is a bare placeholder word (Call 377)."""
     raw = str(value or "")
     stripped = _PLACEHOLDER_TOKEN_RE.sub(" ", raw)
-    return not any(unicodedata.category(ch)[0] in ("L", "N") for ch in stripped)
+    cleaned = "".join(
+        ch
+        for ch in stripped
+        if unicodedata.category(ch) != "Cf" and ch not in _FILLER_LO_CHARS
+    )
+    if not any(unicodedata.category(ch)[0] in ("L", "N") for ch in cleaned):
+        return True
+    start = 0
+    end = len(cleaned)
+    while start < end and (
+        cleaned[start].isspace() or unicodedata.category(cleaned[start])[0] == "P"
+    ):
+        start += 1
+    while end > start and (
+        cleaned[end - 1].isspace() or unicodedata.category(cleaned[end - 1])[0] == "P"
+    ):
+        end -= 1
+    normalized = " ".join(cleaned[start:end].lower().split())
+    return normalized in _PLACEHOLDER_WORDS
 
 
 def item_lacks_card_words(item: Mapping[str, Any]) -> bool:

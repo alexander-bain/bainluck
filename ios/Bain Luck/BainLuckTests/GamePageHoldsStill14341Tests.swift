@@ -1049,6 +1049,85 @@ final class GamePageHoldsStill14341Tests: XCTestCase {
         )
     }
 
+    func testCall365HasPriceHistoryControlsSuppressionAndHoldsFullSeatWhenEmpty() throws {
+        // 1. Begun game with has_price_history: false suppresses the chart seat & models link
+        //    right from first paint (before /history arrives).
+        let begunFalse = try decodeEvent("""
+        {
+          "id": 9143651,
+          "sport": "americanfootball_nfl",
+          "home_team": "Meadowlark Owls",
+          "away_team": "Redwood Stags",
+          "commence_time": "2026-11-13T16:00:00Z",
+          "status": "completed",
+          "home_score": 24,
+          "away_score": 17,
+          "has_price_history": false
+        }
+        """)
+        XCTAssertEqual(begunFalse.hasPriceHistory, false)
+        XCTAssertTrue(EventDetailView.shouldSuppressChartFromFirstPaint365(for: begunFalse, now: fixedNow))
+        XCTAssertFalse(EventDetailView.hasAnyProbabilityEvidence(event: begunFalse, history: nil, now: fixedNow))
+
+        // 2. Upcoming scheduled game with has_price_history: false keeps the pregame chart seat.
+        let upcomingFalse = try decodeEvent("""
+        {
+          "id": 9143652,
+          "sport": "americanfootball_nfl",
+          "home_team": "Meadowlark Owls",
+          "away_team": "Redwood Stags",
+          "commence_time": "2026-11-13T21:00:00Z",
+          "status": "scheduled",
+          "has_price_history": false
+        }
+        """)
+        XCTAssertEqual(upcomingFalse.hasPriceHistory, false)
+        XCTAssertFalse(EventDetailView.shouldSuppressChartFromFirstPaint365(for: upcomingFalse, now: fixedNow))
+        XCTAssertTrue(EventDetailView.hasAnyProbabilityEvidence(event: upcomingFalse, history: nil, now: fixedNow))
+
+        // 3. Begun game with has_price_history: true holds the full chart seat at loading height
+        //    even when /history resolves completely empty (zero collapse jump, plain line inside seat).
+        let emptyHistory = try decodeHistory("""
+        {
+          "event_id": 9143653,
+          "home_team": "Meadowlark Owls",
+          "away_team": "Redwood Stags",
+          "status": "live",
+          "history": []
+        }
+        """)
+
+        @ViewBuilder
+        func makeChart(history: EventHistoryResponse?, generation: Int, holdFullSeat: Bool) -> some View {
+            OddsChartView(
+                eventId: 9143653,
+                teamColors: (away: .red, home: .blue),
+                commenceTime: "2026-11-13T16:00:00Z",
+                status: "live",
+                homeTeamName: "Meadowlark Owls",
+                awayTeamName: "Redwood Stags",
+                homeTeamAbbrev: "MOW",
+                awayTeamAbbrev: "RWS",
+                sportKey: "americanfootball_nfl",
+                preloadedHistory: history,
+                preloadedHistoryGeneration: generation,
+                expectsLegendWhileLoading: true,
+                holdFullSeatWhenEmpty: holdFullSeat
+            )
+            .frame(width: 390)
+        }
+
+        for size in [DynamicTypeSize.large, .xxxLarge] {
+            let loadingH = try renderedHeight(makeChart(history: nil, generation: 0, holdFullSeat: true), size: size)
+            let heldEmptyH = try renderedHeight(makeChart(history: emptyHistory, generation: 1, holdFullSeat: true), size: size)
+            let legacyEmptyH = try renderedHeight(makeChart(history: emptyHistory, generation: 1, holdFullSeat: false), size: size)
+
+            XCTAssertGreaterThan(heldEmptyH, 300.0, "has_price_history: true must keep full chart seat when /history arrives empty at \(size)")
+            XCTAssertEqual(loadingH, heldEmptyH, accuracy: 1.0, "has_price_history: true jumped from loading (\(loadingH)pt) to loaded-empty (\(heldEmptyH)pt) at \(size)")
+            XCTAssertLessThan(legacyEmptyH, 80.0, "Legacy nil/false without holdFullSeatWhenEmpty continues to collapse under #3410")
+        }
+    }
+
     func testGroupResultGraphsBlockHoldsSameFrameFromLoadingThroughBoardArrival15797() async throws {
         var cards: [DailyGameCard12619] = []
         for idx in 0..<5 {

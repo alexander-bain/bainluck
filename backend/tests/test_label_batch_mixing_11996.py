@@ -792,3 +792,55 @@ def test_call372_drops_zero_width_punctuation_multi_token_and_empty_examples() -
     payload = build_batch_payload("label-triage-v1", spec_override=base_spec)
     assert [it["item_key"] for it in payload["items"]] == ["real"]
     assert [ex["item_key"] for ex in payload["examples"]] == ["ex-good"]
+
+
+def test_call377_item5_rejects_placeholder_words_and_unicode_fillers_across_23_cases() -> None:
+    """Call 377 item 5: 13 blank/placeholder subjects rejected, 10 real subjects kept."""
+    from app.utils.unified_labeling import build_batch_payload, is_placeholder_card_text
+
+    blank_or_placeholder = (
+        "",
+        "   \t\n ",
+        "<empty>",
+        "<tbd> <na>",
+        "\u200b\u200c\ufeff",
+        "\u115f\u1160\u3164\uffa0",
+        "... — ?!",
+        "TBD",
+        "  tba! ",
+        "(N/A)",
+        "None",
+        "Lorem ipsum",
+        "<draft> untitled.",
+    )
+    real_subjects = (
+        "TBD vs Riverton",
+        "None of the above teams",
+        "Untitled Harbor Cup",
+        "서울 마라톤 우승",
+        "7",
+        "Game 7",
+        "Harbor Falcons win 2026 Cup",
+        "Will <team> reach the finals?",
+        "Élan",
+        "Northside transit opens on time",
+    )
+    assert len(blank_or_placeholder) == 13
+    assert len(real_subjects) == 10
+
+    for text in blank_or_placeholder:
+        assert is_placeholder_card_text(text), f"expected blank/placeholder refusal for {text!r}"
+    for text in real_subjects:
+        assert not is_placeholder_card_text(text), f"expected real subject kept for {text!r}"
+
+    base_spec = dict(UNIFIED_LABEL_BATCHES["label-triage-v1"])
+    base_spec["planted_items"] = []
+    base_spec["known_clean_items"] = []
+    base_spec["real_items"] = [
+        {"item_key": "bad-tbd", "card": {"title": "TBD", "headline": None, "category": "Sports"}},
+        {"item_key": "bad-filler", "card": {"title": "\u3164", "headline": "\u115f", "category": "Sports"}},
+        {"item_key": "good-tbd-vs", "card": {"title": "TBD vs Riverton", "headline": None, "category": "Sports"}},
+        {"item_key": "good-korean", "card": {"title": "서울 마라톤 우승", "headline": None, "category": "Sports"}},
+    ]
+    payload = build_batch_payload("label-triage-v1", spec_override=base_spec)
+    assert [it["item_key"] for it in payload["items"]] == ["good-tbd-vs", "good-korean"]
