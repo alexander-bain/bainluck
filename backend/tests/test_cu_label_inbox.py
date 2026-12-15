@@ -573,11 +573,29 @@ def test_each_task_has_reader_copy_and_no_placeholder(purpose):
     assert (spec["question_kind"] == "keep_fix_drop") == (purpose == "group")
     assert all(c["hint"] for c in spec["choices"])
     raw = b["active"]["items"][0]["task"]
-    for text in ("  ", " <empty> ", "<rejected> <skipped>"):
+    for text in (
+        "  ",
+        " <empty> ",
+        "<rejected> <skipped>",
+        "\u200b",
+        "...",
+        "<empty>\u200b<missing>",
+    ):
         raw["panels"][0]["title"] = text
         with pytest.raises(ValueError):
             inbox.Exercise.model_validate(raw)
         assert not inbox.visible(b, None, START)
+
+
+def test_assignment_checks_both_panels_and_accepts_numeric_choices():
+    raw = task(1, "search").model_dump()
+    panel = raw["panels"][1]
+    panel["title"] = "海岸に雨が降る？"
+    panel["rows"][0]["label"] = "< 10%"
+    inbox.Exercise.model_validate(raw)
+    panel["rows"][0]["label"] = "\u200b"
+    with pytest.raises(ValueError):
+        inbox.Exercise.model_validate(raw)
 
 
 def test_group_choices_preserve_old_grades_and_follow_shared_storage(monkeypatch):

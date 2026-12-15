@@ -16,6 +16,7 @@ from app.utils.daily_label_set import (
     feed_candidate_to_triage_card,
     item_matches_allowed_categories,
 )
+from app.utils.label_wording import has_label_text
 
 _NUMBER_RE = re.compile(r"[+-]?\d+(?:\.\d+)?\s*%?")
 
@@ -443,7 +444,7 @@ def _feedback_title(
         return None
     value = card.get("title")
     title = " ".join(value.split()) if isinstance(value, str) else ""
-    if not title or re.fullmatch(r"(?:<[^<>]*>\s*)+", title):
+    if not has_label_text(title):
         return None
     return title
 

@@ -17,6 +17,7 @@ from pydantic import Field
 
 from app.utils.cu_label_inbox import Strict, fingerprint
 from app.services.cu_played_local import History
+from app.utils.label_wording import has_label_text
 from app.utils.search_match_class import Evidence, rank, tokens
 
 
@@ -61,7 +62,7 @@ class LocalCatalog:
             raise ValueError("Missing or repeated title")
         if any(
             row.ref < 1
-            or not row.title.strip()
+            or not has_label_text(row.title)
             or len(row.title) > 360
             or not row.category
             or reserved.intersection(row.evidence())

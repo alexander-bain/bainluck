@@ -6,7 +6,6 @@ unpublished pack, answer sheet or reference label is part of the client model.
 
 from __future__ import annotations
 
-import re
 from collections import Counter
 from datetime import date, datetime, timedelta
 from typing import Literal
@@ -16,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.utils.daily_label_set import LABEL_CATEGORY_LABELS
 from app.utils.durable_state import checksum_payload as fingerprint
+from app.utils.label_wording import has_label_text
 
 PT = ZoneInfo("America/Los_Angeles")
 ROOT = "label-inbox:"
@@ -168,7 +168,7 @@ class Exercise(Strict):
         words = [self.prompt, self.claim]
         for panel in self.panels:
             words.extend([panel.title, panel.foot, *(r.label for r in panel.rows)])
-        if any(re.fullmatch(r"(?:<[^<>]*>\s*)+", word) for word in words):
+        if any(word and not has_label_text(word) for word in words):
             raise ValueError("Missing card wording")
         if (
             self.category not in LABEL_CATEGORY_LABELS

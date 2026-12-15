@@ -561,7 +561,8 @@ async def test_helper_banner_and_owner_flagged_lookbacks_are_bounded(monkeypatch
         sync_db.close()
 
 
-def test_flag_feedback_reports_only_own_visible_edits_or_departures():
+@pytest.mark.parametrize("empty_title", [" <empty> ", "\u200b", "...", "<bad><missing>"])
+def test_flag_feedback_reports_only_own_visible_edits_or_departures(empty_title):
     earlier, later, today = "2025-03-10", "2025-03-11", "2025-03-12"
     grader = "user:501"
 
@@ -581,7 +582,7 @@ def test_flag_feedback_reports_only_own_visible_edits_or_departures():
     dull = _make_rich_cand(6, cat="sports")
     planted = _make_rich_cand(7, cat="sports")
     placeholder = _make_rich_cand(8, cat="sports")
-    placeholder["card"]["data"]["name"] = " <empty> "
+    placeholder["card"]["data"]["name"] = empty_title
     price_only = _make_rich_cand(9, cat="sports")
     missing = _make_rich_cand(10, cat="sports")
     cards = [

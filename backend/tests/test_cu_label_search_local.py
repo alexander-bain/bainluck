@@ -31,6 +31,12 @@ WORDS = "tomorrow island snow"
 RESERVED = frozenset({"m108", "other-subject"})
 
 
+@pytest.mark.parametrize("title", ["\u200b", "...", "<empty><missing>"])
+def test_local_result_must_have_a_readable_title(title):
+    with pytest.raises(ValueError):
+        local.LocalCatalog((local.Title(15, "weather", title),), reserved=RESERVED)
+
+
 @pytest.fixture
 async def session(monkeypatch):
     db, _, one, two = _setup_db()
