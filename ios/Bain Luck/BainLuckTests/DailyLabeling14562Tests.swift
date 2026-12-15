@@ -2050,4 +2050,121 @@ final class DailyLabeling14562Tests: XCTestCase {
         XCTAssertFalse(joined.contains("Shareable"), "Drew set-level Shareable instead of card choices: \(joined)")
         XCTAssertFalse(joined.contains("Neither"), "Drew set-level Neither instead of card choices: \(joined)")
     }
+
+    func test14562WorkedExamplesDisclosureShowsAllFiveExamplesPromisedByHeader() throws {
+        let auth = AuthManager(restoreOnInit: false)
+        auth.setAuthenticatedUserForTest14562(
+            AuthUser(
+                id: 906,
+                email: "helper@example.com",
+                displayName: "Listed Helper",
+                photoUrl: nil,
+                onboardingCompleted: true,
+                createdAt: nil
+            ),
+            accessLevel: "labeler"
+        )
+
+        let exampleSpecs: [(key: String, title: String, answer: String, explanation: String)] = [
+            ("ex-1", "Example Alpha", "keep", "Clear milestone with clean wording."),
+            ("ex-2", "Example Bravo", "fix", "Good match with truncated headline."),
+            ("ex-3", "Example Charlie", "drop", "Duplicate threshold filler card."),
+            ("ex-4", "Example Delta", "keep", "Broad interest with balanced odds."),
+            ("ex-5", "Example Echo", "fix", "Needs clearer date line for readers."),
+        ]
+
+        let examples = exampleSpecs.map { spec in
+            UnifiedLabelExample14562(
+                itemKey: spec.key,
+                kind: "keep_fix_drop",
+                prompt: "Keep, fix, or drop?",
+                card: UnifiedCardPayload14562(
+                    marketId: nil,
+                    title: spec.title,
+                    headline: nil,
+                    source: nil,
+                    category: "Sports",
+                    dateLine: "Dec 12",
+                    layout: "binary",
+                    previewRows: [
+                        ReaderCardRow14562(label: "Yes", percent: 60, displayValue: nil),
+                        ReaderCardRow14562(label: "No", percent: 40, displayValue: nil),
+                    ],
+                    footerNote: nil,
+                    probabilityText: nil,
+                    outcomes: nil,
+                    rulesNote: nil,
+                    claimText: nil,
+                    issueContext: nil,
+                    contextLine: nil,
+                    cardA: nil,
+                    cardB: nil,
+                    whatToCheck: nil
+                ),
+                correctAnswer: spec.answer,
+                ruleTip: "Tip",
+                explanation: spec.explanation
+            )
+        }
+
+        let base = Self.sampleBatchDetail(itemCount: 1, title: "Discover cards")
+        let detail5 = UnifiedBatchDetailResponse14562(
+            batchId: base.batchId,
+            surface: base.surface,
+            questionKind: base.questionKind,
+            title: base.title,
+            shortLabel: base.shortLabel,
+            intro: base.intro,
+            instructions: ["Check headline clarity first."],
+            choices: base.choices,
+            examples: examples,
+            totalItems: base.totalItems,
+            alreadyCompleted: 0,
+            checkScore: nil,
+            dailyStreak: nil,
+            flaggedResolvedCount: 0,
+            flaggedResolvedMessage: nil,
+            items: base.items
+        )
+
+        let summary = UnifiedBatchSummaryOption14562(
+            batchId: detail5.batchId,
+            surface: detail5.surface,
+            questionKind: detail5.questionKind,
+            title: detail5.title,
+            shortLabel: detail5.shortLabel,
+            intro: detail5.intro,
+            exampleCount: examples.count,
+            totalItems: detail5.totalItems,
+            completedCount: 0
+        )
+
+        let vm = DailyLabelingViewModel14562(preloadedDetail: detail5, batches: [summary])
+        vm.showExamples = true
+
+        let view = NavigationStack {
+            DailyLabelingView14562(viewModelForTest: vm)
+                .environmentObject(auth)
+        }
+        let image = renderAt390(root: view, style: .light, dynamicTypeSize: .large, height: 1120)
+        if FileManager.default.fileExists(atPath: "/tmp/bf-14562-examples-renders/.capture"),
+           let png = image.pngData()
+        {
+            let target = ProcessInfo.processInfo.environment["BF_14562_EXAMPLES_OUT"]
+                ?? "/tmp/bf-14562-examples-renders/after-five-examples-390.png"
+            try png.write(to: URL(fileURLWithPath: target))
+        }
+
+        let cg = try XCTUnwrap(image.cgImage)
+        let req = VNRecognizeTextRequest()
+        req.recognitionLevel = .accurate
+        req.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
+        let joined = (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+
+        XCTAssertTrue(joined.contains("5 worked examples"), "Expected header promising 5 worked examples: \(joined)")
+        for spec in exampleSpecs {
+            XCTAssertTrue(joined.contains(spec.title), "Missing \(spec.title) when 5 worked examples promised: \(joined)")
+        }
+    }
 }
