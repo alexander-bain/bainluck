@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useOptionalAuthContext } from "@/components/AuthProvider";
 import LabelTermsEditor, { type TermsEditor, validEditor } from "@/components/admin/LabelTermsEditor";
 import { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
@@ -272,37 +273,44 @@ function Review({ review, helper = false }: { review: ReviewSummary; helper?: bo
   );
 }
 
-function RecordPayment({ helper, onRefresh }: {
+function RecordPayment({ helper, confirm, blocked, onConfirm, onRefresh }: {
   helper: ReviewSummary;
+  confirm: boolean;
+  blocked: boolean;
+  onConfirm: (confirm: boolean) => void;
   onRefresh: (message: string) => void;
 }) {
   const { accessLevel, mode, secret } = useAdminAuth();
-  const [confirm, setConfirm] = useState(false);
   const [saving, setSaving] = useState(false);
   const id = helper.settlement_id;
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => () => pending.current?.abort(), [id]);
   const balance = helper.earnings?.unpaid;
   if (accessLevel !== "owner" || mode !== "account" || !id || !balance?.cents) return null;
 
   async function save() {
-    if (!confirm || saving) return;
+    if (!confirm || pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
     setSaving(true);
+    let notice = "Could not confirm the record. Check the latest balance.";
     try {
       const response = await adminFetch("/api/admin/ranking/label/paid", secret, {
         method: "POST",
+        signal: controller.signal,
         headers: { "Content-Type": "application/json" },
         cache: "no-store",
         body: JSON.stringify({ settlement_id: id }),
       });
       if (response.status === 409) {
-        onRefresh("The balance changed. Check the latest amount before confirming.");
+        notice = "The balance changed. Check the latest amount before confirming.";
       } else if (response.ok && (await response.json()).status === "ok") {
-        onRefresh("Payment recorded. No money was sent.");
-      } else {
-        onRefresh("Could not confirm the record. Check the latest balance.");
+        notice = "Payment recorded. No money was sent.";
       }
     } catch {
-      onRefresh("Could not confirm the record. Check the latest balance.");
+      // Check the balance before offering another attempt.
     }
+    if (!controller.signal.aborted) onRefresh(notice);
   }
 
   return confirm ? (
@@ -310,7 +318,7 @@ function RecordPayment({ helper, onRefresh }: {
       <p className="text-sm">Have you already paid <strong>{helper.label}</strong> the full <strong>{money(balance)}</strong>?</p>
       <p className="mt-1 text-xs text-text-secondary-strong">This only updates the record. No money moves.</p>
       <div className="mt-2 flex flex-wrap gap-2">
-        <button type="button" disabled={saving} onClick={() => setConfirm(false)}
+        <button type="button" disabled={saving} onClick={() => onConfirm(false)}
           className="min-h-11 rounded-lg border border-surface-border px-3 text-sm font-medium">Cancel</button>
         <button type="button" disabled={saving} onClick={() => void save()}
           className="min-h-11 grow rounded-lg bg-kit-accent px-3 text-sm font-semibold text-text-inverse disabled:opacity-50">
@@ -319,8 +327,8 @@ function RecordPayment({ helper, onRefresh }: {
       </div>
     </div>
   ) : (
-    <button type="button" onClick={() => setConfirm(true)}
-      className="mt-3 min-h-11 w-full rounded-lg border border-surface-border bg-surface-elevated text-sm font-semibold">
+    <button type="button" disabled={blocked} onClick={() => onConfirm(true)}
+      className="mt-3 min-h-11 w-full rounded-lg border border-surface-border bg-surface-elevated text-sm font-semibold disabled:opacity-50">
       Record as paid
     </button>
   );
@@ -368,11 +376,12 @@ export function LocalLabelProgress({ local }: { local: LocalInbox }) {
 /** Mount only in the account inbox. Discard the prior response on any account change. */
 export default function LabelProgress({ expanded = false }: { expanded?: boolean }) {
   const { mode, accessLevel, secret } = useAdminAuth();
+  const uid = useOptionalAuthContext()?.user?.uid;
   const [notice, setNotice] = useState("");
   const [revision, setRevision] = useState(0);
   const [open, setOpen] = useState(expanded);
   const owner = accessLevel === "owner";
-  const read = useMemo(() => async (signal: AbortSignal) => {
+  const latestRead = useMemo(() => async (signal: AbortSignal) => {
     const data = await adminFetchJSON<Progress>("/api/admin/ranking/label/progress", secret, {
       cache: "no-store", signal,
     });
@@ -380,13 +389,22 @@ export default function LabelProgress({ expanded = false }: { expanded?: boolean
         (owner && !data.helpers.every(validReview))) throw new Error("Invalid progress");
     return { personal: data.personal, helpers: owner ? data.helpers : [] };
   }, [secret, owner]);
+  // A save refreshes every balance. Allow one unfinished action on this
+  // snapshot, including during a token renewal for the same signed-in owner.
+  const [action, setAction] = useState<{
+    row: number; kind: "settings" | "payment"; uid?: string; read: typeof latestRead;
+  }>();
+  const read = owner && uid && action?.uid === uid ? action.read : latestRead;
   const [result, setResult] = useState<{ read: typeof read; revision: number; data: Progress | null }>();
   const eligible = mode === "account" && (owner || accessLevel === "admin" || accessLevel === "labeler");
   useEffect(() => {
     if (!eligible) return;
     const controller = new AbortController();
     const finish = (data: Progress | null) => {
-      if (!controller.signal.aborted) setResult({ read, revision, data });
+      if (!controller.signal.aborted) {
+        setAction(undefined);
+        setResult({ read, revision, data });
+      }
     };
     read(controller.signal).then(finish, () => finish(null));
     return () => controller.abort();
@@ -416,13 +434,23 @@ export default function LabelProgress({ expanded = false }: { expanded?: boolean
 
   if (!eligible) return null;
   const current = result?.read === read && result.revision === revision ? result.data : undefined;
+  const begin = (row: number, kind: "settings" | "payment", active: boolean) => {
+    setNotice("");
+    setAction(active ? { row, kind, uid, read } : undefined);
+  };
   const refresh = (message: string) => {
+    setAction(undefined);
     setNotice(message);
     setRevision((v) => v + 1);
   };
   return (
     <section aria-label="Your progress" className="mb-3 rounded-xl border border-surface-border bg-surface-card px-4 text-text-primary shadow-sm">
       {notice && <p role="status" className="pt-3 text-sm font-semibold">{notice}</p>}
+      {current && action && <p role="status" className="pt-3 text-sm font-semibold">
+        {action.kind === "settings"
+          ? "Save or discard your changes before refreshing or updating another balance."
+          : "Confirm or cancel the payment record before making other changes."}
+      </p>}
       {current ? (
         <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
           <summary className="cursor-pointer py-3 text-sm font-semibold">
@@ -448,10 +476,17 @@ export default function LabelProgress({ expanded = false }: { expanded?: boolean
                       <span className="ml-2 text-xs font-semibold tabular-nums">
                         {helper.earnings ? `${money(helper.earnings.unpaid)} ${helper.earnings.last_paid_at ? "since last payment" : "unpaid"}` : "Balance unavailable"}
                       </span>
+                      {action?.row === i && <span className="ml-2 text-xs font-semibold">
+                        {action.kind === "settings" ? "Unsaved changes" : "Awaiting confirmation"}
+                      </span>}
                     </summary>
-                    <RecordPayment helper={helper} onRefresh={refresh} />
+                    <RecordPayment helper={helper} onRefresh={refresh} blocked={!!action}
+                      confirm={action?.row === i && action.kind === "payment"}
+                      onConfirm={(active) => begin(i, "payment", active)} />
                     {helper.terms_editor && (validEditor(helper.terms_editor) ? (
-                      <LabelTermsEditor editor={helper.terms_editor} onRefresh={refresh} />
+                      <LabelTermsEditor editor={helper.terms_editor} onRefresh={refresh}
+                        blocked={!!action && (action.row !== i || action.kind !== "settings")}
+                        onChange={(dirty) => begin(i, "settings", dirty)} />
                     ) : <p role="status" className="mt-3 text-sm">Pay settings unavailable.</p>)}
                     <details className="mt-2">
                       <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">Review activity and earnings</summary>
@@ -463,7 +498,8 @@ export default function LabelProgress({ expanded = false }: { expanded?: boolean
               </div>
             )}
             <Review review={current.personal} />
-            <button type="button" onClick={() => refresh("")} className="mt-2 min-h-11 w-full rounded-lg border border-surface-border text-sm font-semibold">
+            <button type="button" disabled={!!action} onClick={() => refresh("")}
+              className="mt-2 min-h-11 w-full rounded-lg border border-surface-border text-sm font-semibold disabled:opacity-50">
               Refresh progress
             </button>
           </div>

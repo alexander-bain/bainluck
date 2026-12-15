@@ -1022,6 +1022,122 @@ function helperWithEditor(values: ReturnType<typeof generatedDraft> | null, revi
   return { ...review, label: helper.label, terms_editor: { values, revision } };
 }
 
+async function ownerBalances() {
+  mockAccess = "owner";
+  const values = generatedDraft();
+  read.mockResolvedValue({ personal: review, helpers: [
+    { ...helper, terms_editor: helperWithEditor(values).terms_editor },
+    { ...helper, label: "Another reviewer", settlement_id: "another-receipt",
+      terms_editor: helperWithEditor(null, "b".repeat(64)).terms_editor },
+  ] });
+  await act(async () => root.render(<LabelProgress expanded />));
+  return values;
+}
+
+test("an unsaved change survives collapse and blocks both payments and progress refresh until reverted or discarded", async () => {
+  const values = await ownerBalances();
+  const payments = Array.from(host.querySelectorAll("button")).filter((b) => b.textContent === "Record as paid");
+  expect(payments).toHaveLength(2);
+  await click("Edit pay settings");
+  expect(button("Refresh progress").disabled).toBe(false);
+  const rate = host.querySelector("input")!;
+  const row = rate.closest("details")!;
+  act(() => { row.open = true; });
+  setField(rate, "");
+  act(() => { row.open = false; });
+  expect(row.querySelector("summary")?.textContent).toContain("Unsaved changes");
+  expect(button("Set up pay").disabled).toBe(true);
+  expect(payments.every((b) => b.disabled)).toBe(true);
+  await act(async () => payments[1].click());
+  await click("Refresh progress");
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(host.textContent).not.toContain("Yes, record payment");
+  act(() => { row.open = true; });
+  expect(host.querySelector("input")).toBe(rate);
+  expect(rate.value).toBe("");
+  setField(rate, values.rate);
+  expect(button("Refresh progress").disabled).toBe(false);
+  expect(payments.every((b) => !b.disabled)).toBe(true);
+  setField(rate, values.daily_cap);
+  await click("Discard");
+  expect(host.textContent).not.toContain("Unsaved changes");
+  await click("Set up pay");
+  expect(host.querySelector("input")?.value).toBe("");
+  expect(write).not.toHaveBeenCalled();
+});
+
+test("a pending payment protects the chosen balance and pauses even an already open editor", async () => {
+  await ownerBalances();
+  await click("Set up pay");
+  await click("Record as paid");
+  expect(button("Record as paid").disabled).toBe(true);
+  expect(button("Edit pay settings").disabled).toBe(true);
+  expect(host.querySelector("fieldset")?.disabled).toBe(true);
+  await click("Refresh progress");
+  expect(read).toHaveBeenCalledTimes(1);
+  await click("Cancel");
+  expect(host.querySelector("fieldset")?.disabled).toBe(false);
+  expect(button("Refresh progress").disabled).toBe(false);
+  expect(write).not.toHaveBeenCalled();
+});
+
+test("a late payment response cannot interrupt an edit in the next account", async () => {
+  await ownerBalances();
+  let finish!: () => void;
+  write.mockReturnValueOnce(new Promise((resolve) => { finish = () => resolve({ status: 409 }); }));
+  await click("Record as paid");
+  await click("Yes, record payment");
+  mockUid = "second";
+  mockSession = "another-session";
+  await act(async () => root.render(<LabelProgress expanded />));
+  await click("Set up pay");
+  const input = host.querySelector("input")!;
+  setField(input, generatedDraft().rate);
+  await act(async () => finish());
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(host.querySelector("input")).toBe(input);
+  expect(host.textContent).not.toContain("balance changed");
+  expect(button("Refresh progress").disabled).toBe(true);
+  expect(write).toHaveBeenCalledTimes(1);
+});
+
+test("same-account renewal preserves an edit in an empty inbox and a pending save, but changing accounts clears both", async () => {
+  mockAccess = "owner";
+  const values = generatedDraft();
+  let release!: () => void;
+  let finish!: () => void;
+  const renewed = new Promise((resolve) => { release = () => resolve({ batches: [] }); });
+  read.mockImplementation(async (path: string) => {
+    if (path === batchesPath(true)) return mockSession ? renewed : { batches: [] };
+    if (path.endsWith("/progress")) return { personal: review, helpers: [helperWithEditor(values)] };
+    throw Error("Unexpected read");
+  });
+  write.mockReturnValueOnce(new Promise((resolve) => { finish = () => resolve({ status: 409 }); }));
+  await act(async () => root.render(<LabelPage />));
+  await click("Edit pay settings");
+  const field = host.querySelector("fieldset input") as HTMLInputElement;
+  setField(field, values.daily_cap);
+  mockSession = "renewed";
+  await act(async () => root.render(<LabelPage />));
+  expect(host.querySelector("fieldset input")).toBe(field);
+  await act(async () => release());
+  expect(field.value).toBe(values.daily_cap);
+  await click("Save private draft");
+  expect(write).toHaveBeenCalledWith(expect.any(String), mockSession, expect.anything());
+  mockSession = "renewed-again";
+  await act(async () => root.render(<LabelPage />));
+  expect(button("Saving").textContent).toContain("Saving");
+  await act(async () => finish());
+  expect(host.textContent).toContain("account changed");
+  await click("Edit pay settings");
+  setField(host.querySelector("fieldset input")!, values.daily_cap);
+  mockUid = "second";
+  await act(async () => root.render(<LabelPage />));
+  expect(host.querySelector("fieldset")).toBeNull();
+  expect(host.textContent).not.toMatch(/Unsaved changes|account changed/);
+  expect(write).toHaveBeenCalledTimes(1);
+});
+
 test.each([200, 409, 503])("only the owner can save an exact private draft with a fresh revision, HTTP %i", async (status) => {
   mockAccess = "owner";
   const values = generatedDraft();
