@@ -98,6 +98,7 @@ function UnifiedLabelSession() {
   const [checkScore, setCheckScore] = useState<CheckScoreSummary | null>(null);
   const [lastCheckFeedback, setLastCheckFeedback] = useState<AnswerCheckFeedback | null>(null);
   const [loading, setLoading] = useState(true);
+  const [initialBatchesLoaded, setInitialBatchesLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [searchEvalCounts, setSearchEvalCounts] = useState<{
@@ -162,6 +163,7 @@ function UnifiedLabelSession() {
         });
       } finally {
         setLoading(false);
+        setInitialBatchesLoaded(true);
       }
     },
     [secret, clearSecret, selectedBatchId, isAccountLabeler],
@@ -357,6 +359,7 @@ function UnifiedLabelSession() {
         });
       } finally {
         setLoading(false);
+        setInitialBatchesLoaded(true);
       }
     },
     [
@@ -492,7 +495,7 @@ function UnifiedLabelSession() {
 
   if (
     stage === "intro" &&
-    (loading || !otherGradingSettled || !searchEvalSettled)
+    (!initialBatchesLoaded || !otherGradingSettled || !searchEvalSettled)
   ) {
     return (
       <Shell showOwnerResultsLink={showOwnerResultsLink}>

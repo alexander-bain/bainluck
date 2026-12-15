@@ -371,7 +371,11 @@ async function probeGameNuggets(secret: string): Promise<OtherGradingRow | null>
     const done = typeof g.graded_count === "number" ? g.graded_count : 0;
     remaining += Math.max(0, count - done);
   }
-  if (remaining <= 0 && (deck.summary?.graded_count ?? 0) === 0 && deck.games.length > 0) {
+  if (
+    remaining <= 0 &&
+    (deck.summary?.graded_count ?? 0) === 0 &&
+    deck.games.some((g) => typeof g.nugget_count !== "number")
+  ) {
     remaining = deck.games.length;
   }
   if (remaining <= 0) return null;
