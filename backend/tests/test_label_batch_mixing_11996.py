@@ -1069,3 +1069,37 @@ def test_compare_slug_explicit_market_keys_and_event_key_isolation() -> None:
     assert extract_item_market_keys(mkt_same_num) == {"mid:15345865"}
     assert len(separate_market_repeats([ev_card_1, mkt_same_num], keep_first_fixed=False)) == 2
     assert len(separate_market_repeats([ev_card_1, ev_card_2], keep_first_fixed=False)) == 1
+
+
+def test_roundup_merges_key_ids_when_one_member_id_is_missing_or_bad() -> None:
+    """Checker 3:01 PM (#14562): finding one member id must not skip ids in the roundup key."""
+    from app.utils.label_batch_mixing import (
+        extract_item_market_keys,
+        find_market_repeat_conflicts,
+        separate_market_repeats,
+    )
+
+    partial_roundup = {
+        "item_key": "bundle:theme:sports:61001-61002",
+        "card": {
+            "title": "Fictional Cup Roundup",
+            "data": {
+                "items": [
+                    {"type": "futures", "data": {"id": 61001, "name": "Owls win East"}},
+                    {"type": "futures", "data": {"id": "", "name": "Falcons win West"}},
+                ]
+            },
+        },
+    }
+    standalone_second = {
+        "item_key": "futures:61002",
+        "card": {"title": "Falcons win West", "market_id": 61002},
+    }
+    healthy_third = {
+        "item_key": "futures:61003",
+        "card": {"title": "Otters win South", "market_id": 61003},
+    }
+    assert extract_item_market_keys(partial_roundup) == {"mid:61001", "mid:61002"}
+    kept = separate_market_repeats([partial_roundup, standalone_second, healthy_third], keep_first_fixed=False)
+    assert [it["item_key"] for it in kept] == ["bundle:theme:sports:61001-61002", "futures:61003"]
+    assert find_market_repeat_conflicts(kept) == []

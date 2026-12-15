@@ -18,8 +18,10 @@ import unicodedata
 from zoneinfo import ZoneInfo
 
 from app.utils.label_batch_mixing import (
+    extract_bundle_key_market_ids,
     extract_item_market_keys,
     mix_batch_items,
+    parse_positive_int_id,
     separate_market_repeats,
 )
 
@@ -960,15 +962,23 @@ def feed_candidate_to_triage_card(candidate: Mapping[str, Any]) -> dict[str, Any
                 preview_rows.append(_row(m_title[:48], m_pct))
         if not preview_rows:
             return None
-        member_market_keys = sorted(
-            {
-                f"mid:{int(m_data['id'])}"
-                for member in members
-                if isinstance((m_data := member.get("data")), Mapping)
-                and m_data.get("id") is not None
-                and str(member.get("type") or "futures") != "event"
-            }
-        )
+        member_market_key_set: set[str] = set(extract_bundle_key_market_ids(item_key))
+        for member in members:
+            m_data = member.get("data")
+            if not isinstance(m_data, Mapping):
+                continue
+            if str(member.get("type") or "futures").strip().lower() == "event":
+                continue
+            parsed_id = parse_positive_int_id(m_data.get("id"))
+            if parsed_id is not None:
+                member_market_key_set.add(f"mid:{parsed_id}")
+        raw_member_ids = data.get("member_ids")
+        if isinstance(raw_member_ids, (list, tuple)):
+            for raw_mid in raw_member_ids:
+                parsed_id = parse_positive_int_id(raw_mid)
+                if parsed_id is not None:
+                    member_market_key_set.add(f"mid:{parsed_id}")
+        member_market_keys = sorted(member_market_key_set)
         return _make_daily_triage_item(
             item_key=item_key,
             title=title,
