@@ -26,6 +26,7 @@ jest.mock("@/hooks", () => ({
 }));
 jest.mock("@/lib/discoverInteractions", () => ({ setDiscoverLearningGate: () => {} }));
 jest.mock("@/lib/adminFetch", () => ({
+  AdminApiError: jest.requireActual("@/lib/adminFetch").AdminApiError,
   adminFetchJSON: jest.fn(), adminFetch: jest.fn(), isAdminAuthError: () => false,
 }));
 const read = adminFetchJSON as jest.Mock;
@@ -409,6 +410,42 @@ test.each(["success", "error"])("a late summary %s cannot change a newly opened 
   await act(async () => release());
   expect(host.textContent).not.toMatch(/1 of 1 right|Earlier set unavailable|Could not load batch summary/);
 });
+
+test.each([
+  ["owner", 1, false, true],
+  ["owner", 3, false, false],
+  ["owner", -1, false, false],
+  ["owner", 1.5, false, false],
+  ["owner", null, false, false],
+  ["owner", 1, true, false],
+  ["labeler", 1, false, false],
+] as const)("Search is next only for an owner with work left (%s, %s, waiting %s)",
+  async (access, graded, waiting, expected) => {
+    mockAccess = access;
+    mockSession = "signed-in-fixture";
+    const current = { ...meta, total_items: 1 };
+    const extra = { ...meta, batch_id: "label-claim-v1", title: "More cards" };
+    const searches = "/api/admin/ranking/search-eval";
+    read.mockImplementation(async (path: string) => {
+      if (path === searches) return { total: 3, graded };
+      if (path === batchesPath(true)) return { batches: waiting ? [current, extra] : [current] };
+      if (path.includes("/batch/")) return { ...batch, ...current, items: batch.items.slice(0, 1) };
+      if (path.includes("/summary")) return {
+        ...current, done_count: 1, answered_count: 0, skipped_count: 1,
+      };
+      if (path.endsWith("/progress")) return { personal: review, helpers: [] };
+      return {};
+    });
+    write.mockResolvedValueOnce(saved("skip"));
+    await act(async () => root.render(<LabelPage />));
+    await click("Start labeling");
+    await press("1");
+    expect(host.textContent).toContain("0 answered · 1 skipped");
+    const shortcut = host.querySelector('a[href="/grade/search"]');
+    expect(Boolean(shortcut)).toBe(expected);
+    if (expected) expect(shortcut?.textContent).toContain("Searches (2 left)");
+    if (access !== "owner") expect(read.mock.calls.some(([path]) => path === searches)).toBe(false);
+  });
 
 test.each([{ batch_id: "label-cu-other" }, { answered_count: 3 }, { done_count: 2 },
   { skipped_count: -1, answered_count: 4 }, { total_items: 4 },
