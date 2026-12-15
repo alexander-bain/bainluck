@@ -15,6 +15,11 @@ import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
 import { setDiscoverLearningGate } from "@/lib/discoverInteractions";
 import { handleGradeDeckReadError, saveWithOneRetry } from "@/lib/ranking/gradeSession";
 import {
+  FIX_NOTE_MAX_LENGTH,
+  FIX_REASON_OPTIONS,
+  formatFixReasonNote,
+} from "@/lib/ranking/fixReasons";
+import {
   OTHER_GRADING_PROBE_TIMEOUT_MS,
   loadWaitingAdminGradingRows,
   type OtherGradingRow,
@@ -396,7 +401,7 @@ function UnifiedLabelSession() {
   };
 
   const submitAnswer = useCallback(
-    async (answer: string) => {
+    async (answer: string, noteOverride?: string) => {
       if (!batchDetail || !grader || saving) return;
       const item = batchDetail.items[itemIdx];
       if (!item) return;
@@ -405,7 +410,12 @@ function UnifiedLabelSession() {
       setError(null);
       const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
       try {
-        const outgoingNote = answer === "fix" ? fixNote.trim() || note.trim() : note.trim();
+        const outgoingNote =
+          noteOverride !== undefined
+            ? noteOverride.trim()
+            : answer === "fix"
+              ? fixNote.trim() || note.trim()
+              : note.trim();
         const payloadBody: Record<string, unknown> = {
           batch_id: batchDetail.batch_id,
           expert: effectiveExpert,
@@ -1072,7 +1082,7 @@ function UnifiedLabelSession() {
                 className="w-full rounded-lg border border-surface-border bg-surface-card px-3 py-2 text-sm text-text-primary"
                 placeholder="Optional note (why, or what looks wrong)"
                 value={note}
-                maxLength={300}
+                maxLength={FIX_NOTE_MAX_LENGTH}
                 onChange={(e) => setNote(e.target.value)}
               />
             )}
@@ -1090,13 +1100,32 @@ function UnifiedLabelSession() {
               <p className="text-xs font-medium text-text-primary">
                 What should change? A few words is enough.
               </p>
+              <div className="mt-2 flex flex-wrap gap-1.5" data-testid="label-fix-reasons">
+                {FIX_REASON_OPTIONS.map((reason) => (
+                  <button
+                    key={reason.id}
+                    type="button"
+                    data-testid={`label-fix-reason-${reason.id}`}
+                    disabled={saving}
+                    onClick={() =>
+                      void submitAnswer(
+                        "fix",
+                        formatFixReasonNote(reason.tag, fixNote.trim() || note.trim()),
+                      )
+                    }
+                    className="min-h-[44px] flex-auto rounded-xl border border-surface-border bg-surface-elevated px-3 py-2 text-center text-xs font-semibold leading-snug text-text-primary transition hover:border-accent-brand disabled:opacity-50"
+                  >
+                    {reason.label}
+                  </button>
+                ))}
+              </div>
               <input
                 ref={fixNoteInputRef}
                 aria-label="What should change? A few words is enough."
                 placeholder="What should change? A few words is enough."
                 className="mt-2 w-full rounded-lg border border-surface-border bg-surface-base px-3 py-2 text-sm text-text-primary"
                 value={fixNote}
-                maxLength={300}
+                maxLength={FIX_NOTE_MAX_LENGTH}
                 onChange={(e) => setFixNote(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !saving) {
