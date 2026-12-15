@@ -47,11 +47,11 @@ struct LabelEarningStrip: View {
                     Text(status).lineLimit(2, reservesSpace: true)
                 }
             } icon: {
-                Image(systemName: detail?.limitReached == true ? "exclamationmark.circle.fill" : "info.circle")
-                    .foregroundStyle(detail?.limitReached == true ? Color.orange : DS.textSecondaryReadable)
+                Image(systemName: detail?.limitNotice != nil ? "exclamationmark.circle.fill" : "info.circle")
+                    .foregroundStyle(detail?.limitNotice != nil ? Color.orange : DS.textSecondaryReadable)
             }
             .font(.caption.weight(.semibold))
-            .foregroundStyle(detail?.limitReached == true ? Color.primary : DS.textSecondaryReadable)
+            .foregroundStyle(detail?.limitNotice != nil ? Color.primary : DS.textSecondaryReadable)
             .accessibilityIdentifier("label-earnings-status")
         }
         .font(.caption)

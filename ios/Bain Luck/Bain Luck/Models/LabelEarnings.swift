@@ -13,6 +13,7 @@ nonisolated struct LabelEarningDetail: Codable, Equatable, Sendable {
     let limitReached: Bool
     let provisional: Bool
     let unpaidAnswers: Int
+    var missingRate: Bool? = nil
 
     var valid: Bool {
         sincePayment.isValid && ready.isValid && ready.cents <= sincePayment.cents &&
@@ -34,6 +35,11 @@ nonisolated struct LabelEarningDetail: Codable, Equatable, Sendable {
     }
 
     var limitNotice: String? {
+        if missingRate == true {
+            return limitReached
+                ? "Saved without pay. No rate for this card. Daily limit reached."
+                : "Saved without pay. No rate for this kind of card."
+        }
         guard limitReached else { return nil }
         return "Daily limit reached. More answers today are saved without pay."
     }

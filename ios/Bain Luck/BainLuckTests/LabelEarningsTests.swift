@@ -235,6 +235,20 @@ final class LabelEarningsTests: XCTestCase {
         XCTAssertFalse(model.canConfirm(item, for: row))
     }
 
+    func testMissingRateReceiptExplainsTheSaveSeparatelyFromTheDailyLimit() throws {
+        var fields = try wire(XCTUnwrap(report().helpers.first?.earningDetail))
+        XCTAssertNil(fields["missing_rate"])
+        fields["missing_rate"] = true
+        fields["limit_reached"] = false
+        let notice: LabelEarningDetail = try decode(fields)
+        XCTAssertTrue(notice.valid)
+        XCTAssertEqual(notice.limitNotice, "Saved without pay. No rate for this kind of card.")
+        fields["limit_reached"] = true
+        let both: LabelEarningDetail = try decode(fields)
+        XCTAssertTrue(both.limitNotice?.contains("Daily limit reached") == true)
+        XCTAssertTrue(both.limitNotice?.contains("No rate") == true)
+    }
+
     func testLimitAndEstimateAppearAtPhoneWidth() throws {
         let row = try XCTUnwrap(report().helpers.first)
         let item = try XCTUnwrap(row.earningDetail)
