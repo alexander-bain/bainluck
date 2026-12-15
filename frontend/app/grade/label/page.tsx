@@ -648,7 +648,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     if (!currentItem || itemLacksCardWords(currentItem)) return;
     const activeChoices = inInbox
       ? (currentItem.choices ?? []).filter((c) => c.value !== "typed")
-      : currentItem.choices ?? batchDetail.choices;
+      : batchDetail.items[itemIdx]?.choices ?? batchDetail.choices;
     const onKeyDown = (e: KeyboardEvent) => {
       if (pendingFix) return;
       const target = e.target as HTMLElement | null;
