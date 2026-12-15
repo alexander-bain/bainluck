@@ -257,6 +257,35 @@ struct LabelerDailyReminderPermissionNotice14562: View {
     }
 }
 
+/// Local per-person, per-set intro dismissal state for Call 371 item 3 (#14562).
+/// Stored strictly in local `UserDefaults` (no server field, migration, or user setting).
+nonisolated enum DailyLabelingIntroGate371 {
+    private static let keyPrefix = "daily_labeling_intro_seen_371_"
+
+    static func storageKey(userId: Int?, batchId: String) -> String {
+        let userSegment = userId.map(String.init) ?? "anon"
+        return "\(keyPrefix)\(userSegment)_\(batchId)"
+    }
+
+    static func hasSeen(userId: Int?, batchId: String, defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: storageKey(userId: userId, batchId: batchId))
+    }
+
+    static func markSeen(userId: Int?, batchId: String, defaults: UserDefaults = .standard) {
+        defaults.set(true, forKey: storageKey(userId: userId, batchId: batchId))
+    }
+
+    static func shouldShowAutomatically(
+        detail: UnifiedBatchDetailResponse14562,
+        userId: Int?,
+        defaults: UserDefaults = .standard
+    ) -> Bool {
+        !detail.items.isEmpty
+            && detail.alreadyCompleted == 0
+            && !hasSeen(userId: userId, batchId: detail.batchId, defaults: defaults)
+    }
+}
+
 /// In-app Daily Labeling page for listed labelers (`labeler` / `admin` / `owner`, #14562).
 struct DailyLabelingView14562: View {
     @EnvironmentObject private var authManager: AuthManager
@@ -269,21 +298,28 @@ struct DailyLabelingView14562: View {
     @State private var reminderTime: LabelerDailyReminder14562.ReminderTimeOfDay = .defaultTime
     @State private var reminderPermissionNotGranted = false
     @State private var awaitingReminderSettingsReturn = false
+    @State private var manualIntroOverride: Bool? = nil
     private let initialBatchId: String?
+    private let introDefaults: UserDefaults
 
     init(initialBatchId: String? = nil) {
         self.initialBatchId = initialBatchId
+        self.introDefaults = .standard
         _vm = StateObject(wrappedValue: DailyLabelingViewModel14562())
     }
 
     init(
         viewModelForTest: DailyLabelingViewModel14562,
         initialBatchId: String? = nil,
-        reminderPermissionNotGrantedForTest: Bool = false
+        reminderPermissionNotGrantedForTest: Bool = false,
+        introDefaultsForTest: UserDefaults = .standard,
+        showIntroForTest: Bool? = nil
     ) {
         self.initialBatchId = initialBatchId
+        self.introDefaults = introDefaultsForTest
         _vm = StateObject(wrappedValue: viewModelForTest)
         _reminderPermissionNotGranted = State(initialValue: reminderPermissionNotGrantedForTest)
+        _manualIntroOverride = State(initialValue: showIntroForTest)
     }
 
     var body: some View {
@@ -308,6 +344,9 @@ struct DailyLabelingView14562: View {
         }
         .onChange(of: authManager.user?.id) { _, _ in
             refreshReminderState()
+        }
+        .onChange(of: vm.detail?.batchId) { _, _ in
+            manualIntroOverride = nil
         }
         .onChange(of: labelingStore.remainingDailyCount) { newRemaining in
             guard authManager.isListedLabeler else { return }
@@ -438,88 +477,110 @@ struct DailyLabelingView14562: View {
             ProgressView("Loading today's cards...")
                 .frame(maxWidth: .infinity, minHeight: 160)
         } else if let detail = vm.detail {
-            if !detail.examples.isEmpty || !detail.instructions.isEmpty {
-                DisclosureGroup(isExpanded: $vm.showExamples) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        ForEach(detail.instructions, id: \.self) { line in
-                            Text("• \(line)")
-                                .font(.caption)
-                                .foregroundStyle(DS.textSecondaryReadable)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        ForEach(detail.examples.prefix(3)) { ex in
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(spacing: 6) {
-                                    Text(ex.correctAnswer.uppercased())
-                                        .font(.caption2.weight(.bold))
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(Capsule().fill(Color.accentColor.opacity(0.14)))
-                                        .foregroundStyle(Color.accentColor)
-                                    Text(ex.card.title ?? ex.prompt)
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(.primary)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                                Text(ex.explanation)
-                                    .font(.caption2)
+            let showIntro = manualIntroOverride
+                ?? DailyLabelingIntroGate371.shouldShowAutomatically(
+                    detail: detail,
+                    userId: authManager.user?.id,
+                    defaults: introDefaults
+                )
+
+            if showIntro, vm.currentItem != nil {
+                introScreen(detail: detail, reopenedFromCard: manualIntroOverride == true)
+            } else {
+                if !detail.examples.isEmpty {
+                    DisclosureGroup(isExpanded: $vm.showExamples) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            ForEach(detail.instructions, id: \.self) { line in
+                                Text("• \(line)")
+                                    .font(.caption)
                                     .foregroundStyle(DS.textSecondaryReadable)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
-                            .padding(.top, 4)
+                            ForEach(detail.examples.prefix(3)) { ex in
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 6) {
+                                        Text(ex.correctAnswer.uppercased())
+                                            .font(.caption2.weight(.bold))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Capsule().fill(Color.accentColor.opacity(0.14)))
+                                            .foregroundStyle(Color.accentColor)
+                                        Text(ex.card.title ?? ex.prompt)
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(.primary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    Text(ex.explanation)
+                                        .font(.caption2)
+                                        .foregroundStyle(DS.textSecondaryReadable)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                .padding(.top, 4)
+                            }
                         }
-                    }
-                    .padding(.top, 8)
-                } label: {
-                    let exampleWord = detail.examples.count == 1 ? "example" : "examples"
-                    Label("How to label (\(detail.examples.count) worked \(exampleWord))", systemImage: "questionmark.circle")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.primary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(14)
-                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.cardBackground))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.barTrack.opacity(0.45), lineWidth: 1))
-            }
-
-            if let item = vm.currentItem {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Text(Self.formattedHeadingTitle(detail.title))
-                            .font(.subheadline.weight(.semibold))
+                        .padding(.top, 8)
+                    } label: {
+                        let exampleWord = detail.examples.count == 1 ? "example" : "examples"
+                        Label("How to label (\(detail.examples.count) worked \(exampleWord))", systemImage: "questionmark.circle")
+                            .font(.subheadline.weight(.medium))
                             .foregroundStyle(.primary)
                             .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 8)
-                        Text("\(vm.remainingCount) left")
-                            .font(.caption.weight(.bold))
-                            .monospacedDigit()
-                            .foregroundStyle(Color.accentColor)
-                            .accessibilityIdentifier("daily-labeling-remaining-14562")
                     }
-
-                    UnifiedLabelCard14562(
-                        kind: item.kind,
-                        prompt: item.prompt,
-                        card: item.card
-                    )
-
-                    TextField("Optional note (why fix or drop?)", text: $vm.noteText, axis: .vertical)
-                        .lineLimit(1...3)
-                        .font(.subheadline)
-                        .padding(12)
-                        .background(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(Color.cardBackground)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .stroke(Color.barTrack.opacity(0.45), lineWidth: 1)
-                        )
-
-                    answerButtonsRow(choices: detail.choices)
+                    .padding(14)
+                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.cardBackground))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.barTrack.opacity(0.45), lineWidth: 1))
                 }
-            } else {
-                completedView(detail: detail)
+
+                if let item = vm.currentItem {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(Self.formattedHeadingTitle(detail.title))
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 8)
+                            Text("\(vm.remainingCount) left")
+                                .font(.caption.weight(.bold))
+                                .monospacedDigit()
+                                .foregroundStyle(Color.accentColor)
+                                .accessibilityIdentifier("daily-labeling-remaining-14562")
+                        }
+
+                        UnifiedLabelCard14562(
+                            kind: item.kind,
+                            prompt: item.prompt,
+                            card: item.card
+                        )
+
+                        TextField("Optional note (why fix or drop?)", text: $vm.noteText, axis: .vertical)
+                            .lineLimit(1...3)
+                            .font(.subheadline)
+                            .padding(12)
+                            .background(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(Color.cardBackground)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .stroke(Color.barTrack.opacity(0.45), lineWidth: 1)
+                            )
+
+                        answerButtonsRow(choices: detail.choices)
+
+                        Button {
+                            manualIntroOverride = true
+                        } label: {
+                            Label("How to answer", systemImage: "questionmark.circle")
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(Color.accentColor)
+                                .padding(.vertical, 4)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("daily-labeling-how-to-answer-371")
+                    }
+                } else {
+                    completedView(detail: detail)
+                }
             }
         } else {
             VStack(alignment: .leading, spacing: 8) {
@@ -720,6 +781,100 @@ struct DailyLabelingView14562: View {
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.cardBackground))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.green.opacity(0.35), lineWidth: 1))
         .accessibilityIdentifier("daily-labeling-done-14562")
+    }
+
+    private func introScreen(detail: UnifiedBatchDetailResponse14562, reopenedFromCard: Bool) -> some View {
+        let promptText = vm.currentItem?.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let headingPrompt = (promptText?.isEmpty == false ? promptText! : detail.intro)
+        let cardCountWord = detail.totalItems == 1 ? "card" : "cards"
+        let countLabel = detail.alreadyCompleted > 0
+            ? "\(vm.remainingCount) left of \(detail.totalItems) \(cardCountWord)"
+            : "\(detail.totalItems) \(cardCountWord)"
+
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(Self.formattedHeadingTitle(detail.title))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                Text(countLabel)
+                    .font(.caption.weight(.bold))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.accentColor)
+                    .accessibilityIdentifier("daily-labeling-intro-count-371")
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text(headingPrompt)
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if !detail.intro.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   detail.intro != headingPrompt {
+                    Text(detail.intro)
+                        .font(.subheadline)
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(detail.choices) { choice in
+                    let tint = choiceColor(for: choice.value)
+                    HStack(alignment: .top, spacing: 10) {
+                        Text(choice.label)
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(DS.textPrimary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(tint.opacity(colorScheme == .dark ? 0.24 : 0.14))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .stroke(tint.opacity(colorScheme == .dark ? 0.65 : 0.45), lineWidth: 1)
+                            )
+                            .fixedSize()
+                        if !choice.hint.isEmpty {
+                            Text(choice.hint)
+                                .font(.subheadline)
+                                .foregroundStyle(DS.textPrimary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+            }
+
+            Button {
+                DailyLabelingIntroGate371.markSeen(
+                    userId: authManager.user?.id,
+                    batchId: detail.batchId,
+                    defaults: introDefaults
+                )
+                manualIntroOverride = false
+            } label: {
+                Text(reopenedFromCard ? "Back to card" : "Start cards")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 13)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(Color.accentColor)
+                    )
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("daily-labeling-intro-start-371")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.cardBackground))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.barTrack.opacity(0.45), lineWidth: 1))
+        .accessibilityIdentifier("daily-labeling-intro-371")
     }
 
     private func bannerBox(text: String, icon: String, tint: Color) -> some View {
