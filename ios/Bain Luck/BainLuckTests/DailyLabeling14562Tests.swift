@@ -1852,7 +1852,7 @@ final class DailyLabeling14562Tests: XCTestCase {
                 guard let matching = detail.items.first(where: { $0.itemKey == req.itemKey }) else {
                     throw NSError(domain: "Outside100Mock", code: 404, userInfo: [NSLocalizedDescriptionKey: "unknown item"])
                 }
-                guard let encoded = encodeOutsideGrade(matching.kind, req.answer) else {
+                guard encodeOutsideGrade(matching.kind, req.answer) != nil else {
                     throw NSError(
                         domain: "Outside100Mock",
                         code: 422,
@@ -1864,12 +1864,13 @@ final class DailyLabeling14562Tests: XCTestCase {
                 submittedKinds[matching.kind, default: 0] += 1
                 submittedCount += 1
                 return UnifiedLabelAnswerResponse14562(
-                    status: "saved",
+                    // The route stores the encoded grade but echoes the submitted choice.
+                    status: "ok",
                     batchId: req.batchId,
                     surface: detail.surface,
                     itemKey: req.itemKey,
                     position: req.position,
-                    answer: encoded,
+                    answer: req.answer,
                     grader: req.grader ?? "helper",
                     expert: req.expert,
                     checkFeedback: nil,
