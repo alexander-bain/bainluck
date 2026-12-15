@@ -231,8 +231,10 @@ struct UnifiedLabelCard14562: View {
         source: String?,
         category: String?
     ) -> Bool {
-        let cleanSource = (source ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if cleanSource.hasPrefix("guess") { return true }
+        if let cleanSource = source?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           cleanSource.hasPrefix("guess") {
+            return true
+        }
         let cleanPrompt = (prompt ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if cleanPrompt.contains("game card") || cleanPrompt.contains("rodeo card") { return true }
         let cleanCategory = (category ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
