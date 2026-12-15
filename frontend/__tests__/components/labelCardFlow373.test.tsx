@@ -375,7 +375,13 @@ describe("Call 371 items 3-4 & Call 373 items 1, 3: guide, 2x2 server choices, o
     expect(grid?.className).toContain("grid-cols-2");
     expect(grid?.textContent).toContain("Choice Four");
 
-    // Reopen guide via "How to answer" link while keeping optional note intact
+    // Reopen guide via "How to answer" link while keeping optional note intact (opened via "Add a note")
+    const addNoteLink = container.querySelector('[data-testid="label-add-note-link"]') as HTMLButtonElement;
+    expect(addNoteLink).not.toBeNull();
+    expect(container.querySelector('input[aria-label="Optional note"]')).toBeNull();
+    await act(async () => {
+      addNoteLink.click();
+    });
     const noteInput = container.querySelector('input[aria-label="Optional note"]') as HTMLInputElement;
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
