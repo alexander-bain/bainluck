@@ -507,3 +507,89 @@ async def test_first_answer_locks_check_score_and_gap_day_streak_http(monkeypatc
     finally:
         app.dependency_overrides.clear()
         sync_db.close()
+
+
+def test_daily_checks_recheck_market_key_union_for_standalone_and_roundup():
+    """Checker 12:59 PM (#14562): standalone + roundup sharing a market cannot both be checks."""
+    from app.utils.label_batch_mixing import (
+        extract_item_market_keys,
+        find_market_repeat_conflicts,
+    )
+
+    cands = [_make_rich_cand(i, cat="sports") for i in range(1, 21)]
+    roundup_cand = {
+        "item_key": "bundle:custom_sports_roundup",
+        "type": "bundle",
+        "title": "Fictional Sports Roundup",
+        "category": "sports",
+        "score": 80.0,
+        "card": {
+            "type": "bundle",
+            "title": "Fictional Sports Roundup",
+            "headline": "Three regional league stories moved today",
+            "data": {
+                "title": "Fictional Sports Roundup",
+                "items": [
+                    {
+                        "type": "futures",
+                        "data": {
+                            "id": 5021,
+                            "name": "Contender 21 wins title",
+                            "llm_sport_category": "sports",
+                            "top_outcomes": [{"name": "Yes", "probability": 0.62, "rendered_percent": 62}],
+                        },
+                    },
+                    {
+                        "type": "futures",
+                        "data": {
+                            "id": 5022,
+                            "name": "Contender 22 wins title",
+                            "llm_sport_category": "sports",
+                            "top_outcomes": [{"name": "Yes", "probability": 0.41, "rendered_percent": 41}],
+                        },
+                    },
+                ],
+            },
+        },
+    }
+    standalone_21 = daily_label_set.feed_candidate_to_triage_card(_make_rich_cand(21, cat="sports"))
+    roundup_card = daily_label_set.feed_candidate_to_triage_card(roundup_cand)
+    assert standalone_21 is not None and roundup_card is not None
+    assert {"mid:5021", "mid:5022"} <= extract_item_market_keys(roundup_card)
+
+    # When both checks share market 5021 inside owner_kept_cards, only one can be chosen.
+    spec = daily_label_set.build_daily_triage_spec(
+        {"candidates": cands, "served_order": [c["item_key"] for c in cands]},
+        day_str="2025-03-11",
+        today_str="2025-03-11",
+        grader="user:77",
+        allowed_categories=["sports"],
+        owner_kept_cards=[standalone_21, roundup_card],
+    )
+    all_checks = [*spec["planted_items"], *spec["known_clean_items"]]
+    seen_mid_5021 = [
+        chk["item_key"] for chk in all_checks if "mid:5021" in extract_item_market_keys(chk)
+    ]
+    assert len(seen_mid_5021) == 1
+    assert find_market_repeat_conflicts(daily_label_set.mix_spec_items(spec)) == []
+
+    # Also test donor_pool check selection where both standalone 21 and roundup are spare donors.
+    cand_21 = _make_rich_cand(21, cat="sports")
+    spec_donor = daily_label_set.build_daily_triage_spec(
+        {
+            "candidates": [*cands, cand_21, roundup_cand],
+            "served_order": [c["item_key"] for c in [*cands, cand_21, roundup_cand]],
+        },
+        day_str="2025-03-12",
+        today_str="2025-03-12",
+        grader="user:77",
+        allowed_categories=["sports"],
+        owner_kept_cards=[],
+        real_limit=20,
+    )
+    donor_checks = [*spec_donor["planted_items"], *spec_donor["known_clean_items"]]
+    seen_donor_5021 = [
+        chk["item_key"] for chk in donor_checks if "mid:5021" in extract_item_market_keys(chk)
+    ]
+    assert len(seen_donor_5021) == 1
+    assert find_market_repeat_conflicts(daily_label_set.mix_spec_items(spec_donor)) == []
