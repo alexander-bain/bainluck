@@ -4007,6 +4007,7 @@ class GuessGroupEntry(Base):
     hidden_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    hidden_non_restorable: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
 
     __table_args__ = (
         UniqueConstraint(
@@ -4263,6 +4264,7 @@ class GuessShowdownSeat(Base):
     hidden_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    hidden_non_restorable: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
 
     __table_args__ = (
         UniqueConstraint(
