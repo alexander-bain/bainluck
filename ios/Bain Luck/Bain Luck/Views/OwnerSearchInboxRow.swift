@@ -45,27 +45,74 @@ struct LabelInboxRows<SearchRow: View>: View {
     let selectedId: String?
     let searchesLeft: Int?
     var searchesHeld = 0
+    var searchSlot: LabelInboxSlot? = nil
     let open: (String) -> Void
     @ViewBuilder let searches: () -> SearchRow
 
-    var waiting: [UnifiedBatchSummaryOption14562] { batches.filter { $0.remainingCount > 0 } }
-    var finished: [UnifiedBatchSummaryOption14562] { batches.filter { $0.remainingCount == 0 } }
+    var waiting: [UnifiedBatchSummaryOption14562] {
+        batches.filter { $0.recordOnly != true && $0.remainingCount > 0 }
+    }
+    var finished: [UnifiedBatchSummaryOption14562] {
+        batches.filter { $0.recordOnly != true && $0.remainingCount == 0 }
+    }
+    var recordOnly: [UnifiedBatchSummaryOption14562] { batches.filter { $0.recordOnly == true } }
     var hasWaiting: Bool { !waiting.isEmpty || (searchesLeft ?? 0) > 0 }
     var onlyHeldSearches: Bool { searchesLeft == 0 && searchesHeld > 0 }
 
+    // A completed set moves immediately. Keep the relative order the server sent.
+    private var searchWaiting: Bool { (searchesLeft ?? 0) > 0 }
+    private var searchFinished: Bool { searchesLeft == 0 && !onlyHeldSearches }
+
+    private func precedesSearch(_ batch: UnifiedBatchSummaryOption14562) -> Bool {
+        guard let place = batch.place, let searchSlot else { return searchWaiting }
+        return place < searchSlot.place
+    }
+
+    var beforeSearch: [UnifiedBatchSummaryOption14562] {
+        searchWaiting ? waiting.filter(precedesSearch) : waiting
+    }
+
+    var startId: String? {
+        guard batches.contains(where: { $0.startHere == true }) || searchSlot?.startHere == true else { return nil }
+        return beforeSearch.first?.id ?? (searchWaiting ? "searches" : nil)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if hasWaiting { Text("Waiting for you").font(.headline).accessibilityAddTraits(.isHeader) }
-            ForEach(waiting) { batch in row(batch) }
-            // Keep the Search sheet mounted through its last answer. Move the
-            // heading around the row so finishing does not reopen the deck.
-            if onlyHeldSearches {
+            Text("Waiting for you").font(.headline).accessibilityAddTraits(.isHeader)
+            if !hasWaiting { Text("Nothing waiting right now.").foregroundStyle(DS.textSecondaryReadable) }
+            ForEach(beforeSearch) { batch in row(batch) }
+            // Keep the Search sheet at one stable position in the view tree,
+            // even as the last answer moves its row into Finished.
+            if searchFinished {
+                recordSection
+                finishedHeading
+                ForEach(finished.filter(precedesSearch)) { batch in row(batch) }
+            } else if onlyHeldSearches {
                 Text("On hold").font(.headline).accessibilityAddTraits(.isHeader)
-                    .padding(.top, hasWaiting ? 8 : 0)
-            } else if searchesLeft == 0 { finishedHeading }
+            }
+            if startId == "searches" { startMark }
             searches()
-            if (searchesLeft != 0 || onlyHeldSearches) && !finished.isEmpty { finishedHeading }
-            ForEach(finished) { batch in row(batch) }
+            if searchWaiting {
+                ForEach(waiting.filter { !precedesSearch($0) }) { batch in row(batch) }
+            }
+            if !searchFinished {
+                recordSection
+                if !finished.isEmpty { finishedHeading }
+            }
+            ForEach(finished.filter { !searchFinished || !precedesSearch($0) }) { batch in row(batch) }
+        }
+    }
+
+    private var startMark: some View {
+        Text("Start here").font(.caption.bold()).foregroundStyle(Color.accentColor)
+    }
+
+    @ViewBuilder private var recordSection: some View {
+        if !recordOnly.isEmpty {
+            Text("Nothing reads these yet").font(.headline).accessibilityAddTraits(.isHeader)
+                .padding(.top, 8)
+            ForEach(recordOnly) { batch in row(batch) }
         }
     }
 
@@ -77,11 +124,14 @@ struct LabelInboxRows<SearchRow: View>: View {
     private func row(_ batch: UnifiedBatchSummaryOption14562) -> some View {
         let selected = batch.batchId == selectedId
         return Button { open(batch.batchId) } label: {
-            LabelSetRow(
-                title: DailyLabelingView14562.formattedHeadingTitle(batch.title),
-                purpose: LabelDisplay.useSentence(batch.usedFor, surface: batch.surface, kind: batch.questionKind),
-                count: batch.summaryLine, selected: selected
-            )
+            VStack(alignment: .leading, spacing: 4) {
+                if startId == batch.id { startMark }
+                LabelSetRow(
+                    title: DailyLabelingView14562.formattedHeadingTitle(batch.title),
+                    purpose: LabelDisplay.useSentence(batch.usedFor, surface: batch.surface, kind: batch.questionKind),
+                    count: batch.recordOnly == true ? "Open" : batch.summaryLine, selected: selected
+                )
+            }
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -193,7 +243,6 @@ struct OwnerSearchInboxRow: View {
                 Button("Reload searches") { Task { await review.load(owner: owner) } }
             }
         }
-        .task { await review.load(owner: owner) }
         .sheet(isPresented: $presented, onDismiss: { trackedPresentation = false }) {
             NavigationStack {
                 ScrollView {

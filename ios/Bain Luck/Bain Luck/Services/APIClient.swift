@@ -1959,8 +1959,11 @@ actor APIClient {
     }
 
     /// Lists today's daily Discover labeling batch and allowed 506: A batches (#14562).
-    func fetchUnifiedLabelBatches14562(grader: String? = nil) async throws -> UnifiedBatchListResponse14562 {
+    func fetchUnifiedLabelBatches14562(grader: String? = nil, searchesLeft: Int? = nil) async throws -> UnifiedBatchListResponse14562 {
         var query = ["cu_inbox": "1"]
+        if let searchesLeft {
+            query[searchesLeft > 0 ? "waiting_links" : "finished_links"] = "searches"
+        }
         if let grader, !grader.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             query["grader"] = grader
         }
