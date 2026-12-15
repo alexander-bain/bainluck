@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.models.models import Base, RankingGrade, User
+from app.models.models import Base, DurableStateSnapshot, RankingGrade, User
 from app.routes import auth as routes
 
 pytestmark = pytest.mark.asyncio
@@ -22,7 +22,8 @@ async def sessions():
     if not url:
         pytest.skip("requires the disposable integration database")
     engine = create_async_engine(url)
-    models = [User, RankingGrade] + [m for m, _ in routes._ACCOUNT_OWNED_ROWS]
+    models = [User, RankingGrade, DurableStateSnapshot]
+    models += [m for m, _ in routes._ACCOUNT_OWNED_ROWS]
     models += [m for m, _, _ in routes._ACCOUNT_DEIDENTIFIED_ROWS]
     tables = {m.__table__ for m in models}
     pending = list(tables)

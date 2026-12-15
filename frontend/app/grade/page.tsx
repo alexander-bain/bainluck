@@ -112,14 +112,20 @@ function GradeSession() {
   // undefined until the URL is read, so the deck isn't fetched twice.
   const [slateRef, setSlateRef] = useState<string | null | undefined>(undefined);
   const [setRef, setSetRef] = useState<string | null>(null);
+  const [routineStep, setRoutineStep] = useState<"2" | "3" | null>(null);
+  const [isMorningRoutineLink, setIsMorningRoutineLink] = useState(false);
   // While a named slate re-deals for the grader, the grade buttons wait, so a
   // quick tap can't grade a card the new deck is about to skip.
   const [dealing, setDealing] = useState(false);
   const { notice, startWait, clearNotice } = useRetryNotice();
 
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
     setSlateRef(slateFromSearch(window.location.search));
     setSetRef(setFromSearch(window.location.search));
+    const stepParam = params.get("step");
+    setRoutineStep(stepParam === "2" || stepParam === "3" ? stepParam : null);
+    setIsMorningRoutineLink(params.get("morning") === "1");
   }, []);
 
   useEffect(() => {
@@ -149,12 +155,16 @@ function GradeSession() {
   useEffect(() => {
     if (slateRef === undefined) return;
     let cancelled = false;
-    adminFetchJSON<GradeDeck>(gradeDeckPath(slateRef, setFromSearch(window.location.search)), secret)
+    const requestedSet = setFromSearch(window.location.search);
+    adminFetchJSON<GradeDeck>(gradeDeckPath(slateRef, requestedSet), secret)
       .then((d) => {
         if (cancelled) return;
-        // Same before-7:15 AM PT guard on Step 2: bare /grade or ?slate=today
-        // never serves yesterday's slate as today's morning deck.
-        if ((!slateRef || slateRef === "today") && d.captured_at && !isCapturedTodayPt(d.captured_at)) {
+        // Same before-7:15 AM PT guard on Step 2: morning links (/grade?morning=1 or
+        // ?slate=today) never serve yesterday's slate as today's morning deck. A link
+        // naming only `?set=` opens that named set.
+        const needsTodaySlate =
+          slateRef === "today" || isMorningRoutineLink || (!slateRef && !requestedSet);
+        if (needsTodaySlate && d.captured_at && !isCapturedTodayPt(d.captured_at)) {
           setError(MORNING_NOT_READY_MESSAGE);
           return;
         }
@@ -171,7 +181,7 @@ function GradeSession() {
     return () => {
       cancelled = true;
     };
-  }, [secret, loadTally, clearSecret, slateRef]);
+  }, [secret, loadTally, clearSecret, slateRef, isMorningRoutineLink]);
 
   const start = () => {
     const name = normalizeGraderName(nameInput);
@@ -185,10 +195,10 @@ function GradeSession() {
     setGrader(name);
     setIndex(0);
     setGraded(0);
-    // A named slate re-deals for this grader, skipping cards they already graded.
-    if (slateRef) {
+    // A named slate or set re-deals for this grader, skipping cards they already graded.
+    if (slateRef || setRef) {
       setDealing(true);
-      adminFetchJSON<GradeDeck>(gradeDeckPath(slateRef, setFromSearch(window.location.search)), secret, gradeDeckInit(name))
+      adminFetchJSON<GradeDeck>(gradeDeckPath(slateRef ?? null, setFromSearch(window.location.search)), secret, gradeDeckInit(name))
         .then((d) => setDeck(drawnOnly(d)))
         .catch((e: unknown) => setError(e instanceof Error ? e.message : "Could not load the cards"))
         .finally(() => setDealing(false));
@@ -241,11 +251,12 @@ function GradeSession() {
   const tallyLine = formatTally(tally);
   const leftOut = deck ? leftOutLine(deck) : "";
   const captureDay = formatCaptureDayPt(deck?.captured_at);
-  const stepBase = setRef
-    ? "Step 3 of 3: the extra set"
-    : slateRef
-      ? "Step 2 of 3: the deck"
-      : null;
+  const stepBase =
+    routineStep === "3"
+      ? "Step 3 of 3: the extra set"
+      : routineStep === "2"
+        ? "Step 2 of 3: the deck"
+        : null;
   const stepLabel = stepBase ? `${stepBase}${captureDay ? ` · ${captureDay}` : ""}` : null;
 
   if (error && !deck) {
@@ -260,14 +271,14 @@ function GradeSession() {
       <Shell tally={tallyLine}>
         {stepLabel ? (
           <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-accent-brand">{stepLabel}</p>
-        ) : (
+        ) : isMorningRoutineLink && !slateRef && !setRef ? (
           <p className="mb-2 text-xs text-text-secondary">
             Morning routine?{" "}
             <Link href="/grade/pair" className="font-semibold text-accent-brand hover:underline">
               Start at Step 1 of 3: pick →
             </Link>
           </p>
-        )}
+        ) : null}
         <h1 className="text-xl font-semibold text-text-primary">Who&apos;s grading?</h1>
         <p className="mt-1 text-sm text-text-secondary">{deckHeadline(deck)}</p>
         {leftOut && <p className="mt-1 text-sm text-text-secondary">{leftOut}.</p>}
@@ -305,7 +316,7 @@ function GradeSession() {
         <h1 className="text-xl font-semibold text-text-primary">
           {deck.items.length ? `All ${deck.items.length} graded. Thanks, ${grader}!` : `Nothing left to grade on this slate, ${grader}.`}
         </h1>
-        {slateRef && !setRef && (
+        {routineStep === "2" && !setRef && (
           <p className="mt-2 text-sm text-text-secondary">
             Step 3 of 3 (extra set): none needed today — this deck covers every card on the first page. You&apos;re done for the morning.
           </p>

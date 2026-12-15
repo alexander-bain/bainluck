@@ -22,6 +22,7 @@ from app.utils.daily_label_set import (
     filter_batch_spec_by_categories,
     is_placeholder_card_text as is_placeholder_card_text,
     item_lacks_card_words as item_lacks_card_words,
+    item_matches_allowed_categories,
     mix_spec_items,
 )
 from app.utils.outside_test_set import (
@@ -1412,6 +1413,31 @@ def _is_rodeo_card_batch(spec: Mapping[str, Any]) -> bool:
     return False
 
 
+def _visible_examples(
+    spec: Mapping[str, Any], allowed_categories: list[str] | None
+) -> list[dict[str, Any]]:
+    """Practice follows the reviewer's limits, including examples inherited by surface."""
+    examples = _batch_examples(spec)
+    allowed = allowed_categories or spec.get("allowed_categories")
+    if not allowed:
+        return examples
+
+    visible = []
+    for example in examples:
+        if not item_matches_allowed_categories(example, allowed):
+            continue
+        card = example["card"]
+        # One classified side cannot vouch for its unclassified partner.
+        if "card_a" in card or "card_b" in card:
+            if not all(
+                item_matches_allowed_categories({"card": card.get(key)}, allowed)
+                for key in ("card_a", "card_b")
+            ):
+                continue
+        visible.append(example)
+    return visible
+
+
 def _batch_examples(spec: Mapping[str, Any]) -> list[dict[str, Any]]:
     if _is_rodeo_card_batch(spec):
         return []
@@ -1474,7 +1500,7 @@ def build_batch_payload(
         "intro": spec["intro"],
         "instructions": list(spec["instructions"]),
         "choices": list(spec["choices"]),
-        "examples": _batch_examples(spec),
+        "examples": _visible_examples(spec, allowed_categories),
         "allowed_categories": allowed_categories if allowed_categories else spec.get("allowed_categories"),
         "total_items": len(mixed),
         "already_completed": len({item["item_key"] for item in mixed} & done_keys),
@@ -1511,7 +1537,7 @@ def _summarize_dynamic_batch_option(
         "short_label": spec["short_label"],
         "used_for": str(spec.get("used_for") or "").strip(),
         "intro": spec["intro"],
-        "example_count": len(_batch_examples(spec)),
+        "example_count": len(_visible_examples(spec, allowed_categories)),
         "allowed_categories": eff_cats,
         "total_items": len(mixed),
         "completed_count": done,
@@ -1560,7 +1586,7 @@ def list_batches_payload(
                 "short_label": spec["short_label"],
                 "used_for": str(spec.get("used_for") or "").strip(),
                 "intro": spec["intro"],
-                "example_count": len(_batch_examples(spec)),
+                "example_count": len(_visible_examples(spec, allowed_categories)),
                 "total_items": len(mixed),
                 "completed_count": done,
             }
