@@ -25,6 +25,7 @@ _ANSWER_ALIASES: dict[str, str] = {
     "needs_work": "fix",
     "keep": "keep",
     "shareable": "keep",
+    "dull": "dull",
 }
 
 _CHECK_KEY_PREFIXES: tuple[str, ...] = ("triage:", "chk-")
@@ -170,12 +171,16 @@ def _compare_card_discover_status(
     return "still_live", STATUS_LABELS["still_live"]
 
 
-def _majority_label(drop_count: int, fix_count: int) -> str:
-    if drop_count > fix_count:
-        return "Drop"
-    if fix_count > drop_count:
-        return "Fix"
-    return "Drop & Fix"
+def _majority_label(drop_count: int, fix_count: int, dull_count: int = 0) -> str:
+    top = max(drop_count, fix_count, dull_count)
+    if top <= 0:
+        return "Drop & Fix"
+    winners = [
+        label
+        for label, count in (("Drop", drop_count), ("Fix", fix_count), ("Dull", dull_count))
+        if count == top
+    ]
+    return " & ".join(winners)
 
 
 def _plural_cards(n: int) -> str:
@@ -214,7 +219,7 @@ def build_daily_flagged_list(
         if not item_key or _is_check_item_key(item_key, check_key_set):
             continue
         answer = normalize_triage_flag_answer(entry.get("grade"))
-        if answer not in ("drop", "fix", "keep"):
+        if answer not in ("drop", "fix", "keep", "dull"):
             continue
 
         grader = str(entry.get("grader") or "").strip()
@@ -226,6 +231,7 @@ def build_daily_flagged_list(
                 "drop_graders": set(),
                 "fix_graders": set(),
                 "keep_graders": set(),
+                "dull_graders": set(),
                 "notes": [],
                 "latest_at": None,
             },
@@ -234,18 +240,20 @@ def build_daily_flagged_list(
         if graded_at and (bucket["latest_at"] is None or graded_at > bucket["latest_at"]):
             bucket["latest_at"] = graded_at
 
-        who = grader or f"anon:{len(bucket['drop_graders']) + len(bucket['fix_graders']) + len(bucket['keep_graders'])}"
+        who = grader or f"anon:{len(bucket['drop_graders']) + len(bucket['fix_graders']) + len(bucket['keep_graders']) + len(bucket['dull_graders'])}"
         if answer == "drop":
             bucket["drop_graders"].add(who)
         elif answer == "fix":
             bucket["fix_graders"].add(who)
+        elif answer == "dull":
+            bucket["dull_graders"].add(who)
         else:
             bucket["keep_graders"].add(who)
 
-        if answer in ("drop", "fix") and note:
+        if answer in ("drop", "fix", "dull") and note:
             bucket["notes"].append(
                 {
-                    "answer": "Drop" if answer == "drop" else "Fix",
+                    "answer": {"drop": "Drop", "fix": "Fix", "dull": "Dull"}[answer],
                     "display_name": _safe_helper_label(labels_by_grader.get(grader), grader),
                     "_helper_key": who,
                     "note": note,
@@ -257,7 +265,8 @@ def build_daily_flagged_list(
         drop_count = len(bucket["drop_graders"])
         fix_count = len(bucket["fix_graders"])
         keep_count = len(bucket["keep_graders"])
-        flag_count = drop_count + fix_count
+        dull_count = len(bucket["dull_graders"])
+        flag_count = drop_count + fix_count + dull_count
         if flag_count <= 0:
             continue
 
@@ -288,10 +297,11 @@ def build_daily_flagged_list(
                 "source": source,
                 "drop_count": drop_count,
                 "fix_count": fix_count,
+                "dull_count": dull_count,
                 "keep_count": keep_count,
                 "flag_count": flag_count,
-                "helpers_agreed": max(drop_count, fix_count),
-                "majority_answer": _majority_label(drop_count, fix_count),
+                "helpers_agreed": max(drop_count, fix_count, dull_count),
+                "majority_answer": _majority_label(drop_count, fix_count, dull_count),
                 "notes": bucket["notes"],
                 "status": status,
                 "status_label": status_label,
@@ -299,7 +309,7 @@ def build_daily_flagged_list(
             }
         )
 
-    items.sort(key=lambda row: (-row["flag_count"], -row["drop_count"], row["item_key"]))
+    items.sort(key=lambda row: (-row["flag_count"], -row["drop_count"], -row["dull_count"], row["item_key"]))
     helper_aliases: dict[str, str] = {}
     for row in items:
         clean_notes: list[dict[str, Any]] = []
@@ -361,6 +371,8 @@ def format_daily_flagged_issue_markdown(
             counts_parts.append(f"Drop: {item['drop_count']}")
         if int(item.get("fix_count") or 0) > 0:
             counts_parts.append(f"Fix: {item['fix_count']}")
+        if int(item.get("dull_count") or 0) > 0:
+            counts_parts.append(f"Dull: {item['dull_count']}")
         if int(item.get("keep_count") or 0) > 0:
             counts_parts.append(f"Keep: {item['keep_count']}")
         counts_str = ", ".join(counts_parts)

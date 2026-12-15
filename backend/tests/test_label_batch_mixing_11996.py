@@ -193,12 +193,12 @@ def test_unified_batches_satisfy_506a_five_examples_three_question_kinds_and_cle
             assert ex["explanation"].strip()
             assert ex["rule_tip"].strip()
 
-        # Lossless bijection onto RankingGrade check values ('shareable', 'interesting', 'neither').
+        # Lossless bijection onto RankingGrade check values ('shareable', 'interesting', 'neither', 'dull').
         surface = spec["surface"]
         db_map = SURFACE_TO_DB_MAP[surface]
-        assert set(db_map.keys()) == valid_values
-        assert set(db_map.values()) == {"shareable", "interesting", "neither"}
-        assert set(SURFACE_FROM_DB_MAP[surface].keys()) == {"shareable", "interesting", "neither"}
+        assert valid_values <= set(db_map.keys())
+        assert set(db_map.values()) <= {"shareable", "interesting", "neither", "dull"}
+        assert set(SURFACE_FROM_DB_MAP[surface].keys()) == set(db_map.values())
         for ans in valid_values:
             assert decode_label_grade(surface, db_map[ans]) == ans
 

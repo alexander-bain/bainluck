@@ -4612,7 +4612,7 @@ async def _helper_flagged_resolution_summary(
                 item_key
                 and item_key not in static_check_keys
                 and not item_key.startswith(("triage:", "chk-"))
-                and grade_str in ("drop", "fix", "neither", "interesting")
+                and grade_str in ("drop", "fix", "neither", "interesting", "dull")
             ):
                 flagged_days.add(day_str)
     if not flagged_days:
