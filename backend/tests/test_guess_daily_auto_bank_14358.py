@@ -16,6 +16,7 @@ Verifies that when a PT calendar day has no entry in `daily_schedule.json`:
 from __future__ import annotations
 
 import contextlib
+import copy
 import logging
 from datetime import date, datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
@@ -283,7 +284,7 @@ async def auto_bank_env(monkeypatch):
     db_session = SessionLocal()
     async_db = _SyncAsyncSession(db_session)
 
-    sched_store = load_daily_schedule(SCHEDULE_PATH)
+    sched_store = copy.deepcopy(load_daily_schedule(SCHEDULE_PATH))
     clock = {"now": datetime(2026, 12, 5, 16, 0, tzinfo=timezone.utc)}
     details_override: dict[str, dict[int, dict]] = {}
 
