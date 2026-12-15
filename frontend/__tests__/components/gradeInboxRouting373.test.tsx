@@ -435,6 +435,15 @@ describe("Call 371 item 2 & Call 373 item 2 (#14562) — one inbox at /grade", (
       startSecret?.click();
     });
     await flushEffects();
+    const guideStartSecret = Array.from(secretContainer.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Start cards"),
+    );
+    if (guideStartSecret) {
+      await act(async () => {
+        guideStartSecret.click();
+      });
+      await flushEffects();
+    }
     const trueBtn = Array.from(secretContainer.querySelectorAll("button")).find((b) =>
       b.textContent?.includes("True"),
     );

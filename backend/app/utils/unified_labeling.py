@@ -70,6 +70,7 @@ _TRIAGE_TO_DB: dict[str, str] = {
     "keep": "shareable",
     "fix": "interesting",
     "drop": "neither",
+    "dull": "dull",
 }
 _DISCOVER_SINGLE_TO_DB: dict[str, str] = {
     "shareable": "shareable",
@@ -1358,13 +1359,16 @@ def _is_rodeo_card_batch(spec: Mapping[str, Any]) -> bool:
 def _batch_examples(spec: Mapping[str, Any]) -> list[dict[str, Any]]:
     if _is_rodeo_card_batch(spec):
         return []
+    examples: list[dict[str, Any]] = []
     if "examples" in spec and spec["examples"] is not None:
-        return list(spec["examples"])
-    surface = str(spec.get("surface") or "")
-    for static_spec in UNIFIED_LABEL_BATCHES.values():
-        if static_spec.get("surface") == surface and static_spec.get("examples"):
-            return list(static_spec["examples"])
-    return []
+        examples = list(spec["examples"])
+    else:
+        surface = str(spec.get("surface") or "")
+        for static_spec in UNIFIED_LABEL_BATCHES.values():
+            if static_spec.get("surface") == surface and static_spec.get("examples"):
+                examples = list(static_spec["examples"])
+                break
+    return [ex for ex in examples if not item_lacks_card_words(ex)]
 
 
 def build_batch_payload(
@@ -1506,6 +1510,7 @@ def _parse_graded_at(raw: Any) -> tuple[float, str]:
 
 _ANSWER_REVIEW_PRIORITY: dict[str, int] = {
     "drop": 0,
+    "dull": 0,
     "no": 0,
     "neither": 1,
     "fix": 1,

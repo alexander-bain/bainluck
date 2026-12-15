@@ -82,6 +82,7 @@ GROUPING_GRADE_TO_EXAM_BUCKET: dict[str, str] = {
     "shareable": "better",
     "interesting": "better",
     "neither": "worse",
+    "dull": "worse",
     "better": "better",
     "same": "same",
     "worse": "worse",

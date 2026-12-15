@@ -86,9 +86,42 @@ nonisolated struct UnifiedLabelItem14562: Codable, Sendable, Equatable, Identifi
     let position: Int
     let kind: String
     let prompt: String
+    let question: String?
     let card: UnifiedCardPayload14562
+    let choices: [LabelChoiceSpec14562]?
 
     var id: String { itemKey }
+
+    init(
+        itemKey: String,
+        position: Int,
+        kind: String,
+        prompt: String,
+        question: String? = nil,
+        card: UnifiedCardPayload14562,
+        choices: [LabelChoiceSpec14562]? = nil
+    ) {
+        self.itemKey = itemKey
+        self.position = position
+        self.kind = kind
+        self.prompt = prompt
+        self.question = question
+        self.card = card
+        self.choices = choices
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        itemKey = try c.decode(String.self, forKey: .itemKey)
+        position = try c.decode(Int.self, forKey: .position)
+        kind = try c.decode(String.self, forKey: .kind)
+        let decodedQuestion = try c.decodeIfPresent(String.self, forKey: .question)
+        let decodedPrompt = try c.decodeIfPresent(String.self, forKey: .prompt)
+        question = decodedQuestion
+        prompt = decodedPrompt ?? decodedQuestion ?? ""
+        card = try c.decode(UnifiedCardPayload14562.self, forKey: .card)
+        choices = try c.decodeIfPresent([LabelChoiceSpec14562].self, forKey: .choices)
+    }
 }
 
 nonisolated struct UnifiedLabelExample14562: Codable, Sendable, Equatable, Identifiable {
@@ -96,11 +129,32 @@ nonisolated struct UnifiedLabelExample14562: Codable, Sendable, Equatable, Ident
     let kind: String
     let prompt: String
     let card: UnifiedCardPayload14562
+    let choices: [LabelChoiceSpec14562]?
     let correctAnswer: String
     let ruleTip: String
     let explanation: String
 
     var id: String { itemKey }
+
+    init(
+        itemKey: String,
+        kind: String,
+        prompt: String,
+        card: UnifiedCardPayload14562,
+        choices: [LabelChoiceSpec14562]? = nil,
+        correctAnswer: String,
+        ruleTip: String,
+        explanation: String
+    ) {
+        self.itemKey = itemKey
+        self.kind = kind
+        self.prompt = prompt
+        self.card = card
+        self.choices = choices
+        self.correctAnswer = correctAnswer
+        self.ruleTip = ruleTip
+        self.explanation = explanation
+    }
 }
 
 nonisolated struct UnifiedBatchSummaryOption14562: Codable, Sendable, Equatable, Identifiable {
@@ -113,6 +167,31 @@ nonisolated struct UnifiedBatchSummaryOption14562: Codable, Sendable, Equatable,
     let exampleCount: Int
     let totalItems: Int
     let completedCount: Int
+    let usedFor: String?
+
+    init(
+        batchId: String,
+        surface: String,
+        questionKind: String,
+        title: String,
+        shortLabel: String,
+        intro: String,
+        exampleCount: Int,
+        totalItems: Int,
+        completedCount: Int,
+        usedFor: String? = nil
+    ) {
+        self.batchId = batchId
+        self.surface = surface
+        self.questionKind = questionKind
+        self.title = title
+        self.shortLabel = shortLabel
+        self.intro = intro
+        self.exampleCount = exampleCount
+        self.totalItems = totalItems
+        self.completedCount = completedCount
+        self.usedFor = usedFor
+    }
 
     var id: String { batchId }
 
@@ -166,6 +245,63 @@ nonisolated struct UnifiedBatchDetailResponse14562: Codable, Sendable, Equatable
     let flaggedResolvedCount: Int?
     let flaggedResolvedMessage: String?
     let items: [UnifiedLabelItem14562]
+    let usedFor: String?
+
+    init(
+        batchId: String,
+        surface: String,
+        questionKind: String,
+        title: String,
+        shortLabel: String,
+        intro: String,
+        instructions: [String],
+        choices: [LabelChoiceSpec14562],
+        examples: [UnifiedLabelExample14562],
+        totalItems: Int,
+        alreadyCompleted: Int,
+        checkScore: CheckScoreSummary14562?,
+        dailyStreak: Int?,
+        flaggedResolvedCount: Int?,
+        flaggedResolvedMessage: String?,
+        items: [UnifiedLabelItem14562],
+        usedFor: String? = nil
+    ) {
+        self.batchId = batchId
+        self.surface = surface
+        self.questionKind = questionKind
+        self.title = title
+        self.shortLabel = shortLabel
+        self.intro = intro
+        self.instructions = instructions
+        self.choices = choices
+        self.examples = examples
+        self.totalItems = totalItems
+        self.alreadyCompleted = alreadyCompleted
+        self.checkScore = checkScore
+        self.dailyStreak = dailyStreak
+        self.flaggedResolvedCount = flaggedResolvedCount
+        self.flaggedResolvedMessage = flaggedResolvedMessage
+        self.items = items
+        self.usedFor = usedFor
+    }
+
+    func effectiveChoices(for item: UnifiedLabelItem14562) -> [LabelChoiceSpec14562] {
+        if let itemChoices = item.choices, !itemChoices.isEmpty {
+            return itemChoices
+        }
+        return choices
+    }
+
+    func effectivePrompt(for item: UnifiedLabelItem14562) -> String {
+        let trimmedPrompt = item.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedPrompt.isEmpty {
+            return item.prompt
+        }
+        if let q = item.question?.trimmingCharacters(in: .whitespacesAndNewlines), !q.isEmpty {
+            return item.question ?? intro
+        }
+        return intro
+    }
 }
 
 nonisolated struct UnifiedLabelAnswerRequest14562: Codable, Sendable, Equatable {

@@ -576,14 +576,22 @@ def cmd_score(args: argparse.Namespace) -> None:
         raise SystemExit("--owner-grader is required so helper grades never count toward the owner tally")
 
     owner_tally: dict[str, dict[str, int]] = {
-        "current": {"keep": 0, "fix": 0, "drop": 0},
-        "challenger": {"keep": 0, "fix": 0, "drop": 0},
+        "current": {"keep": 0, "fix": 0, "drop": 0, "dull": 0},
+        "challenger": {"keep": 0, "fix": 0, "drop": 0, "dull": 0},
     }
     helper_tally: dict[str, dict[str, int]] = {
-        "current": {"keep": 0, "fix": 0, "drop": 0},
-        "challenger": {"keep": 0, "fix": 0, "drop": 0},
+        "current": {"keep": 0, "fix": 0, "drop": 0, "dull": 0},
+        "challenger": {"keep": 0, "fix": 0, "drop": 0, "dull": 0},
     }
-    grade_norm = {"shareable": "keep", "keep": "keep", "interesting": "fix", "fix": "fix", "neither": "drop", "drop": "drop"}
+    grade_norm = {
+        "shareable": "keep",
+        "keep": "keep",
+        "interesting": "fix",
+        "fix": "fix",
+        "neither": "drop",
+        "drop": "drop",
+        "dull": "dull",
+    }
     for row in rows or ():
         if args.batch_id and row.get("slate_id") != args.batch_id:
             continue
