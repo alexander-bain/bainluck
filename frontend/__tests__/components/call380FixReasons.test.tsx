@@ -38,7 +38,13 @@ jest.mock("@/components/AuthProvider", () => ({
 }));
 
 import UnifiedLabelPage from "@/app/grade/label/page";
-import { FIX_REASON_OPTIONS, formatFixReasonNote } from "@/lib/ranking/fixReasons";
+import {
+  FIX_NOTE_MAX_LENGTH,
+  FIX_REASON_OPTIONS,
+  MAX_FIX_NOTE_INPUT_LENGTH,
+  MAX_OPTIONAL_NOTE_INPUT_LENGTH,
+  formatFixReasonNote,
+} from "@/lib/ranking/fixReasons";
 
 async function flushEffects(rounds = 8) {
   for (let i = 0; i < rounds; i++) {
@@ -46,6 +52,16 @@ async function flushEffects(rounds = 8) {
       await Promise.resolve();
     });
   }
+}
+
+function setInputValue(el: HTMLInputElement, val: string) {
+  const nativeSetter = Object.getOwnPropertyDescriptor(
+    window.HTMLInputElement.prototype,
+    "value",
+  )?.set;
+  nativeSetter?.call(el, val);
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+  el.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
 describe("Call 380 item 3 (#15876, revised): three one-tap Fix reasons store short tags in note", () => {
@@ -58,7 +74,7 @@ describe("Call 380 item 3 (#15876, revised): three one-tap Fix reasons store sho
     jest.restoreAllMocks();
   });
 
-  test("FIX_REASON_OPTIONS and formatFixReasonNote match the three reasons and prefix tags", () => {
+  test("FIX_REASON_OPTIONS, formatFixReasonNote, and max-length room never drop or cut off typed notes", () => {
     expect(FIX_REASON_OPTIONS.map((r) => r.label)).toEqual([
       "Name unclear",
       "Second line unclear",
@@ -70,12 +86,21 @@ describe("Call 380 item 3 (#15876, revised): three one-tap Fix reasons store sho
       "[fact]",
     ]);
     expect(formatFixReasonNote("[name]", "")).toBe("[name]");
-    expect(formatFixReasonNote("[second]", "Too vague")).toBe("[second] Too vague");
-    expect(formatFixReasonNote("[fact]", "[fact] Already tagged")).toBe("[fact] Already tagged");
-    expect(formatFixReasonNote(null, "  Custom wording  ")).toBe("Custom wording");
+    expect(formatFixReasonNote("[second]", "Fix text", "Optional text")).toBe(
+      "[second] Fix text Optional text",
+    );
+    expect(formatFixReasonNote(null, "Fix text", "Optional text")).toBe(
+      "Fix text Optional text",
+    );
+
+    const maxFix = "a".repeat(MAX_FIX_NOTE_INPUT_LENGTH);
+    const maxOpt = "b".repeat(MAX_OPTIONAL_NOTE_INPUT_LENGTH);
+    const combined = formatFixReasonNote("[second]", maxFix, maxOpt);
+    expect(combined.length).toBeLessThanOrEqual(FIX_NOTE_MAX_LENGTH);
+    expect(combined).toBe(`[second] ${maxFix} ${maxOpt}`);
   });
 
-  test("tapping each of the three Fix reasons sends answer fix with the tag prefix at the start of note", async () => {
+  test("tapping each reason, combining Fix + optional notes, and Save Fix with both notes keep all words intact", async () => {
     const submitted: Array<{ item_key: string; answer: string; note: string | null }> = [];
     const jsonRes = (body: unknown, ok = true, status = 200) =>
       ({ ok, status, json: async () => body, text: async () => JSON.stringify(body) }) as unknown as Response;
@@ -101,7 +126,7 @@ describe("Call 380 item 3 (#15876, revised): three one-tap Fix reasons store sho
               short_label: "Discover",
               intro: "Keep, Fix, Dull or Drop each card.",
               example_count: 0,
-              total_items: 4,
+              total_items: 6,
               completed_count: 0,
             },
           ],
@@ -118,9 +143,9 @@ describe("Call 380 item 3 (#15876, revised): three one-tap Fix reasons store sho
           instructions: [],
           choices: fourChoices,
           examples: [],
-          total_items: 4,
+          total_items: 6,
           already_completed: 0,
-          items: [1, 2, 3, 4].map((pos) => ({
+          items: [1, 2, 3, 4, 5, 6].map((pos) => ({
             item_key: `d-${pos}`,
             position: pos,
             kind: "keep_fix_drop",
@@ -142,15 +167,15 @@ describe("Call 380 item 3 (#15876, revised): three one-tap Fix reasons store sho
       }
       return jsonRes({
         batch_id: "call380-fix-reasons",
-        total_items: 5,
-        done_count: 5,
+        total_items: 6,
+        done_count: 6,
         check_performance: {
           planted_seen: 0,
           planted_caught: 0,
           known_clean_seen: 0,
           known_clean_right: 0,
         },
-        counts: { keep: 0, fix: 5, dull: 0, drop: 0 },
+        counts: { keep: 0, fix: 6, dull: 0, drop: 0 },
       });
     }) as typeof fetch;
 
@@ -194,9 +219,33 @@ describe("Call 380 item 3 (#15876, revised): three one-tap Fix reasons store sho
         await flushEffects(3);
       };
 
-      // Cards 1-3: tap each of the 3 one-tap reasons directly.
+      const addOptionalNote = async (text: string) => {
+        const addLink = container.querySelector('[data-testid="label-add-note-link"]') as HTMLButtonElement | null;
+        if (addLink) {
+          await act(async () => {
+            addLink.click();
+          });
+          await flushEffects(2);
+        }
+        const optInput = container.querySelector('input[aria-label="Optional note"]') as HTMLInputElement;
+        expect(optInput).not.toBeNull();
+        expect(optInput.maxLength).toBe(MAX_OPTIONAL_NOTE_INPUT_LENGTH);
+        await act(async () => {
+          setInputValue(optInput, text);
+        });
+      };
+
+      // Cards 1-3: tap each of the 3 one-tap reasons directly, checking prompt copy & field maxLength/placeholder.
       for (const reason of FIX_REASON_OPTIONS) {
         await tapFix();
+        const panel = container.querySelector('[data-testid="label-fix-note-panel"]')!;
+        expect(panel.textContent).toContain("Tap a reason to save, or write your own.");
+        const fixInput = panel.querySelector(
+          'input[aria-label="What should change? A few words is enough."]',
+        ) as HTMLInputElement;
+        expect(fixInput.placeholder).toContain("e.g.,");
+        expect(fixInput.maxLength).toBe(MAX_FIX_NOTE_INPUT_LENGTH);
+
         const reasonBtn = container.querySelector(
           `[data-testid="label-fix-reason-${reason.id}"]`,
         ) as HTMLButtonElement | null;
@@ -208,26 +257,50 @@ describe("Call 380 item 3 (#15876, revised): three one-tap Fix reasons store sho
         await flushEffects();
       }
 
-      // Card 4: custom note typed without tapping a reason keeps the plain custom text.
+      // Card 4: both optional note AND Fix field filled + tap a reason -> tag + Fix text + optional note, nothing dropped.
+      await addOptionalNote("From morning walk");
       await tapFix();
-      const input = container.querySelector(
+      const fixInput4 = container.querySelector(
         'input[aria-label="What should change? A few words is enough."]',
       ) as HTMLInputElement;
       await act(async () => {
-        const nativeSetter = Object.getOwnPropertyDescriptor(
-          window.HTMLInputElement.prototype,
-          "value",
-        )?.set;
-        nativeSetter?.call(input, "Devon's league label is stale");
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-        input.dispatchEvent(new Event("change", { bubbles: true }));
+        setInputValue(fixInput4, "Clarify league");
       });
-      const saveFixBtn = Array.from(container.querySelectorAll("button")).find(
-        (b) => b.textContent?.trim() === "Save Fix",
-      );
-      expect(saveFixBtn).toBeDefined();
       await act(async () => {
-        saveFixBtn!.click();
+        (container.querySelector('[data-testid="label-fix-reason-second"]') as HTMLButtonElement).click();
+      });
+      await flushEffects();
+
+      // Card 5: both optional note AND Fix field filled + Save Fix -> keeps Fix text + optional note in order.
+      await addOptionalNote("Seen on phone");
+      await tapFix();
+      const fixInput5 = container.querySelector(
+        'input[aria-label="What should change? A few words is enough."]',
+      ) as HTMLInputElement;
+      await act(async () => {
+        setInputValue(fixInput5, "Trim title");
+      });
+      const saveFix5 = Array.from(container.querySelectorAll("button")).find(
+        (b) => b.textContent?.trim() === "Save Fix",
+      )!;
+      await act(async () => {
+        saveFix5.click();
+      });
+      await flushEffects();
+
+      // Card 6: custom Fix note alone keeps plain custom text.
+      await tapFix();
+      const fixInput6 = container.querySelector(
+        'input[aria-label="What should change? A few words is enough."]',
+      ) as HTMLInputElement;
+      await act(async () => {
+        setInputValue(fixInput6, "Devon's league label is stale");
+      });
+      const saveFix6 = Array.from(container.querySelectorAll("button")).find(
+        (b) => b.textContent?.trim() === "Save Fix",
+      )!;
+      await act(async () => {
+        saveFix6.click();
       });
       await flushEffects();
 
@@ -235,7 +308,9 @@ describe("Call 380 item 3 (#15876, revised): three one-tap Fix reasons store sho
         { item_key: "d-1", answer: "fix", note: "[name]" },
         { item_key: "d-2", answer: "fix", note: "[second]" },
         { item_key: "d-3", answer: "fix", note: "[fact]" },
-        { item_key: "d-4", answer: "fix", note: "Devon's league label is stale" },
+        { item_key: "d-4", answer: "fix", note: "[second] Clarify league From morning walk" },
+        { item_key: "d-5", answer: "fix", note: "Trim title Seen on phone" },
+        { item_key: "d-6", answer: "fix", note: "Devon's league label is stale" },
       ]);
     } finally {
       await act(async () => {

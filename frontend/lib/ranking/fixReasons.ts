@@ -16,26 +16,30 @@ export const FIX_REASON_OPTIONS: readonly FixReasonOption[] = [
 ] as const;
 
 export const FIX_NOTE_MAX_LENGTH = 300;
+const LONGEST_TAG_PREFIX_LEN =
+  Math.max(...FIX_REASON_OPTIONS.map((r) => r.tag.length)) + 1; // "[second] " = 9
+export const MAX_FIX_NOTE_INPUT_LENGTH = 150;
+export const MAX_OPTIONAL_NOTE_INPUT_LENGTH =
+  FIX_NOTE_MAX_LENGTH - LONGEST_TAG_PREFIX_LEN - MAX_FIX_NOTE_INPUT_LENGTH - 1; // 140
 
 /**
- * Prefix a selected one-tap reason tag onto any optional note text within the
- * existing 300-character note budget.
+ * Combine optional reason tag, Fix field text, and optional card note in exact
+ * order: `[tag, fixText, optionalNote]`, preserving everything typed within
+ * the 300-character server limit.
  */
 export function formatFixReasonNote(
   reasonTag: string | null | undefined,
-  noteText: string | null | undefined,
+  fixText: string | null | undefined,
+  optionalText?: string | null | undefined,
 ): string {
-  const cleanNote = (noteText ?? "").trim();
   const cleanTag = (reasonTag ?? "").trim();
-  if (!cleanTag) {
-    return cleanNote.slice(0, FIX_NOTE_MAX_LENGTH);
+  const cleanFix = (fixText ?? "").trim();
+  const cleanOptional = (optionalText ?? "").trim();
+  const parts: string[] = [];
+  if (cleanTag && !cleanFix.startsWith(cleanTag)) {
+    parts.push(cleanTag);
   }
-  if (!cleanNote) {
-    return cleanTag.slice(0, FIX_NOTE_MAX_LENGTH);
-  }
-  if (cleanNote.startsWith(cleanTag)) {
-    return cleanNote.slice(0, FIX_NOTE_MAX_LENGTH);
-  }
-  const combined = `${cleanTag} ${cleanNote}`;
-  return combined.slice(0, FIX_NOTE_MAX_LENGTH);
+  if (cleanFix) parts.push(cleanFix);
+  if (cleanOptional) parts.push(cleanOptional);
+  return parts.join(" ").slice(0, FIX_NOTE_MAX_LENGTH);
 }

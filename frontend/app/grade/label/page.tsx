@@ -15,8 +15,9 @@ import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
 import { setDiscoverLearningGate } from "@/lib/discoverInteractions";
 import { handleGradeDeckReadError, saveWithOneRetry } from "@/lib/ranking/gradeSession";
 import {
-  FIX_NOTE_MAX_LENGTH,
   FIX_REASON_OPTIONS,
+  MAX_FIX_NOTE_INPUT_LENGTH,
+  MAX_OPTIONAL_NOTE_INPUT_LENGTH,
   formatFixReasonNote,
 } from "@/lib/ranking/fixReasons";
 import {
@@ -414,7 +415,7 @@ function UnifiedLabelSession() {
           noteOverride !== undefined
             ? noteOverride.trim()
             : answer === "fix"
-              ? fixNote.trim() || note.trim()
+              ? formatFixReasonNote(null, fixNote, note)
               : note.trim();
         const payloadBody: Record<string, unknown> = {
           batch_id: batchDetail.batch_id,
@@ -1082,7 +1083,7 @@ function UnifiedLabelSession() {
                 className="w-full rounded-lg border border-surface-border bg-surface-card px-3 py-2 text-sm text-text-primary"
                 placeholder="Optional note (why, or what looks wrong)"
                 value={note}
-                maxLength={FIX_NOTE_MAX_LENGTH}
+                maxLength={MAX_OPTIONAL_NOTE_INPUT_LENGTH}
                 onChange={(e) => setNote(e.target.value)}
               />
             )}
@@ -1098,7 +1099,7 @@ function UnifiedLabelSession() {
           {pendingFix ? (
             <div data-testid="label-fix-note-panel">
               <p className="text-xs font-medium text-text-primary">
-                What should change? A few words is enough.
+                Tap a reason to save, or write your own.
               </p>
               <div className="mt-2 flex flex-wrap gap-1.5" data-testid="label-fix-reasons">
                 {FIX_REASON_OPTIONS.map((reason) => (
@@ -1110,7 +1111,7 @@ function UnifiedLabelSession() {
                     onClick={() =>
                       void submitAnswer(
                         "fix",
-                        formatFixReasonNote(reason.tag, fixNote.trim() || note.trim()),
+                        formatFixReasonNote(reason.tag, fixNote, note),
                       )
                     }
                     className="min-h-[44px] flex-auto rounded-xl border border-surface-border bg-surface-elevated px-3 py-2 text-center text-xs font-semibold leading-snug text-text-primary transition hover:border-accent-brand disabled:opacity-50"
@@ -1122,10 +1123,10 @@ function UnifiedLabelSession() {
               <input
                 ref={fixNoteInputRef}
                 aria-label="What should change? A few words is enough."
-                placeholder="What should change? A few words is enough."
+                placeholder='e.g., name the team instead of "both sides"'
                 className="mt-2 w-full rounded-lg border border-surface-border bg-surface-base px-3 py-2 text-sm text-text-primary"
                 value={fixNote}
-                maxLength={FIX_NOTE_MAX_LENGTH}
+                maxLength={MAX_FIX_NOTE_INPUT_LENGTH}
                 onChange={(e) => setFixNote(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !saving) {
