@@ -471,7 +471,6 @@ def _items_from_rodeo_cards(
             continue
 
         card_id = f"srv-{int(card.id)}"
-        status_word = "active" if card.active else "inactive"
         source_word = "stock" if card_source == _DAILY_STOCK_SOURCE else "machine candidate"
         pct = site_rendered_percent(float(current_prob)) if current_prob is not None else None
         preview_rows: list[dict[str, Any]] = [
@@ -479,11 +478,6 @@ def _items_from_rodeo_cards(
                 "label": "The answer",
                 "percent": pct,
                 "display_value": None if pct is not None else "Live at serve",
-            },
-            {
-                "label": "Card status",
-                "percent": None,
-                "display_value": f"{card.card_kind} · {status_word}",
             },
         ]
         footer = f"Card {card_id} ({source_word})"

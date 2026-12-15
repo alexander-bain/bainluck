@@ -224,9 +224,9 @@ def test_admin_write_path_stamps_the_alex_tier():
 
     source = inspect.getsource(admin_judgments.create_judgment)
     assert "TIER_ALEX" in source
-    # Unconditional: exactly one tier is named on this write path, and a second
-    # one appearing is the `is_kid`-boolean shape this rule exists to forbid.
-    assert "TIER_KID" not in source and "TIER_LLM" not in source
+    # Call 377 item 4: owner / admin-secret callers stamp TIER_ALEX, while signed-in
+    # non-owner accounts stamp TIER_KID; machine tier TIER_LLM is never stamped here.
+    assert "TIER_KID" in source and "TIER_LLM" not in source
     assert source.count("tier=") == 1, "the admin route must name one tier, once"
 
     # ...and the tier is really applied, by the shared constructor.

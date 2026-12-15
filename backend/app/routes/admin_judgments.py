@@ -22,6 +22,7 @@ from app.routes.admin_utils import (
     _check_admin_auth,
     _check_admin_destructive,
     _check_admin_secret,
+    _resolve_account_identity,
     _resolve_admin_email,
     resolve_bearer_user_email,
 )
@@ -61,7 +62,7 @@ from app.utils.machinery_proposal_feedback import (
     review_day_pt,
     sync_killed_machinery_grouping_slugs_cache,
 )
-from app.utils.reviewer_tier import TIER_ALEX
+from app.utils.reviewer_tier import TIER_ALEX, TIER_KID
 
 #: Alex's timezone. The gold-set day boundary, and the only place it is written.
 GOLD_PROGRESS_TIMEZONE = "America/Los_Angeles"
@@ -1188,11 +1189,21 @@ async def create_judgment(
     if gate["status"] == "conflict":
         raise HTTPException(status_code=409, detail=gate)
 
-    # Resolve reviewer identity: when the caller passes "native" (iOS default)
-    # and is authenticated via Bearer token, persist the admin user's email so
-    # server-side reviewed-state is per-user rather than a shared pool.
+    # Resolve reviewer identity: for a signed-in non-owner account, who graded
+    # always comes from the account and the row takes the helper tier (Call 377 #4).
+    # For the owner (or admin-secret callers), "native" resolves to the account
+    # email and any explicit reviewer name / owner tier is preserved as before.
     reviewer_value = _merged_value(body, "reviewer", reviewer, "alex")
-    if reviewer_value == "native":
+    identity = await _resolve_account_identity(request, db=db)
+    tier_value = TIER_ALEX
+    if identity is not None:
+        uid, account_email, access_level, _display_name = identity
+        if access_level != "owner":
+            reviewer_value = account_email or f"user:{uid}"
+            tier_value = TIER_KID
+        elif reviewer_value == "native" and account_email:
+            reviewer_value = account_email
+    elif reviewer_value == "native":
         admin_email = await _resolve_admin_email(request, db)
         if admin_email:
             reviewer_value = admin_email
@@ -1232,11 +1243,8 @@ async def create_judgment(
         ),
         headline_at_review=_merged_value(body, "headline_at_review", headline_at_review),
         feed_request_id=_merged_value(body, "feed_request_id", feed_request_id),
-        # Every write carries a tier (Queue 311 B1 / #1170). This admin surface
-        # is Alex's, so it writes `alex` — the kid surface gets its own route
-        # with no code path that can write anything but `kid`, rather than a
-        # flag on this one that a caller has to remember to set.
-        tier=TIER_ALEX,
+        # Every write carries a tier (Queue 311 B1 / #1170, Call 377 #4).
+        tier=tier_value,
         metadata=_structured_label_metadata(
             body,
             _merged_value(body, "label_metadata", None),

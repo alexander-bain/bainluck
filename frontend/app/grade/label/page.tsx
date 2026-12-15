@@ -30,6 +30,7 @@ import {
 } from "@/lib/ranking/fixReasons";
 import {
   OTHER_GRADING_PROBE_TIMEOUT_MS,
+  RECORD_ONLY_OTHER_GRADING_IDS,
   loadWaitingAdminGradingRows,
   type OtherGradingRow,
 } from "@/lib/ranking/otherGradingInbox373";
@@ -701,10 +702,16 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     const finishedBatches = batches.filter(
       (b) => b.total_items - b.completed_count <= 0,
     );
-    const waitingOtherRows = otherGradingRows.filter(
+    const activeOtherRows = otherGradingRows.filter(
+      (row) => !row.recordOnly && !RECORD_ONLY_OTHER_GRADING_IDS.has(row.id),
+    );
+    const recordOnlyOtherRows = otherGradingRows.filter(
+      (row) => row.recordOnly || RECORD_ONLY_OTHER_GRADING_IDS.has(row.id),
+    );
+    const waitingOtherRows = activeOtherRows.filter(
       (row) => row.remaining === null || row.remaining > 0,
     );
-    const finishedOtherRows = otherGradingRows.filter(
+    const finishedOtherRows = activeOtherRows.filter(
       (row) => row.remaining !== null && row.remaining <= 0,
     );
     const hasWaitingSearches = searchRemaining !== null && searchRemaining > 0;
@@ -909,6 +916,17 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                 {finishedBatches.map(renderBatchButton)}
                 {hasFinishedSearches && renderSearchesRow()}
                 {finishedOtherRows.map(renderOtherGradingRow)}
+              </div>
+            </>
+          )}
+
+          {recordOnlyOtherRows.length > 0 && (
+            <>
+              <p className="mt-5 text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
+                Record only: nothing reads these yet
+              </p>
+              <div className="mt-2 space-y-2" data-testid="label-inbox-record-only">
+                {recordOnlyOtherRows.map(renderOtherGradingRow)}
               </div>
             </>
           )}
@@ -1289,9 +1307,14 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                     className="mt-1 min-h-11 w-full rounded-lg border border-surface-border bg-surface-card px-3 py-2 text-base font-normal text-text-primary"
                     placeholder={typing ? "Use your own words" : "What looks wrong?"}
                     value={note}
+                    readOnly={saving}
                     autoComplete="off"
                     maxLength={typing ? 150 : MAX_OPTIONAL_NOTE_INPUT_LENGTH}
-                    onChange={(e) => { setNote(e.target.value); setError(null); }}
+                    onChange={(e) => {
+                      if (saving) return;
+                      setNote(e.target.value);
+                      setError(null);
+                    }}
                   />
                 )}
               </div>
@@ -1326,10 +1349,13 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                     ref={fixNoteInputRef}
                     aria-label="What should change? A few words is enough."
                     placeholder='e.g., name the team instead of "both sides"'
-                    className="mt-2 w-full rounded-lg border border-surface-border bg-surface-base px-3 py-2 text-sm text-text-primary"
+                    className="mt-2 w-full rounded-lg border border-surface-border bg-surface-base px-3 py-2 text-sm text-text-primary read-only:opacity-60"
                     value={fixNote}
+                    readOnly={saving}
                     maxLength={MAX_FIX_NOTE_INPUT_LENGTH}
-                    onChange={(e) => setFixNote(e.target.value)}
+                    onChange={(e) => {
+                      if (!saving) setFixNote(e.target.value);
+                    }}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" && !saving) {
                         e.preventDefault();
@@ -1340,6 +1366,15 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                       }
                     }}
                   />
+                  {note.trim() && (
+                    <p
+                      data-testid="label-fix-optional-note-preview"
+                      className="mt-2 rounded-lg border border-surface-border bg-surface-base px-2.5 py-1.5 text-xs text-text-secondary-strong"
+                    >
+                      Note kept:{" "}
+                      <span className="font-medium text-text-primary">{note.trim()}</span>
+                    </p>
+                  )}
                   <div className="mt-2.5 grid grid-cols-2 gap-2">
                     <button
                       type="button"

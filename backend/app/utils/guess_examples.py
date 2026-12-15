@@ -372,13 +372,15 @@ async def resolve_first_screen_examples(
             raw_mid = entry.get("market_id")
             outcome_name = entry.get("outcome")
             clause = entry.get("clause")
+            from app.utils.daily_label_set import is_placeholder_card_text
+
             if (
                 isinstance(raw_mid, bool)
                 or not isinstance(raw_mid, int)
                 or not isinstance(outcome_name, str)
                 or not outcome_name.strip()
                 or not isinstance(clause, str)
-                or not clause.strip()
+                or is_placeholder_card_text(clause)
             ):
                 continue
             if raw_mid in excluded_ids or raw_mid in chosen_market_ids:
