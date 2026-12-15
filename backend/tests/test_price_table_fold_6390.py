@@ -205,7 +205,9 @@ class _RouteSession:
 
         # FIRST: the odds CTE selects FROM events too, so a bare "FROM events"
         # test would swallow it and the page would serve no prices at all.
-        if "odds_snapshots" in sql:
+        # Skip the lightweight EXISTS probe for `has_price_history` (#14341)
+        # so `odds_id_filters` continues tracking only the odds CTE load.
+        if "odds_snapshots" in sql and "EXISTS (" not in sql:
             ids = self._requested_ids(statement)
             self.odds_id_filters.append(ids)
             rows = [s for s in self.snapshots if ids is None or s.event_id in ids]

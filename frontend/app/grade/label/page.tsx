@@ -89,6 +89,10 @@ function UnifiedLabelSession() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [searchEvalCounts, setSearchEvalCounts] = useState<{
+    total: number;
+    graded: number;
+  } | null>(null);
   const { notice, startWait, clearNotice } = useRetryNotice();
 
   useEffect(() => {
@@ -142,6 +146,36 @@ function UnifiedLabelSession() {
   useEffect(() => {
     void loadBatches(grader);
   }, [grader, loadBatches]);
+
+  useEffect(() => {
+    if (accessLevel !== "owner" || !secret) {
+      setSearchEvalCounts(null);
+      return;
+    }
+    let cancelled = false;
+    adminFetchJSON<{ total: number; graded: number }>(
+      "/api/admin/ranking/search-eval",
+      secret,
+    )
+      .then((res) => {
+        if (cancelled) return;
+        if (
+          typeof res?.total === "number" &&
+          res.total > 0 &&
+          typeof res?.graded === "number"
+        ) {
+          setSearchEvalCounts({ total: res.total, graded: res.graded });
+        } else {
+          setSearchEvalCounts(null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setSearchEvalCounts(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [accessLevel, secret]);
 
   const loadSummary = useCallback(
     async (batchId: string, graderName: string) => {
@@ -473,6 +507,25 @@ function UnifiedLabelSession() {
                 </button>
               );
             })}
+            {accessLevel === "owner" && searchEvalCounts !== null && searchEvalCounts.total > 0 && (
+              <Link
+                href="/grade/search"
+                data-testid="label-inbox-searches-row"
+                className="block w-full rounded-lg border border-surface-border bg-surface-deep p-3 text-left transition-colors hover:bg-surface-elevated"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-semibold text-text-primary">Searches</span>
+                  <span className="shrink-0 whitespace-nowrap rounded bg-surface-card px-2 py-0.5 text-xs font-medium text-text-secondary-strong border border-surface-border">
+                    {Math.max(0, searchEvalCounts.total - searchEvalCounts.graded) === 0
+                      ? "Done"
+                      : `${Math.max(0, searchEvalCounts.total - searchEvalCounts.graded)} left`}
+                  </span>
+                </div>
+                <p className="mt-1 text-xs text-text-secondary-strong">
+                  First result for real searches
+                </p>
+              </Link>
+            )}
           </div>
 
           {(() => {

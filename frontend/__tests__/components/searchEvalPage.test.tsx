@@ -1,0 +1,224 @@
+import { readFileSync } from "fs";
+import { join } from "path";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import SearchEvalWorkspace from "@/components/admin/SearchEvalWorkspace";
+import type { SearchEvalItem, SearchEvalScoresResponse } from "@/lib/searchEval";
+
+const REPO_ROOT = join(__dirname, "../../..");
+
+const SAMPLE_ITEM: SearchEvalItem = {
+  item_key: "7",
+  draw_index: 7,
+  group: "top_20",
+  count_band: "25+",
+  query: "meadowlark championship",
+  cards: [
+    {
+      card_id: "market:901",
+      kind: "market",
+      id: 901,
+      title: "Meadowlark Cup Winner",
+      subtitle: "Annual finals",
+      category: "basketball_nba",
+      status: "open",
+      outcomes: ["Meadowlark Owls", "Redwood Stags"],
+    },
+    {
+      card_id: "event:902",
+      kind: "event",
+      id: 902,
+      title: "Redwood Stags @ Meadowlark Owls",
+      subtitle: "basketball_nba",
+      category: "basketball_nba",
+      commence_time: "2025-12-14T23:30:00Z",
+      status: "scheduled",
+      outcomes: ["Meadowlark Owls", "Redwood Stags"],
+    },
+    {
+      card_id: "team:903",
+      kind: "team",
+      id: 903,
+      title: "Meadowlark Owls",
+      category: "basketball_nba",
+    },
+  ],
+};
+
+function renderWorkspace(
+  overrides: Partial<React.ComponentProps<typeof SearchEvalWorkspace>> = {}
+): string {
+  return renderToStaticMarkup(
+    <SearchEvalWorkspace
+      tab="grade"
+      onTabChange={jest.fn()}
+      loading={false}
+      ownerForbidden={false}
+      loadError={null}
+      onRetryLoad={jest.fn()}
+      total={200}
+      gradedCount={6}
+      passDay="2025-12-13"
+      currentItem={SAMPLE_ITEM}
+      canGoBack
+      onBackOne={jest.fn()}
+      submitting={false}
+      submitError={null}
+      onSubmitAnswer={jest.fn()}
+      scores={null}
+      scoresLoading={false}
+      scoresError={null}
+      includeHeldBack={false}
+      onToggleHeldBack={jest.fn()}
+      onRefreshScores={jest.fn()}
+      {...overrides}
+    />
+  );
+}
+
+describe("SearchEvalWorkspace & /grade/search page (#15675 Calls 363 & 368)", () => {
+  beforeAll(() => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date("2025-12-14T20:00:00Z"));
+  });
+
+  afterAll(() => {
+    jest.useRealTimers();
+  });
+
+  test("renders kind labels, pass day, Back one, pinned answers, and drops raw sport keys and title-repeating chips", () => {
+    const leakyItem = {
+      ...SAMPLE_ITEM,
+      holdout: true,
+      served_first_card_id: "event:902",
+      count: 412,
+    } as unknown as SearchEvalItem;
+
+    const html = renderWorkspace({ currentItem: leakyItem });
+
+    expect(html).toContain("6 of 200 answered");
+    expect(html).toContain("Back one");
+    expect(html).toContain("meadowlark championship");
+    expect(html).toContain("Results as of Dec 13");
+    expect(html).toContain("Market");
+    expect(html).toContain("Game");
+    expect(html).toContain("Team");
+    expect(html).toContain("NBA");
+    expect(html).toContain("Scheduled");
+    expect(html).toContain("Nothing here fits");
+    expect(html).toContain("Can&#x27;t tell what they wanted");
+    expect(html).toContain('data-testid="search-eval-pinned-answers"');
+
+    // No raw sport keys, no holdout/provenance leaks, and event card drops duplicate side chips.
+    expect(html).not.toContain("basketball_nba");
+    expect(html).not.toContain("holdout");
+    expect(html).not.toContain("served_first_card_id");
+    expect(html).not.toContain("412");
+  });
+
+  test("renders Call 368 empty-cards copy and keeps both bottom options available", () => {
+    const html = renderWorkspace({
+      currentItem: { ...SAMPLE_ITEM, cards: [] },
+    });
+
+    expect(html).toContain("No cards were found for this search.");
+    expect(html).not.toContain("offline");
+    expect(html).toContain("Nothing here fits");
+    expect(html).toContain("Can&#x27;t tell what they wanted");
+  });
+
+  test("locks totals until all 200 searches are answered", () => {
+    const html = renderWorkspace({
+      tab: "totals",
+      gradedCount: 6,
+      total: 200,
+      scores: {
+        slate_id: "search-first-200-v1",
+        weighted_headline: { right_first: 100, total_weight: 100 },
+        per_group: {},
+      },
+    });
+
+    expect(html).toContain("6 of 200 answered");
+    expect(html).toContain("Score totals stay closed until all 200 searches are answered.");
+    expect(html).not.toContain("Weighted headline");
+    expect(html).not.toContain("Right first");
+  });
+
+  test("renders owner-only access message on 401/403", () => {
+    const html = renderWorkspace({ ownerForbidden: true });
+
+    expect(html).toContain("Owner access required");
+    expect(html).not.toContain("meadowlark championship");
+  });
+
+  test("renders completed state and Call 368 weighted totals view once all 200 are answered", () => {
+    const doneHtml = renderWorkspace({ currentItem: null, gradedCount: 200, total: 200 });
+    expect(doneHtml).toContain("All caught up");
+    expect(doneHtml).toContain("View totals");
+    expect(doneHtml).toContain("Back one");
+
+    const scores: SearchEvalScoresResponse = {
+      slate_id: "search-first-200-v1",
+      include_held_back: false,
+      weighted_headline: {
+        right_first: 250,
+        wrong_first: 50,
+        nothing_shown_something_fit: 40,
+        nothing_shown_nothing_fit: 30,
+        unclear: 20,
+        not_judged: 10,
+        total_weight: 400,
+      },
+      per_group: {
+        top_20: {
+          graded: 20,
+          right_first: 14,
+          wrong_first: 2,
+          nothing_shown_something_fit: 1,
+          nothing_shown_nothing_fit: 1,
+          unclear: 1,
+          not_judged: 1,
+        },
+      },
+    };
+    const totalsHtml = renderWorkspace({
+      tab: "totals",
+      gradedCount: 200,
+      total: 200,
+      scores,
+      includeHeldBack: false,
+    });
+    expect(totalsHtml).toContain("Weighted headline");
+    expect(totalsHtml).toContain("63%");
+    expect(totalsHtml).toContain("Nothing shown, something fit");
+    expect(totalsHtml).toContain("Nothing shown, nothing fit");
+    expect(totalsHtml).toContain("Not judged");
+    expect(totalsHtml).toContain("Top 20 searches");
+  });
+
+  test("page locks to owner-only, keeps includeHeldBack false by default, locks totals until allComplete, and marks noindex", () => {
+    const pageSrc = readFileSync(
+      join(REPO_ROOT, "frontend/app/grade/search/page.tsx"),
+      "utf8"
+    );
+    const layoutSrc = readFileSync(
+      join(REPO_ROOT, "frontend/app/grade/search/layout.tsx"),
+      "utf8"
+    );
+
+    expect(pageSrc).toContain('minLevel="owner"');
+    expect(pageSrc).toContain("allowSecretFallback={false}");
+    expect(pageSrc).toContain("setDiscoverLearningGate(() => false)");
+    expect(pageSrc).toContain("useState(false)");
+    expect(pageSrc).toContain("if (!secret || !allComplete) return;");
+    expect(pageSrc).toContain("usePageTracking");
+    expect(pageSrc).toContain("useScrollDepth");
+    expect(pageSrc).toContain("useEngagementTime");
+    expect(pageSrc).toContain("/api/admin/ranking/search-eval");
+    expect(pageSrc).toContain("/api/admin/ranking/search-eval/grade");
+    expect(pageSrc).toContain("/api/admin/ranking/search-eval/scores");
+    expect(pageSrc).not.toContain("served_first_card_id");
+    expect(layoutSrc).toContain("robots: { index: false, follow: false }");
+  });
+});

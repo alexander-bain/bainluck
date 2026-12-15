@@ -195,7 +195,10 @@ async def list_ranking_slates(
     secret: str = Query(None),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    _check_admin_secret(secret, request=request, allow_readonly=True)
+    if surface == "label_search":
+        _check_admin_secret(secret, request=request, min_level="owner")
+    else:
+        _check_admin_secret(secret, request=request, allow_readonly=True)
     rows = (
         await db.execute(
             select(
@@ -235,7 +238,10 @@ async def get_ranking_slate(
     secret: str = Query(None),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    _check_admin_secret(secret, request=request, allow_readonly=True)
+    if surface == "label_search":
+        _check_admin_secret(secret, request=request, min_level="owner")
+    else:
+        _check_admin_secret(secret, request=request, allow_readonly=True)
     return slate_row_dict(await _slate_row(db, ref, surface))
 
 
@@ -248,7 +254,10 @@ async def get_grading_sheet(
     secret: str = Query(None),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    _check_admin_secret(secret, request=request, allow_readonly=True)
+    if surface == "label_search":
+        _check_admin_secret(secret, request=request, min_level="owner")
+    else:
+        _check_admin_secret(secret, request=request, allow_readonly=True)
     return grading_sheet(slate_row_dict(await _slate_row(db, slate, surface)), top=top)
 
 
@@ -440,7 +449,10 @@ async def get_grade_deck(
     secret: str = Query(None),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    _check_admin_secret(secret, request=request)
+    if surface == "label_search":
+        _check_admin_secret(secret, request=request, min_level="owner")
+    else:
+        _check_admin_secret(secret, request=request)
     # Called directly (tests, other handlers), unset params arrive as Query objects.
     slate = slate if isinstance(slate, str) and slate.strip() else None
     size = size if isinstance(size, int) else SPREAD_DECK_SIZE
@@ -528,6 +540,8 @@ async def post_grade(
     db: AsyncSession = Depends(get_db_rw),
 ) -> dict:
     _check_admin_secret(secret, request=request)
+    if body.surface == "label_search":
+        raise HTTPException(status_code=403, detail="Use /search-eval/grade for label_search")
     if not ranking_snapshots_enabled():
         raise HTTPException(status_code=409, detail="RANKING_SNAPSHOTS is off")
     if body.grade not in GRADES:
@@ -674,6 +688,7 @@ async def get_grades(
         RankingGrade.surface != SURFACE_SCREENS_UNDONE,
         # #11996 (506: A): unified phone labeling rows stay on /label/* and never mix into /grade card tallies.
         RankingGrade.surface.notin_(LABEL_SURFACES),
+        RankingGrade.surface != "label_search",
     )
     if slate_id:
         stmt = stmt.where(RankingGrade.slate_id == slate_id)
@@ -1660,7 +1675,10 @@ async def get_pair(
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     """#11937 (171-A): two first tens for one slate, unlabelled, sides random."""
-    _check_admin_secret(secret, request=request)
+    if surface == "label_search":
+        _check_admin_secret(secret, request=request, min_level="owner")
+    else:
+        _check_admin_secret(secret, request=request)
     # #13100 (Ruling 277: A): Candidate 2 ended after one morning; the default
     # morning link says nothing is open to grade until Candidate 3 is declared.
     if (
@@ -4070,7 +4088,10 @@ async def get_unified_label_batch(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """Return instructions, 5 worked examples, and check-mixed cards for one 506: A or daily batch."""
-    _check_admin_secret(secret, request=request, min_level="labeler")
+    if batch_id == "search-first-200-v1":
+        _check_admin_secret(secret, request=request, min_level="owner")
+    else:
+        _check_admin_secret(secret, request=request, min_level="labeler")
     clean_grader = _resolve_label_grader(request, grader)
     allowed_categories = await _caller_allowed_categories(db, request)
     slate_cache: dict[str, dict[str, Any] | None] = {}
@@ -4278,7 +4299,10 @@ async def get_unified_label_summary(
     """Return batch completion, peer match rate, check metrics, and expert-vs-helper split."""
     from app.routes.admin_utils import account_access_level
 
-    _check_admin_secret(secret, request=request, min_level="labeler")
+    if batch_id == "search-first-200-v1":
+        _check_admin_secret(secret, request=request, min_level="owner")
+    else:
+        _check_admin_secret(secret, request=request, min_level="labeler")
     clean_grader = _resolve_label_grader(request, grader)
     allowed_categories = await _caller_allowed_categories(db, request)
     slate_cache: dict[str, dict[str, Any] | None] = {}
@@ -4897,5 +4921,202 @@ async def get_unified_label_results(
     )
     out["flagged_lists"] = flagged_lists
     return out
+
+
+class SearchEvalGradeRequest(BaseModel):
+    item_key: str = Field(..., min_length=1, max_length=32)
+    answer: str = Field(..., pattern="^(pick|nothing_fits|unclear)$")
+    chosen_card_id: str | None = Field(None, max_length=120)
+
+
+@router.get("/search-eval")
+async def get_owner_search_eval_batch(
+    request: Request,
+    include_completed: bool = Query(False),
+    secret: str = Query(None),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Owner-only 200-search grading deck (#15675, Call 363)."""
+    from app.utils.search_eval_batch import SEARCH_EVAL_SLATE_ID, SEARCH_EVAL_SURFACE
+
+    _check_admin_secret(secret, request=request, min_level="owner")
+    snap = (
+        await db.execute(
+            select(RankingSlateSnapshot)
+            .where(
+                RankingSlateSnapshot.surface == SEARCH_EVAL_SURFACE,
+                RankingSlateSnapshot.slate_id == SEARCH_EVAL_SLATE_ID,
+            )
+            .order_by(RankingSlateSnapshot.captured_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if snap is None:
+        return {"slate_id": SEARCH_EVAL_SLATE_ID, "total": 0, "graded": 0, "items": []}
+
+    graded_rows = (
+        await db.execute(
+            select(RankingGrade).where(
+                RankingGrade.surface == SEARCH_EVAL_SURFACE,
+                RankingGrade.slate_id == SEARCH_EVAL_SLATE_ID,
+            )
+        )
+    ).scalars().all()
+    completed_keys = {str(r.item_key) for r in graded_rows}
+    candidates = list(snap.candidates or [])
+    items = [
+        {
+            k: v
+            for k, v in c.items()
+            if k not in ("served_first_card_id", "served_incomplete")
+        }
+        for c in candidates
+        if include_completed or str(c.get("item_key")) not in completed_keys
+    ]
+    return {
+        "slate_id": SEARCH_EVAL_SLATE_ID,
+        "pass_day_pt": (snap.summary or {}).get("pass_day_pt"),
+        "total": len(candidates),
+        "graded": len(completed_keys),
+        "items": items,
+    }
+
+
+@router.post("/search-eval/grade")
+async def submit_owner_search_eval_grade(
+    body: SearchEvalGradeRequest,
+    request: Request,
+    secret: str = Query(None),
+    db: AsyncSession = Depends(get_db_rw),
+) -> dict[str, Any]:
+    """Owner-only grade submission for the 200-search eval (#15675, Call 363)."""
+    from app.utils.search_eval_batch import SEARCH_EVAL_SLATE_ID, SEARCH_EVAL_SURFACE
+
+    _check_admin_secret(secret, request=request, min_level="owner")
+    snap = (
+        await db.execute(
+            select(RankingSlateSnapshot)
+            .where(
+                RankingSlateSnapshot.surface == SEARCH_EVAL_SURFACE,
+                RankingSlateSnapshot.slate_id == SEARCH_EVAL_SLATE_ID,
+            )
+            .order_by(RankingSlateSnapshot.captured_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if snap is None:
+        raise HTTPException(status_code=404, detail="Search eval snapshot not loaded")
+
+    candidate_by_key = {str(c.get("item_key")): c for c in (snap.candidates or [])}
+    item_entry = candidate_by_key.get(body.item_key)
+    if item_entry is None:
+        raise HTTPException(status_code=404, detail="Unknown search eval item_key")
+    if body.answer == "pick":
+        if not body.chosen_card_id:
+            raise HTTPException(status_code=400, detail="chosen_card_id required when answer is pick")
+        valid_card_ids = {str(card.get("card_id")) for card in (item_entry.get("cards") or [])}
+        if body.chosen_card_id not in valid_card_ids:
+            raise HTTPException(status_code=400, detail="chosen_card_id not in item cards")
+        chosen_id: str | None = body.chosen_card_id
+    else:
+        chosen_id = None
+
+    grader = _resolve_label_grader(request, None) or "owner"
+    grade_map = {
+        "pick": "shareable",
+        "nothing_fits": "neither",
+        "unclear": "interesting",
+    }
+    note_payload = json.dumps(
+        {
+            "answer": body.answer,
+            "chosen_card_id": chosen_id,
+        },
+        sort_keys=True,
+    )[:300]
+    row = RankingGrade(
+        slate_id=SEARCH_EVAL_SLATE_ID,
+        surface=SEARCH_EVAL_SURFACE,
+        grader=grader[:40],
+        expert=True,
+        position=int(body.item_key) if body.item_key.isdigit() else 0,
+        item_key=body.item_key,
+        grade=grade_map[body.answer],
+        note=note_payload,
+    )
+    db.add(row)
+    await db.commit()
+    return {"ok": True, "item_key": body.item_key, "answer": body.answer, "chosen_card_id": chosen_id}
+
+
+@router.get("/search-eval/scores")
+async def get_owner_search_eval_scores(
+    request: Request,
+    include_held_back: bool = Query(False),
+    secret: str = Query(None),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Return only per-group totals and count-weighted headline (#15675, Call 363 Rule 10)."""
+    from app.utils.search_eval_batch import (
+        SEARCH_EVAL_SLATE_ID,
+        SEARCH_EVAL_SURFACE,
+        score_search_eval_grades,
+    )
+
+    _check_admin_secret(secret, request=request, min_level="owner")
+    snap = (
+        await db.execute(
+            select(RankingSlateSnapshot)
+            .where(
+                RankingSlateSnapshot.surface == SEARCH_EVAL_SURFACE,
+                RankingSlateSnapshot.slate_id == SEARCH_EVAL_SLATE_ID,
+            )
+            .order_by(RankingSlateSnapshot.captured_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    graded_rows = (
+        await db.execute(
+            select(RankingGrade).where(
+                RankingGrade.surface == SEARCH_EVAL_SURFACE,
+                RankingGrade.slate_id == SEARCH_EVAL_SLATE_ID,
+            )
+        )
+    ).scalars().all()
+    if snap is None:
+        if graded_rows:
+            raise HTTPException(
+                status_code=409,
+                detail="Search eval grades exist but snapshot is missing",
+            )
+        return {"slate_id": SEARCH_EVAL_SLATE_ID, "per_group": {}, "weighted_headline": {}}
+    decoded_grades: list[dict[str, Any]] = []
+    for r in sorted(graded_rows, key=lambda x: x.id):
+        answer = "unclear"
+        chosen_card_id = None
+        if r.note:
+            try:
+                note_obj = json.loads(r.note)
+                answer = str(note_obj.get("answer") or "unclear")
+                chosen_card_id = note_obj.get("chosen_card_id")
+            except ValueError:
+                answer = "unclear"
+        decoded_grades.append(
+            {
+                "item_key": str(r.item_key),
+                "answer": answer,
+                "chosen_card_id": chosen_card_id,
+            }
+        )
+
+    return {
+        "slate_id": SEARCH_EVAL_SLATE_ID,
+        "include_held_back": include_held_back,
+        **score_search_eval_grades(
+            snap.candidates or [],
+            decoded_grades,
+            include_held_back=include_held_back,
+        ),
+    }
 
 

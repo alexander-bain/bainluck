@@ -33,6 +33,7 @@ from app.dependencies.auth import get_current_user, get_optional_user
 from app.models.models import (
     GuessCardRating,
     GuessCardUserRating,
+    BugReport,
     GuessDailyEdition,
     GuessGroupEntry,
     GuessReturnCount,
@@ -1555,6 +1556,89 @@ async def rename_guess_group_entry(
     return {
         **board_payload,
         "entry_id": int(entry.id),
+    }
+
+
+_REPORT_WINDOW_S = 3600
+_REPORT_LIMIT = 5
+
+
+async def _enforce_report_burst_limit(request: Request) -> None:
+    now_s = int(time.time())
+    salt = await _get_daily_rate_limit_salt(now_s)
+    bucket = _ephemeral_client_bucket(request, salt)
+    report_count = await _hit_window(f"rpt:{bucket}", _REPORT_WINDOW_S, now_s)
+    if report_count > _REPORT_LIMIT:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many reports sent from here right now. Please try again later.",
+        )
+
+
+class ReportGuessEntryRequest(BaseModel):
+    day: date
+    group_code: Optional[str] = Field(default=None, max_length=24)
+    reason: Optional[str] = Field(default=None, max_length=200)
+
+
+@router.post("/entries/{entry_id}/report")
+async def report_guess_entry(
+    entry_id: int,
+    body: ReportGuessEntryRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db_rw),
+):
+    """Hide a reported board entry at once (807: A, #15642) and log to admin BugReport."""
+    await _enforce_report_burst_limit(request)
+
+    clean_group: Optional[str] = None
+    if body.group_code is not None and body.group_code.strip():
+        try:
+            clean_group = validate_group_code(body.group_code.strip())
+        except GuessInvalidGroupCodeError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    entry = await db.scalar(
+        select(GuessGroupEntry).where(GuessGroupEntry.id == entry_id)
+    )
+    if entry is None or entry.day_pt != body.day:
+        raise HTTPException(status_code=404, detail="Entry not found on that board.")
+    if clean_group is not None and entry.group_code != clean_group:
+        raise HTTPException(status_code=404, detail="Entry not found on that board.")
+
+    if entry.hidden_at is not None:
+        return {
+            "status": "reported",
+            "entry_id": int(entry.id),
+            "day": entry.day_pt.isoformat(),
+        }
+
+    entry.hidden_at = datetime.now(timezone.utc)
+    clean_reason = (body.reason or "").strip()
+    db.add(
+        BugReport(
+            category="guess_board_report",
+            status="new",
+            description=(
+                f"Board entry {int(entry.id)} ({entry.day_pt.isoformat()}) reported"
+                + (f": {clean_reason}" if clean_reason else "")
+            ),
+            app_state={
+                "kind": "guess_board_name_report",
+                "entry_id": int(entry.id),
+                "day_pt": entry.day_pt.isoformat(),
+                "reported_name": entry.nickname,
+                "reason": clean_reason or None,
+                "already_hidden": False,
+            },
+        )
+    )
+    await db.commit()
+    await _invalidate_public_board_cache(entry.day_pt.isoformat())
+    return {
+        "status": "reported",
+        "entry_id": int(entry.id),
+        "day": entry.day_pt.isoformat(),
     }
 
 
