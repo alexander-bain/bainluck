@@ -765,12 +765,15 @@ export default function EventPageHeadline199({
                         }
 
                         if (col.role === "score" || col.role === "projected") {
+                          const isMissingProjDash = col.role === "projected" && text === "—";
                           return (
                             <span
                               key={`${col.role}-${colIdx}`}
                               data-headline-cell={col.role}
                               data-projected-cell={
-                                col.role === "projected" && text ? row.role : undefined
+                                col.role === "projected" && text && !isMissingProjDash
+                                  ? row.role
+                                  : undefined
                               }
                               data-score-cell={
                                 col.role === "score" && text ? row.role : undefined
@@ -783,7 +786,9 @@ export default function EventPageHeadline199({
                               style={{
                                 minWidth,
                                 fontSize: pxToRem199(secondaryFontPx),
-                                color: HEADLINE_STYLE_199.primaryInk,
+                                color: isMissingProjDash
+                                  ? HEADLINE_STYLE_199.quietInk
+                                  : HEADLINE_STYLE_199.primaryInk,
                               }}
                             >
                               {text}
@@ -1099,6 +1104,19 @@ export default function EventPageHeadline199({
           }}
         >
           {model.scoreUnavailableNotice}
+        </div>
+      ) : null}
+
+      {model.projectedMissingNotice ? (
+        <div
+          data-testid="headline-815a-no-projection-notice"
+          className="leading-snug"
+          style={{
+            fontSize: pxToRem199(12),
+            color: HEADLINE_STYLE_199.quietInk,
+          }}
+        >
+          {model.projectedMissingNotice}
         </div>
       ) : null}
     </div>
