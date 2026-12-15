@@ -105,7 +105,7 @@ def _game_card_triage_item(
     item: dict[str, Any] = {
         "item_key": _clamp_item_key(item_key),
         "kind": GAME_CARDS_QUESTION_KIND,
-        "prompt": "Keep, fix, or drop this game card?",
+        "prompt": "Keep, fix, dull, or drop this game card?",
         "card": {
             "title": title,
             "headline": headline,

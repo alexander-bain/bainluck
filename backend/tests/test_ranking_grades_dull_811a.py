@@ -326,3 +326,50 @@ def test_every_keep_fix_drop_batch_serves_call373_four_choices() -> None:
 
     assert encode_outside_grade("keep_fix_drop", "dull") == "dull"
     assert decode_outside_grade("keep_fix_drop", "dull") == "dull"
+
+
+def test_call373_item5_rodeo_prompts_126_cards_and_no_long_dashes() -> None:
+    """Fable 11:32 AM item 5 + 11:49 AM: 94+ Rodeo/Game-card prompts name Dull, 126 cards, zero em-dashes."""
+    from app.utils.game_cards_label_batch import _game_card_triage_item
+    from app.utils.unified_labeling import BATCH_OUTSIDE_TEST_100, UNIFIED_LABEL_BATCHES
+
+    outside_spec = UNIFIED_LABEL_BATCHES[BATCH_OUTSIDE_TEST_100]
+    assert outside_spec["title"] == "126 cards"
+    assert outside_spec["short_label"] == "126 cards"
+    assert "One hundred twenty-six cards" in outside_spec["intro"]
+
+    for bid in ("label-rodeo-pair-v1", "label-rodeo-pair-v2"):
+        items = UNIFIED_LABEL_BATCHES[bid]["real_items"]
+        assert len(items) > 0
+        for it in items:
+            prompt_low = str(it.get("prompt") or "").lower()
+            assert "dull" in prompt_low and "game card" in prompt_low, (
+                f"{bid}:{it.get('item_key')} missing dull/game card in {it.get('prompt')!r}"
+            )
+            assert "keep, fix, or drop" not in prompt_low
+
+    sample_gc = _game_card_triage_item(
+        item_key="rodeo:srv-999999",
+        category="Rodeo · Sports",
+        date_line="srv-999999 · machine",
+        prompt_text="Metro United wins the spring tournament",
+        sub_text="Fictional bracket card.",
+        preview_rows=[{"label": "The answer", "percent": 44, "display_value": None}],
+        footer_note="Card srv-999999 (machine)",
+        source="guess_rodeo:machine",
+        issue_context="rodeo_id=srv-999999",
+        market_ids=[999999],
+    )
+    assert "dull" in sample_gc["prompt"].lower() and "game card" in sample_gc["prompt"].lower()
+
+    def _walk_no_em_dash(val: object, path: str) -> None:
+        if isinstance(val, str):
+            assert "\u2014" not in val, f"Unexpected em-dash at {path}: {val!r}"
+        elif isinstance(val, dict):
+            for k, v in val.items():
+                _walk_no_em_dash(v, f"{path}.{k}")
+        elif isinstance(val, (list, tuple)):
+            for idx, v in enumerate(val):
+                _walk_no_em_dash(v, f"{path}[{idx}]")
+
+    _walk_no_em_dash(UNIFIED_LABEL_BATCHES, "UNIFIED_LABEL_BATCHES")
