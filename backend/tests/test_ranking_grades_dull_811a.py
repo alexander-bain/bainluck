@@ -14,7 +14,7 @@ from sqlalchemy import CheckConstraint, create_engine, text
 
 from app.models.models import RankingGrade
 from app.routes.admin_ranking_eval import GRADES, _decode_grade_row
-from app.utils.label_flagged_list import _ANSWER_ALIASES, normalize_triage_flag_answer
+from app.utils.label_flagged_list import _ANSWER_ALIASES, build_daily_flagged_list, normalize_triage_flag_answer
 from app.utils.ranking_eval import grading_sheet
 from app.utils.sibling_family_exam import GROUPING_GRADE_TO_EXAM_BUCKET, normalize_exam_human_grade
 from app.utils.unified_labeling import (
@@ -116,8 +116,28 @@ def test_dull_round_trips_through_readers():
         graded_at = None
 
     assert _decode_grade_row(_Row())["grade"] == "dull"
-    assert normalize_triage_flag_answer("dull") == "dull"
+    assert normalize_triage_flag_answer("dull") == "drop"
     assert normalize_exam_human_grade("dull") == "worse"
+
+    flagged = build_daily_flagged_list(
+        day_str="2026-01-01",
+        decoded_grades=[
+            {
+                "grader": "user:99",
+                "expert": False,
+                "item_key": "m:1",
+                "grade": "dull",
+                "note": "Too dry",
+                "graded_at": "2026-01-01T12:00:00+00:00",
+            }
+        ],
+        flagged_slate={"surface": "discover", "slate_id": "s1", "candidates": [{"item_key": "m:1", "title": "Test"}]},
+        latest_slate={"surface": "discover", "slate_id": "s2", "served_order": ["m:1"], "candidates": [{"item_key": "m:1", "title": "Test"}]},
+    )
+    assert len(flagged["items"]) == 1
+    assert flagged["items"][0]["drop_count"] == 1
+    assert flagged["items"][0]["flag_count"] == 1
+    assert flagged["items"][0]["majority_answer"] == "Drop"
 
     agreement = compute_owner_agreement({"m:1": "dull", "m:2": "dull"}, {"m:1": "dull", "m:2": "shareable"})
     assert agreement["owner_overlap_items"] == 2
