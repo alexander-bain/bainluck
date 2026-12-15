@@ -2549,7 +2549,8 @@ async def test_call378_item11_rodeo_bank_excludes_today_and_scheduled_ahead_dail
 
         async def execute(self, *_args, **_kwargs):
             return SimpleNamespace(
-                all=lambda: [(c_leg_b, m_today_leg_b), (c_ahead, m_ahead_spare), (c_free, m_free)]
+                all=lambda: [(c_leg_b, m_today_leg_b), (c_ahead, m_ahead_spare), (c_free, m_free)],
+                scalars=lambda: SimpleNamespace(all=lambda: []),
             )
 
         async def scalars(self, *_args, **_kwargs):

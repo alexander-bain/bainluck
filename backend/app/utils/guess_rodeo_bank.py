@@ -1179,10 +1179,10 @@ async def _blocked_daily_market_ids_today_and_ahead(
     blocked = _daily_edition_source_market_ids(daily_edition)
 
     ahead_editions = (
-        await db.scalars(
+        await db.execute(
             select(GuessDailyEdition).where(GuessDailyEdition.day_pt >= today_pt)
         )
-    ).all()
+    ).scalars().all()
     for ed in ahead_editions:
         blocked |= _daily_edition_source_market_ids(ed)
         pack = getattr(ed, "pack_json", None)
