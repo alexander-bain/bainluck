@@ -2372,6 +2372,7 @@ actor APIClient {
         var items: [URLQueryItem] = [
             URLQueryItem(name: "page", value: String(max(1, page))),
             URLQueryItem(name: "page_size", value: String(max(1, min(100, pageSize)))),
+            URLQueryItem(name: "typed_names", value: "true"),
         ]
         if let day, !day.isEmpty {
             items.insert(URLQueryItem(name: "day", value: day), at: 0)
