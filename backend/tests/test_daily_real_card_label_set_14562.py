@@ -129,7 +129,19 @@ def _setup_db(*, add_categories_column: bool = True):
     return sync_db, owner, helper_a, helper_b
 
 
+def _install_empty_label_store(monkeypatch):
+    """These SQLite fixtures have no durable PostgreSQL snapshots."""
+    from app.utils.durable_state import EnvelopeRead
+
+    async def missing(*args, **kwargs):
+        return EnvelopeRead("missing", "durable")
+
+    monkeypatch.setattr("app.services.cu_label_inbox.read_snapshot", missing)
+
+
 def _install_auth_and_db(monkeypatch, sync_db: Session, users_by_tok: dict[str, User]):
+    _install_empty_label_store(monkeypatch)
+
     async def _override_db():
         yield _AsyncSessionAdapter(sync_db)
 
@@ -275,6 +287,48 @@ async def test_daily_set_cut_no_repeat_and_hidden_checks(monkeypatch) -> None:
         sync_db.close()
 
 
+def test_practice_scope_covers_both_sides_and_surface_fallback(monkeypatch):
+    from app.utils.unified_labeling import (
+        UNIFIED_LABEL_BATCHES,
+        build_batch_payload,
+        list_batches_payload,
+    )
+
+    def side(category):
+        return {"title": "A harbor forecast", "category": category}
+
+    def example(key, category):
+        return {
+            "item_key": key,
+            "card": {"card_a": side("Weather"), "card_b": side(category)},
+        }
+
+    batch = "label-compare-v1"
+    good = example("both", "Weather")
+    mixed = example("mixed", "Sports")
+    unknown = example("unknown", "")
+    examples = [mixed, good, unknown]
+    spec = dict(UNIFIED_LABEL_BATCHES[batch], examples=examples)
+    monkeypatch.setitem(UNIFIED_LABEL_BATCHES, batch, spec)
+    dynamic = dict(spec, batch_id="label-harbor")
+    del dynamic["examples"]
+
+    for categories, expected in [
+        (["weather"], [good]),
+        (["sports"], []),
+        (["weather", "sports"], [mixed, good]),
+        (None, examples),
+    ]:
+        rows = list_batches_payload(daily_spec=dynamic, allowed_categories=categories)
+        for key, override in [(batch, None), (dynamic["batch_id"], dynamic)]:
+            row = next(r for r in rows if r["batch_id"] == key)
+            detail = build_batch_payload(
+                key, spec_override=override, allowed_categories=categories
+            )
+            assert detail["examples"] == expected
+            assert row["example_count"] == len(expected)
+
+
 @pytest.mark.asyncio
 async def test_owner_category_limit_enforced_across_daily_and_static_batches(
     monkeypatch, caplog
@@ -348,6 +402,20 @@ async def test_owner_category_limit_enforced_across_daily_and_static_batches(
             for item in r_static.json()["items"]:
                 cats = daily_label_set.extract_item_categories(item)
                 assert cats and all(c in {"sports", "entertainment"} for c in cats)
+
+            catalog = await client.get(
+                "/api/admin/ranking/label/batches",
+                headers={"Authorization": "Bearer tok-a"},
+            )
+            assert catalog.status_code == 200
+            options = {row["batch_id"]: row for row in catalog.json()["batches"]}
+            for detail in (daily_data, r_static.json()):
+                examples = detail["examples"]
+                assert options[detail["batch_id"]]["example_count"] == len(examples)
+                for example in examples:
+                    assert daily_label_set.item_matches_allowed_categories(
+                        example, daily_data["allowed_categories"]
+                    )
 
             # Clearing category limit (null) restores full unrestricted mix
             r_clear = await client.put(
@@ -456,3 +524,62 @@ async def test_stale_slate_titled_by_own_day_refused_over_48h_and_db_errors_503(
     finally:
         app.dependency_overrides.clear()
         sync_db.close()
+
+
+def test_call371_thin_daily_discover_set_declares_used_for_and_avoids_12_card_repeats() -> None:
+    """Call 371 item 5 / 10:32 PM: a thin Daily Discover set never repeats a market within 12 cards."""
+    from app.utils.daily_label_set import build_daily_triage_spec, mix_spec_items
+    from app.utils.label_batch_mixing import (
+        extract_item_market_keys,
+        find_market_repeat_conflicts,
+    )
+
+    thin_candidates = [
+        {
+            "item_key": f"futures:{910001 + idx}",
+            "type": "futures",
+            "headline": f"Metro Team {idx} leads fictional bracket at {40 + idx}%",
+            "data": {
+                "id": 910001 + idx,
+                "name": f"Fictional Championship Market {idx}",
+                "llm_sport_category": "sports",
+                "top_outcomes": [
+                    {"name": "Yes", "probability": (40 + idx) / 100.0},
+                    {"name": "No", "probability": (60 - idx) / 100.0},
+                ],
+            },
+        }
+        for idx in range(3)
+    ]
+    thin_slate = {
+        "candidates": thin_candidates,
+        "served_order": [c["item_key"] for c in thin_candidates],
+    }
+
+    spec = build_daily_triage_spec(
+        thin_slate,
+        day_str="2025-01-15",
+        today_str="2025-01-15",
+        grader="user:102",
+        allowed_categories=["sports"],
+        owner_kept_cards=[
+            {
+                "item_key": "futures:910001",
+                "card": {
+                    "title": "Fictional Championship Market 0",
+                    "category": "Sports",
+                    "headline": "Metro Team 0 leads fictional bracket at 40%",
+                    "preview_rows": [{"label": "Yes", "percent": 40}],
+                },
+            }
+        ],
+    )
+    assert spec["used_for"]
+    mixed = mix_spec_items(spec)
+    assert len(mixed) == 7
+    assert find_market_repeat_conflicts(mixed) == []
+    real_keys = set()
+    for it in spec["real_items"]:
+        real_keys.update(extract_item_market_keys(it))
+    for chk in (*spec["planted_items"], *spec["known_clean_items"]):
+        assert not (extract_item_market_keys(chk) & real_keys)

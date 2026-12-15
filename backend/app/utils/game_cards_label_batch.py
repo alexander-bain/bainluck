@@ -27,6 +27,7 @@ from app.utils.daily_label_set import is_placeholder_card_text, item_lacks_card_
 from app.utils.graded_card import rendered_percent as site_rendered_percent
 from app.utils.guess_daily import PT_TZ, _is_draft_edition
 from app.utils.owner_card_ratings import is_owner_rated_statement
+from app.utils.outside_test_set import KEEP_FIX_DROP_CHOICES, KEEP_FIX_DROP_INSTRUCTIONS
 
 BATCH_GAME_CARDS_TRIAGE = "label-game-cards-v1"
 GAME_CARDS_SURFACE = "label_triage"
@@ -36,16 +37,8 @@ GAME_CARDS_BATCH_SHORT_LABEL = "Game cards"
 GAME_CARDS_BATCH_INTRO = (
     "Cards from days that have ended, and stored cards nobody has been dealt. Your answers are what the card writers learn from."
 )
-GAME_CARDS_INSTRUCTIONS: tuple[str, ...] = (
-    "Keep: Good as it is.",
-    "Fix: Good subject, wrong words. Say what to change in the note.",
-    "Drop: Not worth fixing.",
-)
-GAME_CARDS_CHOICES: tuple[dict[str, str], ...] = (
-    {"value": "keep", "label": "Keep", "hint": "Good as it is."},
-    {"value": "fix", "label": "Fix", "hint": "Good subject, wrong words. Say what to change in the note."},
-    {"value": "drop", "label": "Drop", "hint": "Not worth fixing."},
-)
+GAME_CARDS_INSTRUCTIONS: tuple[str, ...] = KEEP_FIX_DROP_INSTRUCTIONS
+GAME_CARDS_CHOICES: tuple[dict[str, str], ...] = KEEP_FIX_DROP_CHOICES
 GAME_CARDS_WHAT_TO_CHECK = (
     "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
 )
@@ -148,9 +141,10 @@ def _game_card_triage_item(
     footer_note: str | None = None,
     source: str = "guess",
     issue_context: str = "",
+    market_ids: Sequence[int] = (),
 ) -> dict[str, Any]:
     headline, title = _card_render_fields(prompt_text, sub_text)
-    return {
+    item: dict[str, Any] = {
         "item_key": _clamp_item_key(item_key),
         "kind": GAME_CARDS_QUESTION_KIND,
         "prompt": "Keep, fix, or drop this game card?",
@@ -169,6 +163,10 @@ def _game_card_triage_item(
             "what_to_check": [GAME_CARDS_WHAT_TO_CHECK],
         },
     }
+    clean_mids = [f"mid:{int(mid)}" for mid in dict.fromkeys(market_ids)]
+    if clean_mids:
+        item["_market_keys"] = clean_mids
+    return item
 
 
 def _safe_int(val: Any) -> int | None:
@@ -321,6 +319,36 @@ def _unended_daily_market_ids(editions: Sequence[GuessDailyEdition], today: date
     return blocked
 
 
+def _daily_card_market_ids(
+    card: Mapping[str, Any],
+    *,
+    provenance_mids: Sequence[int] = (),
+) -> list[int]:
+    """Collect distinct integer market IDs referenced by a Daily card or draft."""
+    mids: list[int] = []
+    seen: set[int] = set()
+
+    def _add(raw: Any) -> None:
+        mid = _safe_int(raw)
+        if mid is not None and mid not in seen:
+            seen.add(mid)
+            mids.append(mid)
+
+    _add(card.get("market_id"))
+    source = card.get("source")
+    if isinstance(source, Mapping):
+        _add(source.get("market_id"))
+    for bucket_key in ("options", "follow_targets"):
+        entries = card.get(bucket_key)
+        if isinstance(entries, Sequence) and not isinstance(entries, (str, bytes)):
+            for entry in entries:
+                if isinstance(entry, Mapping):
+                    _add(entry.get("market_id"))
+    for mid in provenance_mids:
+        _add(mid)
+    return mids
+
+
 def _items_from_ended_daily_editions(
     editions: Sequence[GuessDailyEdition],
     *,
@@ -336,6 +364,14 @@ def _items_from_ended_daily_editions(
         if edition.day_pt >= today:
             continue
         day_iso = edition.day_pt.isoformat()
+        snapshot_mids_by_cid: dict[str, list[int]] = {}
+        for entry in edition.source_snapshot or ():
+            if not isinstance(entry, Mapping) or entry.get("_writer_meta"):
+                continue
+            row_cid = str(entry.get("card_id") or "").strip()
+            row_mid = _safe_int(entry.get("market_id"))
+            if row_cid and row_mid is not None:
+                snapshot_mids_by_cid.setdefault(row_cid, []).append(row_mid)
 
         if not _is_draft_edition(edition) and isinstance(edition.pack_json, Mapping):
             for card in edition.pack_json.get("cards") or ():
@@ -362,6 +398,9 @@ def _items_from_ended_daily_editions(
                     footer_note=_daily_footer_note(card, card_id=cid, is_draft=False),
                     source="guess_daily",
                     issue_context=f"daily_id={cid} day={day_iso}",
+                    market_ids=_daily_card_market_ids(
+                        card, provenance_mids=snapshot_mids_by_cid.get(cid, ())
+                    ),
                 )
                 if cid.startswith("w_"):
                     machine_items.append(item)
@@ -390,6 +429,9 @@ def _items_from_ended_daily_editions(
                 footer_note=_daily_footer_note(draft_card, card_id=cid, is_draft=True),
                 source="guess_daily_draft",
                 issue_context=f"daily_draft_id={cid} day={day_iso}",
+                market_ids=_daily_card_market_ids(
+                    draft_card, provenance_mids=snapshot_mids_by_cid.get(cid, ())
+                ),
             )
             if cid.startswith("w_"):
                 machine_items.append(item)
@@ -575,6 +617,7 @@ def _items_from_rodeo_cards(
             footer_note=footer,
             source=f"guess_rodeo:{card_source}",
             issue_context=f"rodeo_id={card_id}",
+            market_ids=[int(card.market_id)] if card.market_id is not None else (),
         )
         if item_lacks_card_words(item):
             continue
@@ -593,6 +636,7 @@ def build_game_cards_triage_spec(items: Sequence[dict[str, Any]]) -> dict[str, A
         "question_kind": GAME_CARDS_QUESTION_KIND,
         "title": GAME_CARDS_BATCH_TITLE,
         "short_label": GAME_CARDS_BATCH_SHORT_LABEL,
+        "used_for": "Your answers tell us which game cards are ready for players, which need new words, and which to drop.",
         "intro": GAME_CARDS_BATCH_INTRO,
         "instructions": list(GAME_CARDS_INSTRUCTIONS),
         "choices": [dict(c) for c in GAME_CARDS_CHOICES],

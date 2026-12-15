@@ -7,6 +7,7 @@
  */
 
 import { getLeagueDisplay } from "@/lib/sportCategories";
+import { isPlaceholderCardText } from "@/lib/text/noWordsRule";
 
 export type SearchEvalAnswer = "pick" | "nothing_fits" | "unclear";
 
@@ -101,14 +102,37 @@ export const NO_CARDS_FOUND_COPY = "No cards were found for this search.";
 export const REFUSED_CARDS_COPY =
   "Returned cards had no usable titles and were withheld.";
 
-const PLACEHOLDER_ONLY_RE = /^<[^>]+>$/;
-const EMBEDDED_PLACEHOLDER_RE = /<[^\s<>]{1,32}>/;
+const ONLY_INVISIBLE_OR_SPACE_RE = /^[\s\p{C}\p{Z}\u2800\u115F\u1160\u3164\uFFA0]*$/u;
+const QUERY_PLACEHOLDER_RE = /^<[^<>]+>$/;
+const EMBEDDED_QUERY_PLACEHOLDER_RE = /<[^\s<>]{1,32}>/;
 
-/** Call 372: true when a string has no real words (empty, `<...>`, or embedded `<token>`). */
+/**
+ * Call 379 item 2 card-title rule: delegates straight to the shared Call 379 v2
+ * no-words / placeholder rule.
+ */
 export function isBlankOrPlaceholderSearchText(raw?: string | null): boolean {
+  return isPlaceholderCardText(raw);
+}
+
+/**
+ * Call 372 query rule: refuse `<...>` placeholders and strings made solely of
+ * characters that draw nothing (whitespace / zero-width / format chars), while
+ * keeping punctuation-only queries that a person typed (e.g. `...` or `???`).
+ */
+export function isBlankOrUnusableSearchQuery(raw?: string | null): boolean {
   const trimmed = (raw || "").trim();
   if (!trimmed) return true;
-  return PLACEHOLDER_ONLY_RE.test(trimmed) || EMBEDDED_PLACEHOLDER_RE.test(trimmed);
+  if (QUERY_PLACEHOLDER_RE.test(trimmed) || EMBEDDED_QUERY_PLACEHOLDER_RE.test(trimmed)) {
+    return true;
+  }
+  return ONLY_INVISIBLE_OR_SPACE_RE.test(trimmed);
+}
+
+export function formatPartialWithheldCardsCopy(withheldCount: number): string | null {
+  if (withheldCount <= 0) return null;
+  return withheldCount === 1
+    ? "1 returned card had no title and is not shown."
+    : `${withheldCount} returned cards had no titles and are not shown.`;
 }
 
 /** Drop cards with empty or placeholder titles so /grade/search never draws one. */
@@ -131,7 +155,7 @@ export function sanitizeSearchEvalItems(
   const kept: SearchEvalItem[] = [];
   let refusedQueryCount = 0;
   for (const item of items) {
-    if (!item || isBlankOrPlaceholderSearchText(item.query)) {
+    if (!item || isBlankOrUnusableSearchQuery(item.query)) {
       refusedQueryCount += 1;
       continue;
     }

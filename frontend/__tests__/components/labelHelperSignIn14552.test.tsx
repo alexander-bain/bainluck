@@ -115,6 +115,32 @@ describe("#14552 helper sign-in & onboarding on /grade/label", () => {
         known_accuracy: 1,
       }),
     ).toEqual(["You caught 2 of the 2 planted mistakes."]);
+    expect(
+      formatPlainCheckResultLines({
+        planted_seen: 1,
+        planted_caught: 1,
+        catch_rate: 1,
+        known_clean_seen: 1,
+        false_alarms: 0,
+        false_alarm_rate: 0,
+        known_total: 2,
+        known_exact_matches: 2,
+        known_accuracy: 1,
+      }),
+    ).toEqual(["You caught the 1 planted mistake."]);
+    expect(
+      formatPlainCheckResultLines({
+        planted_seen: 3,
+        planted_caught: 2,
+        catch_rate: 2 / 3,
+        known_clean_seen: 0,
+        false_alarms: 0,
+        false_alarm_rate: 0,
+        known_total: 3,
+        known_exact_matches: 2,
+        known_accuracy: 2 / 3,
+      }),
+    ).toEqual(["You caught 2 of the 3 planted mistakes."]);
 
     const gateSrc = fs.readFileSync(
       path.resolve(__dirname, "../../components/admin/LabelAccessGate.tsx"),

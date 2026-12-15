@@ -20,8 +20,7 @@ nonisolated enum ShowdownCopy14973 {
     // MARK: - Setup Phase
     static let cardRuleLine = ShowdownRules14919.cardRuleLine
     static let setupBulletAllTenCards = "All ten cards always play."
-    static let setupBulletPureLuckRandom = "\(ShowdownRules14919.pureLuck) plays too, with a random guess on each card."
-    static let setupBulletGolf = "Every miss goes into your average. The lowest average wins, as in golf."
+    static let setupBulletPureLuckRandom = "\(ShowdownRules14919.pureLuck) plays too: it picks a random whole number from 0 to 100 on every card, and it never sees the answer."
     static func setupBulletPureLuck(_ guess: Int) -> String {
         "\(ShowdownRules14919.pureLuck) plays too, and always says \(guess)%."
     }
@@ -75,6 +74,10 @@ nonisolated enum ShowdownCopy14973 {
     static let columnChance1st = "CHANCE\n1ST"
     static let columnChance2nd = "CHANCE\n2ND"
     static let noAverageYet = "none"
+    static let standingsMissRule = "Smaller miss is better: closest wins each card, and lower total miss breaks ties."
+    static func cardsWonLabel(_ count: Int) -> String {
+        "\(count) won"
+    }
     static func totalMissSubline(_ totalMiss: Int) -> String {
         "miss \(totalMiss)"
     }
@@ -124,7 +127,6 @@ nonisolated enum ShowdownCopy14973 {
         }
         return "\(names) \(verb)"
     }
-    static let finalLowestAverageWins = "The lowest average wins."
     static let playAgainNewCardsButton = "Same players, ten new cards"
     static let playAgainMoreCardsButton = "Same players, ten more cards"
     static let changePlayersButton = "Change players"
