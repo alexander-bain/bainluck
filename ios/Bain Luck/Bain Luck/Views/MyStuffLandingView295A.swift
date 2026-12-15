@@ -67,6 +67,7 @@ struct MyStuffLandingView295A: View {
     var showsDailyLabeling14562: Bool = false
     var dailyLabelingRemainingCount14562: Int = 0
     var dailyLabelingStreak14562: Int = 0
+    var dailyLabelingNextSetLabel14562: String? = nil
 
     @Environment(\.followManager295A) private var followManager
     @EnvironmentObject private var pinManager: PinManager
@@ -142,7 +143,11 @@ struct MyStuffLandingView295A: View {
             pinContent: pinContent,
             signedInItemsForPins14337: signedInItemsForPins14337,
             onRetryPins14337: onRetryPins14337,
-            onRemovePin14337: onRemovePin14337
+            onRemovePin14337: onRemovePin14337,
+            showsDailyLabeling14562: showsDailyLabeling14562,
+            dailyLabelingRemainingCount14562: dailyLabelingRemainingCount14562,
+            dailyLabelingStreak14562: dailyLabelingStreak14562,
+            dailyLabelingNextSetLabel14562: dailyLabelingNextSetLabel14562
         )
     }
 }
@@ -172,6 +177,7 @@ private struct MyStuffLandingBody295A: View {
     var showsDailyLabeling14562: Bool = false
     var dailyLabelingRemainingCount14562: Int = 0
     var dailyLabelingStreak14562: Int = 0
+    var dailyLabelingNextSetLabel14562: String? = nil
 
     @AppStorage(FirstRunStorageKeys212A.earnedSignInDismissedKey) private var earnedSignInDismissed = false
     @State private var measuredWidth: CGFloat = 0
@@ -480,7 +486,8 @@ private struct MyStuffLandingBody295A: View {
                         TodayLabelingRow14562(
                             remainingCount: dailyLabelingRemainingCount14562,
                             dailyStreak: dailyLabelingStreak14562,
-                            surfaceStyle: .card
+                            surfaceStyle: .card,
+                            nextSetLabel: dailyLabelingNextSetLabel14562
                         )
                     }
                     .frame(maxWidth: MyStuffLandingLayout13770.singleColumnMaxWidth)
