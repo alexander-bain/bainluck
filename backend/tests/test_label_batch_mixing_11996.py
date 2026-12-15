@@ -732,3 +732,30 @@ def test_call372_all_batches_never_emit_empty_or_placeholder_cards() -> None:
     assert "discover:real-1" in {it["item_key"] for it in daily_items}
     for item in daily_items:
         _assert_item_has_words(daily_spec["batch_id"], item)
+
+
+def test_call372_drops_zero_width_punctuation_multi_token_and_empty_examples() -> None:
+    """Checker walk follow-up: U+200B, punctuation-only, stacked tokens, and empty examples drop."""
+    from app.utils.unified_labeling import build_batch_payload, is_placeholder_card_text
+
+    for bad in ("\u200b", "\u200b \u200c\ufeff", "...", "— ?!", "<empty> <skipped>", "<tbd> / <na>"):
+        assert is_placeholder_card_text(bad), f"expected placeholder refusal for {bad!r}"
+    for good in ("Harbor Falcons win 2026 Cup", "Will <team> reach the finals?", "Game 7", "Élan"):
+        assert not is_placeholder_card_text(good), f"expected real card kept for {good!r}"
+
+    base_spec = dict(UNIFIED_LABEL_BATCHES["label-triage-v1"])
+    base_spec["planted_items"] = []
+    base_spec["known_clean_items"] = []
+    base_spec["real_items"] = [
+        {"item_key": "zwsp", "card": {"title": "\u200b", "headline": "", "category": "Sports"}},
+        {"item_key": "punct", "card": {"title": "...", "headline": "?!", "category": "Sports"}},
+        {"item_key": "stacked", "card": {"title": "<empty> <skipped>", "headline": None, "category": "Sports"}},
+        {"item_key": "real", "card": {"title": "Metro FC makes the playoff", "headline": None, "category": "Sports"}},
+    ]
+    base_spec["examples"] = [
+        {"item_key": "ex-bad", "card": {"title": "\u200b", "headline": "...", "category": "Sports"}},
+        {"item_key": "ex-good", "card": {"title": "Northside transit opens on time", "headline": None, "category": "Politics"}},
+    ]
+    payload = build_batch_payload("label-triage-v1", spec_override=base_spec)
+    assert [it["item_key"] for it in payload["items"]] == ["real"]
+    assert [ex["item_key"] for ex in payload["examples"]] == ["ex-good"]
