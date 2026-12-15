@@ -477,7 +477,7 @@ struct DailyLabelingView14562: View {
                                 .foregroundStyle(DS.textSecondaryReadable)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                        ForEach(detail.examples.prefix(3)) { ex in
+                        ForEach(detail.examples) { ex in
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack(spacing: 6) {
                                     Text(ex.correctAnswer.uppercased())
