@@ -99,6 +99,7 @@ export interface UnifiedBatchSummaryOption {
   title: string;
   short_label: string;
   intro: string;
+  used_for?: string | null;
   example_count: number;
   total_items: number;
   completed_count: number;
@@ -148,6 +149,7 @@ export interface UnifiedBatchDetailResponse {
   title: string;
   short_label: string;
   intro: string;
+  used_for?: string | null;
   instructions: string[];
   choices: LabelChoiceSpec[];
   examples: UnifiedLabelExample[];
@@ -195,6 +197,7 @@ export interface UnifiedLabelSummaryResponse {
   surface: string;
   question_kind: QuestionKind;
   title: string;
+  used_for?: string | null;
   total_items: number;
   grader: string | null;
   grader_expert: boolean;
@@ -207,6 +210,7 @@ export interface UnifiedLabelSummaryResponse {
   check_performance: CheckPerformance;
   check_score?: CheckScoreSummary;
   daily_streak?: number;
+  flagged_resolved_message?: string | null;
   helper_rows_kept_apart: boolean;
   labelers?: LabelerSummaryRow[];
   expert_labeler_count: number;
@@ -305,6 +309,12 @@ export interface OwnerLabelResultsResponse {
 
 export const GRADER_NAME_STORAGE_KEY = "bainluck_unified_label_grader";
 export const EXAMPLES_DONE_STORAGE_KEY = "bainluck_unified_label_examples_done";
+export const GUIDE_SEEN_STORAGE_KEY = "bainluck_unified_label_guide_seen";
+
+export function guideSeenStorageKey(batchId: string, graderName: string): string {
+  const norm = normalizeLabelerName(graderName).toLowerCase() || "default";
+  return `${batchId}::${norm}`;
+}
 
 export function normalizeLabelerName(raw: string): string {
   return normalizeGraderName(raw);
@@ -413,6 +423,27 @@ export function markExamplesCompleted(batchId: string): void {
     localStorage.setItem(EXAMPLES_DONE_STORAGE_KEY, JSON.stringify(current));
   } catch {
     // localStorage unavailable: helper can still complete worked examples cleanly
+  }
+}
+
+export function readSeenGuideMap(): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem(GUIDE_SEEN_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return typeof parsed === "object" && parsed !== null ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function markGuideSeen(batchId: string, graderName: string): void {
+  try {
+    const current = readSeenGuideMap();
+    current[guideSeenStorageKey(batchId, graderName)] = true;
+    localStorage.setItem(GUIDE_SEEN_STORAGE_KEY, JSON.stringify(current));
+  } catch {
+    // localStorage unavailable
   }
 }
 
