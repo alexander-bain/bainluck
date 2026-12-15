@@ -223,7 +223,7 @@ function Review({ review, helper = false }: { review: ReviewSummary; helper?: bo
               </li>
             ))}
           </ul>
-        ) : <p className="mt-1 text-xs text-text-secondary-strong">No changes to report yet.</p>}
+        ) : <p className="mt-1 text-xs text-text-secondary-strong">No changes to report from assigned reviews yet.</p>}
       </div>
       {!helper && <OfflineTests counts={review.trial_counts} />}
       <div className="border-t border-surface-border pt-3">
@@ -391,6 +391,28 @@ export default function LabelProgress({ expanded = false }: { expanded?: boolean
     read(controller.signal).then(finish, () => finish(null));
     return () => controller.abort();
   }, [eligible, read, revision]);
+
+  // A payment can be recorded on another device while a helper is away.
+  // Refresh on return without interrupting an owner's settings or confirmation.
+  useEffect(() => {
+    if (!eligible || owner) return;
+    let away = document.visibilityState === "hidden";
+    const leave = () => { away = true; };
+    const resume = () => {
+      if (document.visibilityState === "hidden") return leave();
+      if (!away) return;
+      away = false;
+      setRevision((value) => value + 1);
+    };
+    document.addEventListener("visibilitychange", resume);
+    window.addEventListener("pagehide", leave);
+    window.addEventListener("pageshow", resume);
+    return () => {
+      document.removeEventListener("visibilitychange", resume);
+      window.removeEventListener("pagehide", leave);
+      window.removeEventListener("pageshow", resume);
+    };
+  }, [eligible, owner]);
 
   if (!eligible) return null;
   const current = result?.read === read && result.revision === revision ? result.data : undefined;
