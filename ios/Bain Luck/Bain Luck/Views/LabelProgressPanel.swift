@@ -10,6 +10,8 @@ final class LabelProgressModel: ObservableObject {
     @Published private(set) var loading = false
     @Published private(set) var recording = false
     @Published private(set) var message: String?
+    // Only changed values live here, never in a list row or on disk.
+    @Published private var edit: LabelTermsRequest?
     private var request = 0
     private let owner: Bool
     private let session = DailyLabelingStore14562.shared.sessionGeneration
@@ -65,6 +67,10 @@ final class LabelProgressModel: ObservableObject {
                 throw URLError(.cannotParseResponse)
             }
             data = LabelReviewProgress(personal: response.personalOnly.personal, helpers: helpers)
+            if let edit, helpers.filter({ $0.termsEditor?.revision == edit.revision }).count != 1 {
+                self.edit = nil
+                message = "The settings changed or are unavailable. Your edits were not saved."
+            }
         } catch {
             guard activeSession, current == request else { return }
             data = nil
@@ -79,17 +85,39 @@ final class LabelProgressModel: ObservableObject {
         return offer
     }
 
+    var hasEdits: Bool { activeSession && edit != nil }
+
+    func edits(for row: Receipt) -> LabelTermsValues? {
+        guard let edit, terms(for: row)?.revision == edit.revision else { return nil }
+        return edit.values
+    }
+
+    func canEdit(_ row: Receipt) -> Bool {
+        guard !loading, !recording, let offer = terms(for: row) else { return false }
+        return edit == nil || edit?.revision == offer.revision
+    }
+
+    func updateTerms(_ values: LabelTermsValues, for row: Receipt) {
+        guard canEdit(row), let offer = row.termsEditor, let revision = offer.revision else { return }
+        edit = values == (offer.values ?? LabelTermsValues()) ? nil : .init(revision: revision, values: values)
+    }
+
+    func discardEdits() { edit = nil }
+
     func saveTerms(_ values: LabelTermsValues, for row: Receipt) async {
-        guard !loading, !recording, let offer = terms(for: row), let revision = offer.revision,
+        guard canEdit(row), edit == nil || edit?.values == values,
+              let offer = row.termsEditor, let revision = offer.revision,
               values.validationMessage == nil, values != offer.values else { return }
         recording = true
         message = nil
         let notice: String
         do {
             let result = try await saveDraft(.init(revision: revision, values: values))
+            if result.status == "ok" { discardEdits() }
             notice = result.status == "ok" ? "Draft saved. Earnings are unchanged." :
                 "Could not confirm the draft. Review the latest settings."
         } catch APIError.httpError(statusCode: 409, _) {
+            discardEdits()
             notice = "These settings changed. Review the latest draft before editing."
         } catch {
             notice = "Could not confirm the draft. Review the latest settings."
@@ -103,7 +131,7 @@ final class LabelProgressModel: ObservableObject {
     }
 
     func canRecord(_ row: Receipt) -> Bool {
-        guard activeSession, owner, !loading, !recording, let id = row.settlementId, !id.isEmpty,
+        guard activeSession, owner, !loading, !recording, edit == nil, let id = row.settlementId, !id.isEmpty,
               let due = row.earnings?.unpaid, due.cents > 0 else { return false }
         return data?.helpers.contains(row) == true
     }
@@ -205,6 +233,7 @@ struct LabelProgressPanel: View {
         }
         .sheet(isPresented: $expanded, onDismiss: {
             trackedPresentation = false
+            model.discardEdits()
             if local { model.dismissLocalProgress() }
         }) {
             LabelProgressDetails(owner: owner, local: local, model: model)
@@ -237,6 +266,10 @@ private struct LabelProgressDetails: View {
                 if let message = model.message {
                     Section {
                         Text(message).font(.subheadline)
+                        if model.data == nil && model.hasEdits {
+                            Text("Refresh to resume your edits or discard them to close.")
+                            Button("Discard changes", role: .destructive) { model.discardEdits() }
+                        }
                         Button("Refresh progress") { Task { await model.refresh() } }
                             .disabled(model.loading || model.recording)
                     }
@@ -275,7 +308,7 @@ private struct LabelProgressDetails: View {
             .navigationTitle(local ? "Local progress" : "Your progress")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }.disabled(model.recording)
+                    Button("Done") { dismiss() }.disabled(model.recording || model.hasEdits)
                 }
                 #if os(iOS)
                 if owner, !local {
@@ -305,7 +338,7 @@ private struct LabelProgressDetails: View {
             }
         }
         .privacySensitive()
-        .interactiveDismissDisabled(model.recording)
+        .interactiveDismissDisabled(model.recording || model.hasEdits)
         .onChange(of: phase) { _, state in if state != .active { confirming = nil } }
         .overlay { if phase != .active { Color.pageBackground.ignoresSafeArea() } }
     }
@@ -409,7 +442,13 @@ private struct LabelProgressDetails: View {
 
     @ViewBuilder
     private func helper(_ row: Summary) -> some View {
+        let changed = model.edits(for: row) != nil
         Section(row.label) {
+            if model.hasEdits && (row.termsEditor?.revision != nil || row.settlementId != nil) {
+                Text(changed ? "Save or discard these changes before closing or recording a payment." :
+                     "Save or discard your edits in the other account first.")
+                    .font(.subheadline).foregroundStyle(DS.textSecondaryReadable)
+            }
             if let earnings = row.earnings {
                 amounts(earnings)
                 if row.settlementId != nil && earnings.unpaid.cents > 0 {
@@ -420,11 +459,16 @@ private struct LabelProgressDetails: View {
                 Text("Earnings are unavailable.")
             }
             if owner, !local, let offer = model.terms(for: row), let revision = offer.revision {
-                LabelTermsForm(offer: offer) { values in
-                    Task { await model.saveTerms(values, for: row) }
+                LabelTermsForm(draft: Binding(
+                    get: { model.edits(for: row) ?? offer.values ?? LabelTermsValues() },
+                    set: { model.updateTerms($0, for: row) }
+                ), changed: changed, discard: model.discardEdits) {
+                    Task {
+                        if let values = model.edits(for: row) { await model.saveTerms(values, for: row) }
+                    }
                 }
                 .id(revision)
-                .disabled(model.recording || model.loading)
+                .disabled(!model.canEdit(row))
             }
             Text("Checks in assigned reviews").font(.subheadline.weight(.semibold))
             scores(row)
@@ -435,17 +479,12 @@ private struct LabelProgressDetails: View {
 
 /// The form belongs to one helper and one revision. It never edits a balance.
 private struct LabelTermsForm: View {
-    let offer: LabelTermsOffer
-    let save: (LabelTermsValues) -> Void
-    @State private var draft: LabelTermsValues
+    @Binding var draft: LabelTermsValues
+    let changed: Bool
+    let discard: () -> Void
+    let save: () -> Void
     @State private var expanded = false
     @FocusState private var editing: Bool
-
-    init(offer: LabelTermsOffer, save: @escaping (LabelTermsValues) -> Void) {
-        self.offer = offer
-        self.save = save
-        _draft = State(initialValue: offer.values ?? LabelTermsValues())
-    }
 
     var body: some View {
         DisclosureGroup("Private pay settings", isExpanded: $expanded) {
@@ -461,16 +500,19 @@ private struct LabelTermsForm: View {
             }
             Button("Save draft") {
                 editing = false
-                save(draft)
+                save()
             }
-            .disabled(draft.validationMessage != nil || draft == offer.values)
+            .disabled(draft.validationMessage != nil || !changed)
+            if changed {
+                Button("Discard changes", role: .destructive) {
+                    editing = false
+                    discard()
+                }
+            }
         }
         .privacySensitive()
         .onChange(of: expanded) { _, open in
-            if !open {
-                editing = false
-                draft = offer.values ?? LabelTermsValues()
-            }
+            if !open { editing = false }
         }
     }
 

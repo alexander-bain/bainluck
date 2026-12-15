@@ -94,6 +94,91 @@ final class LabelReviewInboxTests: XCTestCase {
         await owner.saveTerms(draft, for: row)
     }
 
+    func testOnlyChangedSettingsBlockOtherEditsAndAllPaymentsUntilDiscardOrSave() async throws {
+        var first = try progress(receipt: revision()).helpers[0]
+        var other = try progress(receipt: revision()).helpers[0]
+        first.termsEditor = try offer(revision: revision())
+        other.termsEditor = try offer(revision: revision())
+        let report = LabelReviewProgress(personal: try progress().personal, helpers: [first, other])
+        var receipts = [String]()
+        var revisions = [String]()
+        let owner = LabelProgressModel(owner: true, read: { report }, record: { request in
+            receipts.append(request.settlementId)
+            return .init(status: "ok")
+        }, saveDraft: { request in
+            revisions.append(request.revision)
+            return .init(status: "ok")
+        })
+        await owner.refresh()
+        let original = LabelTermsValues()
+        owner.updateTerms(original, for: first)
+        XCTAssertTrue(owner.canRecord(other))
+        XCTAssertTrue(owner.canEdit(other))
+        let values = generatedValues()
+        var partial = values
+        partial.dailyCap = ""
+        owner.updateTerms(partial, for: first)
+        XCTAssertTrue(owner.hasEdits)
+        XCTAssertTrue(owner.canEdit(first))
+        XCTAssertFalse(owner.canEdit(other))
+        XCTAssertFalse(owner.canRecord(first))
+        XCTAssertFalse(owner.canRecord(other))
+        owner.updateTerms(values, for: other)
+        await owner.saveTerms(values, for: other)
+        await owner.recordPaid(other)
+        XCTAssertTrue(receipts.isEmpty && revisions.isEmpty)
+        XCTAssertTrue(owner.edits(for: first) == partial)
+        XCTAssertNil(owner.edits(for: other))
+        owner.updateTerms(original, for: first)
+        XCTAssertFalse(owner.hasEdits)
+        owner.updateTerms(values, for: first)
+        owner.discardEdits()
+        XCTAssertNil(owner.edits(for: first))
+        XCTAssertTrue(owner.canRecord(other))
+        await owner.recordPaid(other)
+        XCTAssertTrue(receipts.count == 1 && receipts.first == other.settlementId)
+        owner.updateTerms(values, for: other)
+        await owner.saveTerms(values, for: other)
+        XCTAssertTrue(revisions.count == 1 && revisions.first == other.termsEditor?.revision)
+        XCTAssertFalse(owner.hasEdits)
+        XCTAssertTrue(owner.canEdit(first))
+    }
+
+    func testInMemoryEditFollowsItsRevisionThroughRefreshButNeverAnotherOfferOrSession() async throws {
+        let original = try termsReport(revision: revision())
+        let first = original.helpers[0]
+        let other = try termsReport(revision: revision()).helpers[0]
+        var next = original
+        var offline = false
+        let owner = LabelProgressModel(owner: true, read: {
+            if offline { throw URLError(.notConnectedToInternet) }
+            return next
+        })
+        await owner.refresh()
+        let values = generatedValues()
+        owner.updateTerms(values, for: first)
+        offline = true
+        await owner.refresh()
+        XCTAssertNil(owner.data)
+        XCTAssertNil(owner.edits(for: first))
+        offline = false
+        next = .init(personal: original.personal, helpers: [other, first])
+        await owner.refresh()
+        XCTAssertTrue(owner.edits(for: first) == values)
+        XCTAssertNil(owner.edits(for: other))
+        next = .init(personal: original.personal, helpers: [other])
+        await owner.refresh()
+        XCTAssertFalse(owner.hasEdits)
+        XCTAssertTrue(owner.message?.contains("not saved") == true)
+        XCTAssertNil(owner.edits(for: other))
+        owner.updateTerms(values, for: other)
+        XCTAssertTrue(owner.hasEdits)
+        DailyLabelingStore14562.shared.reset()
+        XCTAssertFalse(owner.hasEdits)
+        XCTAssertNil(owner.edits(for: other))
+        XCTAssertFalse(owner.canEdit(other))
+    }
+
     func testTermsRejectMalformedOffersAndValidateExactDecimals() throws {
         let token = revision()
         for invalid in ["", String(token.dropLast()), token + token, String(repeating: "F", count: token.count)] {
@@ -167,7 +252,9 @@ final class LabelReviewInboxTests: XCTestCase {
             throw APIError.httpError(statusCode: 409, body: draft.rate)
         })
         await owner.refresh()
+        owner.updateTerms(draft, for: original.helpers[0])
         await owner.saveTerms(draft, for: original.helpers[0])
+        XCTAssertFalse(owner.hasEdits)
         XCTAssertNil(owner.terms(for: original.helpers[0]))
         XCTAssertNotNil(owner.terms(for: updated.helpers[0]))
         XCTAssertTrue(owner.message?.contains("changed") == true)
