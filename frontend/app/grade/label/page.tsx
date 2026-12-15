@@ -10,7 +10,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
-import UnifiedLabelCard from "@/components/admin/UnifiedLabelCard";
+import UnifiedLabelCard, { formatLabelCardEyebrowDate } from "@/components/admin/UnifiedLabelCard";
 import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
 import { setDiscoverLearningGate } from "@/lib/discoverInteractions";
 import { handleGradeDeckReadError, saveWithOneRetry } from "@/lib/ranking/gradeSession";
@@ -496,7 +496,9 @@ function UnifiedLabelSession() {
           }`}
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="text-sm font-semibold text-text-primary">{b.title}</span>
+            <span className="text-sm font-semibold text-text-primary">
+              {formatLabelCardEyebrowDate(b.title)}
+            </span>
             <span className="shrink-0 whitespace-nowrap rounded bg-surface-card px-2 py-0.5 text-xs font-medium text-text-secondary-strong border border-surface-border">
               {progressBadge}
             </span>
@@ -751,8 +753,10 @@ function UnifiedLabelSession() {
         </div>
 
         <div className="mb-3 rounded-lg border border-surface-border bg-surface-card px-3 py-2 text-xs text-text-secondary-strong">
-          <span className="font-semibold text-text-primary">{batchDetail.title}:</span>{" "}
-          {batchDetail.intro}
+          <span className="font-semibold text-text-primary">
+            {formatLabelCardEyebrowDate(batchDetail.title)}:
+          </span>{" "}
+          {formatLabelCardEyebrowDate(batchDetail.intro)}
         </div>
 
         <UnifiedLabelCard kind={ex.kind} prompt={ex.prompt} card={ex.card} />
