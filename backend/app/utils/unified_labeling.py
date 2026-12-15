@@ -1297,7 +1297,8 @@ if _RODEO_H2H_ITEMS:
         ],
         "custom_mixer": "sequential",
         "skip_category_filter": True,
-        "examples": list(_TRIAGE_EXAMPLES),
+        # Call 369: owner-graded Rodeo batches carry no practice step.
+        "examples": [],
         "real_items": _RODEO_H2H_ITEMS,
         "planted_items": [],
         "known_clean_items": [],
@@ -1329,10 +1330,26 @@ def get_mixed_batch_items(
     return mix_spec_items(spec, seed_override=f"506a:{batch_id}")
 
 
+def _is_rodeo_card_batch(spec: Mapping[str, Any]) -> bool:
+    """Return True for owner-graded Rodeo batches (Call 369: no practice step)."""
+    if "rodeo" in str(spec.get("batch_id") or "").lower():
+        return True
+    for item in spec.get("real_items") or ():
+        if not isinstance(item, Mapping):
+            continue
+        if str(item.get("item_key") or "").startswith("rh2h-"):
+            return True
+        card = item.get("card")
+        if isinstance(card, Mapping) and str(card.get("category") or "").startswith("Rodeo"):
+            return True
+    return False
+
+
 def _batch_examples(spec: Mapping[str, Any]) -> list[dict[str, Any]]:
-    examples = spec.get("examples")
-    if examples:
-        return list(examples)
+    if _is_rodeo_card_batch(spec):
+        return []
+    if "examples" in spec and spec["examples"] is not None:
+        return list(spec["examples"])
     surface = str(spec.get("surface") or "")
     for static_spec in UNIFIED_LABEL_BATCHES.values():
         if static_spec.get("surface") == surface and static_spec.get("examples"):
