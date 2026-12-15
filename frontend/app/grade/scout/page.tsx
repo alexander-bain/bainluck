@@ -9,7 +9,9 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
-import ContainerGradeAnswerPanel from "@/components/ranking/ContainerGradeAnswerPanel";
+import ContainerGradeAnswerPanel, {
+  useScrollTopOnCardChange,
+} from "@/components/ranking/ContainerGradeAnswerPanel";
 import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
 import { setDiscoverLearningGate } from "@/lib/discoverInteractions";
@@ -77,6 +79,7 @@ function ScoutDeckSession() {
   } | null>(null);
   const [deck, setDeck] = useState<ScoutMorningDeckResponse | null>(null);
   const [index, setIndex] = useState(0);
+  useScrollTopOnCardChange(index);
   const [grades, setGrades] = useState<Record<string, ContainerGradeEntry>>({});
   const [noteInput, setNoteInput] = useState("");
   const [saving, setSaving] = useState(false);

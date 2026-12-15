@@ -9,7 +9,9 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
-import ContainerGradeAnswerPanel from "@/components/ranking/ContainerGradeAnswerPanel";
+import ContainerGradeAnswerPanel, {
+  useScrollTopOnCardChange,
+} from "@/components/ranking/ContainerGradeAnswerPanel";
 import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import setsV2DeckRaw from "@/data/fun_scout_blind_40_deck_v2_2026_11_23.json";
 import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
@@ -86,6 +88,7 @@ function SetsV2DeckSession() {
   const cards = SETS_V2_DECK.cards;
 
   const [index, setIndex] = useState(0);
+  useScrollTopOnCardChange(index);
   const [grades, setGrades] = useState<Record<string, ContainerGradeEntry>>({});
   const [noteInput, setNoteInput] = useState("");
   const [saving, setSaving] = useState(false);

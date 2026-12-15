@@ -267,4 +267,180 @@ describe("Call 377 item 6 choice descriptions", () => {
       view.unmount();
     }
   });
+
+  test("Containers, Containers v2, Sets v2, and Scout scroll to top on answer, Next, and Prev", async () => {
+    let scrollYValue = 0;
+    Object.defineProperty(window, "scrollY", {
+      configurable: true,
+      get: () => scrollYValue,
+      set: (val: number) => {
+        scrollYValue = val;
+      },
+    });
+    const scrollToSpy = jest.fn((xOrOpts?: number | ScrollToOptions, y?: number) => {
+      if (typeof xOrOpts === "object" && xOrOpts !== null) {
+        scrollYValue = xOrOpts.top ?? 0;
+      } else {
+        scrollYValue = typeof y === "number" ? y : 0;
+      }
+    });
+    window.scrollTo = scrollToSpy as unknown as typeof window.scrollTo;
+
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/containers/preview/kit-pages")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            status: "ready",
+            deck_id: "kit-v2-test",
+            snapshot_at: new Date().toISOString(),
+            coverage_partial: false,
+            pages: [
+              {
+                kit_page_version: 1,
+                state: "preview",
+                slug: "meadowlark-cup",
+                family_fingerprint: "ffp-1",
+                page_fingerprint: "pfp-1",
+                title: "Meadowlark Cup",
+                subtitle: "League leaders",
+                kicker: "CHAMPIONSHIP",
+                variants: ["hero"],
+                sections: [],
+              },
+              {
+                kit_page_version: 1,
+                state: "preview",
+                slug: "oakridge-classic",
+                family_fingerprint: "ffp-2",
+                page_fingerprint: "pfp-2",
+                title: "Oakridge Classic",
+                subtitle: "Standings",
+                kicker: "CHAMPIONSHIP",
+                variants: ["hero"],
+                sections: [],
+              },
+            ],
+          }),
+        } as Response;
+      }
+      if (url.includes("/api/admin/ranking/scout-deck")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            status: "ready",
+            deck_date: new Date().toISOString().slice(0, 10),
+            staged_count: 1,
+            decoy_count: 1,
+            total_count: 2,
+            sealed_key_sha256: "sealed-sha",
+            message: null,
+            items: [
+              {
+                item_id: "scout-1",
+                title: "Meadowlark Cup Semifinals",
+                kicker: "WEEKLY",
+                category: "Sports",
+                summary: "Preview summary",
+                look: "bars",
+                member_count: 1,
+                members: [
+                  {
+                    title: "Owls win",
+                    leading_outcome: "Yes",
+                    probability: 0.61,
+                    change_24h: 0.02,
+                    image_url: null,
+                  },
+                ],
+              },
+              {
+                item_id: "scout-2",
+                title: "Oakridge Hawks Outlook",
+                kicker: "WEEKLY",
+                category: "Sports",
+                summary: "Preview summary 2",
+                look: "bars",
+                member_count: 1,
+                members: [
+                  {
+                    title: "Hawks advance",
+                    leading_outcome: "Yes",
+                    probability: 0.54,
+                    change_24h: 0.01,
+                    image_url: null,
+                  },
+                ],
+              },
+            ],
+          }),
+        } as Response;
+      }
+      if (url.includes("/api/admin/ranking-judgments")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ judgments: [], count: 0 }),
+        } as Response;
+      }
+      return { ok: true, status: 200, json: async () => ({}) } as Response;
+    }) as unknown as typeof fetch;
+
+    const pages: Array<[React.ComponentType, string, string]> = [
+      [GradeContainersDeckPage, "Next →", "← Prev"],
+      [GradeContainersV2Page, "Next →", "← Previous"],
+      [GradeSetsV2Page, "Next →", "← Prev"],
+      [GradeScoutPage, "Next →", "← Prev"],
+    ];
+
+    for (const [Comp, nextLabel, prevLabel] of pages) {
+      scrollToSpy.mockClear();
+      scrollYValue = 0;
+      const view = renderComponent(React.createElement(Comp));
+      await view.render();
+
+      scrollYValue = 2700;
+      const nextBtn = Array.from(view.container.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes(nextLabel),
+      ) as HTMLButtonElement;
+      expect(nextBtn).toBeTruthy();
+      await act(async () => {
+        nextBtn.click();
+      });
+      await flushEffects();
+      expect(scrollToSpy).toHaveBeenCalledWith(0, 0);
+      expect(window.scrollY).toBe(0);
+
+      scrollToSpy.mockClear();
+      scrollYValue = 2700;
+      const prevBtn = Array.from(view.container.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes(prevLabel),
+      ) as HTMLButtonElement;
+      expect(prevBtn).toBeTruthy();
+      await act(async () => {
+        prevBtn.click();
+      });
+      await flushEffects();
+      expect(scrollToSpy).toHaveBeenCalledWith(0, 0);
+      expect(window.scrollY).toBe(0);
+
+      scrollToSpy.mockClear();
+      scrollYValue = 2700;
+      const keepBtn = Array.from(view.container.querySelectorAll("button")).find((b) =>
+        Array.from(b.querySelectorAll("span")).some((s) => s.textContent?.trim() === "Keep"),
+      ) as HTMLButtonElement;
+      expect(keepBtn).toBeTruthy();
+      await act(async () => {
+        keepBtn.click();
+      });
+      await flushEffects();
+      expect(scrollToSpy).toHaveBeenCalledWith(0, 0);
+      expect(window.scrollY).toBe(0);
+
+      view.unmount();
+    }
+  });
 });

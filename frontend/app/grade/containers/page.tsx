@@ -10,7 +10,9 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
-import ContainerGradeAnswerPanel from "@/components/ranking/ContainerGradeAnswerPanel";
+import ContainerGradeAnswerPanel, {
+  useScrollTopOnCardChange,
+} from "@/components/ranking/ContainerGradeAnswerPanel";
 import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import containersDeckRaw from "@/data/containers_blind_20_deck_2026_11_23.json";
 import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
@@ -61,6 +63,7 @@ function ContainersDeckSession() {
   const items = CONTAINERS_DECK.items;
 
   const [index, setIndex] = useState(0);
+  useScrollTopOnCardChange(index);
   const [grades, setGrades] = useState<Record<string, ContainerGradeEntry>>({});
   const [noteInput, setNoteInput] = useState("");
   const [saving, setSaving] = useState(false);

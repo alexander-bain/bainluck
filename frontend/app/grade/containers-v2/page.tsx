@@ -8,7 +8,9 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import ContainerGradeAnswerPanel from "@/components/ranking/ContainerGradeAnswerPanel";
+import ContainerGradeAnswerPanel, {
+  useScrollTopOnCardChange,
+} from "@/components/ranking/ContainerGradeAnswerPanel";
 import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import {
   KitContainerPageView,
@@ -60,6 +62,7 @@ function ContainersV2Session() {
   const [coveragePartial, setCoveragePartial] = useState(false);
   const [loading, setLoading] = useState(true);
   const [index, setIndex] = useState(0);
+  useScrollTopOnCardChange(index);
   const [surfaceScheme, setSurfaceScheme] = useState<"light" | "dark">("light");
   const [grades, setGrades] = useState<Record<string, ContainerGradeEntry>>({});
   const [noteInput, setNoteInput] = useState("");

@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useRef } from "react";
 import {
   CONTAINER_GRADE_LINES,
   CONTAINER_GRADE_OPTIONS,
@@ -105,4 +105,18 @@ export default function ContainerGradeAnswerPanel({
       {errorMsg && <div className="text-xs font-medium text-accent-danger">{errorMsg}</div>}
     </section>
   );
+}
+
+/**
+ * Scroll the window to the top whenever the graded card index changes via answer, Prev, Next, or jump.
+ */
+export function useScrollTopOnCardChange(index: number) {
+  const prevIndexRef = useRef(index);
+  useEffect(() => {
+    if (prevIndexRef.current === index) return;
+    prevIndexRef.current = index;
+    if (typeof window !== "undefined") {
+      window.scrollTo(0, 0);
+    }
+  }, [index]);
 }
