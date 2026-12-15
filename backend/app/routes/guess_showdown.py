@@ -26,6 +26,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import GuessShowdownRound, GuessShowdownSeat
+from app.routes.admin_utils import admin_account_identity
 from app.services.database import get_db, get_db_rw
 from app.utils.guess_daily import validate_nickname
 from app.utils.guess_rodeo_bank import (
@@ -870,7 +871,7 @@ async def sweep_expired_showdown_rounds(
     return {"deleted_showdown_rounds": int(deleted.rowcount or len(id_list))}
 
 
-@router.get("/admin/finished-rounds")
+@router.get("/admin/finished-rounds", dependencies=[Depends(admin_account_identity)])
 async def get_finished_showdown_rounds_stats(
     request: Request,
     limit: int = 500,
