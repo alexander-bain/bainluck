@@ -647,8 +647,19 @@ struct EventCardView: View {
         return ScheduledCardProjectedFinal12616.card(event)
     }
 
+    private var isPendingScheduledProjection12616: Bool {
+        guard isScheduled, !isSuspended else { return false }
+        return ScheduledCardProjectedFinal12616.isPendingBeforeKickoff(
+            status: event.status,
+            commenceTime: event.commenceTime?.asDate,
+            sportKey: event.sport,
+            odds: event.currentOdds,
+            hasAdmittedProjection: scheduledProjection12616 != nil
+        )
+    }
+
     private var showsScheduledInlineProjectionColumn12616: Bool {
-        guard scheduledProjection12616 != nil, !dynamicTypeSize.isAccessibilitySize else {
+        guard (scheduledProjection12616 != nil || isPendingScheduledProjection12616), !dynamicTypeSize.isAccessibilitySize else {
             return false
         }
         let rowW = measuredCardWidth > 0 ? measuredCardWidth : 318
@@ -934,6 +945,9 @@ struct EventCardView: View {
         let medSamples: [String] = {
             if isScheduled, let pair = scheduledProjection12616 {
                 return ["\(pair.away)", "\(pair.home)"]
+            }
+            if isScheduled, isPendingScheduledProjection12616 {
+                return ["999", "999"]
             }
             if isFinished {
                 return [
@@ -1625,6 +1639,18 @@ struct EventCardView: View {
                     .foregroundStyle(DS.textSecondaryReadable)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
+            } else if isPendingScheduledProjection12616 {
+                Text(absentProbabilityMarker)
+                    .font(HeadlineStyleTable199.secondNumbers(
+                        .card,
+                        prominent: false,
+                        scaledSize: usesAccessibilityGrowth466A ? axLayout466A.scoreFontSize : min(compactScoreSize, 20),
+                        uncapped: usesAccessibilityGrowth466A
+                    ))
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .accessibilityLabel("No projected final yet")
             }
         } else if isFinished {
             settledMediumOddsLabel(for: side)

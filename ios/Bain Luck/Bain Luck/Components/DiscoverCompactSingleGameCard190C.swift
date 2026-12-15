@@ -413,6 +413,12 @@ struct DiscoverCompactSingleGameCard190CView<ProjectionLines: View, FooterRow: V
                 if model.headers.pregame != nil {
                     let isProjColumn = model.headers.pregame == "Proj."
                     let preText = row.pregameText ?? ""
+                    let preSpoken: String = {
+                        if isProjColumn && preText == absentProbabilityMarker {
+                            return "No projected final yet"
+                        }
+                        return spokenProbabilityText(preText)
+                    }()
                     Text(preText)
                         .font(HeadlineStyleTable199.secondNumbers(
                             .card,
@@ -425,7 +431,7 @@ struct DiscoverCompactSingleGameCard190CView<ProjectionLines: View, FooterRow: V
                         .frame(width: effectivePregameWidth, alignment: .trailing)
                         .padding(.leading, model.headers.score != nil ? scoreToPregameGutter : 0)
                         .accessibilityHidden(preText.isEmpty)
-                        .accessibilityLabel(spokenProbabilityText(preText))
+                        .accessibilityLabel(preSpoken)
                 }
 
                 if model.headers.primary != nil {
@@ -500,6 +506,12 @@ struct DiscoverCompactSingleGameCard190CView<ProjectionLines: View, FooterRow: V
         }
         if model.headers.pregame != nil {
             let isProjColumn = model.headers.pregame == "Proj."
+            let preSpoken: String = row.pregameText.map { text in
+                if isProjColumn && text == absentProbabilityMarker {
+                    return "Projected No projected final yet"
+                }
+                return isProjColumn ? "Projected \(spokenProbabilityText(text))" : "Pregame \(spokenProbabilityText(text))"
+            } ?? ""
             Text(row.pregameText ?? "")
                 .font(HeadlineStyleTable199.secondNumbers(
                     .card,
@@ -511,7 +523,7 @@ struct DiscoverCompactSingleGameCard190CView<ProjectionLines: View, FooterRow: V
                 .fixedSize(horizontal: true, vertical: false)
                 .frame(width: effectivePregameWidth, alignment: .trailing)
                 .padding(.leading, model.headers.score != nil ? scoreToPregameGutter : 0)
-                .accessibilityLabel(row.pregameText.map { isProjColumn ? "Projected \(spokenProbabilityText($0))" : "Pregame \(spokenProbabilityText($0))" } ?? "")
+                .accessibilityLabel(preSpoken)
         }
         if let primaryHeader = model.headers.primary {
             primaryCellView(row)

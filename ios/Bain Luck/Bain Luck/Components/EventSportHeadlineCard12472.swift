@@ -297,6 +297,14 @@ struct EventSportHeadlineCard12472: View {
                             )
                         }
                     }
+                    if let projectedFinalUnavailableNotice = model.projectedFinalUnavailableNotice {
+                        cardStackBoundary12278 {
+                            headlineUnavailableNoticeRow(
+                                projectedFinalUnavailableNotice,
+                                identifier: "headline-12472-no-projected-final-notice"
+                            )
+                        }
+                    }
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)

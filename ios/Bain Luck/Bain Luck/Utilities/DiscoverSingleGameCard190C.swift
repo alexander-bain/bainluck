@@ -208,6 +208,14 @@ enum DiscoverSingleGameCard190C {
               )
             : nil
         let scheduledProjection = isScheduled ? ScheduledCardProjectedFinal12616.card(event) : nil
+        let isPendingScheduledProjection = isScheduled && ScheduledCardProjectedFinal12616.isPendingBeforeKickoff(
+            status: event.status,
+            commenceTime: event.commenceTime?.asDate,
+            sportKey: event.sport,
+            odds: event.currentOdds,
+            hasAdmittedProjection: scheduledProjection != nil,
+            now: now
+        )
 
         let hasPrematchAny = pregameLabels.away != nil || pregameLabels.home != nil || pregameLabels.draw != nil
         let showPregameColumn: Bool = {
@@ -217,7 +225,7 @@ enum DiscoverSingleGameCard190C {
             return showsInlinePregame && hasPrematchAny
         }()
         let showLiveProjectedColumn: Bool = isLive && !isSuspended && !silentWithinLive && showsInlinePregame && liveProjectedLabels != nil
-        let showScheduledProjectedColumn: Bool = isScheduled && showsInlinePregame && scheduledProjection != nil
+        let showScheduledProjectedColumn: Bool = isScheduled && showsInlinePregame && (scheduledProjection != nil || isPendingScheduledProjection)
 
         let hasScore = !silentWithinLive
             && (isLive || isFinished || isSuspended)
@@ -382,7 +390,7 @@ enum DiscoverSingleGameCard190C {
             pregameText: showLiveProjectedColumn
                 ? liveProjectedLabels?.away
                 : (showScheduledProjectedColumn
-                    ? scheduledProjection.map { String($0.away) }
+                    ? (scheduledProjection.map { String($0.away) } ?? absentProbabilityMarker)
                     : pregameCellText(pregameLabels.away, withheld: awayPregameWithheld)),
             primaryCell: awayPrimary,
             isWinner: awayWon,
@@ -397,7 +405,7 @@ enum DiscoverSingleGameCard190C {
             pregameText: showLiveProjectedColumn
                 ? liveProjectedLabels?.home
                 : (showScheduledProjectedColumn
-                    ? scheduledProjection.map { String($0.home) }
+                    ? (scheduledProjection.map { String($0.home) } ?? absentProbabilityMarker)
                     : pregameCellText(pregameLabels.home, withheld: false)),
             primaryCell: homePrimary,
             isWinner: homeWon,
