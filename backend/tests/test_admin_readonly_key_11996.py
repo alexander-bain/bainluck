@@ -78,6 +78,7 @@ PINNED_READONLY_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/containers/preview/machinery"),
         ("GET", "/api/guess/admin/quality"),
         ("GET", "/api/guess/admin/return-counts"),
+        ("GET", "/api/guess/showdown/admin/finished-rounds"),
         ("GET", "/api/telemetry/anonymous-counts/summary"),
     }
 )
