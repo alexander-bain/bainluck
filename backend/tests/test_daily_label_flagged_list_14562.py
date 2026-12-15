@@ -642,6 +642,28 @@ def test_flag_feedback_reports_only_own_visible_edits_or_departures(empty_title)
     assert summary["flagged_changes"] == []
 
 
+def test_owner_queue_alias_does_not_turn_a_taste_vote_into_a_personal_flag(monkeypatch):
+    from app.utils import label_flagged_list as flags
+
+    monkeypatch.setitem(flags._ANSWER_ALIASES, "dull", "drop")
+    card = _make_rich_cand(1, cat="sports")
+    other = _make_rich_cand(2, cat="sports")
+    day = "2025-03-10"
+    grader = "user:501"
+    vote = {"grader": grader, "item_key": card["item_key"], "grade": " Dull "}
+    assert flags.normalize_triage_flag_answer(vote["grade"]) == "drop"
+
+    result = count_helper_resolved_flags(
+        {day: [vote]},
+        {day: {"candidates": [card]}},
+        {"candidates": [other]},
+        latest_day="2025-03-11",
+        grader=grader,
+    )
+    assert result["flagged_changes"] == []
+    assert result["removed_count"] == result["fixed_count"] == 0
+
+
 def test_flag_feedback_requires_a_real_original_and_a_newer_capture():
     day, today = "2025-03-10", "2025-03-11"
     card = _make_rich_cand(1, cat="sports")

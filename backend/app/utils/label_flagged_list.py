@@ -500,11 +500,12 @@ def count_helper_resolved_flags(
             item_key = str(entry.get("item_key") or "").strip()
             if not item_key or _is_check_item_key(item_key, check_key_set):
                 continue
-            # The legacy owner report treats skip as drop. Skipping a card
-            # isn't a personal request to remove it.
-            if str(entry.get("grade") or "").strip().lower() == "skip":
+            # The owner queue may group Dull and Skip with Drop. Neither
+            # tells a helper that they asked for a change or removal.
+            grade = str(entry.get("grade") or "").strip().lower()
+            if grade in ("skip", "dull"):
                 continue
-            answer = normalize_triage_flag_answer(entry.get("grade"))
+            answer = normalize_triage_flag_answer(grade)
             if answer not in ("drop", "fix"):
                 continue
             latest_flag_by_key[item_key] = (
