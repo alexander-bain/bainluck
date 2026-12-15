@@ -1052,7 +1052,9 @@ async def load_state(session, outcome_ids: list[int]) -> dict:
     if not outcome_ids:
         return stored
     for row in (await session.execute(_STORED_SQL, {"ids": outcome_ids})).fetchall():
-        stored[row[0]] = (row[1], row[2], row[3], row[4])
+        stored[row[0]] = (
+            (row[1], row[2], row[3], row[4]) if len(row) > 4 else (row[1], row[2], row[3])
+        )
     return stored
 
 
