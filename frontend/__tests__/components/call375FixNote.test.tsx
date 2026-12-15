@@ -210,7 +210,7 @@ describe("Call 375 (#14562): Fix asks for its note when tapped", () => {
     });
     await flushEffects();
     expect(submitted).toHaveLength(0);
-    expect(host.textContent).toContain("What should change? A few words is enough.");
+    expect(host.textContent).toContain("Tap a reason to save, or write your own.");
     const fixInput1 = host.querySelector(
       'input[aria-label="What should change? A few words is enough."]',
     ) as HTMLInputElement;

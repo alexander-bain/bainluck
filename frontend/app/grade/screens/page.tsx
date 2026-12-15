@@ -8,6 +8,7 @@
  */
 
 import { useEffect, useState } from "react";
+import GradeUsedForNotice from "@/components/ranking/GradeUsedForNotice";
 import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
 import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
@@ -198,14 +199,19 @@ function ScreensSession() {
         </div>
       )}
       {error && <p className="mt-2 text-sm text-text-secondary">{error}</p>}
-      {allDone && <p className="mt-2 text-sm font-semibold text-text-primary">All {total} screens graded. Thank you.</p>}
+      {allDone && (
+        <>
+          <p className="mt-2 text-sm font-semibold text-text-primary">All {total} screens graded. Thank you.</p>
+          <GradeUsedForNotice surface="screens" className="mt-3" />
+        </>
+      )}
     </Shell>
   );
 }
 
 function Shell({ children }: { children: React.ReactNode }) {
   return (
-    <div className="min-h-screen bg-surface-deep px-3 py-4">
+    <div className="min-h-screen bg-surface-deep px-3 pt-4 pb-24 md:pb-6">
       <div className="mx-auto max-w-[820px]">{children}</div>
     </div>
   );

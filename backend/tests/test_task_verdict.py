@@ -603,6 +603,7 @@ class TestEnforcementScope:
             "calibration_sentinel",
             # #14482 / 574: A: daily /guess nightly writer and morning freeze.
             "write_guess_daily_cards",
+            "precheck_tomorrow_guess_daily",
             "guess_daily_maintenance",
             "precompute_discover_candidate_base",
             # #14564 / 606: A: nightly /guess return forecast and morning grade.

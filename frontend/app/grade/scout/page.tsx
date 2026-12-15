@@ -12,6 +12,7 @@ import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import ContainerGradeAnswerPanel, {
   useScrollTopOnCardChange,
 } from "@/components/ranking/ContainerGradeAnswerPanel";
+import GradeUsedForNotice from "@/components/ranking/GradeUsedForNotice";
 import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
 import { setDiscoverLearningGate } from "@/lib/discoverInteractions";
@@ -380,6 +381,7 @@ function ScoutDeckSession() {
             >
               {copiedSha ? "Copied SHA-256" : "Copy SHA-256"}
             </button>
+            <GradeUsedForNotice surface="scout" />
           </section>
         )}
 
