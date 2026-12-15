@@ -4081,9 +4081,12 @@ async def list_unified_label_batches(
     )
 
     extra_specs: list[dict[str, Any]] = []
-    rodeo_in_play_spec = await load_rodeo_in_play_spec(db)
-    if rodeo_in_play_spec.get("real_items"):
-        extra_specs.append(rodeo_in_play_spec)
+    from app.routes.admin_utils import account_access_level
+
+    if account_access_level(request) == "owner":
+        rodeo_in_play_spec = await load_rodeo_in_play_spec(db)
+        if rodeo_in_play_spec.get("real_items"):
+            extra_specs.append(rodeo_in_play_spec)
     game_cards_spec = await _load_cached_game_cards_triage_spec(db)
     if game_cards_spec.get("real_items"):
         extra_specs.append(game_cards_spec)
@@ -4114,7 +4117,7 @@ async def get_unified_label_batch(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """Return instructions, 5 worked examples, and check-mixed cards for one 506: A or daily batch."""
-    if batch_id == "search-first-200-v1":
+    if batch_id in ("search-first-200-v1", BATCH_RODEO_IN_PLAY):
         _check_admin_secret(secret, request=request, min_level="owner")
     else:
         _check_admin_secret(secret, request=request, min_level="labeler")
@@ -4210,7 +4213,10 @@ async def post_unified_label_answer(
     db: AsyncSession = Depends(get_db_rw),
 ) -> dict[str, Any]:
     """Save one unified 506: A or daily #14562 labeling answer to ``ranking_grades``."""
-    _check_admin_secret(secret, request=request, min_level="labeler")
+    if body.batch_id in ("search-first-200-v1", BATCH_RODEO_IN_PLAY):
+        _check_admin_secret(secret, request=request, min_level="owner")
+    else:
+        _check_admin_secret(secret, request=request, min_level="labeler")
     grader = _resolve_label_grader(request, body.grader)
     if not grader:
         raise HTTPException(status_code=422, detail="grader needs a name")
@@ -4339,7 +4345,7 @@ async def get_unified_label_summary(
     """Return batch completion, peer match rate, check metrics, and expert-vs-helper split."""
     from app.routes.admin_utils import account_access_level
 
-    if batch_id == "search-first-200-v1":
+    if batch_id in ("search-first-200-v1", BATCH_RODEO_IN_PLAY):
         _check_admin_secret(secret, request=request, min_level="owner")
     else:
         _check_admin_secret(secret, request=request, min_level="labeler")

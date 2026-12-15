@@ -115,6 +115,7 @@ def _is_daily_stock_row(row: GuessRodeoCard) -> bool:
 
 _RODEO_CARD_ID_RE = re.compile(r"^srv-(\d+)$")
 _RODEO_GRADE_ITEM_KEY_RE = re.compile(r"^rodeo:srv-(\d+)(?::v(\d+))?$")
+_USER_GRADER_RE = re.compile(r"^user:(\d+)$")
 _GRADE_RETIRE_REASONS: dict[str, str] = {
     "neither": "drop",
     "dull": "dull",
@@ -171,11 +172,11 @@ def _active_grade_block_reason(
     return None
 
 
-async def _load_grade_retired_rodeo_cards(
+async def _load_grade_block_entries(
     db: AsyncSession,
     cards: Sequence[GuessRodeoCard],
-) -> dict[int, str]:
-    """Return ``{card_id: reason}`` for Rodeo cards currently blocked by triage grades (#15868)."""
+) -> dict[int, tuple[str, datetime, int]]:
+    """Return ``{card_id: (reason, graded_at, grade_row_id)}`` for latest owner triage blocks (#15868)."""
     cards_by_id = {
         int(card.id): card
         for card in cards
@@ -204,23 +205,17 @@ async def _load_grade_retired_rodeo_cards(
     if not grade_rows:
         return {}
 
-    # Call 378 item 3 addendum: only the owner's answers change what stays in play.
-    # Ignore any expert=True row tied to a non-owner User (e.g. admin before #15853).
-    non_owner_graders: set[str] = set()
+    # Call 378 item 3 (#15878): only the owner's answers change what stays in play.
+    # Query only owner account ids instead of scanning the entire users table.
+    owner_ids: set[int] = set()
     try:
-        u_stmt = select(User)
+        u_stmt = select(User.id).where(func.lower(User.access_level) == "owner")
         if hasattr(db, "begin_nested"):
             async with db.begin_nested():
-                user_rows = await _db_scalars_all(db, u_stmt)
+                id_rows = await _db_scalars_all(db, u_stmt)
         else:
-            user_rows = await _db_scalars_all(db, u_stmt)
-        for u in user_rows:
-            if str(getattr(u, "access_level", "") or "").strip().lower() != "owner":
-                if getattr(u, "id", None) is not None:
-                    non_owner_graders.add(f"user:{int(u.id)}")
-                disp = " ".join(str(getattr(u, "display_name", "") or "").split()).lower()
-                if disp:
-                    non_owner_graders.add(disp)
+            id_rows = await _db_scalars_all(db, u_stmt)
+        owner_ids = {int(uid) for uid in id_rows if uid is not None}
     except (OperationalError, ProgrammingError) as exc:
         msg = str(exc).lower()
         if "no such table" not in msg and "does not exist" not in msg and "undefinedtable" not in msg:
@@ -231,7 +226,11 @@ async def _load_grade_retired_rodeo_cards(
         if not bool(getattr(row, "expert", False)):
             continue
         grader_norm = " ".join(str(getattr(row, "grader", "") or "").split()).lower()
-        if grader_norm in non_owner_graders:
+        user_match = _USER_GRADER_RE.match(grader_norm)
+        if user_match is not None:
+            if int(user_match.group(1)) not in owner_ids:
+                continue
+        elif not grader_norm:
             continue
         match = _RODEO_GRADE_ITEM_KEY_RE.match(str(getattr(row, "item_key", "") or "").strip())
         if not match:
@@ -242,7 +241,7 @@ async def _load_grade_retired_rodeo_cards(
         graded_ver = int(match.group(2)) if match.group(2) is not None else None
         by_card.setdefault(cid, []).append((row, graded_ver))
 
-    retired: dict[int, str] = {}
+    entries: dict[int, tuple[str, datetime, int]] = {}
     epoch_min = datetime.min.replace(tzinfo=timezone.utc)
     for cid, pairs in by_card.items():
         latest_row, latest_ver = max(
@@ -258,8 +257,60 @@ async def _load_grade_retired_rodeo_cards(
             graded_version=latest_ver,
         )
         if reason is not None:
-            retired[cid] = reason
-    return retired
+            graded_at = _as_utc(getattr(latest_row, "graded_at", None)) or epoch_min
+            grade_id = int(getattr(latest_row, "id", 0) or 0)
+            entries[cid] = (reason, graded_at, grade_id)
+    return entries
+
+
+def _apply_grade_block_floor(
+    pending_candidates: Sequence[tuple[int, str]],
+    block_entries: Mapping[int, tuple[str, datetime, int]],
+    *,
+    total_count: int,
+    topic_counts: Mapping[str, int],
+) -> set[int]:
+    """Return card ids whose ``dull``/``fix`` grades can act without breaking the floor.
+
+    Drops already act unconditionally before counting ``total_count`` /
+    ``topic_counts``. Dull and Fix act in chronological grade order only while
+    keeping at least ``RODEO_MIN_LIVE_CARDS`` cards total and
+    ``RODEO_MIN_PER_TOPIC`` cards in each topic (#15868).
+    """
+    remaining_total = int(total_count)
+    remaining_by_topic: dict[str, int] = {
+        t: int(topic_counts.get(t, 0)) for t in RODEO_TOPICS
+    }
+    ordered_pending: list[tuple[datetime, int, int, str]] = []
+    for cid, topic in pending_candidates:
+        entry = block_entries.get(int(cid))
+        if entry is None:
+            continue
+        reason, graded_at, grade_id = entry
+        if reason not in ("dull", "fix"):
+            continue
+        ordered_pending.append((graded_at, grade_id, int(cid), topic))
+    ordered_pending.sort()
+
+    acted_ids: set[int] = set()
+    for _graded_at, _grade_id, cid, topic in ordered_pending:
+        if remaining_total - 1 < RODEO_MIN_LIVE_CARDS:
+            continue
+        if remaining_by_topic.get(topic, 0) - 1 < RODEO_MIN_PER_TOPIC:
+            continue
+        acted_ids.add(cid)
+        remaining_total -= 1
+        remaining_by_topic[topic] = remaining_by_topic.get(topic, 0) - 1
+    return acted_ids
+
+
+async def _load_grade_retired_rodeo_cards(
+    db: AsyncSession,
+    cards: Sequence[GuessRodeoCard],
+) -> dict[int, str]:
+    """Return ``{card_id: reason}`` for Rodeo cards currently blocked by triage grades (#15868)."""
+    entries = await _load_grade_block_entries(db, cards)
+    return {cid: entry[0] for cid, entry in entries.items()}
 
 
 async def _load_thumbs_down_retired_card_ids(
@@ -1608,12 +1659,13 @@ async def refresh_guess_rodeo_cards_bank(
     # Call 232: Settle owner-rated "good" machine rows BEFORE the market loop so no
     # sibling market, scan edge, quote/percent exit, or topic cap can switch one off;
     # only a market no longer in status "open" does.
-    grade_retired_reasons = await _load_grade_retired_rodeo_cards(db, existing_rows)
+    grade_block_entries = await _load_grade_block_entries(db, existing_rows)
     for pair in list(keep_pairs):
         row = existing_by_pair.get(pair)
         if row is not None and getattr(row, "id", None) is not None:
             rid = int(row.id)
-            if rid in grade_retired_reasons:
+            entry = grade_block_entries.get(rid)
+            if entry is not None and (entry[0] == "drop" or not row.active):
                 keep_pairs.discard(pair)
                 row_topic = row.topic if row.topic in by_topic else RODEO_TOPICS[0]
                 if by_topic[row_topic] > 0:
@@ -1659,7 +1711,8 @@ async def refresh_guess_rodeo_cards_bank(
         pair = (int(row.market_id), int(row.outcome_id))
         if pair in keep_pairs:
             continue
-        if int(row.id) in grade_retired_reasons:
+        owner_entry = grade_block_entries.get(int(row.id))
+        if owner_entry is not None and (owner_entry[0] == "drop" or not row.active):
             continue
         if not _is_daily_stock_row(row) and int(row.id) in thumbs_down_retired_ids:
             drop_reason_by_pair[pair] = "thumbs_down_outnumber_up"
@@ -1860,7 +1913,10 @@ async def refresh_guess_rodeo_cards_bank(
             )
             has_proposer_mark = bool(existing_tags.get("proposer_version")) and not is_retryable_empty
             is_daily_stock = _is_daily_stock_row(existing)
-            if int(existing.id) in grade_retired_reasons:
+            existing_entry = grade_block_entries.get(int(existing.id))
+            if existing_entry is not None and (
+                existing_entry[0] == "drop" or not existing.active
+            ):
                 continue
             if not is_daily_stock and int(existing.id) in thumbs_down_retired_ids:
                 drop_reason_by_pair[pair] = "thumbs_down_outnumber_up"
@@ -2134,6 +2190,37 @@ async def refresh_guess_rodeo_cards_bank(
             ).all()
         }
 
+    floor_pending_candidates: list[tuple[int, str]] = []
+    for pair in keep_pairs:
+        kept_row = existing_by_pair.get(pair)
+        if kept_row is None or getattr(kept_row, "id", None) is None:
+            continue
+        kept_topic = kept_row.topic if kept_row.topic in by_topic else RODEO_TOPICS[0]
+        floor_pending_candidates.append((int(kept_row.id), kept_topic))
+    floor_blocked_ids = _apply_grade_block_floor(
+        floor_pending_candidates,
+        grade_block_entries,
+        total_count=len(keep_pairs),
+        topic_counts=by_topic,
+    )
+    acted_grade_reasons: dict[int, str] = {
+        cid: entry[0]
+        for cid, entry in grade_block_entries.items()
+        if entry[0] == "drop" or cid in floor_blocked_ids
+    }
+    if floor_blocked_ids:
+        for pair in list(keep_pairs):
+            kept_row = existing_by_pair.get(pair)
+            if (
+                kept_row is not None
+                and getattr(kept_row, "id", None) is not None
+                and int(kept_row.id) in floor_blocked_ids
+            ):
+                keep_pairs.discard(pair)
+                row_topic = kept_row.topic if kept_row.topic in by_topic else RODEO_TOPICS[0]
+                if by_topic[row_topic] > 0:
+                    by_topic[row_topic] -= 1
+
     deactivated = 0
     thumbs_down_retired_this_run: list[int] = []
     deactivated_by_reason: dict[str, int] = {
@@ -2149,7 +2236,7 @@ async def refresh_guess_rodeo_cards_bank(
     for pair, row in existing_by_pair.items():
         if row.active and pair not in keep_pairs:
             row.active = False
-            grade_block_reason = grade_retired_reasons.get(int(row.id))
+            grade_block_reason = acted_grade_reasons.get(int(row.id))
             if grade_block_reason != "fix":
                 row.updated_at = now
             deactivated += 1
@@ -2543,17 +2630,15 @@ async def load_served_rodeo_cards(
         if not include_all
         else set()
     )
-    grade_retired_reasons = (
-        await _load_grade_retired_rodeo_cards(db, [card for card, _ in rows])
+    grade_block_entries = (
+        await _load_grade_block_entries(db, [card for card, _ in rows])
         if not include_all and not include_grade_retired
         else {}
     )
-    cards: list[dict[str, Any]] = []
-    by_topic: dict[str, int] = {topic: 0 for topic in RODEO_TOPICS}
+    candidate_entries: list[tuple[int, str, dict[str, Any]]] = []
+    base_by_topic: dict[str, int] = {topic: 0 for topic in RODEO_TOPICS}
 
     for card, market in rows:
-        if len(cards) >= limit:
-            break
         if card.topic not in RODEO_TOPICS:
             continue
 
@@ -2562,7 +2647,8 @@ async def load_served_rodeo_cards(
             continue
         card_source = str((card.tags or {}).get("source") or DEFAULT_MACHINE_CARD_SOURCE)
         if not include_all:
-            if int(card.id) in grade_retired_reasons:
+            grade_entry = grade_block_entries.get(int(card.id))
+            if grade_entry is not None and grade_entry[0] == "drop":
                 continue
             if card_source != DAILY_STOCK_TAG_SOURCE and int(card.id) in thumbs_down_retired_ids:
                 continue
@@ -2627,22 +2713,46 @@ async def load_served_rodeo_cards(
         if pct is None:
             continue
 
-        by_topic[card.topic] += 1
-        cards.append(
-            {
-                "id": f"srv-{int(card.id)}",
-                "card_id": int(card.id),
-                "market_id": mid,
-                "outcome_id": int(outcome.id),
-                "topic": card.topic,
-                "prompt": card.prompt,
-                "sub": card.sub,
-                "answer": pct,
-                "source": card_source,
-                "tags": dict(card.tags or {}),
-                "version": int(card.version or 1),
-            }
+        base_by_topic[card.topic] += 1
+        candidate_entries.append(
+            (
+                int(card.id),
+                card.topic,
+                {
+                    "id": f"srv-{int(card.id)}",
+                    "card_id": int(card.id),
+                    "market_id": mid,
+                    "outcome_id": int(outcome.id),
+                    "topic": card.topic,
+                    "prompt": card.prompt,
+                    "sub": card.sub,
+                    "answer": pct,
+                    "source": card_source,
+                    "tags": dict(card.tags or {}),
+                    "version": int(card.version or 1),
+                },
+            )
         )
+
+    floor_blocked_ids = (
+        _apply_grade_block_floor(
+            [(cid, topic) for cid, topic, _ in candidate_entries],
+            grade_block_entries,
+            total_count=len(candidate_entries),
+            topic_counts=base_by_topic,
+        )
+        if grade_block_entries and candidate_entries
+        else set()
+    )
+    cards: list[dict[str, Any]] = []
+    by_topic: dict[str, int] = {topic: 0 for topic in RODEO_TOPICS}
+    for cid, topic, payload in candidate_entries:
+        if cid in floor_blocked_ids:
+            continue
+        cards.append(payload)
+        by_topic[topic] += 1
+        if len(cards) >= limit:
+            break
 
     if not cards:
         raise RodeoBankUnavailableError("no_live_rodeo_cards")
