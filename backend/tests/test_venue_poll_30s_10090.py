@@ -1051,5 +1051,105 @@ async def test_forty_one_zero_row_restamps_do_not_consume_cap_before_healthy_mar
     assert stats.get("restamp_markets_deferred", 0) == 0
 
 
+@pytest.mark.asyncio
+async def test_500_stale_markets_in_one_group_bounds_queue_to_4x_write_cap(
+    monkeypatch,
+):
+    """One 500-market group caps write jobs at 4x write cap (160) and writes 40 per pass."""
+    from sqlalchemy.dialects import postgresql
+
+    from app.tasks import futures_price_refresh as fpr
+    from app.tasks import pm_hot_props
+
+    monkeypatch.setattr(v, "WRITERS", 1)
+    monkeypatch.setattr(v, "UNCHANGED_RESTAMP_MAX_MARKETS_PER_PASS", 40)
+    monkeypatch.setattr(v.DeferredPoints, "read", classmethod(lambda cls, ids: v.DeferredPoints()))
+    monkeypatch.setattr(v.DeferredPoints, "save", lambda self: None)
+    monkeypatch.setattr(v, "_redis", lambda: _FakeRedis())
+    monkeypatch.setattr(pm_hot_props, "enabled", lambda: False)
+
+    t0 = datetime(2026, 12, 15, 12, 0, tzinfo=timezone.utc)
+    stale_at = t0 - timedelta(hours=30)
+    units = [
+        v.Unit(f"ev{i}", {500 + i: [(5000 + i, f"0xh{i}_yes")]})
+        for i in range(500)
+    ]
+    found = {
+        f"ev{i}": [{"external_id": f"0xh{i}", "probability": 0.45, "yes_bid": 0.44, "yes_ask": 0.46}]
+        for i in range(500)
+    }
+    stored = {5000 + i: [0.45, 0.44, 0.46, stale_at] for i in range(500)}
+    monkeypatch.setattr(
+        v,
+        "load_state",
+        lambda _s, oids: _async_val({oid: tuple(stored[oid]) for oid in oids if oid in stored}),
+    )
+
+    current_now = [t0]
+
+    async def _fake_write_prices(_s, _market_id, _venue, items, s, *, poll=None):
+        oid = next(iter(poll.allowed))
+        item = items[0]
+        poll.admit(
+            oid,
+            item["probability"],
+            item["yes_bid"],
+            item["yes_ask"],
+            s,
+            volume_24h=item.get("volume_24h"),
+        )
+        return 0
+
+    monkeypatch.setattr(fpr, "_write_prices", _fake_write_prices)
+
+    class _FakeResult:
+        def __init__(self, rowcount: int):
+            self.rowcount = rowcount
+
+        def fetchall(self):
+            return []
+
+    write_jobs_run = [0]
+
+    class _GroupSession:
+        async def execute(self, stmt, _params=None):
+            compiled = stmt.compile(dialect=postgresql.dialect())
+            if not str(compiled).lstrip().upper().startswith("UPDATE"):
+                return _FakeResult(0)
+            params = compiled.params or {}
+            oid_lists = [val for val in params.values() if isinstance(val, list)]
+            oids = oid_lists[0] if oid_lists else []
+            for oid in oids:
+                stored[oid][3] = current_now[0]
+            return _FakeResult(len(oids))
+
+        async def commit(self):
+            pass
+
+        async def rollback(self):
+            pass
+
+    real_write_market = v.write_market
+
+    async def _counting_write_market(job_session, **kw):
+        write_jobs_run[0] += 1
+        return await real_write_market(job_session, **kw)
+
+    monkeypatch.setattr(v, "write_market", _counting_write_market)
+
+    for pass_idx in range(3):
+        current_now[0] = t0 + timedelta(seconds=30 * pass_idx)
+        write_jobs_run[0] = 0
+        stats = {"errors": [], "unknown_outcomes": 0}
+        await v._write_group(_GroupSession(), "polymarket", units, found, current_now[0], stats)
+        assert stats["errors"] == []
+        assert write_jobs_run[0] == 40 * v.UNCHANGED_RESTAMP_QUEUE_MULTIPLIER
+        assert stats["restamp_markets_queued"] == 40 * v.UNCHANGED_RESTAMP_QUEUE_MULTIPLIER
+        assert stats["restamp_only_markets_written"] == 40
+        assert stats["legs_restamped"] == 40
+        assert stats["restamp_markets_deferred"] == 500 - (pass_idx + 1) * 40
+        assert stats.get("markets_unchanged", 0) == pass_idx * 40
+
+
 async def _async_val(val):
     return val

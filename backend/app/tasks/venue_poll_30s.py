@@ -199,6 +199,9 @@ UNCHANGED_RESTAMP_SPREAD_S = _env_float(
 UNCHANGED_RESTAMP_MAX_MARKETS_PER_PASS = _env_int(
     "VENUE_POLL_30S_RESTAMP_MAX_MARKETS", 40
 )
+#: Hard upper bound on restamp-only write jobs queued per pass (multiplies write cap)
+#: so a large group cannot queue hundreds of no-op jobs while writes are still zero.
+UNCHANGED_RESTAMP_QUEUE_MULTIPLIER = 4
 
 POPULATION_TTL_S = 300.0
 HANDOFF_SLACK_S = 60
@@ -1849,9 +1852,14 @@ def _queue_pm_market_job(
         stats["markets_unchanged"] = stats.get("markets_unchanged", 0) + 1
         return False
     cap = UNCHANGED_RESTAMP_MAX_MARKETS_PER_PASS
-    if cap > 0 and stats.get("restamp_only_markets_written", 0) >= cap:
+    if cap > 0 and (
+        stats.get("restamp_only_markets_written", 0) >= cap
+        or stats.get("restamp_markets_queued", 0)
+        >= cap * UNCHANGED_RESTAMP_QUEUE_MULTIPLIER
+    ):
         stats["restamp_markets_deferred"] = stats.get("restamp_markets_deferred", 0) + 1
         return False
+    stats["restamp_markets_queued"] = stats.get("restamp_markets_queued", 0) + 1
     return True
 
 
