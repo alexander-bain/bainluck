@@ -167,6 +167,31 @@ nonisolated struct UnifiedBatchSummaryOption14562: Codable, Sendable, Equatable,
     let exampleCount: Int
     let totalItems: Int
     let completedCount: Int
+    let usedFor: String?
+
+    init(
+        batchId: String,
+        surface: String,
+        questionKind: String,
+        title: String,
+        shortLabel: String,
+        intro: String,
+        exampleCount: Int,
+        totalItems: Int,
+        completedCount: Int,
+        usedFor: String? = nil
+    ) {
+        self.batchId = batchId
+        self.surface = surface
+        self.questionKind = questionKind
+        self.title = title
+        self.shortLabel = shortLabel
+        self.intro = intro
+        self.exampleCount = exampleCount
+        self.totalItems = totalItems
+        self.completedCount = completedCount
+        self.usedFor = usedFor
+    }
 
     var id: String { batchId }
 
@@ -220,6 +245,45 @@ nonisolated struct UnifiedBatchDetailResponse14562: Codable, Sendable, Equatable
     let flaggedResolvedCount: Int?
     let flaggedResolvedMessage: String?
     let items: [UnifiedLabelItem14562]
+    let usedFor: String?
+
+    init(
+        batchId: String,
+        surface: String,
+        questionKind: String,
+        title: String,
+        shortLabel: String,
+        intro: String,
+        instructions: [String],
+        choices: [LabelChoiceSpec14562],
+        examples: [UnifiedLabelExample14562],
+        totalItems: Int,
+        alreadyCompleted: Int,
+        checkScore: CheckScoreSummary14562?,
+        dailyStreak: Int?,
+        flaggedResolvedCount: Int?,
+        flaggedResolvedMessage: String?,
+        items: [UnifiedLabelItem14562],
+        usedFor: String? = nil
+    ) {
+        self.batchId = batchId
+        self.surface = surface
+        self.questionKind = questionKind
+        self.title = title
+        self.shortLabel = shortLabel
+        self.intro = intro
+        self.instructions = instructions
+        self.choices = choices
+        self.examples = examples
+        self.totalItems = totalItems
+        self.alreadyCompleted = alreadyCompleted
+        self.checkScore = checkScore
+        self.dailyStreak = dailyStreak
+        self.flaggedResolvedCount = flaggedResolvedCount
+        self.flaggedResolvedMessage = flaggedResolvedMessage
+        self.items = items
+        self.usedFor = usedFor
+    }
 
     func effectiveChoices(for item: UnifiedLabelItem14562) -> [LabelChoiceSpec14562] {
         if let itemChoices = item.choices, !itemChoices.isEmpty {
