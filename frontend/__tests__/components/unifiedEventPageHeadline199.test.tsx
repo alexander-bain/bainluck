@@ -529,7 +529,7 @@ describe("Unified Website Game Page Headline (Direction 199 & Rulings 200-B, 197
     );
     expect(noPregameAfter.model.columns.map((c) => c.header)).toEqual(["", "Final"]);
 
-    // 2. No projection -> `Proj.` header suppressed (`""`) while Chance stays
+    // 2. Ruling 815: A — pregame NFL keeps `Proj.` header with `—` + missing notice when not posted yet
     const noProjBefore = resolveSpecimen(
       {
         status: "scheduled",
@@ -543,7 +543,12 @@ describe("Unified Website Game Page Headline (Direction 199 & Rulings 200-B, 197
       },
       { projectedPairRaw: null, projectedPairAdmitted: false },
     );
-    expect(noProjBefore.model.columns.map((c) => c.header)).toEqual(["", "Chance"]);
+    expect(noProjBefore.model.columns.map((c) => c.header)).toEqual(["Proj.", "Chance"]);
+    expect(noProjBefore.model.rows.map((r) => r.cells[0])).toEqual(["—", "—"]);
+    expect(noProjBefore.model.projectedMissingNotice).toBe(
+      "No projected final yet. It arrives when a spread and total are posted, usually the day before.",
+    );
+    expect(noProjBefore.html).toContain('data-testid="headline-815a-no-projection-notice"');
 
     // 3. Live with no score -> both `Score` and `Proj.` headers suppressed (`""`), `Now` stays
     const noScoreLive = resolveSpecimen(
@@ -655,5 +660,34 @@ describe("Unified Website Game Page Headline (Direction 199 & Rulings 200-B, 197
     expect(stanfordWithheld.html).not.toContain('data-headline-cell="projected"');
     expect(stanfordWithheld.html).toContain('data-headline-cell="score"');
     expect(stanfordWithheld.html).toContain('data-headline-cell="now"');
+
+    // 5. Ruling 815: A — live, final, and non-(football/basketball/soccer) sports keep projected column hidden when absent
+    for (const [label, eventPatch] of [
+      ["live-nfl", { sport: "americanfootball_nfl", status: "live", commence_time: PAST_START }],
+      ["final-nfl", { sport: "americanfootball_nfl", status: "completed", commence_time: PAST_START }],
+      ["mlb", { sport: "baseball_mlb", status: "scheduled", commence_time: FUTURE_START }],
+      ["nhl", { sport: "icehockey_nhl", status: "scheduled", commence_time: FUTURE_START }],
+      ["tennis", { sport: "tennis_atp_us_open", status: "scheduled", commence_time: FUTURE_START }],
+      ["mma", { sport: "mma_mixed_martial_arts", status: "scheduled", commence_time: FUTURE_START }],
+      ["boxing", { sport: "boxing_boxing", status: "scheduled", commence_time: FUTURE_START }],
+    ] as const) {
+      const specimen = resolveSpecimen(
+        {
+          ...eventPatch,
+          current_odds: {
+            away_probability: 0.42,
+            home_probability: 0.58,
+            away_rendered_percent: 42,
+            home_rendered_percent: 58,
+          } as EventDetailResponse["current_odds"],
+        },
+        { projectedPairRaw: null, projectedPairAdmitted: false },
+      );
+      expect({ label, headers: specimen.model.columns.map((c) => c.header) }).toEqual({
+        label,
+        headers: specimen.model.columns.map((c) => c.header).filter((h) => h !== "Proj."),
+      });
+      expect(specimen.model.projectedMissingNotice ?? null).toBeNull();
+    }
   });
 });

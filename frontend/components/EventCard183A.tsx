@@ -30,6 +30,7 @@ import {
   liveCardProjectedFinal,
   projectedFinalFormat,
   projectedPairConflictsWithChance,
+  projectsPreGameFinalScore,
   sportsbookProjectedPair,
   type ProjectedChancePair,
   type SportsbookProjectionFields,
@@ -1830,7 +1831,7 @@ export default function EventCard183A({
     (card.pregame_away_pct != null ||
       card.pregame_home_pct != null ||
       card.pregame_draw_pct != null);
-  const showProjCol =
+  const hasProjectedScore =
     !tennis &&
     !isDone &&
     !isSuspended &&
@@ -1838,6 +1839,13 @@ export default function EventCard183A({
     card.projected_home != null &&
     card.projected_away !== "" &&
     card.projected_home !== "";
+  const showMissingPregameProjDash =
+    !hasProjectedScore &&
+    !isLive &&
+    !isDone &&
+    !isSuspended &&
+    projectsPreGameFinalScore(card.sport);
+  const showProjCol = hasProjectedScore || showMissingPregameProjDash;
 
   const livePregameLine =
     isLive && !isSuspended
@@ -2251,11 +2259,15 @@ export default function EventCard183A({
                 className={`min-w-[48px] text-right whitespace-nowrap ${
                   isLive
                     ? "ml-[12px] text-[16.5px] font-semibold text-text-primary"
-                    : "text-[16px] font-semibold text-text-secondary"
+                    : showMissingPregameProjDash
+                      ? "text-[16px] font-semibold text-text-muted"
+                      : "text-[16px] font-semibold text-text-secondary"
                 }`}
                 data-testid="proj-score-away"
               >
-                {formatGameCardProjection(card.projected_away, card.sport)}
+                {showMissingPregameProjDash
+                  ? "—"
+                  : formatGameCardProjection(card.projected_away, card.sport)}
               </span>
             )}
             {showPregameCol && (
@@ -2440,11 +2452,15 @@ export default function EventCard183A({
                 className={`min-w-[48px] text-right whitespace-nowrap ${
                   isLive
                     ? "ml-[12px] text-[16.5px] font-semibold text-text-primary"
-                    : "text-[16px] font-semibold text-text-secondary"
+                    : showMissingPregameProjDash
+                      ? "text-[16px] font-semibold text-text-muted"
+                      : "text-[16px] font-semibold text-text-secondary"
                 }`}
                 data-testid="proj-score-home"
               >
-                {formatGameCardProjection(card.projected_home, card.sport)}
+                {showMissingPregameProjDash
+                  ? "—"
+                  : formatGameCardProjection(card.projected_home, card.sport)}
               </span>
             )}
             {showPregameCol && (
