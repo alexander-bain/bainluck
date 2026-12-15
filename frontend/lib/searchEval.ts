@@ -102,10 +102,9 @@ export const REFUSED_CARDS_COPY =
   "Returned cards had no usable titles and were withheld.";
 
 const PLACEHOLDER_ONLY_RE = /^<[^>]+>$/;
-const EMBEDDED_PLACEHOLDER_RE =
-  /<(?:empty|skipped|none|placeholder|blank|missing|unknown|todo|tbd|null|undefined|\.\.\.)>/i;
+const EMBEDDED_PLACEHOLDER_RE = /<[^\s<>]{1,32}>/;
 
-/** Call 372: true when a string has no real words (empty, `<...>`, or embedded placeholder token). */
+/** Call 372: true when a string has no real words (empty, `<...>`, or embedded `<token>`). */
 export function isBlankOrPlaceholderSearchText(raw?: string | null): boolean {
   const trimmed = (raw || "").trim();
   if (!trimmed) return true;

@@ -239,6 +239,8 @@ describe("SearchEvalWorkspace & /grade/search page (#15675 Calls 363 & 368)", ()
     expect(isBlankOrPlaceholderSearchText("<skipped>")).toBe(true);
     expect(isBlankOrPlaceholderSearchText("<placeholder>")).toBe(true);
     expect(isBlankOrPlaceholderSearchText("Hockey Game <empty>")).toBe(true);
+    expect(isBlankOrPlaceholderSearchText("Playoffs <N/A>")).toBe(true);
+    expect(isBlankOrPlaceholderSearchText("Teams < 50%")).toBe(false);
     expect(isBlankOrPlaceholderSearchText("Meadowlark Owls")).toBe(false);
 
     const dirtyItem: SearchEvalItem = {
@@ -308,6 +310,19 @@ describe("SearchEvalWorkspace & /grade/search page (#15675 Calls 363 & 368)", ()
     expect(sanitizedAllBadHtml).toContain(REFUSED_CARDS_COPY);
     expect(sanitizedAllBadHtml).not.toContain(NO_CARDS_FOUND_COPY);
     expect(sanitizedAllBadHtml).not.toContain("Nothing here fits");
+
+    // Skipping the last item when searches/cards were withheld never renders "All caught up".
+    const withheldDoneHtml = renderWorkspace({
+      currentItem: null,
+      gradedCount: 18,
+      total: 18,
+      withheldCount: 2,
+      canGoBack: true,
+    });
+    expect(withheldDoneHtml).toContain("Graded searches complete (2 withheld)");
+    expect(withheldDoneHtml).not.toContain("All caught up");
+    expect(withheldDoneHtml).not.toContain("Every search in this 200-search set has an answer saved.");
+    expect(withheldDoneHtml).toContain("View totals");
 
     const pageSrc = readFileSync(
       join(REPO_ROOT, "frontend/app/grade/search/page.tsx"),

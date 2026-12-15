@@ -59,7 +59,8 @@ function SearchEvalSession() {
   const [gradedCount, setGradedCount] = useState(0);
   const [passDay, setPassDay] = useState<string | null>(null);
   const [items, setItems] = useState<SearchEvalItem[]>([]);
-  const [refusedQueryNotice, setRefusedQueryNotice] = useState<string | null>(null);
+  const [refusedQueryCount, setRefusedQueryCount] = useState(0);
+  const [skippedWithheldKeys, setSkippedWithheldKeys] = useState<string[]>([]);
   const [idx, setIdx] = useState(0);
   const answeredKeysRef = useRef<Set<string>>(new Set());
 
@@ -76,7 +77,8 @@ function SearchEvalSession() {
     if (!secret) return;
     setLoading(true);
     setLoadError(null);
-    setRefusedQueryNotice(null);
+    setRefusedQueryCount(0);
+    setSkippedWithheldKeys([]);
     setOwnerForbidden(false);
     try {
       const res = await adminFetchJSON<SearchEvalBatchResponse>(
@@ -85,18 +87,11 @@ function SearchEvalSession() {
       );
       const sanitized = sanitizeSearchEvalItems(res.items);
       const graded = res.graded || 0;
-      const adjustedTotal = Math.max(graded, (res.total || 0) - sanitized.refusedQueryCount);
-      setTotal(adjustedTotal);
+      setTotal(res.total || 0);
       setGradedCount(graded);
       setPassDay(res.pass_day_pt ?? res.pass_day ?? res.as_of_day ?? res.captured_at ?? null);
       setItems(sanitized.items);
-      setRefusedQueryNotice(
-        sanitized.refusedQueryCount > 0
-          ? `${sanitized.refusedQueryCount} ${
-              sanitized.refusedQueryCount === 1 ? "search was" : "searches were"
-            } withheld because the query had no usable words.`
-          : null
-      );
+      setRefusedQueryCount(sanitized.refusedQueryCount);
       setIdx(0);
       answeredKeysRef.current = new Set();
     } catch (err) {
@@ -110,7 +105,15 @@ function SearchEvalSession() {
     }
   }, [secret]);
 
-  const allComplete = total > 0 && gradedCount >= total;
+  const withheldCount = refusedQueryCount + skippedWithheldKeys.length;
+  const effectiveTotal = Math.max(gradedCount, total - withheldCount);
+  const refusedQueryNotice =
+    refusedQueryCount > 0
+      ? `${refusedQueryCount} ${
+          refusedQueryCount === 1 ? "search was" : "searches were"
+        } withheld because the query had no usable words.`
+      : null;
+  const allComplete = effectiveTotal > 0 && gradedCount >= effectiveTotal;
 
   const loadScores = useCallback(
     async (heldBack: boolean) => {
@@ -152,14 +155,21 @@ function SearchEvalSession() {
   const handleBackOne = useCallback(() => {
     if (submittingRef.current || idx <= 0) return;
     setSubmitError(null);
+    const prevItem = items[idx - 1];
+    if (prevItem) {
+      setSkippedWithheldKeys((prev) => prev.filter((k) => k !== prevItem.item_key));
+    }
     setIdx((i) => Math.max(0, i - 1));
-  }, [idx]);
+  }, [idx, items]);
 
   const handleSkipRefusedItem = useCallback(() => {
-    if (submittingRef.current) return;
+    if (submittingRef.current || !currentItem) return;
     setSubmitError(null);
+    setSkippedWithheldKeys((prev) =>
+      prev.includes(currentItem.item_key) ? prev : [...prev, currentItem.item_key]
+    );
     setIdx((i) => i + 1);
-  }, []);
+  }, [currentItem]);
 
   const submitAnswer = useCallback(
     async (answer: SearchEvalAnswer, chosenCardId?: string | null) => {
@@ -237,8 +247,9 @@ function SearchEvalSession() {
       ownerForbidden={ownerForbidden}
       loadError={loadError}
       refusedQueryNotice={refusedQueryNotice}
+      withheldCount={withheldCount}
       onRetryLoad={() => void loadBatch()}
-      total={total}
+      total={effectiveTotal}
       gradedCount={gradedCount}
       passDay={passDay}
       currentItem={currentItem}

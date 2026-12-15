@@ -28,6 +28,7 @@ export interface SearchEvalWorkspaceProps {
   ownerForbidden: boolean;
   loadError: string | null;
   refusedQueryNotice?: string | null;
+  withheldCount?: number;
   onRetryLoad: () => void;
   total: number;
   gradedCount: number;
@@ -54,6 +55,7 @@ export default function SearchEvalWorkspace({
   ownerForbidden,
   loadError,
   refusedQueryNotice = null,
+  withheldCount = 0,
   onRetryLoad,
   total,
   gradedCount,
@@ -137,6 +139,7 @@ export default function SearchEvalWorkspace({
             allComplete={allComplete}
             gradedCount={safeGraded}
             total={safeTotal}
+            withheldCount={withheldCount}
             scores={scores}
             loading={scoresLoading}
             error={scoresError}
@@ -201,12 +204,47 @@ export default function SearchEvalWorkspace({
                   Retry
                 </button>
               </div>
-            ) : total === 0 ? (
+            ) : total === 0 && withheldCount === 0 ? (
               <div className="bg-surface-card border border-surface-border rounded-xl p-6 space-y-1.5">
                 <h2 className="text-sm font-semibold text-text-primary">No search batch loaded yet</h2>
                 <p className="text-sm text-text-secondary">
                   The 200-search batch has not been loaded yet.
                 </p>
+              </div>
+            ) : !currentItem && withheldCount > 0 ? (
+              <div
+                className="bg-surface-card border border-accent-warning/50 rounded-xl p-6 space-y-3"
+                data-testid="search-eval-withheld-complete"
+              >
+                <h2 className="text-base font-semibold text-text-primary">
+                  Graded searches complete ({withheldCount} withheld)
+                </h2>
+                <p className="text-sm text-text-secondary">
+                  {withheldCount} {withheldCount === 1 ? "search" : "searches"} could not be graded
+                  because the query or returned cards had no usable words. Totals cover only the{" "}
+                  {safeGraded} graded {safeGraded === 1 ? "search" : "searches"}.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {safeGraded > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onTabChange("totals")}
+                      className="min-h-[44px] px-4 rounded-lg bg-accent-brand text-text-inverse text-sm font-medium"
+                    >
+                      View totals
+                    </button>
+                  )}
+                  {canGoBack && (
+                    <button
+                      type="button"
+                      onClick={onBackOne}
+                      data-testid="search-eval-back-one-done"
+                      className="min-h-[44px] px-4 rounded-lg border border-surface-border bg-surface-elevated text-sm font-medium text-text-primary"
+                    >
+                      Back one
+                    </button>
+                  )}
+                </div>
               </div>
             ) : !currentItem ? (
               <div
@@ -397,6 +435,7 @@ function TotalsPanel({
   allComplete,
   gradedCount,
   total,
+  withheldCount = 0,
   scores,
   loading,
   error,
@@ -407,6 +446,7 @@ function TotalsPanel({
   allComplete: boolean;
   gradedCount: number;
   total: number;
+  withheldCount?: number;
   scores: SearchEvalScoresResponse | null;
   loading: boolean;
   error: string | null;
@@ -439,6 +479,16 @@ function TotalsPanel({
 
   return (
     <div className="space-y-4" data-testid="search-eval-totals">
+      {withheldCount > 0 && (
+        <div
+          role="status"
+          data-testid="search-eval-totals-withheld-note"
+          className="bg-surface-card border border-accent-warning/50 rounded-xl px-4 py-3 text-xs text-text-secondary"
+        >
+          Totals cover {gradedCount} graded {gradedCount === 1 ? "search" : "searches"} (
+          {withheldCount} withheld with no usable words).
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <label className="inline-flex items-center gap-2 text-xs text-text-secondary cursor-pointer min-h-[44px]">
           <input
