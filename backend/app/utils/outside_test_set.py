@@ -643,12 +643,12 @@ def build_outside_100_batch_spec(
         "batch_id": BATCH_OUTSIDE_TEST_100,
         "surface": SURFACE_LABEL_OUTSIDE_100,
         "question_kind": "discover_single",
-        "title": "100 cards",
-        "short_label": "100 cards",
+        "title": "126 cards",
+        "short_label": "126 cards",
         "used_for": "Your answers measure how good a real day of Discover was: its cards, its groupings and its wording.",
         "intro": (
-            "One hundred cards, each shown as it looked on the day we saved it. "
-            "Read the question at the top of each card. The three buttons stay in the same place."
+            "One hundred twenty-six cards, each shown as it looked on the day we saved it. "
+            "Read the question at the top of each card. The buttons at the bottom stay in the same place."
         ),
         "instructions": [
             "Judge each card as it looked on its date, not as things stand today.",

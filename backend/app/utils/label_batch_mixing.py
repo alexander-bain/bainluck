@@ -50,6 +50,7 @@ _STRUCTURED_MARKET_ITEM_KEY_RE = re.compile(
     r"^(?:outside:)?(?:claim|triage|compare|futures|market):(\d+)(?:$|:)"
 )
 _BUNDLE_MARKET_IDS_RE = re.compile(r"^bundle:(?:[^:]+:)+(\d+(?:-\d+)*)$")
+_EVENT_ITEM_KEY_RE = re.compile(r"^(?:outside:)?event:(\d+)(?:$|:)")
 
 
 def extract_item_market_keys(item: Mapping[str, Any]) -> set[str]:
@@ -65,8 +66,11 @@ def extract_item_market_keys(item: Mapping[str, Any]) -> set[str]:
                     for mid in v:
                         if mid is not None:
                             keys.add(f"mid:{mid}")
-                elif k == "id" and parent_key == "data" and str(node.get("type") or "") != "event" and v is not None:
-                    keys.add(f"mid:{v}")
+                elif k == "id" and parent_key == "data" and v is not None:
+                    if str(node.get("type") or "") == "event":
+                        keys.add(f"event:{v}")
+                    else:
+                        keys.add(f"mid:{v}")
                 else:
                     _walk(v, str(k))
         elif isinstance(node, (list, tuple)):
@@ -84,7 +88,7 @@ def extract_item_market_keys(item: Mapping[str, Any]) -> set[str]:
             srv_id = item_key[len("rodeo:srv-") :].split(":", 1)[0]
             if srv_id:
                 keys.add(f"rodeo_srv:{srv_id}")
-        elif not any(k.startswith(("mid:", "rodeo_srv:")) for k in keys):
+        elif not any(k.startswith(("mid:", "rodeo_srv:", "event:")) for k in keys):
             m_key = _STRUCTURED_MARKET_ITEM_KEY_RE.match(item_key)
             if m_key:
                 keys.add(f"mid:{m_key.group(1)}")
@@ -93,6 +97,10 @@ def extract_item_market_keys(item: Mapping[str, Any]) -> set[str]:
                 if m_bundle:
                     for mid_str in m_bundle.group(1).split("-"):
                         keys.add(f"mid:{mid_str}")
+                else:
+                    m_ev = _EVENT_ITEM_KEY_RE.match(item_key)
+                    if m_ev:
+                        keys.add(f"event:{m_ev.group(1)}")
 
     card = item.get("card")
     if isinstance(card, Mapping) and not keys:

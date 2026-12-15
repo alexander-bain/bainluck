@@ -431,7 +431,7 @@ _CLAIM_REAL_ITEMS: tuple[dict[str, Any], ...] = (
         date_line="Snapshot date Nov 30, 2026",
         outcomes=["NVIDIA", "Microsoft", "Alphabet", "TSMC"],
         rules_note="Global market-cap ranking at market close on Nov 30, 2026.",
-        claim_text="No company name appears in the market title itself — companies appear only as candidates.",
+        claim_text="No company name appears in the market title itself: companies appear only as candidates.",
         what_to_check=["Read the title '3rd Largest Company end of November 2026?' to see if any company name is written in it."],
     ),
 )
@@ -654,7 +654,7 @@ _COMPARE_EXAMPLES: tuple[dict[str, Any], ...] = (
         ),
         what_to_check=["Check which card uses plain percentages instead of -180/+240 betting numbers."],
         correct_answer="b",
-        rule_tip="Bain Luck always shows plain percentages and everyday words — never -180/+240 or betting slang.",
+        rule_tip="Bain Luck always shows plain percentages and everyday words, never -180/+240 or betting slang.",
         explanation="Card B is better: readers see clear percentages and a plain headline instead of -180/+240 odds.",
     ),
 )
@@ -868,6 +868,7 @@ _COMPARE_KNOWN_CLEAN_ITEMS: tuple[dict[str, Any], ...] = (
     _compare_card(
         item_key="compare:voice_season_30_70160372",
         prompt="Which Voice Season 30 card is ready for readers?",
+        _market_keys=["mid:70160372"],
         card_a=_reader_card_side(
             label="Card A",
             category="Entertainment",
@@ -901,6 +902,7 @@ _COMPARE_PLANTED_ITEMS: tuple[dict[str, Any], ...] = (
     _compare_card(
         item_key="compare:china_philippines_57017758",
         prompt="Which China-Philippines card is written for casual readers?",
+        _market_keys=["mid:57017758"],
         card_a=_reader_card_side(
             label="Card A",
             category="World",
@@ -932,6 +934,7 @@ _COMPARE_PLANTED_ITEMS: tuple[dict[str, Any], ...] = (
     _compare_card(
         item_key="compare:spx_close_114285",
         prompt="Which S&P 500 card matches its own date?",
+        _market_keys=["mid:114285"],
         card_a=_reader_card_side(
             label="Card A",
             category="Economics",
@@ -1206,7 +1209,7 @@ UNIFIED_LABEL_BATCHES: dict[str, dict[str, Any]] = {
         "used_for": "Your checks measure how well we catch a card that says something its market does not.",
         "intro": "Read the market card and decide whether the claim underneath matches what is printed on the card.",
         "instructions": [
-            "Judge strictly from what is printed on the card — never look up dates or facts elsewhere.",
+            "Judge strictly from what is printed on the card, and never look up dates or facts elsewhere.",
             "Choose Can't tell whenever an example leaves out the key date or fact needed to decide.",
         ],
         "choices": [
@@ -1434,13 +1437,10 @@ def build_batch_payload(
 ) -> dict[str, Any]:
     """Build client-safe payload for ``GET /api/admin/ranking/label/batch/{batch_id}``."""
     spec = spec_override if spec_override is not None else UNIFIED_LABEL_BATCHES[batch_id]
-    mixed = _enforce_market_spacing(
-        get_mixed_batch_items(
-            batch_id,
-            spec_override=spec,
-            allowed_categories=allowed_categories,
-        ),
-        spec,
+    mixed = get_mixed_batch_items(
+        batch_id,
+        spec_override=spec,
+        allowed_categories=allowed_categories,
     )
     done_keys = completed_keys or set()
     visible_raw = (
@@ -1448,6 +1448,18 @@ def build_batch_payload(
         if include_completed
         else [item for item in mixed if item["item_key"] not in done_keys]
     )
+    if (
+        not include_completed
+        and done_keys
+        and not spec.get("allow_market_repeats")
+        and len(visible_raw) > 1
+    ):
+        # Keep original canonical `position` values intact for POST /label/answers
+        # while re-spacing only the remaining visible slice on resume (#14562).
+        visible_raw = separate_market_repeats(
+            visible_raw,
+            keep_first_fixed=(spec.get("custom_mixer") != "sequential"),
+        )
     items = strip_check_answers(visible_raw)
     if spec["surface"] == SURFACE_LABEL_OUTSIDE_100:
         for item in items:

@@ -968,3 +968,82 @@ def test_distinct_markets_sharing_footer_title_or_key_digits_are_never_dropped()
     assert extract_item_market_keys(same_structured[0]) == {"mid:880001"}
     assert extract_item_market_keys(same_structured[1]) == {"mid:880001"}
     assert len(separate_market_repeats(same_structured, keep_first_fixed=False)) == 1
+
+
+def test_resume_re_spaces_visible_cards_while_preserving_original_positions() -> None:
+    """Fable 11:32 AM item 2 (#14562): answering middle cards must not collapse 2 and 15 together."""
+    from app.utils.label_batch_mixing import find_market_repeat_conflicts
+    from app.utils.unified_labeling import build_batch_payload, get_mixed_batch_items
+
+    # Slots 1: Market 9001; slots 2 and 15: two wordings of Market 9002; slots 3..14 & 16..27: distinct.
+    raw_items = [
+        {"item_key": "futures:9001:only", "card": {"title": "Northside rail opener", "market_id": 9001}},
+        {"item_key": "futures:9002:first", "card": {"title": "Harbor Cup phrasing A", "market_id": 9002}},
+    ]
+    for idx in range(3, 15):
+        mid = 9100 + idx
+        raw_items.append({"item_key": f"futures:{mid}:x", "card": {"title": f"Distinct club {idx}", "market_id": mid}})
+    raw_items.append({"item_key": "futures:9002:second", "card": {"title": "Harbor Cup phrasing B", "market_id": 9002}})
+    for idx in range(16, 28):
+        mid = 9200 + idx
+        raw_items.append({"item_key": f"futures:{mid}:x", "card": {"title": f"Distinct club {idx}", "market_id": mid}})
+
+    seq_spec = {
+        "batch_id": "label-resume-spacing-test-v1",
+        "surface": "label_triage",
+        "question_kind": "keep_fix_drop",
+        "title": "Resume spacing check",
+        "short_label": "Resume check",
+        "used_for": "Your answers check resume card spacing.",
+        "intro": "Judge each card.",
+        "instructions": ["Pick one."],
+        "choices": [{"value": "keep", "label": "Keep", "hint": "Good"}],
+        "custom_mixer": "sequential",
+        "skip_category_filter": True,
+        "real_items": raw_items,
+        "planted_items": [],
+        "known_clean_items": [],
+    }
+    full_mixed = get_mixed_batch_items("label-resume-spacing-test-v1", spec_override=seq_spec)
+    pos_by_key = {it["item_key"]: it["position"] for it in full_mixed}
+    assert pos_by_key["futures:9002:first"] == 2
+    assert pos_by_key["futures:9002:second"] == 15
+
+    # Answering the 12 intervening items (3..14) would snap 2 and 15 to visible slots 2 and 3 without resume spacing.
+    done_keys = {f"futures:{9100 + idx}:x" for idx in range(3, 15)}
+    resumed = build_batch_payload(
+        "label-resume-spacing-test-v1",
+        completed_keys=done_keys,
+        include_completed=False,
+        spec_override=seq_spec,
+    )
+    resumed_items = resumed["items"]
+    assert find_market_repeat_conflicts(resumed_items) == []
+    vis_pos = [
+        idx for idx, it in enumerate(resumed_items) if it["item_key"].startswith("futures:9002:")
+    ]
+    assert len(vis_pos) == 2
+    assert abs(vis_pos[1] - vis_pos[0]) >= 12
+    # Canonical positions from full_mixed are preserved so POST /label/answers validates cleanly.
+    for it in resumed_items:
+        assert it["position"] == pos_by_key[it["item_key"]]
+
+
+def test_compare_slug_explicit_market_keys_and_event_key_isolation() -> None:
+    """Fable #15882 follow-up: compare:<slug>_<id> carry mid:<id>; event:<id> uses own event key kind."""
+    from app.utils.label_batch_mixing import extract_item_market_keys, separate_market_repeats
+    from app.utils.unified_labeling import get_mixed_batch_items
+
+    compare_items = {it["item_key"]: it for it in get_mixed_batch_items("label-compare-v1")}
+    assert extract_item_market_keys(compare_items["compare:voice_season_30_70160372"]) == {"mid:70160372"}
+    assert extract_item_market_keys(compare_items["compare:china_philippines_57017758"]) == {"mid:57017758"}
+    assert extract_item_market_keys(compare_items["compare:spx_close_114285"]) == {"mid:114285"}
+
+    ev_card_1 = {"item_key": "event:15345865", "card": {"title": "Metro FC at Harbor United"}}
+    ev_card_2 = {"item_key": "outside:event:15345865", "card": {"title": "Metro FC at Harbor United (alt)"}}
+    mkt_same_num = {"item_key": "claim:15345865", "card": {"title": "Unrelated futures contract"}}
+    assert extract_item_market_keys(ev_card_1) == {"event:15345865"}
+    assert extract_item_market_keys(ev_card_2) == {"event:15345865"}
+    assert extract_item_market_keys(mkt_same_num) == {"mid:15345865"}
+    assert len(separate_market_repeats([ev_card_1, mkt_same_num], keep_first_fixed=False)) == 2
+    assert len(separate_market_repeats([ev_card_1, ev_card_2], keep_first_fixed=False)) == 1
