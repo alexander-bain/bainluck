@@ -50,8 +50,6 @@ import GradeContainersDeckPage from "@/app/grade/containers/page";
 import GradeContainersV2Page from "@/app/grade/containers-v2/page";
 import GradeSetsV2Page from "@/app/grade/sets-v2/page";
 import GradeScoutPage from "@/app/grade/scout/page";
-import { GRADE_LINES } from "@/lib/ranking/gradeSession";
-import { CONTAINER_GRADE_LINES } from "@/lib/ranking/blindDeckGrade363a";
 
 async function flushEffects() {
   for (let i = 0; i < 10; i++) {
@@ -155,12 +153,9 @@ describe("Call 377 item 6 choice descriptions", () => {
     });
     await flushEffects();
 
-    assertButtonHasLine(view.container, "Shareable", GRADE_LINES.shareable);
-    assertButtonHasLine(view.container, "Interesting", GRADE_LINES.interesting);
-    assertButtonHasLine(view.container, "Neither", GRADE_LINES.neither);
-    expect(view.container.textContent).toContain("You would send this to someone.");
-    expect(view.container.textContent).toContain("You would stop and read it.");
-    expect(view.container.textContent).toContain("You would scroll past.");
+    assertButtonHasLine(view.container, "Shareable", "You would send this to someone.");
+    assertButtonHasLine(view.container, "Interesting", "You would stop and read it.");
+    assertButtonHasLine(view.container, "Neither", "You would scroll past.");
     view.unmount();
   });
 
@@ -246,14 +241,13 @@ describe("Call 377 item 6 choice descriptions", () => {
     ]) {
       const view = renderComponent(React.createElement(Comp));
       await view.render();
-      assertButtonHasLine(view.container, "Keep", CONTAINER_GRADE_LINES.Keep);
-      assertButtonHasLine(view.container, "Fix", CONTAINER_GRADE_LINES.Fix);
-      assertButtonHasLine(view.container, "Drop", CONTAINER_GRADE_LINES.Drop);
-      expect(view.container.textContent).toContain("Good as it is.");
-      expect(view.container.textContent).toContain(
+      assertButtonHasLine(view.container, "Keep", "Good as it is.");
+      assertButtonHasLine(
+        view.container,
+        "Fix",
         "Good subject, wrong words. Say what to change in the note.",
       );
-      expect(view.container.textContent).toContain("Wrong or broken. Not worth fixing.");
+      assertButtonHasLine(view.container, "Drop", "Wrong or broken. Not worth fixing.");
       view.unmount();
     }
   });
