@@ -10,7 +10,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
-import UnifiedLabelCard from "@/components/admin/UnifiedLabelCard";
+import UnifiedLabelCard, { formatLabelCardEyebrowDate } from "@/components/admin/UnifiedLabelCard";
 import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
 import { setDiscoverLearningGate } from "@/lib/discoverInteractions";
 import { handleGradeDeckReadError, saveWithOneRetry } from "@/lib/ranking/gradeSession";
@@ -564,7 +564,9 @@ function UnifiedLabelSession() {
           }`}
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="text-sm font-semibold text-text-primary">{b.title}</span>
+            <span className="text-sm font-semibold text-text-primary">
+              {formatLabelCardEyebrowDate(b.title)}
+            </span>
             <span className="shrink-0 whitespace-nowrap rounded bg-surface-card px-2 py-0.5 text-xs font-medium text-text-secondary-strong border border-surface-border">
               {progressBadge}
             </span>
@@ -797,7 +799,13 @@ function UnifiedLabelSession() {
   if (stage === "guide" && batchDetail) {
     const activeGrader = grader || cleanName;
     const guideKey = activeGrader ? guideSeenStorageKey(batchDetail.batch_id, activeGrader) : "";
-    const remainingCount = batchDetail.items.length > 0 ? batchDetail.items.length : batchDetail.total_items;
+    const activeGuideItem = batchDetail.items[itemIdx] ?? batchDetail.items[0] ?? null;
+    const guideChoices = activeGuideItem?.choices ?? batchDetail.choices;
+    const remainingCount =
+      batchDetail.items.length > 0
+        ? Math.max(0, batchDetail.items.length - itemIdx)
+        : batchDetail.total_items;
+    const answeredCount = batchDetail.already_completed + itemIdx;
 
     return (
       <Shell>
@@ -809,23 +817,23 @@ function UnifiedLabelSession() {
             How to answer
           </p>
           <h1 className="mt-1 text-xl font-semibold text-text-primary">
-            {batchDetail.title}
+            {formatLabelCardEyebrowDate(batchDetail.title)}
           </h1>
           <p className="mt-2 text-sm leading-relaxed text-text-primary">
-            {batchDetail.intro}
+            {formatLabelCardEyebrowDate(batchDetail.intro)}
           </p>
           <p
             data-testid="label-guide-card-count"
             className="mt-2 text-xs font-medium text-text-secondary-strong"
           >
             {remainingCount} {remainingCount === 1 ? "card" : "cards"}
-            {batchDetail.already_completed > 0
+            {answeredCount > 0
               ? ` left (${batchDetail.total_items} total)`
               : " in this set"}
           </p>
 
           <div className="mt-4 space-y-2" data-testid="label-guide-choices">
-            {batchDetail.choices.map((c) => (
+            {guideChoices.map((c) => (
               <div
                 key={c.value}
                 className="rounded-lg border border-surface-border bg-surface-deep px-3 py-2.5"
@@ -920,8 +928,10 @@ function UnifiedLabelSession() {
         </div>
 
         <div className="mb-3 rounded-lg border border-surface-border bg-surface-card px-3 py-2 text-xs text-text-secondary-strong">
-          <span className="font-semibold text-text-primary">{batchDetail.title}:</span>{" "}
-          {batchDetail.intro}
+          <span className="font-semibold text-text-primary">
+            {formatLabelCardEyebrowDate(batchDetail.title)}:
+          </span>{" "}
+          {formatLabelCardEyebrowDate(batchDetail.intro)}
         </div>
 
         <UnifiedLabelCard kind={ex.kind} prompt={ex.prompt} card={ex.card} />
@@ -1208,7 +1218,7 @@ function UnifiedLabelSession() {
                 }}
                 className="w-full min-h-[50px] rounded-xl bg-accent-brand px-4 py-3 text-base font-semibold text-text-inverse"
               >
-                Next set: {nextWaitingBatch.title}
+                Next set: {formatLabelCardEyebrowDate(nextWaitingBatch.title)}
               </button>
               <button
                 type="button"
