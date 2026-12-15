@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
@@ -79,44 +80,45 @@ class _AsyncSessionAdapter:
 
 
 def test_truth_guard_preserves_numbers_dates_bounds_and_names() -> None:
+    yr = datetime.now(timezone.utc).year + 5
     ok, reasons = written_title_preserves_market_facts(
-        "Will Harbor City FC win more than 9.5 games in the 2026–27 season?",
-        "Does Harbor City FC finish the 2026–27 season with more than 9.5 wins?",
+        f"Will Harbor City FC win more than 9.5 games in the {yr - 1}–{str(yr)[-2:]} season?",
+        f"Does Harbor City FC finish the {yr - 1}–{str(yr)[-2:]} season with more than 9.5 wins?",
     )
     assert ok is True, reasons
 
     # Abbreviated month and accent folding preserve facts cleanly.
     ok_dec, reasons_dec = written_title_preserves_market_facts(
-        "Will René Girard sell $13.5B in assets before December 31, 2027?",
-        "Does Rene Girard offload $13.5B in assets before Dec 31, 2027?",
+        "Will René Girard sell $13.5B in assets before December 31, 2024?",
+        "Does Rene Girard offload $13.5B in assets before Dec 31, 2024?",
     )
     assert ok_dec is True, reasons_dec
 
     # Dropping a number, entity, month, scale, or flipping a bound fails closed.
     bad_cases = [
         (
-            "Will Harbor City FC win more than 9.5 games in 2027?",
-            "Will Harbor City FC have a great 2027 season?",
+            f"Will Harbor City FC win more than 9.5 games in {yr}?",
+            f"Will Harbor City FC have a great {yr} season?",
             "missing_number:9.5",
         ),
         (
-            "Will Silver Lake Corp hit $13.5B by March 2027?",
-            "Does Silver Lake Corp hit $13.5M by March 2027?",
+            f"Will Silver Lake Corp hit $13.5B by March {yr}?",
+            f"Does Silver Lake Corp hit $13.5M by March {yr}?",
             "missing_scale:billion",
         ),
         (
-            "Will Northbridge Bridge open before 2028?",
-            "Will Northbridge Bridge open after 2028?",
+            f"Will Northbridge Bridge open before {yr + 1}?",
+            f"Will Northbridge Bridge open after {yr + 1}?",
             "inverted_bound:before_to_after",
         ),
         (
-            "Will Mara Quill win the 2027 Metro Award?",
-            "Who will win the 2027 Metro Award?",
+            f"Will Mara Quill win the {yr} Metro Award?",
+            f"Who will win the {yr} Metro Award?",
             "missing_name:Mara",
         ),
         (
-            "Will Northbridge finish by December 31, 2027?",
-            "Will Northbridge finish before 2027?",
+            "Will Northbridge finish by December 31, 2024?",
+            "Will Northbridge finish before 2024?",
             "missing_month:dec",
         ),
     ]
@@ -149,13 +151,14 @@ def test_normalize_today_second_line_and_response_validation() -> None:
         == "Yes is up 14 points since Feb 18"
     )
 
+    yr = datetime.now(timezone.utc).year + 5
     name_line, second_line = parse_card_lines_response(
-        '{"name_line": "Will Harbor City pass 12 points before June 2027?", '
+        f'{{"name_line": "Will Harbor City pass 12 points before June {yr}?", '
         '"second_line": "Trading settles after the June fixture window closes."}'
     )
     assert (
         validate_card_lines(
-            source_title="Harbor City exceeds 12 points before June 2027?",
+            source_title=f"Harbor City exceeds 12 points before June {yr}?",
             name_line=name_line,
             second_line=second_line,
         )
@@ -169,6 +172,7 @@ def test_normalize_today_second_line_and_response_validation() -> None:
 
 
 def test_synthetic_blind_batch_pair_spacing_and_ladder_scoring() -> None:
+    yr = datetime.now(timezone.utc).year + 5
     paired = []
     for idx in range(1, 21):
         mid = 5000 + idx
@@ -176,10 +180,10 @@ def test_synthetic_blind_batch_pair_spacing_and_ladder_scoring() -> None:
             "type": "futures",
             "data": {
                 "id": mid,
-                "name": f"Will Contender {idx} win the 2027 Harbor Cup?",
+                "name": f"Will Contender {idx} win the {yr} Harbor Cup?",
                 "market_type": "binary",
                 "sport_name": "Sports",
-                "resolution_date": "2027-06-01T00:00:00Z",
+                "resolution_date": f"{yr}-06-01T00:00:00Z",
                 "top_outcomes": [
                     {"name": "Yes", "rendered_percent": 40},
                     {"name": "No", "rendered_percent": 60},
@@ -193,7 +197,7 @@ def test_synthetic_blind_batch_pair_spacing_and_ladder_scoring() -> None:
                 "feed_item": feed_item,
                 "today": {"name_line": feed_item["data"]["name"], "second_line": ""},
                 "writer": {
-                    "name_line": f"Does Contender {idx} take the 2027 Harbor Cup?",
+                    "name_line": f"Does Contender {idx} take the {yr} Harbor Cup?",
                     "second_line": "Decided when the June tournament concludes.",
                 },
             }
