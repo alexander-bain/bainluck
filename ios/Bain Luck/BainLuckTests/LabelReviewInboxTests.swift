@@ -189,6 +189,13 @@ final class LabelReviewInboxTests: XCTestCase {
             item["choices"] = ["great", "good", "meh", "bad", "skip"].map(choice)
             item["card"] = ["title": "A made-up past play", "category": "Rodeo", "date_line": played]
         }
+        if batchId.hasPrefix("label-triage-") {
+            // Older sets can offer Skip alongside ordinary votes at the set level.
+            item = [
+                "item_key": "forecast", "position": 1, "kind": "keep_fix_drop",
+                "prompt": "Worth showing?", "card": ["title": "Example forecast"]
+            ]
+        }
         let comparison: [String: Any] = [
             "item_key": "match", "position": 2, "kind": "compare_pair",
             "prompt": "Best match?", "choices": ["a", "tie", "b", "neither", "skip"].map(choice),
@@ -205,7 +212,7 @@ final class LabelReviewInboxTests: XCTestCase {
             "batch_id": batchId, "title": "Check", "short_label": "Review",
             "surface": "label_compare", "question_kind": "compare_pair",
             "intro": "Check a few examples.", "instructions": [], "examples": [],
-            "choices": ["keep", "fix", "drop"].map(choice),
+            "choices": ["keep", "fix", "drop", "skip"].map(choice),
             "total_items": 3, "already_completed": 0, "items": [item, comparison, fallback]
         ]
         return try decoded(batch)
@@ -529,7 +536,7 @@ final class LabelReviewInboxTests: XCTestCase {
     }
 
     func testSkipNeverSendsDraftAndLegacyAnswersNeverSendTiming() async throws {
-        for id in ["label-cu-test", "label-triage-v1"] {
+        for (id, answer) in [("label-cu-test", "skip"), ("label-triage-v1", "skip"), ("label-triage-v1", "drop")] {
             let batch = try detail(id)
             var request: UnifiedLabelAnswerRequest14562?
             let vm = DailyLabelingViewModel14562(fetchBatchDetailHandler: { _ in batch }, submitAnswerHandler: { input in
@@ -538,18 +545,21 @@ final class LabelReviewInboxTests: XCTestCase {
             })
             try await vm.selectBatch(id)
             vm.noteText = "Draft"
-            await vm.submit(choice: vm.activeChoices.last!)
+            let choice = try XCTUnwrap(vm.activeChoices.first { $0.value == answer })
+            await vm.submit(choice: choice)
             let sent = try XCTUnwrap(request)
             let encoder = JSONEncoder()
             encoder.keyEncodingStrategy = .convertToSnakeCase
             let body = try XCTUnwrap(JSONSerialization.jsonObject(with: encoder.encode(sent)) as? [String: Any])
+            XCTAssertEqual(sent.answer, answer)
             if id.hasPrefix("label-cu-") {
-                XCTAssertEqual(sent.answer, "skip")
                 XCTAssertNotNil(body["elapsed_ms"])
+            } else {
+                XCTAssertNil(body["elapsed_ms"])
+            }
+            if answer == "skip" {
                 XCTAssertNil(body["note"])
             } else {
-                XCTAssertEqual(sent.answer, "drop")
-                XCTAssertNil(body["elapsed_ms"])
                 XCTAssertEqual(sent.note, "Draft")
             }
             XCTAssertEqual(vm.remainingCount, batch.totalItems)

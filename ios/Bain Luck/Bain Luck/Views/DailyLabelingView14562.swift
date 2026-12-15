@@ -440,7 +440,7 @@ final class DailyLabelingViewModel14562: ObservableObject {
             position: item.position,
             itemKey: submittedItemKey,
             answer: choice.value,
-            note: isInbox || trimmedNote.isEmpty ? nil : trimmedNote,
+            note: isInbox || choice.value == "skip" || trimmedNote.isEmpty ? nil : trimmedNote,
             elapsedMs: isInbox ? answerClock.milliseconds() : nil,
             previewReceipt: isSearch && choice.value != "skip" ? searchPreview?.receipt : nil,
             playedReason: playedReason
