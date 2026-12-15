@@ -887,7 +887,7 @@ final class ShowdownLinkRound15350Tests: XCTestCase {
         let makerShot = try renderLinkScreen(makerResultVM, fileName: "15350-result-maker-390.png")
         XCTAssertTrue(makerShot.ocr.contains("Devon wins with 8 of 10 cards"), makerShot.ocr)
         XCTAssertTrue(makerShot.ocr.contains("won"), makerShot.ocr)
-        XCTAssertTrue(makerShot.ocr.contains("Smaller miss is better"), makerShot.ocr)
+        XCTAssertTrue(makerShot.ocr.contains("Smaller miss is better: closest wins each card"), makerShot.ocr)
         XCTAssertTrue(makerShot.ocr.contains("Rematch"), makerShot.ocr)
 
         // 4. Result on Friend's side (viewer_seat = 2) + AX5 readability check

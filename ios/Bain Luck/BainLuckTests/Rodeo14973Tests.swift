@@ -939,13 +939,28 @@ final class Rodeo14973Tests: XCTestCase {
     #endif
 
     func testItem7DropsPlaceholderAndEmptyCardsAcrossRuleLoadBankDraftAndReveal15868() async throws {
-        // 1. Direct rule parity with Call 377 item 5
-        for bad in ["", "   ", "<empty>", "[<tbd>]", "--- TBD ---", "..N/A!!", "none", "null", "undefined", "nan", "empty", "placeholder", "untitled", "todo", "lorem   ipsum", "\u{115F}\u{1160}\u{3164}\u{FFA0}\u{200B}", "<tag>   </tag>"] {
-            XCTAssertFalse(RodeoRules14919.hasReadableWords(bad), "Expected failure for placeholder '\(bad)'")
+        // 1. Direct rule parity across all 49 shared cases in shared/text/no_words_cases_call379.json
+        struct Call379Case: Decodable {
+            let subject: String
+            let no_words: Bool
         }
-        for good in ["Will a club win 10+ games?", "<tag>Real question here?</tag>", "42% chance before May"] {
-            XCTAssertTrue(RodeoRules14919.hasReadableWords(good), "Expected valid card '\(good)'")
+        let fixtureURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("shared/text/no_words_cases_call379.json")
+        let fixtureData = try Data(contentsOf: fixtureURL)
+        let sharedCases = try JSONDecoder().decode([Call379Case].self, from: fixtureData)
+        XCTAssertEqual(sharedCases.count, 49, "Expected all 49 Call 379 shared no-words cases")
+        for item in sharedCases {
+            XCTAssertEqual(
+                RodeoRules14919.hasReadableWords(item.subject),
+                !item.no_words,
+                "Call 379 parity mismatch for \(item.subject.debugDescription)"
+            )
         }
+        XCTAssertFalse(RodeoRules14919.hasReadableWords(nil))
 
         // 2. loadBank filters unreadable cards + clears unreadable saved reveal/draft and deals a valid card
         let (defaults, suite) = makeDefaults("item7")

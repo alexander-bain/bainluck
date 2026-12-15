@@ -74,7 +74,7 @@ nonisolated enum ShowdownCopy14973 {
     static let columnChance1st = "CHANCE\n1ST"
     static let columnChance2nd = "CHANCE\n2ND"
     static let noAverageYet = "none"
-    static let standingsMissRule = "Smaller miss is better. Most cards won wins; smaller total miss breaks ties."
+    static let standingsMissRule = "Smaller miss is better: closest wins each card, and lower total miss breaks ties."
     static func cardsWonLabel(_ count: Int) -> String {
         "\(count) won"
     }

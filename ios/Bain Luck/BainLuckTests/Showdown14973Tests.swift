@@ -483,7 +483,7 @@ final class Showdown14973Tests: XCTestCase {
             fileName: "showdown-reveal-default-390.png",
             dynamicType: .large,
             height: 980,
-            expectedWords: ["Next card", "AFTER CARD 4", "CARDS", "CHANCE", "won", "Smaller miss is better"]
+            expectedWords: ["Next card", "AFTER CARD 4", "CARDS", "CHANCE", "won", "Smaller miss is better: closest wins each card"]
         )
         try renderAndVerify(
             view: ShowdownStandingsBoardView14973(
@@ -501,7 +501,7 @@ final class Showdown14973Tests: XCTestCase {
             fileName: "showdown-board-ax5-390.png",
             dynamicType: .accessibility5,
             height: 2200,
-            expectedWords: ["AFTER CARD 4", "Maya", "Cards:", "won", "Smaller miss is better", "Chance 1st:", "Chance 2nd:", "Pure Luck"]
+            expectedWords: ["AFTER CARD 4", "Maya", "Cards:", "won", "Smaller miss is better: closest wins each card", "Chance 1st:", "Chance 2nd:", "Pure Luck"]
         )
 
         // 4) Final phase
