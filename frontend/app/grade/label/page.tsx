@@ -782,10 +782,10 @@ function UnifiedLabelSession() {
             How to answer
           </p>
           <h1 className="mt-1 text-xl font-semibold text-text-primary">
-            {batchDetail.title}
+            {formatLabelCardEyebrowDate(batchDetail.title)}
           </h1>
           <p className="mt-2 text-sm leading-relaxed text-text-primary">
-            {batchDetail.intro}
+            {formatLabelCardEyebrowDate(batchDetail.intro)}
           </p>
           <p
             data-testid="label-guide-card-count"
@@ -1183,7 +1183,7 @@ function UnifiedLabelSession() {
                 }}
                 className="w-full min-h-[50px] rounded-xl bg-accent-brand px-4 py-3 text-base font-semibold text-text-inverse"
               >
-                Next set: {nextWaitingBatch.title}
+                Next set: {formatLabelCardEyebrowDate(nextWaitingBatch.title)}
               </button>
               <button
                 type="button"
