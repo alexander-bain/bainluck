@@ -1197,11 +1197,7 @@ async def write_market(
             held = FuturesOutcome.__table__.alias("restamp_lockable")
             market_restamped = False
             for vol, oids in by_volume.items():
-                values: dict = {"last_updated": func.now()}
-                if vol is not None:
-                    values["volume_24h"] = vol
-                    values["volume_24h_at"] = func.now()
-                res = await session.execute(
+                stmt = (
                     sa_update(FuturesOutcome)
                     .where(
                         FuturesOutcome.id.in_(oids),
@@ -1221,8 +1217,13 @@ async def write_market(
                             .with_for_update(skip_locked=True, key_share=True)
                         ),
                     )
-                    .values(**values)
+                    .values(
+                        last_updated=func.now(),
+                    )
                 )
+                if vol is not None:
+                    stmt = stmt.values(volume_24h=vol, volume_24h_at=func.now())
+                res = await session.execute(stmt)
                 if res.rowcount:
                     stats["legs_restamped"] = stats.get("legs_restamped", 0) + res.rowcount
                     market_restamped = True
