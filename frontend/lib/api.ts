@@ -343,12 +343,12 @@ async function apiFetch<T>(
         continue;
       }
       if (isTimeout) {
-        throw new Error(`Request timeout: ${endpoint}`);
+        throw new Error("The request timed out. Wait a moment and try again.");
       }
       throw err;
     }
   }
-  throw new Error(`Request failed after ${maxRetries + 1} attempts: ${endpoint}`);
+  throw new Error("We could not reach the server. Check your connection and try again.");
 }
 
 /**
@@ -3174,6 +3174,21 @@ export interface CalibrationNonexclusiveBundleFilter {
 
 export async function fetchCalibration(): Promise<CalibrationData> {
   return apiFetch<CalibrationData>("/api/calibration");
+}
+
+export interface EvalsLadderGradeCount {
+  graded: number;
+  latest_at: string | null;
+}
+
+export interface EvalsLadderGradesResponse {
+  daily_cards: EvalsLadderGradeCount;
+  rodeo_cards: EvalsLadderGradeCount;
+  groupings: EvalsLadderGradeCount;
+}
+
+export async function fetchEvalsLadderGrades(): Promise<EvalsLadderGradesResponse> {
+  return apiFetch<EvalsLadderGradesResponse>("/api/evals/ladder-grades");
 }
 
 export interface EvalsSearchSummary {

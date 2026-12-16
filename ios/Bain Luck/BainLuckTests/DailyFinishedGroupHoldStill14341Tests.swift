@@ -121,27 +121,12 @@ final class DailyFinishedGroupHoldStill14341Tests: XCTestCase {
         return HostedWindow(window: window, host: host)
     }
 
-    private func rectsById(in root: UIView) -> [String: CGRect] {
-        var result: [String: CGRect] = [:]
+    private func walkAccessibilityTree(in root: UIView, visit: (NSObject) -> Bool) {
         var visited = Set<ObjectIdentifier>()
-
         func walk(_ obj: NSObject) {
             let oid = ObjectIdentifier(obj)
             guard visited.insert(oid).inserted else { return }
-
-            let ident: String = (obj as? UIAccessibilityIdentification)?.accessibilityIdentifier
-                ?? {
-                    let sel = NSSelectorFromString("accessibilityIdentifier")
-                    guard obj.responds(to: sel) else { return nil }
-                    return obj.perform(sel)?.takeUnretainedValue() as? String
-                }() ?? ""
-            let cleanId = ident.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !cleanId.isEmpty {
-                let frame = (obj as? UIView).map { $0.convert($0.bounds, to: nil) } ?? obj.accessibilityFrame
-                if frame.width > 1, frame.height > 1, result[cleanId] == nil {
-                    result[cleanId] = frame
-                }
-            }
+            if !visit(obj) { return }
             if let els = obj.accessibilityElements as? [NSObject] {
                 for el in els { walk(el) }
             }
@@ -156,7 +141,44 @@ final class DailyFinishedGroupHoldStill14341Tests: XCTestCase {
             }
         }
         walk(root)
+    }
+
+    private func rectsById(in root: UIView) -> [String: CGRect] {
+        var result: [String: CGRect] = [:]
+        walkAccessibilityTree(in: root) { obj in
+            let ident: String = (obj as? UIAccessibilityIdentification)?.accessibilityIdentifier
+                ?? {
+                    let sel = NSSelectorFromString("accessibilityIdentifier")
+                    guard obj.responds(to: sel) else { return nil }
+                    return obj.perform(sel)?.takeUnretainedValue() as? String
+                }() ?? ""
+            let cleanId = ident.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleanId.isEmpty {
+                let frame = (obj as? UIView).map { $0.convert($0.bounds, to: nil) } ?? obj.accessibilityFrame
+                if frame.width > 1, frame.height > 1, result[cleanId] == nil {
+                    result[cleanId] = frame
+                }
+            }
+            return true
+        }
         return result
+    }
+
+    private func rectForLabel(_ targetLabel: String, in root: UIView) -> CGRect? {
+        var found: CGRect?
+        walkAccessibilityTree(in: root) { obj in
+            guard found == nil else { return false }
+            let lbl = (obj.accessibilityLabel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if lbl == targetLabel {
+                let frame = (obj as? UIView).map { $0.convert($0.bounds, to: nil) } ?? obj.accessibilityFrame
+                if frame.width > 1, frame.height > 1 {
+                    found = frame
+                    return false
+                }
+            }
+            return true
+        }
+        return found
     }
 
     private func makeDefaults() -> UserDefaults {
@@ -278,6 +300,14 @@ final class DailyFinishedGroupHoldStill14341Tests: XCTestCase {
         let gameVM = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
         gameVM.seedForTesting(edition, startAtIndex: 2, answers: [0, 1, 64], phase: .finished)
 
+        let crownSwitch = DailyGameWinnerCrownSwitch640A(
+            defaults: defaults,
+            supportsAlternateIcons: { expectsCrownOfferBetweenRankAndCards },
+            isArtworkInstalled: { expectsCrownOfferBetweenRankAndCards },
+            currentIconName: { nil },
+            setIconName: { _ in }
+        )
+
         let hosted = mount(
             NavigationStack {
                 DailyGameView12619(
@@ -287,6 +317,7 @@ final class DailyFinishedGroupHoldStill14341Tests: XCTestCase {
                     groupCode: "crew14341",
                     groupBoardVM: groupVM,
                     groupStore: store,
+                    crownSwitch: crownSwitch,
                     publicBoardVM: pubVM
                 )
             },
@@ -304,16 +335,15 @@ final class DailyFinishedGroupHoldStill14341Tests: XCTestCase {
             "dailyGame12619.challengeHero",
             "dailyGame12619.groupBoard",
             "dailyGame12619.dayRankSlot",
+            "dailyGame12619.yourCardsPanel",
+            "dailyGame15642.statsSlot.signInAsk",
+            "dailyGame15642.comeBackAskCard",
+            "dailyGame15642.whatBainLuckIsCard",
+            "dailyGame12619.moreDetails",
         ]
-        if !expectsCrownOfferBetweenRankAndCards {
-            trackedIds += [
-                "dailyGame12619.yourCardsPanel",
-                "dailyGame15642.statsSlot.signInAsk",
-                "dailyGame15642.comeBackAskCard",
-                "dailyGame15642.whatBainLuckIsCard",
-                "dailyGame12619.moreDetails",
-            ]
-        }
+        let thumbBefore = expectsCrownOfferBetweenRankAndCards
+            ? try XCTUnwrap(rectForLabel("Thumbs up Home opener", in: hosted.host.view), "[\(scenario)] Missing first card thumb-up button before load")
+            : nil
 
         let beforeMap = rectsById(in: hosted.host.view)
         // Assert 784: A initial top hero order (`finishedTotalsLine` -> `pureLuckBeatSentence` -> `nextCardsHoursLine`).
@@ -360,12 +390,23 @@ final class DailyFinishedGroupHoldStill14341Tests: XCTestCase {
             }
         }
 
+        if let thumbBefore {
+            let thumbAfter = try XCTUnwrap(
+                rectForLabel("Thumbs up Home opener", in: hosted.host.view),
+                "[\(scenario)] Missing first card thumb-up button after board load"
+            )
+            XCTAssertEqual(
+                thumbAfter.minY,
+                thumbBefore.minY,
+                accuracy: 1.0,
+                "[\(scenario)] first card rating thumb shifted from \(thumbBefore.minY) to \(thumbAfter.minY) when crown arrived"
+            )
+        }
+
         if expectsCrownOfferBetweenRankAndCards {
             let rankAfter = try XCTUnwrap(afterMap["dailyGame12619.dayRankSlot"])
             let crownAfter = try XCTUnwrap(afterMap["dailyGame.crownOfferCard"], "[\(scenario)] Expected DailyGameCrownOfferCard640A")
-            let cardsAfter = try XCTUnwrap(afterMap["dailyGame12619.yourCardsPanel"])
-            XCTAssertLessThan(rankAfter.maxY, crownAfter.minY, "[\(scenario)] Crown card must sit below dayRankSlot (784: A)")
-            XCTAssertLessThan(crownAfter.maxY, cardsAfter.minY, "[\(scenario)] Crown card must sit above Your cards (784: A)")
+            XCTAssertLessThan(rankAfter.maxY, crownAfter.minY, "[\(scenario)] Crown card must sit below dayRankSlot")
         }
 
         if shouldFailBoardRead {
@@ -545,5 +586,249 @@ final class DailyFinishedGroupHoldStill14341Tests: XCTestCase {
                 XCTAssertEqual(afterRect.minY, before.minY, accuracy: 1.0, "[delayed-score] \(id) shifted from \(before.minY) to \(afterRect.minY)")
             }
         }
+    }
+
+    /// Checker Walk 1 (#15959 follow-up): reopen a saved solo finish with NO stored
+    /// board name and NO stored kept group code while score submission is delayed.
+    func testSavedSoloFinishWithNoStoredNameOrGroupHoldsStill14341() async throws {
+        let edition = try makeEdition()
+        let defaults = makeDefaults()
+        let store = DailyGameGroupStore12619(defaults: defaults)
+        // Deliberately NO saveBoardName and NO saveKeptGroupCode (Checker Walk 1).
+        XCTAssertNil(store.boardName)
+        XCTAssertNil(store.keptGroupCode)
+        let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+
+        let submitGate = Gate()
+        var submitted = false
+        let autoSender = DailyGameBoardAutoSenderCall211(
+            store: store,
+            tracker: tracker,
+            submitter: { code, submission in
+                await submitGate.wait()
+                submitted = true
+                return DailyGameGroupBoardResponse12619(
+                    day: edition.day,
+                    editionCode: edition.editionCode,
+                    groupCode: code,
+                    entries: [
+                        DailyGameGroupBoardEntry12619(
+                            entryId: 301,
+                            nickname: submission.nickname ?? "Player 4821",
+                            points: 190,
+                            stepPoints: [40, 60, 90],
+                            stepLabels: ["40", "60", "90"],
+                            totalTimeSeconds: 30
+                        )
+                    ]
+                )
+            },
+            playerNumberGenerator: { 4821 }
+        )
+        let groupVM = DailyGameGroupBoardViewModel12619(loader: { groupCode, _ in
+            DailyGameGroupBoardResponse12619(
+                day: edition.day,
+                editionCode: edition.editionCode,
+                groupCode: groupCode,
+                entries: submitted
+                    ? [DailyGameGroupBoardEntry12619(entryId: 301, nickname: "Player 4821", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 30)]
+                    : []
+            )
+        })
+        let pubVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in
+            DailyGamePublicBoardResponse12619(
+                day: edition.day,
+                editionCode: edition.editionCode,
+                steps: [
+                    DailyGamePublicBoardStep12619(name: "Easy"),
+                    DailyGamePublicBoardStep12619(name: "Medium"),
+                    DailyGamePublicBoardStep12619(name: "Hard"),
+                ],
+                totalCount: 1,
+                page: 1,
+                pageSize: 20,
+                totalPages: 1,
+                entries: [],
+                me: DailyGamePublicBoardEntry12619(entryId: 301, rank: 1, nickname: "Player 4821", points: 190),
+                pureLuck: DailyGamePublicBoardPureLuck12619(rank: 2, points: 120, stepPoints: [30, 30, 60], stepLabels: ["30", "30", "60"])
+            )
+        })
+
+        let gameVM = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
+        gameVM.seedForTesting(edition, startAtIndex: 2, answers: [0, 1, 64], phase: .finished)
+
+        let hosted = mount(
+            NavigationStack {
+                DailyGameView12619(
+                    vm: gameVM,
+                    isSignedIn: false,
+                    playerName: nil,
+                    groupBoardVM: groupVM,
+                    groupStore: store,
+                    publicBoardVM: pubVM,
+                    boardAutoSender: autoSender
+                )
+            },
+            width: 390,
+            height: 2600,
+            size: .large
+        )
+        defer { hosted.tearDown() }
+
+        await hosted.layout(loops: 8)
+
+        let beforeStrings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: hosted.host).joined(separator: " ")
+        XCTAssertFalse(beforeStrings.contains(DailyGameCopy12619.boardAddMyScoreCTA), "Must not flash Add my score while posting")
+
+        let trackedIds = [
+            "dailyGame12619.finishedTotalsLine",
+            "dailyGame12619.pureLuckBeatSentence",
+            "dailyGame12619.nextCardsHoursLine",
+            "dailyGame12619.challengeHero",
+            "dailyGame12619.groupBoard",
+            "dailyGame12619.dayRankSlot",
+            "dailyGame12619.yourCardsPanel",
+            "dailyGame15642.statsSlot.signInAsk",
+            "dailyGame15642.comeBackAskCard",
+            "dailyGame15642.whatBainLuckIsCard",
+            "dailyGame12619.moreDetails",
+        ]
+        let beforeMap = rectsById(in: hosted.host.view)
+        var beforeRects: [String: CGRect] = [:]
+        for id in trackedIds {
+            beforeRects[id] = try XCTUnwrap(beforeMap[id], "[no-name-no-group] Missing \(id) before submit completes")
+        }
+        let thumbBefore = try XCTUnwrap(rectForLabel("Thumbs up Home opener", in: hosted.host.view), "[no-name-no-group] Missing first thumb before submit")
+
+        submitGate.open()
+        try? await Task.sleep(for: .milliseconds(300))
+        await hosted.layout()
+
+        let afterMap = rectsById(in: hosted.host.view)
+        for id in trackedIds {
+            let afterRect = try XCTUnwrap(afterMap[id], "[no-name-no-group] Missing \(id) after submit completes")
+            let before = try XCTUnwrap(beforeRects[id])
+            if id == "dailyGame12619.dayRankSlot" {
+                XCTAssertEqual(afterRect.midY, before.midY, accuracy: 1.0, "[no-name-no-group] \(id) center shifted from \(before.midY) to \(afterRect.midY)")
+            } else {
+                XCTAssertEqual(afterRect.minY, before.minY, accuracy: 1.0, "[no-name-no-group] \(id) shifted from \(before.minY) to \(afterRect.minY)")
+            }
+        }
+        let thumbAfter = try XCTUnwrap(rectForLabel("Thumbs up Home opener", in: hosted.host.view), "[no-name-no-group] Missing first thumb after submit")
+        XCTAssertEqual(thumbAfter.minY, thumbBefore.minY, accuracy: 1.0, "[no-name-no-group] thumb shifted from \(thumbBefore.minY) to \(thumbAfter.minY)")
+    }
+
+    func testDelayedNonWinnerAndSoloWithCrownHardwareHoldStillWithoutEmptyGap14341() async throws {
+        func settledYourCardsMinY(entries: [DailyGameGroupBoardEntry12619], crownHardwareCapable: Bool, scenario: String) async throws -> CGFloat {
+            let edition = try makeEdition()
+            let defaults = makeDefaults()
+            let store = DailyGameGroupStore12619(defaults: defaults)
+            store.saveBoardName("Maya")
+            let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+            let gate = Gate()
+            let groupVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in
+                await gate.wait()
+                return DailyGameGroupBoardResponse12619(
+                    day: edition.day,
+                    editionCode: edition.editionCode,
+                    groupCode: "crew14341",
+                    entries: entries
+                )
+            })
+            let pubVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in
+                await gate.wait()
+                return DailyGamePublicBoardResponse12619(
+                    day: edition.day,
+                    editionCode: edition.editionCode,
+                    steps: [
+                        DailyGamePublicBoardStep12619(name: "Easy"),
+                        DailyGamePublicBoardStep12619(name: "Medium"),
+                        DailyGamePublicBoardStep12619(name: "Hard"),
+                    ],
+                    totalCount: max(entries.count, 1),
+                    page: 1,
+                    pageSize: 20,
+                    totalPages: 1,
+                    entries: [],
+                    me: DailyGamePublicBoardEntry12619(entryId: 101, rank: 2, nickname: "Maya", points: 190),
+                    pureLuck: DailyGamePublicBoardPureLuck12619(rank: 3, points: 120, stepPoints: [30, 30, 60], stepLabels: ["30", "30", "60"])
+                )
+            })
+            let gameVM = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
+            gameVM.seedForTesting(edition, startAtIndex: 2, answers: [0, 1, 64], phase: .finished)
+            let crownSwitch = DailyGameWinnerCrownSwitch640A(
+                defaults: defaults,
+                supportsAlternateIcons: { crownHardwareCapable },
+                isArtworkInstalled: { crownHardwareCapable },
+                currentIconName: { nil },
+                setIconName: { _ in }
+            )
+            let hosted = mount(
+                NavigationStack {
+                    DailyGameView12619(
+                        vm: gameVM,
+                        isSignedIn: false,
+                        playerName: "Maya",
+                        groupCode: "crew14341",
+                        groupBoardVM: groupVM,
+                        groupStore: store,
+                        crownSwitch: crownSwitch,
+                        publicBoardVM: pubVM
+                    )
+                },
+                width: 390,
+                height: 2600
+            )
+            defer { hosted.tearDown() }
+            await hosted.layout()
+            let beforeMap = rectsById(in: hosted.host.view)
+            let cardsBefore = try XCTUnwrap(beforeMap["dailyGame12619.yourCardsPanel"], "[\(scenario)] Missing yourCardsPanel before load")
+            let thumbBefore = try XCTUnwrap(rectForLabel("Thumbs up Home opener", in: hosted.host.view), "[\(scenario)] Missing thumb before load")
+
+            gate.open()
+            try? await Task.sleep(for: .milliseconds(250))
+            await hosted.layout()
+            let afterMap = rectsById(in: hosted.host.view)
+            let cardsAfter = try XCTUnwrap(afterMap["dailyGame12619.yourCardsPanel"], "[\(scenario)] Missing yourCardsPanel after load")
+            let thumbAfter = try XCTUnwrap(rectForLabel("Thumbs up Home opener", in: hosted.host.view), "[\(scenario)] Missing thumb after load")
+            XCTAssertNil(afterMap["dailyGame.crownOfferCard"], "[\(scenario)] Non-winner/solo must not render crown offer")
+            XCTAssertEqual(cardsAfter.minY, cardsBefore.minY, accuracy: 1.0, "[\(scenario)] yourCardsPanel shifted from \(cardsBefore.minY) to \(cardsAfter.minY)")
+            XCTAssertEqual(thumbAfter.minY, thumbBefore.minY, accuracy: 1.0, "[\(scenario)] thumb shifted from \(thumbBefore.minY) to \(thumbAfter.minY)")
+            return cardsAfter.minY
+        }
+
+        let twoPlayerBaseline = try await settledYourCardsMinY(
+            entries: makeEntries(count: 2, mayaPoints: 190, rivalTopPoints: 215),
+            crownHardwareCapable: false,
+            scenario: "2-player non-winner baseline"
+        )
+        let twoPlayerWithCrownHardware = try await settledYourCardsMinY(
+            entries: makeEntries(count: 2, mayaPoints: 190, rivalTopPoints: 215),
+            crownHardwareCapable: true,
+            scenario: "2-player non-winner with crown hardware"
+        )
+        XCTAssertEqual(
+            twoPlayerWithCrownHardware,
+            twoPlayerBaseline,
+            accuracy: 1.0,
+            "2-player non-winner must settle with no blank crown placeholder gap"
+        )
+
+        let soloBaseline = try await settledYourCardsMinY(
+            entries: makeEntries(count: 1, mayaPoints: 190),
+            crownHardwareCapable: false,
+            scenario: "1-player solo baseline"
+        )
+        let soloWithCrownHardware = try await settledYourCardsMinY(
+            entries: makeEntries(count: 1, mayaPoints: 190),
+            crownHardwareCapable: true,
+            scenario: "1-player solo with crown hardware"
+        )
+        XCTAssertEqual(
+            soloWithCrownHardware,
+            soloBaseline,
+            accuracy: 1.0,
+            "Solo player must settle with no blank crown placeholder gap"
+        )
     }
 }

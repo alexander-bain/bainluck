@@ -60,24 +60,6 @@ const CALL_362_DEC_14: FigureTruth = {
   },
 };
 
-const CALL_362_DEC_09: FigureTruth = {
-  kind: "reviewed",
-  asOf: "2026-12-09",
-  source: {
-    label: "Written record",
-    href: "https://github.com/alexander-bain/bainluck/issues/15141#issuecomment-7711466849",
-  },
-};
-
-const CALL_362_DEC_07: FigureTruth = {
-  kind: "reviewed",
-  asOf: "2026-12-07",
-  source: {
-    label: "Written record",
-    href: "https://github.com/alexander-bain/bainluck/issues/15141#issuecomment-7711466849",
-  },
-};
-
 const SEARCH_BLIND_DEC_14: FigureTruth = {
   kind: "last_run",
   asOf: "2026-12-14",
@@ -119,14 +101,7 @@ export const LADDER_AREAS: readonly LadderAreaRow[] = [
       },
       humanGrades: {
         status: "under_way",
-        summary: "Graded cards.",
-        count: {
-          kind: "ratio",
-          numerator: 60,
-          denominator: 200,
-          after: "graded, more arriving.",
-        },
-        truth: CALL_362_DEC_07,
+        summary: "Read from the server.",
         waitsOn: "Two hundred graded cards with fifty held back",
       },
       judgeAgreement: {
@@ -160,15 +135,8 @@ export const LADDER_AREAS: readonly LadderAreaRow[] = [
       },
       humanGrades: {
         status: "under_way",
-        summary: "Halfway to two hundred.",
-        count: {
-          kind: "ratio",
-          numerator: 100,
-          denominator: 200,
-          after: "graded.",
-        },
-        truth: CALL_362_DEC_07,
-        waitsOn: "One hundred more graded cards",
+        summary: "Read from the server.",
+        waitsOn: "Two hundred person grades",
       },
       judgeAgreement: {
         status: "not_started",
@@ -263,14 +231,7 @@ export const LADDER_AREAS: readonly LadderAreaRow[] = [
       },
       humanGrades: {
         status: "under_way",
-        summary: "Started.",
-        count: {
-          kind: "ratio",
-          numerator: 47,
-          denominator: 200,
-          after: "graded.",
-        },
-        truth: CALL_362_DEC_09,
+        summary: "Read from the server.",
         waitsOn: "Remaining person grades",
       },
       judgeAgreement: {
