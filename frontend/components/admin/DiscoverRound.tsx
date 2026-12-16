@@ -4,16 +4,10 @@ import { useEffect, useRef, useState } from "react";
 import { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import LabelingCard from "@/components/admin/LabelingCard";
 import {
-  badReasons, drawRound, judge, selection, undo,
-  type Counts, type Reason, type Receipt, type Round, type Verdict,
+  drawRound, judge, selection,
+  type Counts, type Receipt, type Round, type Verdict,
 } from "@/lib/ranking/discoverRound";
 
-const actions = [
-  ["love", "Love", "Move up"],
-  ["fine", "Fine", "Keep here"],
-  ["bad", "Bad", "Move down"],
-  ["kill", "Kill", "Hide for all"],
-] as const;
 const secondary = "min-h-11 rounded-xl border border-surface-border bg-surface-card px-3 text-sm font-semibold text-text-primary disabled:opacity-50";
 const primary = "min-h-12 w-full rounded-xl bg-kit-accent px-4 text-base font-semibold text-text-inverse disabled:opacity-50";
 
@@ -47,15 +41,12 @@ function Review({ secret, close }: { secret: string; close: () => void }) {
   // A null entry is a local skip. It has no receipt to delete.
   const [history, setHistory] = useState<(Receipt | null)[]>([]);
   const [finished, setFinished] = useState(false);
-  const [choice, setChoice] = useState<"bad" | "kill" | null>(null);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [stale, setStale] = useState<number[]>([]);
   const card = round?.items[history.length];
   const done = round && (!card || finished);
   const answered = history.filter(Boolean).length;
-  const hidden = history.filter((entry) => entry?.hidden).length;
-
   useEffect(() => {
     const node = dialog.current!;
     node.showModal();
@@ -92,44 +83,34 @@ function Review({ secret, close }: { secret: string; close: () => void }) {
       setCounts(next);
       setHistory([]);
       setStale([]);
-      setChoice(null);
       setFinished(false);
     }, "Could not load a verified round. Try again.");
   }
 
-  function answer(label: Verdict, reason?: Reason) {
+  function answer(label: Verdict) {
     if (!card || stale.includes(card.market_id)) return;
     void run(async (signal) => {
-      const receipt = await judge(secret, signal, card, label, reason);
-      setChoice(null);
+      const receipt = await judge(secret, signal, card, label);
       if (receipt === "stale") {
         setStale([...stale, card.market_id]);
         return;
       }
       setCounts(receipt);
       setHistory([...history, receipt]);
-      setNotice(receipt.hidden
-        ? (receipt.in_roundup ? "Hidden from everyone, with the roundup it sits in." : "Hidden from everyone")
-        : "Saved for Discover ranking");
+      setNotice("Grade saved.");
     }, "Could not confirm this answer. Check before trying again.");
   }
 
-  function undoLast() {
-    if (!history.length) return;
-    void run(async (signal) => {
-      const last = history[history.length - 1];
-      if (last) setCounts(await undo(secret, signal, last));
-      setHistory(history.slice(0, -1));
-      setChoice(null);
-      setFinished(false);
-      setNotice(last ? "Answer removed" : "Skip undone");
-    }, "Could not confirm the undo. Check before trying again.");
+  function skip() {
+    if (pending.current || !card) return;
+    setError("");
+    setNotice("Skipped");
+    setHistory([...history, null]);
   }
 
   function leave() {
     if (busy) return;
-    if (choice) setChoice(null);
-    else if (card && history.length && !finished) setFinished(true);
+    if (card && history.length && !finished) setFinished(true);
     else close();
   }
 
@@ -139,7 +120,7 @@ function Review({ secret, close }: { secret: string; close: () => void }) {
       <div className="mb-3 flex items-center justify-between gap-2">
         <h2 className="text-lg font-semibold">Discover cards</h2>
         <button type="button" disabled={busy} className="min-h-11 min-w-11 text-sm font-semibold text-kit-accent" onClick={leave}>
-          {choice ? "Back" : card && history.length && !finished ? "Finish now" : "Back to inbox"}
+          {card && history.length && !finished ? "Finish now" : "Back to inbox"}
         </button>
       </div>
       {notice && <p role="status" className="mb-3 text-sm font-semibold text-kit-accent">{notice}</p>}
@@ -147,25 +128,17 @@ function Review({ secret, close }: { secret: string; close: () => void }) {
       {!round ? (
         <div className="space-y-4">
           <p className="text-sm leading-relaxed">Help choose what readers see first. Review up to 20 cards from the current feed. Stop after any card.</p>
-          <dl className="divide-y divide-surface-border rounded-xl bg-surface-card px-4 text-sm">
-            {actions.map(([id, title, hint]) => (
-              <div key={id} className="flex justify-between gap-2 py-3">
-                <dt className="font-semibold">{title}</dt>
-                <dd className="text-right text-text-secondary-strong">{id === "kill" ? "Hide from everyone" : id === "bad" ? "Move down, optional reason" : hint}</dd>
-              </div>
-            ))}
-          </dl>
-          <p className="text-sm text-text-secondary-strong">Skip leaves a card unanswered. Undo takes back your last action.</p>
+          <p className="text-sm text-text-secondary-strong">Drop records a grade. It does not remove the card. Skip leaves it unanswered.</p>
           <button type="button" disabled={busy} className={primary} onClick={start}>{busy ? "Loading…" : "Start round"}</button>
         </div>
       ) : done ? (
         <div className="space-y-4">
           <h3 className="text-xl font-semibold">{round.items.length ? "Round complete" : "No new cards to review"}</h3>
-          <p className="text-sm text-text-secondary-strong">Love, Fine and Bad help rank Discover. Kill hides a card from everyone.</p>
+          <p className="text-sm text-text-secondary-strong">These grades help us check which cards belong on Discover.</p>
           <dl className="divide-y divide-surface-border rounded-xl bg-surface-card px-4 text-sm tabular-nums">
             {[
               ["Answered this round", answered],
-              ["Hidden this round", hidden],
+              ["Skipped this round", history.length - answered],
               ["Discover judgments stored", counts?.total],
               ["Held back for testing", counts?.held_back],
             ].map(([title, n]) => (
@@ -183,52 +156,20 @@ function Review({ secret, close }: { secret: string; close: () => void }) {
           <div className="[overflow-wrap:anywhere]"><LabelingCard inbox card={card} /></div>
           {stale.includes(card.market_id) ? (
             <p role="alert" className="mt-3 text-sm text-kit-warn">No new answer saved. The card changed or is unavailable, or you already reviewed this story.</p>
-          ) : choice === "bad" ? (
-            <div className="mt-4 space-y-2">
-              <p className="font-semibold">Why Bad?</p>
-              <p className="text-sm text-text-secondary-strong">Tap a reason to save, or save without one.</p>
-              <div className="grid grid-cols-2 gap-2">
-                {Object.entries(badReasons).map(([reason, title]) => (
-                  <button key={reason} type="button" className={secondary} disabled={busy}
-                    onClick={() => answer("bad", reason as Reason)}>{title}</button>
-                ))}
-              </div>
-              <button type="button" disabled={busy} className={primary} onClick={() => answer("bad")}>Skip reason</button>
-            </div>
-          ) : choice === "kill" ? (
-            <div className="mt-4 space-y-3">
-              <p className="font-semibold">
-                {card.in_roundup ? "Hide this card and the roundup it sits in from everyone?" : "Hide this card from everyone on Discover?"}
-              </p>
-              <button type="button" disabled={busy} className="min-h-12 w-full rounded-xl border border-accent-danger bg-surface-card px-3 font-semibold text-text-primary disabled:opacity-50" onClick={() => answer("kill")}>Yes, hide from everyone</button>
-            </div>
           ) : (
             <div className="mt-4 grid grid-cols-2 gap-2">
-              {actions.map(([label, title, hint]) => (
-                <button key={label} type="button" disabled={busy}
-                  className={secondary + " py-2"} onClick={() => {
-                    if (label === "bad" || label === "kill") {
-                      setNotice("");
-                      setError("");
-                      setChoice(label);
-                    } else answer(label);
-                  }}>
-                  {title}<span className="block text-xs font-normal text-text-secondary-strong">{hint}</span>
+              {round.choices.map(({ value, label, hint }) => (
+                <button key={value} type="button" disabled={busy}
+                  className={secondary + " py-2"} onClick={() => answer(value)}>
+                  {label}<span className="block text-xs font-normal text-text-secondary-strong">{hint}</span>
                 </button>
               ))}
+              <button type="button" disabled={busy} className={secondary} onClick={skip}>Skip</button>
             </div>
           )}
+          {stale.includes(card.market_id) && <button type="button" disabled={busy}
+            className={secondary + " mt-3"} onClick={skip}>Skip</button>}
         </>
-      )}
-      {!choice && (history.length > 0 || card) && (
-        <div className="mt-3 flex justify-between gap-2">
-          <button type="button" disabled={!history.length || busy} className={secondary} onClick={undoLast}>Undo</button>
-          {!done && <button type="button" disabled={busy} className={secondary} onClick={() => {
-            setError("");
-            setNotice("Skipped");
-            setHistory([...history, null]);
-          }}>Skip</button>}
-        </div>
       )}
     </dialog>
   );

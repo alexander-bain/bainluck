@@ -45,16 +45,19 @@ const cards = [
   ["A second ferry comes to Port Lark", "edge", 14],
   ["Moonberry wins best short film", "random", 52],
 ].map(([name, selection_reason, rank], index) => ({
-  name, selection_reason, rank, in_roundup: false, market_id: index + 1, id: index + 1, card_fingerprint: "stamp-" + index,
+  name, selection_reason, rank, market_id: index + 1, id: index + 1, card_fingerprint: "stamp-" + index,
   type: "futures", item_type: "futures", category: "News", source: "Archive",
   hook_description: null, image_url: null, rendered_probability: 0.624, top_outcomes: [
     { name: "Yes", probability: 0.624, rendered_percent: 62 },
     { name: "No", probability: 0.376, rendered_percent: 38 },
   ],
 }));
-const deck = { items: cards, total: 12, held_back: 2 };
+const choices = ["Great", "Keep", "Fix", "Dull", "Drop"].map(label => ({
+  label, value: label.toLowerCase(), hint: "Sample hint",
+}));
+const deck = { choices, items: cards, total: 12, held_back: 2 };
 function receipt(label: string, id = 41) {
-  return { status: "ok", label, id, in_roundup: false, hidden: label === "kill", total: 13, held_back: 3 };
+  return { status: "ok", label, id, total: 13, held_back: 3 };
 }
 
 let host: HTMLDivElement;
@@ -116,8 +119,7 @@ test("only the owner can open the row, and opening the guide does not draw a rou
   expect(row()?.closest('[data-testid="label-inbox-waiting"]')).not.toBeNull();
   expect(host.textContent).not.toContain("Nothing waiting right now.");
   expect(host.textContent).not.toContain("Start cards");
-  expect(text()).toContain("Hide from everyone");
-  expect(text()).toContain("optional reason");
+  expect(text()).toContain("Drop records a grade");
   expect(request).not.toHaveBeenCalled();
   await click("Back to inbox");
   expect(host.querySelector("dialog")).toBeNull();
@@ -130,21 +132,19 @@ test("a short draw stays short, echoes the served rank and fingerprint, then sto
   expect(text()).toContain("In today’s top 10");
   expect(text()).toContain("1 of 3");
   expect(text()).toContain("62%");
-  request.mockResolvedValueOnce(response(receipt("love")));
-  await click("Love");
+  request.mockResolvedValueOnce(response(receipt("great")));
+  await click("Great");
   expect(request.mock.calls[1][2]?.method).toBe("POST");
   expect(JSON.parse(String(request.mock.calls[1][2]?.body))).toEqual({
-    market_id: 1, card_fingerprint: "stamp-0", rank_seen: 3, label: "love", reason_tags: [],
+    market_id: 1, card_fingerprint: "stamp-0", rank_seen: 3, label: "great",
   });
-  expect(text()).toContain("Saved for Discover ranking");
+  expect(text()).toContain("Grade saved.");
   expect(text()).toContain("The ranker is unsure");
   await click("Skip");
   expect(text()).toContain("Picked at random");
-  await click("Undo");
-  expect(text()).toContain("The ranker is unsure");
   await click("Finish now");
   expect(text()).toContain("Answered this round1");
-  expect(text()).toContain("Hidden this round0");
+  expect(text()).toContain("Skipped this round1");
   expect(text()).toContain("Discover judgments stored13");
   expect(text()).toContain("Held back for testing3");
   expect(request).toHaveBeenCalledTimes(2);
@@ -155,80 +155,50 @@ test("a short draw stays short, echoes the served rank and fingerprint, then sto
   expect(text()).toContain("Answered this round0");
 });
 
-test.each([
-  ["Stale", "stale"], ["Wrong probability", "wrong_probability"], ["Confusing", "unclear"],
-  ["Duplicate", "duplicate"], ["Bad image", "bad_image"], ["Boring", "low_stakes"], ["Skip reason", ""],
-])("Bad waits for the optional reason and sends the native tag for %s", async (title, tag) => {
+test.each(choices)("the served $label is only a grade", async ({ label, value }) => {
   await start();
-  await click("Bad");
-  await click("Back");
-  await click("Bad");
-  expect(request).toHaveBeenCalledTimes(1);
-  request.mockResolvedValueOnce(response(receipt("bad")));
-  await click(title);
-  expect(JSON.parse(String(request.mock.calls[1][2]?.body))).toMatchObject({
-    label: "bad", reason_tags: tag ? [tag] : [],
+  expect(text()).not.toMatch(/Kill|Undo|Hide from everyone/);
+  request.mockResolvedValueOnce(response(receipt(value)));
+  await click(label);
+  expect(JSON.parse(String(request.mock.calls[1][2]?.body))).toEqual({
+    market_id: 1, card_fingerprint: "stamp-0", rank_seen: 3, label: value,
   });
-  expect(text()).toContain("2 of 3");
+  expect(text()).toContain("Grade saved.");
+  expect(request).toHaveBeenCalledTimes(2);
 });
 
-test("Kill requires confirmation and a matching hidden receipt, even on the last card", async () => {
-  await start({ ...deck, items: [cards[0]] });
-  await click("Kill");
-  expect(text()).toContain("Hide this card from everyone");
-  expect(request).toHaveBeenCalledTimes(1);
-  request.mockResolvedValueOnce(response(receipt("kill")));
-  await click("Yes, hide from everyone");
-  expect(text()).toContain("Hidden from everyone");
-  expect(text()).toContain("Hidden this round1");
-  expect(text()).toContain("Answered this round1");
-  request.mockResolvedValueOnce(response({ ...receipt("kill", 45), status: "deleted" }));
-  await click("Undo");
-  expect(text()).toContain("Could not confirm");
-  expect(text()).toContain("Hidden this round1");
-  request.mockResolvedValueOnce(response({ ...receipt("kill"), status: "deleted" }));
-  await click("Undo");
-  expect(request.mock.calls[3][0]).toBe(endpoint + "/41");
-  expect(request.mock.calls[3][2]?.method).toBe("DELETE");
-  expect(text()).toContain("1 of 1");
-  expect(button("Undo").disabled).toBe(true);
-  expect(text()).toContain("Answer removed");
-});
-
-test.each([
-  { ...receipt("kill"), in_roundup: true }, { ...receipt("kill"), hidden: false }, receipt("fine"), { ...receipt("kill"), id: 0 },
-])("never confirms a malformed Kill receipt", async (data) => {
-  await start();
-  await click("Kill");
-  request.mockResolvedValueOnce(response(data));
-  await click("Yes, hide from everyone");
-  expect(text()).toContain("Could not confirm");
-  expect(text()).not.toContain("Hidden from everyone");
-  expect(text()).toContain("1 of 3");
-});
+test.each([receipt("keep"), receipt("drop", 0), { ...receipt("drop"), held_back: 999 }])(
+  "a malformed receipt cannot advance the round", async (data) => {
+    await start();
+    request.mockResolvedValueOnce(response(data));
+    await click("Drop");
+    expect(text()).toContain("Could not confirm");
+    expect(text()).toContain("1 of 3");
+  },
+);
 
 test.each([
   "This card changed. No answer was stored.",
   "You already reviewed this story.",
   "This card is no longer available.",
-])("a 409 blocks another vote after Skip and Undo: %s", async (detail) => {
+])("a 409 allows only Skip: %s", async (detail) => {
   const message = "No new answer saved. The card changed or is unavailable, or you already reviewed this story.";
   await start();
   request.mockResolvedValueOnce(response({ detail }, 409));
-  await click("Fine");
+  await click("Keep");
   expect(text()).toContain(message);
   expect(text()).not.toContain("Saved for Discover");
   await click("Skip");
-  await click("Undo");
-  expect(text()).toContain(message);
-  expect(text()).not.toContain("Move up");
+  expect(text()).toContain("2 of 3");
   expect(request).toHaveBeenCalledTimes(2);
 });
 
 test.each([
   { ...deck, items: [{ ...cards[0], name: "<missing>" }] },
   { ...deck, items: [{ ...cards[0], card_fingerprint: "" }] },
-  { ...deck, items: [{ ...cards[0], in_roundup: "false" }] },
+  { ...deck, choices: [] },
+  { ...deck, choices: [choices[1], ...choices.slice(1)] },
+  { ...deck, choices: [{ ...choices[0], label: "Drop" }, ...choices.slice(1)] },
   { ...deck, items: [{ ...cards[0], selection_reason: "other" }] },
   { ...deck, items: [cards[0], cards[0]] },
   { ...deck, held_back: 15 },
@@ -242,15 +212,14 @@ test.each([
 
 test("a renewed session keeps the same round and a role change removes it", async () => {
   await start();
-  await click("Bad");
   mockSession.secret = "renewed";
   await mount();
-  expect(text()).toContain("Why Bad?");
+  expect(text()).toContain("1 of 3");
   let finish!: (res: Response) => void;
   request.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
-  await click("Stale");
-  expect(button("Stale").disabled).toBe(true);
-  await click("Stale");
+  await click("Dull");
+  expect(button("Dull").disabled).toBe(true);
+  await click("Dull");
   expect(request).toHaveBeenCalledTimes(2);
   expect(request.mock.calls[1][1]).toBe("renewed");
   mockSession.accessLevel = "admin";
@@ -258,32 +227,22 @@ test("a renewed session keeps the same round and a role change removes it", asyn
   expect(row()).toBeNull();
   expect(text()).toBeUndefined();
   expect(request.mock.calls[1][2]?.signal?.aborted).toBe(true);
-  await act(async () => finish(response(receipt("bad"))));
+  await act(async () => finish(response(receipt("dull"))));
   expect(text()).toBeUndefined();
 });
 
-test("all five fingerprinted outcomes and their served percentages are shown before a Fine vote", async () => {
+test("all five fingerprinted outcomes and their served percentages are shown before a Keep vote", async () => {
   const top_outcomes = ["Blue sail", "Teal star", "Mint fin", "Sky pearl", "Gold sail"].map(
     (name) => ({ name, probability: 0.196, rendered_percent: 20 }),
   );
   await start({ ...deck, items: [{ ...cards[2], top_outcomes, rendered_probability: 0.196 }] });
   expect(text()).toContain("Gold sail");
   expect(host.querySelectorAll('[data-testid="card-outcome-percent"]')).toHaveLength(5);
-  request.mockResolvedValueOnce(response(receipt("fine")));
-  await click("Fine");
+  request.mockResolvedValueOnce(response(receipt("keep")));
+  await click("Keep");
   expect(JSON.parse(String(request.mock.calls[1][2]?.body))).toMatchObject({
-    market_id: 3, rank_seen: 52, label: "fine",
+    market_id: 3, rank_seen: 52, label: "keep",
   });
-  expect(text()).toContain("Saved for Discover ranking");
+  expect(text()).toContain("Grade saved.");
   expect(text()).toContain("Answered this round1");
-});
-
-test("a roundup hide names the wider effect before and after the answer", async () => {
-  await start({ ...deck, items: [{ ...cards[0], in_roundup: true }] });
-  await click("Kill");
-  expect(text()).toContain("Hide this card and the roundup it sits in from everyone?");
-  expect(request).toHaveBeenCalledTimes(1);
-  request.mockResolvedValueOnce(response({ ...receipt("kill"), in_roundup: true }));
-  await click("Yes, hide from everyone");
-  expect(text()).toContain("Hidden from everyone, with the roundup it sits in.");
 });
