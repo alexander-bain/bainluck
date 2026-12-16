@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.models import RankingGrade, RankingSlateSnapshot
+from app.models.models import RankingGrade, RankingJudgment, RankingSlateSnapshot
 from app.services import get_db
 from app.utils import request_cache as _rc
 from app.utils.search_eval_batch import (
@@ -27,7 +27,9 @@ router = APIRouter()
 
 _CACHE_TTL_S = 300.0
 _REDIS_KEY = "evals:search_summary:v1"
+_GROUPINGS_REDIS_KEY = "evals:groupings_summary:v1"
 _cache: dict[str, Any] = {"data": None, "timestamp": 0.0}
+_groupings_cache: dict[str, Any] = {"data": None, "timestamp": 0.0}
 
 
 def _utc_sort_key(dt: datetime | None, row_id: int | None) -> tuple[datetime, int]:
@@ -57,6 +59,11 @@ def _decode_grade_row(row: RankingGrade) -> dict[str, Any]:
 def _clear_evals_search_cache() -> None:
     _cache["data"] = None
     _cache["timestamp"] = 0.0
+
+
+def _clear_evals_groupings_cache() -> None:
+    _groupings_cache["data"] = None
+    _groupings_cache["timestamp"] = 0.0
 
 
 @router.get("/evals/search")
@@ -185,5 +192,87 @@ async def get_public_evals_search(
             await _rc.bounded_redis_call(lambda: redis.set(_REDIS_KEY, json.dumps(payload), ex=int(_CACHE_TTL_S)))
     except Exception:
         logger.debug("evals search redis write skipped", exc_info=True)
+
+    return payload
+
+
+@router.get("/evals/groupings")
+async def get_public_evals_groupings(
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Return owner Keep/Kill totals for proposed groupings on /evals (#14083, #14353)."""
+    now_mono = time.monotonic()
+    if (
+        _groupings_cache["data"] is not None
+        and (now_mono - float(_groupings_cache["timestamp"] or 0.0)) < _CACHE_TTL_S
+    ):
+        return _groupings_cache["data"]
+
+    try:
+        redis = await _rc.get_shared_async_redis()
+        if redis is not None:
+            cached_raw = await _rc.bounded_redis_call(lambda: redis.get(_GROUPINGS_REDIS_KEY))
+            if cached_raw:
+                payload = json.loads(cached_raw)
+                _groupings_cache["data"] = payload
+                _groupings_cache["timestamp"] = now_mono
+                return payload
+    except Exception:
+        logger.debug("evals groupings redis read skipped", exc_info=True)
+
+    try:
+        rows = (
+            await db.execute(
+                select(RankingJudgment).where(
+                    RankingJudgment.surface == "machinery_proposal",
+                )
+            )
+        ).scalars().all()
+    except Exception as exc:
+        logger.warning("evals groupings DB read failed: %s", exc)
+        raise HTTPException(status_code=503, detail="Groupings evals unavailable") from exc
+
+    latest_by_grouping: dict[str, tuple[str, datetime | None]] = {}
+    latest_dt: datetime | None = None
+    for row in sorted(
+        rows,
+        key=lambda r: _utc_sort_key(getattr(r, "created_at", None), getattr(r, "id", None)),
+    ):
+        meta = row.label_metadata if isinstance(getattr(row, "label_metadata", None), dict) else {}
+        gid = str(meta.get("grouping_id") or getattr(row, "market_name", "") or "").strip()
+        label = str(getattr(row, "label", "") or "").strip().lower()
+        if not gid or label not in ("keep", "kill"):
+            continue
+        dt = getattr(row, "created_at", None)
+        latest_by_grouping[gid] = (label, dt)
+        if dt is not None:
+            aware = _utc_sort_key(dt, 0)[0]
+            if latest_dt is None or aware > latest_dt:
+                latest_dt = aware
+
+    total = len(latest_by_grouping)
+    if total <= 0 or latest_dt is None:
+        raise HTTPException(status_code=503, detail="Groupings evals not graded yet")
+
+    keep = sum(1 for lbl, _ in latest_by_grouping.values() if lbl == "keep")
+    kill = sum(1 for lbl, _ in latest_by_grouping.values() if lbl == "kill")
+    payload = {
+        "as_of": latest_dt.isoformat(),
+        "total": total,
+        "keep": keep,
+        "kill": kill,
+        "keep_rate": keep / total,
+    }
+
+    _groupings_cache["data"] = payload
+    _groupings_cache["timestamp"] = now_mono
+    try:
+        redis = await _rc.get_shared_async_redis()
+        if redis is not None:
+            await _rc.bounded_redis_call(
+                lambda: redis.set(_GROUPINGS_REDIS_KEY, json.dumps(payload), ex=int(_CACHE_TTL_S))
+            )
+    except Exception:
+        logger.debug("evals groupings redis write skipped", exc_info=True)
 
     return payload
