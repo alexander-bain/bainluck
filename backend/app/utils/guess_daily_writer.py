@@ -2072,6 +2072,7 @@ def validate_written_card(
     if len(prompt) > LONGEST_LINE or len(short) > LONGEST_LINE:
         return _reject("copy_too_long")
     from app.utils.guess_review_score_cards import (
+        is_low_end_review_leader_prompt,
         parse_review_sequel_prompt,
         validate_review_score_card,
     )
@@ -2079,8 +2080,20 @@ def validate_written_card(
     if kind in ("side", "four", "chance") and _prompt_is_question(prompt):
         if parse_review_sequel_prompt(prompt) is None:
             return _reject("statement_is_a_question")
-    if kind == "leader" and not leader_prompt_is_valid(prompt):
-        return _reject("leader_prompt_wrong_form")
+    if kind == "leader":
+        if not leader_prompt_is_valid(prompt):
+            return _reject("leader_prompt_wrong_form")
+        if not is_low_end_review_leader_prompt(prompt):
+            top_mid = template.get("market_id")
+            if top_mid is None:
+                return _reject("missing_leader_market_id")
+            for opt in template.get("options") or ():
+                if (
+                    isinstance(opt, Mapping)
+                    and opt.get("market_id") is not None
+                    and int(opt["market_id"]) != int(top_mid)
+                ):
+                    return _reject("leader_cross_market_not_allowed")
     if kind == "versus" and not versus_prompt_is_valid(prompt):
         return _reject("versus_prompt_wrong_form")
 

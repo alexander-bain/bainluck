@@ -222,6 +222,68 @@ def effective_below_threshold(comparator: str, boundary: int, target_score: int)
     return False
 
 
+def is_low_end_review_leader_prompt(prompt: str) -> bool:
+    """Return True iff `prompt` is the 4-film cross-market low-end review-score leader form."""
+    spec = parse_review_comparison_prompt(prompt)
+    return spec is not None and spec["kind"] == "leader" and spec["direction"] == "low"
+
+
+_TITLE_STOP_WORDS = frozenset(
+    {
+        "the", "and", "for", "with", "part", "film", "movie",
+        "rotten", "tomatoes", "tomatometer", "popcornmeter", "metacritic",
+        "metascore", "audience", "score", "above", "below", "over", "under",
+    }
+)
+
+
+def _title_content_tokens(text: str) -> set[str]:
+    return {
+        tok
+        for tok in re.findall(r"[a-z]{3,}", str(text or "").lower())
+        if tok not in _TITLE_STOP_WORDS
+    }
+
+
+def extract_review_score_fact_entries(detail: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Return structured dict prior-score entries `(prior_title, prior_score, scale_id)`."""
+    entries: list[dict[str, Any]] = []
+    sources: list[Any] = []
+    for container in (detail, detail.get("market_metadata")):
+        if isinstance(container, Mapping):
+            for key in ("review_score_facts", "facts"):
+                raw = container.get(key)
+                if isinstance(raw, (list, tuple)):
+                    sources.extend(raw)
+                elif raw is not None:
+                    sources.append(raw)
+    for entry in sources:
+        if not isinstance(entry, Mapping):
+            continue
+        score = entry.get("prior_score")
+        if score is None:
+            score = entry.get("score")
+        if score is None or isinstance(score, bool):
+            continue
+        try:
+            score_int = int(score)
+        except (TypeError, ValueError):
+            continue
+        raw_scale = str(entry.get("scale") or entry.get("metric") or "").strip()
+        scale_id = parse_review_scale(raw_scale)
+        prior_title = str(entry.get("prior_title") or entry.get("title") or "").strip()
+        entries.append(
+            {
+                "prior_title": prior_title,
+                "prior_score": score_int,
+                "scale": raw_scale,
+                "scale_id": scale_id,
+                "year": entry.get("prior_year") or entry.get("year"),
+            }
+        )
+    return entries
+
+
 def extract_review_score_fact_lines(detail: Mapping[str, Any]) -> list[str]:
     """Read structured or plain-text prior review-score facts from detail/market_metadata."""
     lines: list[str] = []
@@ -252,23 +314,15 @@ def extract_review_score_fact_lines(detail: Mapping[str, Any]) -> list[str]:
                 year_part = f" ({year})" if year else ""
                 _add(f"{title}{year_part} scored {int(score)}{scale_part}.")
 
-    for key in ("review_score_facts", "facts"):
-        raw = detail.get(key)
-        if isinstance(raw, (list, tuple)):
-            for item in raw:
-                _ingest_entry(item)
-        elif raw is not None:
-            _ingest_entry(raw)
-
-    meta = detail.get("market_metadata")
-    if isinstance(meta, Mapping):
-        for key in ("review_score_facts", "facts"):
-            raw = meta.get(key)
-            if isinstance(raw, (list, tuple)):
-                for item in raw:
-                    _ingest_entry(item)
-            elif raw is not None:
-                _ingest_entry(raw)
+    for container in (detail, detail.get("market_metadata")):
+        if isinstance(container, Mapping):
+            for key in ("review_score_facts", "facts"):
+                raw = container.get(key)
+                if isinstance(raw, (list, tuple)):
+                    for item in raw:
+                        _ingest_entry(item)
+                elif raw is not None:
+                    _ingest_entry(raw)
 
     return lines
 
@@ -332,18 +386,26 @@ def validate_review_score_card(
         parsed = parse_review_threshold_from_market(str(detail.get("name") or ""), oname)
         if parsed is None:
             return "sequel_threshold_mismatch"
-        _scale, comp, bound = parsed
+        market_scale, comp, bound = parsed
         if not effective_exceeds_threshold(comp, bound, prior_score):
             return "sequel_threshold_mismatch"
 
-        # Search only structured facts (`review_score_facts` / `facts`), never the market's
-        # own description or rules text which routinely mentions the threshold `N`.
-        fact_blobs = list(extract_review_score_fact_lines(detail))
-        fact_text = " ".join(fact_blobs)
-        score_pat = re.compile(rf"(?<!\d){prior_score}(?!\d)")
-        if not score_pat.search(fact_text):
+        market_name_tokens = _title_content_tokens(str(detail.get("name") or ""))
+        matched_entry = None
+        for entry in extract_review_score_fact_entries(detail):
+            if entry["prior_score"] != prior_score:
+                continue
+            if entry["scale_id"] != market_scale:
+                continue
+            title_tokens = _title_content_tokens(entry["prior_title"])
+            if title_tokens and not (title_tokens <= market_name_tokens):
+                continue
+            matched_entry = entry
+            break
+        if matched_entry is None:
             return "sequel_prior_score_unverified"
 
+        score_pat = re.compile(rf"(?<!\d){prior_score}(?!\d)")
         if not _SCALE_MENTION_RE.search(context) or not score_pat.search(context):
             return "review_context_missing"
         return None
@@ -388,6 +450,8 @@ def find_review_score_pair_hints(
                     {"id": int(mid), "q": q, "outcome_name": oname, "pct": pct}
                 )
             elif comp in ("lt", "lte") and bound <= 40:
+                # Only surface low-end thresholds (`<= 40`, i.e., bad-review thresholds) for
+                # Form 2 so 65+ high-threshold markets stay paired under Form 1.
                 target_n = bound if comp == "lt" else bound + 1
                 lk = (scale, target_n)
                 entry = {"id": int(mid), "q": q, "outcome_name": oname, "pct": pct}

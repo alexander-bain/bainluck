@@ -1210,10 +1210,16 @@ def resolve_card_from_markets(
         return card, provenance
 
     if kind == "leader":
+        from app.utils.guess_review_score_cards import is_low_end_review_leader_prompt
+
         if not leader_prompt_is_valid(card["prompt"]):
             _reject_card(f"leader_prompt_wrong_form:{card['id']}")
             return None
+        allow_cross_market_leader = is_low_end_review_leader_prompt(card["prompt"])
         top_market_id = template.get("market_id")
+        if not allow_cross_market_leader and top_market_id is None:
+            _reject_card(f"missing_leader_market_id:{card['id']}")
+            return None
         raw_opts = template.get("options") or []
         if len(raw_opts) != 4:
             _reject_card(f"invalid_options:{card['id']}")
@@ -1221,6 +1227,9 @@ def resolve_card_from_markets(
         built_opts = []
         for opt in raw_opts:
             opt_raw_mid = opt.get("market_id") if isinstance(opt, Mapping) else None
+            if not allow_cross_market_leader and opt_raw_mid is not None and int(opt_raw_mid) != int(top_market_id):
+                _reject_card(f"leader_cross_market_not_allowed:{card['id']}")
+                return None
             raw_mid = opt_raw_mid if opt_raw_mid is not None else top_market_id
             if raw_mid is None:
                 _reject_card(f"missing_leader_market_id:{card['id']}")

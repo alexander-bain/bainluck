@@ -285,6 +285,58 @@ def test_form2_low_end_below_30_supports_no_complement_in_versus_and_four_film_l
     assert {p["market_id"] for p in prov} == {9201, 9202, 9203, 9204}
     assert sorted(o["percent"] for o in built["options"]) == [26, 38, 52, 65]
 
+    # Guard against mixed-market flood on non-review leader prompts (#16011 blocking fix).
+    non_review_mixed_leader = {
+        **leader_low,
+        "prompt": "Which is most likely to win?",
+        "short": "Four films in one mixed leader card",
+    }
+    mixed_reasons: list[str] = []
+    assert not validate_written_card(
+        non_review_mixed_leader,
+        expected_step="medium",
+        market_details=details,
+        reference_time=REF_NOW,
+        day_seed="2025-01-16",
+        played_fps=set(),
+        reasons_out=mixed_reasons,
+    )
+    assert mixed_reasons == ["missing_leader_market_id"]
+    assert (
+        resolve_card_from_markets(
+            {**non_review_mixed_leader, "id": "m2"},
+            details,
+            REF_NOW,
+            day_seed="2025-01-16",
+        )
+        is None
+    )
+
+    non_review_mixed_with_top = {
+        **non_review_mixed_leader,
+        "market_id": 9201,
+    }
+    cross_reasons: list[str] = []
+    assert not validate_written_card(
+        non_review_mixed_with_top,
+        expected_step="medium",
+        market_details=details,
+        reference_time=REF_NOW,
+        day_seed="2025-01-16",
+        played_fps=set(),
+        reasons_out=cross_reasons,
+    )
+    assert cross_reasons == ["leader_cross_market_not_allowed"]
+    assert (
+        resolve_card_from_markets(
+            {**non_review_mixed_with_top, "id": "m2"},
+            details,
+            REF_NOW,
+            day_seed="2025-01-16",
+        )
+        is None
+    )
+
     # Off-by-one TRUTH trap: No on "Above 30" includes 30 itself (<= 30), NOT strictly < 30.
     bad_low = {
         **versus_low,
@@ -352,6 +404,38 @@ def test_form3_sequel_requires_verified_prior_score_and_matches_daily_and_rodeo(
             facts=[],
             desc="Resolves Yes if the score is above 78.",
         ),
+        9304: _detail(
+            9304,
+            '"Harbor Lantern 2" Rotten Tomatoes Tomatometer score Above 78',
+            [("Yes", 0.38), ("No", 0.62)],
+            facts=["Series needs at least 78 festival screenings to qualify."],
+        ),
+        9305: _detail(
+            9305,
+            '"Harbor Lantern 2" Rotten Tomatoes Tomatometer score Above 78',
+            [("Yes", 0.38), ("No", 0.62)],
+            review_score_facts=[
+                {
+                    "prior_title": "Harbor Lantern",
+                    "prior_year": 2023,
+                    "prior_score": 78,
+                    "scale": "Metacritic",
+                }
+            ],
+        ),
+        9306: _detail(
+            9306,
+            '"Harbor Lantern 2" Rotten Tomatoes Tomatometer score Above 78',
+            [("Yes", 0.38), ("No", 0.62)],
+            review_score_facts=[
+                {
+                    "prior_title": "Other Film",
+                    "prior_year": 2023,
+                    "prior_score": 78,
+                    "scale": "Rotten Tomatoes Tomatometer",
+                }
+            ],
+        ),
     }
 
     sequel_card = {
@@ -406,6 +490,14 @@ def test_form3_sequel_requires_verified_prior_score_and_matches_daily_and_rodeo(
         validate_review_score_card(unfacted_sequel, market_details=details)
         == "sequel_prior_score_unverified"
     )
+    for bad_mid in (9304, 9305, 9306):
+        assert (
+            validate_review_score_card(
+                {**unfacted_sequel, "source": {"market_id": bad_mid, "outcome_name": "Yes"}},
+                market_details=details,
+            )
+            == "sequel_prior_score_unverified"
+        )
     unfacted_reasons: list[str] = []
     assert not validate_written_card(
         unfacted_sequel,
