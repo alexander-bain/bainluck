@@ -1479,6 +1479,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   }
 
   const finishedBatchId = summary?.batch_id ?? batchDetail?.batch_id ?? selectedBatchId;
+  const finishTotalItems = summary
+    ? batchDetail && batchDetail.batch_id === finishedBatchId && batchDetail.total_items > 0
+      ? Math.max(summary.done_count, batchDetail.total_items)
+      : summary.total_items
+    : 0;
   const nextWaitingBatch =
     batches.find(
       (b) =>
@@ -1501,7 +1506,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           {summary
             ? inInbox && summary.answered_count !== undefined && summary.skipped_count !== undefined
               ? `${summary.answered_count} answered · ${summary.skipped_count} skipped`
-              : `${summary.done_count} of ${summary.total_items} cards finished, ${grader}.`
+              : `${summary.done_count} of ${finishTotalItems} cards finished, ${grader}.`
             : inInbox ? "Set complete" : `All saved, ${grader}.`}
         </h1>
 
