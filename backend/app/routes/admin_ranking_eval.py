@@ -104,6 +104,7 @@ from app.utils.unified_labeling import (
 from app.utils.fun_label_batch import FUN_BATCHES, fun_reserved, load_fun_specs
 from app.utils.game_cards_label_batch import (
     BATCH_GAME_CARDS_TRIAGE,
+    OWNER_GAME_CARDS_MAX_ITEMS,
     _is_missing_table_error,
     filter_valid_game_card_grade_rows,
     load_game_cards_triage_spec,
@@ -3932,13 +3933,16 @@ async def _resolve_label_batch_spec(
     owner_kept_cards: list[dict[str, Any]] | None = None,
     slate_cache: dict[str, dict[str, Any] | None] | None = None,
     include_rodeo_grade_retired: bool = False,
+    owner: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Return ``(spec, daily_spec_override_or_None)`` for static or daily batches."""
     if batch_id in FUN_BATCHES:
         spec = (await load_fun_specs(db))[batch_id]
         return spec, spec
     if batch_id == BATCH_GAME_CARDS_TRIAGE:
-        game_spec = await _load_cached_game_cards_triage_spec(db)
+        game_spec = await _load_cached_game_cards_triage_spec(
+            db, limit=OWNER_GAME_CARDS_MAX_ITEMS if owner else None
+        )
         return game_spec, game_spec
     if batch_id == BATCH_RODEO_IN_PLAY:
         rodeo_spec = await load_rodeo_in_play_spec(
@@ -4303,7 +4307,9 @@ async def list_unified_label_batches(
         card_lines_spec = load_card_lines_pair_spec()
         if card_lines_spec and card_lines_spec.get("real_items"):
             extra_specs.append(card_lines_spec)
-    game_cards_spec = await _load_cached_game_cards_triage_spec(db)
+    game_cards_spec = await _load_cached_game_cards_triage_spec(
+        db, limit=OWNER_GAME_CARDS_MAX_ITEMS if access == "owner" else None
+    )
     if game_cards_spec.get("real_items"):
         extra_specs.append(game_cards_spec)
 
@@ -4392,6 +4398,7 @@ async def get_unified_label_batch(
     spec, spec_override = await _resolve_label_batch_spec(
         db,
         batch_id,
+        owner=account_access_level(request) == "owner",
         clean_grader=clean_grader,
         allowed_categories=allowed_categories,
         owner_kept_cards=owner_kept_cards,
@@ -4483,6 +4490,8 @@ async def post_unified_label_answer(
     db: AsyncSession = Depends(get_db_rw),
 ) -> dict[str, Any]:
     """Save one unified 506: A or daily #14562 labeling answer to ``ranking_grades``."""
+    from app.routes.admin_utils import account_access_level
+
     if body.batch_id in OWNER_LABEL_BATCHES:
         _check_admin_secret(secret, request=request, min_level="owner")
     else:
@@ -4503,6 +4512,7 @@ async def post_unified_label_answer(
     spec, spec_override = await _resolve_label_batch_spec(
         db,
         body.batch_id,
+        owner=account_access_level(request) == "owner",
         clean_grader=grader,
         allowed_categories=allowed_categories,
         owner_kept_cards=owner_kept_cards,
@@ -4536,8 +4546,6 @@ async def post_unified_label_answer(
     encoded_grade = encode_label_grade(surface, answer, item_kind=item_kind)
     if encoded_grade is None:
         raise HTTPException(status_code=422, detail="answer is not valid for this card")
-
-    from app.routes.admin_utils import account_access_level
 
     acct_level = account_access_level(request)
     is_expert = (
@@ -4638,6 +4646,7 @@ async def get_unified_label_summary(
     spec, spec_override = await _resolve_label_batch_spec(
         db,
         batch_id,
+        owner=account_access_level(request) == "owner",
         clean_grader=clean_grader,
         allowed_categories=allowed_categories,
         owner_kept_cards=owner_kept_cards,
@@ -5205,7 +5214,9 @@ async def get_unified_label_results(
         )
         if card_lines_spec is not None:
             extra_owner_specs[BATCH_CARD_LINES_PAIR] = card_lines_spec
-    game_cards_spec = await _load_cached_game_cards_triage_spec(db)
+    game_cards_spec = await _load_cached_game_cards_triage_spec(
+        db, limit=OWNER_GAME_CARDS_MAX_ITEMS
+    )
     game_card_rows = [r for r in rows if str(r.slate_id or "") == BATCH_GAME_CARDS_TRIAGE]
     if game_card_rows:
         game_card_rows = await filter_valid_game_card_grade_rows(db, game_card_rows)
