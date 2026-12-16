@@ -12,7 +12,7 @@ Pins Rules 1-6:
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 import json
 import logging
 
@@ -58,7 +58,7 @@ class _GameMarketHarness(_RunHarness):
         served_ids=(),
         class_rows=(),
         stale_over_12h=0,
-        today_pt=date(2026, 12, 16),
+        today_pt=date(2025, 1, 15),
     ):
         signal = ServedSignal(
             state=SERVED_FRESH if served_ids else "empty",
@@ -180,11 +180,18 @@ class TestCall393ContractAndCollection:
     async def test_collects_daily_today_plus_2_and_active_rodeo_only(self, monkeypatch):
         from app.utils import guess_daily
 
+        anchor = date(2025, 1, 15)
+        d_prev = (anchor - timedelta(days=1)).isoformat()
+        d_0 = anchor.isoformat()
+        d_1 = (anchor + timedelta(days=1)).isoformat()
+        d_2 = (anchor + timedelta(days=2)).isoformat()
+        d_3 = (anchor + timedelta(days=3)).isoformat()
+
         schedule_days = {
-            "2026-12-15": {  # yesterday: excluded
+            d_prev: {  # yesterday: excluded
                 "step_cards": {"easy": [{"id": "e1", "source": {"market_id": 1001}}]},
             },
-            "2026-12-16": {  # today: included
+            d_0: {  # today: included
                 "step_cards": {
                     "easy": [
                         {"id": "e1", "source": {"market_id": 2001}},
@@ -196,13 +203,13 @@ class TestCall393ContractAndCollection:
                 },
                 "spares": {"medium": [{"id": "sm1", "source": {"market_id": 2004}}]},
             },
-            "2026-12-17": {  # tomorrow: included
+            d_1: {  # tomorrow: included
                 "step_cards": {"hard": [{"id": "h1", "source": {"market_id": 2005}}]},
             },
-            "2026-12-18": {  # +2 days: included
+            d_2: {  # +2 days: included
                 "step_cards": {"easy": [{"id": "e1", "source": {"market_id": 2006}}]},
             },
-            "2026-12-19": {  # +3 days: excluded
+            d_3: {  # +3 days: excluded
                 "step_cards": {"easy": [{"id": "e1", "source": {"market_id": 3001}}]},
             },
         }
@@ -240,15 +247,15 @@ class TestCall393ContractAndCollection:
             async def execute(self, statement, params=None):
                 sql = str(statement)
                 if "FROM guess_daily_editions" in sql:
-                    assert params["start_day"] == date(2026, 12, 16)
-                    assert params["end_day"] == date(2026, 12, 18)
+                    assert params["start_day"] == anchor
+                    assert params["end_day"] == anchor + timedelta(days=2)
                     return _RunHarness._Result(edition_rows)
                 if "FROM guess_rodeo_cards" in sql:
                     return _RunHarness._Result(rodeo_rows)
                 raise AssertionError(f"unexpected SQL: {sql}")
 
         ids, daily_cnt, rodeo_cnt = await fpr._collect_game_market_ids(
-            _Session(), today_pt=date(2026, 12, 16)
+            _Session(), today_pt=anchor
         )
         assert daily_cnt == 9
         assert rodeo_cnt == 2
@@ -258,8 +265,9 @@ class TestCall393ContractAndCollection:
 class TestCall393ArmBehaviour:
     @pytest.mark.asyncio
     async def test_tomorrow_tierless_market_refreshed_and_non_game_left_alone(self, monkeypatch):
+        tomorrow = (date(2025, 1, 15) + timedelta(days=1)).isoformat()
         schedule_days = {
-            "2026-12-17": {
+            tomorrow: {
                 "step_cards": {"easy": [{"id": "e1", "source": {"market_id": 5001}}]}
             }
         }
