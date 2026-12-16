@@ -781,7 +781,7 @@ jobs:
       # fail-open behaviour is exactly what it was. Only the #7351 step names
       # this port.
       redis:
-        image: redis:7
+        image: public.ecr.aws/docker/library/redis:7
         ports:
           - 56379:6379
         options: >-
@@ -5249,7 +5249,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
       redis:
-        image: redis:7
+        image: public.ecr.aws/docker/library/redis:7
         ports:
           - 56379:6379
         options: >-
