@@ -287,8 +287,10 @@ async def test_enrich_discover_llm_metadata_prioritizes_discover_served_markets(
             self._select_step = 0
 
         async def execute(self, stmt):
-            executed_stmts.append(stmt)
             sql_text = str(stmt)
+            if "ranking_grades" in sql_text:
+                return _Result([])
+            executed_stmts.append(stmt)
             if sql_text.lstrip().upper().startswith("UPDATE"):
                 params = stmt.compile().params
                 for k, v in params.items():

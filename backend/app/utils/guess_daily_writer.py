@@ -2916,24 +2916,48 @@ async def load_candidate_markets_for_writer(
         .where(FuturesMarket.status == "open")
         .subquery()
     )
-    where_clause = (
-        or_(ranked.c._rn <= int(per_kind_limit), ranked.c.id.in_(fun_ids))
-        if fun_ids
-        else (ranked.c._rn <= int(per_kind_limit))
-    )
-    rows = (
-        await db.execute(
-            select(ranked)
-            .where(where_clause)
-            .order_by(
-                ranked.c._rn.asc(),
-                ranked.c._maturity_rank.asc(),
-                ranked.c.volume_24h.desc().nullslast(),
-                ranked.c.id.asc(),
+    rows = list(
+        (
+            await db.execute(
+                select(ranked)
+                .where(ranked.c._rn <= int(per_kind_limit))
+                .order_by(
+                    ranked.c._rn.asc(),
+                    ranked.c._maturity_rank.asc(),
+                    ranked.c.volume_24h.desc().nullslast(),
+                    ranked.c.id.asc(),
+                )
+                .limit(limit)
             )
-            .limit(limit)
-        )
-    ).all()
+        ).all()
+    )
+    if fun_ids:
+        seen_ids = {int(r.id) for r in rows}
+        missing_fun_ids = fun_ids - seen_ids
+        if missing_fun_ids:
+            extra_rows = (
+                await db.execute(
+                    select(
+                        FuturesMarket.id.label("id"),
+                        FuturesMarket.name.label("name"),
+                        FuturesMarket.llm_sport_category.label("llm_sport_category"),
+                        FuturesMarket.category.label("category"),
+                        FuturesMarket.market_type.label("market_type"),
+                        FuturesMarket.resolution_date.label("resolution_date"),
+                        FuturesMarket.volume_24h.label("volume_24h"),
+                        FuturesMarket.description.label("description"),
+                        FuturesMarket.market_metadata.label("market_metadata"),
+                        kind_expr.label("_kind"),
+                        maturity_expr.label("_maturity_rank"),
+                    )
+                    .where(
+                        FuturesMarket.status == "open",
+                        FuturesMarket.id.in_(missing_fun_ids),
+                    )
+                    .order_by(FuturesMarket.id.asc())
+                )
+            ).all()
+            rows = list(extra_rows) + rows
     if not rows:
         logger.info(
             "guess_daily_writer_pool day=%s pulled=0 pulled_by_kind={} survived_subject=0 survived_outcomes=0 survived_horizon=0 survived_detail=0 final=0 final_by_kind={}",

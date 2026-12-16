@@ -47,35 +47,37 @@ def _parse_fun_item_key(item_key: str) -> tuple[int | None, tuple[str, str] | No
     return None, None
 
 
+async def _execute_in_savepoint(db: AsyncSession, stmt: Any) -> Any:
+    """Execute a read inside a savepoint when supported so missing-table errors never abort the caller's tx."""
+    if hasattr(db, "begin_nested"):
+        async with db.begin_nested():
+            return await db.execute(stmt)
+    return await db.execute(stmt)
+
+
 async def load_fun_flagged_market_ids(db: AsyncSession | None) -> set[int]:
     """Return ``FuturesMarket.id`` values whose latest owner 'Fun or not' grade is ``great``."""
-    if db is None or not hasattr(db, "get_bind"):
+    if db is None:
         return set()
+    stmt = (
+        select(
+            RankingGrade.slate_id,
+            RankingGrade.item_key,
+            RankingGrade.grade,
+            RankingGrade.graded_at,
+            RankingGrade.id,
+        )
+        .where(
+            RankingGrade.surface == FUN_FLAG_SURFACE,
+            RankingGrade.expert.is_(True),
+            RankingGrade.slate_id.like(f"{FUN_OR_NOT_SLATE_PREFIX}%"),
+        )
+        .order_by(RankingGrade.graded_at.asc(), RankingGrade.id.asc())
+    )
     try:
-        rows = (
-            await db.execute(
-                select(
-                    RankingGrade.slate_id,
-                    RankingGrade.item_key,
-                    RankingGrade.grade,
-                    RankingGrade.graded_at,
-                    RankingGrade.id,
-                )
-                .where(
-                    RankingGrade.surface == FUN_FLAG_SURFACE,
-                    RankingGrade.expert.is_(True),
-                    RankingGrade.slate_id.like(f"{FUN_OR_NOT_SLATE_PREFIX}%"),
-                )
-                .order_by(RankingGrade.graded_at.asc(), RankingGrade.id.asc())
-            )
-        ).all()
+        rows = (await _execute_in_savepoint(db, stmt)).all()
     except (OperationalError, DBAPIError) as exc:
         if _is_missing_table_error(exc):
-            if hasattr(db, "rollback"):
-                try:
-                    await db.rollback()
-                except Exception:
-                    pass
             return set()
         raise
 
@@ -99,24 +101,16 @@ async def load_fun_flagged_market_ids(db: AsyncSession | None) -> set[int]:
 
     if venue_ext_keys:
         unique_vkeys: Iterable[tuple[str, str]] = list(dict.fromkeys(venue_ext_keys))
+        vstmt = select(FuturesMarket.id).where(
+            tuple_(FuturesMarket.source, FuturesMarket.external_id).in_(list(unique_vkeys))
+        )
         try:
-            matched_ids = (
-                await db.execute(
-                    select(FuturesMarket.id).where(
-                        tuple_(FuturesMarket.source, FuturesMarket.external_id).in_(list(unique_vkeys))
-                    )
-                )
-            ).scalars().all()
+            matched_ids = (await _execute_in_savepoint(db, vstmt)).scalars().all()
             for mid in matched_ids:
                 if mid is not None:
                     direct_ids.add(int(mid))
         except (OperationalError, DBAPIError) as exc:
             if not _is_missing_table_error(exc):
                 raise
-            if hasattr(db, "rollback"):
-                try:
-                    await db.rollback()
-                except Exception:
-                    pass
 
     return direct_ids

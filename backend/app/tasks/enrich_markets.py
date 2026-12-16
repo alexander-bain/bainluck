@@ -845,9 +845,13 @@ async def enrich_market_hooks(limit: int = 50):
         from app.utils.fun_flag import load_fun_flagged_market_ids
 
         fun_ids = await load_fun_flagged_market_ids(session)
+        fun_priority = (
+            case((FuturesMarket.id.in_(fun_ids), 0), else_=1)
+            if fun_ids
+            else case((FuturesMarket.id < 0, 0), else_=1)
+        )
         liquidity_priority = case(
             (FuturesMarket.volume_24h >= 5_000, 0),
-            *(((FuturesMarket.id.in_(fun_ids), 0),) if fun_ids else ()),
             else_=1,
         )
 
@@ -891,6 +895,7 @@ async def enrich_market_hooks(limit: int = 50):
                 ),
             )
             .order_by(
+                fun_priority.asc(),
                 FuturesMarket.hook_description.is_(None).desc(),
                 feed_category_priority.asc(),
                 liquidity_priority.asc(),
@@ -1193,6 +1198,11 @@ async def enrich_discover_llm_metadata(limit: int = 100):
         from app.utils.fun_flag import load_fun_flagged_market_ids
 
         fun_ids = await load_fun_flagged_market_ids(session)
+        fun_priority = (
+            case((FuturesMarket.id.in_(fun_ids), 0), else_=1)
+            if fun_ids
+            else case((FuturesMarket.id < 0, 0), else_=1)
+        )
         feed_category_priority = case(
             (FuturesMarket.llm_sport_category.in_(feed_categories), 0),
             else_=1,
@@ -1240,6 +1250,7 @@ async def enrich_discover_llm_metadata(limit: int = 100):
             select(FuturesMarket)
             .where(*backlog_filters)
             .order_by(
+                fun_priority.asc(),
                 feed_category_priority.asc(),
                 FuturesMarket.volume_24h.desc().nullslast(),
                 FuturesMarket.updated_at.desc().nullslast(),

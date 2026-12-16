@@ -210,6 +210,15 @@ async def test_fun_flag_loads_latest_owner_great_grade_and_skips_rodeo_daily_vol
         assert 3 in pool_ids
         assert 4 not in pool_ids
 
+        # 3b. Even when in-cut rows completely fill `limit=2` (simulating DAILY_WRITER_POOL_LIMIT), id=3 still comes through.
+        full_pool, _ = await load_candidate_markets_for_writer(
+            adb,
+            reference_time=now,
+            per_kind_limit=2,
+            limit=2,
+        )
+        assert 3 in {int(item["id"]) for item in full_pool}
+
         # 4. why-not-card reports skipped_cut_fun_flag for id=3 and below_volume_cut for id=4
         diag_fun = await diagnose_market_why_not_card(
             adb,
@@ -234,3 +243,126 @@ async def test_fun_flag_loads_latest_owner_great_grade_and_skips_rodeo_daily_vol
         assert diag_plain["daily"]["steps"]["volume_rank"]["reason"] == "below_volume_cut"
         assert diag_plain["rodeo"]["steps"]["volume_rank"]["status"] == "dropped"
         assert diag_plain["rodeo"]["steps"]["volume_rank"]["reason"] == "below_volume_cut"
+
+
+@pytest.mark.asyncio
+async def test_fun_flagged_low_volume_market_enters_enrich_backlog_ahead_of_405_bigger_markets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reviewer ask (#16013): a Great-flagged market (vol 10) behind >400 bigger markets is in the next enrich batch."""
+    from contextlib import asynccontextmanager
+
+    from app.services import llm
+    from app.tasks import enrich_markets
+
+    engine = create_engine("sqlite:///:memory:", future=True)
+    Base.metadata.create_all(
+        engine,
+        tables=[
+            Sport.__table__,
+            Event.__table__,
+            FuturesMarket.__table__,
+            FuturesOutcome.__table__,
+            RankingGrade.__table__,
+        ],
+    )
+    Session = sessionmaker(bind=engine, future=True)
+    now = datetime(2025, 1, 15, 12, 0, tzinfo=timezone.utc)
+
+    with Session() as s:
+        for idx in range(1, 406):
+            s.add(
+                FuturesMarket(
+                    id=idx,
+                    source="kalshi",
+                    external_id=f"SYNTH-BIG-{idx}",
+                    name=f"Synthetic Big Market {idx}",
+                    category="sports",
+                    llm_sport_category="basketball",
+                    market_tier=1,
+                    status="open",
+                    volume_24h=10000.0 + idx,
+                    resolution_date=now + timedelta(days=30),
+                )
+            )
+        s.add(
+            FuturesMarket(
+                id=999,
+                source="kalshi",
+                external_id="SYNTH-FUN-TINY",
+                name="Synthetic Tiny Fun Market",
+                category="other",
+                llm_sport_category="other",
+                market_tier=5,
+                status="open",
+                volume_24h=10.0,
+                resolution_date=now + timedelta(days=30),
+            )
+        )
+        s.add(
+            RankingGrade(
+                id=1,
+                slate_id="label-fun-or-not-v1",
+                surface="label_triage",
+                grader="owner:alex",
+                expert=True,
+                position=1,
+                item_key="fun:kalshi:SYNTH-FUN-TINY",
+                grade="great",
+                graded_at=now - timedelta(minutes=5),
+            )
+        )
+        s.commit()
+
+        class _CompatSession(_SyncAsAsyncSession):
+            async def commit(self):
+                self._s.commit()
+
+            async def rollback(self):
+                self._s.rollback()
+
+        @asynccontextmanager
+        async def _fake_session_ctx():
+            yield _CompatSession(s)
+
+        async def _fake_score_futures(*_a, **_kw):
+            return []
+
+        seen_market_names: list[str] = []
+
+        def _fake_chat(_kind, _client, **kwargs):
+            seen_market_names.append(kwargs["messages"][0]["content"])
+            return SimpleNamespace(
+                model="gpt-test",
+                response=SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(
+                            message=SimpleNamespace(
+                                content=json.dumps(
+                                    {
+                                        "topic": "other",
+                                        "subtopic": "novelty",
+                                        "entities": ["Synthetic"],
+                                        "archetype": "event_tied",
+                                        "audience_scope": "broad",
+                                        "salience_score": 4,
+                                        "junk_flags": [],
+                                        "comparison_axes": ["novelty"],
+                                        "why_interesting": "Synthetic fun.",
+                                    }
+                                )
+                            )
+                        )
+                    ],
+                    usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
+                ),
+            )
+
+        monkeypatch.setattr(llm, "_get_client", lambda: object())
+        monkeypatch.setattr(enrich_markets, "get_task_session", _fake_session_ctx)
+        monkeypatch.setattr("app.routes.feed._score_futures", _fake_score_futures)
+        monkeypatch.setattr(enrich_markets, "complete_chat_detailed", _fake_chat)
+
+        stats = await enrich_markets.enrich_discover_llm_metadata(limit=1)
+        assert stats["generated"] == 1
+        assert any("Synthetic Tiny Fun Market" in msg for msg in seen_market_names)
