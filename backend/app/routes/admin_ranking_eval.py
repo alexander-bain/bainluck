@@ -58,6 +58,7 @@ from app.services import cu_label_inbox as cu_inbox_service
 from app.services import cu_label_search_local, discover_round
 from app.utils import cu_label_inbox as cu_inbox_types
 from app.utils.game_nuggets import reader_league_name
+from app.utils.ranking_grade_card import build_ranking_grade
 from app.utils.sport_keys import SPORT_PREFIX_TO_LLM_CATEGORY
 from app.utils.ranking_eval import (
     OPENING_CARDS,
@@ -569,10 +570,11 @@ async def post_grade(
     order = candidate_order(slate)
     if body.position > len(order) or order[body.position - 1]["item_key"] != body.item_key:
         raise HTTPException(status_code=422, detail="that card is not at that position in the slate")
-    if not has_drawing(order[body.position - 1]["card"]):
+    served_card = order[body.position - 1].get("card")
+    if not has_drawing(served_card):
         raise HTTPException(status_code=422, detail="that card has no stored drawing, so it can't be graded")
-    db.add(
-        RankingGrade(
+    try:
+        grade_row = build_ranking_grade(
             slate_id=body.slate_id,
             surface=body.surface,
             grader=grader,
@@ -581,8 +583,11 @@ async def post_grade(
             item_key=body.item_key,
             grade=body.grade,
             note=(body.note or "").strip() or None,
+            served_card=served_card,
         )
-    )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    db.add(grade_row)
     await db.commit()
     return {"status": "ok"}
 
@@ -606,7 +611,7 @@ def _decode_grade_row(
         if r.surface in LABEL_SURFACES
         else raw_grade
     )
-    return {
+    row_out = {
         "slate_id": r.slate_id,
         "surface": r.surface,
         "grader": r.grader,
@@ -617,6 +622,9 @@ def _decode_grade_row(
         "note": r.note or "",
         "graded_at": r.graded_at.isoformat() if r.graded_at else None,
     }
+    if getattr(r, "served_card_json", None) is not None:
+        row_out["served_card"] = r.served_card_json
+    return row_out
 
 
 def latest_grades(
@@ -1497,8 +1505,8 @@ async def post_grouping_grade(
     if body.position > len(items) or items[body.position - 1]["item_key"] != body.item_key:
         raise HTTPException(status_code=422, detail="that proposed card is not at that position in the deck")
 
-    db.add(
-        RankingGrade(
+    try:
+        grade_row = build_ranking_grade(
             slate_id=body.slate_id,
             surface=SURFACE_GROUPING,
             grader=stored_grader,
@@ -1507,8 +1515,11 @@ async def post_grouping_grade(
             item_key=body.item_key,
             grade=_GROUPING_TO_DB_GRADE[body.grade],
             note=(body.note or "").strip() or None,
+            served_card=items[body.position - 1],
         )
-    )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    db.add(grade_row)
     await db.commit()
     return {"status": "ok", "grader": stored_grader}
 
@@ -1752,13 +1763,19 @@ async def post_pair_pick(
     grader = " ".join(body.grader.split())
     if not grader:
         raise HTTPException(status_code=422, detail="grader needs a name")
-    if load_pairs().get(body.slate_id, {}).get(body.pair) is None:
+    explicit_pair = load_pairs().get(body.slate_id, {}).get(body.pair)
+    pair_card: dict[str, Any]
+    if explicit_pair is None:
         if body.pair not in _frozen_pair_rankers():
             raise HTTPException(status_code=404, detail="no such pair for this slate")
         # Verify the slate exists before accepting a server-computed morning pair pick.
         row = slate_row_dict(await _slate_row(db, body.slate_id, SURFACE_DISCOVER))
-        if _resolve_pair_keys(row, body.pair) is None:
+        resolved_keys = _resolve_pair_keys(row, body.pair)
+        if resolved_keys is None:
             raise HTTPException(status_code=404, detail="no such pair for this slate")
+        pair_card = {"pair": body.pair, "keys": list(resolved_keys)}
+    else:
+        pair_card = {"pair": body.pair, "keys": list(explicit_pair)}
     # The first saved pick stands: a pick made again after grading that morning's
     # deck is no longer blind.
     earlier = (await db.execute(
@@ -1776,8 +1793,8 @@ async def post_pair_pick(
     else:
         left_is_candidate = candidate_on_left(body.slate_id, body.pair)
         meaning = "candidate" if (body.choice == "left") == left_is_candidate else "served"
-    db.add(
-        RankingGrade(
+    try:
+        grade_row = build_ranking_grade(
             slate_id=body.slate_id,
             surface=SURFACE_PAIR,
             grader=grader,
@@ -1786,8 +1803,11 @@ async def post_pair_pick(
             item_key=f"pair:{body.pair}",
             grade=_PAIR_TO_DB_GRADE[meaning],
             note=OPENED_NOTE.format("yes" if body.opened_discover_today else "no"),
+            served_card=pair_card,
         )
-    )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    db.add(grade_row)
     await db.commit()
     return {"status": "ok"}
 
@@ -2033,8 +2053,8 @@ async def post_size_pair_pick(
         left_is_a = size_pair_a_on_left(body.slate_id, body.pair_id)
         meaning = "a" if (body.choice == "left") == left_is_a else "b"
 
-    db.add(
-        RankingGrade(
+    try:
+        grade_row = build_ranking_grade(
             slate_id=body.slate_id,
             surface=SURFACE_SIZE_PAIRS,
             grader=grader,
@@ -2043,8 +2063,11 @@ async def post_size_pair_pick(
             item_key=item_key,
             grade=_SIZE_PAIR_TO_DB_GRADE[meaning],
             note=None,
+            served_card=pair,
         )
-    )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    db.add(grade_row)
     await db.commit()
     return {"status": "ok", "pair_id": body.pair_id}
 
@@ -2336,8 +2359,8 @@ async def post_screen_grade(
     )).scalars().all()
     if earlier:
         raise HTTPException(status_code=409, detail="already graded")
-    db.add(
-        RankingGrade(
+    try:
+        grade_row = build_ranking_grade(
             slate_id=_screen_slate(body.week),
             surface=SURFACE_SCREENS,
             grader=grader,
@@ -2345,8 +2368,11 @@ async def post_screen_grade(
             position=body.n,
             item_key=f"screen:{screen_id}",
             grade=_SCREEN_TO_DB_GRADE[body.grade],
+            served_card=screens[body.n - 1],
         )
-    )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    db.add(grade_row)
     await db.commit()
     return {"status": "ok"}
 
@@ -3079,8 +3105,27 @@ async def post_game_nugget_grade(
     slate_id = _game_nugget_slate_id(body.slate_id, now)
     item_key = _game_nugget_item_key(body.event_id, body.nugget_id)
 
-    db.add(
-        RankingGrade(
+    from app.routes.events import build_event_nuggets
+
+    served_nugget: Mapping[str, Any] | None = None
+    try:
+        payload = await build_event_nuggets(int(body.event_id), db, now=now)
+    except HTTPException:
+        payload = None
+    if isinstance(payload, Mapping):
+        for candidate in payload.get("nuggets") or ():
+            if str(candidate.get("id")) == str(body.nugget_id):
+                served_nugget = candidate
+                break
+    if served_nugget is None:
+        served_nugget = {
+            "event_id": int(body.event_id),
+            "nugget_id": body.nugget_id,
+            "position": body.position,
+        }
+
+    try:
+        grade_row = build_ranking_grade(
             slate_id=slate_id,
             surface=SURFACE_GAME_NUGGETS,
             grader=grader,
@@ -3089,8 +3134,11 @@ async def post_game_nugget_grade(
             item_key=item_key,
             grade=_GAME_NUGGET_TO_DB_GRADE[grade_val],
             note=(body.note or "").strip() or None,
+            served_card=served_nugget,
         )
-    )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    db.add(grade_row)
     await db.commit()
     return {"status": "ok", "item_key": item_key, "grade": grade_val, "grader": grader}
 
@@ -4535,16 +4583,20 @@ async def post_unified_label_answer(
         else bool(body.expert)
     )
 
-    grade = RankingGrade(
-        slate_id=body.batch_id,
-        surface=surface,
-        grader=grader,
-        expert=is_expert,
-        position=body.position,
-        item_key=body.item_key,
-        grade=encoded_grade,
-        note=(body.note or "").strip() or None,
-    )
+    try:
+        grade = build_ranking_grade(
+            slate_id=body.batch_id,
+            surface=surface,
+            grader=grader,
+            expert=is_expert,
+            position=body.position,
+            item_key=body.item_key,
+            grade=encoded_grade,
+            note=(body.note or "").strip() or None,
+            served_card=item,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     credit = await cu_inbox_service.ordinary_credit(db, request, body, item, grade)
     db.add(grade)
     await cu_inbox_service.commit_answer(db)
@@ -5466,16 +5518,20 @@ async def submit_owner_search_eval_grade(
         payload_dict["empty_search_v2"] = True
     clean_note = " ".join(str(body.note or "").split())[:160]
     note_payload = _serialize_search_eval_note(payload_dict, clean_note)
-    row = RankingGrade(
-        slate_id=SEARCH_EVAL_SLATE_ID,
-        surface=SEARCH_EVAL_SURFACE,
-        grader=grader[:40],
-        expert=True,
-        position=int(body.item_key) if body.item_key.isdigit() else 0,
-        item_key=body.item_key,
-        grade=grade_map[body.answer],
-        note=note_payload,
-    )
+    try:
+        row = build_ranking_grade(
+            slate_id=SEARCH_EVAL_SLATE_ID,
+            surface=SEARCH_EVAL_SURFACE,
+            grader=grader[:40],
+            expert=True,
+            position=int(body.item_key) if body.item_key.isdigit() else 0,
+            item_key=body.item_key,
+            grade=grade_map[body.answer],
+            note=note_payload,
+            served_card=item_entry,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     db.add(row)
     await db.commit()
     return {"ok": True, "item_key": body.item_key, "answer": body.answer, "chosen_card_id": chosen_id}
