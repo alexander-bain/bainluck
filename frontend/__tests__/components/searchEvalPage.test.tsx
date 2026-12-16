@@ -1,11 +1,24 @@
+/** @jest-environment jsdom */
 import { readFileSync } from "fs";
 import { join } from "path";
-import React from "react";
-import { renderToStaticMarkup } from "react-dom/server";
+import { TextEncoder as NodeTextEncoder } from "util";
+import React, { act } from "react";
+import { createRoot } from "react-dom/client";
+
+if (typeof globalThis.TextEncoder === "undefined") {
+  (globalThis as unknown as { TextEncoder: typeof NodeTextEncoder }).TextEncoder = NodeTextEncoder;
+}
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { renderToStaticMarkup } = require("react-dom/server") as typeof import("react-dom/server");
 import SearchEvalWorkspace from "@/components/admin/SearchEvalWorkspace";
 import {
+  EMPTY_SEARCH_RIGHT_NOTHING_LABEL,
+  EMPTY_SEARCH_SOMETHING_FIT_ANSWER,
+  EMPTY_SEARCH_SOMETHING_FIT_LABEL,
+  EMPTY_SEARCH_SOMETHING_FIT_NOTE_PROMPT,
   NO_CARDS_FOUND_COPY,
   REFUSED_CARDS_COPY,
+  buildGradePayload,
   filterPlayableSearchEvalCards,
   isBlankOrPlaceholderSearchText,
   sanitizeSearchEvalItems,
@@ -124,15 +137,17 @@ describe("SearchEvalWorkspace & /grade/search page (#15675 Calls 363 & 368)", ()
     expect(html).not.toContain("412");
   });
 
-  test("renders Call 368 empty-cards copy and keeps both bottom options available", () => {
+  test("Call 388: empty search shows the three empty-search answers instead of Nothing here fits", () => {
     const html = renderWorkspace({
       currentItem: { ...SAMPLE_ITEM, cards: [] },
     });
 
     expect(html).toContain("No cards were found for this search.");
     expect(html).not.toContain("offline");
-    expect(html).toContain("Nothing here fits");
+    expect(html).toContain(EMPTY_SEARCH_RIGHT_NOTHING_LABEL);
+    expect(html).toContain(EMPTY_SEARCH_SOMETHING_FIT_LABEL);
     expect(html).toContain("Can&#x27;t tell what they wanted");
+    expect(html).not.toContain("Nothing here fits");
   });
 
   test("locks totals until all 200 searches are answered", () => {
@@ -287,12 +302,13 @@ describe("SearchEvalWorkspace & /grade/search page (#15675 Calls 363 & 368)", ()
     expect(allBadHtml).toContain('data-testid="search-eval-skip-refused"');
     expect(allBadHtml).toContain("1 search was withheld because the query had no usable words.");
 
-    // Truly empty search (zero cards returned) still renders NO_CARDS_FOUND_COPY and normal grades.
+    // Truly empty search (zero cards returned) renders NO_CARDS_FOUND_COPY and Call 388's three empty answers.
     const trueEmptyHtml = renderWorkspace({
       currentItem: { ...SAMPLE_ITEM, cards: [] },
     });
     expect(trueEmptyHtml).toContain(NO_CARDS_FOUND_COPY);
-    expect(trueEmptyHtml).toContain("Nothing here fits");
+    expect(trueEmptyHtml).toContain(EMPTY_SEARCH_RIGHT_NOTHING_LABEL);
+    expect(trueEmptyHtml).toContain(EMPTY_SEARCH_SOMETHING_FIT_LABEL);
 
     const sanitized = sanitizeSearchEvalItems([
       { ...SAMPLE_ITEM, item_key: "bad-q", query: "<skipped>" },
@@ -445,5 +461,125 @@ describe("SearchEvalWorkspace & /grade/search page (#15675 Calls 363 & 368)", ()
     expect(allWithheldHtml).not.toContain("0 graded searches.");
     expect(allWithheldHtml).not.toContain("once all 200 are graded");
     expect(allWithheldHtml).not.toContain("View totals");
+  });
+
+  test("Call 388 Rule 1 & Rule 6: pins empty search with all three answers and note input, while with-cards search keeps Nothing here fits", () => {
+    expect(EMPTY_SEARCH_SOMETHING_FIT_ANSWER).toBe("something_should_have_come_up");
+    expect(buildGradePayload("7", "something_should_have_come_up", null, "Owls game")).toEqual({
+      item_key: "7",
+      answer: "something_should_have_come_up",
+      chosen_card_id: null,
+      note: "Owls game",
+    });
+    expect(buildGradePayload("7", "something_should_have_come_up", null, "x".repeat(200)).note).toHaveLength(160);
+    if (typeof document === "undefined") {
+      return;
+    }
+    (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const submitted: Array<[string, string | null | undefined, string | null | undefined]> = [];
+
+    const emptyItem: SearchEvalItem = {
+      item_key: "901",
+      group: "zero_result_single",
+      query: "meadowlark spring scrimmage",
+      cards: [],
+    };
+    act(() => {
+      root.render(
+        <SearchEvalWorkspace
+          tab="grade"
+          onTabChange={jest.fn()}
+          loading={false}
+          ownerForbidden={false}
+          loadError={null}
+          onRetryLoad={jest.fn()}
+          total={200}
+          gradedCount={1}
+          passDay="2025-12-13"
+          currentItem={emptyItem}
+          canGoBack={false}
+          onBackOne={jest.fn()}
+          submitting={false}
+          submitError={null}
+          onSubmitAnswer={(ans, chosen, note) => submitted.push([ans, chosen, note])}
+          scores={null}
+          scoresLoading={false}
+          scoresError={null}
+          includeHeldBack={false}
+          onToggleHeldBack={jest.fn()}
+          onRefreshScores={jest.fn()}
+        />,
+      );
+    });
+
+    expect(host.textContent).toContain("No cards were found for this search.");
+    const rightNothingBtn = host.querySelector('[data-testid="search-eval-nothing-fits"]') as HTMLButtonElement;
+    const somethingFitBtn = host.querySelector('[data-testid="search-eval-something-fit"]') as HTMLButtonElement;
+    const unclearBtn = host.querySelector('[data-testid="search-eval-unclear"]') as HTMLButtonElement;
+    expect(rightNothingBtn.textContent).toContain(EMPTY_SEARCH_RIGHT_NOTHING_LABEL);
+    expect(somethingFitBtn.textContent).toContain(EMPTY_SEARCH_SOMETHING_FIT_LABEL);
+    expect(unclearBtn.textContent).toContain("Can't tell what they wanted");
+
+    act(() => {
+      rightNothingBtn.click();
+    });
+    expect(submitted.at(-1)).toEqual(["nothing_fits", undefined, undefined]);
+
+    act(() => {
+      unclearBtn.click();
+    });
+    expect(submitted.at(-1)).toEqual(["unclear", undefined, undefined]);
+
+    act(() => {
+      somethingFitBtn.click();
+    });
+    const notePanel = host.querySelector('[data-testid="search-eval-something-fit-panel"]');
+    expect(notePanel).not.toBeNull();
+    expect(notePanel?.textContent).toContain(EMPTY_SEARCH_SOMETHING_FIT_NOTE_PROMPT);
+    const input = host.querySelector("#search-eval-missing-note") as HTMLInputElement;
+    expect(input.placeholder).toBe(EMPTY_SEARCH_SOMETHING_FIT_NOTE_PROMPT);
+    expect(input.maxLength).toBe(160);
+
+    act(() => {
+      const saveBtn = host.querySelector('[data-testid="search-eval-something-fit-save"]') as HTMLButtonElement;
+      saveBtn.click();
+    });
+    expect(submitted.at(-1)).toEqual([EMPTY_SEARCH_SOMETHING_FIT_ANSWER, null, ""]);
+
+    act(() => {
+      root.render(
+        <SearchEvalWorkspace
+          tab="grade"
+          onTabChange={jest.fn()}
+          loading={false}
+          ownerForbidden={false}
+          loadError={null}
+          onRetryLoad={jest.fn()}
+          total={200}
+          gradedCount={2}
+          passDay="2025-12-13"
+          currentItem={SAMPLE_ITEM}
+          canGoBack={true}
+          onBackOne={jest.fn()}
+          submitting={false}
+          submitError={null}
+          onSubmitAnswer={(ans, chosen, note) => submitted.push([ans, chosen, note])}
+          scores={null}
+          scoresLoading={false}
+          scoresError={null}
+          includeHeldBack={false}
+          onToggleHeldBack={jest.fn()}
+          onRefreshScores={jest.fn()}
+        />,
+      );
+    });
+    expect(host.querySelector('[data-testid="search-eval-something-fit"]')).toBeNull();
+    expect(host.querySelector('[data-testid="search-eval-nothing-fits"]')?.textContent).toContain("Nothing here fits");
+
+    act(() => root.unmount());
+    host.remove();
   });
 });
