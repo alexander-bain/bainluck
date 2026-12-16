@@ -155,6 +155,8 @@ from app.utils.generic_market_history import (
     TRADE_EXECUTION_TIER,
     captures_are_coarse,
     captures_cover_cell,
+    captures_have_internal_hole,
+    filter_rows_to_internal_holes,
 )
 from app.utils.grid_out_division_legs import drop_out_division_legs, out_legs_by_market
 from app.utils.kalshi_archive_reader import (
@@ -8403,7 +8405,8 @@ _LEG_ABSENT_BASIS = "fillable_line_absent_beside_dense_sibling"
 
 
 def _leg_absent_beside_dense_sibling(
-    venue: "_GenericVenueHistory", market, capture_rows: list
+    venue: "_GenericVenueHistory", market, capture_rows: list,
+    *, check_attempt: bool = True,
 ) -> bool:
     """#11162 — is one fillable line missing where its sibling was observed?
 
@@ -8440,7 +8443,7 @@ def _leg_absent_beside_dense_sibling(
         if not venue.applicable or venue.state == "unavailable":
             return False
         payload = venue.payload
-        if payload is not None and attempt_reached_the_venue(payload):
+        if check_attempt and payload is not None and attempt_reached_the_venue(payload):
             return False
         now = datetime.now(timezone.utc)
         # The SAME plan the fill would run for a market of this age (#11162 F1):
@@ -8477,12 +8480,58 @@ def _leg_absent_beside_dense_sibling(
         return False
 
 
+#: What `venue_history.fill_trigger` adds when Call 392's internal-hole rule asked.
+_INTERNAL_HOLE_BASIS = "captures_have_internal_hole"
+
+
+def _has_internal_hole(
+    venue: "_GenericVenueHistory", market, capture_rows: list
+) -> bool:
+    """#15871 / Call 392 — does any fillable line hold a >2-day internal capture hole?
+
+    Both chart readers ask the same predicate over their capture rows so a busy
+    chart with multi-day missed stretches still triggers a bounded fill while a
+    busy chart with no hole stays untouched. Uses the same `attempt_reached_the_venue`
+    short-circuit as `_leg_absent_beside_dense_sibling` so a silent venue is not
+    re-asked endlessly while a `degraded` / 410-errored fill remains eligible.
+    """
+    try:
+        from app.tasks.generic_market_history_fill import (
+            attempt_reached_the_venue,
+            fillable_outcomes,
+        )
+
+        if not venue.applicable or venue.state == "unavailable":
+            return False
+        payload = venue.payload
+        if payload is not None and attempt_reached_the_venue(payload):
+            return False
+        fillable = fillable_outcomes(market)
+        if not fillable:
+            return False
+        by_line: dict[int, list[datetime]] = defaultdict(list)
+        for row in capture_rows:
+            stamp = getattr(row, "captured_at", None)
+            if stamp is None or getattr(row, "bookmaker", None) == "settlement":
+                continue
+            by_line[row.outcome_id].append(stamp)
+        return captures_have_internal_hole(
+            by_line,
+            fillable_lines={o.id for o in fillable},
+        )
+    except Exception as exc:  # noqa: BLE001 — eligibility never fails a chart
+        logger.warning("generic venue history: internal hole check failed for %s: %s",
+                       getattr(market, "id", None), str(exc)[:200])
+        return False
+
+
 #: What `venue_history.fill_trigger` adds when #10955's moved-price rule asked.
 _HEADLINE_MOVED_BASIS = "stored_price_moved_after_history"
 
 
 def _headline_moved_past_history(
-    venue: "_GenericVenueHistory", market, capture_rows: list
+    venue: "_GenericVenueHistory", market, capture_rows: list,
+    *, check_attempt: bool = True,
 ) -> bool:
     """#10955 — did a charted line's stored price move after its chart's last word?
 
@@ -8505,7 +8554,9 @@ def _headline_moved_past_history(
             payload_attempted_at,
         )
 
-        if not venue.applicable or venue.state == "unavailable" or venue.payload is None:
+        if not venue.applicable or venue.state == "unavailable":
+            return False
+        if check_attempt and venue.payload is None:
             return False
         if (getattr(market, "status", None) or "").lower() in _SETTLED_STATUSES:
             return False
@@ -8524,7 +8575,9 @@ def _headline_moved_past_history(
                     (getattr(row, "captured_at", None), getattr(row, "probability", None))
                 )
         return headline_moved_past_history(
-            captures, lines, bank_attempted_at=payload_attempted_at(venue.payload)
+            captures,
+            lines,
+            bank_attempted_at=payload_attempted_at(venue.payload) if check_attempt else None,
         )
     except Exception as exc:  # noqa: BLE001 — eligibility never fails a chart
         logger.warning("generic venue history: moved-price check failed for %s: %s",
@@ -9627,6 +9680,21 @@ async def get_probability_timeline(
         ARCHIVE_LIFETIME_FLOOR if full_range else cutoff, snapshots, top_outcome_id_list
     )
     venue_rows = _without_unproved_thin_venue_quotes(venue_rows, thin_windows)
+    _thin = len(snapshots) < _VENUE_FILL_THIN_CAPTURES
+    _coarse = captures_are_coarse(
+        _capture_lines(snapshots), window_hours=actual_hours
+    )
+    _leg_absent = _leg_absent_beside_dense_sibling(venue, market, snapshots)
+    _moved = _headline_moved_past_history(venue, market, snapshots)
+    _hole = _has_internal_hole(venue, market, snapshots)
+    _hole_only = (
+        bool(venue_rows)
+        and not (_thin or thin_windows or _coarse or (older_live and older_live.rows))
+        and not _leg_absent_beside_dense_sibling(venue, market, snapshots, check_attempt=False)
+        and not _headline_moved_past_history(venue, market, snapshots, check_attempt=False)
+    )
+    if _hole_only:
+        venue_rows = filter_rows_to_internal_holes(venue_rows, snapshots)
     # An UNKNOWN venue point (rule 5) is not drawn, but it is a real venue
     # observation, so it still claims the archive interval it sits in.
     venue_unknown: list = []
@@ -9643,36 +9711,12 @@ async def get_probability_timeline(
         since=min(cutoff, now - timedelta(hours=2160)),
         full_range=full_range,
     )
-    # Thin is judged on OUR captures in the window the reader ASKED for — the
-    # same `< 20` this route has always used to call a window sparse — so a
-    # chart our polls already draw densely never spends a venue request.
-    #
-    # ⚠️ IT IS A FETCH TRIGGER, NOT A VERDICT ON THE CHART, and this ship does not
-    # claim otherwise. The count is rows, not lines: twenty captures spread over
-    # twenty outcomes clear the trigger while every individual line is still one
-    # point, and those charts are NOT repaired here. Naming a per-line density
-    # policy is its own question with its own evidence; what this bounds is how
-    # often a public GET may turn into an outbound venue request. Read
-    # `venue_history.fill_trigger` in the response rather than inferring the rule
-    # from the number.
-    #
-    # #7547 — OR the captures are DENSE BUT COARSE. Counting rows cannot see a
-    # window full of hourly captures of a market the venue publishes by the
-    # minute; `captures_are_coarse` asks that second question, per line.
-    _thin = len(snapshots) < _VENUE_FILL_THIN_CAPTURES
-    _coarse = captures_are_coarse(
-        _capture_lines(snapshots), window_hours=actual_hours
-    )
-    # #11162 — OR one fillable line is absent where a dense sibling was observed:
-    # both questions above read the chart through its densest part.
-    _leg_absent = _leg_absent_beside_dense_sibling(venue, market, snapshots)
-    # #10955 — OR a stored price moved after everything this chart can draw.
-    _moved = _headline_moved_past_history(venue, market, snapshots)
     venue.thin_basis = (
         f"captures_in_requested_window<{_VENUE_FILL_THIN_CAPTURES}"
         + (" or captures_coarser_than_fine_tier" if _coarse else "")
         + (f" or {_LEG_ABSENT_BASIS}" if _leg_absent else "")
         + (f" or {_HEADLINE_MOVED_BASIS}" if _moved else "")
+        + (f" or {_INTERNAL_HOLE_BASIS}" if _hole else "")
     )
     # Trade-backed series need the existing background fill even when the
     # site's other outcomes already have enough quotes to draw.
@@ -9680,7 +9724,7 @@ async def get_probability_timeline(
         lambda: _consider_generic_history_fill(
             venue, market, charted_outcomes,
             chart_is_thin=_thin or bool(thin_windows),
-            chart_is_coarse=_coarse or _leg_absent or _moved,
+            chart_is_coarse=_coarse or _leg_absent or _moved or _hole,
             headline_moved=_moved or bool(thin_windows - marked_trade_outcome_ids(market)),
         )
     )
@@ -11607,6 +11651,33 @@ async def get_futures_history(
         _supported_field, _field_outcome_ids,
     )
     field_venue_rows = _without_unproved_thin_venue_quotes(field_venue_rows, thin_windows)
+    _hist_thin = len(snapshots) < _EXTEND_TIERS[0][0] or bool(thin_windows)
+    _hist_coarse = captures_are_coarse(
+        _capture_lines(snapshots), window_hours=actual_hours
+    )
+    _leg_absent = _leg_absent_beside_dense_sibling(venue, market, snapshots)
+    if _leg_absent:
+        venue.thin_basis = _LEG_ABSENT_BASIS
+    _moved = _headline_moved_past_history(venue, market, _supported_field)
+    if _moved:
+        venue.thin_basis = (
+            f"{venue.thin_basis} or {_HEADLINE_MOVED_BASIS}"
+            if venue.thin_basis else _HEADLINE_MOVED_BASIS
+        )
+    _hole = _has_internal_hole(venue, market, _supported_field)
+    if _hole:
+        venue.thin_basis = (
+            f"{venue.thin_basis} or {_INTERNAL_HOLE_BASIS}"
+            if venue.thin_basis else _INTERNAL_HOLE_BASIS
+        )
+    _hole_only_hist = (
+        bool(field_venue_rows)
+        and not (_hist_thin or _hist_coarse or (older_live and older_live.rows))
+        and not _leg_absent_beside_dense_sibling(venue, market, snapshots, check_attempt=False)
+        and not _headline_moved_past_history(venue, market, _supported_field, check_attempt=False)
+    )
+    if _hole_only_hist:
+        field_venue_rows = filter_rows_to_internal_holes(field_venue_rows, _supported_field)
     # An UNKNOWN venue point (rule 5) is not drawn, but it is a real venue
     # observation, so it still claims the archive interval it sits in.
     field_venue_unknown: list = []
@@ -11620,9 +11691,9 @@ async def get_futures_history(
             venue.refusals.append(
                 {**ARCHIVE_OVERLAP_REFUSAL, "points": len(_charted_unknown)}
             )
-    # #683 — the archive store's intervals for the whole field, read ONCE over
-    # the widest window the tiers below may adopt, then cut to the window that
-    # is actually served. Kalshi markets only; every other board issues no query.
+    # #683 — the archive store, read ONCE over the widest window the tiers below
+    # may adopt, then cut to the window that is actually served. Kalshi markets
+    # only; every other board issues no query.
     archive = await load_archive_history(
         db, market, _field_outcome_ids,
         since=min(cutoff, datetime.now(timezone.utc) - timedelta(hours=_EXTEND_TIERS[-1][1])),
@@ -11647,31 +11718,11 @@ async def get_futures_history(
         # #7954's flag, the same one the reader's refusal is asked with below.
         field_complete=_field_complete,
     )
-    # #7547 — the same two questions as the timeline route above: too FEW points,
-    # or enough points spaced too COARSELY to carry the movement the venue holds.
-    # #11162 — and the same third question, from the same helper, so the two
-    # readers cannot disagree about one market's captures.
-    _leg_absent = _leg_absent_beside_dense_sibling(venue, market, snapshots)
-    if _leg_absent:
-        venue.thin_basis = _LEG_ABSENT_BASIS
-    # #10955 — and the same fourth question as the timeline route, asked of the
-    # WHOLE field's captures, not the drawn `snapshots`: the rule judges every
-    # fillable line, so a team page's `outcome_id=` or a golf board's `top_n`
-    # would hand it no capture for an undrawn leg and turn every poll move into
-    # an ask. The timeline route's `snapshots` already span the field.
-    _moved = _headline_moved_past_history(venue, market, _supported_field)
-    if _moved:
-        venue.thin_basis = (
-            f"{venue.thin_basis} or {_HEADLINE_MOVED_BASIS}"
-            if venue.thin_basis else _HEADLINE_MOVED_BASIS
-        )
     await _chart_async_stage(
         lambda: _consider_generic_history_fill(
             venue, market, charted_outcomes,
-            chart_is_thin=len(snapshots) < _EXTEND_TIERS[0][0] or bool(thin_windows),
-            chart_is_coarse=captures_are_coarse(
-                _capture_lines(snapshots), window_hours=actual_hours
-            ) or _leg_absent or _moved,
+            chart_is_thin=_hist_thin,
+            chart_is_coarse=_hist_coarse or _leg_absent or _moved or _hole,
             headline_moved=_moved or bool(thin_windows - marked_trade_outcome_ids(market)),
         )
     )

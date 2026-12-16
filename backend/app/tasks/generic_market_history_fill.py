@@ -1541,9 +1541,50 @@ async def run_generic_market_history_fill(
                         "market_id": market_id, "status": "error",
                         "error": f"{type(exc).__name__}: {str(exc)[:160]}",
                     })
+    errors: list[str] = []
+    failed_count = 0
+    degraded_count = 0
+    no_work_count = 0
+    for r in results:
+        r_status = r.get("status")
+        r_stats = r.get("stats") or {}
+        r_errs = list(r_stats.get("errors") or [])
+        if r.get("error"):
+            r_errs.append(str(r["error"]))
+        has_error = bool(
+            r_status in ("error", "degraded", "trade_bank_unavailable")
+            or r.get("durable") in ("error", "commit_failed")
+            or r_stats.get("fetch_errors")
+            or r_stats.get("window_errors")
+            or r_stats.get("trade_errors")
+        )
+        if has_error:
+            errors.extend(r_errs or [f"market:{r.get('market_id')}:{r_status}"])
+            if (
+                r_status in ("error", "trade_bank_unavailable")
+                or int(r_stats.get("fetched_points") or 0) == 0
+            ):
+                failed_count += 1
+            else:
+                degraded_count += 1
+        elif r_status in ("not_found", "source_has_no_venue_history"):
+            no_work_count += 1
+
+    active = len(results) - no_work_count
+    if not results or active == 0:
+        terminal = "no_work"
+    elif failed_count == active:
+        terminal = "failed"
+    elif failed_count > 0 or degraded_count > 0 or errors:
+        terminal = "partial"
+    else:
+        terminal = "complete"
+
     return {
+        "terminal": terminal,
         "markets_attempted": len(results),
         "markets_with_history": sum(1 for r in results if r.get("outcomes_built")),
+        "errors": errors[:20],
         "truncated_to": MAX_MARKETS_PER_TASK if len(market_ids or []) > MAX_MARKETS_PER_TASK else None,
         "dry_run": dry_run,
         "results": results,

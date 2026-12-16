@@ -1166,6 +1166,110 @@ def captures_cover_cell(
     return widest < hole_at
 
 
+#: Minimum strictly-internal gap between two recorded captures of one fillable
+#: outcome before a busy chart triggers a venue fill (#15871 / Call 392). Two
+#: days (48 h) clears minor 1-2 day capture jitter while catching multi-day
+#: outages even inside 1W (168 h), and exceeds both venues' coarsest declared
+#: grain (Polymarket `max` 12 h, Kalshi `1440m` 24 h).
+INTERNAL_HOLE_MIN_HOURS = 48.0
+
+
+def _aware_utc(stamp: Any) -> datetime | None:
+    if not isinstance(stamp, datetime):
+        return None
+    if stamp.tzinfo is None:
+        return stamp.replace(tzinfo=timezone.utc)
+    return stamp.astimezone(timezone.utc)
+
+
+def internal_hole_spans(
+    capture_times: Iterable[datetime],
+    *,
+    min_hole_seconds: float = INTERNAL_HOLE_MIN_HOURS * 3600.0,
+) -> list[tuple[datetime, datetime]]:
+    """Return strictly interior `(left, right)` intervals exceeding `min_hole_seconds`.
+
+    Deduplicates and sorts `capture_times` as aware UTC timestamps. Gaps before
+    the first capture or after the last capture are never internal holes.
+    """
+    stamps = sorted({
+        utc for ts in capture_times
+        if (utc := _aware_utc(ts)) is not None
+    })
+    if len(stamps) < 2:
+        return []
+    return [
+        (stamps[i], stamps[i + 1])
+        for i in range(len(stamps) - 1)
+        if (stamps[i + 1] - stamps[i]).total_seconds() > min_hole_seconds
+    ]
+
+
+def captures_have_internal_hole(
+    capture_times_by_line: Mapping[Any, Sequence[datetime]],
+    *,
+    fillable_lines: Iterable[Any],
+    min_hole_seconds: float = INTERNAL_HOLE_MIN_HOURS * 3600.0,
+) -> bool:
+    """True when any fillable outcome has a gap > `min_hole_seconds` between two captures."""
+    fillable = set(fillable_lines)
+    for key, times in capture_times_by_line.items():
+        if key not in fillable:
+            continue
+        if internal_hole_spans(times or (), min_hole_seconds=min_hole_seconds):
+            return True
+    return False
+
+
+def filter_rows_to_internal_holes(
+    venue_rows: Sequence[Any],
+    capture_rows: Sequence[Any],
+    *,
+    min_hole_seconds: float = INTERNAL_HOLE_MIN_HOURS * 3600.0,
+) -> list:
+    """Keep only venue rows strictly inside an internal `> min_hole_seconds` capture hole.
+
+    Per-outcome, against non-settlement capture timestamps. Never replaces a
+    recorded point (`left < t < right`) and admits zero points outside holes.
+    """
+    if not venue_rows or not capture_rows:
+        return []
+    from bisect import bisect_right
+
+    captures_by_outcome: dict[int, list[datetime]] = {}
+    for row in capture_rows:
+        if getattr(row, "bookmaker", None) == "settlement":
+            continue
+        stamp = getattr(row, "captured_at", None)
+        if stamp is None:
+            continue
+        captures_by_outcome.setdefault(int(row.outcome_id), []).append(stamp)
+
+    holes_by_outcome: dict[int, tuple[list[datetime], list[datetime]]] = {}
+    for oid, stamps in captures_by_outcome.items():
+        spans = internal_hole_spans(stamps, min_hole_seconds=min_hole_seconds)
+        if spans:
+            holes_by_outcome[oid] = ([a for a, _ in spans], [b for _, b in spans])
+
+    if not holes_by_outcome:
+        return []
+
+    kept: list = []
+    for row in venue_rows:
+        oid = int(row.outcome_id)
+        bounds = holes_by_outcome.get(oid)
+        if bounds is None:
+            continue
+        ts = _aware_utc(getattr(row, "captured_at", None))
+        if ts is None:
+            continue
+        lefts, rights = bounds
+        idx = bisect_right(lefts, ts) - 1
+        if idx >= 0 and lefts[idx] < ts < rights[idx]:
+            kept.append(row)
+    return kept
+
+
 def as_snapshot_rows(
     outcome_id: int, bookmaker: str, points: Iterable[VenuePoint]
 ) -> list[VenueSnapshotRow]:
