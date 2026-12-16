@@ -57,6 +57,7 @@ import { isPlaceholderCardText } from "@/lib/ranking/noWordsRule";
 import { isBlankOrPlaceholderSearchText } from "@/lib/searchEval";
 import UnifiedLabelPage from "@/app/grade/label/page";
 import GameNuggetsDeckView from "@/components/admin/GameNuggetsDeckView";
+import GameNuggetsGradePage from "@/app/grade/game-nuggets/page";
 import ScoutPage from "@/app/grade/scout/page";
 import SizePairsPage from "@/app/grade/size-pairs/page";
 import GradeSetsV2DeckPage from "@/app/grade/sets-v2/page";
@@ -597,12 +598,20 @@ describe("Call 377 item 5 + Call 379 v2 (#14562) — shared no-words rule across
       sport: "nba",
       status: "scheduled",
       commence_time: null,
-      nugget_count: 2,
+      nugget_count: 3,
       graded_count: 0,
-      first_eight_kinds: 1,
-      everything_map: [{ kind: "game_flow", label: "Game flow", count: 2, target_section: "totals-spreads" }],
-      nuggets: [badNugget, goodNugget],
+      first_eight_kinds: 2,
+      everything_map: [
+        { kind: "game_flow", label: "Game flow", count: 2, target_section: "totals-spreads" },
+        { kind: "breaking_news", label: "Breaking news", count: 1, target_section: "news" },
+      ],
+      nuggets: [
+        badNugget,
+        { ...badNugget, id: "n-bad-news", position: 3, kind: "breaking_news", kind_label: "Breaking news" },
+        goodNugget,
+      ],
     };
+    const submittedNuggetIds: string[] = [];
     await act(async () => {
       gnRoot.render(
         React.createElement(GameNuggetsDeckView, {
@@ -625,20 +634,30 @@ describe("Call 377 item 5 + Call 379 v2 (#14562) — shared no-words rule across
           savingKey: null,
           onSelectGame: jest.fn(),
           onChangeNote: jest.fn(),
-          onSubmitGrade: jest.fn(),
+          onSubmitGrade: (_game, nugget) => {
+            submittedNuggetIds.push(nugget.id);
+          },
         }),
       );
     });
     expect(gnHost.textContent).not.toContain("TBD");
     expect(gnHost.textContent).toContain("Owls hold a four-point lead at halftime.");
     expect(gnHost.querySelector('[data-testid="game-nuggets-held-back-notice"]')?.textContent).toBe(
-      "1 card had no words and was held back.",
+      "2 cards had no words and were held back.",
     );
+    expect(gnHost.textContent).toContain("1 kinds represented in top 1");
+    expect(gnHost.textContent).toContain("Game flow: 1");
+    expect(gnHost.textContent).not.toContain("Game flow: 2");
+    expect(gnHost.textContent).not.toContain("Breaking news: 1");
     const gnYesButtons = Array.from(gnHost.querySelectorAll("button")).filter((b) =>
       b.textContent?.includes("Yes — would repeat"),
     ) as HTMLButtonElement[];
     expect(gnYesButtons).toHaveLength(1);
     expect(gnYesButtons[0].disabled).toBe(false);
+    await act(async () => {
+      gnYesButtons[0].click();
+    });
+    expect(submittedNuggetIds).toEqual(["n-good"]);
 
     // 1b. When all nuggets are held back, draw zero answer cards/buttons and keep the purpose visible
     const allBadGame = { ...mixedGame, nugget_count: 1, nuggets: [badNugget] };
@@ -671,6 +690,59 @@ describe("Call 377 item 5 + Call 379 v2 (#14562) — shared no-words rule across
     expect(gnHost.querySelectorAll("article")).toHaveLength(0);
     expect(gnHost.querySelector('[data-testid="game-nuggets-nothing-to-grade"]')?.textContent).toContain("Nothing to grade for this game");
     expect(gnHost.querySelector('[data-testid="grade-used-for-game_nuggets"]')).not.toBeNull();
+    expect(gnHost.querySelectorAll("article button")).toHaveLength(0);
+
+    // 1c. Full page mount: held-back card can never send a grade; usable card posts only its own nugget_id
+    const gnPostBodies: Array<Record<string, unknown>> = [];
+    global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (init?.method === "POST" && url.includes("/api/admin/ranking/game-nuggets/grades")) {
+        gnPostBodies.push(JSON.parse(String(init.body || "{}")) as Record<string, unknown>);
+        return jsonRes({ ok: true });
+      }
+      if (url.includes("/api/admin/ranking/game-nuggets/deck")) {
+        return jsonRes({
+          slate_id: "s1",
+          surface: "game_nuggets",
+          built_at: "2026-06-15T12:00:00Z",
+          games_count: 1,
+          games: [{ ...mixedGame, nuggets: undefined }],
+          summary: { graded_count: 0, yes_count: 0, no_count: 0, repeat_rate: null, target_rate: 0.75, meets_target: false },
+        });
+      }
+      if (url.includes("/api/admin/ranking/game-nuggets/games/77")) {
+        return jsonRes({
+          game: mixedGame,
+          summary: { graded_count: 0, yes_count: 0, no_count: 0, repeat_rate: null, target_rate: 0.75, meets_target: false },
+        });
+      }
+      return jsonRes([]);
+    }) as unknown as typeof fetch;
+
+    const gnPageHost = document.createElement("div");
+    document.body.appendChild(gnPageHost);
+    const gnPageRoot = createRoot(gnPageHost);
+    await act(async () => {
+      gnPageRoot.render(React.createElement(GameNuggetsGradePage));
+    });
+    await flushEffects();
+    expect(gnPageHost.textContent).toContain("Game flow: 1");
+    expect(gnPageHost.textContent).not.toContain("Game flow: 2");
+    expect(gnPageHost.textContent).not.toContain("Breaking news: 1");
+    expect(gnPageHost.querySelectorAll("article")).toHaveLength(1);
+    const pageYesBtn = Array.from(gnPageHost.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Yes — would repeat"),
+    ) as HTMLButtonElement | undefined;
+    expect(pageYesBtn).toBeDefined();
+    await act(async () => {
+      pageYesBtn?.click();
+    });
+    await flushEffects();
+    expect(gnPostBodies.map((b) => b.nugget_id)).toEqual(["n-good"]);
+    await act(async () => {
+      gnPageRoot.unmount();
+    });
+    gnPageHost.remove();
 
     // 2. Scout: U+115F filler title disables Keep/Fix/Drop buttons and blocks submit
     let scoutPostCalls = 0;
