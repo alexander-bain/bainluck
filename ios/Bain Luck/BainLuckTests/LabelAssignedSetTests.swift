@@ -625,6 +625,44 @@ final class LabelAssignedSetTests: XCTestCase {
         XCTAssertEqual(rows(0).finished.map(\.id), [main.id, daily.id])
     }
 
+    func testMainButtonOpensMarkedOrdinarySetWithLinkedSetsWaiting() async throws {
+        defer { DailyLabelingStore14562.shared.reset() }
+        var ordinary = sample
+        ordinary["example_count"] = 0
+        ordinary["completed_count"] = 0
+        ordinary["place"] = 1
+        ordinary["start_here"] = true
+        let list: UnifiedBatchListResponse14562 = try decode([
+            "batches": [ordinary], "inbox_order": [
+                ["id": "searches", "place": 2, "start_here": false, "record_only": false],
+                ["id": "discover", "place": 3, "start_here": false, "record_only": false,
+                 "title": "Discover cards", "finished": false]
+            ]
+        ])
+        var fields = sample
+        fields["already_completed"] = 0
+        fields["instructions"] = []
+        fields["examples"] = []
+        fields["choices"] = [["value": "keep", "label": "Keep", "hint": ""]]
+        fields["items"] = [["item_key": "sample", "position": 1, "kind": "keep_fix_drop",
+                            "prompt": "Keep?", "card": ["title": "Example"]]]
+        let detail: UnifiedBatchDetailResponse14562 = try decode(fields)
+        var fetched: [String] = []
+        let model = DailyLabelingViewModel14562(fetchBatchesHandler: { list }, fetchBatchDetailHandler: { id in
+            fetched.append(id)
+            return detail
+        })
+        await model.load(searchesLeft: 1, owner: true)
+        let target = try XCTUnwrap(model.recommendation(owner: true, searchesLeft: 1))
+        var opened: [String] = []
+        target.open(batch: { opened.append($0) }, searches: { XCTFail("Opened Searches") },
+                    discover: { XCTFail("Opened Discover") })
+        XCTAssertEqual(opened, [detail.batchId])
+        XCTAssertEqual(fetched, opened)
+        XCTAssertEqual(model.selectedBatchId, detail.batchId)
+        XCTAssertEqual(model.currentItem?.itemKey, "sample")
+    }
+
     func testMainButtonOpensMarkedDiscoverWithOrdinarySetWaiting() async throws {
         defer { DailyLabelingStore14562.shared.reset() }
         var ordinary = sample
