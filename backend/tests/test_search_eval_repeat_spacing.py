@@ -383,3 +383,31 @@ def test_dense_shared_card_deck_never_produces_back_to_back_pair(shared_count: i
         keys_a = {c["card_id"] for c in out[i]["cards"]}
         keys_b = {c["card_id"] for c in out[i + 1]["cards"]}
         assert not (keys_a & keys_b), f"back-to-back repeat at {i} and {i + 1}"
+
+
+def test_dense_60_card_multi_card_deck_never_produces_back_to_back_pair() -> None:
+    """Reviewer ask (#16004): 200 searches over 60 cards (up to 6 per search, a few very common) -> 0 back-to-back."""
+    import random
+
+    rng = random.Random(16004)
+    hot = [f"future:hot-{i}" for i in range(5)]
+    pool = [f"future:card-{i}" for i in range(55)]
+    raw = []
+    for idx in range(1, 201):
+        k = rng.randint(1, 6)
+        chosen = []
+        if rng.random() < 0.65:
+            chosen.append(rng.choice(hot))
+        while len(chosen) < k:
+            c = rng.choice(pool if rng.random() < 0.7 else hot)
+            if c not in chosen:
+                chosen.append(c)
+        raw.append({"item_key": str(idx), "cards": [{"card_id": c} for c in chosen]})
+
+    out = space_search_eval_items(raw, min_distance=13, keep_first_fixed=True)
+    assert len(out) == 200
+    assert {it["item_key"] for it in out} == {str(i) for i in range(1, 201)}
+    for i in range(len(out) - 1):
+        keys_a = {c["card_id"] for c in out[i]["cards"]}
+        keys_b = {c["card_id"] for c in out[i + 1]["cards"]}
+        assert not (keys_a & keys_b), f"back-to-back repeat at {i} and {i + 1}"

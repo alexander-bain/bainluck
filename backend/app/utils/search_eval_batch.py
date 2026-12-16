@@ -1044,6 +1044,29 @@ def _repeat_score(
     return (-adjacent, -penalty, -close, min_gap if saw_pair else min_distance)
 
 
+def _collect_close_repeats(
+    seq: Sequence[Mapping[str, Any]],
+    *,
+    min_distance: int,
+    initial_last_pos: Mapping[str, int] | None = None,
+) -> list[tuple[int | None, int]]:
+    """Return all `(prev_idx, cur_idx)` pairs closer than `min_distance`, adjacent (`gap <= 1`) first."""
+    last_pos: dict[str, int] = dict(initial_last_pos or {})
+    adj: list[tuple[int | None, int]] = []
+    other: list[tuple[int | None, int]] = []
+    for pos, it in enumerate(seq):
+        for k in _search_item_card_keys(it):
+            if k in last_pos:
+                gap = pos - last_pos[k]
+                prev = last_pos[k] if last_pos[k] >= 0 else None
+                if gap <= 1:
+                    adj.append((prev, pos))
+                elif gap < min_distance:
+                    other.append((prev, pos))
+            last_pos[k] = pos
+    return adj + other
+
+
 def _repair_close_repeats(
     seq: list[dict[str, Any]],
     *,
@@ -1055,45 +1078,47 @@ def _repair_close_repeats(
     cur = list(seq)
     init_pos = dict(initial_last_pos or {})
     for _ in range(len(cur)):
-        violation = _first_close_repeat(
+        violations = _collect_close_repeats(
             cur,
-            min_distance=2,
+            min_distance=min_distance,
             initial_last_pos=init_pos,
         )
-        if violation is None:
-            violation = _first_close_repeat(
-                cur,
-                min_distance=min_distance,
-                initial_last_pos=init_pos,
-            )
-        if violation is None:
+        if not violations:
             break
-        prev_idx, cur_idx, _ = violation
         cur_score = _repeat_score(cur, min_distance=min_distance, initial_last_pos=init_pos)
         cur_adj = -cur_score[0]
         best_candidate: list[dict[str, Any]] | None = None
         best_score: tuple[int, int, int, int] | None = None
-        move_indices = [idx for idx in (cur_idx, prev_idx) if idx is not None and idx >= min_index]
-        for move_idx in move_indices:
-            item = cur[move_idx]
-            keys = _search_item_card_keys(item)
-            rest = cur[:move_idx] + cur[move_idx + 1 :]
-            for ins in range(min_index, len(rest) + 1):
-                if ins == move_idx:
-                    continue
-                if ins > 0 and (_search_item_card_keys(rest[ins - 1]) & keys):
-                    continue
-                if ins < len(rest) and (_search_item_card_keys(rest[ins]) & keys):
-                    continue
-                cand = rest[:ins] + [item] + rest[ins:]
-                cand_score = _repeat_score(cand, min_distance=min_distance, initial_last_pos=init_pos)
-                if -cand_score[0] > cur_adj:
-                    continue
-                if cand_score <= cur_score:
-                    continue
-                if best_score is None or cand_score > best_score:
-                    best_score = cand_score
-                    best_candidate = cand
+        seen_moves: set[int] = set()
+        for prev_idx, cur_idx in violations:
+            move_indices = [
+                idx
+                for idx in (cur_idx, prev_idx)
+                if idx is not None and idx >= min_index and idx not in seen_moves
+            ]
+            for move_idx in move_indices:
+                seen_moves.add(move_idx)
+                item = cur[move_idx]
+                keys = _search_item_card_keys(item)
+                rest = cur[:move_idx] + cur[move_idx + 1 :]
+                for ins in range(min_index, len(rest) + 1):
+                    if ins == move_idx:
+                        continue
+                    if ins > 0 and (_search_item_card_keys(rest[ins - 1]) & keys):
+                        continue
+                    if ins < len(rest) and (_search_item_card_keys(rest[ins]) & keys):
+                        continue
+                    cand = rest[:ins] + [item] + rest[ins:]
+                    cand_score = _repeat_score(cand, min_distance=min_distance, initial_last_pos=init_pos)
+                    if -cand_score[0] > cur_adj:
+                        continue
+                    if cand_score <= cur_score:
+                        continue
+                    if best_score is None or cand_score > best_score:
+                        best_score = cand_score
+                        best_candidate = cand
+            if best_candidate is not None:
+                break
         if best_candidate is None:
             break
         cur = best_candidate
