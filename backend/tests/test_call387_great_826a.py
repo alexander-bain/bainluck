@@ -126,7 +126,7 @@ def test_call387_rule4_fold_great_and_in_play_rule() -> None:
     # Flagged list, peer agreement, owner agreement fold great -> keep.
     assert normalize_triage_flag_answer("great") == "keep"
     flagged = build_daily_flagged_list(
-        "2026-12-15",
+        "2025-01-15",
         [{"item_key": "m:1", "grader": "user:1", "grade": "great", "note": ""}],
         None,
         None,
@@ -204,7 +204,7 @@ def test_call387_rule5_six_made_up_cards_keep_total_3_great_count_2() -> None:
             "item_key": f"m:{idx}",
             "grade": ans,
             "note": "",
-            "graded_at": f"2026-12-15T10:0{idx}:00+00:00",
+            "graded_at": f"2025-01-15T10:0{idx}:00+00:00",
         }
         for idx, ans in enumerate(answers, start=1)
     ]
@@ -221,9 +221,9 @@ def test_call387_rule6_wording_names_all_five_or_none() -> None:
                 _assert_names_all_five_or_none(str(spec.get(field) or ""), label=f"{batch_id}.{field}")
 
     daily_spec = build_daily_triage_spec(
-        slate={"slate_id": "discover-2026-12-15", "candidates": [], "served_order": []},
-        day_str="2026-12-15",
-        today_str="2026-12-15",
+        slate={"slate_id": "discover-2025-01-15", "candidates": [], "served_order": []},
+        day_str="2025-01-15",
+        today_str="2025-01-15",
     )
     for field in ("title", "short_label", "intro"):
         _assert_names_all_five_or_none(str(daily_spec.get(field) or ""), label=f"daily.{field}")
