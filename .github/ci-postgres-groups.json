@@ -354,6 +354,7 @@
     "'oscars' lists no fighter named Oscar as a game, on the page or the dropdown (real Postgres)",
     "#9897 'chicago' puts Sunday's Bears game with the week's games (real Postgres)",
     "#9940 'new york' leads with this week's games, not the city-twice ones (real Postgres)",
+    "#15675 Search practice verifies the split before reading grades (real Postgres)",
     "#12252 shared tail 3 \u2014 upload this attempt's 55-A retries for the flake sentinel"
   ]
 }
