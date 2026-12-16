@@ -69,6 +69,7 @@ from app.utils.guess_rodeo_rules import (
     rodeo_topic,
     statement_faults,
     statement_market_faults,
+    writer_context_requirement_faults,
 )
 from app.utils.ladder_monotonicity import cumulative_outcome_ladder
 from app.utils.owner_card_ratings import (
@@ -1378,6 +1379,7 @@ def _build_writer_prompt(
         "`resolution_date`, `commence_time`, `field_size`) each sentence of `sub` rests on, e.g. "
         "`[{\"sentence\": 1, \"input\": \"description\"}]`.\n"
         "- Keep any date in the market or outcome name, and keep rung words ('at least', 'before', 'by').\n"
+        "- Call 397 context rule: if the card is about a measured number and cannot be understood without it, `sub` MUST give a prior or current reading, its unit, and its date strictly from the handed inputs; if the card is about a band/range, `sub` MUST explain why its endpoints matter; if that required fact is absent from the handed inputs, return `{\"skip\": true}` instead of inventing a reading.\n"
         "- Keep every word that narrows the claim ('first', 'again', 'another', 'only', a named version or model, or a threshold).\n"
         "- No relative time words ('this season', 'next game', 'tonight', 'this week').\n"
         "- Never write 'wins' on a nomination market.\n"
@@ -2496,6 +2498,7 @@ async def refresh_guess_rodeo_cards_bank(
                     edition_year=_market_edition_year(cand["market"], now=now),
                     is_cumulative_date_ladder=cand["is_cum_ladder"],
                 )
+                + writer_context_requirement_faults(card_prompt, card_sub)
                 + sub_faults
             )
             if is_placeholder_card_text(card_prompt):
