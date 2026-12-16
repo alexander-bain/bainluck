@@ -1856,7 +1856,6 @@ struct DailyGameView12619: View {
 
                 VStack(alignment: .leading, spacing: 4) {
                     if !startsAsKnownMultiPlayerGroup {
-                        totalsSummaryRow
                         Text(DailyGameCopy12619.pureLuckBeatSentence(pack: pack, targetScore: vm.totalPoints))
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(DS.textPrimary)
@@ -1891,7 +1890,9 @@ struct DailyGameView12619: View {
                             .accessibilityIdentifier("dailyGame12619.nextCardsHoursLine")
                     }
 
-                    if keepBottomHoldSlot {
+                    if !startsAsKnownMultiPlayerGroup {
+                        totalsSummaryRow
+                    } else if keepBottomHoldSlot {
                         totalsSummaryRow
                             .hidden()
                             .accessibilityHidden(true)
@@ -1959,6 +1960,12 @@ struct DailyGameView12619: View {
                     .foregroundStyle(DS.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("dailyGame14966.boardContext")
+            } else if let reservedBoardContextLine = reservedPostResultBoardContextLine14341 {
+                Text(reservedBoardContextLine)
+                    .font(.subheadline.weight(.bold))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .hidden()
+                    .accessibilityHidden(true)
             }
 
             // 3. Your group + fixed-height rank/overlap slot directly beneath it.
@@ -2024,18 +2031,6 @@ struct DailyGameView12619: View {
                     await refreshStatsSlot15642(pack: pack, force: false)
                 }
 
-            if activeGroupBoardCode != nil,
-               crownSwitch.shouldOfferCrown(isCurrentDayGroupWinner: isCurrentBoardWinner)
-                || crownOfferAppliedInSession {
-                DailyGameCrownOfferCard640A(
-                    isApplying: crownOfferApplying,
-                    hasApplied: crownOfferAppliedInSession,
-                    errorMessage: crownOfferError,
-                    onWearCrown: {
-                        applyWinnerCrownFromOffer()
-                    }
-                )
-            }
             if let boardPostError {
                 Text(boardPostError).font(.footnote)
                 Button("Retry posting my score") {
@@ -2270,6 +2265,19 @@ struct DailyGameView12619: View {
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(DS.border, lineWidth: 1))
             .accessibilityIdentifier("dailyGame12619.moreDetails")
+
+            if activeGroupBoardCode != nil,
+               crownSwitch.shouldOfferCrown(isCurrentDayGroupWinner: isCurrentBoardWinner)
+                || crownOfferAppliedInSession {
+                DailyGameCrownOfferCard640A(
+                    isApplying: crownOfferApplying,
+                    hasApplied: crownOfferAppliedInSession,
+                    errorMessage: crownOfferError,
+                    onWearCrown: {
+                        applyWinnerCrownFromOffer()
+                    }
+                )
+            }
         }
     }
 
@@ -2466,12 +2474,14 @@ struct DailyGameView12619: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(DS.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
+                        .frame(minHeight: 44, alignment: .leading)
                         .accessibilityIdentifier("dailyGame12619.groupDayRankLine")
                 } else if board.totalCount == 1 && vm.isShowingTodaysDaily {
                     Text(DailyGameCopy12619.firstToPlayToday)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(DS.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
+                        .frame(minHeight: 44, alignment: .leading)
                         .accessibilityIdentifier("dailyGame12619.firstToPlayToday")
                 } else if let me = board.me {
                     Button {
@@ -2502,6 +2512,7 @@ struct DailyGameView12619: View {
             Spacer(minLength: 0)
         }
         .frame(minHeight: 44, alignment: .leading)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dailyGame12619.dayRankSlot")
     }
 
@@ -3050,6 +3061,25 @@ struct DailyGameView12619: View {
         let hasSelfRow = (selfId != nil && (pubBoard.me?.entryId == selfId || pubBoard.entries.contains(where: { $0.entryId == selfId })))
             || (selfId == nil && pubBoard.me != nil)
         return hasSelfRow ? DailyGameCopy12619.postResultBoardSoloContext : nil
+    }
+
+    private var reservedPostResultBoardContextLine14341: String? {
+        guard let activeGroupCode = activeGroupBoardCode, !isActiveBoardReadFailed else {
+            return nil
+        }
+        if case .loaded = groupBoardVM.state {
+            return nil
+        }
+        let sender = boardReportController.visibleSenderNickname(
+            groupStore.senderNickname(forGroupCode: activeGroupCode)
+        )
+        let ownNorm = (activeBoardDisplayNickname(for: activeGroupCode) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        if let sender, !sender.isEmpty, sender.lowercased() != ownNorm {
+            return DailyGameCopy12619.postResultBoardInviteContext(sender: sender)
+        }
+        return DailyGameCopy12619.postResultBoardSoloContext
     }
 
     // MARK: - Post-Result Cards (`627: A` & `633`)

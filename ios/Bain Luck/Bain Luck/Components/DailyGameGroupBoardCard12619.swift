@@ -1,8 +1,9 @@
 import SwiftUI
 
 /// Renders a daily game group's standings (`GET /api/guess/groups/{group_code}`) with honest
-/// loading and failed-read states and AX5 stacking (`#12619` Slice 2).
+/// loading and failed-read states and AX5 stacking (`#12619` Slice 2, `#14341`).
 struct DailyGameGroupBoardCard12619: View {
+    static let minStateContentHeight: CGFloat = 244
     @ObservedObject var vm: DailyGameGroupBoardViewModel12619
     let groupCode: String
     let day: String?
@@ -97,10 +98,21 @@ struct DailyGameGroupBoardCard12619: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.6)
                         .accessibilityIdentifier("dailyGame12619.groupBoard.refreshedAt")
+                } else {
+                    Text("Updated 12:00 PM")
+                        .font(.caption)
+                        .lineLimit(1)
+                        .hidden()
+                        .accessibilityHidden(true)
                 }
             }
 
             stateContent
+                .frame(
+                    maxWidth: .infinity,
+                    minHeight: dynamicTypeSize.isAccessibilitySize ? nil : Self.minStateContentHeight,
+                    alignment: .topLeading
+                )
 
             if let currentName = currentPlayerNickname?.trimmingCharacters(in: .whitespacesAndNewlines),
                !currentName.isEmpty,
