@@ -31,6 +31,7 @@ RODEO_MAX_PER_TOPIC = 50
 # cleared to be dealt, because Rodeo shares the card writers' daily stop (resetting
 # at 4:00 PM PT) with the Daily nightly writer.
 RODEO_MAX_NEW_CARDS_PER_RUN = 6
+RODEO_MARKET_SCAN_LIMIT = 1500
 
 RODEO_TOPICS: tuple[str, ...] = (
     "Sports",

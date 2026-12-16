@@ -1186,7 +1186,7 @@ async def enrich_discover_llm_metadata(limit: int = 100):
             "golf",
         ]
         from sqlalchemy import text as _text
-        from app.utils.guess_rodeo_bank import RODEO_MARKET_SCAN_LIMIT
+        from app.utils.guess_rodeo_rules import RODEO_MARKET_SCAN_LIMIT
 
         open_status = "open"
         non_crypto_filter = or_(
@@ -1739,7 +1739,7 @@ async def enrich_cu_v2_profiles(limit: int = 125):
             "football", "hockey", "soccer", "golf", "culture", "mma",
         ]
         from sqlalchemy import text as _text
-        from app.utils.guess_rodeo_bank import RODEO_MARKET_SCAN_LIMIT
+        from app.utils.guess_rodeo_rules import RODEO_MARKET_SCAN_LIMIT
 
         _CU_ISO_TS_RE = (
             r"^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])"

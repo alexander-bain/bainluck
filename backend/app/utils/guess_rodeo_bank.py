@@ -52,6 +52,7 @@ from app.utils.graded_card import rendered_percent as graded_rendered_percent
 from app.utils.guess_daily import MAX_OUTCOME_AGE, PT_TZ, SCHEDULE_PATH, _is_draft_edition
 from app.utils.guess_daily_writer import _extract_response_text
 from app.utils.guess_rodeo_rules import (
+    RODEO_MARKET_SCAN_LIMIT,
     RODEO_MAX_NEW_CARDS_PER_RUN,
     RODEO_MAX_PERCENT,
     RODEO_MAX_PER_TOPIC,
@@ -1425,9 +1426,6 @@ def _is_owner_good_machine_row(row: GuessRodeoCard) -> bool:
     if _is_daily_stock_row(row):
         return False
     return is_owner_positive_verdict(owner_card_rating_for_statement(row.prompt))
-
-
-RODEO_MARKET_SCAN_LIMIT = 1500
 
 
 async def scan_rodeo_open_markets(
