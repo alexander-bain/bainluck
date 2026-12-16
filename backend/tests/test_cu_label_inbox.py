@@ -755,3 +755,28 @@ def test_collection_fix_has_the_same_scope_and_skips_supply_no_wording():
     inbox.assign(book, UID, [task(3, "words")], START, reserved=set())
     submit(book, 1, "skip", START + timedelta(seconds=2))
     assert "No wording was submitted" in inbox.spec(book)["used_for"]
+
+
+def test_returning_market_with_intervening_set_is_still_kept_out_of_opener_and_warned():
+    """A market from an earlier set cannot open two sets later when a different set sits in between."""
+    book = inbox.new_book()
+    t1 = START
+    inbox.assign(book, UID, [task(8, "visual")], t1, reserved=set())
+    submit(book, 1, "skip", t1 + timedelta(seconds=2))
+
+    # Intervening set uses a completely different market (9).
+    t2 = t1 + timedelta(minutes=1)
+    inbox.assign(book, UID, [task(9, "group")], t2, reserved=set())
+    submit(book, 1, "keep", t2 + timedelta(seconds=2))
+
+    # Third set tries to serve market 8 again (as a returning source) alone -> refused, and with fresh 12 -> warned & 12 opens.
+    t3 = t2 + timedelta(minutes=1)
+    returning = task(10, "group")
+    returning.aliases = ["m8"]
+    assert inbox.followup(book, [returning], t3, reserved=set()) == []
+    fresh = task(12, "group")
+    pool = [returning, fresh]
+    assert inbox.followup(book, pool, t3, reserved=set()) == [fresh, returning]
+    inbox.assign(book, UID, pool, t3, reserved=set())
+    assert book["active"]["items"][0]["task"]["refs"] == [12]
+    assert "previous set" in inbox.spec(book)["intro"]
