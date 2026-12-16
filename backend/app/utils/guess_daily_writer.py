@@ -2185,7 +2185,6 @@ def _token_in_corpus(tok: str, corpus_tokens: set[str], entity_tokens: set[str])
 
 
 _SI_MIXED_CASE_UNITS: frozenset[str] = frozenset({"kwh", "mwh", "gwh", "twh", "ph", "ml", "dl", "cl"})
-_NON_NAME_POS_START_WORDS: frozenset[str] = frozenset()
 
 
 def _clause_grounding_gaps(
@@ -2304,7 +2303,7 @@ def _clause_grounding_gaps(
 
     multi_cap_indices: set[int] = set()
     for phrase_m in re.finditer(
-        r"\b[A-Z][A-Za-z'’.-]+(?:\s+(?:of|the|and|for|de|van|von)?\s*[A-Z][A-Za-z'’.-]+)+\b",
+        r"\b[A-Z][A-Za-z'’.-]+(?:\s+(?:(?:of|the|and|for|de|van|von)\s+)?[A-Z][A-Za-z'’.-]+)+\b",
         masked,
     ):
         phrase_words = list(re.finditer(r"[A-Za-z][A-Za-z'’-]*", phrase_m.group(0)))
