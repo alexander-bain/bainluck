@@ -235,6 +235,7 @@ nonisolated enum RodeoRules14919 {
         first: [Int],
         rest: [Int],
         initialRecentClusters: Set<String> = [],
+        lastRecentCluster: String? = nil,
         cluster: (Int) -> String,
         topic: (Int) -> String
     ) -> [Int] {
@@ -273,6 +274,13 @@ nonisolated enum RodeoRules14919 {
                     topic: topic
                 )
             }
+            if out.isEmpty,
+               let lastRecentCluster,
+               chosen.count > 1,
+               cluster(chosen[0]) == lastRecentCluster,
+               let alt = chosen.firstIndex(where: { cluster($0) != lastRecentCluster }) {
+                chosen.swapAt(0, alt)
+            }
             out.append(contentsOf: chosen)
         }
         return out
@@ -283,6 +291,7 @@ nonisolated enum RodeoRules14919 {
         playedIds: [String],
         avoidingFirst justPlayed: String? = nil,
         initialRecentClusters: Set<String> = [],
+        lastRecentCluster: String? = nil,
         random: () -> Double = { Double.random(in: 0..<1) }
     ) -> [Int] {
         let played = Set(playedIds)
@@ -305,6 +314,7 @@ nonisolated enum RodeoRules14919 {
             first: unplayedIndices,
             rest: playedIndices,
             initialRecentClusters: initialRecentClusters,
+            lastRecentCluster: lastRecentCluster,
             cluster: { cards[$0].dealCluster14919 },
             topic: { cards[$0].topic.rawValue }
         )

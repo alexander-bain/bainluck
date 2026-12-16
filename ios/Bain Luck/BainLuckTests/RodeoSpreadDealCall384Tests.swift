@@ -321,5 +321,29 @@ final class RodeoSpreadDealCall384Tests: XCTestCase {
         }
         XCTAssertEqual(immediateFinalClusterRepeats, 0, "Round 2 opened with Round 1 final card's cluster in \(immediateFinalClusterRepeats)/200 trials")
         XCTAssertEqual(lastFiveClusterReuses, 0, "Round 2 reused a cluster from Round 1's last 5 cards in \(lastFiveClusterReuses)/200 trials")
+
+        // Tiny 5-cluster (10-card) bank: even when all 5 clusters appear in Round 1's last 5 cards,
+        // Round 2 never opens on Round 1's final card's cluster across 50 seeded trials.
+        let tinyDeck: [RodeoCard14919] = (0..<10).map { idx in
+            RodeoCard14919(
+                id: "tiny-\(idx)",
+                marketId: 1586900 + idx,
+                topic: .sports,
+                prompt: "Tiny bank card \(idx)",
+                sub: "Market context",
+                answer: 25 + idx,
+                cluster: "pair-\(idx / 2)"
+            )
+        }
+        for trial in 0..<50 {
+            var state: UInt64 = UInt64(500 + trial * 2) &* 6364136223846793005 &+ 1442695040888963407
+            func nextTiny() -> Double {
+                state = state &* 6364136223846793005 &+ 1442695040888963407
+                return Double((state >> 11) & 0x1F_FFFF_FFFF_FFFF) / Double(1 << 53)
+            }
+            let r1 = ShowdownRules14919.dealRound(cards: tinyDeck, seenIds: [], random: nextTiny).map { tinyDeck[$0] }
+            let r2 = ShowdownRules14919.dealRound(cards: tinyDeck, seenIds: r1.map(\.id), random: nextTiny).map { tinyDeck[$0] }
+            XCTAssertNotEqual(r2[0].dealCluster14919, r1[9].dealCluster14919)
+        }
     }
 }

@@ -189,10 +189,16 @@ nonisolated enum ShowdownRules14919 {
             cards.map { ($0.id, $0.dealCluster14919) },
             uniquingKeysWith: { first, _ in first }
         )
-        let recentClusters: Set<String> = if !priorRoundCards.isEmpty {
-            Set(priorRoundCards.suffix(RodeoRules14919.spreadNear).map(\.dealCluster14919))
+        let recentClusters: Set<String>
+        let lastRecentCluster: String?
+        if !priorRoundCards.isEmpty {
+            let tail = priorRoundCards.suffix(RodeoRules14919.spreadNear)
+            recentClusters = Set(tail.map(\.dealCluster14919))
+            lastRecentCluster = tail.last?.dealCluster14919
         } else {
-            Set(seenIds.suffix(RodeoRules14919.spreadNear).compactMap { clusterById[$0] })
+            let tail = seenIds.suffix(RodeoRules14919.spreadNear)
+            recentClusters = Set(tail.compactMap { clusterById[$0] })
+            lastRecentCluster = tail.last.flatMap { clusterById[$0] }
         }
         let avoidingFirst = priorRoundCards.last?.id ?? seenIds.last
         return Array(
@@ -201,6 +207,7 @@ nonisolated enum ShowdownRules14919 {
                 playedIds: seenIds,
                 avoidingFirst: avoidingFirst,
                 initialRecentClusters: recentClusters,
+                lastRecentCluster: lastRecentCluster,
                 random: random
             ).prefix(cardsPerRound)
         )
