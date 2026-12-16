@@ -555,6 +555,11 @@ struct MachineryHistoryChartCardView: View {
     @Environment(\.timeZone) private var timeZone
     @ScaledMetric(relativeTo: .caption) private var titleSize: CGFloat = 13
     @ScaledMetric(relativeTo: .caption2) private var metaSize: CGFloat = 11
+    @ScaledMetric(relativeTo: .caption2) private var axisLabelSize12312: CGFloat = 10
+
+    private var resolvedAxisSize: CGFloat { min(axisLabelSize12312, 16) }
+    private var axisColumnWidth: CGFloat { max(34, (resolvedAxisSize / 10.0) * 34.0) }
+    private var plotHeight: CGFloat { max(compact ? 74 : 104, resolvedAxisSize * 4.5) }
 
     private var cardBgColor: Color {
         colorScheme == .dark ? Color(red: 0.11, green: 0.11, blue: 0.12) : DS.cardBg
@@ -682,9 +687,9 @@ struct MachineryHistoryChartCardView: View {
                     Spacer(minLength: 0)
                     Text("\(yMin)%")
                 }
-                .font(.system(size: 10, weight: .medium).monospacedDigit())
+                .font(.system(size: resolvedAxisSize, weight: .medium).monospacedDigit())
                 .foregroundStyle(secondaryInk)
-                .frame(width: 34, height: compact ? 74 : 104)
+                .frame(width: axisColumnWidth, height: plotHeight)
 
                 GeometryReader { geo in
                     let w = max(1, geo.size.width)
@@ -741,7 +746,7 @@ struct MachineryHistoryChartCardView: View {
                         }
                     }
                 }
-                .frame(height: compact ? 74 : 104)
+                .frame(height: plotHeight)
             }
             .background {
                 if chart.hasMovingSeries {
@@ -757,18 +762,28 @@ struct MachineryHistoryChartCardView: View {
             .accessibilityLabel("Probability trend chart for \(chart.title)")
 
             if let xAxisLabels {
-                HStack(spacing: 8) {
-                    Text(xAxisLabels.start)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                    Spacer(minLength: 6)
-                    Text(xAxisLabels.end)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        Text(xAxisLabels.start)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: 6)
+                        Text(xAxisLabels.end)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(xAxisLabels.start)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(xAxisLabels.end)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .font(.system(size: 10, weight: .medium).monospacedDigit())
+                .font(.system(size: resolvedAxisSize, weight: .medium).monospacedDigit())
                 .foregroundStyle(secondaryInk)
-                .padding(.leading, 40)
+                .padding(.leading, axisColumnWidth + 6)
                 .accessibilityIdentifier("machinery.historyChart.xAxis")
             }
         }
@@ -1297,6 +1312,7 @@ private struct MachineryContenderSpotlightSectionView: View {
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @ScaledMetric(relativeTo: .subheadline) private var labelSize: CGFloat = 14
     @ScaledMetric(relativeTo: .caption) private var detailSize: CGFloat = 12
+    @ScaledMetric(relativeTo: .caption2) private var tileCaptionSize12312: CGFloat = 11
 
     private var cardBgColor: Color {
         colorScheme == .dark ? Color(red: 0.11, green: 0.11, blue: 0.12) : DS.cardBg
@@ -1521,14 +1537,14 @@ private struct MachineryContenderSpotlightSectionView: View {
         return VStack(spacing: 6) {
             HStack(spacing: 2) {
                 Text("#\(rank)")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: min(tileCaptionSize12312, 17), weight: .semibold))
                     .foregroundStyle(secondaryInk)
                 Spacer(minLength: 2)
                 Text(outcome.probabilityLabel)
                     .font(.system(size: min(labelSize, 20), weight: .heavy).monospacedDigit())
                     .foregroundStyle(primaryInk)
                     .accessibilityLabel(spokenProbabilityText(outcome.probabilityLabel))
-                if let m = SourceMarkButton(resolvedMark, number: outcome.probability, subject: outcome.name, subtitle: marketTitle, numberSize: 13, compactRow: true) {
+                if let m = SourceMarkButton(resolvedMark, number: outcome.probability, subject: outcome.name, subtitle: marketTitle, numberSize: min(tileCaptionSize12312 + 2, 18), compactRow: true) {
                     m
                 }
             }
@@ -1550,7 +1566,7 @@ private struct MachineryContenderSpotlightSectionView: View {
 
             if let detail = outcome.art?.detail, !detail.isEmpty {
                 Text(detail)
-                    .font(.system(size: 11))
+                    .font(.system(size: min(tileCaptionSize12312, 17)))
                     .foregroundStyle(secondaryInk)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1587,7 +1603,31 @@ private struct MachineryContenderSpotlightSectionView: View {
     ) -> some View {
         let rowIsPoster = outcome.art?.isPoster ?? listUsesPoster
         let resolvedMark = MachinerySourceMarkResolver11920.outcomeMark(for: outcome, marketId: marketId, members: members)
-        return HStack(spacing: 12) {
+        @ViewBuilder
+        func titleColumn(singleLine: Bool) -> some View {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("#\(rank) · \(outcome.name)")
+                    .font(.system(size: min(labelSize, 24), weight: .semibold))
+                    .foregroundStyle(primaryInk)
+                    .fixedSize(horizontal: singleLine, vertical: !singleLine)
+                if let detail = outcome.art?.detail, !detail.isEmpty {
+                    Text(detail)
+                        .font(.system(size: min(detailSize, 19)))
+                        .foregroundStyle(secondaryInk)
+                        .fixedSize(horizontal: singleLine, vertical: !singleLine)
+                }
+            }
+        }
+        let probRow = HStack(alignment: .firstTextBaseline, spacing: 3) {
+            Text(outcome.probabilityLabel)
+                .font(.system(size: min(labelSize, 24), weight: .heavy).monospacedDigit())
+                .foregroundStyle(primaryInk)
+                .accessibilityLabel(spokenProbabilityText(outcome.probabilityLabel))
+            if let m = SourceMarkButton(resolvedMark, number: outcome.probability, subject: outcome.name, subtitle: marketTitle, numberSize: min(labelSize, 20), compactRow: true) {
+                m
+            }
+        }
+        return HStack(alignment: .top, spacing: 12) {
             MachinerySubjectArtView(
                 art: outcome.art,
                 width: listUsesPoster ? 44 : 48,
@@ -1596,27 +1636,17 @@ private struct MachineryContenderSpotlightSectionView: View {
                 emptySlotIsPoster: listUsesPoster,
                 subjectName: outcome.name
             )
-            VStack(alignment: .leading, spacing: 3) {
-                Text("#\(rank) · \(outcome.name)")
-                    .font(.system(size: min(labelSize, 24), weight: .semibold))
-                    .foregroundStyle(primaryInk)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let detail = outcome.art?.detail, !detail.isEmpty {
-                    Text(detail)
-                        .font(.system(size: min(detailSize, 19)))
-                        .foregroundStyle(secondaryInk)
-                        .fixedSize(horizontal: false, vertical: true)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: 8) {
+                    titleColumn(singleLine: true)
+                    Spacer(minLength: 6)
+                    probRow.fixedSize(horizontal: true, vertical: false)
                 }
-            }
-            Spacer(minLength: 6)
-            HStack(alignment: .firstTextBaseline, spacing: 3) {
-                Text(outcome.probabilityLabel)
-                    .font(.system(size: min(labelSize, 24), weight: .heavy).monospacedDigit())
-                    .foregroundStyle(primaryInk)
-                    .accessibilityLabel(spokenProbabilityText(outcome.probabilityLabel))
-                if let m = SourceMarkButton(resolvedMark, number: outcome.probability, subject: outcome.name, subtitle: marketTitle, numberSize: min(labelSize, 20), compactRow: true) {
-                    m
+                VStack(alignment: .leading, spacing: 4) {
+                    titleColumn(singleLine: false)
+                    probRow
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .padding(12)
