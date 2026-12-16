@@ -117,8 +117,6 @@ function ContainersV2Session() {
         explicitName: allowExplicitDisplay ? explicitReviewer : null,
       }),
     );
-    const restoreReviewer =
-      resolvedReviewer || (accessLevel === "owner" || mode === "secret" ? "alex" : null);
     const previewEndpoint = requestedDeckId
       ? `/api/containers/preview/kit-pages?deck_id=${encodeURIComponent(requestedDeckId)}`
       : "/api/containers/preview/kit-pages";
@@ -177,7 +175,7 @@ function ContainersV2Session() {
         const restored = restoreContainerV2Grades(judgmentsRes.judgments || [], {
           deckId: resolvedDeckId,
           pages: resolvedPages,
-          reviewer: restoreReviewer,
+          reviewerContext: { mode, accessLevel, email, explicitReviewer },
         });
         setGrades({ ...localDraft, ...restored });
         setLoading(false);
