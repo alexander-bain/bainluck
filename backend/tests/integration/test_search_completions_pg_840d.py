@@ -5,10 +5,11 @@ from __future__ import annotations
 import os
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
+from uuid import uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import text
+from sqlalchemy import delete, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import app.routes.events as events_route
@@ -39,45 +40,55 @@ async def pg_maker():
     ]
     engine = create_async_engine(DB_URL)
     async with engine.begin() as conn:
-        await conn.run_sync(lambda sync_conn: Base.metadata.drop_all(sync_conn, tables=tables))
-        await conn.run_sync(lambda sync_conn: Base.metadata.create_all(sync_conn, tables=tables))
+        await conn.run_sync(
+            lambda sync_conn: Base.metadata.create_all(sync_conn, tables=tables, checkfirst=True)
+        )
 
+    uid = uuid4().hex[:8]
     now = datetime.now(timezone.utc)
     maker = async_sessionmaker(engine, expire_on_commit=False)
     async with maker() as db:
-        sport = Sport(key="soccer_epl", name="English Premier League", group="Soccer")
+        sport = Sport(key=f"soccer_comp_{uid}", name="English Premier League", group="Soccer")
         db.add(sport)
         await db.flush()
 
-        db.add(
-            Team(
-                sport_id=sport.id,
-                name="Tavora Athletic",
-                slug="tavora-athletic",
-            )
+        team = Team(
+            sport_id=sport.id,
+            name="Tavora Athletic",
+            slug=f"tavora-athletic-{uid}",
         )
-        db.add(
-            FuturesMarket(
-                source="polymarket",
-                external_id="pg-comp-futures-1",
-                name="Tavora Cup winner",
-                status="open",
-                resolution_date=now + timedelta(days=10),
-            )
+        futures_row = FuturesMarket(
+            source="polymarket",
+            external_id=f"pg-comp-futures-{uid}",
+            name="Tavora Cup winner",
+            status="open",
+            resolution_date=now + timedelta(days=10),
         )
-        db.add(
-            Event(
-                sport_id=sport.id,
-                external_id="pg-comp-event-1",
-                home_team_name="Harbor Rovers",
-                away_team_name="Tavora FC",
-                commence_time=now + timedelta(days=1),
-                status="scheduled",
-            )
+        event_row = Event(
+            sport_id=sport.id,
+            external_id=f"pg-comp-event-{uid}",
+            home_team_name="Harbor Rovers",
+            away_team_name="Tavora FC",
+            commence_time=now + timedelta(days=1),
+            status="scheduled",
         )
+        db.add_all([team, futures_row, event_row])
         await db.commit()
+        sport_id, team_id, futures_id, event_id = (
+            sport.id,
+            team.id,
+            futures_row.id,
+            event_row.id,
+        )
 
     yield maker
+
+    async with maker() as db:
+        await db.execute(delete(Event).where(Event.id == event_id))
+        await db.execute(delete(FuturesMarket).where(FuturesMarket.id == futures_id))
+        await db.execute(delete(Team).where(Team.id == team_id))
+        await db.execute(delete(Sport).where(Sport.id == sport_id))
+        await db.commit()
     await engine.dispose()
 
 
