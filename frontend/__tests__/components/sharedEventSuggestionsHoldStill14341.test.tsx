@@ -75,24 +75,47 @@ function makeFuturesSuggestion(id: number, name: string, withSubtitle: boolean):
   };
 }
 
-const SAMPLE_SUGGESTIONS: FeedItem[] = [
+function makeEventSuggestion(id: number): FeedItem {
+  return {
+    type: "event",
+    score: 1,
+    reason: "",
+    headline: null,
+    data: {
+      id,
+      sport: "basketball_nba",
+      sport_name: "Basketball",
+      home_team: "Cedar Creek Falcons",
+      away_team: "Brookside Bears",
+      commence_time: "2024-11-15T23:30:00Z",
+      status: "upcoming",
+      home_score: null,
+      away_score: null,
+      aggregate_home_prob: 0.54,
+      aggregate_away_prob: 0.46,
+      sources_count: 2,
+    } as unknown as FeedItem["data"],
+  };
+}
+
+const SAMPLE_FUTURES: FeedItem[] = [
   makeFuturesSuggestion(9101, "Meadowlark Symphony wins Regional Showcase", false),
   makeFuturesSuggestion(9102, "Harbor Bridge opens ahead of schedule", true),
   makeFuturesSuggestion(9103, "Riverstone Film Festival Best Score", false),
   makeFuturesSuggestion(9104, "Northwood Robotics autonomous prize", true),
 ];
 
+// Measured in headless Chromium 159 at 390x664 and 390x844 on `EventCard183A`
+// (`surface="standard"`) and `SharedFuturesTeaserCard`: 149.5px and 88px respectively.
+const MEASURED_EVENT_TEASER_PX = 149.5;
+const MEASURED_FUTURES_TEASER_PX = 88;
+const SLOT_GAP_PX = 10;
+
 function extractPxClassHeight(className: string, prefix: "min-h" | "h"): number {
   const match = className.match(new RegExp(`(?:^|\\s)${prefix}-\\[(\\d+(?:\\.\\d+)?)px\\]`));
   return match ? Number(match[1]) : 0;
 }
 
-/**
- * Estimates vertical height reserved between the suggestions header and
- * `shared-landing-discover-footer` from the rendered DOM structure & Tailwind
- * height floors (`min-h-[Npx]`, `h-[Npx]`, `space-y-2.5` = 10px, unguarded card
- * natural height = 65.5px without subtitle / 85.5px with subtitle).
- */
 function measurePreFooterSlotHeight(section: HTMLElement): {
   slot: HTMLElement | null;
   footerIndex: number;
@@ -103,25 +126,28 @@ function measurePreFooterSlotHeight(section: HTMLElement): {
   const footerIndex = footer ? children.indexOf(footer) : -1;
   const slot = section.querySelector('[data-testid="shared-landing-suggestions-slot"]') as HTMLElement | null;
 
-  // Before the footer, every child beyond the Door E intro and section header adds gap + its box height.
   let contributedHeight = 0;
   for (let i = 2; i < footerIndex; i += 1) {
     const el = children[i];
-    const gapAbove = 10; // parent <section className="space-y-2.5">
+    const gapAbove = SLOT_GAP_PX;
     const minH = extractPxClassHeight(el.className, "min-h");
     const fixedH = extractPxClassHeight(el.className, "h");
-    const items = Array.from(el.children) as HTMLElement[];
+    const visibleItems = Array.from(el.children).filter(
+      (child) => !(child as HTMLElement).className.includes("sr-only"),
+    ) as HTMLElement[];
     let childrenSum = 0;
-    for (let j = 0; j < items.length; j += 1) {
-      const child = items[j];
-      if (j > 0) childrenSum += 10;
+    for (let j = 0; j < visibleItems.length; j += 1) {
+      const child = visibleItems[j];
+      if (j > 0) childrenSum += SLOT_GAP_PX;
       const cMin = extractPxClassHeight(child.className, "min-h");
       const cH = extractPxClassHeight(child.className, "h");
-      const hasSubtitle = child.querySelectorAll("p").length >= 2;
-      const naturalCardHeight = child.dataset.testid === "shared-landing-futures-teaser"
-        ? (hasSubtitle ? 85.5 : 65.5)
-        : 0;
-      childrenSum += Math.max(cMin, cH, naturalCardHeight);
+      const measuredTypeHeight =
+        child.dataset.testid === "shared-landing-event-teaser"
+          ? MEASURED_EVENT_TEASER_PX
+          : child.dataset.testid === "shared-landing-futures-teaser"
+            ? MEASURED_FUTURES_TEASER_PX
+            : 0;
+      childrenSum += Math.max(cMin, cH, measuredTypeHeight);
     }
     contributedHeight += gapAbove + Math.max(minH, fixedH, childrenSum);
   }
@@ -156,7 +182,7 @@ describe("#14341 / #15967: SharedMoreFromDiscoverSection holds footer still whil
   });
 
   it.each([0, 1, 3, 4])(
-    "keeps shared-landing-discover-footer at the exact same offset before and after %i late suggestions arrive",
+    "keeps shared-landing-discover-footer at the exact same offset before and after %i late futures suggestions arrive",
     async (count) => {
       let resolveFeed!: (value: FeedResponse) => void;
       mockFetchFeed.mockImplementation(
@@ -180,10 +206,12 @@ describe("#14341 / #15967: SharedMoreFromDiscoverSection holds footer still whil
       const before = measurePreFooterSlotHeight(section);
       expect(before.slot).not.toBeNull();
       expect(before.footerIndex).toBe(3);
-      expect(before.contributedHeight).toBeGreaterThan(0);
+      expect(before.contributedHeight).toBe(392);
+      expect(section.querySelectorAll('[data-testid="shared-landing-suggestions-skeleton"]')).toHaveLength(4);
+      expect(section.querySelector('[role="status"]')?.textContent).toContain("Loading");
 
       await act(async () => {
-        resolveFeed({ items: SAMPLE_SUGGESTIONS.slice(0, count) } as unknown as FeedResponse);
+        resolveFeed({ items: SAMPLE_FUTURES.slice(0, count) } as unknown as FeedResponse);
       });
       await flushUi();
 
@@ -193,15 +221,86 @@ describe("#14341 / #15967: SharedMoreFromDiscoverSection holds footer still whil
       expect(after.contributedHeight).toBe(before.contributedHeight);
 
       if (count > 0) {
-        const renderedCards = section.querySelectorAll('[data-testid="shared-landing-futures-teaser"]');
-        expect(renderedCards).toHaveLength(count);
+        expect(section.querySelectorAll('[data-testid="shared-landing-futures-teaser"]')).toHaveLength(count);
+        expect(section.querySelector('[data-testid="shared-landing-suggestions-empty"]')).toBeNull();
+        expect(section.querySelector('[data-testid="shared-landing-suggestions-error"]')).toBeNull();
       } else {
-        expect(section.querySelector('[data-testid="shared-landing-suggestions-empty"]')).not.toBeNull();
+        const emptyEl = section.querySelector('[data-testid="shared-landing-suggestions-empty"]');
+        expect(emptyEl).not.toBeNull();
+        expect(emptyEl?.textContent).toBe("No additional highlights to show right now. Open Discover to browse.");
+        expect(section.querySelector('[data-testid="shared-landing-suggestions-error"]')).toBeNull();
       }
     },
   );
 
-  it("never collapses the held suggestions slot or shifts the footer if fetchFeed rejects", async () => {
+  it("caps mixed EventCard183A + futures selections to the 4-unit budget so the footer never moves", async () => {
+    let resolveMixed!: (value: FeedResponse) => void;
+    mockFetchFeed.mockImplementation(
+      () =>
+        new Promise<FeedResponse>((resolve) => {
+          resolveMixed = resolve;
+        }),
+    );
+
+    await act(async () => {
+      root.render(
+        <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+          <SharedMoreFromDiscoverSection currentEventId={555} />
+        </SWRConfig>,
+      );
+    });
+
+    const section = host.querySelector('[data-testid="shared-landing-more-discover"]') as HTMLElement;
+    const before = measurePreFooterSlotHeight(section);
+
+    await act(async () => {
+      resolveMixed({
+        items: [makeEventSuggestion(9201), ...SAMPLE_FUTURES.slice(0, 3)],
+      } as unknown as FeedResponse);
+    });
+    await flushUi();
+
+    const after = measurePreFooterSlotHeight(section);
+    expect(after.footerIndex).toBe(before.footerIndex);
+    expect(after.contributedHeight).toBe(before.contributedHeight);
+    expect(section.querySelectorAll('[data-testid="shared-landing-event-teaser"]')).toHaveLength(1);
+    expect(section.querySelectorAll('[data-testid="shared-landing-futures-teaser"]')).toHaveLength(2);
+  });
+
+  it("caps four EventCard183A items to two (budget 4) so the footer stays put", async () => {
+    let resolveEvents!: (value: FeedResponse) => void;
+    mockFetchFeed.mockImplementation(
+      () =>
+        new Promise<FeedResponse>((resolve) => {
+          resolveEvents = resolve;
+        }),
+    );
+
+    await act(async () => {
+      root.render(
+        <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+          <SharedMoreFromDiscoverSection currentEventId={555} />
+        </SWRConfig>,
+      );
+    });
+
+    const section = host.querySelector('[data-testid="shared-landing-more-discover"]') as HTMLElement;
+    const before = measurePreFooterSlotHeight(section);
+
+    await act(async () => {
+      resolveEvents({
+        items: [9201, 9202, 9203, 9204].map(makeEventSuggestion),
+      } as unknown as FeedResponse);
+    });
+    await flushUi();
+
+    const after = measurePreFooterSlotHeight(section);
+    expect(after.footerIndex).toBe(before.footerIndex);
+    expect(after.contributedHeight).toBe(before.contributedHeight);
+    expect(section.querySelectorAll('[data-testid="shared-landing-event-teaser"]')).toHaveLength(2);
+  });
+
+  it("never masquerades a feed error as empty data and never collapses the held slot", async () => {
     let rejectFeed!: (err: Error) => void;
     mockFetchFeed.mockImplementation(
       () =>
@@ -230,6 +329,10 @@ describe("#14341 / #15967: SharedMoreFromDiscoverSection holds footer still whil
     const after = measurePreFooterSlotHeight(section);
     expect(after.footerIndex).toBe(before.footerIndex);
     expect(after.contributedHeight).toBe(before.contributedHeight);
-    expect(section.querySelector('[data-testid="shared-landing-suggestions-empty"]')).not.toBeNull();
+    const errorEl = section.querySelector('[data-testid="shared-landing-suggestions-error"]');
+    expect(errorEl).not.toBeNull();
+    expect(section.querySelector('[data-testid="shared-landing-suggestions-empty"]')).toBeNull();
+    expect(errorEl?.textContent).toBe("Couldn't load more from Discover. Open Discover to browse.");
+    expect(errorEl?.textContent).not.toBe("No additional highlights to show right now. Open Discover to browse.");
   });
 });
