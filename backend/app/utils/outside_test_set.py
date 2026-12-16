@@ -20,6 +20,7 @@ from typing import Any, Mapping, Sequence
 
 from app.utils.label_batch_mixing import (
     _interleave_spread_indices,
+    fold_great_answer,
     separate_market_repeats,
 )
 
@@ -161,14 +162,6 @@ DB_TO_OUTSIDE_KIND: dict[str, dict[str, str]] = {
     kind: {db_val: domain_val for domain_val, db_val in mapping.items()}
     for kind, mapping in OUTSIDE_KIND_TO_DB.items()
 }
-
-
-def fold_great_answer(answer: str | None) -> str:
-    """Call 387 Rule 4: fold ``great`` to ``keep`` for shared readers."""
-    norm = str(answer or "").strip().lower()
-    if norm == "great":
-        return "keep"
-    return norm
 
 
 def choices_for_kind(kind: str) -> list[dict[str, str]]:
