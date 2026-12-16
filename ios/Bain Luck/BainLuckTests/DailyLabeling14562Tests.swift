@@ -1172,6 +1172,40 @@ final class DailyLabeling14562Tests: XCTestCase {
         }
     }
 
+    private func ocrText(_ image: UIImage) throws -> String {
+        let cg = try XCTUnwrap(image.cgImage)
+        let req = VNRecognizeTextRequest()
+        req.recognitionLevel = .accurate
+        req.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
+        return (req.results ?? [])
+            .compactMap { $0.topCandidates(1).first?.string }
+            .joined(separator: " ")
+            .replacingOccurrences(of: "•", with: "·")
+    }
+
+    func testFunPairAt390UsesBothTitlesAndClassWithoutNumbers() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let payload = try decoder.decode(UnifiedCardPayload14562.self, from: Data("""
+        {
+          "layout": "fun_pair", "context_line": "Rivals",
+          "card_a": {"label": "A", "title": "Blue orchard", "preview_rows": [{"label": "Ignore", "percent": 12}]},
+          "card_b": {"label": "B", "title": "Gold orchard"}
+        }
+        """.utf8))
+        let pair = UnifiedLabelCard14562(kind: "compare_pair", prompt: "Fun together?", card: payload)
+            .padding(16)
+            .frame(width: 390)
+            .background(Color.pageBackground)
+        let rendered = try ocrText(renderAt390(root: pair, style: .light, dynamicTypeSize: .large, height: 420))
+            .lowercased()
+        for word in ["rivals", "blue", "gold"] {
+            XCTAssertTrue(rendered.contains(word), rendered)
+        }
+        XCTAssertFalse(rendered.contains("ignore") || rendered.contains("%"))
+    }
+
     func testCall371Item7FormatsRawISODatesAcrossCardKindsInReadersFormat() throws {
         let exportDir = "/tmp/bf-call371-item7-renders"
         let shouldExport = FileManager.default.fileExists(atPath: "\(exportDir)/.capture-after")
@@ -1181,18 +1215,6 @@ final class DailyLabeling14562Tests: XCTestCase {
         XCTAssertEqual(UnifiedLabelCard14562.formattedEyebrowDate("2028-02-30"), "2028-02-30")
         XCTAssertEqual(UnifiedLabelCard14562.formattedEyebrowDate("Nov 30, 2025"), "Nov 30, 2025")
         XCTAssertEqual(UnifiedLabelCard14562.formattedEyebrowDate("2026–27 Season"), "2026–27 Season")
-
-        func ocrText(_ image: UIImage) throws -> String {
-            let cg = try XCTUnwrap(image.cgImage)
-            let req = VNRecognizeTextRequest()
-            req.recognitionLevel = .accurate
-            req.usesLanguageCorrection = false
-            try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
-            return (req.results ?? [])
-                .compactMap { $0.topCandidates(1).first?.string }
-                .joined(separator: " ")
-                .replacingOccurrences(of: "•", with: "·")
-        }
 
         let singleCard = UnifiedLabelCard14562(
             kind: "keep_fix_drop",
