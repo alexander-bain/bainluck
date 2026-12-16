@@ -129,6 +129,13 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   });
   const [batches, setBatches] = useState<UnifiedBatchSummaryOption[]>([]);
   const [inboxOrder, setInboxOrder] = useState<InboxSlot[]>();
+  const [pickedBatch, setPickedBatch] = useState("");
+  const explicitSelection = useRef("");
+  function pickBatch(id: string) {
+    explicitSelection.current = id;
+    setPickedBatch(id);
+    setSelectedBatchId(id);
+  }
   const [selectedBatchId, setSelectedBatchId] = useState<string>("");
   const [batchDetail, setBatchDetail] = useState<UnifiedBatchDetailResponse | null>(null);
   const [summary, setSummary] = useState<UnifiedLabelSummaryResponse | null>(null);
@@ -204,7 +211,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       // storage unavailable
     }
     const fromUrl = batchFromSearch(window.location.search);
-    if (fromUrl) setSelectedBatchId(fromUrl);
+    if (fromUrl) pickBatch(fromUrl);
   }, [local]);
 
   useEffect(() => {
@@ -251,7 +258,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           setFlaggedResolvedMessage(res.flagged_resolved_message ?? null);
         }
         setSelectedBatchId((selected) => {
-          if (available.some((b) => b.batch_id === selected)) return selected;
+          if (available.some((b) => b.batch_id === selected) &&
+              (!res.inbox_order || selected === explicitSelection.current)) return selected;
           if (res.inbox_order) {
             return available.find(b => b.start_here)?.batch_id
               ?? available.find(b => !b.record_only && b.completed_count < b.total_items)?.batch_id
@@ -775,12 +783,13 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     const finishedRows = visible.filter(slot => !slot.record_only && remaining.get(slot.id) === 0);
     const first = waitingRows[0];
     const startId = first?.start_here ? first.id : undefined;
+    const linkedStart = startId && !byId.has(startId) && !byId.has(pickedBatch) ? startId : undefined;
     const startMark = (
       <span className="mb-1 block text-xs font-bold text-accent-brand">Start here</span>
     );
 
     const renderBatchButton = (b: UnifiedBatchSummaryOption) => {
-      const active = b.batch_id === (selectedBatchMeta?.batch_id || selectedBatchId);
+      const active = !linkedStart && b.batch_id === (selectedBatchMeta?.batch_id || selectedBatchId);
       const remaining = Math.max(0, b.total_items - b.completed_count);
       const breakdown = inboxBreakdown(b);
       const progressBadge =
@@ -789,7 +798,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         <button
           key={b.batch_id}
           type="button"
-          onClick={() => setSelectedBatchId(b.batch_id)}
+          onClick={() => pickBatch(b.batch_id)}
           className={`w-full rounded-lg border p-3 text-left transition-colors ${
             active
               ? "border-accent-brand bg-accent-brand/5"
@@ -869,12 +878,12 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             Labeling
           </p>
           <h1 className="mt-1 text-xl font-semibold text-text-primary">
-            {batchHasPractice
+            {!linkedStart && batchHasPractice
               ? `One card at a time. ${selectedBatchMeta!.example_count === 5 ? "Five" : selectedBatchMeta!.example_count} examples first.`
               : "One card at a time."}
           </h1>
           <p className="mt-2 text-sm leading-relaxed text-text-secondary-strong">
-            {directStart ? selectedBatchMeta.intro : batchHasPractice
+            {linkedStart ? "Open the suggested set or choose another below." : directStart ? selectedBatchMeta.intro : batchHasPractice
               ? `Each card has everything you need. Start with ${selectedBatchMeta!.example_count} quick practice examples that explain the rules as you tap.`
               : "Each card has everything you need."}
           </p>
@@ -1000,6 +1009,18 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           )}
 
           {(() => {
+            if (linkedStart) {
+              const style = "mt-5 flex min-h-[52px] w-full items-center justify-center rounded-xl bg-kit-accent px-4 py-3 font-semibold text-text-inverse";
+              if (linkedStart === "discover" && discoverSlot) return (
+                <button type="button" data-testid="label-linked-start" className={style}
+                  onClick={() => setDiscoverOpen(true)}>Start {discoverSlot.title}</button>
+              );
+              const linked = linkedStart === "searches"
+                ? { href: "/grade/search", title: "Searches" }
+                : otherById.get(linkedStart);
+              if (linked) return <Link data-testid="label-linked-start" className={style}
+                href={linked.href}>Start {linked.title}</Link>;
+            }
             if (!selectedBatchMeta) return local ? <p role="status">No local assignments.</p> : null;
             const remainingCount = selectedBatchMeta
               ? Math.max(0, selectedBatchMeta.total_items - selectedBatchMeta.completed_count)

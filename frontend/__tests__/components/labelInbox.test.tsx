@@ -1245,3 +1245,21 @@ test("a reopened all-skip wording set explains the purpose without claiming any 
   expect(host.textContent).not.toContain(complete.used_for);
   expect(host.textContent).toContain("Skips saved.");
 });
+
+test("a linked recommendation takes precedence over default cards until the reviewer selects a set", async () => {
+  mockAccess = "owner";
+  mockSession = "signed-in-fixture";
+  read.mockImplementation(async (path: string) => {
+    if (path === "/api/admin/ranking/search-eval") return { total: 1, graded: 0, items: [] };
+    if (path.includes("/batches")) return { batches: [meta], inbox_order: [
+      { id: "searches", place: 1, record_only: false, start_here: true },
+      { id: meta.batch_id, place: 2, record_only: false, start_here: false },
+    ] };
+    return path.endsWith("/progress") ? progress : {};
+  });
+  await act(async () => root.render(<LabelPage />));
+  expect(host.querySelector('[data-testid="label-linked-start"]')?.getAttribute("href")).toBe("/grade/search");
+  await click(meta.title);
+  expect(host.querySelector('[data-testid="label-linked-start"]')).toBeNull();
+  expect(button("Start labeling")).toBeTruthy();
+});
