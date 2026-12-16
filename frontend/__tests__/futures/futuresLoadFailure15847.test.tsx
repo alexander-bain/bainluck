@@ -67,6 +67,17 @@ describe("Futures detail failed vs empty states (#15847)", () => {
     );
     expect(html).toContain("min-w-0");
     expect(html).toContain("overflow-wrap:anywhere");
+
+    const raw500 = resolveFuturesLoadError(true, apiError(500, "Internal traceback from worker"));
+    expect(raw500.message).not.toContain("Internal traceback");
+    expect(raw500.retryable).toBe(true);
+
+    const raw410 = resolveFuturesLoadError(true, apiError(410, "Deprecated table futures_v1 removed"));
+    expect(raw410.message).not.toContain("futures_v1");
+    expect(raw410.retryable).toBe(false);
+
+    const long100 = resolveFuturesLoadError(true, apiError(undefined, "x".repeat(100)));
+    expect(long100.message).not.toContain("x".repeat(40));
   });
 
   it("renders a single non-duplicate neutral not-found answer without retry on 404 or invalid id", () => {
