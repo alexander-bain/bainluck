@@ -2079,14 +2079,6 @@ struct DailyGameView12619: View {
                     await refreshStatsSlot15642(pack: pack, force: false)
                 }
 
-            if let boardPostError {
-                Text(boardPostError).font(.footnote)
-                Button("Retry posting my score") {
-                    Task { await autoSyncFinishedBoard(pack: pack) }
-                }
-                .disabled(isPostingFinishedScore)
-            }
-
             let showCrownOffer = activeGroupBoardCode != nil
                 && (crownSwitch.shouldOfferCrown(isCurrentDayGroupWinner: isCurrentBoardWinner)
                     || crownOfferAppliedInSession)
@@ -2323,6 +2315,21 @@ struct DailyGameView12619: View {
 
             if showCrownOffer && deferredLateCrownOfferSlotKey == summaryDayHoldSlotKey {
                 winnerCrownOfferCard640A
+            }
+
+            if let boardPostError {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(boardPostError)
+                        .font(.footnote)
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Retry posting my score") {
+                        Task { await autoSyncFinishedBoard(pack: pack) }
+                    }
+                    .disabled(isPostingFinishedScore)
+                    .frame(minHeight: 44, alignment: .leading)
+                }
+                .accessibilityIdentifier("dailyGame12619.boardPostErrorSection")
             }
         }
     }
