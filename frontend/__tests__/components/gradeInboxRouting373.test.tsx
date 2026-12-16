@@ -540,7 +540,7 @@ describe("Call 371 item 2 & Call 373 item 2 (#14562) — one inbox at /grade", (
         return jsonRes({ status: "ready", deck_id: "kit-v2-test", pages: [{ slug: "a", title: "A", kicker: "K", variants: [] }] });
       }
       if (url.includes("surface=grade_containers_v2")) {
-        return jsonRes([{ market_name: "a", reviewer: "Devon", label: "Keep", label_metadata: { deck_id: "kit-v2-test", slug: "a", grade: "Keep", timestamp: "2026-12-14T19:00:00Z" } }]);
+        return jsonRes([{ market_name: "a", reviewer: "admin@example.com", label: "Keep", label_metadata: { deck_id: "kit-v2-test", slug: "a", grade: "Keep", timestamp: "2026-12-14T19:00:00Z" } }]);
       }
       if (url.includes("surface=grade_containers_deck")) {
         return jsonRes(Array.from({ length: 20 }, (_, i) => ({ market_name: `c-${i}`, label_metadata: { deck_id: "containers-blind-20-2026-11-23" } })));

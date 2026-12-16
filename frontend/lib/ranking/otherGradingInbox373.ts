@@ -17,6 +17,7 @@ import {
 import type { ScreenWeek } from "@/lib/ranking/screenSession";
 import { sizePairsInit, type SizePairsDeck } from "@/lib/ranking/sizePairSession";
 import type { KitContainerPageSpec } from "@/components/collections/KitContainerPageView";
+import type { ReviewerContext } from "@/lib/ranking/reviewerIdentity";
 
 export interface OtherGradingRow {
   id: string;
@@ -283,7 +284,11 @@ async function probeGroupings(secret: string, graderName: string): Promise<Other
   });
 }
 
-async function probeContainersV2(secret: string, graderName: string): Promise<OtherGradingRow | null> {
+async function probeContainersV2(
+  secret: string,
+  graderName: string,
+  reviewerContext?: ReviewerContext,
+): Promise<OtherGradingRow | null> {
   const [previewRes, judgmentsRaw] = await Promise.all([
     adminFetchJSON<{
       status?: string;
@@ -310,6 +315,7 @@ async function probeContainersV2(secret: string, graderName: string): Promise<Ot
     deckId: previewRes?.deck_id ?? null,
     pages,
     reviewer: graderName.trim() || null,
+    ...(reviewerContext ? { reviewerContext } : {}),
   });
   const remaining = Math.max(0, pages.length - Object.keys(restored).length);
   return formatProgressRow({
@@ -544,6 +550,7 @@ export async function loadWaitingAdminGradingRows(
   accessLevel: AdminAccessLevel | null | undefined,
   graderName: string,
   timeoutMs: number = OTHER_GRADING_PROBE_TIMEOUT_MS,
+  reviewerContext?: ReviewerContext,
 ): Promise<OtherGradingLoadResult> {
   if (!secret || (accessLevel !== "admin" && accessLevel !== "owner")) {
     return { rows: [], failedCount: 0 };
@@ -567,7 +574,7 @@ export async function loadWaitingAdminGradingRows(
         }),
       },
       { promise: probeSizePairs(secret, graderName) },
-      { promise: probeContainersV2(secret, graderName), countFailures: false },
+      { promise: probeContainersV2(secret, graderName, reviewerContext), countFailures: false },
       {
         promise: probeStaticBlindDeck({
           id: "containers",
