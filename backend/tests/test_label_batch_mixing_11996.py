@@ -1069,3 +1069,112 @@ def test_compare_slug_explicit_market_keys_and_event_key_isolation() -> None:
     assert extract_item_market_keys(mkt_same_num) == {"mid:15345865"}
     assert len(separate_market_repeats([ev_card_1, mkt_same_num], keep_first_fixed=False)) == 2
     assert len(separate_market_repeats([ev_card_1, ev_card_2], keep_first_fixed=False)) == 1
+
+
+def test_short_resume_eligible_count_and_reopen_consistency() -> None:
+    """Checker 4:06 PM (#14562): remaining count, finish, and reopen use one eligible list."""
+    from app.utils.label_batch_mixing import find_market_repeat_conflicts, separate_market_repeats
+    from app.utils.unified_labeling import (
+        build_batch_payload,
+        get_mixed_batch_items,
+        list_batches_payload,
+    )
+
+    # 20-card batch: slot 2 and slot 15 share market 9002; remaining 18 cards have distinct markets.
+    raw_items = [
+        {"item_key": "futures:9001:only", "card": {"title": "Northside rail opener", "market_id": 9001}},
+        {"item_key": "futures:9002:first", "card": {"title": "Harbor Cup phrasing A", "market_id": 9002}},
+    ]
+    for idx in range(3, 15):
+        mid = 9100 + idx
+        raw_items.append({"item_key": f"futures:{mid}:x", "card": {"title": f"Distinct club {idx}", "market_id": mid}})
+    raw_items.append({"item_key": "futures:9002:second", "card": {"title": "Harbor Cup phrasing B", "market_id": 9002}})
+    for idx in range(16, 21):
+        mid = 9200 + idx
+        raw_items.append({"item_key": f"futures:{mid}:x", "card": {"title": f"Distinct club {idx}", "market_id": mid}})
+
+    seq_spec = {
+        "batch_id": "label-short-resume-consistency-test-v1",
+        "surface": "label_triage",
+        "question_kind": "keep_fix_drop",
+        "title": "Short resume check",
+        "short_label": "Short resume",
+        "used_for": "Your answers check short resume counts.",
+        "intro": "Judge each card.",
+        "instructions": ["Pick one."],
+        "choices": [{"value": "keep", "label": "Keep", "hint": "Good"}],
+        "custom_mixer": "sequential",
+        "skip_category_filter": True,
+        "real_items": raw_items,
+        "planted_items": [],
+        "known_clean_items": [],
+    }
+    full_mixed = get_mixed_batch_items(seq_spec["batch_id"], spec_override=seq_spec)
+    assert len(full_mixed) == 20
+
+    # 1. Start with all 18 distinct cards answered, leaving only the two versions of market 9002.
+    distinct_order = [it["item_key"] for it in full_mixed if not it["item_key"].startswith("futures:9002:")]
+    done_18 = set(distinct_order)
+    p1 = build_batch_payload(
+        seq_spec["batch_id"],
+        completed_keys=done_18,
+        spec_override=seq_spec,
+        completed_order=distinct_order,
+    )
+    assert len(p1["items"]) == 1
+    assert p1["already_completed"] == 18
+    assert p1["total_items"] == 19  # 18 done + 1 eligible remaining, not 20
+
+    opts1 = list_batches_payload(
+        {("label_triage", seq_spec["batch_id"]): done_18},
+        extra_specs=[seq_spec],
+        completed_order_by_surface_slate={("label_triage", seq_spec["batch_id"]): distinct_order},
+    )
+    opt1 = next(o for o in opts1 if o["batch_id"] == seq_spec["batch_id"])
+    assert opt1["completed_count"] == 18
+    assert opt1["total_items"] == 19
+
+    # 2. Answering that 1 offered card finishes the set at 19/19; reopening offers 0 cards (no repeat).
+    answered_key = p1["items"][0]["item_key"]
+    done_19 = done_18 | {answered_key}
+    order_19 = [*distinct_order, answered_key]
+    p2 = build_batch_payload(
+        seq_spec["batch_id"],
+        completed_keys=done_19,
+        spec_override=seq_spec,
+        completed_order=order_19,
+    )
+    assert p2["items"] == []
+    assert p2["already_completed"] == 19
+    assert p2["total_items"] == 19
+
+    opts2 = list_batches_payload(
+        {("label_triage", seq_spec["batch_id"]): done_19},
+        extra_specs=[seq_spec],
+        completed_order_by_surface_slate={("label_triage", seq_spec["batch_id"]): order_19},
+    )
+    opt2 = next(o for o in opts2 if o["batch_id"] == seq_spec["batch_id"])
+    assert opt2["completed_count"] == 19
+    assert opt2["total_items"] == 19
+
+    # 3. Also test keep_first_fixed=True when prefix_items conflicts with slot 0 of the resume slice.
+    conflict_prefix = [{"item_key": "futures:9002:first", "card": {"market_id": 9002}}]
+    too_short_tail = [
+        {"item_key": "futures:9002:second", "card": {"market_id": 9002}},
+        *[{"item_key": f"futures:{9500 + k}", "card": {"market_id": 9500 + k}} for k in range(5)],
+    ]
+    spaced_short = separate_market_repeats(too_short_tail, keep_first_fixed=True, prefix_items=conflict_prefix)
+    assert all(it["item_key"] != "futures:9002:second" for it in spaced_short)
+    assert len(spaced_short) == 5
+
+    # When >= 12 other items are left, slot 0 conflicting with prefix moves past the repeat window.
+    long_tail = [
+        {"item_key": "futures:9002:second", "card": {"market_id": 9002}},
+        *[{"item_key": f"futures:{9600 + k}", "card": {"market_id": 9600 + k}} for k in range(13)],
+    ]
+    spaced_long = separate_market_repeats(long_tail, keep_first_fixed=True, prefix_items=conflict_prefix)
+    assert len(spaced_long) == 14
+    assert spaced_long[0]["item_key"] != "futures:9002:second"
+    idx_second = next(idx for idx, it in enumerate(spaced_long) if it["item_key"] == "futures:9002:second")
+    assert idx_second >= 12
+    assert find_market_repeat_conflicts([*conflict_prefix, *spaced_long]) == []
