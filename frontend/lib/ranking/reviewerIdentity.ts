@@ -54,18 +54,22 @@ export function matchesGradingReviewerRow(
   return !raw || raw === "alex" || raw === "admin" || (Boolean(cleanEmail) && raw === cleanEmail);
 }
 
-/** Scope local draft keys for non-owner accounts so helpers never collide in localStorage. */
+/**
+ * Scope local draft keys so non-owner accounts never collide in localStorage.
+ * Returns `null` when a signed-in non-owner account lacks an email so two
+ * no-email accounts in the same browser never read or share one draft slot.
+ */
 export function scopedDraftStorageKey(
   baseKey: string,
   { mode, accessLevel, email, explicitReviewer }: ReviewerContext,
-): string {
+): string | null {
   const cleanExplicit = (explicitReviewer || "").trim();
   if (cleanExplicit && (accessLevel === "owner" || mode === "secret")) {
     return `${baseKey}:${cleanExplicit}`;
   }
   if (mode === "account" && accessLevel !== "owner") {
     const cleanEmail = (email || "").trim().toLowerCase();
-    if (cleanEmail) return `${baseKey}:${cleanEmail}`;
+    return cleanEmail ? `${baseKey}:${cleanEmail}` : null;
   }
   return baseKey;
 }

@@ -54,6 +54,7 @@ import GradeScoutPage from "@/app/grade/scout/page";
 import {
   matchesGradingReviewerRow,
   resolveGradingPostReviewer,
+  scopedDraftStorageKey,
 } from "@/lib/ranking/reviewerIdentity";
 
 async function flushEffects(rounds = 8) {
@@ -342,5 +343,89 @@ describe("Call 377 item 4 (#14562): grading pages stop sending fixed owner/admin
     expect(host.textContent).not.toContain("5/5");
     act(() => root.unmount());
     host.remove();
+  });
+
+  test("scopedDraftStorageKey returns null when non-owner account lacks email, isolating no-email browser drafts", async () => {
+    expect(scopedDraftStorageKey("slot", { mode: "account", accessLevel: "admin", email: null })).toBeNull();
+    expect(scopedDraftStorageKey("slot", { mode: "account", accessLevel: "admin", email: "  " })).toBeNull();
+    expect(scopedDraftStorageKey("slot", { mode: "account", accessLevel: "admin", email: "Devon@Example.com" })).toBe(
+      "slot:devon@example.com",
+    );
+    expect(scopedDraftStorageKey("slot", { mode: "account", accessLevel: "owner", email: null })).toBe("slot");
+
+    const pages = Array.from({ length: 5 }, (_, i) => ({
+      kit_page_version: 1,
+      state: "preview",
+      slug: `heron-${i + 1}`,
+      family_fingerprint: `hffp-${i + 1}`,
+      page_fingerprint: `hpfp-${i + 1}`,
+      title: `Heron Page ${i + 1}`,
+      subtitle: "League leaders",
+      kicker: "CHAMPIONSHIP",
+      variants: ["hero"],
+      sections: [],
+    }));
+    const jsonRes = (body: unknown) =>
+      ({ ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) }) as unknown as Response;
+
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/containers/preview/kit-pages")) {
+        return jsonRes({ status: "ready", deck_id: "kit-v2-draft-iso", coverage_partial: false, pages });
+      }
+      if (url.includes("/api/admin/ranking-judgments")) {
+        return jsonRes({ judgments: [], count: 0 });
+      }
+      return jsonRes({ ok: true });
+    }) as unknown as typeof fetch;
+
+    // Account A (no email): grade 1 page
+    mockAuth = {
+      secret: "tok-a-no-email",
+      mode: "account",
+      email: null,
+      displayName: "Account A",
+      accessLevel: "admin",
+      clearSecret: jest.fn(),
+    };
+    const hostA = document.createElement("div");
+    document.body.appendChild(hostA);
+    const rootA = createRoot(hostA);
+    await act(async () => {
+      rootA.render(React.createElement(GradeContainersV2Page));
+    });
+    await flushEffects();
+    const keepBtn = Array.from(hostA.querySelectorAll("button")).find((b) =>
+      b.textContent?.trim().startsWith("Keep"),
+    ) as HTMLButtonElement | undefined;
+    expect(keepBtn).toBeDefined();
+    await act(async () => {
+      keepBtn?.click();
+    });
+    await flushEffects();
+    expect(hostA.textContent).toContain("1/5");
+    act(() => rootA.unmount());
+    hostA.remove();
+
+    // Account B (also no email) in the same browser with empty server reply must start at 0/5, not 1/5
+    mockAuth = {
+      secret: "tok-b-no-email",
+      mode: "account",
+      email: null,
+      displayName: "Account B",
+      accessLevel: "admin",
+      clearSecret: jest.fn(),
+    };
+    const hostB = document.createElement("div");
+    document.body.appendChild(hostB);
+    const rootB = createRoot(hostB);
+    await act(async () => {
+      rootB.render(React.createElement(GradeContainersV2Page));
+    });
+    await flushEffects();
+    expect(hostB.textContent).toContain("0/5");
+    expect(hostB.textContent).not.toContain("1/5");
+    act(() => rootB.unmount());
+    hostB.remove();
   });
 });

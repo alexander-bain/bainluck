@@ -86,6 +86,7 @@ function ContainersDeckSession() {
   const [copiedSha, setCopiedSha] = useState(false);
 
   useEffect(() => {
+    if (!draftStorageKey) return;
     try {
       const raw = localStorage.getItem(draftStorageKey);
       if (raw) {
@@ -146,10 +147,12 @@ function ContainersDeckSession() {
   }, [currentItem, grades]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(draftStorageKey, JSON.stringify(grades));
-    } catch {
-      // ignore
+    if (draftStorageKey) {
+      try {
+        localStorage.setItem(draftStorageKey, JSON.stringify(grades));
+      } catch {
+        // ignore
+      }
     }
     const gradedCountNow = items.filter((it) => Boolean(grades[it.item_id])).length;
     if (gradedCountNow === items.length && items.length > 0) {
