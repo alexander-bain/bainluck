@@ -120,6 +120,11 @@ describe("#14552 + 638:A mixed frozen-100 deck frontend", () => {
   });
 
   it("formats outside-deck answers, grouping ratings, and owner match summary", () => {
+    expect(formatAnswerLabel("great")).toBe("Great");
+    expect(formatAnswerLabel("keep")).toBe("Keep");
+    expect(formatAnswerLabel("fix")).toBe("Fix");
+    expect(formatAnswerLabel("dull")).toBe("Dull");
+    expect(formatAnswerLabel("drop")).toBe("Drop");
     expect(formatAnswerLabel("shareable")).toBe("Shareable");
     expect(formatAnswerLabel("interesting")).toBe("Interesting");
     expect(formatAnswerLabel("neither")).toBe("Neither");
@@ -127,6 +132,8 @@ describe("#14552 + 638:A mixed frozen-100 deck frontend", () => {
     expect(formatAnswerLabel("fine")).toBe("Fine");
     expect(formatAnswerLabel("no")).toBe("No");
 
+    expect(answerBadgeClass("great")).toContain("accent-success");
+    expect(answerBadgeClass("dull")).toContain("text-text-secondary-strong");
     expect(answerBadgeClass("shareable")).toContain("accent-success");
     expect(answerBadgeClass("amazing")).toContain("accent-success");
     expect(answerBadgeClass("interesting")).toContain("accent-warning");
