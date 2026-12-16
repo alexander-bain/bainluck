@@ -166,12 +166,14 @@ function LiveHumanGradesCell({
   stepOrderLabel,
   stepTitle,
   waitsOn,
+  recordStatus,
   state,
 }: {
   areaKey: string;
   stepOrderLabel: string;
   stepTitle: string;
   waitsOn?: string;
+  recordStatus: LadderStatus;
   state: EvalsLadderGradesState;
 }) {
   const fieldKey = LIVE_GRADE_AREA_KEYS[areaKey];
@@ -221,7 +223,7 @@ function LiveHumanGradesCell({
   const truth: FigureTruth | undefined = latestAt
     ? { kind: "live", asOf: latestAt, source: LADDER_GRADES_SOURCE }
     : undefined;
-  const status: LadderStatus = entry.graded >= 200 ? "met" : "under_way";
+  const status: LadderStatus = recordStatus;
 
   return (
     <div
@@ -487,6 +489,7 @@ export default function LadderSection({
                       stepOrderLabel={step.orderLabel}
                       stepTitle={step.title}
                       waitsOn={area.steps[stepKey].waitsOn}
+                      recordStatus={area.steps[stepKey].status}
                       state={ladderGradesState}
                     />
                   );

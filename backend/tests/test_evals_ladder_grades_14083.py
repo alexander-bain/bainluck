@@ -54,8 +54,19 @@ async def test_public_evals_ladder_grades_returns_counts_and_latest_dates_only(
     rodeo_rows = [
         SimpleNamespace(
             slate_id="label-rodeo-in-play-v1",
-            item_key="item-rodeo-1",
+            item_key="rodeo:srv-901",
             graded_at=datetime(2025, 1, 15, 19, 0, tzinfo=timezone.utc),
+        ),
+        # Same key graded in another Rodeo set counts once across sets.
+        SimpleNamespace(
+            slate_id="label-game-cards-v1",
+            item_key="rodeo:srv-901",
+            graded_at=datetime(2025, 1, 15, 19, 5, tzinfo=timezone.utc),
+        ),
+        SimpleNamespace(
+            slate_id="label-rodeo-pair-v2",
+            item_key="pair:srv-902",
+            graded_at=datetime(2025, 1, 15, 18, 0, tzinfo=timezone.utc),
         ),
     ]
     grouping_rows = [
@@ -277,7 +288,7 @@ async def test_evals_ladder_grades_filters_sets_and_splits_game_cards_by_kind(
 
     assert body == {
         "daily_cards": {"graded": 2, "latest_at": "2025-01-15T21:00:00+00:00"},
-        "rodeo_cards": {"graded": 1, "latest_at": "2025-01-15T19:00:00+00:00"},
+        "rodeo_cards": {"graded": 2, "latest_at": "2025-01-15T19:05:00+00:00"},
         "groupings": {"graded": 2, "latest_at": "2025-01-13T11:00:00+00:00"},
     }
 

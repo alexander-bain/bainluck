@@ -49,7 +49,7 @@ describe("LadderSection (Call 362)", () => {
           status: "ready",
           data: {
             daily_cards: { graded: 116, latest_at: "2026-12-15T20:00:00Z" },
-            rodeo_cards: { graded: 128, latest_at: "2026-12-15T19:00:00Z" },
+            rodeo_cards: { graded: 293, latest_at: "2026-12-15T19:00:00Z" },
             groupings: { graded: 52, latest_at: "2026-12-14T18:00:00Z" },
           },
         },
@@ -58,10 +58,12 @@ describe("LadderSection (Call 362)", () => {
 
     expect(readyHtml).toContain('data-value="116"');
     expect(readyHtml).toContain('dateTime="2026-12-15T20:00:00Z"');
-    expect(readyHtml).toContain('data-value="128"');
+    expect(readyHtml).toContain('data-value="293"');
     expect(readyHtml).toContain('dateTime="2026-12-15T19:00:00Z"');
     expect(readyHtml).toContain('data-value="52"');
     expect(readyHtml).toContain('dateTime="2026-12-14T18:00:00Z"');
+    // Badge comes from the record (Under way), not from graded >= 200.
+    expect(readyHtml).not.toContain(">Met<");
 
     const unavailableHtml = renderToStaticMarkup(
       React.createElement(LadderSection, {

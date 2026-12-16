@@ -42,13 +42,12 @@ def _to_utc_iso(dt: datetime | None) -> str | None:
 
 
 def _summarize_rows(rows: list[Any]) -> dict[str, Any]:
-    keys: set[tuple[str, str]] = set()
+    keys: set[str] = set()
     latest: datetime | None = None
     for row in rows:
-        sid = str(getattr(row, "slate_id", "") or "")
         ikey = str(getattr(row, "item_key", "") or "")
-        if sid and ikey:
-            keys.add((sid, ikey))
+        if ikey:
+            keys.add(ikey)
         dt = getattr(row, "graded_at", None)
         if dt is not None:
             aware = dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
