@@ -3126,7 +3126,7 @@ export default function ChanceGame({
 
   const start = useCallback(() => {
     const pending = cleanDraftName(nameDraft);
-    if (!isLegacyPack && nameDraft.trim().length > 0 && !pending) return;
+    if (!isLegacyPack && nameDraft.trim().length > 0 && (!pending || !isAllowedNicknameChars(nameDraft))) return;
     const taken = new Set(
       [...names, ...storedEntries.map((p) => p.name), ...game.link.map((p) => p.name), COIN_NAME, TOGETHER_NAME, "you"].map((n) => n.toLowerCase()),
     );
@@ -3418,7 +3418,11 @@ export default function ChanceGame({
   }, [game.phase, pack.id, isLegacyPack]);
 
   const submitFinishedPlayers = useCallback(
-    async (code: string, herePlayers: PlayerEntry[]) => {
+    async (
+      code: string,
+      herePlayers: PlayerEntry[],
+      conflictReplacement?: { oldName: string; newName: string },
+    ) => {
       if (saveInFlightRef.current) return;
       const complete = herePlayers.filter(
         (p) => p.guesses.length === pack.cards.length && p.guesses.every((g) => typeof g === "number"),
@@ -3449,10 +3453,12 @@ export default function ChanceGame({
       let adoptedUnnamed: { entry: PlayerEntry; answers: number[]; roundedTimes: number[] } | null = null;
 
       const unsaved = complete.filter((p) => {
-        const key = p.name.toLowerCase();
+        const isConflictTarget = Boolean(conflictReplacement && p.name === conflictReplacement.oldName);
+        const targetName = isConflictTarget ? conflictReplacement!.newName : p.name;
+        const key = targetName.toLowerCase();
         const perGroupKey = `${code}:${key}`;
         if (savedKeysRef.current.has(perGroupKey)) return false;
-        const isUnnamed = key === "you";
+        const isUnnamed = p.name.trim().toLowerCase() === "you";
         const effectiveEntryId = isUnnamed
           ? (codeSavedEntry?.entryId ?? (groupCodeRef.current === code ? boardEntryIdRef.current : null))
           : p.entryId;
@@ -3475,7 +3481,7 @@ export default function ChanceGame({
               (effectiveNickname && s.name.toLowerCase() === effectiveNickname.toLowerCase())
             : s.name.toLowerCase() === key,
         );
-        if (alreadyStored && alreadyStored.guesses.every((val, idx) => val === p.guesses[idx])) {
+        if (!isConflictTarget && alreadyStored && alreadyStored.guesses.every((val, idx) => val === p.guesses[idx])) {
           savedKeysRef.current.add(perGroupKey);
           return false;
         }
@@ -3695,36 +3701,53 @@ export default function ChanceGame({
             continue;
           }
 
+          const isReplacement = Boolean(conflictReplacement && player.name === conflictReplacement.oldName);
+          const submittedNick = isReplacement ? conflictReplacement!.newName : player.name;
+          const submittedKey = submittedNick.trim().toLowerCase();
           try {
             const resp = await submitGroupEntry(code, {
               day: pack.id,
-              nickname: player.name,
+              nickname: submittedNick,
               answers,
               step_times: roundedTimes,
             });
             setStoredEntries(resp.entries.map((entry) => groupEntryToPlayerEntry(pack, entry)));
             recordSavedEntryIds(resp.entries);
-            if (typeof resp.entry_id === "number" && resp.entry_id > 0) {
-              const savedEntryId = resp.entry_id;
-              const savedKey = player.name.trim().toLowerCase();
+            const savedEntryId = typeof resp.entry_id === "number" && resp.entry_id > 0 ? resp.entry_id : null;
+            if (savedEntryId) {
               saveSavedDailySubmission(pack.id, {
                 fingerprint: buildDailySubmissionFingerprint(answers, roundedTimes),
                 groupCode: code,
                 entryId: savedEntryId,
-                nickname: player.name,
+                nickname: submittedNick,
               });
               rememberOwnEntryIds([savedEntryId]);
               setSavedEntryIds((prev) =>
-                prev[savedKey] === savedEntryId ? prev : { ...prev, [savedKey]: savedEntryId },
+                prev[submittedKey] === savedEntryId ? prev : { ...prev, [submittedKey]: savedEntryId },
               );
+            }
+            if (isReplacement) {
+              saveLastPlayerName(submittedNick);
+              setConflictOldName("");
+              setConflictName("");
+              const oldKey = player.name.trim().toLowerCase();
               setGame((g) => ({
                 ...g,
                 here: g.here.map((p) =>
-                  p.name.trim().toLowerCase() === savedKey ? { ...p, entryId: savedEntryId } : p,
+                  p.name.trim().toLowerCase() === oldKey
+                    ? { ...p, name: submittedNick, entryId: savedEntryId ?? p.entryId }
+                    : p,
+                ),
+              }));
+            } else if (savedEntryId) {
+              setGame((g) => ({
+                ...g,
+                here: g.here.map((p) =>
+                  p.name.trim().toLowerCase() === submittedKey ? { ...p, entryId: savedEntryId } : p,
                 ),
               }));
             }
-            savedKeysRef.current.add(`${code}:${player.name.toLowerCase()}`);
+            savedKeysRef.current.add(`${code}:${submittedKey}`);
           } catch (err) {
             if (err instanceof GuessApiError && (err.status === 409 || err.reason === "nickname_refused")) {
               setSaveStatus("conflict");
@@ -4416,25 +4439,31 @@ export default function ChanceGame({
 
   const renameConflictAndSave = useCallback(() => {
     const nextName = cleanDraftName(conflictName);
-    if (!nextName || !conflictOldName || (!isLegacyPack && !isAllowedNicknameChars(conflictName))) return;
+    if (!nextName || !conflictOldName || !groupCode || (!isLegacyPack && !isAllowedNicknameChars(conflictName))) return;
+    if (saveInFlightRef.current) return;
     const taken = new Set(
       [...storedEntries.map((p) => p.name), ...game.link.map((p) => p.name), COIN_NAME, TOGETHER_NAME].map((n) =>
         n.toLowerCase(),
       ),
     );
     const safeName = taken.has(nextName.toLowerCase()) ? uniqueName(nextName, taken) : nextName;
-    saveLastPlayerName(safeName);
-    autoSubmittedRef.current = null;
     setPendingJoinBoard(false);
-    setSaveStatus("idle");
     setSaveError(null);
-    setConflictOldName("");
-    setConflictName("");
-    setGame((g) => ({
-      ...g,
-      here: g.here.map((p) => (p.name === conflictOldName ? { ...p, name: safeName } : p)),
-    }));
-  }, [cleanDraftName, conflictName, conflictOldName, storedEntries, game.link]);
+    void submitFinishedPlayers(groupCode, game.here, {
+      oldName: conflictOldName,
+      newName: safeName,
+    });
+  }, [
+    cleanDraftName,
+    conflictName,
+    conflictOldName,
+    groupCode,
+    isLegacyPack,
+    storedEntries,
+    game.here,
+    game.link,
+    submitFinishedPlayers,
+  ]);
 
   const retrySave = useCallback(() => {
     if (!groupCode || saveInFlightRef.current) return;
@@ -4703,7 +4732,7 @@ export default function ChanceGame({
                       type="button"
                       className={PRIMARY}
                       onClick={start}
-                      disabled={names.length === 0 && !isLegacyPack && nameDraft.trim().length > 0 && !isAllowedNicknameChars(nameDraft)}
+                      disabled={!isLegacyPack && nameDraft.trim().length > 0 && !isAllowedNicknameChars(nameDraft)}
                       data-testid="start-button"
                     >
                       Start
