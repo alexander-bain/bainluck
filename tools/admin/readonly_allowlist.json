@@ -32,14 +32,6 @@
       "description": "Read-only list of unified labeling batches and total counts (#11996, 247: A)."
     },
     {
-      "name": "ranking_label_batch",
-      "path": null,
-      "templates": [
-        "/api/admin/ranking/label/batch/{batch_id}"
-      ],
-      "description": "Read-only single labeling batch detail; confirmed DB read-only via get_db (allowed once by 833, #14083)."
-    },
-    {
       "name": "ranking_label_summary",
       "path": "/api/admin/ranking/label/summary",
       "templates": [],
@@ -114,6 +106,14 @@
       "path": "/api/guess/admin/why-not-card",
       "templates": [],
       "description": "Read-only Daily and Rodeo market eligibility trace without card words, outcomes, prices, or future Daily sets (Call 389, #15676, 830: A)."
+    },
+    {
+      "name": "ranking_label_batch",
+      "path": null,
+      "templates": [
+        "/api/admin/ranking/label/batch/{batch_id}"
+      ],
+      "description": "Read-only single labeling batch detail; confirmed DB read-only via get_db (allowed once by 833, #14083)."
     }
   ]
 }
