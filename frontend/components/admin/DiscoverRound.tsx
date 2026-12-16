@@ -28,14 +28,19 @@ export function DiscoverRow({ open, title, start }: {
   );
 }
 
+type RoundProps = {
+  close: () => void;
+  skips: React.MutableRefObject<Set<number>>;
+};
+
 /** The inbox stays mounted under the dialog, including any unfinished edits. */
-export default function DiscoverRound({ close }: { close: () => void }) {
+export default function DiscoverRound(props: RoundProps) {
   const { mode, accessLevel, secret } = useAdminAuth();
   if (mode !== "account" || accessLevel !== "owner" || !secret) return null;
-  return <Review secret={secret} close={close} />;
+  return <Review {...props} secret={secret} />;
 }
 
-function Review({ secret, close }: { secret: string; close: () => void }) {
+function Review({ secret, close, skips }: RoundProps & { secret: string }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const pending = useRef<AbortController | null>(null);
   const [busy, setBusy] = useState(false);
@@ -82,7 +87,8 @@ function Review({ secret, close }: { secret: string; close: () => void }) {
   function start() {
     void run(async (signal) => {
       const next = await drawRound(secret, signal);
-      setRound(next);
+      // Filter only after the complete draw has passed validation. Keep served ranks.
+      setRound({ ...next, items: next.items.filter(item => !skips.current.has(item.market_id)) });
       setCounts(next);
       setHistory([]);
       setStale([]);
@@ -107,6 +113,7 @@ function Review({ secret, close }: { secret: string; close: () => void }) {
   function skip() {
     if (pending.current || !card) return;
     setError("");
+    skips.current.add(card.market_id);
     setNotice("Skipped");
     setHistory([...history, null]);
   }
