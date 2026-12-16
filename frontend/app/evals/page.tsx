@@ -18,6 +18,7 @@ import TopScreen from "@/components/evals/TopScreen";
 import { BreakagesPicture, Chapter, ChecksPicture, ExamPicture, KindsPicture, OddsExample, ReviewerPicture } from "@/components/evals/Topics";
 import Watchers from "@/components/evals/Watchers";
 import { useForwardRecord } from "@/components/evals/useForwardRecord";
+import { useEvalsSearch } from "@/components/evals/useEvalsSearch";
 import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
 import {
   CONFUSION_COPY,
@@ -110,6 +111,7 @@ export default function EvalsPage() {
   useScrollDepth({ pageType: "evals" });
   useEngagementTime({ pageType: "evals" });
   const forward = useForwardRecord();
+  const searchEvalState = useEvalsSearch();
 
   return (
     <div className="max-w-6xl mx-auto space-y-8 pb-12" data-testid="evals-page">
@@ -117,7 +119,7 @@ export default function EvalsPage() {
 
       <NeedsListSection exam={EXAM} siblingExam={SIBLING_EXAM} board={SCOREBOARD} />
 
-      <LadderSection />
+      <LadderSection searchEvalState={searchEvalState} />
 
       {/* The story, one chapter per step of the stack, in plain words with at
           most a picture each (Alex, Nov 6, 2:04 PM). Every record behind the

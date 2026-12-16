@@ -3176,6 +3176,29 @@ export async function fetchCalibration(): Promise<CalibrationData> {
   return apiFetch<CalibrationData>("/api/calibration");
 }
 
+export interface EvalsSearchSummary {
+  as_of: string;
+  weighted_by: string;
+  practice: {
+    searches: number;
+    graded: number;
+    excluded?: number;
+    total_weight: number;
+    right_first: number;
+    wrong_first: number;
+    unclear: number;
+    nothing_shown: number;
+  };
+  held_back: {
+    searches: number;
+    graded: number;
+  };
+}
+
+export async function fetchEvalsSearch(): Promise<EvalsSearchSummary> {
+  return apiFetch<EvalsSearchSummary>("/api/evals/search");
+}
+
 /** L2-103 Item 2: a real sample of the outcomes inside one calibration bucket,
  *  so a skeptic can click any point and verify what it's made of. */
 export interface CalibrationExample {
