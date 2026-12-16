@@ -264,6 +264,10 @@ async def test_immediate_check_feedback_score_streak_and_owner_results(monkeypat
             assert finished["check_score"] == summary["check_score"]
             assert not {"items", "check_kind", "expected_answer"} & finished.keys()
             assert "check_score" not in await daily_row("tok-helper", "")
+            # This SQLite fixture has no PostgreSQL judgment store.
+            from unittest.mock import AsyncMock
+
+            monkeypatch.setattr("app.services.discover_round.answered_between", AsyncMock(return_value=False))
             impersonation = f"?cu_inbox=1&grader=user:{helper_a.id}"
             assert "check_score" not in await daily_row("tok-owner", impersonation)
             monkeypatch.setenv("ADMIN_TOKEN", "local-fixture")
