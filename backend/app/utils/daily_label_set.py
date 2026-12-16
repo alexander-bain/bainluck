@@ -53,7 +53,11 @@ DEFAULT_DAILY_CLEAN_LIMIT = 2
 
 _DAILY_TZ = ZoneInfo("America/Los_Angeles")
 _DATE_BATCH_RE = re.compile(r"^label-triage-daily-(\d{4}-\d{2}-\d{2})$")
-_PLACEHOLDER_TOKEN_RE = re.compile(r"<[^<>]*>")
+_PLACEHOLDER_TOKEN_RE = re.compile(r"<(?:\s*/?\s*[A-Za-z!]|\s*>)[^<>]*>")
+_HTML_LT_RE = re.compile(r"&lt;|&#0*60;|&#x0*3c;", re.IGNORECASE)
+_HTML_GT_RE = re.compile(r"&gt;|&#0*62;|&#x0*3e;", re.IGNORECASE)
+_NA_SLASH_RE = re.compile(r"(^|[^A-Za-z0-9])n\s*/\s*a(?=$|[^A-Za-z0-9])", re.IGNORECASE)
+_SLASH_SEP_RE = re.compile(r"[\s/]+")
 _FILLER_LO_CHARS: frozenset[str] = frozenset("\u115f\u1160\u3164\uffa0")
 _PLACEHOLDER_WORDS: frozenset[str] = frozenset(
     {
@@ -84,16 +88,29 @@ def _strip_format_and_fillers(text: str) -> str:
     )
 
 
+def _strip_bracket_tokens(text: str) -> str:
+    current = text
+    for _ in range(16):
+        updated = _PLACEHOLDER_TOKEN_RE.sub(" ", current)
+        if updated == current:
+            return updated
+        current = updated
+    return current
+
+
 def is_placeholder_card_text(value: Any) -> bool:
-    """Return True when card text has no usable words by the Call 379 7-step rule."""
+    """Return True when card text has no usable words by the Call 379 shared rule."""
     raw = str(value or "")
-    step1 = _PLACEHOLDER_TOKEN_RE.sub(" ", raw)
+    step1 = _strip_bracket_tokens(raw)
     step2 = _strip_format_and_fillers(step1)
-    step3 = _strip_format_and_fillers(unicodedata.normalize("NFKC", step2))
+    normalized = unicodedata.normalize("NFKC", step2)
+    decoded = _HTML_GT_RE.sub(">", _HTML_LT_RE.sub("<", normalized))
+    step3 = _strip_bracket_tokens(_strip_format_and_fillers(decoded))
     if not any(unicodedata.category(ch)[0] in ("L", "N") for ch in step3):
         return True
+    folded_slashes = _NA_SLASH_RE.sub(r"\1na", step3)
     words: list[str] = []
-    for token in step3.split():
+    for token in _SLASH_SEP_RE.split(folded_slashes):
         cleaned_word = "".join(
             ch for ch in token.lower() if unicodedata.category(ch)[0] in ("L", "N")
         )
