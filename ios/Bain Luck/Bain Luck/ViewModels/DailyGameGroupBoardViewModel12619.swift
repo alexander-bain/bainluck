@@ -18,6 +18,7 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
     @Published private(set) var isSubmitting: Bool = false
     @Published private(set) var submissionError: String?
     @Published private(set) var lastSubmitWasNameRefusal: Bool = false
+    private var lastSubmitHTTPStatusCode: Int?
 
     typealias EntryRenamer = @Sendable (String, Int, String, String) async throws -> DailyGameGroupBoardResponse12619
 
@@ -110,6 +111,7 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         submission: DailyGameGroupEntrySubmission12619
     ) async -> DailyGameGroupBoardResponse12619? {
         lastSubmitWasNameRefusal = false
+        lastSubmitHTTPStatusCode = nil
         guard DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) else {
             submissionError = "That group link looks invalid."
             return nil
@@ -126,10 +128,12 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
             }
             return board
         } catch let APIError.httpError(code, body) {
+            lastSubmitHTTPStatusCode = code
             lastSubmitWasNameRefusal = Self.isNicknameRefusalResponse(statusCode: code, body: body)
             submissionError = Self.readerSafeSubmitError(statusCode: code, body: body)
             return nil
         } catch {
+            lastSubmitHTTPStatusCode = nil
             submissionError = "Could not add your score right now."
             return nil
         }
@@ -217,7 +221,8 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
             )
             return (true, false)
         }
-        if !lastSubmitWasNameRefusal {
+        let rejectedByClientError = lastSubmitHTTPStatusCode.map { (400..<500).contains($0) } ?? false
+        if !lastSubmitWasNameRefusal && !rejectedByClientError {
             store.saveBoardName(cleanedName)
         }
         return (false, lastSubmitWasNameRefusal)
@@ -363,16 +368,14 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
                 return (code, updatedNick, true, false)
             } catch let APIError.httpError(statusCode, body) {
                 lastSubmitWasNameRefusal = Self.isNicknameRefusalResponse(statusCode: statusCode, body: body)
-                submissionError = Self.readerSafeSubmitError(statusCode: statusCode, body: body)
-                if !lastSubmitWasNameRefusal {
-                    store.saveBoardName(cleanedName)
-                    store.markSendNameAskAnswered()
-                }
+                submissionError = Self.readerSafeSubmitError(
+                    statusCode: statusCode,
+                    body: body,
+                    fallback: "Could not update your name right now."
+                )
                 return (code, cleanedName, false, lastSubmitWasNameRefusal)
             } catch {
                 submissionError = "Could not update your name right now."
-                store.saveBoardName(cleanedName)
-                store.markSendNameAskAnswered()
                 return (code, cleanedName, false, false)
             }
         }
@@ -397,25 +400,28 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
     }
 
     private static func isNicknameRefusalResponse(statusCode: Int, body: String?) -> Bool {
-        if statusCode == 409 || statusCode == 422 {
-            return true
-        }
-        guard let data = body?.data(using: .utf8),
+        guard statusCode == 409 || statusCode == 422,
+              let data = body?.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return false
+            return statusCode == 409
         }
-        return (json["reason"] as? String) == "nickname_refused"
+        let reason = json["reason"] as? String
+        return statusCode == 409 || reason == "nickname_refused"
     }
 
     /// Preserves only clean server validation messages (`409` duplicate name / `422` nickname refusal);
-    /// all other server/network failures fall back to a plain reader-safe line.
-    static func readerSafeSubmitError(statusCode: Int, body: String?) -> String {
+    /// all other server/network failures fall back to a plain reader-safe line (`api.ts:readerSafeBoardError`).
+    static func readerSafeSubmitError(
+        statusCode: Int,
+        body: String?,
+        fallback: String = "Could not add your score right now."
+    ) -> String {
         guard isNicknameRefusalResponse(statusCode: statusCode, body: body),
               let data = body?.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let detail = json["detail"] as? String,
               !detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return "Could not add your score right now."
+            return fallback
         }
         return detail
     }

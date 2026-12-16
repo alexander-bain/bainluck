@@ -1408,10 +1408,16 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         let refusedVM = DailyGameGroupBoardViewModel12619(
             submitter: { _, _ in
                 addCalls += 1
-                throw APIError.httpError(statusCode: 422, body: #"{"detail":"Please choose another name."}"#)
+                throw APIError.httpError(
+                    statusCode: 422,
+                    body: #"{"detail":"Please choose another name.","reason":"nickname_refused"}"#
+                )
             },
             renamer: { _, _, _, _ in
-                throw APIError.httpError(statusCode: 422, body: #"{"detail":"Please choose another name."}"#)
+                throw APIError.httpError(
+                    statusCode: 422,
+                    body: #"{"detail":"Please choose another name.","reason":"nickname_refused"}"#
+                )
             }
         )
         let badCharAdd = await refusedVM.addScoreToBoard(
@@ -1437,6 +1443,7 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         )
         XCTAssertFalse(refusedAdd.posted)
         XCTAssertTrue(refusedAdd.blockedByNameError)
+        XCTAssertEqual(refusedVM.submissionError, "Please choose another name.")
         XCTAssertEqual(store.boardName, "Maya")
 
         store.recordSubmitted(groupCode: "grp98765", dayPT: "2026-12-04", nickname: "Maya", entryId: 10, entryKey: "k10")
@@ -1450,7 +1457,64 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         )
         XCTAssertFalse(refusedRename.posted)
         XCTAssertTrue(refusedRename.blockedByNameError)
+        XCTAssertEqual(refusedVM.submissionError, "Please choose another name.")
         XCTAssertEqual(store.boardName, "Maya")
+        XCTAssertFalse(store.hasAnsweredSendNameAsk)
+
+        // 3. Non-name 422 and non-refusal failures show the safe non-name message and save nothing locally.
+        let nonName422VM = DailyGameGroupBoardViewModel12619(
+            submitter: { _, _ in
+                throw APIError.httpError(statusCode: 422, body: #"{"detail":"Invalid answer count."}"#)
+            },
+            renamer: { _, _, _, _ in
+                throw APIError.httpError(statusCode: 422, body: #"{"detail":"Invalid entry key."}"#)
+            }
+        )
+        let nonNameAdd = await nonName422VM.addScoreToBoard(
+            dayPT: "2026-12-04",
+            answers: [0],
+            stepTimes: [5],
+            groupCode: "grp54321",
+            boardName: "Morgan",
+            store: store
+        )
+        XCTAssertFalse(nonNameAdd.posted)
+        XCTAssertFalse(nonNameAdd.blockedByNameError, "Non-name 422 must not flag nickname refusal")
+        XCTAssertEqual(nonName422VM.submissionError, "Could not add your score right now.")
+        XCTAssertEqual(store.boardName, "Maya")
+
+        let nonNameRename = await nonName422VM.commitSendName15642(
+            dayPT: "2026-12-04",
+            answers: [0],
+            stepTimes: [5],
+            incomingGroupCode: "grp98765",
+            rawName: "Morgan",
+            store: store
+        )
+        XCTAssertFalse(nonNameRename.posted)
+        XCTAssertFalse(nonNameRename.blockedByNameError, "Non-name 422 rename must not flag nickname refusal")
+        XCTAssertEqual(nonName422VM.submissionError, "Could not update your name right now.")
+        XCTAssertEqual(store.boardName, "Maya")
+        XCTAssertFalse(store.hasAnsweredSendNameAsk)
+
+        let offlineRenameVM = DailyGameGroupBoardViewModel12619(
+            renamer: { _, _, _, _ in
+                throw APIError.httpError(statusCode: 503, body: nil)
+            }
+        )
+        let offlineRename = await offlineRenameVM.commitSendName15642(
+            dayPT: "2026-12-04",
+            answers: [0],
+            stepTimes: [5],
+            incomingGroupCode: "grp98765",
+            rawName: "Morgan",
+            store: store
+        )
+        XCTAssertFalse(offlineRename.posted)
+        XCTAssertFalse(offlineRename.blockedByNameError)
+        XCTAssertEqual(offlineRenameVM.submissionError, "Could not update your name right now.")
+        XCTAssertEqual(store.boardName, "Maya")
+        XCTAssertFalse(store.hasAnsweredSendNameAsk)
     }
 
     func testEntryIdIdentifiesOwnRowAndDayWinnerAfterNameChange() async throws {
