@@ -3787,3 +3787,119 @@ async def test_call393_rodeo_stalest_first_bound_and_error_isolation_pg(
     assert stats["game_market_priced"] == 1  # KXRD-15 succeeded even though KXRD-20 raised
     assert stats["game_market_stale_over_12h"] == 1  # only raising KXRD-20 remains >12h
     assert stats["terminal"] == "partial"
+
+
+async def test_call393_census_and_pool_exclude_snapshotless_fresh_winner_only_and_other_sources_pg(
+    game_markets_pg_db,
+):
+    from app.models.models import FuturesMarket, FuturesOutcome, GuessRodeoCard
+    from app.tasks import futures_price_refresh as fpr
+
+    now = datetime.now(timezone.utc)
+
+    async def _seed_no_snapshot(
+        *,
+        source: str,
+        external_id: str,
+        outcomes: list[tuple[str, float, timedelta, bool]],
+    ) -> int:
+        market = FuturesMarket(
+            source=source,
+            external_id=external_id,
+            name=f"Call 393 {external_id}",
+            category="championship",
+            status="open",
+            market_tier=None,
+            volume=None,
+            liquidity=None,
+            resolution_date=now + timedelta(days=30),
+        )
+        game_markets_pg_db.add(market)
+        await game_markets_pg_db.flush()
+        first_oid = None
+        for idx, (label, prob, age, is_winner) in enumerate(outcomes):
+            row = FuturesOutcome(
+                market_id=market.id,
+                name=label,
+                external_id=f"{external_id}-{idx}",
+                current_probability=prob,
+                last_updated=now - age,
+                is_winner=is_winner,
+            )
+            game_markets_pg_db.add(row)
+            await game_markets_pg_db.flush()
+            if first_oid is None:
+                first_oid = row.id
+        game_markets_pg_db.add(
+            GuessRodeoCard(
+                market_id=market.id,
+                outcome_id=first_oid,
+                card_kind="single_outcome",
+                formula={},
+                prompt=f"Will {external_id} happen?",
+                topic="Sports",
+                tags={},
+                active=True,
+            )
+        )
+        return market.id
+
+    # (a) Fresh non-winner outcome (30m ago) with NO snapshot rows -> NOT stale > 12h.
+    fresh_no_snap_mid = await _seed_no_snapshot(
+        source="kalshi",
+        external_id="KXFRESHNOSNAP-1",
+        outcomes=[("Yes", 0.55, timedelta(minutes=30), False)],
+    )
+    # (b) Winner-only outcomes on an open parent -> NOT in pool and NOT stale > 12h.
+    winner_only_mid = await _seed_no_snapshot(
+        source="kalshi",
+        external_id="KXWINNERONLY-2",
+        outcomes=[("Winner", 0.99, timedelta(hours=20), True)],
+    )
+    # (c) Unsupported source ('odds_api') -> NOT in pool and NOT stale > 12h.
+    odds_api_mid = await _seed_no_snapshot(
+        source="odds_api",
+        external_id="ODDSAPI-3",
+        outcomes=[("Yes", 0.50, timedelta(hours=20), False)],
+    )
+    # (d) Mixed: winner 10m ago + non-winner priced leg 13h ago -> counts as stale > 12h.
+    stale_non_winner_mid = await _seed_no_snapshot(
+        source="kalshi",
+        external_id="KXMIZEDSTALE-4",
+        outcomes=[
+            ("Settled Winner", 0.99, timedelta(minutes=10), True),
+            ("Live Contender", 0.45, timedelta(hours=13), False),
+        ],
+    )
+    # (e) Polymarket mixed ages: newest non-winner price 30m ago -> NOT stale > 12h.
+    poly_newest_fresh_mid = await _seed_no_snapshot(
+        source="polymarket",
+        external_id="0xpolyfresh",
+        outcomes=[
+            ("Old Leg", 0.25, timedelta(hours=15), False),
+            ("Fresh Leg", 0.65, timedelta(minutes=30), False),
+        ],
+    )
+    await game_markets_pg_db.commit()
+
+    all_ids = [
+        fresh_no_snap_mid,
+        winner_only_mid,
+        odds_api_mid,
+        stale_non_winner_mid,
+        poly_newest_fresh_mid,
+    ]
+    pool_rows = await fpr._scan_game_market_candidates(
+        game_markets_pg_db,
+        market_ids=all_ids,
+        stale_minutes=fpr.GAME_MARKET_REFRESH_MINUTES,
+    )
+    pool_ids = {r["id"] for r in pool_rows}
+    assert winner_only_mid not in pool_ids
+    assert odds_api_mid not in pool_ids
+    assert stale_non_winner_mid in pool_ids
+
+    stale_over_12h = await fpr._count_game_markets_stale_over(
+        game_markets_pg_db, market_ids=all_ids, stale_hours=12
+    )
+    assert stale_over_12h == 1

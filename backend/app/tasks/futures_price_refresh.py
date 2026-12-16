@@ -510,6 +510,9 @@ CATEGORY_PAGE_REFRESH_MINUTES = 120
 #: gives two hourly `:50` passes inside the 6h ceiling and keeps the arm well
 #: below the 12h Rule 6 threshold.
 GAME_MARKET_REFRESH_MINUTES = 180
+# Sub-interval (< 60m) so a failed game-market attempt is retried on the very
+# next hourly beat instead of waiting past the 6-hour ceiling.
+GAME_MARKET_RETRY_MINUTES = 45
 GAME_MARKET_LIMIT = 200
 GAME_MARKET_STALE_REPORT_HOURS = 12
 _PT_TZ = ZoneInfo("America/Los_Angeles")
@@ -1010,8 +1013,10 @@ _SERVED_CANDIDATE_SQL = text(_BY_ID_CANDIDATE_SQL)
 _CATEGORY_PAGE_CANDIDATE_SQL = text(_BY_ID_CANDIDATE_SQL)
 
 #: Call 393 (#15843) — same live & staleness bounds as the other by-id
-#: arms, ordered stalest-first so when ``game_market_limit`` binds, the
-#: oldest-updated active leg is refreshed before fresher game markets.
+#: arms, restricted to Kalshi/Polymarket markets with at least one non-winner
+#: outcome so winner-only settled fields cannot take queue slots, ordered
+#: stalest-first so when ``game_market_limit`` binds, the oldest-updated active
+#: leg is refreshed before fresher game markets.
 _GAME_MARKET_CANDIDATE_SQL = text(
     f"""
     SELECT fm.id, fm.source, fm.external_id, fm.volume,
@@ -1019,7 +1024,15 @@ _GAME_MARKET_CANDIDATE_SQL = text(
            fm.market_metadata->>'{VENUE_SETTLED_KEY}' AS venue_settled_since
       FROM futures_markets fm
      WHERE fm.id = ANY(:market_ids)
+       AND fm.source IN ('kalshi', 'polymarket')
        AND {LIVE_MARKET_SQL}
+       AND EXISTS (
+           SELECT 1
+             FROM futures_outcomes fo_nw
+            WHERE fo_nw.market_id = fm.id
+              AND fo_nw.is_winner IS NOT TRUE
+              AND fo_nw.resolution_source IS DISTINCT FROM 'api_settlement'
+       )
        AND {price_refresh_due_sql("NOW() - make_interval(mins => :stale_minutes)")}
      ORDER BY (
          SELECT MIN(COALESCE(fo_age.last_updated, TIMESTAMP '1970-01-01 00:00:00'))
@@ -1044,14 +1057,33 @@ _GAME_MARKET_CANDIDATE_SQL = text(
 """
 )
 
-#: Call 393 (#15843) Rule 6 — count live game markets still stale past 12h.
+#: Call 393 (#15843) Rule 6 — count live Kalshi/Polymarket game markets whose
+#: newest non-winner price is stale past 12h.
 _GAME_MARKET_STALE_CENSUS_SQL = text(
     f"""
     SELECT COUNT(*)
       FROM futures_markets fm
      WHERE fm.id = ANY(:market_ids)
+       AND fm.source IN ('kalshi', 'polymarket')
        AND {LIVE_MARKET_SQL}
-       AND {price_refresh_due_sql("NOW() - make_interval(hours => :stale_hours)")}
+       AND EXISTS (
+           SELECT 1
+             FROM futures_outcomes fo_p
+            WHERE fo_p.market_id = fm.id
+              AND fo_p.is_winner IS NOT TRUE
+              AND fo_p.resolution_source IS DISTINCT FROM 'api_settlement'
+              AND fo_p.current_probability > 0
+              AND fo_p.current_probability < 1
+       )
+       AND (
+           SELECT MAX(COALESCE(fo_p.last_updated, TIMESTAMP '1970-01-01 00:00:00'))
+             FROM futures_outcomes fo_p
+            WHERE fo_p.market_id = fm.id
+              AND fo_p.is_winner IS NOT TRUE
+              AND fo_p.resolution_source IS DISTINCT FROM 'api_settlement'
+              AND fo_p.current_probability > 0
+              AND fo_p.current_probability < 1
+       ) <= NOW() - make_interval(hours => :stale_hours)
     """
 )
 
@@ -4443,6 +4475,7 @@ async def _refresh_stale_futures_prices(
         attempted_ids: list[int] = []
         priority_attempted_ids: list[int] = []
         game_market_attempted_ids: list[int] = []
+        game_market_succeeded_ids: set[int] = set()
         # #9543: the label arm's attempts take the arm's own 20h marker, never
         # the 45-minute identity one — see `_mark_label_attempted`.
         label_attempted_ids: list[int] = []
@@ -4721,6 +4754,7 @@ async def _refresh_stale_futures_prices(
                                     stats["category_page_priced"] += 1
                                 if market["arm"] == _ARM_GAME_MARKET:
                                     stats["game_market_priced"] += 1
+                                    game_market_succeeded_ids.add(market["id"])
                                 await _clear_if_stamped(session, market, stats)
                                 if market["id"] in book_refused_stamped:
                                     await _clear_book_refused(session, market, stats)
@@ -4917,6 +4951,7 @@ async def _refresh_stale_futures_prices(
                         stats["category_page_priced"] += 1
                     if market["arm"] == _ARM_GAME_MARKET:
                         stats["game_market_priced"] += 1
+                        game_market_succeeded_ids.add(market["id"])
                     await _clear_if_stamped(session, market, stats)
                 else:
                     stats["unpriceable"] += 1
@@ -5031,10 +5066,22 @@ async def _refresh_stale_futures_prices(
             * 60,
         )
         if game_market_attempted_ids:
-            _mark_attempted(
-                game_market_attempted_ids,
-                ttl_seconds=max(1, game_market_refresh_minutes) * 60,
-            )
+            game_market_ok_ids = [
+                mid for mid in game_market_attempted_ids if mid in game_market_succeeded_ids
+            ]
+            game_market_retry_ids = [
+                mid for mid in game_market_attempted_ids if mid not in game_market_succeeded_ids
+            ]
+            if game_market_ok_ids:
+                _mark_attempted(
+                    game_market_ok_ids,
+                    ttl_seconds=max(1, game_market_refresh_minutes) * 60,
+                )
+            if game_market_retry_ids:
+                _mark_attempted(
+                    game_market_retry_ids,
+                    ttl_seconds=max(1, GAME_MARKET_RETRY_MINUTES) * 60,
+                )
         _mark_label_attempted(label_attempted_ids)
 
         stats["game_market_not_served_ids"] = sorted(game_not_served_ids)
@@ -5113,5 +5160,9 @@ def _terminal(stats: dict) -> str:
     # its old meaning. The states that DO permit green are enumerated in
     # `feed_served_markets.SERVED_GREEN_STATES`, not re-listed here.
     if not stats.get("served_signal_ok", True):
+        return "partial"
+    if (stats.get("game_market_candidates") or 0) > 0 and (
+        stats.get("game_market_priced") or 0
+    ) == 0:
         return "partial"
     return "complete"

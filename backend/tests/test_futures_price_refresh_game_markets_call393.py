@@ -20,7 +20,7 @@ import pytest
 
 from app.tasks import futures_price_refresh as fpr
 from app.utils.feed_served_markets import SERVED_FRESH, ServedSignal
-from tests.test_futures_price_refresh import _RunHarness
+from tests.test_futures_price_refresh import _RunHarness, _brazil_class_row
 
 
 def _poly_game_row(mid: int, *, external_id: str | None = None, poly_eid: str | None = None):
@@ -59,6 +59,7 @@ class _GameMarketHarness(_RunHarness):
         class_rows=(),
         stale_over_12h=0,
         today_pt=date(2025, 1, 15),
+        attempt_skips_fn=None,
     ):
         signal = ServedSignal(
             state=SERVED_FRESH if served_ids else "empty",
@@ -72,6 +73,7 @@ class _GameMarketHarness(_RunHarness):
         self.rodeo_rows = list(rodeo_rows)
         self.stale_over_12h = stale_over_12h
         self.today_pt = today_pt
+        self.attempt_skips_fn = attempt_skips_fn
         self.game_scan_params: list[dict] = []
         self.marks: dict[tuple[int, ...], int] = {}
         self.kalshi_prices_by_ticker: dict[str, object] = {}
@@ -80,6 +82,11 @@ class _GameMarketHarness(_RunHarness):
         self.poly_raw_by_eid: dict[str, object] = {}
         self.poly_batch_raises: dict[tuple[str, ...], Exception] = {}
         self.threshold_rows: list[tuple] = []
+
+    def _attempt_skips(self, ids):
+        if self.attempt_skips_fn is not None:
+            return self.attempt_skips_fn(ids)
+        return super()._attempt_skips(ids)
 
     def _mark(self, ids, ttl_seconds):
         self.marks[tuple(ids)] = ttl_seconds
@@ -108,7 +115,13 @@ class _GameMarketHarness(_RunHarness):
                 return _RunHarness._Result(self.outer.threshold_rows)
             if "SELECT id, external_id FROM futures_outcomes" in sql:
                 return _RunHarness._Result(
-                    [(11, "0xabc"), (12, "KXGOOD-2-YES"), (13, "KXOK-3-YES")]
+                    [
+                        (11, "0xabc"),
+                        (12, "KXGOOD-2-YES"),
+                        (13, "KXOK-3-YES"),
+                        (14, "KXOK-9102-YES"),
+                        (15, "KXRETRY-9101-YES"),
+                    ]
                 )
             return await super().execute(statement, params)
 
@@ -482,3 +495,114 @@ class TestCall393ArmBehaviour:
         assert stats["game_market_priced"] == 1
         assert any("9001" in rec.message for rec in caplog.records)
         assert any("9002" in rec.message for rec in caplog.records)
+
+    @pytest.mark.asyncio
+    async def test_zero_game_market_priced_with_candidates_is_partial_even_when_other_arm_writes(
+        self, monkeypatch
+    ):
+        from app.utils.task_verdict import PARTIAL, verdict_for
+
+        game_row = _kalshi_game_row(9051, ticker="KXGMMISS-9051")
+        harness = _GameMarketHarness(
+            game_rows=[game_row],
+            rodeo_rows=[(9051, {})],
+            class_rows=_brazil_class_row(),
+        )
+        # Game market has no served price (`None`), zero errors, while class arm writes.
+        harness.kalshi_prices_by_ticker["KXGMMISS-9051"] = None
+
+        stats = await harness.run(
+            monkeypatch, kalshi_budget=0, polymarket_budget=5, threshold_label_per_run=0
+        )
+        assert stats["snapshots_written"] >= 1
+        assert stats["errors"] == []
+        assert stats["game_market_candidates"] == 1
+        assert stats["game_market_priced"] == 0
+        assert stats["terminal"] == "partial"
+        verdict = verdict_for("futures_price_refresh", stats)
+        assert verdict.verdict == PARTIAL
+        assert not verdict.is_green
+
+    @pytest.mark.asyncio
+    async def test_failed_game_market_uses_short_retry_marker_and_is_priced_within_six_hours(
+        self, monkeypatch
+    ):
+        assert 1 <= fpr.GAME_MARKET_RETRY_MINUTES <= 60
+        assert fpr.GAME_MARKET_RETRY_MINUTES < fpr.GAME_MARKET_REFRESH_MINUTES
+
+        failing = _kalshi_game_row(9101, ticker="KXRETRY-9101")
+        healthy = _kalshi_game_row(9102, ticker="KXOK-9102")
+        clock_s = [4 * 3600]  # Start at 4h after previous price (due > 3h)
+        marker_expires_at: dict[int, int] = {}
+
+        def _fake_load_skips(ids):
+            return {mid for mid in ids if marker_expires_at.get(mid, -1) > clock_s[0]}
+
+        def _fake_mark(ids, ttl_seconds):
+            for mid in ids:
+                marker_expires_at[mid] = clock_s[0] + ttl_seconds
+
+        # Run 1 (t = 4h): failing market raises, healthy market prices.
+        h1 = _GameMarketHarness(
+            game_rows=[failing, healthy],
+            rodeo_rows=[(9101, {}), (9102, {})],
+            attempt_skips_fn=_fake_load_skips,
+        )
+        h1._mark = _fake_mark
+        h1.kalshi_errors_by_ticker["KXRETRY-9101"] = RuntimeError("transient 503")
+        h1.kalshi_prices_by_ticker["KXOK-9102"] = [
+            {
+                "external_id": "KXOK-9102-YES",
+                "probability": 0.55,
+                "yes_bid": 0.54,
+                "yes_ask": 0.56,
+                "last_price": 0.55,
+                "volume": 20.0,
+            }
+        ]
+        stats1 = await h1.run(
+            monkeypatch, kalshi_budget=0, polymarket_budget=0, threshold_label_per_run=0
+        )
+        assert stats1["game_market_attempted"] == 2
+        assert stats1["game_market_priced"] == 1
+        assert marker_expires_at[9101] == 4 * 3600 + fpr.GAME_MARKET_RETRY_MINUTES * 60
+        assert marker_expires_at[9102] == 4 * 3600 + fpr.GAME_MARKET_REFRESH_MINUTES * 60
+
+        # Run 2 (t = 5h, still inside 6h ceiling): failing market's short marker
+        # has expired so it is re-attempted and priced; healthy 3h marker stays skipped.
+        clock_s[0] = 5 * 3600
+        h2 = _GameMarketHarness(
+            game_rows=[failing, healthy],
+            rodeo_rows=[(9101, {}), (9102, {})],
+            attempt_skips_fn=_fake_load_skips,
+        )
+        h2._mark = _fake_mark
+        h2.kalshi_prices_by_ticker["KXRETRY-9101"] = [
+            {
+                "external_id": "KXRETRY-9101-YES",
+                "probability": 0.48,
+                "yes_bid": 0.47,
+                "yes_ask": 0.49,
+                "last_price": 0.48,
+                "volume": 20.0,
+            }
+        ]
+        stats2 = await h2.run(
+            monkeypatch, kalshi_budget=0, polymarket_budget=0, threshold_label_per_run=0
+        )
+        assert clock_s[0] < 6 * 3600
+        assert h2.game_scan_params[0]["stale_minutes"] == fpr.GAME_MARKET_REFRESH_MINUTES
+        assert stats2["game_market_candidates"] == 1
+        assert stats2["game_market_attempted"] == 1
+        assert stats2["game_market_priced"] == 1
+        assert marker_expires_at[9101] == 5 * 3600 + fpr.GAME_MARKET_REFRESH_MINUTES * 60
+        assert stats2["terminal"] == "complete"
+
+    def test_sql_restricts_pool_to_kalshi_polymarket_and_non_winner_outcomes(self):
+        cand_sql = str(fpr._GAME_MARKET_CANDIDATE_SQL)
+        census_sql = str(fpr._GAME_MARKET_STALE_CENSUS_SQL)
+        assert "fm.source IN ('kalshi', 'polymarket')" in cand_sql
+        assert "fm.source IN ('kalshi', 'polymarket')" in census_sql
+        assert "fo_nw.is_winner IS NOT TRUE" in cand_sql
+        assert "futures_odds_snapshots" not in census_sql
+        assert "MAX(COALESCE(fo_p.last_updated" in census_sql
