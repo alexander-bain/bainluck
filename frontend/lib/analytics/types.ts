@@ -1121,6 +1121,14 @@ export interface AnalyticsEventMap {
   guess_rodeo_start_over: GuessRodeoStartOverParams;
   guess_showdown_start: GuessShowdownStartParams;
   guess_showdown_finish: GuessShowdownFinishParams;
+  // Shared event landing -> Daily game bridge (#14563)
+  shared_landing_daily_tap: SharedLandingDailyTapParams;
+}
+
+export interface SharedLandingDailyTapParams {
+  event_id?: number;
+  from_page: 'shared_event';
+  to_page: '/guess/start';
 }
 
 export interface GuessStartDoorTapParams {

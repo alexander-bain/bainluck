@@ -344,6 +344,18 @@ async def test_every_grading_post_endpoint_persists_to_real_database(
                 ] == ["fun", "fine", None]
 
                 # 5. /grade/game-nuggets -> POST /api/admin/ranking/game-nuggets/grades
+                from app.routes import events as events_route
+
+                async def _fake_event_nuggets(eid: int, *_a, **_kw):
+                    return {
+                        "event_id": eid,
+                        "nuggets": [
+                            {"id": "nug-1", "position": 1, "probability": 0.61, "text": "Synthetic nugget 1"},
+                            {"id": "nug-2", "position": 2, "probability": 0.39, "text": "Synthetic nugget 2"},
+                        ],
+                    }
+
+                monkeypatch.setattr(events_route, "build_event_nuggets", _fake_event_nuggets)
                 nugget_slate = eval_route._game_nugget_slate_id(None, now)
                 for pos, n_grade in enumerate(("yes", "no"), start=1):
                     r = await client.post(

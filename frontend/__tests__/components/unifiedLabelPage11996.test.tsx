@@ -125,6 +125,26 @@ describe("#11996 (506: A) unified phone-first labeling page", () => {
     }
   });
 
+  test("one fun grade covers two full titles side by side with their class", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(UnifiedLabelCard, {
+        kind: "compare_pair",
+        prompt: "Would these be fun together?",
+        card: {
+          layout: "fun_pair",
+          context_line: "Rivals",
+          card_a: { label: "A", title: "Blue orchard", preview_rows: [{ label: "Ignore", percent: 12 }] },
+          card_b: { label: "B", title: "Gold orchard" },
+          what_to_check: [],
+        },
+      }),
+    );
+    for (const text of ["grid-cols-2", "Blue orchard", "Gold orchard", "Rivals"]) {
+      expect(html).toContain(text);
+    }
+    expect(html).not.toMatch(/Compare A vs B|Ignore|%/);
+  });
+
   test("UnifiedLabelCard renders all three question kinds as real phone reader cards without internal notes", () => {
     const claimHtml = renderToStaticMarkup(
       React.createElement(UnifiedLabelCard, {

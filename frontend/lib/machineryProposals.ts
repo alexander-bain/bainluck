@@ -37,14 +37,33 @@ export type MachineryProposalSubmitHandler = (
   payload: MachineryProposalSubmitPayload
 ) => Promise<void> | void;
 
+export interface KitPreviewSection {
+  id?: string;
+  variant?: string;
+  common_headline?: string;
+  stat_caption?: string;
+}
+
+export interface KitPreviewPage {
+  slug: string;
+  title?: string;
+  kicker?: string;
+  caption?: string;
+  covered_market_ids?: number[];
+  market_count?: number;
+  section_count?: number;
+  sections?: KitPreviewSection[];
+}
+
 export interface ExtractedProposedGrouping {
   grouping_id: string;
   slug: string;
   title: string;
   member_ids: number[];
   member_names: string[];
-  contract: FeedRoundupContract;
+  contract: FeedRoundupContract | null;
   items: FeedItem[];
+  kit_preview?: KitPreviewPage | null;
 }
 
 export function isProposedMachineryGrouping(
@@ -113,6 +132,43 @@ export function extractProposedGroupingsFromFeed(
       member_names: memberNames,
       contract,
       items: Array.isArray(bundle.items) ? bundle.items : [],
+      kit_preview: null,
+    });
+  }
+  return out;
+}
+
+export function extractKitPreviewProposals(
+  pages: KitPreviewPage[] | null | undefined
+): ExtractedProposedGrouping[] {
+  if (!Array.isArray(pages)) return [];
+  const out: ExtractedProposedGrouping[] = [];
+  const seen = new Set<string>();
+  for (const page of pages) {
+    if (!page || typeof page.slug !== "string") continue;
+    const slug = page.slug.trim();
+    if (!slug) continue;
+    const groupingId = `${MACHINERY_PROPOSAL_PREFIX}${slug}`;
+    if (seen.has(groupingId)) continue;
+    seen.add(groupingId);
+    const title = (page.title || slug).trim();
+    const memberIds = Array.isArray(page.covered_market_ids)
+      ? page.covered_market_ids.filter((id): id is number => typeof id === "number")
+      : [];
+    const memberNames = Array.isArray(page.sections)
+      ? page.sections
+          .map((s) => (s?.common_headline || "").trim())
+          .filter(Boolean)
+      : [];
+    out.push({
+      grouping_id: groupingId,
+      slug,
+      title,
+      member_ids: memberIds,
+      member_names: memberNames,
+      contract: null,
+      items: [],
+      kit_preview: page,
     });
   }
   return out;

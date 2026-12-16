@@ -136,6 +136,7 @@ const EVENT_NAME_REGISTRY: Record<AnalyticsEventName, true> = {
   guess_rodeo_start_over: true,
   guess_showdown_start: true,
   guess_showdown_finish: true,
+  shared_landing_daily_tap: true,
 };
 
 /**

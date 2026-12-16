@@ -167,6 +167,7 @@ def _build_ranking_grades_sqlite_engine():
                     item_key VARCHAR(120) NOT NULL,
                     grade VARCHAR(16) NOT NULL,
                     note VARCHAR(300),
+                    served_card_json JSON,
                     graded_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
                     CONSTRAINT ck_ranking_grades_grade CHECK (
                         grade IN ('shareable', 'interesting', 'neither')

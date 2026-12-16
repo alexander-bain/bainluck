@@ -554,7 +554,7 @@ export function ShowdownSharedResult({
               {refreshing ? "Refreshing..." : "Refresh results"}
             </button>
             {refreshError && (
-              <p role="status" className="text-sm font-semibold text-accent-danger" data-testid="showdown-check-error">
+              <p role="status" className="text-sm font-semibold text-accent-danger break-words [overflow-wrap:anywhere]" data-testid="showdown-check-error">
                 {refreshError}
               </p>
             )}

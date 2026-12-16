@@ -19,11 +19,12 @@ jest.mock("next/link", () => ({
 jest.mock("@/lib/api", () => ({
   ...jest.requireActual("@/lib/api"),
   fetchCalibration: jest.fn(),
+  fetchEvalsGroupings: jest.fn(),
 }));
 
 import EvalsPage from "@/app/evals/page";
 import NeedsListSection from "@/components/evals/NeedsListSection";
-import { fetchCalibration } from "@/lib/api";
+import { fetchCalibration, fetchEvalsGroupings } from "@/lib/api";
 import { calibrationFixture } from "@/lib/evals/fixtures/calibration";
 import { scanEvalsDom } from "@/lib/evals/scanEvalsDom";
 import { CARD_QUALITY_14_NIGHTS } from "@/lib/evals/cardQuality";
@@ -34,6 +35,7 @@ import { SPEED_LOG_SAMPLE } from "@/lib/evals/speed";
 import { loadExam } from "@/lib/evals/twinExam";
 
 const fetchCalibrationMock = fetchCalibration as jest.Mock;
+const fetchEvalsGroupingsMock = fetchEvalsGroupings as jest.Mock;
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -57,6 +59,14 @@ describe("/evals eight needs list (#14083)", () => {
   beforeEach(() => {
     fetchCalibrationMock.mockReset();
     fetchCalibrationMock.mockResolvedValue(calibrationFixture());
+    fetchEvalsGroupingsMock.mockReset();
+    fetchEvalsGroupingsMock.mockResolvedValue({
+      as_of: "2024-06-16T08:00:00Z",
+      total: 42,
+      keep: 18,
+      kill: 24,
+      keep_rate: 18 / 42,
+    });
   });
 
   afterEach(async () => {
@@ -173,5 +183,44 @@ describe("/evals eight needs list (#14083)", () => {
     expect(matching?.textContent).toContain("not measured yet");
     expect(groupings?.querySelectorAll("[data-evals-figure]")).toHaveLength(0);
     expect(matching?.querySelectorAll("[data-evals-figure]")).toHaveLength(0);
+  });
+
+  it("renders live owner Keep/Kill totals when ready and 'not available' when unavailable", async () => {
+    const readyPage = await mount(
+      <NeedsListSection
+        exam={null}
+        siblingExam={null}
+        board={null}
+        groupingsState={{
+          status: "ready",
+          data: {
+            as_of: "2024-06-16T08:00:00Z",
+            total: 42,
+            keep: 18,
+            kill: 24,
+            keep_rate: 18 / 42,
+          },
+        }}
+      />,
+    );
+    const readyRow = readyPage.querySelector('[data-evals-need="grouping-creativity"]');
+    expect(readyRow?.textContent).toContain("18 kept of 42 proposed groupings (43%)");
+    expect(readyRow?.querySelector('[data-truth-chip][data-truth="live"]')).not.toBeNull();
+    expect(scanEvalsDom(readyPage).bareNumbers).toEqual([]);
+
+    await act(async () => root?.unmount());
+    host?.remove();
+
+    const unavailPage = await mount(
+      <NeedsListSection
+        exam={null}
+        siblingExam={null}
+        board={null}
+        groupingsState={{ status: "unavailable" }}
+      />,
+    );
+    const unavailRow = unavailPage.querySelector('[data-evals-need="grouping-creativity"]');
+    expect(unavailRow?.textContent).toContain("not available");
+    expect(unavailRow?.querySelectorAll("[data-evals-figure]")).toHaveLength(0);
   });
 });

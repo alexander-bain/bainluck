@@ -32,11 +32,18 @@ export function withSavedGroupBoardEntry(
   return Object.fromEntries(next);
 }
 
+export interface RefusedBoardName {
+  groupCode: string;
+  name: string;
+  error?: string;
+}
+
 export interface SavedGame {
   packId: string;
   groupCode?: string | null;
   joinedGroups?: string[];
   groupEntries?: Record<string, SavedGroupBoardEntry>;
+  refusedBoardName?: RefusedBoardName | null;
   boardNickname?: string | null;
   boardEntryId?: number | null;
   boardEntryKey?: string | null;
@@ -207,6 +214,19 @@ export function saveLastPlayerName(name: string): void {
     window.localStorage.setItem(PLAYER_NAME_SLOT, trimmed);
   } catch {
     // Storage is a convenience. A phone that refuses it still plays.
+  }
+}
+
+export function clearLastPlayerNameIfMatches(name: string): void {
+  const target = name.trim().toLowerCase();
+  if (!target) return;
+  try {
+    const current = window.localStorage.getItem(PLAYER_NAME_SLOT);
+    if (current && current.trim().toLowerCase() === target) {
+      window.localStorage.removeItem(PLAYER_NAME_SLOT);
+    }
+  } catch {
+    // Storage is a convenience.
   }
 }
 
@@ -479,11 +499,30 @@ export function loadGame(pack: GamePack): SavedGame | null {
       raw.linkSenderEntryId > 0
         ? raw.linkSenderEntryId
         : null;
+    const rawRefused =
+      raw.refusedBoardName && typeof raw.refusedBoardName === "object"
+        ? (raw.refusedBoardName as Record<string, unknown>)
+        : null;
+    const refusedBoardName: RefusedBoardName | null =
+      rawRefused &&
+      typeof rawRefused.groupCode === "string" &&
+      rawRefused.groupCode.trim() &&
+      typeof rawRefused.name === "string" &&
+      rawRefused.name.trim()
+        ? {
+            groupCode: rawRefused.groupCode.trim(),
+            name: rawRefused.name.trim().slice(0, 12),
+            ...(typeof rawRefused.error === "string" && rawRefused.error.trim()
+              ? { error: rawRefused.error.trim() }
+              : {}),
+          }
+        : null;
     return {
       packId: pack.id,
       groupCode,
       joinedGroups,
       ...(Object.keys(groupEntries).length > 0 ? { groupEntries } : {}),
+      ...(refusedBoardName ? { refusedBoardName } : {}),
       boardNickname,
       boardEntryId,
       boardEntryKey,
