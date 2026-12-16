@@ -146,3 +146,24 @@ async def test_evals_groupings_returns_503_when_no_judgments():
     finally:
         app.dependency_overrides.clear()
         evals_route._clear_evals_groupings_cache()
+
+
+@pytest.mark.asyncio
+async def test_evals_groupings_returns_503_on_db_error():
+    evals_route._clear_evals_groupings_cache()
+
+    class _FailingDB:
+        async def execute(self, *_args, **_kwargs):
+            raise RuntimeError("synthetic db failure")
+
+    async def _override_db():
+        yield _FailingDB()
+
+    app.dependency_overrides[get_db] = _override_db
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            res = await client.get("/api/evals/groupings")
+        assert res.status_code == 503
+    finally:
+        app.dependency_overrides.clear()
+        evals_route._clear_evals_groupings_cache()
