@@ -1622,6 +1622,21 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
           line by default, fixed 0–100 axis, no smoothing. */}
       {/* #7547: only when there is no held chart. A failed rung over a chart
           that did arrive says so inside that card, next to its chips. */}
+      {/* #14341: hold the Probability Trend card slot while initial /history
+          loads so the settled chart does not shift outcomes & related-by-tag down. */}
+      {historyLoading && !historyError && !trendCardShown && !trendEmptyShown && (
+        <div
+          data-testid="futures-trend-loading"
+          aria-busy="true"
+          className="bg-surface-card rounded-card shadow-card p-6 min-h-[387px]"
+        >
+          <h2 className="text-title-3 font-semibold text-text-primary flex items-center gap-2 mb-4">
+            <span>📈</span>
+            Probability Trend
+          </h2>
+          <div className="h-[290px] w-full animate-pulse rounded-lg bg-surface-elevated" />
+        </div>
+      )}
       {historyError && !historyTimedOut && !historyLoading && !trendCardShown && !trendEmptyShown && (
         <div className="bg-surface-card rounded-card shadow-card p-6">
           <h2 className="text-title-3 font-semibold text-text-primary flex items-center gap-2 mb-4">
