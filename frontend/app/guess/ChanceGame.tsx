@@ -2136,6 +2136,10 @@ export default function ChanceGame({
   const [sendNamePromptOpen, setSendNamePromptOpen] = useState(false);
   const [sendNameDraft, setSendNameDraft] = useState("");
   const [sendNameError, setSendNameError] = useState<string | null>(null);
+  const [sendNameBusyHint, setSendNameBusyHint] = useState(false);
+  useEffect(() => {
+    if (!renameBusy || !sendNamePromptOpen) setSendNameBusyHint(false);
+  }, [renameBusy, sendNamePromptOpen]);
   const [publicBoard, setPublicBoard] = useState<PublicBoardResponse | null>(null);
   const [publicBoardLoading, setPublicBoardLoading] = useState(false);
   const [publicBoardError, setPublicBoardError] = useState<string | null>(null);
@@ -3074,7 +3078,7 @@ export default function ChanceGame({
 
   const addName = useCallback(() => {
     const clean = cleanDraftName(nameDraft);
-    if (!clean || names.length >= MAX_HERE) return;
+    if (!clean || (!isLegacyPack && !isAllowedNicknameChars(nameDraft)) || names.length >= MAX_HERE) return;
     const taken = new Set(
       [...names, ...storedEntries.map((p) => p.name), ...game.link.map((p) => p.name), COIN_NAME, TOGETHER_NAME].map((n) => n.toLowerCase()),
     );
@@ -3087,7 +3091,7 @@ export default function ChanceGame({
         : [...all, nextName],
     );
     setNameDraft("");
-  }, [cleanDraftName, nameDraft, names, storedEntries, game.link]);
+  }, [cleanDraftName, isLegacyPack, nameDraft, names, storedEntries, game.link]);
 
   const firstNameSuggestion = useMemo(() => {
     if (!auth?.isAuthenticated || !auth.user?.displayName || names.length >= MAX_HERE) {
@@ -5803,6 +5807,10 @@ export default function ChanceGame({
             }}
             renderNameAsk={({ shareWith }) => {
               const submitSendName = async () => {
+                if (renameBusy) {
+                  setSendNameBusyHint(true);
+                  return;
+                }
                 const nextName = cleanDraftName(sendNameDraft);
                 if (!nextName || nextName.toLowerCase() === "you" || (!isLegacyPack && !isAllowedNicknameChars(sendNameDraft))) {
                   setSendNameError("Letters, numbers, spaces, periods, apostrophes, and hyphens only.");
@@ -5849,6 +5857,7 @@ export default function ChanceGame({
                     maxLength={12}
                     autoComplete="given-name"
                     aria-label="Your name"
+                    aria-busy={renameBusy || undefined}
                     placeholder="Your name"
                     data-testid="send-name-input"
                     className="mt-2 min-h-[44px] w-full rounded-2xl border-2 border-surface-border bg-surface-card px-3 text-sm font-bold text-text-primary placeholder:text-text-muted"
@@ -5856,6 +5865,11 @@ export default function ChanceGame({
                   {(sendNameDraft.trim().length > 0 && !isAllowedNicknameChars(sendNameDraft)) || sendNameError ? (
                     <p className="mt-1 text-xs font-semibold text-accent-danger" role="alert" data-testid="send-name-error">
                       {sendNameError ?? "Letters, numbers, spaces, periods, apostrophes, and hyphens only."}
+                    </p>
+                  ) : null}
+                  {renameBusy && sendNameBusyHint ? (
+                    <p className="mt-1 text-xs font-semibold text-text-secondary" role="status" data-testid="send-name-busy">
+                      Saving…
                     </p>
                   ) : null}
                   <div className="mt-2 flex gap-2">
@@ -5871,7 +5885,7 @@ export default function ChanceGame({
                       onClick={() => void submitSendName()}
                       className="min-h-[44px] flex-1 rounded-2xl bg-text-primary px-4 text-sm font-black text-surface-deep disabled:opacity-40"
                     >
-                      Save and send
+                      {renameBusy ? "Saving…" : "Save and send"}
                     </button>
                     <button
                       type="button"
