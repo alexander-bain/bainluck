@@ -1948,11 +1948,12 @@ _QUALIFIED_LIMITER_RE = re.compile(
     r"\b(?:"
     r"(?:not|cannot|can't|won't|didn't|doesn't|isn't|aren't|wasn't|weren't|hasn't|haven't|hadn't)\s+"
     r"(?:at\s+least\s+|more\s+than\s+|less\s+than\s+|under\s+|over\s+|above\s+|below\s+|the\s+)?"
-    r"(?:[a-z]+\s+)?"
+    r"(?:(?!(?:every|only)\b)[a-z]+\s+)?"
     r"(?:\d[\d,]*|first|second|third|fourth|fifth|last|record|most|least|best|highest|lowest|single|once|twice|"
     r"title|titles|final|finals|cup|award|medal|prize|trophy)"
     r"|(?:not|cannot|can't|won't|didn't|doesn't|isn't|aren't|wasn't|weren't|hasn't|haven't|hadn't)\s+"
-    r"(?:ever\s+)?(?:win|won|lose|lost|beat|beats|defeat|defeated|qualify|qualified|finish|finished|break|broken|sweep|swept)"
+    r"(?:ever\s+)?(?:win|won|lose|lost|beat|beats|defeat|defeated|qualify|qualified|finish|finished|break|broken|sweep|swept|"
+    r"take|took|edge|edged|triumph|triumphed|lift|lifted|capture|captured|claim|claimed|fall|fell)"
     r"|(?:only|every)\s+(?:at\s+least\s+|the\s+)?"
     r"(?:\d[\d,]*|two|three|four|five|six|seven|eight|nine|ten|first|second|third|fourth|fifth|last|record|"
     r"title|titles|game|games|match|matches|season|seasons|year|years|race|races|round|rounds|vote|votes|medal|medals|trophy|trophies|award|awards|meeting|time|contest|championship)"
@@ -1961,7 +1962,30 @@ _QUALIFIED_LIMITER_RE = re.compile(
     re.IGNORECASE,
 )
 _RESULT_CLAIM_VERBS: frozenset[str] = frozenset(
-    {"won", "lost", "beat", "beats", "defeated", "clinched", "swept", "eliminated"}
+    {
+        "won",
+        "lost",
+        "beat",
+        "beats",
+        "defeated",
+        "clinched",
+        "swept",
+        "eliminated",
+        "took",
+        "edged",
+        "triumphed",
+        "lifted",
+        "captured",
+        "claimed",
+        "seized",
+        "fell",
+    }
+)
+_COMPLETED_OUTCOME_CLAIM_RE = re.compile(
+    r"\b(?:went\s+to|(?:are|were|is|already)\s+champions?|"
+    r"(?:took|won|lost|lifted|captured|claimed|seized|swept|clinched|edged)\s+"
+    r"(?:the\s+)?(?:[\w'’-]+\s+){0,3}(?:final|finals|cup|title|trophy|crown|championship|series))\b",
+    re.IGNORECASE,
 )
 _SENTENCE_LEAD_ENTITY_PREDICATE_RE = re.compile(
     r"^\s*([A-Z][A-Za-z'’-]{2,})(?:'s|’s)?(?:\s+(?:(?:leads?|wins?|won|loses?|lost|beats?|defeated|"
@@ -2327,6 +2351,11 @@ def _clause_grounding_gaps(
             _add_gap(w)
         if w in _RESULT_CLAIM_VERBS and not _token_in_corpus(w, corpus_tokens, entity_tokens):
             _add_gap(w)
+    if _COMPLETED_OUTCOME_CLAIM_RE.search(src):
+        if re.search(r"\bwent\s+to\b", src, re.I) and not _token_in_corpus("went", corpus_tokens, entity_tokens):
+            _add_gap("went")
+        if re.search(r"\bchampions?\b", src, re.I) and not _token_in_corpus("champions", corpus_tokens, entity_tokens):
+            _add_gap("champions")
     for lim_m in _QUALIFIED_LIMITER_RE.finditer(src):
         phrase_toks = [t.casefold() for t in re.findall(r"[A-Za-z]+", lim_m.group(0))]
         lead_tok = phrase_toks[0] if phrase_toks else ""
@@ -2491,15 +2520,17 @@ def _check_ancillary_fact_grounding(
         for line in _context_lines(template):
             for clause_str in _split_grounding_clauses(line):
                 if re.search(
-                    r"\blast\s+(?:won|lost|beat|beats|defeated|clinched|swept|eliminated)\b",
+                    r"\blast\s+(?:" + "|".join(sorted(_RESULT_CLAIM_VERBS)) + r")\b",
                     clause_str,
                     re.I,
                 ):
                     continue
                 clause_tokens = {t.casefold() for t in re.findall(r"[A-Za-z]+", clause_str)}
-                if clause_tokens & _RESULT_CLAIM_VERBS:
+                outcome_claim_m = _COMPLETED_OUTCOME_CLAIM_RE.search(clause_str)
+                if (clause_tokens & _RESULT_CLAIM_VERBS) or outcome_claim_m:
                     c_years = set(_HISTORICAL_YEAR_RE.findall(clause_str))
-                    same_target = len(clause_tokens & m_entities) >= 2
+                    entity_hits = len(clause_tokens & m_entities)
+                    same_target = entity_hits >= (1 if outcome_claim_m else 2)
                     target_year_claim = (not c_years) or (
                         m_year_m is not None and m_year_m.group(0) in c_years
                     )

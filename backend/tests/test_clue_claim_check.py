@@ -192,12 +192,19 @@ def test_reviewer2_team_name_contradiction_result_and_ordinary_limiters():
     for bad_context in (
         "Milo Rovers fans expect a full Pinecrest Field.",
         "Kestrel leads the Rovers ahead of finals.",
-        # 2. Contradictory result against market facts must refuse.
+        # 2. Contradictory result against market facts must refuse (including synonyms).
         "The Rovers won the 2024 final.",
-        # 3. Completed outcome assertion on open target must refuse.
+        "The Rovers took the 2024 final.",
+        "The Rovers edged the Hawks in the 2024 final.",
+        "The Rovers triumphed in the 2024 final.",
+        "The Rovers captured the 2024 final.",
+        "The Rovers fell in the 2024 semi-finals.",
+        # 3. Completed outcome assertion on open target must refuse (listed verbs & phrased outcomes).
         "The Rovers won the 2026 Harbor Shield on December 20, 2025.",
+        "The Rovers lifted the 2026 Harbor Shield on December 20, 2025.",
+        "The Rovers are already champions.",
+        "The 2026 Harbor Shield title went to the Rovers.",
     ):
-        reasons: list[str] = []
         ok, reasons = _validate_context(
             detail_team,
             bad_context,
@@ -212,6 +219,7 @@ def test_reviewer2_team_name_contradiction_result_and_ordinary_limiters():
     for ok_context in (
         "It can't go to a replay: one game decides it.",
         "Not every bid clears committee review.",
+        "Not every final needs extra time.",
         "Second chances carry this format forward.",
         "Only one team emerges each fall.",
     ):
