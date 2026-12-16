@@ -63,6 +63,17 @@ def _make_candidates() -> list[dict]:
         },
         {
             "draw_index": 5,
+            "item_key": "secret-key-p5",
+            "group": "zero_result_single",
+            "holdout": False,
+            "count": 6,
+            "query": "made up harbor query five old empty",
+            "cards": [],
+            "served_first_card_id": None,
+            "served_incomplete": False,
+        },
+        {
+            "draw_index": 6,
             "item_key": "secret-key-h1",
             "group": "repeated_hit",
             "holdout": True,
@@ -162,13 +173,22 @@ async def test_public_evals_search_returns_weighted_practice_totals_and_heldback
             graded_at=datetime(2025, 1, 15, 13, 0, tzinfo=timezone.utc),
             note=json.dumps({"answer": "unclear"}),
         ),
-        # p4: nothing shown, something fit (count=4)
+        # p4: current Call 388 empty-search grade -> nothing shown, something fit (count=4)
         SimpleNamespace(
             id=6,
             item_key="secret-key-p4",
             grader="owner:alex",
             expert=True,
             graded_at=datetime(2025, 1, 15, 14, 0, tzinfo=timezone.utc),
+            note=json.dumps({"answer": "something_should_have_come_up", "empty_search_v2": True}),
+        ),
+        # p5: pre-Call-388 empty-search grade (no empty_search_v2) -> excluded, not counted
+        SimpleNamespace(
+            id=8,
+            item_key="secret-key-p5",
+            grader="owner:alex",
+            expert=True,
+            graded_at=datetime(2025, 1, 15, 13, 30, tzinfo=timezone.utc),
             note=json.dumps({"answer": "pick"}),
         ),
         # h1: held-back (should only increment held_back.graded, never practice totals)
@@ -215,9 +235,9 @@ async def test_public_evals_search_returns_weighted_practice_totals_and_heldback
     assert body["as_of"] == "2025-01-15T14:00:00+00:00"
     assert body["weighted_by"] == "search_count"
     assert body["practice"] == {
-        "searches": 4,
+        "searches": 5,
         "graded": 4,
-        "excluded": 0,
+        "excluded": 1,
         "total_weight": 14,
         "right_first": 5,
         "wrong_first": 3,
@@ -312,3 +332,107 @@ async def test_public_evals_search_returns_503_when_nothing_graded(
         assert evals_route._cache["data"] is None
     finally:
         app.dependency_overrides.pop(get_db, None)
+
+
+@pytest.mark.asyncio
+async def test_public_evals_search_matches_owner_search_eval_scores_parity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Guard: public /api/evals/search and owner /search-eval/scores agree on all four counts and total_weight."""
+    from app.routes import admin_ranking_eval as admin_eval_route
+
+    evals_route._clear_evals_search_cache()
+
+    async def _no_redis():
+        return None
+
+    monkeypatch.setattr(evals_route._rc, "get_shared_async_redis", _no_redis)
+    monkeypatch.setattr(admin_eval_route, "_check_admin_secret", lambda *a, **kw: None)
+
+    snap = SimpleNamespace(
+        surface=SEARCH_EVAL_SURFACE,
+        slate_id=SEARCH_EVAL_SLATE_ID,
+        captured_at=datetime(2025, 1, 15, 10, 0, tzinfo=timezone.utc),
+        candidates=_make_candidates(),
+    )
+    grades = [
+        SimpleNamespace(
+            id=1,
+            item_key="secret-key-p1",
+            grader="owner:alex",
+            expert=True,
+            graded_at=datetime(2025, 1, 15, 11, 0, tzinfo=timezone.utc),
+            note=json.dumps({"answer": "pick", "chosen_card_id": "future:1001"}),
+        ),
+        SimpleNamespace(
+            id=2,
+            item_key="secret-key-p2",
+            grader="owner:alex",
+            expert=True,
+            graded_at=datetime(2025, 1, 15, 12, 0, tzinfo=timezone.utc),
+            note=json.dumps({"answer": "nothing_fit"}),
+        ),
+        SimpleNamespace(
+            id=3,
+            item_key="secret-key-p3",
+            grader="owner:alex",
+            expert=True,
+            graded_at=datetime(2025, 1, 15, 13, 0, tzinfo=timezone.utc),
+            note=json.dumps({"answer": "unclear"}),
+        ),
+        SimpleNamespace(
+            id=4,
+            item_key="secret-key-p4",
+            grader="owner:alex",
+            expert=True,
+            graded_at=datetime(2025, 1, 15, 14, 0, tzinfo=timezone.utc),
+            note=json.dumps({"answer": "something_should_have_come_up", "empty_search_v2": True}),
+        ),
+        SimpleNamespace(
+            id=5,
+            item_key="secret-key-p5",
+            grader="owner:alex",
+            expert=True,
+            graded_at=datetime(2025, 1, 15, 14, 30, tzinfo=timezone.utc),
+            note=json.dumps({"answer": "pick"}),
+        ),
+    ]
+
+    class _ParityDB:
+        def __init__(self):
+            self._idx = 0
+
+        async def execute(self, _stmt):
+            self._idx += 1
+            if self._idx % 2 == 1:
+                return _FakeResult(scalar_val=snap)
+            return _FakeResult(scalars_list=grades)
+
+    async def _fake_db():
+        yield _ParityDB()
+
+    app.dependency_overrides[get_db] = _fake_db
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            pub_res = await client.get("/api/evals/search")
+            assert pub_res.status_code == 200
+            owner_res = await client.get("/api/admin/ranking/search-eval/scores?include_held_back=false")
+            assert owner_res.status_code == 200
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+    pub_practice = pub_res.json()["practice"]
+    owner_weighted = owner_res.json()["weighted_headline"]
+    owner_nothing = int(owner_weighted["nothing_shown_something_fit"]) + int(
+        owner_weighted["nothing_shown_nothing_fit"]
+    )
+    assert pub_practice["right_first"] == int(owner_weighted["right_first"])
+    assert pub_practice["wrong_first"] == int(owner_weighted["wrong_first"])
+    assert pub_practice["unclear"] == int(owner_weighted["unclear"])
+    assert pub_practice["nothing_shown"] == owner_nothing
+    assert pub_practice["total_weight"] == (
+        pub_practice["right_first"]
+        + pub_practice["wrong_first"]
+        + pub_practice["unclear"]
+        + pub_practice["nothing_shown"]
+    )

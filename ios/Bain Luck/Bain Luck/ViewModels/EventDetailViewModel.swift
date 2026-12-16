@@ -442,6 +442,9 @@ final class EventDetailViewModel: ObservableObject {
     private let optionalWaitBudget: Duration
     private var suppressLateProgressionAfterInitialTimeout = false
     private var suppressLateSeriesMatrixAfterInitialTimeout = false
+    private var suppressLateGameMarketsAfterInitialTimeout = false
+    private var pendingGameMarketsAfterTimeout: GameMarketsResponse?
+    @Published private(set) var suppressLateSegmentsAfterInitialTimeout = false
     /// When a late-arriving `RelatedByTagView` settles while `relatedFutures` is still pending,
     /// placing `RelatedFuturesView` after it keeps every already-drawn section stationary (#15858).
     @Published private(set) var showRelatedByTagAboveFutures15858 = false
@@ -488,6 +491,10 @@ final class EventDetailViewModel: ObservableObject {
     /// differs in any field still publishes.
     @MainActor
     func receiveGameMarkets(_ body: GameMarketsResponse) {
+        if suppressLateGameMarketsAfterInitialTimeout {
+            pendingGameMarketsAfterTimeout = body
+            return
+        }
         guard gameMarkets != body else { return }
         gameMarkets = body
     }
@@ -721,7 +728,13 @@ final class EventDetailViewModel: ObservableObject {
         if !isInitialReveal && awaitingOptionalSections && fresh {
             suppressLateProgressionAfterInitialTimeout = false
             suppressLateSeriesMatrixAfterInitialTimeout = false
+            suppressLateGameMarketsAfterInitialTimeout = false
+            suppressLateSegmentsAfterInitialTimeout = false
             showRelatedByTagAboveFutures15858 = false
+            if let deferred = pendingGameMarketsAfterTimeout {
+                pendingGameMarketsAfterTimeout = nil
+                receiveGameMarkets(deferred)
+            }
         }
 
         // Start (or join) secondary fetches immediately (they only need
@@ -819,6 +832,12 @@ final class EventDetailViewModel: ObservableObject {
                 logger.info("Event \(self.eventId, privacy: .public) optional sections settled in \(ms, privacy: .public)ms (timedOut=\(timedOut, privacy: .public))")
                 if teamProgression == nil {
                     suppressLateProgressionAfterInitialTimeout = true
+                }
+                if gameMarkets == nil {
+                    suppressLateGameMarketsAfterInitialTimeout = true
+                }
+                if history == nil {
+                    suppressLateSegmentsAfterInitialTimeout = true
                 }
                 if relatedFutures == nil {
                     suppressLateSeriesMatrixAfterInitialTimeout = true

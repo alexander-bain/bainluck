@@ -99,6 +99,9 @@
 | Dec 15, his words / Call 397 | Review-score cards need context (compare two films, low-end compare, or sequel vs last film's score); Call 397 adds the context rule to the Rodeo and Daily writers (`#15676`) |
 | Call 378, Call 379 | No-words cards are never served (`#15868`, `#14562`) |
 | Call 301 | A scheduled Daily day must survive the loss of any one card |
+| 832: A | Markets graded Great by the owner in "Fun or not" skip the Daily and Rodeo volume cut (`volume_rank`) and are queued for card write-ups (`#15847`) |
+| 839: A | Cards that compare two markets are allowed in the Daily (at most one per set, from owner Great grades in "Fun pairings") and the Rodeo; each side shows its own chance at the reveal (never a combined chance), and if deadline, tie rule, or definition differ, the card says so or is refused (`#15959`, `#15676`) |
+| Call 398 | Never refuse a grade or pair pick because a served-card snapshot could not be built or serialized; save the row with a missing/rebuilt marker (`#14083`) |
 
 ## Discover, groupings and collections
 
@@ -116,6 +119,7 @@
 | 819 | Rodeo and Showdown doors sit directly on the Start page (`#15868`) |
 | 822: A, 824: A | Market card second-line rule (822: A, correcting 822: B) and small marks beside numbers (824: A, `#15861`) |
 | Call 390, Call 395 | Searches and set spacing stay within the labeling finish line (Call 390, `#14562`); public Search row on `/evals` shows weighted practice totals and held-back counts only (Call 395, `#14083`) |
+| Call 396 | Search rounds change what is found, not the order, until targets appear inside the first six (`#15675`) |
 | Dec 3, his standing word | Decisions that concern only cricket, rugby or soccer are the coordinator's to make |
 
 ## First run, follows and notifications
@@ -144,6 +148,8 @@
 |---|---|
 | 42-A | Fable coordinates the lanes: assignment, restocking, goals and release follow-through. The owner keeps priority, taste and rulings |
 | 119-A, 235: A, 827: B, 837: A | Under 837: A, layout, wording, hold-still, labeling fixes and iPhone/website view fixes merge on the installed review's approval at head plus green checks (Checker walks live). Coordinator ACCEPT stays for data, migrations and new stored fields; anything computing or showing a number, probability, score or eval; Daily/Rodeo writer rules; and review gates and workflow files |
+| 838: A | An ACCEPT from the Reviewer window at a head counts as Fable's for merges that still need one under 837: A (`#15847`) |
+| Lesson 578 | When a spec says "same as X", read the second route it will run against and quote its replies in the spec before handing it to a lane (`#15642`) |
 | 120-A, 122-A, 445: A | Fable may open tests-only pull requests and pull requests that change only the game's pages. Fable never merges; a named lane does |
 | 554: A | The owner's own line is needed only for what cannot be undone: a migration or anything new the server stores, a deletion, money, keys and settings, the App Store |
 | 523: B | A workflow change needs his line when it loosens a check, changes how a release goes out, touches keys or permissions, or changes what can start a workflow |

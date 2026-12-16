@@ -101,8 +101,10 @@ from app.utils.unified_labeling import (
     score_labeler_checks,
     summarize_batch_rows,
 )
+from app.utils.fun_label_batch import FUN_BATCHES, fun_reserved, load_fun_specs
 from app.utils.game_cards_label_batch import (
     BATCH_GAME_CARDS_TRIAGE,
+    OWNER_GAME_CARDS_MAX_ITEMS,
     _is_missing_table_error,
     filter_valid_game_card_grade_rows,
     load_game_cards_triage_spec,
@@ -3917,6 +3919,11 @@ async def _load_cached_game_cards_triage_spec(
     return dict(spec)
 
 
+OWNER_LABEL_BATCHES = (
+    "search-first-200-v1", BATCH_RODEO_IN_PLAY, BATCH_CARD_LINES_PAIR, *FUN_BATCHES,
+)
+
+
 async def _resolve_label_batch_spec(
     db: AsyncSession,
     batch_id: str,
@@ -3926,10 +3933,16 @@ async def _resolve_label_batch_spec(
     owner_kept_cards: list[dict[str, Any]] | None = None,
     slate_cache: dict[str, dict[str, Any] | None] | None = None,
     include_rodeo_grade_retired: bool = False,
+    owner: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Return ``(spec, daily_spec_override_or_None)`` for static or daily batches."""
+    if batch_id in FUN_BATCHES:
+        spec = (await load_fun_specs(db))[batch_id]
+        return spec, spec
     if batch_id == BATCH_GAME_CARDS_TRIAGE:
-        game_spec = await _load_cached_game_cards_triage_spec(db)
+        game_spec = await _load_cached_game_cards_triage_spec(
+            db, limit=OWNER_GAME_CARDS_MAX_ITEMS if owner else None
+        )
         return game_spec, game_spec
     if batch_id == BATCH_RODEO_IN_PLAY:
         rodeo_spec = await load_rodeo_in_play_spec(
@@ -4286,13 +4299,17 @@ async def list_unified_label_batches(
     extra_specs: list[dict[str, Any]] = []
     access = account_access_level(request)
     if access == "owner":
+        fun = await load_fun_specs(db)
+        extra_specs.extend(spec for spec in fun.values() if spec["real_items"])
         rodeo_in_play_spec = await load_rodeo_in_play_spec(db)
         if rodeo_in_play_spec.get("real_items"):
             extra_specs.append(rodeo_in_play_spec)
         card_lines_spec = load_card_lines_pair_spec()
         if card_lines_spec and card_lines_spec.get("real_items"):
             extra_specs.append(card_lines_spec)
-    game_cards_spec = await _load_cached_game_cards_triage_spec(db)
+    game_cards_spec = await _load_cached_game_cards_triage_spec(
+        db, limit=OWNER_GAME_CARDS_MAX_ITEMS if access == "owner" else None
+    )
     if game_cards_spec.get("real_items"):
         extra_specs.append(game_cards_spec)
 
@@ -4364,7 +4381,7 @@ async def get_unified_label_batch(
     response: Response = None,
 ) -> dict[str, Any]:
     """Return instructions, 5 worked examples, and check-mixed cards for one 506: A or daily batch."""
-    if batch_id in ("search-first-200-v1", BATCH_RODEO_IN_PLAY, BATCH_CARD_LINES_PAIR):
+    if batch_id in OWNER_LABEL_BATCHES:
         _check_admin_secret(secret, request=request, min_level="owner")
     else:
         _check_admin_secret(secret, request=request, min_level="labeler")
@@ -4381,6 +4398,7 @@ async def get_unified_label_batch(
     spec, spec_override = await _resolve_label_batch_spec(
         db,
         batch_id,
+        owner=account_access_level(request) == "owner",
         clean_grader=clean_grader,
         allowed_categories=allowed_categories,
         owner_kept_cards=owner_kept_cards,
@@ -4472,7 +4490,9 @@ async def post_unified_label_answer(
     db: AsyncSession = Depends(get_db_rw),
 ) -> dict[str, Any]:
     """Save one unified 506: A or daily #14562 labeling answer to ``ranking_grades``."""
-    if body.batch_id in ("search-first-200-v1", BATCH_RODEO_IN_PLAY, BATCH_CARD_LINES_PAIR):
+    from app.routes.admin_utils import account_access_level
+
+    if body.batch_id in OWNER_LABEL_BATCHES:
         _check_admin_secret(secret, request=request, min_level="owner")
     else:
         _check_admin_secret(secret, request=request, min_level="labeler")
@@ -4492,6 +4512,7 @@ async def post_unified_label_answer(
     spec, spec_override = await _resolve_label_batch_spec(
         db,
         body.batch_id,
+        owner=account_access_level(request) == "owner",
         clean_grader=grader,
         allowed_categories=allowed_categories,
         owner_kept_cards=owner_kept_cards,
@@ -4525,8 +4546,6 @@ async def post_unified_label_answer(
     encoded_grade = encode_label_grade(surface, answer, item_kind=item_kind)
     if encoded_grade is None:
         raise HTTPException(status_code=422, detail="answer is not valid for this card")
-
-    from app.routes.admin_utils import account_access_level
 
     acct_level = account_access_level(request)
     is_expert = (
@@ -4612,7 +4631,7 @@ async def get_unified_label_summary(
     """Return batch completion, peer match rate, check metrics, and expert-vs-helper split."""
     from app.routes.admin_utils import account_access_level
 
-    if batch_id in ("search-first-200-v1", BATCH_RODEO_IN_PLAY, BATCH_CARD_LINES_PAIR):
+    if batch_id in OWNER_LABEL_BATCHES:
         _check_admin_secret(secret, request=request, min_level="owner")
     else:
         _check_admin_secret(secret, request=request, min_level="labeler")
@@ -4627,6 +4646,7 @@ async def get_unified_label_summary(
     spec, spec_override = await _resolve_label_batch_spec(
         db,
         batch_id,
+        owner=account_access_level(request) == "owner",
         clean_grader=clean_grader,
         allowed_categories=allowed_categories,
         owner_kept_cards=owner_kept_cards,
@@ -5194,7 +5214,9 @@ async def get_unified_label_results(
         )
         if card_lines_spec is not None:
             extra_owner_specs[BATCH_CARD_LINES_PAIR] = card_lines_spec
-    game_cards_spec = await _load_cached_game_cards_triage_spec(db)
+    game_cards_spec = await _load_cached_game_cards_triage_spec(
+        db, limit=OWNER_GAME_CARDS_MAX_ITEMS
+    )
     game_card_rows = [r for r in rows if str(r.slate_id or "") == BATCH_GAME_CARDS_TRIAGE]
     if game_card_rows:
         game_card_rows = await filter_valid_game_card_grade_rows(db, game_card_rows)
@@ -5303,30 +5325,9 @@ def _decode_search_eval_grade_row(
     candidate_by_key: Mapping[str, Mapping[str, Any]],
 ) -> dict[str, Any]:
     """Decode a SearchEval RankingGrade row and flag pre-Call-388 empty-search grades."""
-    answer = "unclear"
-    chosen_card_id = None
-    empty_search_v2 = False
-    if row.note:
-        try:
-            note_obj = json.loads(row.note)
-            answer = str(note_obj.get("answer") or "unclear")
-            chosen_card_id = note_obj.get("chosen_card_id")
-            empty_search_v2 = bool(note_obj.get("empty_search_v2"))
-        except ValueError:
-            answer = "unclear"
-    item_entry = candidate_by_key.get(str(row.item_key)) or {}
-    has_cards = bool(item_entry.get("cards"))
-    pre_call388_empty = (
-        not has_cards
-        and not empty_search_v2
-        and answer != "something_should_have_come_up"
-    )
-    return {
-        "item_key": str(row.item_key),
-        "answer": answer,
-        "chosen_card_id": chosen_card_id,
-        "pre_call388_empty": pre_call388_empty,
-    }
+    from app.utils.search_eval_batch import decode_search_eval_grade_row
+
+    return decode_search_eval_grade_row(row, candidate_by_key)
 
 
 @router.get("/search-eval")
@@ -5615,6 +5616,8 @@ async def export_unified_label_answers_with_keys(
         sid = str(r.slate_id or "")
         ikey = str(r.item_key or "")
         bspec = get_batch_spec(sid) or {}
+        if fun_reserved(sid, ikey):
+            continue
         item_kind = (
             outside_item_kinds.get(ikey)
             if (r.surface == SURFACE_LABEL_OUTSIDE_100 or bspec.get("surface") == SURFACE_LABEL_OUTSIDE_100)

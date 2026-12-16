@@ -1,8 +1,10 @@
 import SwiftUI
 
 /// Renders a daily game group's standings (`GET /api/guess/groups/{group_code}`) with honest
-/// loading and failed-read states and AX5 stacking (`#12619` Slice 2).
+/// loading and failed-read states and AX5 stacking (`#12619` Slice 2, `#14341`).
 struct DailyGameGroupBoardCard12619: View {
+    static let minStateContentHeight: CGFloat = 296
+    static let axStateContentHeight: CGFloat = 440
     @ObservedObject var vm: DailyGameGroupBoardViewModel12619
     let groupCode: String
     let day: String?
@@ -21,6 +23,8 @@ struct DailyGameGroupBoardCard12619: View {
     let stepNames: [String]
     let pureLuckRow: DailyGameStepBoardRowModel15642?
     let selfFallbackSteps: ([Int?], [String])?
+    let isSubmittingAutoScore: Bool
+    let sentScoreReadFailedNote: String?
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var friendInputText: String = ""
@@ -45,7 +49,9 @@ struct DailyGameGroupBoardCard12619: View {
         isChecklistOpen: Bool = false,
         stepNames: [String] = ["Easy", "Medium", "Hard"],
         pureLuckRow: DailyGameStepBoardRowModel15642? = nil,
-        selfFallbackSteps: ([Int?], [String])? = nil
+        selfFallbackSteps: ([Int?], [String])? = nil,
+        isSubmittingAutoScore: Bool = false,
+        sentScoreReadFailedNote: String? = nil
     ) {
         self.vm = vm
         self.groupCode = groupCode
@@ -65,6 +71,8 @@ struct DailyGameGroupBoardCard12619: View {
         self.stepNames = stepNames
         self.pureLuckRow = pureLuckRow
         self.selfFallbackSteps = selfFallbackSteps
+        self.isSubmittingAutoScore = isSubmittingAutoScore
+        self.sentScoreReadFailedNote = sentScoreReadFailedNote
     }
 
     var body: some View {
@@ -75,37 +83,72 @@ struct DailyGameGroupBoardCard12619: View {
                     .foregroundStyle(DS.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
 
-                if vm.isRefreshing {
-                    HStack(spacing: 6) {
-                        ProgressView()
-                            .controlSize(.small)
-                        Text("Refreshing…")
+                ZStack(alignment: .leading) {
+                    Text("Updated 12:00 PM")
+                        .font(.caption)
+                        .lineLimit(1)
+                        .hidden()
+                        .accessibilityHidden(true)
+                    if vm.isRefreshing {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("Refreshing…")
+                                .font(.caption)
+                                .foregroundStyle(DS.textSecondaryReadable)
+                        }
+                        .accessibilityIdentifier("dailyGame12619.groupBoard.refreshing")
+                    } else if let refreshError = vm.refreshError {
+                        Text(refreshError)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(DS.danger)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("dailyGame12619.groupBoard.refreshError")
+                    } else if let refreshedAt = vm.lastRefreshedAt {
+                        Text("Updated \(Self.updatedTimeText(refreshedAt))")
                             .font(.caption)
                             .foregroundStyle(DS.textSecondaryReadable)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.6)
+                            .accessibilityIdentifier("dailyGame12619.groupBoard.refreshedAt")
                     }
-                    .accessibilityIdentifier("dailyGame12619.groupBoard.refreshing")
-                } else if let refreshError = vm.refreshError {
-                    Text(refreshError)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(DS.danger)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("dailyGame12619.groupBoard.refreshError")
-                } else if let refreshedAt = vm.lastRefreshedAt {
-                    Text("Updated \(Self.updatedTimeText(refreshedAt))")
-                        .font(.caption)
-                        .foregroundStyle(DS.textSecondaryReadable)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.6)
-                        .accessibilityIdentifier("dailyGame12619.groupBoard.refreshedAt")
                 }
             }
 
-            stateContent
+            let viewportHeight = dynamicTypeSize.isAccessibilitySize
+                ? Self.axStateContentHeight
+                : Self.minStateContentHeight
+            ScrollView(.vertical, showsIndicators: true) {
+                stateContent
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+            }
+            .frame(
+                maxWidth: .infinity,
+                minHeight: viewportHeight,
+                maxHeight: viewportHeight,
+                alignment: .topLeading
+            )
 
-            if let currentName = currentPlayerNickname?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !currentName.isEmpty,
-               let onChangeName {
-                currentPlayerNameBar(currentName: currentName, onChangeName: onChangeName)
+            let trimmedName = currentPlayerNickname?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if let onChangeName {
+                let isWaitingOnName: Bool = isSubmittingAutoScore || {
+                    switch vm.state {
+                    case .idle, .loading:
+                        return true
+                    case .loaded, .failed:
+                        return false
+                    }
+                }()
+                if !trimmedName.isEmpty || isWaitingOnName {
+                    ZStack(alignment: .topLeading) {
+                        currentPlayerNameBar(currentName: "Player 0000", onChangeName: {})
+                            .hidden()
+                            .accessibilityHidden(true)
+                        if !trimmedName.isEmpty {
+                            currentPlayerNameBar(currentName: trimmedName, onChangeName: onChangeName)
+                        }
+                    }
+                }
             }
 
             if let submissionError = vm.submissionError {
@@ -226,6 +269,13 @@ struct DailyGameGroupBoardCard12619: View {
 
         case .failed(let message):
             VStack(alignment: .leading, spacing: 8) {
+                if let sentScoreReadFailedNote {
+                    Text(sentScoreReadFailedNote)
+                        .font(.caption)
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("dailyGame12619.boardSentReadFailedNote")
+                }
                 Text(message)
                     .font(.subheadline)
                     .foregroundStyle(DS.textSecondaryReadable)

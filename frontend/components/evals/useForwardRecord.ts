@@ -9,7 +9,7 @@ import type { MeasuredTruth } from "@/lib/evals/truth";
 
 export type ForwardRecordState =
   | { status: "loading" }
-  | { status: "unavailable" }
+  | { status: "unavailable"; reason?: "error" | "incomplete"; onRetry?: () => void }
   | { status: "ready"; view: ForwardRecordView; truth: MeasuredTruth };
 
 const SOURCE = { label: "The live calibration record", href: "https://api.bainluck.com/api/calibration" };
@@ -28,12 +28,20 @@ const SOURCE = { label: "The live calibration record", href: "https://api.bainlu
  * so it is unavailable too.
  */
 export function useForwardRecord(): ForwardRecordState {
-  const { data, error } = useSWR("calibration-data", fetchCalibration, { revalidateOnFocus: false });
+  const { data, error, mutate } = useSWR("calibration-data", fetchCalibration, { revalidateOnFocus: false });
   return useMemo(() => {
-    if (error) return { status: "unavailable" };
+    if (error) {
+      return {
+        status: "unavailable",
+        reason: "error",
+        onRetry: () => {
+          void mutate();
+        },
+      };
+    }
     if (!data) return { status: "loading" };
     const view = forwardRecordView(data);
-    if (!view.generatedAt) return { status: "unavailable" };
+    if (!view.generatedAt) return { status: "unavailable", reason: "incomplete" };
     return { status: "ready", view, truth: { kind: "live", asOf: view.generatedAt, source: SOURCE } };
-  }, [data, error]);
+  }, [data, error, mutate]);
 }
