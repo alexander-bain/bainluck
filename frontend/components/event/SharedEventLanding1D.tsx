@@ -142,6 +142,9 @@ function SharedFuturesTeaserCard({ item }: { item: FeedItem }) {
   );
 }
 
+export const DOOR_E_PRODUCT_LINE =
+  "One clean number, blended from algorithms, prediction markets and sportsbooks. Nothing to bet, nothing to buy.";
+
 export interface SharedMoreFromDiscoverProps {
   currentEventId: number;
   /** Optional injected items for deterministic server/static rendering tests. */
@@ -183,6 +186,23 @@ export function SharedMoreFromDiscoverSection({
       className="space-y-2.5"
       data-testid="shared-landing-more-discover"
     >
+      <div
+        className="rounded-xl border border-surface-border bg-surface-card px-3.5 py-3 shadow-card"
+        data-testid="shared-landing-door-e-intro"
+      >
+        <p className="text-[13px] leading-snug text-text-secondary">
+          {DOOR_E_PRODUCT_LINE}
+        </p>
+        <Link
+          href="/guess/start"
+          data-testid="shared-landing-guess-bridge"
+          className="mt-2.5 flex min-h-11 items-center justify-between rounded-lg bg-accent-brand px-3.5 py-2.5 text-[13px] font-semibold text-text-inverse transition-opacity hover:opacity-90"
+        >
+          <span>Play today&apos;s Daily</span>
+          <span aria-hidden="true">&rarr;</span>
+        </Link>
+      </div>
+
       <div className="flex items-center justify-between px-0.5">
         <h2 className="text-[14px] font-bold text-text-primary">
           More of what the world thinks now
