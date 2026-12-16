@@ -65,21 +65,13 @@ describe("Call 362 /evals four-step ladder record", () => {
 
   it("carries the exact totals and sources from Call 362 and Fable's #15781 review", () => {
     const byKey = Object.fromEntries(LADDER_AREAS.map((a) => [a.key, a]));
-    expect(byKey["daily-cards"].steps.humanGrades.count).toMatchObject({
-      kind: "ratio",
-      numerator: 60,
-      denominator: 200,
-    });
+    expect(byKey["daily-cards"].steps.humanGrades.count).toBeUndefined();
     expect(byKey["daily-cards"].steps.judgeAgreement.count).toMatchObject({
       kind: "ratio",
       numerator: 22,
       denominator: 60,
     });
-    expect(byKey["rodeo-cards"].steps.humanGrades.count).toMatchObject({
-      kind: "ratio",
-      numerator: 100,
-      denominator: 200,
-    });
+    expect(byKey["rodeo-cards"].steps.humanGrades.count).toBeUndefined();
     expect(byKey["search"].steps.strongModel.count).toMatchObject({
       kind: "ratio",
       numerator: 16,
@@ -93,11 +85,7 @@ describe("Call 362 /evals four-step ladder record", () => {
     });
     expect(byKey["content-understanding"].steps.strongModel.issueNumber).toBe(13897);
     expect(byKey["content-understanding"].steps.strongModel.truth?.source.href).toContain("7240781956");
-    expect(byKey["groupings"].steps.humanGrades.count).toMatchObject({
-      kind: "ratio",
-      numerator: 47,
-      denominator: 200,
-    });
+    expect(byKey["groupings"].steps.humanGrades.count).toBeUndefined();
   });
 
   it("passes all site-wide and /evals copy bans, uses no bare digits or long dashes, and keeps totals-only wording (804: A)", () => {

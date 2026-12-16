@@ -1,0 +1,53 @@
+"use client";
+
+import Link from "next/link";
+
+import ErrorState from "@/components/ErrorState";
+import { describeLoadFailure } from "@/lib/loadFailure";
+
+export type MaybeSearchApiError = {
+  status?: number;
+  message?: string;
+} | null | undefined;
+
+/**
+ * Full-section search failure fallback (#15847).
+ * Uses `describeLoadFailure` so 500/429/network failures show an explicit
+ * failure heading (never "No results" and never bare unheaded server strings)
+ * plus a clean retry button and browse links.
+ */
+export default function SearchErrorFallback({
+  error,
+  onRetry,
+}: {
+  error: MaybeSearchApiError;
+  onRetry?: () => void;
+}) {
+  const failure = describeLoadFailure(error, "search");
+  return (
+    <div data-testid="search-error-state" className="max-w-3xl mx-auto">
+      <ErrorState
+        title={failure.title}
+        message={failure.message}
+        onRetry={failure.retryable ? onRetry : undefined}
+        className="py-10"
+      />
+      <div className="flex flex-wrap justify-center gap-3 pb-10">
+        <Link
+          href="/discover"
+          className="inline-flex min-h-[44px] items-center rounded-full border border-surface-border bg-surface-card px-4 text-sm font-medium text-text-primary hover:bg-surface-elevated transition-colors"
+          data-testid="search-error-discover-link"
+        >
+          Browse Discover
+        </Link>
+        <Link
+          href="/search"
+          className="inline-flex min-h-[44px] items-center rounded-full border border-surface-border bg-surface-card px-4 text-sm font-medium text-text-secondary hover:text-text-primary transition-colors"
+          data-testid="search-error-home-link"
+        >
+          All searches
+        </Link>
+      </div>
+    </div>
+  );
+}

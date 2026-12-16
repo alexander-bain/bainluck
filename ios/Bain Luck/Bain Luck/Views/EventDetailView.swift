@@ -464,10 +464,9 @@ struct EventDetailView: View {
                                 )
                             }
                             PinButton(type: "event", id: eventId)
-                            #if os(iOS)
-                            // #10880 — present only on an eligible upcoming game.
+                            // #10880 — present only on an eligible upcoming game;
+                            // the system editor on iPhone, Calendar's import on the Mac.
                             CalendarDetailMenu10880(pageEventId: eventId, event: vm.event)
-                            #endif
                         }
                     }
                 }
@@ -882,9 +881,16 @@ struct EventDetailView: View {
                 if (isLive || isFinished),
                    event.scoreSourceUnavailable != true,
                    !projectionReplacesDifferential,
-                   (!vm.suppressLateSegmentsAfterInitialTimeout && vm.history != nil) || event.boxScoreData != nil {
+                   (!vm.suppressLateSegmentsAfterInitialTimeout && vm.history != nil)
+                    || SegmentBreakdown.hasDrawableStoredPeriods(
+                        lineScore: event.boxScoreData,
+                        isFinished: isFinished,
+                        sportKey: event.sport,
+                        finalHomeScore: event.homeScore,
+                        finalAwayScore: event.awayScore
+                    ) {
                     GameSegmentsView(
-                        history: vm.history,
+                        history: vm.suppressLateSegmentsAfterInitialTimeout ? nil : vm.history,
                         lineScore: event.boxScoreData,
                         isFinished: isFinished,
                         sportKey: event.sport,
@@ -4305,6 +4311,42 @@ struct SegmentBreakdown {
     let homeTotal: Int
     let awayTotal: Int
 
+    static func drawableStoredSegments(
+        lineScore: EventBoxScoreData?,
+        isFinished: Bool,
+        sportKey: String?,
+        finalHomeScore: Int?,
+        finalAwayScore: Int?
+    ) -> [GameSegment]? {
+        guard let columns = StoredLineScore.columns(
+            homePeriods: lineScore?.homePeriodScores,
+            awayPeriods: lineScore?.awayPeriodScores,
+            sportKey: sportKey,
+            homeTotal: finalHomeScore,
+            awayTotal: finalAwayScore,
+            isFinished: isFinished
+        ), StoredLineScore.isDrawable(home: columns.map(\.home), away: columns.map(\.away)) else {
+            return nil
+        }
+        return columns.map { GameSegment(label: $0.label, home: $0.home, away: $0.away) }
+    }
+
+    static func hasDrawableStoredPeriods(
+        lineScore: EventBoxScoreData?,
+        isFinished: Bool,
+        sportKey: String?,
+        finalHomeScore: Int?,
+        finalAwayScore: Int?
+    ) -> Bool {
+        drawableStoredSegments(
+            lineScore: lineScore,
+            isFinished: isFinished,
+            sportKey: sportKey,
+            finalHomeScore: finalHomeScore,
+            finalAwayScore: finalAwayScore
+        ) != nil
+    }
+
     init?(
         history: EventHistoryResponse?,
         lineScore: EventBoxScoreData? = nil,
@@ -4313,21 +4355,17 @@ struct SegmentBreakdown {
         finalHomeScore: Int? = nil,
         finalAwayScore: Int? = nil
     ) {
-        if let columns = StoredLineScore.columns(
-            homePeriods: lineScore?.homePeriodScores,
-            awayPeriods: lineScore?.awayPeriodScores,
+        if let segments = Self.drawableStoredSegments(
+            lineScore: lineScore,
+            isFinished: isFinished,
             sportKey: sportKey,
-            homeTotal: finalHomeScore,
-            awayTotal: finalAwayScore,
-            isFinished: isFinished
-        ), StoredLineScore.isDrawable(home: columns.map(\.home), away: columns.map(\.away)) {
-            let segments = columns.map {
-                GameSegment(label: $0.label, home: $0.home, away: $0.away)
-            }
+            finalHomeScore: finalHomeScore,
+            finalAwayScore: finalAwayScore
+        ) {
             let homeTotal = finalHomeScore
-                ?? columns.reduce(0) { $0 + ($1.home.points ?? 0) }
+                ?? segments.reduce(0) { $0 + ($1.home.points ?? 0) }
             let awayTotal = finalAwayScore
-                ?? columns.reduce(0) { $0 + ($1.away.points ?? 0) }
+                ?? segments.reduce(0) { $0 + ($1.away.points ?? 0) }
             self.segments = segments
             self.homeTotal = homeTotal
             self.awayTotal = awayTotal

@@ -142,13 +142,27 @@ export function describeLoadFailure(
 
   // No status at all: a timeout, an abort, DNS, an offline device. `apiFetch`
   // throws a plain Error for these, so the absence of a status IS the signal.
+  const cleanServed =
+    /^Request timeout:/i.test(served)
+      ? "The request timed out. Wait a moment and try again."
+      : /^Request failed after \d+ attempts:/i.test(served)
+        ? "We could not reach the server. Check your connection and try again."
+        : isRawTransportErrorMessage(served)
+          ? ""
+          : served;
   return {
     title: `Couldn't reach the server`,
     message:
-      served || `We could not load this ${subject}. Check your connection and try again.`,
+      cleanServed || `We could not load this ${subject}. Check your connection and try again.`,
     retryable: true,
     tone: "error",
   };
+}
+
+function isRawTransportErrorMessage(message: string): boolean {
+  return /^(failed to fetch|load failed|fetch failed|network\s?error\b.*|network request failed|the internet connection appears to be offline\.?)$/i.test(
+    message,
+  );
 }
 
 function capitalize(s: string): string {
