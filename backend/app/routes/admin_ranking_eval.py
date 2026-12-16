@@ -5367,15 +5367,21 @@ async def get_owner_search_eval_batch(
         k for k, g in latest_by_key.items() if not g.get("pre_call388_empty")
     }
     candidates = list(snap.candidates or [])
-    items = [
-        {
-            k: v
-            for k, v in c.items()
-            if k not in ("served_first_card_id", "served_incomplete")
-        }
-        for c in candidates
-        if include_completed or str(c.get("item_key")) not in completed_keys
-    ]
+    from app.utils.search_eval_batch import space_search_eval_items
+
+    items = space_search_eval_items(
+        [
+            {
+                k: v
+                for k, v in c.items()
+                if k not in ("served_first_card_id", "served_incomplete")
+            }
+            for c in candidates
+            if include_completed or str(c.get("item_key")) not in completed_keys
+        ],
+        min_distance=13,
+        keep_first_fixed=True,
+    )
     return {
         "slate_id": SEARCH_EVAL_SLATE_ID,
         "pass_day_pt": (snap.summary or {}).get("pass_day_pt"),
