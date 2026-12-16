@@ -116,6 +116,8 @@ export interface UnifiedLabelExample {
 }
 
 export interface InboxSlot {
+  title?: string;
+  finished?: boolean;
   id: string;
   place: number;
   start_here: boolean;

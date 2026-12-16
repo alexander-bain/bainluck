@@ -129,6 +129,13 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   });
   const [batches, setBatches] = useState<UnifiedBatchSummaryOption[]>([]);
   const [inboxOrder, setInboxOrder] = useState<InboxSlot[]>();
+  const [pickedBatch, setPickedBatch] = useState("");
+  const explicitSelection = useRef("");
+  function pickBatch(id: string) {
+    explicitSelection.current = id;
+    setPickedBatch(id);
+    setSelectedBatchId(id);
+  }
   const [selectedBatchId, setSelectedBatchId] = useState<string>("");
   const [batchDetail, setBatchDetail] = useState<UnifiedBatchDetailResponse | null>(null);
   const [summary, setSummary] = useState<UnifiedLabelSummaryResponse | null>(null);
@@ -204,7 +211,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       // storage unavailable
     }
     const fromUrl = batchFromSearch(window.location.search);
-    if (fromUrl) setSelectedBatchId(fromUrl);
+    if (fromUrl) pickBatch(fromUrl);
   }, [local]);
 
   useEffect(() => {
@@ -251,7 +258,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           setFlaggedResolvedMessage(res.flagged_resolved_message ?? null);
         }
         setSelectedBatchId((selected) => {
-          if (available.some((b) => b.batch_id === selected)) return selected;
+          if (available.some((b) => b.batch_id === selected) &&
+              (!res.inbox_order || selected === explicitSelection.current)) return selected;
           if (res.inbox_order) {
             return available.find(b => b.start_here)?.batch_id
               ?? available.find(b => !b.record_only && b.completed_count < b.total_items)?.batch_id
@@ -711,13 +719,38 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
 
   const batchHasPractice = Boolean(selectedBatchMeta && selectedBatchMeta.example_count > 0);
 
+  // A resumed inbox may have crossed midnight or been answered on another device.
+  // The clock only prompts a refresh. The server decides which section to show.
+  useEffect(() => {
+    if (stage !== "intro" || !linksReady || discoverOpen || local ||
+        !isAccountLabeler || accessLevel !== "owner" || !secret) return;
+    const clock = new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles" });
+    let day = clock.format();
+    function refresh() {
+      if (document.visibilityState !== "visible") return;
+      day = clock.format();
+      void loadBatches(listGrader);
+    }
+    const timer = window.setInterval(() => {
+      if (day !== clock.format()) refresh();
+    }, 60_000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [stage, linksReady, discoverOpen, local, isAccountLabeler, accessLevel, secret, loadBatches, listGrader]);
+
   // Keep progress in the same position when the set list reloads mid-edit.
   const progress = local ? <LocalLabelProgress local={local} /> : isAccountLabeler &&
     <LabelProgress onEarnings={showEarnings ? setEarnings : undefined} />;
   // Background set probes can temporarily replace the list on token renewal.
   // Keep the active round outside the list, scoped to this owner session.
   const canReviewDiscover = !local && isAccountLabeler && accessLevel === "owner" && Boolean(secret);
-  const discover = canReviewDiscover && discoverOpen && <DiscoverRound close={() => setDiscoverOpen(false)} />;
+  const discover = canReviewDiscover && discoverOpen && <DiscoverRound close={() => {
+    setDiscoverOpen(false);
+    void loadBatches(listGrader);
+  }} />;
   if (
     stage === "intro" &&
     (!initialBatchesLoaded || !otherGradingSettled || !searchEvalSettled)
@@ -737,6 +770,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     const remaining = new Map(links.map(row => [row.id, row.remaining]));
     for (const b of batches) remaining.set(b.batch_id, Math.max(0, b.total_items - b.completed_count));
 
+    const discoverSlot = canReviewDiscover ? inboxOrder?.find(slot => slot.id === "discover") : undefined;
+    if (discoverSlot?.title && typeof discoverSlot.finished === "boolean") {
+      remaining.set("discover", discoverSlot.finished ? 0 : 1);
+    }
+
     // Keep the server's order across ordinary sets and independently loaded links.
     // An older server has no marks. Keep its existing rows usable during rollout.
     const order = inboxOrder ?? [
@@ -749,12 +787,13 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     const finishedRows = visible.filter(slot => !slot.record_only && remaining.get(slot.id) === 0);
     const first = waitingRows[0];
     const startId = first?.start_here ? first.id : undefined;
+    const linkedStart = startId && !byId.has(startId) && !byId.has(pickedBatch) ? startId : undefined;
     const startMark = (
       <span className="mb-1 block text-xs font-bold text-accent-brand">Start here</span>
     );
 
     const renderBatchButton = (b: UnifiedBatchSummaryOption) => {
-      const active = b.batch_id === (selectedBatchMeta?.batch_id || selectedBatchId);
+      const active = !linkedStart && b.batch_id === (selectedBatchMeta?.batch_id || selectedBatchId);
       const remaining = Math.max(0, b.total_items - b.completed_count);
       const breakdown = inboxBreakdown(b);
       const progressBadge =
@@ -763,7 +802,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         <button
           key={b.batch_id}
           type="button"
-          onClick={() => setSelectedBatchId(b.batch_id)}
+          onClick={() => pickBatch(b.batch_id)}
           className={`w-full rounded-lg border p-3 text-left transition-colors ${
             active
               ? "border-accent-brand bg-accent-brand/5"
@@ -823,6 +862,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     );
 
     const renderSlot = (slot: { id: string; record_only?: boolean }) => {
+      if (slot.id === "discover") return discoverSlot?.title ? (
+        <DiscoverRow key={slot.id} title={discoverSlot.title} start={startId === slot.id && startMark}
+          open={() => setDiscoverOpen(true)} />
+      ) : null;
       const batch = byId.get(slot.id);
       if (batch) return renderBatchButton(batch);
       if (slot.id === "searches") return renderSearchesRow();
@@ -839,12 +882,12 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             Labeling
           </p>
           <h1 className="mt-1 text-xl font-semibold text-text-primary">
-            {batchHasPractice
+            {!linkedStart && batchHasPractice
               ? `One card at a time. ${selectedBatchMeta!.example_count === 5 ? "Five" : selectedBatchMeta!.example_count} examples first.`
               : "One card at a time."}
           </h1>
           <p className="mt-2 text-sm leading-relaxed text-text-secondary-strong">
-            {directStart ? selectedBatchMeta.intro : batchHasPractice
+            {linkedStart ? "Open the suggested set or choose another below." : directStart ? selectedBatchMeta.intro : batchHasPractice
               ? `Each card has everything you need. Start with ${selectedBatchMeta!.example_count} quick practice examples that explain the rules as you tap.`
               : "Each card has everything you need."}
           </p>
@@ -918,7 +961,6 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           </p>
           <div className="mt-2 space-y-2" data-testid="label-inbox-waiting">
             {waitingRows.map(renderSlot)}
-            {canReviewDiscover && <DiscoverRow open={() => setDiscoverOpen(true)} />}
             {(() => {
               const totalProbeFailures = otherGradingFailedCount + (searchEvalFailed ? 1 : 0);
               return (
@@ -933,7 +975,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                       {totalProbeFailures === 1 ? "screen" : "screens"} right now.
                     </p>
                   )}
-                  {!canReviewDiscover && !waitingRows.length && !error && totalProbeFailures === 0 && (
+                  {!waitingRows.length && !error && totalProbeFailures === 0 && (
                     <p className="rounded-lg border border-surface-border bg-surface-deep p-3 text-xs text-text-secondary-strong">
                       Nothing waiting right now.
                     </p>
@@ -971,6 +1013,18 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           )}
 
           {(() => {
+            if (linkedStart) {
+              const style = "mt-5 flex min-h-[52px] w-full items-center justify-center rounded-xl bg-kit-accent px-4 py-3 font-semibold text-text-inverse";
+              if (linkedStart === "discover" && discoverSlot) return (
+                <button type="button" data-testid="label-linked-start" className={style}
+                  onClick={() => setDiscoverOpen(true)}>Start {discoverSlot.title}</button>
+              );
+              const linked = linkedStart === "searches"
+                ? { href: "/grade/search", title: "Searches" }
+                : otherById.get(linkedStart);
+              if (linked) return <Link data-testid="label-linked-start" className={style}
+                href={linked.href}>Start {linked.title}</Link>;
+            }
             if (!selectedBatchMeta) return local ? <p role="status">No local assignments.</p> : null;
             const remainingCount = selectedBatchMeta
               ? Math.max(0, selectedBatchMeta.total_items - selectedBatchMeta.completed_count)

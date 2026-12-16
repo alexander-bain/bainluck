@@ -1191,8 +1191,9 @@ test("a linked Search set stays between ordinary sets in the order the server se
     if (path === "/api/admin/ranking/search-eval") return { total: 3, graded: 2, items: [] };
     if (path === batchesPath(true) + "&waiting_links=searches") return {
       batches,
-      inbox_order: ["second", "searches", "first"].map((id, i) => ({
+      inbox_order: ["second", "searches", "discover", "first"].map((id, i) => ({
         id, place: i + 1, start_here: i === 0, record_only: false,
+        ...(id === "discover" ? { title: "Discover cards", finished: false } : {}),
       })),
     };
     return path.endsWith("/progress") ? progress : {};
@@ -1201,10 +1202,29 @@ test("a linked Search set stays between ordinary sets in the order the server se
   const group = host.querySelector('[data-testid="label-inbox-waiting"]')!;
   const rows = group.querySelectorAll("button,a");
   expect(rows).toHaveLength(4);
-  expect(rows[3].textContent).toContain("Discover cards");
+  expect(rows[2].textContent).toContain("Discover cards");
   expect(rows[0].textContent).toContain("second");
   expect(rows[0].textContent).toContain("Start here");
   expect(rows[1].getAttribute("href")).toBe("/grade/search");
-  expect(rows[2].textContent).toContain("first");
+  expect(rows[3].textContent).toContain("first");
   expect(group.textContent?.match(/Start here/g)).toHaveLength(1);
+});
+
+
+test("a linked recommendation takes precedence over default cards until the reviewer selects a set", async () => {
+  mockAccess = "owner";
+  mockSession = "signed-in-fixture";
+  read.mockImplementation(async (path: string) => {
+    if (path === "/api/admin/ranking/search-eval") return { total: 1, graded: 0, items: [] };
+    if (path.includes("/batches")) return { batches: [meta], inbox_order: [
+      { id: "searches", place: 1, record_only: false, start_here: true },
+      { id: meta.batch_id, place: 2, record_only: false, start_here: false },
+    ] };
+    return path.endsWith("/progress") ? progress : {};
+  });
+  await act(async () => root.render(<LabelPage />));
+  expect(host.querySelector('[data-testid="label-linked-start"]')?.getAttribute("href")).toBe("/grade/search");
+  await click(meta.title);
+  expect(host.querySelector('[data-testid="label-linked-start"]')).toBeNull();
+  expect(button("Start labeling")).toBeTruthy();
 });
