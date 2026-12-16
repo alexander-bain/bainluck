@@ -250,7 +250,115 @@ async def test_searches_set_avoids_last_graded_market_on_reopen(
             res = await client.get("/api/admin/ranking/search-eval")
         assert res.status_code == 200
         items = res.json()["items"]
-        assert [it["item_key"] for it in items] == ["3", "2", "4"]
+        # Item 1 carried future:888, so item 2 is pushed to the end (distance 3) rather than index 1.
+        assert [it["item_key"] for it in items] == ["3", "4", "2"]
         assert items[0]["cards"][0]["card_id"] != "future:888"
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+
+def test_searches_set_repairs_198_and_200_end_pair() -> None:
+    """Checker #15990 case: pair at 198 and 200 in 200-item set must be spaced >= 13 apart."""
+    raw = [
+        {
+            "item_key": str(idx),
+            "cards": [{"card_id": "future:777" if idx in (198, 200) else f"future:{1000 + idx}"}],
+        }
+        for idx in range(1, 201)
+    ]
+    out = space_search_eval_items(raw, min_distance=13, keep_first_fixed=True)
+    assert len(out) == 200
+    assert {it["item_key"] for it in out} == {str(i) for i in range(1, 201)}
+    positions = [i for i, it in enumerate(out) if it["cards"][0]["card_id"] == "future:777"]
+    assert len(positions) == 2
+    assert positions[1] - positions[0] >= 13
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("dup_pair", "graded_keys", "min_resumed_idx"),
+    [
+        ((1, 2), ["1"], 12),
+        ((1, 3), ["1", "2"], 11),
+    ],
+)
+async def test_searches_set_reopen_respects_12_card_window_after_1_or_2_answers(
+    monkeypatch: pytest.MonkeyPatch,
+    dup_pair: tuple[int, int],
+    graded_keys: list[str],
+    min_resumed_idx: int,
+) -> None:
+    """Checker #15990 cases: reopening after 1 or 2 answers keeps >= 13 total distance."""
+    candidates = [
+        {
+            "draw_index": idx,
+            "item_key": str(idx),
+            "group": "repeated_hit",
+            "holdout": False,
+            "count": 2,
+            "count_band": "2-4",
+            "returned_anything": True,
+            "query": f"made up reopen {idx}",
+            "cards": [{"card_id": "future:888" if idx in dup_pair else f"future:{2000 + idx}"}],
+            "served_first_card_id": "future:888" if idx in dup_pair else f"future:{2000 + idx}",
+            "served_incomplete": False,
+        }
+        for idx in range(1, 201)
+    ]
+    snap = SimpleNamespace(
+        surface=SEARCH_EVAL_SURFACE,
+        slate_id=SEARCH_EVAL_SLATE_ID,
+        captured_at=datetime(2025, 1, 15, 12, 0, tzinfo=timezone.utc),
+        candidates=candidates,
+        summary={"pass_day_pt": "2025-01-15"},
+    )
+    grades = [
+        SimpleNamespace(
+            id=10 + i,
+            item_key=k,
+            grade="shareable",
+            note='{"answer": "pick", "chosen_card_id": "future:888"}',
+            graded_at=datetime(2025, 1, 15, 12, 5 + i, tzinfo=timezone.utc),
+        )
+        for i, k in enumerate(graded_keys)
+    ]
+
+    class _FakeResult:
+        def __init__(self, scalar_val=None, scalars_list=None):
+            self._scalar = scalar_val
+            self._scalars = scalars_list or []
+
+        def scalar_one_or_none(self):
+            return self._scalar
+
+        def scalars(self):
+            return self
+
+        def all(self):
+            return list(self._scalars)
+
+    class _FakeDB:
+        def __init__(self):
+            self._calls = 0
+
+        async def execute(self, _stmt):
+            self._calls += 1
+            if self._calls == 1:
+                return _FakeResult(scalar_val=snap)
+            return _FakeResult(scalars_list=grades)
+
+    async def _fake_db():
+        yield _FakeDB()
+
+    monkeypatch.setattr(admin_utils, "account_access_level", lambda _req: "owner")
+    app.dependency_overrides[get_db] = _fake_db
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            res = await client.get("/api/admin/ranking/search-eval")
+        assert res.status_code == 200
+        items = res.json()["items"]
+        dup_key = str(dup_pair[1])
+        resumed_pos = next(i for i, it in enumerate(items) if it["item_key"] == dup_key)
+        assert resumed_pos >= min_resumed_idx
     finally:
         app.dependency_overrides.pop(get_db, None)
