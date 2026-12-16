@@ -374,6 +374,7 @@ export function dealUnplayedFirst(
   bank: readonly (string | SpreadDealCard)[],
   playedIds: string[],
   random: () => number = Math.random,
+  avoidingFirst?: string | null,
 ): number[] {
   const played = new Set(playedIds);
   const shuffled = dealOrder(bank.length, random);
@@ -387,6 +388,15 @@ export function dealUnplayedFirst(
       rest.push(card);
     } else {
       first.push(card);
+    }
+  }
+  if (avoidingFirst) {
+    if (first.length > 0 && first[0].id === avoidingFirst) {
+      const alt = first.findIndex((c) => c.id !== avoidingFirst);
+      if (alt > 0) [first[0], first[alt]] = [first[alt], first[0]];
+    } else if (first.length === 0 && rest.length > 0 && rest[0].id === avoidingFirst) {
+      const alt = rest.findIndex((c) => c.id !== avoidingFirst);
+      if (alt > 0) [rest[0], rest[alt]] = [rest[alt], rest[0]];
     }
   }
   return spreadDeal(first, rest).map((entry) => entry.bankIdx);

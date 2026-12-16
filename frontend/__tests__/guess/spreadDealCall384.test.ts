@@ -105,4 +105,40 @@ describe("Call 384 (#15868): website spreadDeal parity with shared/guess/deal_ca
     const ordered = dealUnplayedFirst(bank, playedIds, () => 0.9999).map((idx) => bank[idx].id);
     expect(new Set(ordered.slice(-5))).toEqual(new Set(playedIds));
   });
+
+  test("Checker #15868: wrapping full Rodeo bank uses dealUnplayedFirst spacing and avoids repeating the last card", () => {
+    const topics = ["Economy", "Tech", "Sports", "Weather"];
+    const bank = Array.from({ length: 60 }, (_, idx) => ({
+      id: `rodeo-${idx}`,
+      cluster: `cluster-${Math.floor(idx / 2)}`,
+      topic: topics[idx % topics.length],
+    }));
+
+    const playedIds = bank.map((c) => c.id);
+    const pageSrc = fs.readFileSync(
+      path.join(__dirname, "../../app/guess/rodeo/page.tsx"),
+      "utf8",
+    );
+    expect(pageSrc).not.toContain("dealOrder(");
+    expect(pageSrc).toContain("dealUnplayedFirst(");
+
+    let seed = 1337;
+    const rng = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+
+    for (let trial = 0; trial < 200; trial += 1) {
+      const avoiding = bank[trial % bank.length].id;
+      const order = dealUnplayedFirst(bank, playedIds, rng, avoiding);
+      const firstTen = order.slice(0, 10).map((idx) => bank[idx]);
+      expect(firstTen[0].id).not.toBe(avoiding);
+      expect(new Set(firstTen.map(cardClusterKey)).size).toBe(10);
+      const topicCounts = new Map<string, number>();
+      for (const c of firstTen) {
+        topicCounts.set(c.topic, (topicCounts.get(c.topic) ?? 0) + 1);
+      }
+      expect(Math.max(...topicCounts.values())).toBeLessThanOrEqual(3);
+    }
+  });
 });
