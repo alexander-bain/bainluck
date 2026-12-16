@@ -83,19 +83,19 @@ def test_call388_rule4_pre_change_empty_search_grades_ignored_and_reasked() -> N
         id=1,
         item_key="1",
         note=json.dumps({"answer": "nothing_fits", "chosen_card_id": None}),
-        graded_at=datetime(2026, 12, 15, 10, 0, tzinfo=timezone.utc),
+        graded_at=datetime(2025, 1, 15, 10, 0, tzinfo=timezone.utc),
     )
     new_empty = SimpleNamespace(
         id=2,
         item_key="2",
         note=json.dumps({"answer": "nothing_fits", "chosen_card_id": None, "empty_search_v2": True}),
-        graded_at=datetime(2026, 12, 15, 16, 0, tzinfo=timezone.utc),
+        graded_at=datetime(2025, 1, 15, 16, 0, tzinfo=timezone.utc),
     )
     old_nonempty = SimpleNamespace(
         id=3,
         item_key="4",
         note=json.dumps({"answer": "nothing_fits", "chosen_card_id": None}),
-        graded_at=datetime(2026, 12, 15, 10, 0, tzinfo=timezone.utc),
+        graded_at=datetime(2025, 1, 15, 10, 0, tzinfo=timezone.utc),
     )
 
     d1 = _decode_search_eval_grade_row(old_empty, cand_map)
@@ -119,9 +119,9 @@ async def test_call388_route_roundtrip_without_migration(monkeypatch: pytest.Mon
     snap = SimpleNamespace(
         surface=SEARCH_EVAL_SURFACE,
         slate_id=SEARCH_EVAL_SLATE_ID,
-        captured_at=datetime(2026, 12, 15, 12, 0, tzinfo=timezone.utc),
+        captured_at=datetime(2025, 1, 15, 12, 0, tzinfo=timezone.utc),
         candidates=items,
-        summary={"pass_day_pt": "2026-12-15"},
+        summary={"pass_day_pt": "2025-01-15"},
     )
     stored_rows: list[SimpleNamespace] = [
         SimpleNamespace(
@@ -131,7 +131,7 @@ async def test_call388_route_roundtrip_without_migration(monkeypatch: pytest.Mon
             item_key="1",
             grade="neither",
             note=json.dumps({"answer": "nothing_fits", "chosen_card_id": None}),
-            graded_at=datetime(2026, 12, 15, 10, 0, tzinfo=timezone.utc),
+            graded_at=datetime(2025, 1, 15, 10, 0, tzinfo=timezone.utc),
         )
     ]
 
@@ -266,7 +266,7 @@ async def test_call388_long_unicode_notes_always_read_back_and_score(
 
         def add(self, obj):
             obj.id = len(stored_rows) + 1
-            obj.graded_at = datetime(2026, 12, 15, 18, 0, tzinfo=timezone.utc)
+            obj.graded_at = datetime(2025, 1, 15, 18, 0, tzinfo=timezone.utc)
             stored_rows.append(obj)
 
         async def commit(self):
