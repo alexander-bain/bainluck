@@ -57,6 +57,7 @@ backend/app/utils/event_completion.py -> __tests__/lib/railGraceMatchesTheBacken
 backend/app/utils/game_market_classification.py -> __tests__/ios/aScoringRaceStaysVisible5133.test.ts
 backend/app/utils/golf_event_format.py -> __tests__/cupBarDifferentiatesItsTwoSides8028.test.tsx
 backend/app/utils/golf_source_mark.py -> __tests__/components/shippedCopyBans.test.ts
+backend/app/utils/guess_daily.py -> __tests__/guess/call376TypedNamesBoard.test.tsx
 backend/app/utils/highlights.py -> __tests__/settledUpsetNeedsTheCloseMatchupBar10159.test.tsx
 backend/app/utils/kit_v1_spec.py -> __tests__/components/shippedCopyBans.test.ts
 backend/app/utils/latest_observation.py -> __tests__/components/tournamentPropSettledField.test.tsx
