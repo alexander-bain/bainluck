@@ -101,6 +101,7 @@ from app.utils.unified_labeling import (
     score_labeler_checks,
     summarize_batch_rows,
 )
+from app.utils.fun_label_batch import FUN_BATCHES, fun_reserved, load_fun_specs
 from app.utils.game_cards_label_batch import (
     BATCH_GAME_CARDS_TRIAGE,
     _is_missing_table_error,
@@ -3917,6 +3918,11 @@ async def _load_cached_game_cards_triage_spec(
     return dict(spec)
 
 
+OWNER_LABEL_BATCHES = (
+    "search-first-200-v1", BATCH_RODEO_IN_PLAY, BATCH_CARD_LINES_PAIR, *FUN_BATCHES,
+)
+
+
 async def _resolve_label_batch_spec(
     db: AsyncSession,
     batch_id: str,
@@ -3928,6 +3934,9 @@ async def _resolve_label_batch_spec(
     include_rodeo_grade_retired: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Return ``(spec, daily_spec_override_or_None)`` for static or daily batches."""
+    if batch_id in FUN_BATCHES:
+        spec = (await load_fun_specs(db))[batch_id]
+        return spec, spec
     if batch_id == BATCH_GAME_CARDS_TRIAGE:
         game_spec = await _load_cached_game_cards_triage_spec(db)
         return game_spec, game_spec
@@ -4286,6 +4295,8 @@ async def list_unified_label_batches(
     extra_specs: list[dict[str, Any]] = []
     access = account_access_level(request)
     if access == "owner":
+        fun = await load_fun_specs(db)
+        extra_specs.extend(spec for spec in fun.values() if spec["real_items"])
         rodeo_in_play_spec = await load_rodeo_in_play_spec(db)
         if rodeo_in_play_spec.get("real_items"):
             extra_specs.append(rodeo_in_play_spec)
@@ -4364,7 +4375,7 @@ async def get_unified_label_batch(
     response: Response = None,
 ) -> dict[str, Any]:
     """Return instructions, 5 worked examples, and check-mixed cards for one 506: A or daily batch."""
-    if batch_id in ("search-first-200-v1", BATCH_RODEO_IN_PLAY, BATCH_CARD_LINES_PAIR):
+    if batch_id in OWNER_LABEL_BATCHES:
         _check_admin_secret(secret, request=request, min_level="owner")
     else:
         _check_admin_secret(secret, request=request, min_level="labeler")
@@ -4472,7 +4483,7 @@ async def post_unified_label_answer(
     db: AsyncSession = Depends(get_db_rw),
 ) -> dict[str, Any]:
     """Save one unified 506: A or daily #14562 labeling answer to ``ranking_grades``."""
-    if body.batch_id in ("search-first-200-v1", BATCH_RODEO_IN_PLAY, BATCH_CARD_LINES_PAIR):
+    if body.batch_id in OWNER_LABEL_BATCHES:
         _check_admin_secret(secret, request=request, min_level="owner")
     else:
         _check_admin_secret(secret, request=request, min_level="labeler")
@@ -4612,7 +4623,7 @@ async def get_unified_label_summary(
     """Return batch completion, peer match rate, check metrics, and expert-vs-helper split."""
     from app.routes.admin_utils import account_access_level
 
-    if batch_id in ("search-first-200-v1", BATCH_RODEO_IN_PLAY, BATCH_CARD_LINES_PAIR):
+    if batch_id in OWNER_LABEL_BATCHES:
         _check_admin_secret(secret, request=request, min_level="owner")
     else:
         _check_admin_secret(secret, request=request, min_level="labeler")
@@ -5615,6 +5626,8 @@ async def export_unified_label_answers_with_keys(
         sid = str(r.slate_id or "")
         ikey = str(r.item_key or "")
         bspec = get_batch_spec(sid) or {}
+        if fun_reserved(sid, ikey):
+            continue
         item_kind = (
             outside_item_kinds.get(ikey)
             if (r.surface == SURFACE_LABEL_OUTSIDE_100 or bspec.get("surface") == SURFACE_LABEL_OUTSIDE_100)

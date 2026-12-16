@@ -98,7 +98,9 @@ def _make_discover_slate(day_iso: str, *, cats: list[str] | None = None) -> Rank
 def _setup_db(*, add_categories_column: bool = True):
     _ = add_categories_column
     engine = create_engine("sqlite:///:memory:")
-    for tbl in (User.__table__, RankingSlateSnapshot.__table__, RankingGrade.__table__):
+    from app.models.models import FuturesMarket
+
+    for tbl in (User.__table__, RankingSlateSnapshot.__table__, RankingGrade.__table__, FuturesMarket.__table__):
         tbl.create(engine)
     SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
     sync_db = SessionLocal()
