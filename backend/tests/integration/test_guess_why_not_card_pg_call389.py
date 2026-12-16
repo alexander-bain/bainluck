@@ -23,6 +23,7 @@ from app.services.database import Base
 from app.utils.guess_daily import today_pt
 from app.utils.guess_daily_writer import load_candidate_markets_for_writer
 from app.utils.guess_rodeo_bank import (
+    RODEO_NEXT_RUN_WINDOW,
     _market_is_live_or_settling_soon,
     _select_market_outcome,
     scan_rodeo_open_markets,
@@ -106,7 +107,12 @@ async def test_call389_matches_daily_and_rodeo_writers_on_real_postgres(monkeypa
                     else:
                         vol = float(10000 - j * 250 - k_idx * 10)
 
-                    res_dt = now + timedelta(hours=2) if j == 1 else now + timedelta(days=30)
+                    if j == 1:
+                        res_dt = now + timedelta(hours=2)
+                    elif j == 5:
+                        res_dt = now + timedelta(hours=1)
+                    else:
+                        res_dt = now + timedelta(days=30)
                     out_updated = now - timedelta(hours=72) if j == 2 else now - timedelta(hours=1)
                     m_name = f"Will Harbor Squad {idx} win the 2026 event?"
 
@@ -181,7 +187,7 @@ async def test_call389_matches_daily_and_rodeo_writers_on_real_postgres(monkeypa
             )
             rodeo_eligible_ids: set[int] = set()
             for rm in rodeo_scan_markets:
-                if _market_is_live_or_settling_soon(rm, None, now=now, buffer=timedelta(0)):
+                if _market_is_live_or_settling_soon(rm, None, now=now, buffer=RODEO_NEXT_RUN_WINDOW):
                     continue
                 rm_orm_outcomes = (
                     await db.scalars(
