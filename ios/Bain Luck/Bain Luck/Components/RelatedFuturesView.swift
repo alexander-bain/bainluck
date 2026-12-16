@@ -1935,18 +1935,21 @@ private struct ChampionshipCard: View {
                     .lineLimit(isAX ? nil : 2)
                     .fixedSize(horizontal: false, vertical: true)
 
-                let champChanceRow = HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    if let verdict = relatedFutureVerdict(future) {
-                        Text(verdict.label)
-                            .font(.system(size: heroProb28Size12312, weight: .bold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(verdict == .won ? DS.emerald : teamColor)
-                    } else { Text(formatProbabilityOrDash(future.probability))
-                        .font(.system(size: heroProb28Size12312, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(teamColor)
+                let champChanceRow: some View = Group {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        if let verdict = relatedFutureVerdict(future) {
+                            Text(verdict.label)
+                                .font(.system(size: heroProb28Size12312, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(verdict == .won ? DS.emerald : teamColor)
+                        } else {
+                            Text(formatProbabilityOrDash(future.probability))
+                                .font(.system(size: heroProb28Size12312, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(teamColor)
+                        }
+                        MovementPill(change: future.probabilityChange24h)
                     }
-                    MovementPill(change: future.probabilityChange24h)
                 }
 
                 ViewThatFits(in: .horizontal) {
@@ -2468,16 +2471,18 @@ private struct StatTrackerRow: View {
                     }
                     .frame(height: 8)
 
-                    let lineReadout = HStack(spacing: 4) {
-                        Text(lineText)
-                            .font(.system(size: lineTextSize12312, weight: .medium))
-                            .foregroundStyle(DS.textSecondaryReadable)
-                            .fixedSize(horizontal: false, vertical: true)
-                        if let prob = future.probability {
-                            Text(formatProbability(prob))
-                                .font(.system(size: lineTextSize12312, weight: .semibold))
-                                .foregroundStyle(teamColor)
-                                .fixedSize(horizontal: true, vertical: false)
+                    let lineReadout: some View = Group {
+                        HStack(spacing: 4) {
+                            Text(lineText)
+                                .font(.system(size: lineTextSize12312, weight: .medium))
+                                .foregroundStyle(DS.textSecondaryReadable)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if let prob = future.probability {
+                                Text(formatProbability(prob))
+                                    .font(.system(size: lineTextSize12312, weight: .semibold))
+                                    .foregroundStyle(teamColor)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
                         }
                     }
 
