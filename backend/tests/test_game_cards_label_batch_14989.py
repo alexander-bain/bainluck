@@ -606,6 +606,7 @@ async def test_game_cards_batch_never_includes_unended_days_and_draws_cards_whol
         "Your answers are what the card writers learn from."
     )
     assert [c["hint"] for c in spec["choices"]] == [
+        "One of the best. A card you would show a friend.",
         "Good as it is.",
         "Good subject, wrong words. Say what to change in the note.",
         "Nothing wrong with it, but not interesting.",
@@ -772,7 +773,7 @@ async def test_game_cards_batch_labeler_access_reader_refusal_and_rater_attribut
             "completed_count",
         ):
             assert key in gc_option
-        assert gc_option["title"] == "Game cards: keep, fix or drop"
+        assert gc_option["title"] == "Game cards"
         assert gc_option["question_kind"] == "keep_fix_drop"
         assert gc_option["total_items"] == 10
         assert gc_option["completed_count"] == 0

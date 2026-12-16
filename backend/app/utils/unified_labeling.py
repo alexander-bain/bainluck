@@ -40,6 +40,7 @@ from app.utils.label_batch_mixing import (
     compute_check_score,
     compute_peer_agreement,
     evaluate_single_check_answer as evaluate_single_check_answer,
+    fold_great_answer,
     is_signed_in_grader,
     score_labeler_checks,
     separate_market_repeats,
@@ -71,6 +72,7 @@ _COMPARE_TO_DB: dict[str, str] = {
     "b": "neither",
 }
 _TRIAGE_TO_DB: dict[str, str] = {
+    "great": "great",
     "keep": "shareable",
     "fix": "interesting",
     "drop": "neither",
@@ -244,7 +246,7 @@ def _triage_card(
     return {
         "item_key": item_key,
         "kind": "keep_fix_drop",
-        "prompt": "Should a reader see this card as-is, fix a detail, or drop it?",
+        "prompt": "Great, keep, fix, dull, or drop this card?",
         "card": {
             "title": title,
             "headline": headline,
@@ -1249,10 +1251,10 @@ UNIFIED_LABEL_BATCHES: dict[str, dict[str, Any]] = {
         "batch_id": "label-triage-v1",
         "surface": SURFACE_LABEL_TRIAGE,
         "question_kind": "keep_fix_drop",
-        "title": "Keep, fix, or drop a card",
-        "short_label": "Keep / Fix / Drop",
+        "title": "Rate a Discover card",
+        "short_label": "Discover cards",
         "used_for": "Your answers measure how many Discover cards a reader would keep.",
-        "intro": "Decide if a Discover card is ready for readers as-is, needs a headline/detail fix, is dull, or should be dropped.",
+        "intro": "Decide if a Discover card is great, keep it as-is, fix a headline/detail, mark it dull, or drop it.",
         "instructions": list(KEEP_FIX_DROP_INSTRUCTIONS),
         "choices": [dict(c) for c in KEEP_FIX_DROP_CHOICES],
         "examples": list(_TRIAGE_EXAMPLES),
@@ -1291,11 +1293,11 @@ def _load_rodeo_h2h_eval_items() -> list[dict[str, Any]]:
 
 _RODEO_DEFAULT_INTRO = (
     "Some markets appear twice with different wording. Judge each card on its own. "
-    "Decide if each Rodeo card is clear, accurate, and fun for players as-is, needs a wording fix, is dull, or should be dropped."
+    "Decide if each Rodeo card is great, keep it as-is, fix its wording, mark it dull, or drop it."
 )
 _RODEO_PART2_INTRO = (
     "Some markets appear twice with different wording, and each is graded on its own. "
-    "Decide if each Rodeo card is clear, accurate, and fun for players as-is, needs a wording fix, is dull, or should be dropped."
+    "Decide if each Rodeo card is great, keep it as-is, fix its wording, mark it dull, or drop it."
 )
 
 
@@ -1620,9 +1622,24 @@ _ANSWER_REVIEW_PRIORITY: dict[str, int] = {
     "a": 6,
     "keep": 7,
     "amazing": 7,
+    "great": 8,
     "shareable": 8,
     "true": 8,
 }
+
+
+def _summarize_answer_counts(answers_by_key: Mapping[str, str]) -> dict[str, int]:
+    """Count answers by folded choice, with ``great`` counted both in ``keep`` and apart."""
+    counts: dict[str, int] = {"great": 0, "keep": 0, "fix": 0, "dull": 0, "drop": 0}
+    for raw_ans in answers_by_key.values():
+        raw = str(raw_ans or "").strip().lower()
+        if not raw:
+            continue
+        if raw == "great":
+            counts["great"] += 1
+        folded = fold_great_answer(raw)
+        counts[folded] = counts.get(folded, 0) + 1
+    return counts
 
 
 def compute_owner_agreement(
@@ -1645,8 +1662,8 @@ def compute_owner_agreement(
     for key, owner_raw in owner_answers.items():
         if key not in answers_by_key:
             continue
-        helper_ans = str(answers_by_key[key] or "").strip().lower()
-        owner_ans = str(owner_raw or "").strip().lower()
+        helper_ans = fold_great_answer(answers_by_key[key])
+        owner_ans = fold_great_answer(owner_raw)
         if not helper_ans or not owner_ans:
             continue
         overlap += 1
@@ -1729,12 +1746,16 @@ def summarize_batch_rows(
         checks = score_labeler_checks(bucket["answers"], check_specs)
         peer = compute_peer_agreement(g, valid_rows)
         owner_stats = compute_owner_agreement(bucket["answers"], owner_answers)
+        ans_counts = _summarize_answer_counts(bucket["answers"])
         labeler_rows.append(
             {
                 "grader": g,
                 "expert": bucket["expert"],
                 "pool": "expert_gold" if bucket["expert"] else "helper_separate",
                 "done_count": len(bucket["answers"]),
+                "great_count": ans_counts["great"],
+                "keep_count": ans_counts["keep"],
+                "answer_counts": ans_counts,
                 "last_answered_at": bucket["last_answered_at"],
                 "peer_overlap_items": peer["peer_overlap_items"],
                 "peer_matched_items": peer["peer_matched_items"],
@@ -1770,6 +1791,16 @@ def summarize_batch_rows(
         else [row for row in labeler_rows if focus_grader and row["grader"] == focus_grader]
     )
 
+    if focus_grader:
+        focus_counts = _summarize_answer_counts(
+            by_labeler[focus_grader]["answers"] if focus_grader in by_labeler else {}
+        )
+    else:
+        focus_counts = {"great": 0, "keep": 0, "fix": 0, "dull": 0, "drop": 0}
+        for lrow in labeler_rows:
+            for k, v in lrow["answer_counts"].items():
+                focus_counts[k] = focus_counts.get(k, 0) + v
+
     return {
         "batch_id": batch_id,
         "surface": spec["surface"],
@@ -1777,6 +1808,9 @@ def summarize_batch_rows(
         "title": spec["title"],
         "used_for": str(spec.get("used_for") or "").strip(),
         "total_items": len(mixed),
+        "great_count": focus_counts["great"],
+        "keep_count": focus_counts["keep"],
+        "answer_counts": focus_counts,
         "grader": focus_grader,
         "grader_expert": focus_expert,
         "grader_pool": "expert_gold" if focus_expert else "helper_separate",

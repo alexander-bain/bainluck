@@ -40,6 +40,7 @@ from app.models.models import (
 )
 from app.services.llm_request import complete_chat_detailed
 from app.utils.daily_label_set import is_placeholder_card_text
+from app.utils.label_batch_mixing import fold_great_answer
 from app.utils.discover_llm_view import get_discover_llm_view
 from app.utils.futures_price_screen import (
     MarketPriceScreen,
@@ -150,8 +151,8 @@ def _active_grade_block_reason(
     graded_version: int | None,
 ) -> str | None:
     """Return ``drop``/``dull``/``fix`` if the grade currently blocks serving ``card``."""
-    raw_grade = str(getattr(row, "grade", "") or "").strip().lower()
-    if raw_grade == "shareable":
+    raw_grade = fold_great_answer(getattr(row, "grade", ""))
+    if raw_grade in ("shareable", "keep"):
         return None
     reason = _GRADE_RETIRE_REASONS.get(raw_grade)
     if reason is None:

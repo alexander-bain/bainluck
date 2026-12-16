@@ -364,7 +364,7 @@ def _make_daily_triage_item(
     return {
         "item_key": item_key,
         "kind": "keep_fix_drop",
-        "prompt": "Should a reader see this card as-is, fix a detail, or drop it?",
+        "prompt": "Great, keep, fix, dull, or drop this card?",
         "card": {
             "title": title,
             "headline": headline,
@@ -1374,8 +1374,8 @@ def build_daily_triage_spec(
         "short_label": "Daily Discover",
         "used_for": "Your answers tell us which of today's Discover cards are good, which need fixing, and which should not be shown.",
         "intro": (
-            f"{title_prefix} ({day_str}): decide whether each real card should be "
-            "kept for readers, needs wording/detail fixed, is dull, or should be dropped."
+            f"{title_prefix} ({day_str}): decide whether each real card is "
+            "great, one to keep for readers, needs wording/detail fixed, is dull, or should be dropped."
         ),
         "instructions": list(KEEP_FIX_DROP_INSTRUCTIONS),
         "choices": [dict(c) for c in KEEP_FIX_DROP_CHOICES],

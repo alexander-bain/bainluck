@@ -44,6 +44,7 @@ _ANSWER_ALIASES: dict[str, str] = {
     "needs_work": "fix",
     "keep": "keep",
     "shareable": "keep",
+    "great": "keep",
     "dull": "dull",
 }
 

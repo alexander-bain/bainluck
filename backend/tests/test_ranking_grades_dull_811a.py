@@ -100,7 +100,7 @@ def _assert_every_reader_knows(grade_values: set[str]) -> None:
 
 def test_ck_ranking_grades_accepts_dull_and_readers_match_contract():
     ck_values = _ck_ranking_grades_values()
-    assert ck_values == {"shareable", "interesting", "neither", "dull"}
+    assert ck_values == {"shareable", "interesting", "neither", "dull", "great"}
 
     # Every keep/fix/drop reader knows all ck values and keeps 'dull' as 'dull'; Discover stays 3-value.
     _assert_every_reader_knows(ck_values)
@@ -288,13 +288,14 @@ def test_migration_811a_widens_ck_ranking_grades_grade_in_sqlite():
 
 
 def test_every_keep_fix_drop_batch_serves_call373_four_choices() -> None:
-    """Call 373 (810: B): every keep_fix_drop batch sends Keep, Fix, Dull, Drop in order."""
+    """Call 373 + Call 387: every keep_fix_drop batch sends Great, Keep, Fix, Dull, Drop in order."""
     from app.utils.daily_label_set import build_daily_triage_spec
     from app.utils.game_cards_label_batch import build_game_cards_triage_spec
     from app.utils.outside_test_set import KEEP_FIX_DROP_CHOICES, decode_outside_grade, encode_outside_grade
     from app.utils.unified_labeling import UNIFIED_LABEL_BATCHES, build_batch_payload
 
     expected_choices = [
+        {"value": "great", "label": "Great", "hint": "One of the best. A card you would show a friend."},
         {"value": "keep", "label": "Keep", "hint": "Good as it is."},
         {"value": "fix", "label": "Fix", "hint": "Good subject, wrong words. Say what to change in the note."},
         {"value": "dull", "label": "Dull", "hint": "Nothing wrong with it, but not interesting."},
