@@ -422,7 +422,7 @@ def _build_blind_batch_from_results(
                     "_outcome_id": oid,
                     "_topic": topic,
                     "kind": "keep_fix_drop",
-                    "prompt": "Keep, fix, dull, or drop this game card?",
+                    "prompt": "Great, keep, fix, dull, or drop this game card?",
                     "card": {
                         "title": card_sub if card_sub else card_prompt,
                         "headline": card_prompt if card_sub else None,
@@ -702,6 +702,7 @@ def cmd_score(args: argparse.Namespace) -> None:
         "neither": "drop",
         "drop": "drop",
         "dull": "dull",
+        "great": "keep",
     }
     for row in rows or ():
         if args.batch_id and row.get("slate_id") != args.batch_id:

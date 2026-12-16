@@ -20,6 +20,7 @@ from typing import Any, Mapping, Sequence
 
 from app.utils.label_batch_mixing import (
     _interleave_spread_indices,
+    fold_great_answer,
     separate_market_repeats,
 )
 
@@ -70,6 +71,7 @@ GROUPING_JUDGE_CHOICES: tuple[dict[str, str], ...] = (
 )
 
 KEEP_FIX_DROP_INSTRUCTIONS: tuple[str, ...] = (
+    "Great: One of the best. A card you would show a friend.",
     "Keep: Good as it is.",
     "Fix: Good subject, wrong words. Say what to change in the note.",
     "Dull: Nothing wrong with it, but not interesting.",
@@ -77,6 +79,11 @@ KEEP_FIX_DROP_INSTRUCTIONS: tuple[str, ...] = (
 )
 
 KEEP_FIX_DROP_CHOICES: tuple[dict[str, str], ...] = (
+    {
+        "value": "great",
+        "label": "Great",
+        "hint": "One of the best. A card you would show a friend.",
+    },
     {
         "value": "keep",
         "label": "Keep",
@@ -138,6 +145,7 @@ OUTSIDE_KIND_TO_DB: dict[str, dict[str, str]] = {
         "no": "neither",
     },
     "keep_fix_drop": {
+        "great": "great",
         "keep": "shareable",
         "fix": "interesting",
         "dull": "dull",
@@ -387,7 +395,7 @@ OUTSIDE_100_EXAMPLES: tuple[dict[str, Any], ...] = (
     {
         "item_key": "ex_outside_triage_fix",
         "kind": "keep_fix_drop",
-        "prompt": "Keep for readers, fix a detail, or drop it?",
+        "prompt": "Great, keep, fix, dull, or drop this card?",
         "choices": list(KEEP_FIX_DROP_CHOICES),
         "card": {
             "title": "NFC North Champion",
@@ -549,7 +557,7 @@ def _build_mixed_extras_cycle(
     for raw_t in triage_items:
         item = copy.deepcopy(dict(raw_t))
         item["kind"] = "keep_fix_drop"
-        item["prompt"] = "Keep for readers, fix a detail, or drop it?"
+        item["prompt"] = "Great, keep, fix, dull, or drop this card?"
         t_queue.append(item)
     c_queue = deque()
     for raw_c in compare_items:
@@ -633,7 +641,7 @@ def build_outside_100_batch_spec(
     real_triages = [copy.deepcopy(dict(it)) for it in triage_items[:8]]
     for item in real_triages:
         item["kind"] = "keep_fix_drop"
-        item["prompt"] = "Keep for readers, fix a detail, or drop it?"
+        item["prompt"] = "Great, keep, fix, dull, or drop this card?"
     real_compares = [copy.deepcopy(dict(it)) for it in compare_items[:4]]
     for item in real_compares:
         item["kind"] = "compare_pair"

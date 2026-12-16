@@ -179,9 +179,9 @@ def test_unified_batches_satisfy_506a_five_examples_three_question_kinds_and_cle
     assert set(LABEL_SURFACES) == {spec["surface"] for spec in UNIFIED_LABEL_BATCHES.values()}
 
     for batch_id, spec in UNIFIED_LABEL_BATCHES.items():
-        # 4 choices (Keep/Fix/Dull/Drop) for keep_fix_drop per Call 373 (810: B); 3 otherwise.
+        # 5 choices (Great/Keep/Fix/Dull/Drop) for keep_fix_drop per Call 387; 3 otherwise.
         # Discover batches have 5 worked examples; owner-graded Rodeo has none (Call 369).
-        expected_choices = 4 if spec["question_kind"] == "keep_fix_drop" else 3
+        expected_choices = 5 if spec["question_kind"] == "keep_fix_drop" else 3
         assert len(spec["choices"]) == expected_choices
         if batch_id.startswith("label-rodeo-pair-"):
             assert spec["examples"] == []
@@ -198,7 +198,7 @@ def test_unified_batches_satisfy_506a_five_examples_three_question_kinds_and_cle
         surface = spec["surface"]
         db_map = SURFACE_TO_DB_MAP[surface]
         assert valid_values <= set(db_map.keys())
-        assert set(db_map.values()) <= {"shareable", "interesting", "neither", "dull"}
+        assert set(db_map.values()) <= {"shareable", "interesting", "neither", "dull", "great"}
         assert set(SURFACE_FROM_DB_MAP[surface].keys()) == set(db_map.values())
         for ans in valid_values:
             assert decode_label_grade(surface, db_map[ans]) == ans

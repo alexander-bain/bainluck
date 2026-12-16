@@ -2291,7 +2291,7 @@ class RankingGrade(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "grade IN ('shareable', 'interesting', 'neither', 'dull')",
+            "grade IN ('shareable', 'interesting', 'neither', 'dull', 'great')",
             name="ck_ranking_grades_grade",
         ),
         Index("ix_ranking_grades_slate", "slate_id", "grader"),

@@ -11,6 +11,11 @@
   },
   "choices": [
     {
+      "hint": "One of the best. A card you would show a friend.",
+      "label": "Great",
+      "value": "great"
+    },
+    {
       "hint": "Good as it is.",
       "label": "Keep",
       "value": "keep"
@@ -66,19 +71,20 @@
       "explanation": "The headline gives the same contender and chance as the card.",
       "item_key": "futures:88016",
       "kind": "keep_fix_drop",
-      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?",
+      "prompt": "Great, keep, fix, dull, or drop this card?",
       "rule_tip": "Check the team and the percentage against the card."
     }
   ],
   "flagged_resolved_count": 0,
   "flagged_resolved_message": null,
   "instructions": [
+    "Great: One of the best. A card you would show a friend.",
     "Keep: Good as it is.",
     "Fix: Good subject, wrong words. Say what to change in the note.",
     "Dull: Nothing wrong with it, but not interesting.",
     "Drop: Wrong or broken. Not worth fixing."
   ],
-  "intro": "Today's Discover cards (2025-04-15): decide whether each real card should be kept for readers, needs wording/detail fixed, is dull, or should be dropped.",
+  "intro": "Today's Discover cards (2025-04-15): decide whether each real card is great, one to keep for readers, needs wording/detail fixed, is dull, or should be dropped.",
   "items": [
     {
       "card": {
@@ -112,7 +118,7 @@
       "item_key": "futures:88002",
       "kind": "keep_fix_drop",
       "position": 1,
-      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?"
+      "prompt": "Great, keep, fix, dull, or drop this card?"
     },
     {
       "card": {
@@ -146,7 +152,7 @@
       "item_key": "futures:88015",
       "kind": "keep_fix_drop",
       "position": 2,
-      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?"
+      "prompt": "Great, keep, fix, dull, or drop this card?"
     },
     {
       "card": {
@@ -180,7 +186,7 @@
       "item_key": "futures:88010",
       "kind": "keep_fix_drop",
       "position": 3,
-      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?"
+      "prompt": "Great, keep, fix, dull, or drop this card?"
     },
     {
       "card": {
@@ -214,7 +220,7 @@
       "item_key": "futures:88003",
       "kind": "keep_fix_drop",
       "position": 4,
-      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?"
+      "prompt": "Great, keep, fix, dull, or drop this card?"
     },
     {
       "card": {
@@ -248,7 +254,7 @@
       "item_key": "triage:daily_nba_west_conference",
       "kind": "keep_fix_drop",
       "position": 5,
-      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?"
+      "prompt": "Great, keep, fix, dull, or drop this card?"
     },
     {
       "card": {
@@ -282,7 +288,7 @@
       "item_key": "futures:88013",
       "kind": "keep_fix_drop",
       "position": 6,
-      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?"
+      "prompt": "Great, keep, fix, dull, or drop this card?"
     },
     {
       "card": {
@@ -316,7 +322,7 @@
       "item_key": "futures:88001",
       "kind": "keep_fix_drop",
       "position": 7,
-      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?"
+      "prompt": "Great, keep, fix, dull, or drop this card?"
     },
     {
       "card": {
@@ -350,7 +356,7 @@
       "item_key": "triage:daily_stanley_cup_2027",
       "kind": "keep_fix_drop",
       "position": 8,
-      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?"
+      "prompt": "Great, keep, fix, dull, or drop this card?"
     },
     {
       "card": {
@@ -384,7 +390,7 @@
       "item_key": "futures:88012",
       "kind": "keep_fix_drop",
       "position": 9,
-      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?"
+      "prompt": "Great, keep, fix, dull, or drop this card?"
     },
     {
       "card": {
@@ -418,7 +424,7 @@
       "item_key": "futures:88008",
       "kind": "keep_fix_drop",
       "position": 10,
-      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?"
+      "prompt": "Great, keep, fix, dull, or drop this card?"
     },
     {
       "card": {
@@ -452,7 +458,7 @@
       "item_key": "futures:88007",
       "kind": "keep_fix_drop",
       "position": 11,
-      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?"
+      "prompt": "Great, keep, fix, dull, or drop this card?"
     },
     {
       "card": {
@@ -486,7 +492,7 @@
       "item_key": "triage:daily_nfl_sunday_gossip",
       "kind": "keep_fix_drop",
       "position": 12,
-      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?"
+      "prompt": "Great, keep, fix, dull, or drop this card?"
     },
     {
       "card": {
@@ -520,7 +526,7 @@
       "item_key": "futures:88014",
       "kind": "keep_fix_drop",
       "position": 13,
-      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?"
+      "prompt": "Great, keep, fix, dull, or drop this card?"
     },
     {
       "card": {
@@ -554,7 +560,7 @@
       "item_key": "futures:88004",
       "kind": "keep_fix_drop",
       "position": 14,
-      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?"
+      "prompt": "Great, keep, fix, dull, or drop this card?"
     },
     {
       "card": {
@@ -588,7 +594,7 @@
       "item_key": "triage:daily_major_awards_2027",
       "kind": "keep_fix_drop",
       "position": 15,
-      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?"
+      "prompt": "Great, keep, fix, dull, or drop this card?"
     },
     {
       "card": {
@@ -622,7 +628,7 @@
       "item_key": "futures:88005",
       "kind": "keep_fix_drop",
       "position": 16,
-      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?"
+      "prompt": "Great, keep, fix, dull, or drop this card?"
     },
     {
       "card": {
@@ -656,7 +662,7 @@
       "item_key": "futures:88006",
       "kind": "keep_fix_drop",
       "position": 17,
-      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?"
+      "prompt": "Great, keep, fix, dull, or drop this card?"
     },
     {
       "card": {
@@ -690,7 +696,7 @@
       "item_key": "futures:88009",
       "kind": "keep_fix_drop",
       "position": 18,
-      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?"
+      "prompt": "Great, keep, fix, dull, or drop this card?"
     },
     {
       "card": {
@@ -724,7 +730,7 @@
       "item_key": "futures:88011",
       "kind": "keep_fix_drop",
       "position": 19,
-      "prompt": "Should a reader see this card as-is, fix a detail, or drop it?"
+      "prompt": "Great, keep, fix, dull, or drop this card?"
     }
   ],
   "question_kind": "keep_fix_drop",

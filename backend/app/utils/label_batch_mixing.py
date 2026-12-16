@@ -21,6 +21,14 @@ _CHECK_SECRET_FIELDS: tuple[str, ...] = (
 )
 
 
+def fold_great_answer(answer: str | None) -> str:
+    """Call 387 Rule 4: fold ``great`` to ``keep`` for shared readers."""
+    norm = str(answer or "").strip().lower()
+    if norm == "great":
+        return "keep"
+    return norm
+
+
 def _deterministic_sort_token(item_key: str, seed: str) -> str:
     payload = f"{seed}:{item_key}".encode("utf-8")
     return hashlib.sha256(payload).hexdigest()
@@ -348,9 +356,9 @@ def score_labeler_checks(
         raw_ans = answers_by_key.get(item_key)
         if not raw_ans:
             continue
-        ans = str(raw_ans).strip().lower()
+        ans = fold_great_answer(raw_ans)
         kind = str(spec.get("check_kind") or "").strip().lower()
-        expected = str(spec.get("expected_answer") or "").strip().lower()
+        expected = fold_great_answer(spec.get("expected_answer"))
         if expected:
             known_total += 1
             if ans == expected:
@@ -359,7 +367,7 @@ def score_labeler_checks(
         if kind == "planted":
             planted_seen += 1
             caught_set = {
-                str(a).strip().lower()
+                fold_great_answer(a)
                 for a in (spec.get("accepted_catch_answers") or (() if not expected else (expected,)))
             }
             if ans in caught_set:
@@ -367,7 +375,7 @@ def score_labeler_checks(
         elif kind == "known_clean":
             known_clean_seen += 1
             alarm_set = {
-                str(a).strip().lower()
+                fold_great_answer(a)
                 for a in (spec.get("false_alarm_answers") or ())
             }
             if ans in alarm_set:
@@ -415,8 +423,8 @@ def evaluate_single_check_answer(
     if kind not in ("planted", "known_clean"):
         return {"is_check": False}
 
-    ans = str(answer or "").strip().lower()
-    expected = str(item.get("expected_answer") or "").strip().lower()
+    ans = fold_great_answer(answer)
+    expected = fold_great_answer(item.get("expected_answer"))
     raw_expl = str(item.get("check_explanation") or "").strip()
     for prefix in ("Planted mistake:", "Known clean:"):
         if raw_expl.lower().startswith(prefix.lower()):
@@ -427,7 +435,7 @@ def evaluate_single_check_answer(
 
     if kind == "planted":
         caught_set = {
-            str(a).strip().lower()
+            fold_great_answer(a)
             for a in (item.get("accepted_catch_answers") or (() if not expected else (expected,)))
         }
         caught = ans in caught_set
@@ -438,7 +446,7 @@ def evaluate_single_check_answer(
         )
     else:
         alarm_set = {
-            str(a).strip().lower()
+            fold_great_answer(a)
             for a in (item.get("false_alarm_answers") or ())
         }
         caught = ans not in alarm_set
@@ -490,7 +498,7 @@ def compute_peer_agreement(
     for row in rows:
         g = str(row.get("grader") or "").strip()
         key = str(row.get("item_key") or "").strip()
-        ans = str(row.get("grade") or row.get("answer") or "").strip().lower()
+        ans = fold_great_answer(row.get("grade") or row.get("answer"))
         if not g or not key or not ans or key in excluded:
             continue
         by_grader.setdefault(g, {})[key] = ans
