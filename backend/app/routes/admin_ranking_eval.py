@@ -585,8 +585,8 @@ async def post_grade(
             note=(body.note or "").strip() or None,
             served_card=served_card,
         )
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except ValueError as err:
+        raise HTTPException(status_code=422, detail=str(err)) from err
     db.add(grade_row)
     await db.commit()
     return {"status": "ok"}
@@ -1517,8 +1517,8 @@ async def post_grouping_grade(
             note=(body.note or "").strip() or None,
             served_card=items[body.position - 1],
         )
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except ValueError as err:
+        raise HTTPException(status_code=422, detail=str(err)) from err
     db.add(grade_row)
     await db.commit()
     return {"status": "ok", "grader": stored_grader}
@@ -1805,8 +1805,8 @@ async def post_pair_pick(
             note=OPENED_NOTE.format("yes" if body.opened_discover_today else "no"),
             served_card=pair_card,
         )
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except ValueError as err:
+        raise HTTPException(status_code=422, detail=str(err)) from err
     db.add(grade_row)
     await db.commit()
     return {"status": "ok"}
@@ -2065,8 +2065,8 @@ async def post_size_pair_pick(
             note=None,
             served_card=pair,
         )
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except ValueError as err:
+        raise HTTPException(status_code=422, detail=str(err)) from err
     db.add(grade_row)
     await db.commit()
     return {"status": "ok", "pair_id": body.pair_id}
@@ -2370,8 +2370,8 @@ async def post_screen_grade(
             grade=_SCREEN_TO_DB_GRADE[body.grade],
             served_card=screens[body.n - 1],
         )
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except ValueError as err:
+        raise HTTPException(status_code=422, detail=str(err)) from err
     db.add(grade_row)
     await db.commit()
     return {"status": "ok"}
@@ -3136,8 +3136,8 @@ async def post_game_nugget_grade(
             note=(body.note or "").strip() or None,
             served_card=served_nugget,
         )
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except ValueError as err:
+        raise HTTPException(status_code=422, detail=str(err)) from err
     db.add(grade_row)
     await db.commit()
     return {"status": "ok", "item_key": item_key, "grade": grade_val, "grader": grader}
@@ -4595,8 +4595,8 @@ async def post_unified_label_answer(
             note=(body.note or "").strip() or None,
             served_card=item,
         )
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except ValueError as err:
+        raise HTTPException(status_code=422, detail=str(err)) from err
     credit = await cu_inbox_service.ordinary_credit(db, request, body, item, grade)
     db.add(grade)
     await cu_inbox_service.commit_answer(db)
@@ -5530,8 +5530,8 @@ async def submit_owner_search_eval_grade(
             note=note_payload,
             served_card=item_entry,
         )
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except ValueError as err:
+        raise HTTPException(status_code=422, detail=str(err)) from err
     db.add(row)
     await db.commit()
     return {"ok": True, "item_key": body.item_key, "answer": body.answer, "chosen_card_id": chosen_id}
