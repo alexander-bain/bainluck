@@ -4334,7 +4334,12 @@ export default function ChanceGame({
       options?: { optimisticLocal?: boolean; onError?: (message: string) => void },
     ): Promise<boolean> => {
       const nextName = cleanDraftName(rawName);
-      if (!nextName || nextName.toLowerCase() === "you") return false;
+      if (!nextName || nextName.toLowerCase() === "you" || (!isLegacyPack && !isAllowedNicknameChars(rawName))) {
+        if (!isLegacyPack && rawName.trim().length > 0 && !isAllowedNicknameChars(rawName)) {
+          options?.onError?.("Letters, numbers, spaces, periods, apostrophes, and hyphens only.");
+        }
+        return false;
+      }
       const targetGroup = groupCode;
       const targetEntryId = boardEntryId;
       const targetEntryKey = boardEntryKey;
@@ -4407,7 +4412,7 @@ export default function ChanceGame({
 
   const renameConflictAndSave = useCallback(() => {
     const nextName = cleanDraftName(conflictName);
-    if (!nextName || !conflictOldName) return;
+    if (!nextName || !conflictOldName || (!isLegacyPack && !isAllowedNicknameChars(conflictName))) return;
     const taken = new Set(
       [...storedEntries.map((p) => p.name), ...game.link.map((p) => p.name), COIN_NAME, TOGETHER_NAME].map((n) =>
         n.toLowerCase(),
@@ -4749,7 +4754,7 @@ export default function ChanceGame({
                           Use {firstNameSuggestion}
                         </button>
                       )}
-                      <button type="button" className={QUIET} onClick={addName} disabled={!cleanDraftName(nameDraft) || names.length >= MAX_HERE} data-testid="add-name-button">
+                      <button type="button" className={QUIET} onClick={addName} disabled={!cleanDraftName(nameDraft) || (!isLegacyPack && !isAllowedNicknameChars(nameDraft)) || names.length >= MAX_HERE} data-testid="add-name-button">
                         Add
                       </button>
                     </div>
@@ -4833,6 +4838,7 @@ export default function ChanceGame({
                         onRetry={() => setPublicRefreshTick((t) => t + 1)}
                         adminModeration={boardAdminModeration}
                         boardReport={boardReport}
+                        boardBlock={boardBlock}
                       />
                       {adminToken && (
                         <AdminHiddenPanel
@@ -5640,7 +5646,7 @@ export default function ChanceGame({
                   <button
                     type="button"
                     onClick={renameConflictAndSave}
-                    disabled={!cleanDraftName(conflictName)}
+                    disabled={!cleanDraftName(conflictName) || !isAllowedNicknameChars(conflictName)}
                     data-testid="conflict-save-button"
                     className={QUIET}
                   >
@@ -5796,12 +5802,16 @@ export default function ChanceGame({
               setSendNamePromptOpen(true);
             }}
             renderNameAsk={({ shareWith }) => {
-              const submitSendName = () => {
+              const submitSendName = async () => {
                 const nextName = cleanDraftName(sendNameDraft);
-                if (!nextName || nextName.toLowerCase() === "you") {
+                if (!nextName || nextName.toLowerCase() === "you" || (!isLegacyPack && !isAllowedNicknameChars(sendNameDraft))) {
                   setSendNameError("Letters, numbers, spaces, periods, apostrophes, and hyphens only.");
                   return;
                 }
+                const saved = await commitUnnamedPlayerName(nextName, {
+                  onError: (msg) => setSendNameError(msg),
+                });
+                if (!saved) return;
                 const nextUrl = buildChallengeShareUrl(nextName);
                 const nextText = buildChallengeShareText();
                 setSendNamePromptOpen(false);
@@ -5811,10 +5821,6 @@ export default function ChanceGame({
                   tap_target: "send_name_save",
                   has_group: Boolean(groupCode),
                   is_legacy_pack: isLegacyPack,
-                });
-                void commitUnnamedPlayerName(nextName, {
-                  optimisticLocal: true,
-                  onError: (msg) => setRenameError(msg),
                 });
                 shareWith(nextUrl, nextText);
               };
@@ -5838,7 +5844,7 @@ export default function ChanceGame({
                       if (sendNameError) setSendNameError(null);
                     }}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter") submitSendName();
+                      if (e.key === "Enter") void submitSendName();
                     }}
                     maxLength={12}
                     autoComplete="given-name"
@@ -5857,10 +5863,12 @@ export default function ChanceGame({
                       type="button"
                       data-testid="send-name-save"
                       disabled={
+                        renameBusy ||
                         !cleanDraftName(sendNameDraft) ||
-                        cleanDraftName(sendNameDraft).toLowerCase() === "you"
+                        cleanDraftName(sendNameDraft).toLowerCase() === "you" ||
+                        (!isLegacyPack && !isAllowedNicknameChars(sendNameDraft))
                       }
-                      onClick={submitSendName}
+                      onClick={() => void submitSendName()}
                       className="min-h-[44px] flex-1 rounded-2xl bg-text-primary px-4 text-sm font-black text-surface-deep disabled:opacity-40"
                     >
                       Save and send
@@ -6012,7 +6020,8 @@ export default function ChanceGame({
                 disabled={
                   renameBusy ||
                   !cleanDraftName(boardNameDraft) ||
-                  cleanDraftName(boardNameDraft).toLowerCase() === "you"
+                  cleanDraftName(boardNameDraft).toLowerCase() === "you" ||
+                  !isAllowedNicknameChars(boardNameDraft)
                 }
                 data-testid="board-save-button"
                 className="min-h-[44px] rounded-2xl bg-text-primary px-4 text-sm font-black text-surface-deep disabled:opacity-40"

@@ -320,4 +320,120 @@ describe("Call 376 (#15642) — typed_names marker on GET /api/guess/board and n
       }
     },
   );
+
+  it("Checker #15642: pre-play board exposes Block alongside Report, and board-save-button stays disabled on # names", async () => {
+    const todayPack: GamePack = { ...GUESS_PACK, id: "2026-12-04", code: "p145" };
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.includes("/api/guess/groups") && !url.includes("/entries") && method === "POST") {
+        return {
+          ok: true,
+          status: 201,
+          json: async () => ({ code: "newgrp1564", day: "2026-12-04", edition_code: "p145", entries: [] }),
+        } as Response;
+      }
+      if (url.includes("/entries") && method === "POST") {
+        return {
+          ok: true,
+          status: 201,
+          json: async () => ({
+            code: "newgrp1564",
+            day: "2026-12-04",
+            edition_code: "p145",
+            entry_id: 703,
+            entry_key: "key-703",
+            entries: [],
+          }),
+        } as Response;
+      }
+      if (url.includes("/api/guess/board")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            day: "2026-12-04",
+            edition_code: "p145",
+            steps: todayPack.steps.map((st) => ({ name: st.name })),
+            total_count: 2,
+            page: 1,
+            page_size: 20,
+            total_pages: 1,
+            entries: [
+              { entry_id: 701, rank: 1, nickname: "Maya", points: 760, step_points: [250, 260, 250], step_labels: ["5 of 5", "5 of 5", "75"], total_time_seconds: 36 },
+              { entry_id: 702, rank: 2, nickname: "Devon", points: 710, step_points: [230, 240, 240], step_labels: ["4 of 5", "5 of 5", "70"], total_time_seconds: 40 },
+            ],
+          }),
+        } as Response;
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ code: "abcdefghij", day: "2026-12-04", entries: [] }),
+      } as Response;
+    }) as unknown as typeof fetch;
+
+    await act(async () => {
+      root?.render(<ChanceGame pack={todayPack} isToday={true} initialGroupCode="abcdefghij" />);
+    });
+    await flushUi(10);
+
+    const toggleBtn = host.querySelector('[data-testid="start-board-toggle"]') as HTMLButtonElement | null;
+    expect(toggleBtn).not.toBeNull();
+    await act(async () => {
+      toggleBtn?.click();
+    });
+    await flushUi(10);
+
+    const menuTrigger = host.querySelector('[data-testid="public-row-menu-701"]') as HTMLButtonElement | null;
+    expect(menuTrigger).not.toBeNull();
+    await act(async () => {
+      menuTrigger?.click();
+    });
+    await flushUi(4);
+
+    const blockBtn = host.querySelector('[data-testid="public-block-701"]') as HTMLButtonElement | null;
+    expect(blockBtn).not.toBeNull();
+    expect(host.querySelector('[data-testid="public-report-701"]')).not.toBeNull();
+    await act(async () => {
+      blockBtn?.click();
+    });
+    await flushUi(4);
+    expect(host.textContent).not.toContain("Maya");
+    const unblockBtn = host.querySelector('[data-testid="public-unblock"]') as HTMLButtonElement | null;
+    expect(unblockBtn).not.toBeNull();
+    await act(async () => {
+      unblockBtn?.click();
+    });
+    await flushUi(4);
+    expect(host.textContent).toContain("Maya");
+
+    // Also verify board-name-input disables board-save-button on "#" characters.
+    const entry = {
+      ...emptyEntry(todayPack, "You", "here"),
+      guesses: todayPack.cards.map((c) => fullGuess(c)),
+    };
+    saveGame({
+      packId: todayPack.id,
+      phase: "results",
+      index: todayPack.cards.length - 1,
+      turn: 0,
+      here: [entry],
+      link: [],
+    });
+    await act(async () => {
+      root?.render(<ChanceGame key="results" pack={todayPack} isToday={true} initialGroupCode={null} />);
+    });
+    await flushUi(10);
+    const boardInput = host.querySelector('[data-testid="board-name-input"]') as HTMLInputElement | null;
+    const boardSaveBtn = host.querySelector('[data-testid="board-save-button"]') as HTMLButtonElement | null;
+    expect(boardInput).not.toBeNull();
+    expect(boardSaveBtn).not.toBeNull();
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(boardInput, "Devon#");
+      boardInput?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(boardSaveBtn?.disabled).toBe(true);
+  });
 });
