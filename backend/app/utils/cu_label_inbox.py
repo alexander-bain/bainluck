@@ -385,9 +385,14 @@ def _prior_evidence(book: dict) -> set[str]:
     return set(book["exposed"]) | {f"m{ref}" for ref in book["checks"]}
 
 
+RECENT_CARD_WINDOW = 5
+
+
 def _recent_sources(book: dict) -> set[str]:
-    """Include every member and alias from the last assignment, even after Skip."""
+    """Include every member and alias from the last set and the recent card trail."""
     recent: set[str] = set()
+    for trail_entry in (book.get("recent_trail") or ())[-RECENT_CARD_WINDOW:]:
+        recent.update(str(s) for s in trail_entry if s)
     for row in (book.get("active") or {}).get("items", []):
         task = row["task"]
         recent.update(f"m{ref}" for ref in task["refs"])
@@ -520,6 +525,11 @@ def assign(
         book["active"]["returning_sources"] = True
     book["history"].append(batch)
     book["exposed"] = sorted(set(book["exposed"]) | used)
+    trail = list(book.get("recent_trail") or [])
+    for row in rows:
+        t = row["task"]
+        trail.append([f"m{ref}" for ref in t["refs"]] + list(t.get("aliases", [])))
+    book["recent_trail"] = trail[-RECENT_CARD_WINDOW:]
     return batch
 
 
