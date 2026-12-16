@@ -185,4 +185,123 @@ describe("ShowdownLinkRound failed and empty states (#15847)", () => {
 
     await act(async () => root.unmount());
   });
+
+  it("hides raw API paths and JSON parser errors and wraps 110-character details at phone width", async () => {
+    for (const rawMsg of [
+      "HTTP 500 on /api/guess/showdown/rounds/abc",
+      "Unexpected token '<', \"<html>\" is not valid JSON",
+    ]) {
+      global.fetch = jest.fn(async () => ({
+        ok: false,
+        status: 500,
+        json: async () => ({ detail: rawMsg }),
+      })) as jest.Mock;
+
+      const root = createRoot(host);
+      await act(async () => {
+        root.render(<ShowdownLinkRound initialRoundCode="rawpath12345" />);
+      });
+      await flushMicrotasks();
+
+      const errorBox = host.querySelector('[data-testid="showdown-link-error"]');
+      expect(errorBox?.textContent).not.toContain("/api/guess");
+      expect(errorBox?.textContent).not.toContain("Unexpected token");
+      expect(errorBox?.textContent).toContain("Could not open this Showdown round right now.");
+      await act(async () => root.unmount());
+    }
+
+    global.fetch = jest.fn(async () => ({
+      ok: false,
+      status: 500,
+      json: async () => ({ detail: "x".repeat(110) }),
+    })) as jest.Mock;
+
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(<ShowdownLinkRound initialRoundCode="longerr12345" />);
+    });
+    await flushMicrotasks();
+
+    const detail = host.querySelector('[data-testid="showdown-link-error-detail"]');
+    expect(detail?.className).toContain("overflow-wrap:anywhere");
+    await act(async () => root.unmount());
+  });
+
+  it("retains submitted results when quiet refresh fails with raw path or empty open-round cards", async () => {
+    let calls = 0;
+    const submittedPayload = {
+      round_code: "finalok12345",
+      share_path: "/guess/showdown/r/finalok12345",
+      created_at: "2024-11-15T10:00:00Z",
+      expires_at: "2024-11-22T10:00:00Z",
+      seat_count: 1,
+      seats_remaining: 5,
+      viewer_seat: 1,
+      pure_luck_score: 700,
+      answers: Array.from({ length: 10 }, () => 50),
+      luck_guesses: Array.from({ length: 10 }, () => 50),
+      cards: VALID_CARDS.map((card) => ({ ...card, answer: 50 })),
+      seats: [
+        {
+          seat_number: 1,
+          nickname: "Maya",
+          submitted_at: "2024-11-15T10:00:00Z",
+          guesses: Array.from({ length: 10 }, () => 50),
+          cards_won: 6,
+          score: 800,
+          rank: 1,
+          me: true,
+        },
+      ],
+    };
+
+    global.fetch = jest.fn(async () => {
+      calls += 1;
+      if (calls === 1) {
+        return { ok: true, status: 200, json: async () => submittedPayload };
+      }
+      if (calls === 2) {
+        return { ok: false, status: 500, json: async () => ({ detail: "Unexpected token '<' on /api/guess/showdown/rounds/finalok12345" }) };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          round_code: "finalok12345",
+          share_path: "/guess/showdown/r/finalok12345",
+          created_at: "2024-11-15T10:00:00Z",
+          expires_at: "2024-11-22T10:00:00Z",
+          seat_count: 1,
+          seats_remaining: 5,
+          cards: [],
+          seats: [{ seat_number: 1, nickname: "Maya", submitted_at: "2024-11-15T10:00:00Z" }],
+        }),
+      };
+    }) as jest.Mock;
+
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(<ShowdownLinkRound initialRoundCode="finalok12345" />);
+    });
+    await flushMicrotasks();
+
+    const refreshBtn = host.querySelector('[data-testid="showdown-check-friend"]') as HTMLButtonElement | null;
+    expect(refreshBtn).not.toBeNull();
+
+    // Refresh 1: 500 with technical message stays on final view with non-technical notice
+    await act(async () => { refreshBtn?.click(); });
+    await flushMicrotasks();
+    expect(host.querySelector('[data-testid="showdown-check-friend"]')).not.toBeNull();
+    const errText1 = host.querySelector('[data-testid="showdown-check-error"]')?.textContent ?? "";
+    expect(errText1).not.toContain("/api/guess");
+    expect(errText1).not.toContain("Unexpected token");
+
+    // Refresh 2: empty open-round reply preserves submitted results instead of blanking out
+    await act(async () => { refreshBtn?.click(); });
+    await flushMicrotasks();
+    expect(host.querySelector('[data-testid="showdown-check-friend"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="showdown-link-error"]')).toBeNull();
+
+    await act(async () => root.unmount());
+  });
 });
