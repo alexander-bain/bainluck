@@ -235,7 +235,7 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
 
   const [seen, setSeen] = useState<string[]>([]);
   useEffect(() => {
-    const remembered = [...loadShowdownSeen(), ...loadRodeo().plays.map((p) => p.cardId)];
+    const remembered = [...loadRodeo().plays.map((p) => p.cardId), ...loadShowdownSeen()];
     if (remembered.length > 0) setSeen((now) => [...remembered, ...now]);
   }, []);
 
