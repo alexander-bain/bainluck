@@ -14,7 +14,7 @@ import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 
 import * as AuthProviderModule from "@/components/AuthProvider";
-import { saveShowdownSeatToken } from "@/lib/guess/showdownRound";
+import { loadShowdownSeatToken, saveShowdownSeatToken } from "@/lib/guess/showdownRound";
 
 jest.mock("@/hooks", () => ({
   usePageTracking: jest.fn(),
@@ -779,7 +779,11 @@ describe("#15350 Step 4 website Showdown by link", () => {
         const parsed = JSON.parse(String(init?.body ?? "{}"));
         submissions.push({ nickname: parsed.nickname, guesses: parsed.guesses });
         if (parsed.nickname === "Pure Luck") {
-          return { ok: false, status: 422, json: async () => ({ detail: "Choose another name." }) } as Response;
+          return {
+            ok: false,
+            status: 422,
+            json: async () => ({ detail: "Choose another name.", reason: "nickname_refused" }),
+          } as Response;
         }
         return {
           ok: true,
@@ -832,6 +836,7 @@ describe("#15350 Step 4 website Showdown by link", () => {
     const retryNameInput = host.querySelector('[data-testid="showdown-retry-name"]') as HTMLInputElement;
     expect(retryNameInput).not.toBeNull();
     expect(host.querySelector('[data-testid="showdown-submit-error"]')?.textContent).toContain("Choose another name.");
+    expect(loadShowdownSeatToken("nameround123", null)).toBeNull();
 
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
@@ -850,6 +855,7 @@ describe("#15350 Step 4 website Showdown by link", () => {
     expect(submissions[1].guesses).toEqual(submissions[0].guesses);
     expect(submissions[1].guesses[0]).toBe(51);
     expect(host.querySelector('[data-testid="showdown-final"]')).not.toBeNull();
+    expect(loadShowdownSeatToken("nameround123", null)).not.toBeNull();
 
     await act(async () => {
       root.unmount();
@@ -985,6 +991,70 @@ describe("#15350 Step 4 website Showdown by link", () => {
 
     expect(host.querySelector('[data-testid="showdown-link-setup"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="showdown-final"]')).toBeNull();
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  test("#15642: non-name 422 (even if detail mentions name) shows plain error line, does not ask for a new name, and saves nothing on the device", async () => {
+    window.localStorage.clear();
+    global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.endsWith("/api/guess/showdown/rounds/nonname422a") && method === "GET") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            round_code: "nonname422a",
+            share_path: "/guess/showdown/r/nonname422a",
+            created_at: "2024-11-15T10:00:00Z",
+            expires_at: "2024-11-22T10:00:00Z",
+            seat_count: 1,
+            seats_remaining: 5,
+            cards: PUBLIC_CARDS,
+            seats: [{ seat_number: 1, nickname: "Maya", submitted_at: "2024-11-15T10:02:00Z" }],
+          }),
+        } as Response;
+      }
+      if (url.endsWith("/api/guess/showdown/rounds/nonname422a/entries") && method === "POST") {
+        return {
+          ok: false,
+          status: 422,
+          json: async () => ({
+            detail: "A valid seat_token is required for this player name slot.",
+          }),
+        } as Response;
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    }) as jest.Mock;
+
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(<ShowdownLinkRound initialRoundCode="nonname422a" />);
+    });
+    await flushMicrotasks();
+
+    await act(async () => {
+      (host.querySelector('[data-testid="showdown-link-start"]') as HTMLButtonElement).click();
+    });
+    for (let card = 1; card <= 9; card += 1) {
+      await act(async () => {
+        (host.querySelector('[data-testid="showdown-next-card"]') as HTMLButtonElement).click();
+      });
+    }
+    await act(async () => {
+      (host.querySelector('[data-testid="showdown-submit"]') as HTMLButtonElement).click();
+    });
+    await flushMicrotasks();
+
+    expect(host.querySelector('[data-testid="showdown-retry-name"]')).toBeNull();
+    expect(host.querySelector('[data-testid="showdown-submit-error"]')?.textContent).toBe(
+      "Could not save your guesses right now. Try again.",
+    );
+    expect(loadShowdownSeatToken("nonname422a", null)).toBeNull();
+    expect(window.localStorage.length).toBe(0);
 
     await act(async () => {
       root.unmount();
