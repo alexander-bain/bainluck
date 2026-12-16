@@ -1,7 +1,7 @@
 """Nightly uncovered-family container proposer task (Decision 386: A, #12221 Item 10).
 
 Reads uncovered open futures markets, runs interest-ranked ``propose_top_containers``,
-persists up to ``max_proposals`` (default 5) **preview-only** Kit container pages
+persists up to ``max_proposals`` (default 22) **preview-only** Kit container pages
 idempotently by ``family_fingerprint`` in Redis, and never auto-publishes.
 """
 
@@ -150,6 +150,66 @@ def _compact_audit_entry(item: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
+async def load_answered_machinery_proposal_keys(
+    session: Any,
+    *,
+    failed_reads: list[str] | None = None,
+) -> set[str]:
+    """Load grouping slugs/ids already answered (keep or kill) in ``ranking_judgments``."""
+    from app.models.models import RankingJudgment
+    from app.utils.machinery_proposal_feedback import (
+        MACHINERY_PROPOSAL_PREFIX,
+        MACHINERY_PROPOSAL_SURFACE,
+        VALID_PROPOSAL_LABELS,
+        _is_non_db_or_mock_session,
+    )
+
+    if _is_non_db_or_mock_session(session):
+        return set()
+    try:
+        stmt = select(RankingJudgment.market_name).where(
+            RankingJudgment.surface == MACHINERY_PROPOSAL_SURFACE,
+            RankingJudgment.label.in_(VALID_PROPOSAL_LABELS),
+        )
+        rows = (await session.execute(stmt)).all()
+    except Exception:
+        logger.warning(
+            "[container-proposer] answered machinery_proposal read failed; continuing without DB exclusion",
+            exc_info=True,
+        )
+        if failed_reads is not None and "answered_proposals" not in failed_reads:
+            failed_reads.append("answered_proposals")
+        if hasattr(session, "rollback"):
+            try:
+                await session.rollback()
+            except Exception as rollback_exc:
+                logger.debug("[container-proposer] rollback after answered_proposals read failed: %s", rollback_exc)
+        return set()
+
+    out: set[str] = set()
+    for row in rows:
+        raw_name = row[0] if isinstance(row, (tuple, list)) else getattr(row, "market_name", row)
+        gid = str(raw_name or "").strip().lower()
+        if not gid:
+            continue
+        out.add(gid)
+        if gid.startswith(MACHINERY_PROPOSAL_PREFIX):
+            out.add(gid[len(MACHINERY_PROPOSAL_PREFIX):])
+    return out
+
+
+def _is_excluded_preview_page(page: Mapping[str, Any], excluded_set: set[str]) -> bool:
+    if not excluded_set:
+        return False
+    slug = str(page.get("slug") or "").strip().lower()
+    fp = str(page.get("family_fingerprint") or "").strip().lower()
+    if slug and (slug in excluded_set or f"roundup:machinery-{slug}" in excluded_set):
+        return True
+    if fp and fp in excluded_set:
+        return True
+    return False
+
+
 def merge_preview_store(
     existing: Mapping[str, Any] | None,
     new_pages: list[dict[str, Any]],
@@ -159,8 +219,11 @@ def merge_preview_store(
     coverage_failed_reads: Iterable[str] = (),
     timings_ms: Mapping[str, float] | None = None,
     ranked_audit: Iterable[Mapping[str, Any]] = (),
+    excluded_keys: Iterable[str] = (),
 ) -> dict[str, Any]:
-    """Build tonight's preview deck strictly from tonight's pages with frozen deck_id."""
+    """Accumulate unseen preview pages across runs while dropping any already-answered proposals."""
+    excluded_set = {str(k).strip().lower() for k in excluded_keys if str(k).strip()}
+    prev_pages: list[dict[str, Any]] = []
     prev_fps: set[str] = set()
     if isinstance(existing, Mapping):
         for page in existing.get("pages") or ():
@@ -169,12 +232,15 @@ def merge_preview_store(
             fp = str(page.get("family_fingerprint") or page.get("slug") or "")
             if fp:
                 prev_fps.add(fp)
+                prev_pages.append({**dict(page), "state": "preview"})
 
     by_fp: dict[str, dict[str, Any]] = {}
     added = 0
     updated = 0
     for page in new_pages:
         clean_page = {**dict(page), "state": "preview"}
+        if _is_excluded_preview_page(clean_page, excluded_set):
+            continue
         fp = str(clean_page.get("family_fingerprint") or clean_page.get("slug") or "")
         if not fp or fp in by_fp:
             continue
@@ -183,6 +249,14 @@ def merge_preview_store(
         else:
             added += 1
         by_fp[fp] = clean_page
+
+    for prev_page in prev_pages:
+        if _is_excluded_preview_page(prev_page, excluded_set):
+            continue
+        fp = str(prev_page.get("family_fingerprint") or prev_page.get("slug") or "")
+        if not fp or fp in by_fp:
+            continue
+        by_fp[fp] = prev_page
 
     ordered_pages = list(by_fp.values())
     updated_at_iso = now.isoformat()
@@ -237,8 +311,9 @@ async def run_nightly_container_proposer(
     covered_ids: frozenset[int] | set[int] | None = None,
     covered_public_set_names: Iterable[str] | None = None,
     dismissed_keys: tuple[str, ...] = (),
+    answered_keys: Iterable[str] | None = None,
     now: datetime | None = None,
-    max_proposals: int = 5,
+    max_proposals: int = 22,
     audit_top_n: int = 15,
     redis_client: Any | None = None,
     session_factory: Callable[[], Any] | None = None,
@@ -254,12 +329,18 @@ async def run_nightly_container_proposer(
     coverage_failed_reads: list[str] = []
     resolved_covered: set[int] | frozenset[int] = covered_ids if covered_ids is not None else set()
     resolved_set_names: set[str] | tuple[str, ...] = tuple(covered_public_set_names) if covered_public_set_names is not None else ()
+    resolved_answered: set[str] = (
+        {str(k).strip().lower() for k in answered_keys if str(k).strip()}
+        if answered_keys is not None
+        else set()
+    )
 
-    async def _load_from_session(db_sess: Any) -> tuple[list[dict[str, Any]] | None, set[int] | frozenset[int], set[str] | tuple[str, ...]]:
+    async def _load_from_session(db_sess: Any) -> tuple[list[dict[str, Any]] | None, set[int] | frozenset[int], set[str] | tuple[str, ...], set[str]]:
         nonlocal snapshot_load_ms, coverage_load_ms
         loaded_markets = markets
         loaded_covered = resolved_covered
         loaded_names: set[str] | tuple[str, ...] = resolved_set_names
+        loaded_answered = resolved_answered
         if loaded_markets is None:
             t0 = time.perf_counter()
             loaded_markets = await load_open_markets_snapshot(db_sess)
@@ -270,18 +351,20 @@ async def run_nightly_container_proposer(
             coverage_load_ms = round((time.perf_counter() - t1) * 1000.0, 2)
         if covered_public_set_names is None:
             loaded_names = await load_covered_public_set_names(db_sess, failed_reads=coverage_failed_reads)
-        return loaded_markets, loaded_covered, loaded_names
+        if answered_keys is None:
+            loaded_answered = await load_answered_machinery_proposal_keys(db_sess)
+        return loaded_markets, loaded_covered, loaded_names, loaded_answered
 
-    if markets is None or covered_ids is None:
+    if markets is None or covered_ids is None or answered_keys is None:
         if session is not None:
-            markets, resolved_covered, resolved_set_names = await _load_from_session(session)
+            markets, resolved_covered, resolved_set_names, resolved_answered = await _load_from_session(session)
         elif session_factory is not None:
             async with session_factory() as db_sess:
-                markets, resolved_covered, resolved_set_names = await _load_from_session(db_sess)
+                markets, resolved_covered, resolved_set_names, resolved_answered = await _load_from_session(db_sess)
         elif markets is None:
             from app.tasks.base import get_task_session
             async with get_task_session() as db_sess:
-                markets, resolved_covered, resolved_set_names = await _load_from_session(db_sess)
+                markets, resolved_covered, resolved_set_names, resolved_answered = await _load_from_session(db_sess)
 
     t_propose_start = time.perf_counter()
     result = propose_top_containers(
@@ -292,6 +375,7 @@ async def run_nightly_container_proposer(
         max_proposals=max_proposals,
         audit_top_n=audit_top_n,
         dismissed_keys=dismissed_keys,
+        excluded_slugs=resolved_answered,
     )
     propose_ms = round((time.perf_counter() - t_propose_start) * 1000.0, 2)
     unlinked_twins = list(result.get("unlinked_twins") or [])
@@ -329,6 +413,7 @@ async def run_nightly_container_proposer(
             coverage_failed_reads=failed_list,
             timings_ms=timings_ms,
             ranked_audit=result.get("ranked_audit") or (),
+            excluded_keys=resolved_answered,
         )
         serialized = json.dumps(stored_payload)
         redis_client.set(
@@ -370,7 +455,7 @@ async def run_nightly_container_proposer(
     }
 
 
-def propose_uncovered_containers(*, max_proposals: int = 5) -> dict[str, Any]:
+def propose_uncovered_containers(*, max_proposals: int = 22) -> dict[str, Any]:
     """Synchronous task entrypoint invoking ``run_nightly_container_proposer``."""
     import asyncio
     from app.tasks.redis_state import get_redis_client
