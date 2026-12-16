@@ -46,9 +46,9 @@ async def test_searches_set_spaces_repeat_at_positions_2_and_7(
     snap = SimpleNamespace(
         surface=SEARCH_EVAL_SURFACE,
         slate_id=SEARCH_EVAL_SLATE_ID,
-        captured_at=datetime(2026, 12, 15, 12, 0, tzinfo=timezone.utc),
+        captured_at=datetime(2025, 1, 15, 12, 0, tzinfo=timezone.utc),
         candidates=candidates,
-        summary={"pass_day_pt": "2026-12-15"},
+        summary={"pass_day_pt": "2025-01-15"},
     )
 
     class _FakeResult:
