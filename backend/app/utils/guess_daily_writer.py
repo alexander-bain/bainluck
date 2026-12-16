@@ -2950,10 +2950,7 @@ async def load_candidate_markets_for_writer(
                         kind_expr.label("_kind"),
                         maturity_expr.label("_maturity_rank"),
                     )
-                    .where(
-                        FuturesMarket.status == "open",
-                        FuturesMarket.id.in_(missing_fun_ids),
-                    )
+                    .where(FuturesMarket.status == "open", FuturesMarket.id.in_(missing_fun_ids))
                     .order_by(FuturesMarket.id.asc())
                 )
             ).all()
