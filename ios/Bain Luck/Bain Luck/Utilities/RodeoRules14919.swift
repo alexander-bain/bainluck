@@ -234,6 +234,7 @@ nonisolated enum RodeoRules14919 {
     static func spreadDealIndices(
         first: [Int],
         rest: [Int],
+        initialRecentClusters: Set<String> = [],
         cluster: (Int) -> String,
         topic: (Int) -> String
     ) -> [Int] {
@@ -245,7 +246,9 @@ nonisolated enum RodeoRules14919 {
             var chosen: [Int] = []
             var seenClusters: Set<String> = []
             var topicCounts: [String: Int] = [:]
-            let recentClusters = Set(out.suffix(spreadNear).map(cluster))
+            let recentClusters = out.isEmpty
+                ? initialRecentClusters
+                : Set(out.suffix(spreadNear).map(cluster))
             let size = min(spreadBlock, a.count + b.count)
             chosen.reserveCapacity(size)
             spreadTake(
@@ -279,6 +282,7 @@ nonisolated enum RodeoRules14919 {
         cards: [RodeoCard14919],
         playedIds: [String],
         avoidingFirst justPlayed: String? = nil,
+        initialRecentClusters: Set<String> = [],
         random: () -> Double = { Double.random(in: 0..<1) }
     ) -> [Int] {
         let played = Set(playedIds)
@@ -300,6 +304,7 @@ nonisolated enum RodeoRules14919 {
         return spreadDealIndices(
             first: unplayedIndices,
             rest: playedIndices,
+            initialRecentClusters: initialRecentClusters,
             cluster: { cards[$0].dealCluster14919 },
             topic: { cards[$0].topic.rawValue }
         )

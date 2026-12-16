@@ -182,9 +182,28 @@ nonisolated enum ShowdownRules14919 {
     static func dealRound(
         cards: [RodeoCard14919],
         seenIds: [String],
+        priorRoundCards: [RodeoCard14919] = [],
         random: () -> Double = { Double.random(in: 0..<1) }
     ) -> [Int] {
-        Array(RodeoRules14919.dealUnplayedFirst(cards: cards, playedIds: seenIds, random: random).prefix(cardsPerRound))
+        let clusterById = Dictionary(
+            cards.map { ($0.id, $0.dealCluster14919) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let recentClusters: Set<String> = if !priorRoundCards.isEmpty {
+            Set(priorRoundCards.suffix(RodeoRules14919.spreadNear).map(\.dealCluster14919))
+        } else {
+            Set(seenIds.suffix(RodeoRules14919.spreadNear).compactMap { clusterById[$0] })
+        }
+        let avoidingFirst = priorRoundCards.last?.id ?? seenIds.last
+        return Array(
+            RodeoRules14919.dealUnplayedFirst(
+                cards: cards,
+                playedIds: seenIds,
+                avoidingFirst: avoidingFirst,
+                initialRecentClusters: recentClusters,
+                random: random
+            ).prefix(cardsPerRound)
+        )
     }
 
     static func dealRound(
