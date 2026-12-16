@@ -18,6 +18,7 @@ from app.utils import request_cache as _rc
 from app.utils.search_eval_batch import (
     SEARCH_EVAL_SLATE_ID,
     SEARCH_EVAL_SURFACE,
+    decode_search_eval_grade_row,
     score_search_eval_grades,
 )
 
@@ -35,23 +36,6 @@ def _utc_sort_key(dt: datetime | None, row_id: int | None) -> tuple[datetime, in
         return (datetime.min.replace(tzinfo=timezone.utc), int(row_id or 0))
     aware = dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
     return (aware, int(row_id or 0))
-
-
-def _decode_grade_row(row: RankingGrade) -> dict[str, Any]:
-    answer = "unclear"
-    chosen_card_id = None
-    if row.note:
-        try:
-            note_obj = json.loads(row.note)
-            answer = str(note_obj.get("answer") or "unclear")
-            chosen_card_id = note_obj.get("chosen_card_id")
-        except ValueError:
-            answer = "unclear"
-    return {
-        "item_key": str(row.item_key),
-        "answer": answer,
-        "chosen_card_id": chosen_card_id,
-    }
 
 
 def _clear_evals_search_cache() -> None:
@@ -120,10 +104,13 @@ async def get_public_evals_search(
     practice_keys = {str(c.get("item_key") or c.get("draw_index") or "") for c in practice_items}
     held_back_keys = {str(c.get("item_key") or c.get("draw_index") or "") for c in held_back_items}
 
+    candidate_by_key = {
+        str(c.get("item_key") or c.get("draw_index") or ""): c for c in candidates
+    }
     latest_by_key: dict[str, dict[str, Any]] = {}
     latest_practice_dt: datetime | None = None
     for row in sorted(graded_rows, key=lambda r: _utc_sort_key(getattr(r, "graded_at", None), getattr(r, "id", None))):
-        decoded = _decode_grade_row(row)
+        decoded = decode_search_eval_grade_row(row, candidate_by_key)
         latest_by_key[decoded["item_key"]] = decoded
         if decoded["item_key"] in practice_keys and getattr(row, "graded_at", None) is not None:
             row_dt = _utc_sort_key(getattr(row, "graded_at", None), 0)[0]
