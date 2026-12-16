@@ -15,7 +15,7 @@ from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.main import app
-from app.models.models import RankingGrade, RankingSlateSnapshot, User
+from app.models.models import FuturesMarket, RankingGrade, RankingSlateSnapshot, User
 from app.routes import admin_utils
 from app.services import get_db, get_db_rw
 from app.utils import daily_label_set
@@ -98,7 +98,12 @@ def _make_discover_slate(day_iso: str, *, cats: list[str] | None = None) -> Rank
 def _setup_db(*, add_categories_column: bool = True):
     _ = add_categories_column
     engine = create_engine("sqlite:///:memory:")
-    for tbl in (User.__table__, RankingSlateSnapshot.__table__, RankingGrade.__table__):
+    for tbl in (
+        User.__table__,
+        RankingSlateSnapshot.__table__,
+        RankingGrade.__table__,
+        FuturesMarket.__table__,
+    ):
         tbl.create(engine)
     SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
     sync_db = SessionLocal()

@@ -1,3 +1,5 @@
+import fs from "fs";
+import path from "path";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -120,4 +122,14 @@ describe("Call 394 (#14563): Door E shared-link line and /guess/start bridge on 
       expect(html).not.toContain("Get the app");
     },
   );
+
+  it("keeps all three GA4 page hooks on /events/[id]/page.tsx (#14563)", () => {
+    const pageSrc = fs.readFileSync(
+      path.join(__dirname, "..", "..", "app", "events", "[id]", "page.tsx"),
+      "utf-8",
+    );
+    expect(pageSrc).toContain("usePageTracking(");
+    expect(pageSrc).toContain("useScrollDepth(");
+    expect(pageSrc).toContain("useEngagementTime(");
+  });
 });

@@ -70,7 +70,7 @@ nonisolated struct ProTeam208B: Equatable, Sendable {
         "49ers": ["Niners", "Forty Niners"], "76ers": ["Sixers"], "Cavaliers": ["Cavs"],
         "Mavericks": ["Mavs"], "Timberwolves": ["Wolves"], "Trail Blazers": ["Blazers"],
         "Diamondbacks": ["D-backs"], "Athletics": ["A's"], "Canadiens": ["Habs"],
-        "Buccaneers": ["Bucs"],
+        "Buccaneers": ["Bucs"], "Patriots": ["Pats"],
     ]
 }
 
@@ -212,19 +212,56 @@ enum TeamGameResolver208B {
         return nextOrLive(team: team.name, games: await games(for: team, searched: response.results), now: now)
     }
 
+    /// Shared search + schedule lookup for one `ProTeam208B`.
+    private static func resolveTeamGames(for team: ProTeam208B) async throws -> (name: String, games: [SearchEvent])? {
+        let response = try await APIClient.shared.fetchSearch(query: team.name)
+        guard let row = (response.teams ?? []).first(where: {
+            $0.name.caseInsensitiveCompare(team.name) == .orderedSame && $0.sportKey == team.sportKey
+        }) else { return nil }
+        return (row.name, await games(for: row, searched: response.results))
+    }
+
     /// The answering game for a team said inside a phrase.
     static func game(for entity: TeamEntity208B, now: Date = Date()) async throws -> SearchEvent? {
         var candidates: [(team: ProTeam208B, game: SearchEvent)] = []
         for team in entity.teams {
-            let response = try await APIClient.shared.fetchSearch(query: team.name)
-            guard let row = (response.teams ?? []).first(where: {
-                $0.name.caseInsensitiveCompare(team.name) == .orderedSame && $0.sportKey == team.sportKey
-            }) else { continue }
-            if let game = nextOrLive(team: row.name, games: await games(for: row, searched: response.results), now: now) {
+            guard let resolved = try await resolveTeamGames(for: team) else { continue }
+            if let game = nextOrLive(team: resolved.name, games: resolved.games, now: now) {
                 candidates.append((team, game))
             }
         }
         return choose(candidates)?.game
+    }
+
+    /// Resolves weekend candidates for a spoken `TeamEntity208B` across all its matching teams.
+    static func weekendResolution(
+        for entity: TeamEntity208B,
+        window: DateInterval,
+        now: Date = Date()
+    ) async throws -> (teamName: String, matches: [SearchEvent], next: SearchEvent?) {
+        var resolvedTeamName: String?
+        var candidates: [SearchEvent] = []
+        var nextCandidates: [SearchEvent] = []
+        for team in entity.teams {
+            guard let resolved = try await resolveTeamGames(for: team) else { continue }
+            if resolvedTeamName == nil { resolvedTeamName = resolved.name }
+            switch WeekendGamePick11664.resolve(team: resolved.name, games: resolved.games, window: window, now: now) {
+            case .one(let event):
+                resolvedTeamName = resolved.name
+                candidates.append(event)
+            case .several(let events):
+                resolvedTeamName = resolved.name
+                candidates.append(contentsOf: events)
+            case .noGame(let next):
+                if let next { nextCandidates.append(next) }
+            }
+        }
+        var seen = Set<Int>()
+        let unique = WeekendGamePick11664.sortWeekend(candidates.filter { seen.insert($0.id).inserted })
+        let fallbackNext = nextCandidates
+            .sorted { ($0.commenceTime?.asDate ?? .distantFuture) < ($1.commenceTime?.asDate ?? .distantFuture) }
+            .first
+        return (resolvedTeamName ?? (entity.teams.first?.name ?? entity.nickname), unique, fallbackNext)
     }
 }
 

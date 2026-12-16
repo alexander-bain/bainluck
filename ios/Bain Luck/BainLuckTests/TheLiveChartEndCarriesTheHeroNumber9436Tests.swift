@@ -591,13 +591,26 @@ final class TheLiveChartEndCarriesTheHeroNumber9436Tests: XCTestCase {
             previousKeyWindow?.makeKey()
         }
         func shot(afterScreenUpdates: Bool = true, scale: CGFloat? = nil) -> UIImage {
-            host.view.setNeedsLayout(); host.view.layoutIfNeeded()
+            if afterScreenUpdates {
+                host.view.setNeedsLayout(); host.view.layoutIfNeeded()
+            }
             // Only motion sampling opts into 1x. Cancellation equalities retain
             // screen resolution so small unfinished motion remains detectable.
             let format = UIGraphicsImageRendererFormat()
             if let scale { format.scale = scale }
+            let renderer = UIGraphicsImageRenderer(bounds: host.view.bounds, format: format)
+            if !afterScreenUpdates {
+                // `drawHierarchy(afterScreenUpdates: false)` snapshots SwiftUI's
+                // `.chartOverlay` before Swift Charts' internal `LineMark` backing
+                // flushes at `t = 0.045..0.063 s`, momentarily isolating un-collared
+                // 6pt historical vertex dots on white (`markerColumn` sees >1).
+                // Flushing once before reading the frame aligns both layers (<1 ms).
+                _ = renderer.image { _ in
+                    _ = host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: false)
+                }
+            }
             var captured = false
-            let image = UIGraphicsImageRenderer(bounds: host.view.bounds, format: format).image { _ in
+            let image = renderer.image { _ in
                 captured = host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: afterScreenUpdates)
             }
             XCTAssertTrue(captured, "The motion probe failed to capture its view hierarchy")
