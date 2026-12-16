@@ -159,4 +159,70 @@ describe("/evals live-read retry vs empty state (#15847)", () => {
     expect(host.querySelector('[data-testid="evals-search-retry"]')).toBeNull();
     expect(host.querySelector('[data-testid="evals-groupings-retry"]')).toBeNull();
   });
+
+  it("ignores rapid double-taps while a retry request is already in flight and renders 44px Groupings retry", async () => {
+    let resolveCal!: (val: unknown) => void;
+    let resolveSearch!: (val: unknown) => void;
+    let resolveGroupings!: (val: unknown) => void;
+
+    fetchCalibrationMock
+      .mockRejectedValueOnce(new Error("500 calibration"))
+      .mockImplementation(() => new Promise((r) => { resolveCal = r; }));
+    fetchEvalsSearchMock
+      .mockRejectedValueOnce(new Error("500 search"))
+      .mockImplementation(() => new Promise((r) => { resolveSearch = r; }));
+    fetchEvalsGroupingsMock
+      .mockRejectedValueOnce(new Error("500 groupings"))
+      .mockImplementation(() => new Promise((r) => { resolveGroupings = r; }));
+
+    await mountPage();
+
+    const topTruthRetry = host.querySelector('[data-testid="evals-top-truth-retry"]') as HTMLButtonElement | null;
+    const searchRetry = host.querySelector('[data-testid="evals-search-retry"]') as HTMLButtonElement | null;
+    const groupingsRetry = host.querySelector('[data-testid="evals-groupings-retry"]') as HTMLButtonElement | null;
+
+    expect(groupingsRetry?.className).toContain("min-h-[44px]");
+
+    await act(async () => {
+      topTruthRetry?.click();
+      topTruthRetry?.click();
+      searchRetry?.click();
+      searchRetry?.click();
+      groupingsRetry?.click();
+      groupingsRetry?.click();
+    });
+
+    expect(fetchCalibrationMock).toHaveBeenCalledTimes(2);
+    expect(fetchEvalsSearchMock).toHaveBeenCalledTimes(2);
+    expect(fetchEvalsGroupingsMock).toHaveBeenCalledTimes(2);
+
+    resolveCal(calibrationFixture({ availability: "fresh" }));
+    resolveSearch({
+      as_of: "2024-11-15T12:00:00Z",
+      practice: { searches: 120, graded: 120, excluded: 0, total_weight: 200, right_first: 80, wrong_first: 20, unclear: 10, nothing_shown: 10 },
+      held_back: { searches: 30, graded: 30, total_weight: 30, right_first: 20, wrong_first: 5, unclear: 3, nothing_shown: 2 },
+    });
+    resolveGroupings({ as_of: "2024-11-15T12:00:00Z", total: 40, keep: 36, kill: 4, keep_rate: 0.9 });
+    await flushMicrotasks();
+  });
+
+  it("preserves previously loaded values when a late refresh or background error arrives", async () => {
+    const validCal = calibrationFixture({ availability: "fresh" });
+    const validSearch = {
+      as_of: "2024-11-15T12:00:00Z",
+      practice: { searches: 120, graded: 120, excluded: 0, total_weight: 200, right_first: 80, wrong_first: 20, unclear: 10, nothing_shown: 10 },
+      held_back: { searches: 30, graded: 30, total_weight: 30, right_first: 20, wrong_first: 5, unclear: 3, nothing_shown: 2 },
+    };
+    const validGroupings = { as_of: "2024-11-15T12:00:00Z", total: 40, keep: 36, kill: 4, keep_rate: 0.9 };
+
+    fetchCalibrationMock.mockResolvedValueOnce(validCal).mockRejectedValueOnce(new Error("500 late cal"));
+    fetchEvalsSearchMock.mockResolvedValueOnce(validSearch).mockRejectedValueOnce(new Error("500 late search"));
+    fetchEvalsGroupingsMock.mockResolvedValueOnce(validGroupings).mockRejectedValueOnce(new Error("500 late groupings"));
+
+    await mountPage();
+
+    expect(host.querySelector('[data-testid="evals-forward-proof"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="evals-ladder-cell-search-humanGrades"]')?.textContent).toContain("Right result first");
+    expect(host.querySelector('[data-evals-needs-list]')?.textContent).toContain("36 kept of 40");
+  });
 });

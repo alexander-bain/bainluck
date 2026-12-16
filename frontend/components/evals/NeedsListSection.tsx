@@ -225,7 +225,7 @@ function GroupingsStatus({
               type="button"
               onClick={groupingsState.onRetry}
               data-testid="evals-groupings-retry"
-              className="min-h-[36px] rounded-lg border border-surface-border bg-surface-elevated px-2.5 text-caption font-semibold text-text-primary hover:bg-surface-border transition-colors"
+              className="inline-flex min-h-[44px] items-center rounded-lg border border-surface-border bg-surface-elevated px-3 text-caption font-semibold text-text-primary hover:bg-surface-border transition-colors"
             >
               Try again
             </button>

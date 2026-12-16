@@ -4,6 +4,7 @@ import { useMemo } from "react";
 import useSWR from "swr";
 
 import { fetchEvalsSearch, type EvalsSearchSummary } from "@/lib/api";
+import { useEvalsSingleFlightRetry } from "./useEvalsRetry";
 
 export type EvalsSearchState =
   | { status: "loading" }
@@ -12,32 +13,32 @@ export type EvalsSearchState =
 
 /**
  * Live owner Search-eval totals for `/evals` (#14083, Call 395).
- * Fails closed to `"unavailable"` on error or incomplete payload — never shows zeros.
+ * Fails closed to `"unavailable"` on error or incomplete payload, and preserves
+ * previously loaded totals if a subsequent refresh fails (#15847).
  */
 export function useEvalsSearch(): EvalsSearchState {
-  const { data, error, mutate } = useSWR("evals-search", fetchEvalsSearch, {
+  const { data, error, isValidating, mutate } = useSWR("evals-search", fetchEvalsSearch, {
     revalidateOnFocus: false,
   });
+  const onRetry = useEvalsSingleFlightRetry(isValidating, mutate);
   return useMemo(() => {
+    if (data) {
+      const complete =
+        Boolean(data.as_of) &&
+        Boolean(data.practice) &&
+        data.practice.searches > 0 &&
+        data.practice.graded > 0 &&
+        data.practice.total_weight > 0;
+      if (complete) return { status: "ready", data };
+      if (!error) return { status: "unavailable", reason: "incomplete" };
+    }
     if (error) {
       return {
         status: "unavailable",
         reason: "error",
-        onRetry: () => {
-          void mutate();
-        },
+        onRetry,
       };
     }
-    if (!data) return { status: "loading" };
-    if (
-      !data.as_of ||
-      !data.practice ||
-      data.practice.searches <= 0 ||
-      data.practice.graded <= 0 ||
-      data.practice.total_weight <= 0
-    ) {
-      return { status: "unavailable", reason: "incomplete" };
-    }
-    return { status: "ready", data };
-  }, [data, error, mutate]);
+    return { status: "loading" };
+  }, [data, error, onRetry]);
 }
