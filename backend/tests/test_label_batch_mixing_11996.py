@@ -914,8 +914,8 @@ def test_call371_thin_pool_drops_unspaceable_repeats_and_spaces_sequential_sets(
     assert picker_row["used_for"] == "Your answers check card spacing."
 
 
-def test_call379_item1_matches_all_49_shared_cases() -> None:
-    """Call 379 item 1: server 7-step rule matches every case in shared/text/no_words_cases_call379.json."""
+def test_call379_item1_matches_all_53_shared_cases() -> None:
+    """Call 379 + Checker 63/65/66/69: server rule matches all 53 shared cases and keeps numeric thresholds."""
     import json
     from pathlib import Path
 
@@ -928,12 +928,17 @@ def test_call379_item1_matches_all_49_shared_cases() -> None:
         / "no_words_cases_call379.json"
     )
     cases = json.loads(cases_path.read_text(encoding="utf-8"))
-    assert len(cases) == 49
+    assert len(cases) == 53
     for row in cases:
         got = is_placeholder_card_text(row["subject"])
         assert got is row["no_words"], (
             f"Call 379 case mismatch for {row['subject']!r}: expected {row['no_words']}, got {got}"
         )
+
+    for extra_bad in ("<<title>>", "＜headline＞", "&lt;empty&gt;", "TBD/N/A"):
+        assert is_placeholder_card_text(extra_bad), f"expected refusal for {extra_bad!r}"
+    for numeric_keep in ("<2.5 goals", "&lt;3.5 goals", "<3.5>", "7/10", "50/50", "O/U 45.5"):
+        assert not is_placeholder_card_text(numeric_keep), f"expected threshold kept for {numeric_keep!r}"
 
 
 def test_distinct_markets_sharing_footer_title_or_key_digits_are_never_dropped() -> None:
