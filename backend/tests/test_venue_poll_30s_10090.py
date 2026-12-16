@@ -1087,6 +1087,13 @@ async def test_500_stale_markets_in_one_group_bounds_queue_to_4x_write_cap(
 
     current_now = [t0]
 
+    class _FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return current_now[0] if tz is None else current_now[0].astimezone(tz)
+
+    monkeypatch.setattr(v, "datetime", _FrozenDatetime)
+
     async def _fake_write_prices(_s, _market_id, _venue, items, s, *, poll=None):
         oid = next(iter(poll.allowed))
         item = items[0]

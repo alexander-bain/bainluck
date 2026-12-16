@@ -258,12 +258,24 @@ describe("#13550 (363: A) & #13551 — /grade/forms v2 pile sort", () => {
     );
     const surfaceMatch = pageSrc.match(/surface:\s*"([^"]+)"/);
     const itemTypeMatch = pageSrc.match(/item_type:\s*"([^"]+)"/);
-    const reviewerMatch = pageSrc.match(/reviewer:\s*"([^"]+)"/);
     expect(surfaceMatch?.[1]).toBe("grade_forms_deck");
     expect(surfaceMatch![1].length).toBeLessThanOrEqual(50);
     expect(itemTypeMatch?.[1]).toBe("forms_pile_sort");
     expect(itemTypeMatch![1].length).toBeLessThanOrEqual(20);
-    expect(reviewerMatch![1].length).toBeLessThanOrEqual(100);
+    expect(pageSrc).toContain("resolveGradingPostReviewer");
+    expect(pageSrc).not.toMatch(/reviewer:\s*"(?:alex|admin)"/i);
+    const {
+      RANKING_REVIEWER_MAX_LEN,
+      resolveGradingPostReviewer,
+    } = require("@/lib/ranking/reviewerIdentity");
+    expect(RANKING_REVIEWER_MAX_LEN).toBeLessThanOrEqual(100);
+    expect(
+      resolveGradingPostReviewer({
+        mode: "account",
+        accessLevel: "admin",
+        email: `${"a".repeat(120)}@example.com`,
+      })!.length,
+    ).toBeLessThanOrEqual(100);
     expect(pageSrc).toContain('label: allPlaced ? "complete" : "draft"');
     for (const label of ["complete", "draft"]) {
       expect(label.length).toBeLessThanOrEqual(10);

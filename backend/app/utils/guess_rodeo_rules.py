@@ -7,10 +7,17 @@ Pure module: no database, network, or model imports. Mirrors Call 174 and
 
 from __future__ import annotations
 
+from collections import Counter
 from datetime import datetime
 import math
 import re
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, Sequence, TypeVar
+
+_T = TypeVar("_T")
+
+SPREAD_DEAL_BLOCK = 10
+SPREAD_DEAL_TOPIC_CAP = 3
+SPREAD_DEAL_NEAR = 5
 
 RODEO_MIN_PERCENT = 5
 RODEO_MAX_PERCENT = 95
@@ -1063,3 +1070,98 @@ def statement_market_faults(
             break
 
     return faults
+
+
+def resolve_card_cluster(
+    card: Any = None,
+    market: Any = None,
+    *,
+    market_id: int | None = None,
+    card_id: int | None = None,
+) -> str:
+    """Opaque cluster key for Call 384 dealing: event > market group > market."""
+
+    def _get(obj: Any, key: str) -> Any:
+        if obj is None:
+            return None
+        if isinstance(obj, Mapping):
+            return obj.get(key)
+        return getattr(obj, key, None)
+
+    ev_id = _get(card, "event_id")
+    if ev_id is None:
+        ev_id = _get(market, "event_id")
+    if ev_id is not None:
+        return f"event:{int(ev_id)}"
+
+    group_id = _get(market, "group_id")
+    if group_id is None:
+        group_id = _get(card, "group_id")
+    if group_id is not None and str(group_id).strip():
+        return f"group:{str(group_id).strip()}"
+
+    mid = market_id if market_id is not None else _get(card, "market_id")
+    if mid is None:
+        mid = _get(market, "id")
+    if mid is not None:
+        return f"market:{int(mid)}"
+
+    cid = card_id if card_id is not None else _get(card, "id")
+    return f"card:{cid}" if cid is not None else ""
+
+
+def _deal_card_fields(item: Any) -> tuple[str, str]:
+    if isinstance(item, Mapping):
+        clu = item.get("cluster")
+        if clu is None or str(clu).strip() == "":
+            clu = item.get("market_id")
+        if clu is None or str(clu).strip() == "":
+            clu = item.get("id")
+        return str(clu or ""), str(item.get("topic") or "")
+    return str(item[1]), str(item[2])
+
+
+def _spread_take(
+    pool: list[_T],
+    chosen: list[_T],
+    seen: set[str],
+    topics: Counter[str],
+    recent: set[str],
+    size: int,
+) -> None:
+    for level in (1, 2, 3, 4):
+        i = 0
+        while len(chosen) < size and i < len(pool):
+            clu, topic = _deal_card_fields(pool[i])
+            if level == 1:
+                ok = clu not in seen and clu not in recent and topics[topic] < SPREAD_DEAL_TOPIC_CAP
+            elif level == 2:
+                ok = clu not in seen and topics[topic] < SPREAD_DEAL_TOPIC_CAP
+            elif level == 3:
+                ok = clu not in seen
+            else:
+                ok = True
+            if ok:
+                chosen.append(pool.pop(i))
+                seen.add(clu)
+                topics[topic] += 1
+            else:
+                i += 1
+        if len(chosen) == size or not pool:
+            return
+
+
+def spread_deal(first: Sequence[_T], rest: Sequence[_T] = ()) -> list[_T]:
+    """Deal ``first`` before ``rest`` in blocks of 10 with cluster/topic spread (Call 384)."""
+    a, b, out = list(first), list(rest), []
+    while a or b:
+        chosen: list[_T] = []
+        seen: set[str] = set()
+        topics: Counter[str] = Counter()
+        recent = {_deal_card_fields(c)[0] for c in out[-SPREAD_DEAL_NEAR:]}
+        size = min(SPREAD_DEAL_BLOCK, len(a) + len(b))
+        _spread_take(a, chosen, seen, topics, recent, size)
+        if len(chosen) < size:
+            _spread_take(b, chosen, seen, topics, recent, size)
+        out.extend(chosen)
+    return out
