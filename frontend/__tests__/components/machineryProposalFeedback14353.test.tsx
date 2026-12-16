@@ -399,8 +399,11 @@ describe("#14353 Proposed machinery grouping controls", () => {
       "utf-8"
     );
     expect(pageSrc).toContain("kitPreviewError");
+    expect(pageSrc).toContain('kitRes.status === "error"');
+    expect(pageSrc).toContain("loadingProposals");
     expect(pageSrc).toContain("prev.filter((p) => Boolean(p.kit_preview))");
     expect(pageSrc).toContain("proposalsError || kitPreviewError");
     expect(pageSrc).not.toContain('.catch(() => ({ pages: [] }))');
+    expect(pageSrc).not.toContain("(${kitFetchError})");
   });
 });
