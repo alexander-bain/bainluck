@@ -53,8 +53,15 @@ function sameHeadlineText(a: string, b: string): boolean {
   return a.trim().toLowerCase().replace(/[.!?]+$/, "") === b.trim().toLowerCase().replace(/[.!?]+$/, "");
 }
 
+function isRawTransportMessage(msg: string): boolean {
+  return /^(failed to fetch|load failed|networkerror|fetch failed|the internet connection appears to be offline|request timeout|abort)/i.test(
+    msg.trim(),
+  );
+}
+
 function describeShowdownLinkError(status: number | null, detail: string | null): ShowdownLinkErrorView {
-  const cleanDetail = detail?.trim() || null;
+  const rawDetail = detail?.trim() || null;
+  const cleanDetail = rawDetail && !isRawTransportMessage(rawDetail) ? rawDetail : null;
   if (status === 410) {
     return {
       title: "Round expired",

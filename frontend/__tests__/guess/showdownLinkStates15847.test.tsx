@@ -166,4 +166,23 @@ describe("ShowdownLinkRound failed and empty states (#15847)", () => {
 
     await act(async () => root.unmount());
   });
+
+  it("hides raw browser 'Failed to fetch' strings on offline/network errors", async () => {
+    global.fetch = jest.fn(async () => {
+      throw new TypeError("Failed to fetch");
+    }) as jest.Mock;
+
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(<ShowdownLinkRound initialRoundCode="offline12345" />);
+    });
+    await flushMicrotasks();
+
+    const errorBox = host.querySelector('[data-testid="showdown-link-error"]');
+    expect(errorBox?.querySelector("h2")?.textContent).toBe("Could not open round");
+    expect(errorBox?.textContent).not.toContain("Failed to fetch");
+    expect(errorBox?.textContent).toContain("Could not open this Showdown round right now.");
+
+    await act(async () => root.unmount());
+  });
 });
