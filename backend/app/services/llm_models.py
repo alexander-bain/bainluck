@@ -200,6 +200,8 @@ TASKS: dict[str, str] = {
     "guess_daily_second_look": "Nightly /guess second-look prompt-vs-outcome grounding check (#14495)",
     # utils/guess_rodeo_bank.py (#14919, Decision 671: A)
     "guess_rodeo_writer": "Stage 2 Rodeo single-card statement writer (#14919)",
+    # utils/card_lines_writer.py (Call 383 Part 2, #15876)
+    "discover_card_lines": "Discover card two-line name and second-line writer (#15876)",
     # Offline and scheduled ground-truth extraction scripts.
     "social_ground_truth": "extract structured claims from saved social posts",
     "enrich_ground_truth": "enrich saved ground-truth records for matching review",
@@ -211,6 +213,7 @@ _TASK_DEFAULT_MODEL: dict[str, str] = {
     "guess_daily_writer": STRONGEST_MODEL,
     "guess_daily_second_look": STRONGEST_MODEL,
     "guess_rodeo_writer": STRONGEST_MODEL,
+    "discover_card_lines": STRONGEST_MODEL,
 }
 
 
