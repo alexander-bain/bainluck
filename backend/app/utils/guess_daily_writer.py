@@ -1163,7 +1163,7 @@ def _fold_plural_variants(words: set[str]) -> set[str]:
             folded.add(w[:-3] + "y")
         if len(w) >= 5 and w.endswith("ied"):
             folded.add(w[:-3] + "y")
-        if len(w) >= 6 and w.endswith("ed"):
+        if len(w) >= 5 and w.endswith("ed"):
             folded.add(w[:-2])
             folded.add(w[:-1])
         if len(w) >= 6 and w.endswith("ing"):
@@ -1558,6 +1558,41 @@ _FACTUAL_STOP_WORDS: frozenset[str] = frozenset(
         "then",
     }
 )
+# Structural resolution/market framing terms allowed inside `context` (never
+# external trivia or roasts; dates, numbers, entities, and factual claims still
+# require exact support in the market's supplied text/deadlines).
+_CONTEXT_FRAMING_STOP_WORDS: frozenset[str] = frozenset(
+    {
+        "market",
+        "markets",
+        "question",
+        "outcome",
+        "outcomes",
+        "resolves",
+        "resolve",
+        "resolved",
+        "resolving",
+        "resolution",
+        "settles",
+        "settle",
+        "settled",
+        "settling",
+        "settlement",
+        "closes",
+        "close",
+        "closed",
+        "closing",
+        "deadline",
+        "ends",
+        "end",
+        "ended",
+        "ending",
+        "scheduled",
+        "schedule",
+        "rules",
+        "rule",
+    }
+)
 _NON_ENTITY_TITLE_WORDS: frozenset[str] = frozenset(
     {
         *_FACTUAL_STOP_WORDS,
@@ -1790,12 +1825,13 @@ def _clause_states_external_fact(
     return False
 
 
-def _is_factual_clause_grounded(
+def _clause_grounding_gaps(
     clause: str,
     *,
     corpus: tuple[Any, ...],
     is_roast: bool = False,
-) -> bool:
+) -> list[str]:
+    """Return ungrounded years, months, numbers, or words in `clause` ([] when grounded)."""
     if len(corpus) >= 5:
         corpus_tokens, supported_years, supported_months, supported_numbers, entity_tokens = corpus[:5]
     else:
@@ -1804,31 +1840,40 @@ def _is_factual_clause_grounded(
     if not _clause_states_external_fact(
         clause, entity_tokens=entity_tokens, is_roast=is_roast
     ):
-        return True
+        return []
     src = _strip_roast_placeholders(clause) if is_roast else str(clause or "").strip()
+    gaps: list[str] = []
 
     mentioned_months, mentioned_years = _extract_mentioned_months_and_years(src)
     for yr_str in _HISTORICAL_YEAR_RE.findall(src):
         mentioned_years.add(int(yr_str))
-    if mentioned_years and not mentioned_years.issubset(supported_years):
-        return False
-    if mentioned_months and not mentioned_months.issubset(supported_months):
-        return False
+    for yr in sorted(mentioned_years - supported_years):
+        gaps.append(str(yr))
+    for mo in sorted(mentioned_months - supported_months):
+        if 1 <= mo <= 12:
+            gaps.append(calendar.month_name[mo])
 
     mentioned_numbers = {num.replace(",", "") for num in _STANDALONE_NUMBER_RE.findall(src)}
-    if mentioned_numbers and not mentioned_numbers.issubset(supported_numbers):
-        return False
+    for num in sorted(mentioned_numbers - supported_numbers):
+        gaps.append(num)
 
-    claim_tokens: list[str] = []
+    framing = _CONTEXT_FRAMING_STOP_WORDS if not is_roast else frozenset()
     for tok in re.findall(r"[A-Za-z]+", src):
         low = tok.casefold()
-        if low in _FACTUAL_STOP_WORDS or low in entity_tokens or len(low) < 3:
+        if low in _FACTUAL_STOP_WORDS or low in framing or low in entity_tokens or len(low) < 3:
             continue
-        claim_tokens.append(low)
-    if not claim_tokens:
-        return True
+        if not (_fold_plural_variants({low}) & corpus_tokens) and low not in gaps:
+            gaps.append(low)
+    return gaps
 
-    return all(_fold_plural_variants({tok}) & corpus_tokens for tok in claim_tokens)
+
+def _is_factual_clause_grounded(
+    clause: str,
+    *,
+    corpus: tuple[Any, ...],
+    is_roast: bool = False,
+) -> bool:
+    return not _clause_grounding_gaps(clause, corpus=corpus, is_roast=is_roast)
 
 
 _ABBREV_DOT_MASK_RE = re.compile(
@@ -2481,10 +2526,10 @@ def _build_writer_messages(
         + 'Return compact strict JSON ONLY (no markdown fences, no commentary): {"cards":[...]}.\n'
         + f"1. Step focus: {step_guidance}\n"
         + '2. REQUIRED keys on EVERY card: `"kind"` (NEVER `"type"`, omit `"step"`), `"topic"` (`"Sports" | "Stars" | "Odd stuff"`), `"prompt"` (<= 110 chars), `"short"` (<= 110 chars), `"context"` (1 crisp sentence <= 120 chars), `"emoji"` (1 emoji), plus step fields (`"extras"` + `"source"`, or `"options"` / `"market_id"`, plus `"roastHigh"`/`"roastLow"` for `"chance"`).\n'
-        + "3. Candidate keys: `id` (market_id), `t` (topic), `cat` (stored category), `q` (market title), `desc` (first 300 chars of description), `rules` (first 300 chars of rules), `end` (YYYY-MM-DD end date or null), `o` (`[[outcome_name, pct], ...]`). Balance across all 3 topics using `t`.\n"
-        + "4. Code-door grounding checks: every `outcome_name` MUST copy an EXACT verbatim outcome string from that market's `o` list; use the named `outcome_name`'s own words in `prompt`/`short` (or option `label`/`short` for `versus`/`leader`), or key words from `q` for Yes/No; keep the market's exact edition/year/month/deadline as written in `q`/`desc`/`rules`/`end`.\n"
+        + "3. Candidate keys: `id` (market_id), `t` (topic), `cat` (stored category), `q` (market title), `group` (parent event title when present), `desc` (first 300 chars of description), `rules` (first 300 chars of rules), `facts` (supplied fact lines when present), `end` (YYYY-MM-DD end date or null), `o` (`[[outcome_name, pct], ...]`). Balance across all 3 topics using `t`.\n"
+        + "4. Code-door grounding checks: every `outcome_name` MUST copy an EXACT verbatim outcome string from that market's `o` list; use the named `outcome_name`'s own words in `prompt`/`short` (or option `label`/`short` for `versus`/`leader`), or key words from `q` for Yes/No; keep the market's exact edition/year/month/deadline as written in `q`/`desc`/`rules`/`end`. STRICT `context` GROUNDING: code rejects `context_ungrounded_fact` (and `roast_ungrounded_fact`) for ANY factual word, year, month, number, or name in `context` (or factual roast claim) not present in this candidate's supplied `q`/`group`/`desc`/`rules`/`facts`/`o`/`end` — NEVER invent or pull external stats, history, or trivia from memory even if true; write 1 crisp sentence strictly summarizing what is stated in those supplied fields (never a bare `Decided by <Date>.` fallback).\n"
         + '5. Roast code checks for `"chance"`: BOTH `roastHigh` AND `roastLow` MUST be specific to this card (not reusable under a different card unchanged), include `{n}` or `{g}`, and NEVER end on "world says" or "world said".\n'
-        + "6. Pool & history fields: do not repeat `already_accepted_market_ids` or `already_accepted_subjects`; when `form_examples_do_not_reuse` is included, treat those 4 cards as FORM EXAMPLES ONLY (voice, sentence rhythm, form, and length) and NEVER copy, paraphrase, or reuse any of their subjects, phrasing, or markets."
+        + "6. Pool & history fields: do not repeat `already_accepted_market_ids` or `already_accepted_subjects`; when `form_examples_do_not_reuse` is included, treat those 4 cards as FORM EXAMPLES ONLY (voice, sentence rhythm, form, and length — NEVER copy, paraphrase, or reuse any of their subjects, phrasing, or markets, and unlike human schedule cards your automated `context` must stick strictly to supplied candidate fields)."
     )
     if retry_missing_only:
         system_prompt += (
@@ -2520,7 +2565,7 @@ def _build_writer_messages(
     if recent_rejections:
         user_payload["previous_rejection_reasons"] = dict(recent_rejections)
     if recent_refused_cards:
-        user_payload["previous_refused_cards"] = list(recent_refused_cards)
+        user_payload["previous_refused_cards"] = list(recent_refused_cards)[-12:]
     return [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": json.dumps(user_payload, ensure_ascii=True, separators=(",", ":"))},
@@ -2719,6 +2764,17 @@ def filter_candidate_pool_for_day(
         rules_clean = " ".join(str(raw_rules).split())[:300]
         if rules_clean:
             cand_out["rules"] = rules_clean
+        raw_group = cand_out.get("group") or detail.get("group_title") or ""
+        group_clean = " ".join(str(raw_group).split())[:120]
+        if group_clean:
+            cand_out["group"] = group_clean
+        facts_clean = [
+            f[:200]
+            for f in _extract_fact_text_entries(cand_out.get("facts") or detail.get("facts"))[:3]
+            if f
+        ]
+        if facts_clean:
+            cand_out["facts"] = facts_clean
         cand_out["end"] = _detail_end_date_iso(detail)
         cand_out["o"] = [[name, pct] for name, pct in valid_outcomes[:8]]
         filtered.append(cand_out)
@@ -3718,7 +3774,7 @@ def _build_choose_messages(
         + '2. Entry shape: `{"kind":"side|versus|four|leader|chance","market_id":123,"outcome_name":"Yes","reason":"brief reason"}` '
         + '(for `"versus"`, use `"market_ids":[id_a,id_b]` and `"outcome_names":[out_a,out_b]`; for `"leader"`, `"market_id":id` and 4 `"outcome_names"`).\n'
         + "3. Choose ONLY `id`s present in `candidates`. Balance Sports / Stars / Odd stuff (>= 3 of each across the 15 primaries) and ensure ZERO repeated subjects anywhere in the day.\n"
-        + "4. Check every `end`, `q`, `desc`, `rules` now so Stage 2 (`write`) writes clean cards on these exact planned markets with zero substitutions."
+        + "4. Check every `end`, `q`, `desc`, `rules`, and `facts` now, preferring markets whose supplied text gives clear qualifying/timing rules so Stage 2 (`write`) writes grounded `context` strictly from supplied fields with zero substitutions or external trivia."
     )
     user_payload: dict[str, Any] = {
         "target_day": target_day.isoformat(),
@@ -3733,7 +3789,7 @@ def _build_choose_messages(
             {str(s).strip() for s in already_accepted_subjects if str(s).strip()}
         )
     if recent_refused_cards:
-        user_payload["previous_refused_cards"] = list(recent_refused_cards)
+        user_payload["previous_refused_cards"] = list(recent_refused_cards)[-12:]
     return [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": json.dumps(user_payload, ensure_ascii=True, separators=(",", ":"))},
@@ -4605,8 +4661,18 @@ async def write_guess_daily_day(
                         clause_note = (
                             f": {bad_clauses[0][:80]}" if bad_clauses else ""
                         )
+                        gaps = (
+                            _clause_grounding_gaps(
+                                bad_clauses[0],
+                                corpus=_card_supplied_fact_corpus(card, market_details),
+                                is_roast=False,
+                            )
+                            if bad_clauses
+                            else []
+                        )
+                        gap_note = f" (ungrounded={gaps[:6]})" if gaps else ""
                         fb_reason = (
-                            f"context_ungrounded_fact{clause_note} — rewrite 1 crisp sentence strictly from supplied title/desc/rules, never bare date"
+                            f"context_ungrounded_fact{clause_note}{gap_note} — remove/replace ungrounded words using ONLY supplied q/desc/rules/facts/end, never bare date"
                         )
                     _record_refused_card(step_key, card, fb_reason)
                 _log_writer_card(
