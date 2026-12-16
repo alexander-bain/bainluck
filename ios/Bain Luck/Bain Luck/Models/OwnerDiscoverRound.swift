@@ -10,12 +10,22 @@ nonisolated struct OwnerDiscoverCounts: Decodable, Sendable, Equatable {
 /// The server samples and orders this round. Never fill a short group from another.
 nonisolated struct OwnerDiscoverRound: Decodable, Sendable {
     let items: [Card]
+    let choices: [Choice]
+
+    nonisolated struct Choice: Decodable, Sendable {
+        let value: DiscoverVerdict
+        let label: String
+        let hint: String
+    }
     let total: Int
     let heldBack: Int
 
     var counts: OwnerDiscoverCounts { .init(total: total, heldBack: heldBack) }
 
     var valid: Bool {
+        choices.count == DiscoverVerdict.allCases.count &&
+        Set(choices.map(\.value)) == Set(DiscoverVerdict.allCases) &&
+        choices.allSatisfy { $0.value.rawValue == $0.label.lowercased() && RodeoRules14919.hasReadableWords($0.hint) } &&
         counts.valid && items.count <= 20 && Set(items.map(\.marketId)).count == items.count &&
         items.allSatisfy(\.valid) &&
         items.filter { $0.selectionReason == .top }.count <= 10 &&
@@ -43,10 +53,6 @@ nonisolated struct OwnerDiscoverRound: Decodable, Sendable {
         let rank: Int
         let cardFingerprint: String
         let selectionReason: Selection
-        let inRoundup: Bool
-        var hideQuestion: String {
-            inRoundup ? "Hide this card and the roundup it sits in from everyone?" : "Hide this card from everyone?"
-        }
         let name: String
         let category: String?
         let headline: String?
@@ -57,9 +63,9 @@ nonisolated struct OwnerDiscoverRound: Decodable, Sendable {
         var valid: Bool {
             type == "futures" && itemType == type && marketId == id && id > 0 && rank > 0 &&
             !cardFingerprint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-            LabelDisplay.hasText(name) && !topOutcomes.isEmpty &&
+            RodeoRules14919.hasReadableWords(name) && !topOutcomes.isEmpty &&
             topOutcomes.allSatisfy { row in
-                LabelDisplay.hasText(row.name ?? "") && row.renderedPercent.map { (0...100).contains($0) } != false
+                RodeoRules14919.hasReadableWords(row.name) && row.renderedPercent.map { (0...100).contains($0) } != false
             }
         }
 
@@ -81,37 +87,20 @@ nonisolated struct OwnerDiscoverRound: Decodable, Sendable {
     }
 }
 
-nonisolated enum DiscoverVerdict: String, Codable, Sendable { case love, fine, bad, kill }
-
-nonisolated enum DiscoverBadReason: String, CaseIterable, Sendable {
-    case stale, wrongProbability = "wrong_probability", unclear, duplicate, badImage = "bad_image", lowStakes = "low_stakes"
-
-    var title: String {
-        switch self {
-        case .stale: "Stale"
-        case .wrongProbability: "Wrong probability"
-        case .unclear: "Confusing"
-        case .duplicate: "Duplicate"
-        case .badImage: "Bad image"
-        case .lowStakes: "Boring"
-        }
-    }
-}
+nonisolated enum DiscoverVerdict: String, Codable, Sendable, CaseIterable { case great, keep, fix, dull, drop }
 
 nonisolated struct OwnerDiscoverGrade: Encodable, Sendable {
     let marketId: Int
     let cardFingerprint: String
     let rankSeen: Int
     let label: DiscoverVerdict
-    let reasonTags: [String]
 
-    init?(card: OwnerDiscoverRound.Card, label: DiscoverVerdict, reason: DiscoverBadReason?) {
-        guard card.valid, label == .bad || reason == nil else { return nil }
+    init?(card: OwnerDiscoverRound.Card, label: DiscoverVerdict) {
+        guard card.valid else { return nil }
         marketId = card.marketId
         cardFingerprint = card.cardFingerprint
         rankSeen = card.rank
         self.label = label
-        reasonTags = reason.map { [$0.rawValue] } ?? []
     }
 }
 
@@ -121,16 +110,10 @@ nonisolated struct OwnerDiscoverReceipt: Decodable, Sendable {
     let label: DiscoverVerdict
     let total: Int
     let heldBack: Int
-    let hidden: Bool?
-    let inRoundup: Bool?
 
     var counts: OwnerDiscoverCounts { .init(total: total, heldBack: heldBack) }
 
     func confirms(_ grade: OwnerDiscoverGrade) -> Bool {
-        status == "ok" && id > 0 && label == grade.label && hidden == (label == .kill) && counts.valid
-    }
-
-    func reverses(_ saved: Self) -> Bool {
-        status == "deleted" && id == saved.id && label == saved.label && counts.valid
+        status == "ok" && id > 0 && label == grade.label && counts.valid
     }
 }

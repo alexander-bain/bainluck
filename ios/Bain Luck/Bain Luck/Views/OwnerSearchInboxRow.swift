@@ -68,11 +68,12 @@ struct LabelInboxRows<SearchRow: View>: View {
     private var searchFinished: Bool { searchesLeft == 0 && !onlyHeldSearches }
 
     private func orderedIDs(_ sets: [UnifiedBatchSummaryOption14562], done: Bool) -> [String] {
-        var rows = sets.map { ($0.id, $0.place ?? Int.max) }
+        var ids = sets.map(\.id)
         if openDiscover != nil, let slot = discoverSlot, slot.finished == done {
-            rows.append((slot.id, slot.place))
+            let index = sets.firstIndex { ($0.place ?? Int.max) > slot.place } ?? ids.count
+            ids.insert(slot.id, at: index)
         }
-        return rows.sorted { $0.1 < $1.1 }.map { $0.0 }
+        return ids
     }
 
     var waitingIDs: [String] { orderedIDs(waiting, done: false) }
@@ -99,7 +100,7 @@ struct LabelInboxRows<SearchRow: View>: View {
             Button(action: openDiscover) {
                 VStack(alignment: .leading, spacing: 4) {
                     if startId == id { startMark }
-                    LabelSetRow(title: title, purpose: "Rank the current feed or hide a card for everyone.",
+                    LabelSetRow(title: title, purpose: "Grade the cards readers see in Discover.",
                                 count: "Up to 20", selected: false)
                 }
             }

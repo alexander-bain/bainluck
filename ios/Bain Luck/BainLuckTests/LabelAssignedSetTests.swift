@@ -645,6 +645,14 @@ final class LabelAssignedSetTests: XCTestCase {
         await model.load()
         XCTAssertEqual(rows().startId, "discover")
         XCTAssertEqual(rows().beforeSearch, ["discover"])
+        var later = inboxSet("daily", title: "Daily", count: 1, done: 0, purpose: nil)
+        later.place = 3
+        let linked = LabelInboxRows(batches: [later], selectedId: later.id, searchesLeft: 1,
+                                    searchSlot: .init(id: "searches", place: 1, startHere: true, recordOnly: false),
+                                    discoverSlot: model.discoverSlot, openDiscover: {}, open: { _ in }) { EmptyView() }
+        XCTAssertTrue(linked.beforeSearch.isEmpty)
+        XCTAssertEqual(linked.startId, "searches")
+        XCTAssertEqual(linked.waitingIDs, ["discover", later.id])
         model.noteText = "Draft"
         current = try response(true)
         await model.refreshSlots(searchesLeft: 0)
@@ -727,7 +735,8 @@ final class LabelAssignedSetTests: XCTestCase {
             LabelObservedChange(title: "Will the Cloudberry Fair open early?", action: "fix", change: "changed", day: "2000-02-28"),
             LabelObservedChange(title: "Mooncup opening day", action: "drop", change: "removed", day: "2000-02-25")
         ]
-        let daily = inboxSet("daily", title: "Today’s Discover cards", count: 3, done: 0, purpose: "Choose what belongs on Discover.")
+        var daily = inboxSet("daily", title: "Today’s Discover cards", count: 3, done: 0, purpose: "Choose what belongs on Discover.")
+        daily.place = 3
         var assigned = inboxSet("label-cu-sample", title: "Assigned reviews", count: 6, done: 6, purpose: "Choose groups to review.")
         assigned.answeredCount = 5
         assigned.skippedCount = 1
