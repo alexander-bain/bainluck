@@ -188,6 +188,7 @@ import {
 import {
   addBlockedBoardName,
   clearGame,
+  clearLeftFailedGroup,
   clearPendingGroup,
   clearLastPlayerNameIfMatches,
   hasAnsweredBetCheck,
@@ -196,6 +197,7 @@ import {
   loadGame,
   loadGuessLastSignedIn,
   loadLastPlayerName,
+  loadLeftFailedGroup,
   loadOrCreateDeviceDefaultPlayerName,
   loadOwnBoardEntryIds,
   loadSavedDailySubmission,
@@ -207,6 +209,7 @@ import {
   saveGame,
   saveGuessLastSignedIn,
   saveLastPlayerName,
+  saveLeftFailedGroup,
   saveOwnBoardEntryId,
   saveSavedDailySubmission,
   buildDailySubmissionFingerprint,
@@ -1480,6 +1483,36 @@ function describeGroupBoardError(err: unknown): BoardErrorState {
   };
 }
 
+interface PublicBoardErrorState {
+  message: string;
+  canRetry: boolean;
+}
+
+function describePublicBoardError(err: unknown, dayPossessive: string): PublicBoardErrorState {
+  if (err instanceof GuessApiError && err.status === 404) {
+    return {
+      message: "This board could not be found.",
+      canRetry: false,
+    };
+  }
+  if (err instanceof GuessApiError && err.status === 410) {
+    return {
+      message: "This board is no longer open.",
+      canRetry: false,
+    };
+  }
+  if (err instanceof GuessApiError && err.status === 429) {
+    return {
+      message: "Too many requests from here right now. Wait a moment and try again.",
+      canRetry: true,
+    };
+  }
+  return {
+    message: readerSafeBoardError(err, `Could not load ${dayPossessive} board right now.`),
+    canRetry: true,
+  };
+}
+
 function BoardErrorBanner({
   error,
   canRetry,
@@ -1543,7 +1576,7 @@ function PublicBoardPanel({
   isToday: boolean;
   board: PublicBoardResponse | null;
   loading: boolean;
-  error: string | null;
+  error: PublicBoardErrorState | null;
   myEntryIds: Set<number>;
   primaryEntryId: number | null;
   herePlayerCount: number;
@@ -1706,10 +1739,12 @@ function PublicBoardPanel({
 
       {error && (
         <div className="space-y-2" data-testid="public-board-error">
-          <p className="text-sm text-text-secondary break-words [overflow-wrap:anywhere]">{error}</p>
-          <button type="button" className={QUIET} onClick={onRetry} data-testid="public-board-retry">
-            Try again
-          </button>
+          <p className="text-sm text-text-secondary break-words [overflow-wrap:anywhere]">{error.message}</p>
+          {error.canRetry && (
+            <button type="button" className={QUIET} onClick={onRetry} data-testid="public-board-retry">
+              Try again
+            </button>
+          )}
         </div>
       )}
 
@@ -2217,6 +2252,9 @@ export default function ChanceGame({
   const [draftState, setDraftState] = useState<{ at: string; value: number | null }>({ at: "", value: null });
   const [canShare, setCanShare] = useState(false);
   const [groupCode, setGroupCode] = useState<string | null>(initialGroupCode);
+  const [leftFailedGroupCode, setLeftFailedGroupCode] = useState<string | null>(null);
+  const leftFailedGroupCodeRef = useRef<string | null>(null);
+  leftFailedGroupCodeRef.current = leftFailedGroupCode;
   const [joinedGroups, setJoinedGroups] = useState<string[]>([]);
   const [groupEntries, setGroupEntries] = useState<Record<string, SavedGroupBoardEntry>>({});
   const [pendingJoinBoard, setPendingJoinBoard] = useState<boolean>(false);
@@ -2247,7 +2285,7 @@ export default function ChanceGame({
   }, [renameBusy, sendNamePromptOpen]);
   const [publicBoard, setPublicBoard] = useState<PublicBoardResponse | null>(null);
   const [publicBoardLoading, setPublicBoardLoading] = useState(false);
-  const [publicBoardError, setPublicBoardError] = useState<string | null>(null);
+  const [publicBoardError, setPublicBoardError] = useState<PublicBoardErrorState | null>(null);
   const [publicPage, setPublicPage] = useState(1);
   const [publicRefreshTick, setPublicRefreshTick] = useState(0);
   const [showStartBoard, setShowStartBoard] = useState(false);
@@ -2739,8 +2777,16 @@ export default function ChanceGame({
   );
 
   const leaveFailedGroup = useCallback(() => {
+    const leavingCode = groupCodeRef.current ?? initialGroupCode ?? "__left__";
     clearPendingGroup(pack.id);
+    if (!isLegacyPack) {
+      saveLeftFailedGroup(pack.id, leavingCode);
+    }
+    leftFailedGroupCodeRef.current = leavingCode;
+    setLeftFailedGroupCode(leavingCode);
+    groupCodeRef.current = null;
     setGroupCode(null);
+    setPendingJoinBoard(false);
     setStoredEntries([]);
     setBoardError(null);
     setBoardLoading(false);
@@ -2758,7 +2804,7 @@ export default function ChanceGame({
         // Restricted history environments still exit the failed group cleanly in state.
       }
     }
-  }, [pack.id]);
+  }, [initialGroupCode, isLegacyPack, pack.id]);
 
   // Read the link, the group board, and anything kept on this phone synchronously before first paint.
   useIsomorphicLayoutEffect(() => {
@@ -2781,6 +2827,17 @@ export default function ChanceGame({
     const urlSender = initialGroupCode ? validSender : null;
     const urlSenderEntryId = initialGroupCode ? validSenderEntryId : null;
     const local = loadGame(pack);
+    const storedLeftGroup = isLegacyPack ? null : loadLeftFailedGroup(pack.id);
+    if (initialGroupCode && storedLeftGroup) {
+      clearLeftFailedGroup(pack.id);
+      leftFailedGroupCodeRef.current = null;
+      setLeftFailedGroupCode(null);
+    } else if (!initialGroupCode) {
+      leftFailedGroupCodeRef.current = storedLeftGroup;
+      setLeftFailedGroupCode(storedLeftGroup);
+    }
+    const effectiveLocalGroupCode =
+      local?.groupCode && (Boolean(initialGroupCode) || !storedLeftGroup) ? local.groupCode : null;
     const restoredGroupEntries = local?.groupEntries ?? {};
     const priorJoined = Array.from(new Set([...(local?.joinedGroups ?? []), ...Object.keys(restoredGroupEntries)]));
     setJoinedGroups(priorJoined);
@@ -2803,10 +2860,10 @@ export default function ChanceGame({
       const localLinks = [...local.link, ...extra];
       const visit = evaluateGroupVisitOnResults(isLegacyPack, local, initialGroupCode);
       if (visit.restoreResults) {
-        const targetGroupCode = initialGroupCode ?? local.groupCode ?? null;
+        const targetGroupCode = initialGroupCode ?? effectiveLocalGroupCode ?? null;
         const targetGroupMeta = targetGroupCode ? restoredGroupEntries[targetGroupCode] : undefined;
         const matchesSingleGroupFallback =
-          Boolean(targetGroupCode) && (!local.groupCode || local.groupCode === targetGroupCode);
+          Boolean(targetGroupCode) && (!effectiveLocalGroupCode || effectiveLocalGroupCode === targetGroupCode);
         const restoredNick =
           targetGroupMeta?.nickname ?? (matchesSingleGroupFallback ? (local.boardNickname ?? null) : null);
         const restoredEntryId =
@@ -2836,10 +2893,10 @@ export default function ChanceGame({
           (urlSender && urlSender !== local.linkSenderName ? null : (local.linkSenderEntryId ?? null));
         setLinkSenderName(nextSenderName);
         setLinkSenderEntryId(nextSenderEntryId);
-        if (!initialGroupCode && local.groupCode) {
-          setGroupCode(local.groupCode);
-          replaceGroupShareAddress(local.groupCode, pack.id, !isTodayRef.current);
-          void loadBoard(local.groupCode);
+        if (!initialGroupCode && effectiveLocalGroupCode) {
+          setGroupCode(effectiveLocalGroupCode);
+          replaceGroupShareAddress(effectiveLocalGroupCode, pack.id, !isTodayRef.current);
+          void loadBoard(effectiveLocalGroupCode);
         }
       } else {
         setSaved({ ...local, link: localLinks });
@@ -3882,8 +3939,12 @@ export default function ChanceGame({
             }
             savedKeysRef.current.add(`${code}:${submittedKey}`);
           } catch (err) {
-            if (err instanceof GuessApiError && (err.status === 409 || err.reason === "nickname_refused")) {
+            if (err instanceof GuessApiError && (err.status === 409 || (err.status < 500 && err.reason === "nickname_refused"))) {
               clearLastPlayerNameIfMatches(player.name);
+              const safeConflictError = readerSafeBoardError(
+                err,
+                "Pick another name to put this score on the board.",
+              );
               const fallbackName =
                 !isReplacementTarget &&
                 !gameRef.current.here.some(
@@ -3900,9 +3961,9 @@ export default function ChanceGame({
                   ),
                 }));
               }
-              setRefusedBoardName({ groupCode: code, name: fallbackName, error: err.message });
+              setRefusedBoardName({ groupCode: code, name: fallbackName, error: safeConflictError });
               setSaveStatus("conflict");
-              setSaveError(err.message);
+              setSaveError(safeConflictError);
               setConflictOldName(fallbackName);
               setConflictName("");
             } else {
@@ -3955,11 +4016,7 @@ export default function ChanceGame({
       })
       .catch((err) => {
         if (!cancelled) {
-          setPublicBoardError(
-            err instanceof GuessApiError && err.status === 429
-              ? "Too many requests from here right now. Wait a moment and try again."
-              : readerSafeBoardError(err, `Could not load ${dayPossessive} board right now.`),
-          );
+          setPublicBoardError(describePublicBoardError(err, dayPossessive));
         }
       })
       .finally(() => {
@@ -4426,6 +4483,7 @@ export default function ChanceGame({
   // `Player NNNN` nickname, so we avoid collisions with names already on that board.
   useEffect(() => {
     if (isLegacyPack || hydratedFromAccount || game.phase !== "results" || pendingJoinBoard) return;
+    if (leftFailedGroupCode || leftFailedGroupCodeRef.current || loadLeftFailedGroup(pack.id)) return;
     if (initialGroupCode && boardLoading) return;
     if (groupCode && (joinedGroups.includes(groupCode) || Boolean(groupEntries[groupCode]))) {
       return;
@@ -4519,6 +4577,7 @@ export default function ChanceGame({
     game.phase,
     game.here,
     groupCode,
+    leftFailedGroupCode,
     joinedGroups,
     groupEntries,
     refusedBoardName,

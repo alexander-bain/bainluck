@@ -206,12 +206,32 @@ export function formatOrdinal(n: number): string {
   }
 }
 
+function isCleanNicknamePrompt(msg: string): boolean {
+  const trimmed = msg.trim();
+  if (!trimmed || trimmed.length > 100 || /\S{40,}/.test(trimmed)) return false;
+  if (/\/api\/|https?:\/\/|\b(traceback|exception|sql|postgres|stack|errno|constraint|internal|server)\b/i.test(trimmed)) {
+    return false;
+  }
+  return /^(your group board already has |that (?:name|nickname) is already|please (?:choose|pick) another name|pick another name)/i.test(
+    trimmed,
+  );
+}
+
 export function readerSafeBoardError(err: unknown, fallback: string): string {
-  if (
-    err instanceof GuessApiError &&
-    (err.status === 409 || err.status === 429 || err.reason === "nickname_refused")
-  ) {
-    return err.message;
+  if (err instanceof GuessApiError) {
+    if (err.status === 429) {
+      return "Too many requests from here right now. Wait a moment and try again.";
+    }
+    if (err.status === 409) {
+      return isCleanNicknamePrompt(err.message)
+        ? err.message
+        : "That name is already on this board. Pick another name.";
+    }
+    if (err.status < 500 && err.reason === "nickname_refused") {
+      return isCleanNicknamePrompt(err.message)
+        ? err.message
+        : "Pick another name to put this score on the board.";
+    }
   }
   return fallback;
 }
