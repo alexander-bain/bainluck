@@ -19586,6 +19586,175 @@ async def get_trending_searches(db: AsyncSession = Depends(get_db)):
         return {"trending": []}
 
 
+@router.get("/search/completions")
+async def get_search_completions(
+    q: str = Query(
+        ...,
+        min_length=2,
+        max_length=_TYPEAHEAD_MAX_QUERY_CHARS,
+        description="Partial search query (minimum 2 characters)",
+    ),
+    limit: int = Query(8, ge=1, le=12),
+    db: AsyncSession = Depends(get_db),
+):
+    """Lightweight read-only catalog title completions while typing (840: D).
+
+    Matches active catalog titles (teams, open futures markets, active/recent
+    events) from two characters without calling any model or writing any
+    search-log row or trending counter per keystroke.
+    """
+    from app.utils.search_completions import (
+        ACTIVE_COMPLETION_EVENT_STATUSES,
+        CompletionCandidate,
+        rank_catalog_completions,
+    )
+
+    q_clean = " ".join(q.strip().split())
+    if len(q_clean) < 2:
+        return {"query": q_clean, "completions": []}
+
+    escaped = _escape_like(q_clean)
+    prefix_pat = f"{escaped}%"
+    word_pat = f"% {escaped}%"
+    now = datetime.now(timezone.utc)
+    deadline = time.monotonic() + 1.5
+    candidates: list[CompletionCandidate] = []
+
+    await _apply_search_statement_timeout(db, deadline, bound_ms=1200)
+
+    try:
+        team_stmt = (
+            select(
+                Team.name,
+                Team.slug,
+                Sport.key.label("sport_key"),
+            )
+            .join(Sport, Team.sport_id == Sport.id, isouter=True)
+            .where(
+                or_(
+                    Team.name.ilike(prefix_pat, escape="\\"),
+                    Team.name.ilike(word_pat, escape="\\"),
+                )
+            )
+            .order_by(
+                case(
+                    (Team.name.ilike(prefix_pat, escape="\\"), 0),
+                    else_=1,
+                ),
+                Team.name,
+            )
+            .limit(20)
+        )
+        team_rows = (await db.execute(team_stmt)).all()
+        for row in team_rows:
+            if row.name:
+                candidates.append(
+                    CompletionCandidate(
+                        text=row.name,
+                        kind="team",
+                        sport_key=row.sport_key,
+                        team_slug=row.slug,
+                    )
+                )
+    except Exception as exc:  # noqa: BLE001
+        if not _is_query_timeout(exc):
+            raise
+        logger.warning(
+            "search completions team stage timed out on len=%d", len(q_clean)
+        )
+
+    try:
+        futures_stmt = (
+            select(FuturesMarket.id, FuturesMarket.name)
+            .where(
+                FuturesMarket.status == "open",
+                or_(
+                    FuturesMarket.resolution_date.is_(None),
+                    FuturesMarket.resolution_date >= now - timedelta(hours=6),
+                ),
+                or_(
+                    FuturesMarket.name.ilike(prefix_pat, escape="\\"),
+                    FuturesMarket.name.ilike(word_pat, escape="\\"),
+                ),
+            )
+            .order_by(
+                case(
+                    (FuturesMarket.name.ilike(prefix_pat, escape="\\"), 0),
+                    else_=1,
+                ),
+                FuturesMarket.name,
+            )
+            .limit(20)
+        )
+        futures_rows = (await db.execute(futures_stmt)).all()
+        for row in futures_rows:
+            if row.name:
+                candidates.append(
+                    CompletionCandidate(
+                        text=row.name,
+                        kind="futures",
+                        market_id=row.id,
+                    )
+                )
+    except Exception as exc:  # noqa: BLE001
+        if not _is_query_timeout(exc):
+            raise
+        logger.warning(
+            "search completions futures stage timed out on len=%d", len(q_clean)
+        )
+
+    try:
+        event_stmt = (
+            select(
+                Event.id,
+                Event.away_team_name,
+                Event.home_team_name,
+                Sport.key.label("sport_key"),
+            )
+            .join(Sport, Event.sport_id == Sport.id, isouter=True)
+            .where(
+                Event.status.in_(ACTIVE_COMPLETION_EVENT_STATUSES),
+                Event.commence_time >= now - timedelta(days=3),
+                Event.commence_time <= now + timedelta(days=30),
+                or_(
+                    Event.away_team_name.ilike(prefix_pat, escape="\\"),
+                    Event.away_team_name.ilike(word_pat, escape="\\"),
+                    Event.home_team_name.ilike(prefix_pat, escape="\\"),
+                    Event.home_team_name.ilike(word_pat, escape="\\"),
+                ),
+            )
+            .order_by(Event.commence_time.asc())
+            .limit(20)
+        )
+        event_rows = (await db.execute(event_stmt)).all()
+        for row in event_rows:
+            title = _typeahead_event_text(
+                row.away_team_name,
+                row.home_team_name,
+                row.sport_key,
+            )
+            if title:
+                candidates.append(
+                    CompletionCandidate(
+                        text=title,
+                        kind="event",
+                        sport_key=row.sport_key,
+                        event_id=row.id,
+                    )
+                )
+    except Exception as exc:  # noqa: BLE001
+        if not _is_query_timeout(exc):
+            raise
+        logger.warning(
+            "search completions events stage timed out on len=%d", len(q_clean)
+        )
+
+    return {
+        "query": q_clean,
+        "completions": rank_catalog_completions(q_clean, candidates, limit=limit),
+    }
+
+
 #: The size of the zero-state suggestion window on `/search`.
 #:
 #: LAT-P124: this was three separate `8` literals — the slice that builds the

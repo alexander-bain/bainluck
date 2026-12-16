@@ -695,12 +695,36 @@ export interface TypeaheadResponse {
   did_you_mean?: string;
 }
 
+export interface SearchCompletion {
+  text: string;
+  type: "team" | "futures" | "event";
+  sport_key?: string | null;
+  team_slug?: string | null;
+  event_id?: number | null;
+  market_id?: number | null;
+}
+
+export interface SearchCompletionsResponse {
+  query: string;
+  completions: SearchCompletion[];
+}
+
 export async function fetchTypeahead(
   q: string,
   signal?: AbortSignal
 ): Promise<TypeaheadResponse> {
   return apiFetch<TypeaheadResponse>(
     `/api/events/typeahead?q=${encodeURIComponent(q)}`,
+    { signal }
+  );
+}
+
+export async function fetchSearchCompletions(
+  q: string,
+  signal?: AbortSignal
+): Promise<SearchCompletionsResponse> {
+  return apiFetch<SearchCompletionsResponse>(
+    `/api/events/search/completions?q=${encodeURIComponent(q)}`,
     { signal }
   );
 }
