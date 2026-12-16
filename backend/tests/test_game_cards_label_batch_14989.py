@@ -1500,3 +1500,162 @@ async def test_live_load_game_cards_triage_spec_drops_or_spaces_shared_markets(t
         assert find_market_repeat_conflicts(payload["items"]) == []
     finally:
         engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_short_resume_http_finish_and_reopen_consistency(game_cards_env):
+    """Checker 4:06 PM (#14562): HTTP /label/batches and /label/batch agree on short resume & reopen."""
+    from datetime import timedelta
+
+    SessionLocal = game_cards_env
+    t0 = datetime(2025, 2, 1, 12, 0, tzinfo=timezone.utc)
+    with SessionLocal() as seed:
+        seed.query(GuessRodeoCard).delete()
+        seed.query(GuessDailyEdition).delete()
+        for i in range(1, 5):
+            mid = 8800 + i
+            oid = 9800 + i
+            seed.add(
+                FuturesMarket(
+                    id=mid,
+                    source="kalshi",
+                    external_id=f"KX-SHORT-{mid}",
+                    name=f"Fictional River Cup {i}",
+                    category="sports",
+                    status="open",
+                )
+            )
+            seed.add(
+                FuturesOutcome(
+                    id=oid,
+                    market_id=mid,
+                    external_id=f"yes-{i}",
+                    name=f"River Club {i}",
+                    current_probability=0.55,
+                )
+            )
+            seed.add(
+                GuessRodeoCard(
+                    id=800 + i,
+                    card_kind="single_outcome",
+                    market_id=mid,
+                    outcome_id=oid,
+                    card_key=f"rodeo:short:{i}",
+                    prompt=f"Fictional River Cup {i} finishes early",
+                    sub="Measured across made-up fixtures.",
+                    topic="Sports",
+                    tags={"source": "machine", "proposer_version": 1},
+                    active=False,
+                    created_at=t0,
+                    updated_at=t0,
+                )
+            )
+        # Add two Rodeo cards sharing market 8810 (so at most one can appear within <13 slots).
+        seed.add(
+            FuturesMarket(
+                id=8810,
+                source="kalshi",
+                external_id="KX-SHORT-8810",
+                name="Fictional Twin Harbor Trophy",
+                category="sports",
+                status="open",
+            )
+        )
+        for idx, cid in enumerate((811, 812), start=1):
+            oid = 9810 + idx
+            seed.add(
+                FuturesOutcome(
+                    id=oid,
+                    market_id=8810,
+                    external_id=f"twin-{idx}",
+                    name=f"Twin Harbor Side {idx}",
+                    current_probability=0.45,
+                )
+            )
+            seed.add(
+                GuessRodeoCard(
+                    id=cid,
+                    card_kind="single_outcome",
+                    market_id=8810,
+                    outcome_id=oid,
+                    card_key=f"rodeo:twin:{cid}",
+                    prompt=f"Fictional Twin Harbor Trophy phrasing {idx}",
+                    sub="Measured across made-up fixtures.",
+                    topic="Sports",
+                    tags={"source": "machine", "proposer_version": 1},
+                    active=False,
+                    created_at=t0,
+                    updated_at=t0,
+                )
+            )
+        # Mark the 4 distinct cards (801..804) already answered at t0.
+        for pos, cid in enumerate((801, 802, 803, 804), start=1):
+            seed.add(
+                RankingGrade(
+                    slate_id=BATCH_GAME_CARDS_TRIAGE,
+                    surface="label_triage",
+                    grader="user:101",
+                    expert=True,
+                    position=pos,
+                    item_key=f"rodeo:srv-{cid}",
+                    grade="shareable",
+                    note="Earlier session answer",
+                    graded_at=t0 + timedelta(minutes=pos),
+                )
+            )
+        seed.commit()
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        r_detail1 = await client.get(
+            f"/api/admin/ranking/label/batch/{BATCH_GAME_CARDS_TRIAGE}",
+            headers={"Authorization": "Bearer tok-owner"},
+        )
+        assert r_detail1.status_code == 200
+        d1 = r_detail1.json()
+        assert len(d1["items"]) == 1
+        assert d1["already_completed"] == 4
+        assert d1["total_items"] == 5
+
+        r_batches1 = await client.get(
+            "/api/admin/ranking/label/batches",
+            headers={"Authorization": "Bearer tok-owner"},
+        )
+        assert r_batches1.status_code == 200
+        gc1 = next(b for b in r_batches1.json()["batches"] if b["batch_id"] == BATCH_GAME_CARDS_TRIAGE)
+        assert gc1["completed_count"] == 4
+        assert gc1["total_items"] == 5
+
+        # Answer the single offered card (811 or 812); on reopen the other sibling must not appear.
+        offered = d1["items"][0]
+        r_post = await client.post(
+            "/api/admin/ranking/label/answers",
+            headers={"Authorization": "Bearer tok-owner"},
+            json={
+                "batch_id": BATCH_GAME_CARDS_TRIAGE,
+                "item_key": offered["item_key"],
+                "position": offered["position"],
+                "answer": "keep",
+            },
+        )
+        assert r_post.status_code == 200
+
+        r_detail2 = await client.get(
+            f"/api/admin/ranking/label/batch/{BATCH_GAME_CARDS_TRIAGE}",
+            headers={"Authorization": "Bearer tok-owner"},
+        )
+        assert r_detail2.status_code == 200
+        d2 = r_detail2.json()
+        assert d2["items"] == []
+        assert d2["already_completed"] == 5
+        assert d2["total_items"] == 5
+
+        r_batches2 = await client.get(
+            "/api/admin/ranking/label/batches",
+            headers={"Authorization": "Bearer tok-owner"},
+        )
+        assert r_batches2.status_code == 200
+        gc2 = next(b for b in r_batches2.json()["batches"] if b["batch_id"] == BATCH_GAME_CARDS_TRIAGE)
+        assert gc2["completed_count"] == 5
+        assert gc2["total_items"] == 5

@@ -1453,6 +1453,47 @@ def _batch_examples(spec: Mapping[str, Any]) -> list[dict[str, Any]]:
     return [ex for ex in examples if not item_lacks_card_words(ex)]
 
 
+def resolve_resume_batch_items(
+    mixed: Sequence[Mapping[str, Any]],
+    *,
+    spec: Mapping[str, Any],
+    completed_keys: set[str] | None = None,
+    include_completed: bool = False,
+    completed_order: Sequence[str] | None = None,
+) -> tuple[list[dict[str, Any]], int, int]:
+    """Return ``(visible_items, total_eligible_items, already_completed)`` consistently.
+
+    Every caller that serves remaining cards or reports totals/completion uses
+    this one eligible list so dropping an unplaceable repeat on resume never
+    leaves ``already_completed + len(visible_items) < total_items`` or re-exposes
+    a recently answered market on reopen (#14562).
+    """
+    done_keys = completed_keys or set()
+    done_set = {str(item["item_key"]) for item in mixed} & done_keys
+    already_completed = len(done_set)
+    if include_completed:
+        all_items = [dict(item) for item in mixed]
+        return all_items, len(all_items), already_completed
+
+    visible_raw = [dict(item) for item in mixed if str(item["item_key"]) not in done_keys]
+    if done_keys and not spec.get("allow_market_repeats") and visible_raw:
+        if completed_order:
+            by_key = {str(item["item_key"]): item for item in mixed}
+            prefix_items = [
+                by_key[k] for k in completed_order if k in done_set and k in by_key
+            ]
+        else:
+            prefix_items = [item for item in mixed if str(item["item_key"]) in done_set]
+        # Keep original canonical `position` values intact for POST /label/answers
+        # while re-spacing only the remaining visible slice on resume (#14562).
+        visible_raw = separate_market_repeats(
+            visible_raw,
+            keep_first_fixed=(spec.get("custom_mixer") != "sequential"),
+            prefix_items=prefix_items,
+        )
+    return visible_raw, already_completed + len(visible_raw), already_completed
+
+
 def build_batch_payload(
     batch_id: str,
     *,
@@ -1460,6 +1501,7 @@ def build_batch_payload(
     include_completed: bool = False,
     spec_override: Mapping[str, Any] | None = None,
     allowed_categories: list[str] | None = None,
+    completed_order: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Build client-safe payload for ``GET /api/admin/ranking/label/batch/{batch_id}``."""
     spec = spec_override if spec_override is not None else UNIFIED_LABEL_BATCHES[batch_id]
@@ -1468,24 +1510,13 @@ def build_batch_payload(
         spec_override=spec,
         allowed_categories=allowed_categories,
     )
-    done_keys = completed_keys or set()
-    visible_raw = (
-        mixed
-        if include_completed
-        else [item for item in mixed if item["item_key"] not in done_keys]
+    visible_raw, total_items, already_completed = resolve_resume_batch_items(
+        mixed,
+        spec=spec,
+        completed_keys=completed_keys,
+        include_completed=include_completed,
+        completed_order=completed_order,
     )
-    if (
-        not include_completed
-        and done_keys
-        and not spec.get("allow_market_repeats")
-        and len(visible_raw) > 1
-    ):
-        # Keep original canonical `position` values intact for POST /label/answers
-        # while re-spacing only the remaining visible slice on resume (#14562).
-        visible_raw = separate_market_repeats(
-            visible_raw,
-            keep_first_fixed=(spec.get("custom_mixer") != "sequential"),
-        )
     items = strip_check_answers(visible_raw)
     if spec["surface"] == SURFACE_LABEL_OUTSIDE_100:
         for item in items:
@@ -1502,17 +1533,19 @@ def build_batch_payload(
         "choices": list(spec["choices"]),
         "examples": _visible_examples(spec, allowed_categories),
         "allowed_categories": allowed_categories if allowed_categories else spec.get("allowed_categories"),
-        "total_items": len(mixed),
-        "already_completed": len({item["item_key"] for item in mixed} & done_keys),
+        "total_items": total_items,
+        "already_completed": already_completed,
         "items": items,
     }
 
 
-def _summarize_dynamic_batch_option(
+def _summarize_batch_option(
     spec: Mapping[str, Any],
     *,
     counts: dict[tuple[str, str], set[str]],
+    completed_orders: dict[tuple[str, str], Sequence[str]],
     allowed_categories: list[str] | None,
+    include_allowed_categories: bool,
 ) -> dict[str, Any]:
     spec_id = str(spec["batch_id"])
     mixed = get_mixed_batch_items(
@@ -1520,16 +1553,15 @@ def _summarize_dynamic_batch_option(
         spec_override=spec,
         allowed_categories=allowed_categories,
     )
-    done = len(
-        counts.get((str(spec["surface"]), spec_id), set())
-        & {m["item_key"] for m in mixed}
+    key = (str(spec["surface"]), spec_id)
+    _, total_items, done = resolve_resume_batch_items(
+        mixed,
+        spec=spec,
+        completed_keys=counts.get(key),
+        include_completed=False,
+        completed_order=completed_orders.get(key),
     )
-    eff_cats = (
-        None
-        if spec.get("skip_category_filter")
-        else (allowed_categories if allowed_categories else spec.get("allowed_categories"))
-    )
-    return {
+    summary: dict[str, Any] = {
         "batch_id": spec_id,
         "surface": spec["surface"],
         "question_kind": spec["question_kind"],
@@ -1538,10 +1570,16 @@ def _summarize_dynamic_batch_option(
         "used_for": str(spec.get("used_for") or "").strip(),
         "intro": spec["intro"],
         "example_count": len(_visible_examples(spec, allowed_categories)),
-        "allowed_categories": eff_cats,
-        "total_items": len(mixed),
+        "total_items": total_items,
         "completed_count": done,
     }
+    if include_allowed_categories:
+        summary["allowed_categories"] = (
+            None
+            if spec.get("skip_category_filter")
+            else (allowed_categories if allowed_categories else spec.get("allowed_categories"))
+        )
+    return summary
 
 
 def list_batches_payload(
@@ -1550,46 +1588,41 @@ def list_batches_payload(
     daily_spec: Mapping[str, Any] | None = None,
     extra_specs: Sequence[Mapping[str, Any]] | None = None,
     allowed_categories: list[str] | None = None,
+    completed_order_by_surface_slate: dict[tuple[str, str], Sequence[str]] | None = None,
 ) -> list[dict[str, Any]]:
     """Build lightweight catalog summary for the batch picker."""
     counts = completed_by_surface_slate or {}
+    completed_orders = completed_order_by_surface_slate or {}
     out: list[dict[str, Any]] = []
     if daily_spec is not None:
         out.append(
-            _summarize_dynamic_batch_option(
+            _summarize_batch_option(
                 daily_spec,
                 counts=counts,
+                completed_orders=completed_orders,
                 allowed_categories=allowed_categories,
+                include_allowed_categories=True,
             )
         )
     for extra_spec in extra_specs or ():
         out.append(
-            _summarize_dynamic_batch_option(
+            _summarize_batch_option(
                 extra_spec,
                 counts=counts,
+                completed_orders=completed_orders,
                 allowed_categories=allowed_categories,
+                include_allowed_categories=True,
             )
         )
     for batch_id, spec in UNIFIED_LABEL_BATCHES.items():
-        mixed = get_mixed_batch_items(
-            batch_id,
-            spec_override=spec,
-            allowed_categories=allowed_categories,
-        )
-        done = len(counts.get((spec["surface"], batch_id), set()) & {m["item_key"] for m in mixed})
         out.append(
-            {
-                "batch_id": batch_id,
-                "surface": spec["surface"],
-                "question_kind": spec["question_kind"],
-                "title": spec["title"],
-                "short_label": spec["short_label"],
-                "used_for": str(spec.get("used_for") or "").strip(),
-                "intro": spec["intro"],
-                "example_count": len(_visible_examples(spec, allowed_categories)),
-                "total_items": len(mixed),
-                "completed_count": done,
-            }
+            _summarize_batch_option(
+                spec,
+                counts=counts,
+                completed_orders=completed_orders,
+                allowed_categories=allowed_categories,
+                include_allowed_categories=False,
+            )
         )
     return out
 

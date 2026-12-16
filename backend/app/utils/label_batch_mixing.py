@@ -191,40 +191,52 @@ def separate_market_repeats(
     *,
     min_distance: int = MIN_MARKET_REPEAT_DISTANCE,
     keep_first_fixed: bool = True,
+    prefix_items: Sequence[Mapping[str, Any]] = (),
 ) -> list[dict[str, Any]]:
     """Deterministically swap items so no shared market appears within ``min_distance`` slots.
 
+    When ``prefix_items`` (ordered oldest -> newest completed items ahead of ``items``)
+    is given, items within ``min_distance - 1`` slots of the tail of ``prefix_items``
+    are also spaced away or dropped rather than served back-to-back across a resume.
     When a conflicting card cannot be placed at least ``min_distance`` slots away
     from an earlier card on the same market (such as a thin pool), the later card
     is dropped rather than served as a repeat.
     """
     out = [dict(it) for it in items]
-    if len(out) <= 1 or min_distance <= 1:
+    if min_distance <= 1 or not out or (len(out) <= 1 and not prefix_items):
         return out
+    prefix_tail = list(prefix_items)[-(min_distance - 1) :] if prefix_items else []
+    prefix_key_sets = [extract_item_market_keys(it) for it in prefix_tail]
+    prefix_len = len(prefix_key_sets)
     key_sets = [extract_item_market_keys(it) for it in out]
+    combined_keys = [*prefix_key_sets, *key_sets]
     start_idx = 1 if keep_first_fixed else 0
 
-    i = start_idx
+    i = 0 if prefix_len else start_idx
     while i < len(out):
         ki = key_sets[i]
+        slot_idx = prefix_len + i
         if not ki or not any(
-            ki & key_sets[prev]
-            for prev in range(max(0, i - (min_distance - 1)), i)
+            ki & combined_keys[prev]
+            for prev in range(max(0, slot_idx - (min_distance - 1)), slot_idx)
         ):
             i += 1
             continue
         n = len(out)
+        swap_floor = 0 if i == 0 else start_idx
         # Search nearest valid swap partner (first forward, then any distance).
         best_j: int | None = None
         for offset in range(1, n):
             for j in (i + offset, i - offset):
-                if j < start_idx or j >= n or j == i:
+                if j < swap_floor or j >= n or j == i:
                     continue
                 kj = key_sets[j]
                 if abs(i - j) < min_distance and (ki & kj):
                     continue
-                if not _slot_conflicts(key_sets, ki, j, min_distance=min_distance, skip_index=i) and not _slot_conflicts(
-                    key_sets, kj, i, min_distance=min_distance, skip_index=j
+                if not _slot_conflicts(
+                    combined_keys, ki, prefix_len + j, min_distance=min_distance, skip_index=slot_idx
+                ) and not _slot_conflicts(
+                    combined_keys, kj, slot_idx, min_distance=min_distance, skip_index=prefix_len + j
                 ):
                     best_j = j
                     break
@@ -233,10 +245,15 @@ def separate_market_repeats(
         if best_j is not None:
             out[i], out[best_j] = out[best_j], out[i]
             key_sets[i], key_sets[best_j] = key_sets[best_j], key_sets[i]
+            combined_keys[slot_idx], combined_keys[prefix_len + best_j] = (
+                combined_keys[prefix_len + best_j],
+                combined_keys[slot_idx],
+            )
             i += 1
         else:
             out.pop(i)
             key_sets.pop(i)
+            combined_keys.pop(slot_idx)
     return out
 
 

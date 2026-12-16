@@ -4072,6 +4072,30 @@ async def preview_label_search(
     )
 
 
+def _grade_sort_key(row: Any) -> tuple[float, int]:
+    """Chronological sort key handling both aware and SQLite naive datetimes."""
+    dt = getattr(row, "graded_at", None)
+    if dt is None:
+        ts = 0.0
+    elif dt.tzinfo is None:
+        ts = dt.replace(tzinfo=timezone.utc).timestamp()
+    else:
+        ts = dt.timestamp()
+    return (ts, int(getattr(row, "id", 0) or 0))
+
+
+def _ordered_unique_item_keys(rows: Sequence[Any]) -> list[str]:
+    """Return item keys ordered chronologically by latest recorded grade."""
+    seen: dict[str, None] = {}
+    for row in sorted(rows, key=_grade_sort_key):
+        key = str(getattr(row, "item_key", "") or "")
+        if not key:
+            continue
+        seen.pop(key, None)
+        seen[key] = None
+    return list(seen.keys())
+
+
 def _add_finished_check_scores(
     batches: list[dict[str, Any]],
     rows: Sequence[Any],
@@ -4154,6 +4178,7 @@ async def list_unified_label_batches(
         return {"grader": clean_grader, **inbox_list([option] if option else [], "labeler")}
 
     completed: dict[tuple[str, str], set[str]] = {}
+    completed_orders: dict[tuple[str, str], list[str]] = {}
     all_triage_pairs: list[tuple[str, str]] = []
     all_triage_grade_rows: list[Any] = []
     rows: Sequence[Any] = ()
@@ -4178,23 +4203,28 @@ async def list_unified_label_batches(
                 )
             )
         ).all()
+        rows_by_key: dict[tuple[str, str], list[Any]] = {}
         for r in rows:
             surface_str = str(r.surface)
             slate_str = str(r.slate_id)
             item_str = str(r.item_key)
             completed.setdefault((surface_str, slate_str), set()).add(item_str)
+            rows_by_key.setdefault((surface_str, slate_str), []).append(r)
             if surface_str == SURFACE_LABEL_TRIAGE:
                 all_triage_pairs.append((slate_str, item_str))
                 all_triage_grade_rows.append(r)
+        completed_orders = {
+            k: _ordered_unique_item_keys(k_rows) for k, k_rows in rows_by_key.items()
+        }
 
     if (SURFACE_LABEL_TRIAGE, BATCH_GAME_CARDS_TRIAGE) in completed:
         game_card_grade_rows = [
             r for r in all_triage_grade_rows if str(r.slate_id) == BATCH_GAME_CARDS_TRIAGE
         ]
         valid_game_rows = await filter_valid_game_card_grade_rows(db, game_card_grade_rows)
-        completed[(SURFACE_LABEL_TRIAGE, BATCH_GAME_CARDS_TRIAGE)] = {
-            str(r.item_key) for r in valid_game_rows
-        }
+        game_key = (SURFACE_LABEL_TRIAGE, BATCH_GAME_CARDS_TRIAGE)
+        completed[game_key] = {str(r.item_key) for r in valid_game_rows}
+        completed_orders[game_key] = _ordered_unique_item_keys(valid_game_rows)
 
     slate_cache: dict[str, dict[str, Any] | None] = {}
     owner_kept_cards = await _load_owner_kept_triage_cards(db, slate_cache=slate_cache)
@@ -4268,6 +4298,7 @@ async def list_unified_label_batches(
         daily_spec=daily_spec,
         extra_specs=extra_specs or None,
         allowed_categories=allowed_categories,
+        completed_order_by_surface_slate=completed_orders,
     )
     dynamic_specs = {spec["batch_id"]: spec for spec in extra_specs}
     if daily_spec is not None:
@@ -4356,6 +4387,7 @@ async def get_unified_label_batch(
     )
 
     completed_keys: set[str] = set()
+    completed_order: list[str] = []
     answered_map: dict[str, str] = {}
     if clean_grader:
         rows = (
@@ -4371,6 +4403,7 @@ async def get_unified_label_batch(
             rows = await filter_valid_game_card_grade_rows(db, rows)
         first_decoded = first_grades(rows, item_kinds_by_key=item_kinds)
         completed_keys = {str(r.item_key) for r in rows}
+        completed_order = _ordered_unique_item_keys(rows)
         answered_map = {str(entry["item_key"]): str(entry["grade"]) for entry in first_decoded}
 
     payload = build_batch_payload(
@@ -4379,6 +4412,7 @@ async def get_unified_label_batch(
         include_completed=include_completed is True,
         spec_override=spec_override,
         allowed_categories=allowed_categories,
+        completed_order=completed_order,
     )
     if spec.get("used_for"):
         payload["used_for"] = spec["used_for"]
