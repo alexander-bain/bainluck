@@ -582,4 +582,15 @@ describe("SearchEvalWorkspace & /grade/search page (#15675 Calls 363 & 368)", ()
     act(() => root.unmount());
     host.remove();
   });
+
+  test("Call 388 / Checker #15931: 199 of 200 answered stays below 100% until all 200 are saved", () => {
+    const partial = renderWorkspace({ gradedCount: 199, total: 200 });
+    expect(partial).toContain("199 of 200 answered");
+    expect(partial).toContain("99%");
+    expect(partial).not.toContain("100%");
+
+    const done = renderWorkspace({ gradedCount: 200, total: 200 });
+    expect(done).toContain("200 of 200 answered");
+    expect(done).toContain("100%");
+  });
 });

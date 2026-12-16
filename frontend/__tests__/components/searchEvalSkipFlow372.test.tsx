@@ -174,4 +174,101 @@ describe("Call 372: /grade/search end-to-end skip-to-end with withheld items", (
     });
     container.remove();
   });
+
+  test("Checker #15931: ignores N/C/U/S shortcuts while empty-search note panel is open even when Save button is focused", async () => {
+    const submittedBodies: Array<Record<string, unknown>> = [];
+    global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/admin/ranking/search-eval/grade")) {
+        submittedBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ status: "ok", item_key: "910", answer: "something_should_have_come_up" }),
+        } as Response;
+      }
+      if (url.includes("/api/admin/ranking/search-eval")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            slate_id: "search-first-200-v1",
+            pass_day_pt: "2025-12-13",
+            total: 200,
+            graded: 199,
+            items: [
+              {
+                item_key: "910",
+                draw_index: 200,
+                group: "zero_result_single",
+                count_band: "0",
+                query: "meadowlark spring scrimmage",
+                cards: [],
+              },
+            ],
+          }),
+        } as Response;
+      }
+      return { ok: true, status: 200, json: async () => ({}) } as Response;
+    }) as jest.Mock;
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(<GradeSearchPage />);
+    });
+    await flushEffects();
+
+    expect(container.textContent).toContain("99%");
+    expect(container.textContent).not.toContain("100%");
+
+    const openNoteBtn = container.querySelector('[data-testid="search-eval-something-fit"]') as HTMLButtonElement | null;
+    expect(openNoteBtn).not.toBeNull();
+    await act(async () => {
+      openNoteBtn?.click();
+    });
+    await flushEffects();
+
+    const noteInput = container.querySelector("#search-eval-missing-note") as HTMLInputElement;
+    const saveBtn = container.querySelector('[data-testid="search-eval-something-fit-save"]') as HTMLButtonElement;
+    expect(noteInput).not.toBeNull();
+    expect(saveBtn).not.toBeNull();
+
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(noteInput, "Owls game was missing");
+      noteInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    // Focus moves out of the text input onto Save; N/C/U/S must do nothing while the panel is open.
+    await act(async () => {
+      saveBtn.focus();
+      for (const key of ["n", "N", "c", "C", "u", "U", "s", "S"]) {
+        saveBtn.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+      }
+    });
+    await flushEffects();
+    expect(submittedBodies).toHaveLength(0);
+    expect(container.querySelector('[data-testid="search-eval-something-fit-panel"]')).not.toBeNull();
+
+    // Clicking Save submits something_should_have_come_up with the typed note.
+    await act(async () => {
+      saveBtn.click();
+    });
+    await flushEffects();
+    expect(submittedBodies).toEqual([
+      {
+        item_key: "910",
+        answer: "something_should_have_come_up",
+        chosen_card_id: null,
+        note: "Owls game was missing",
+      },
+    ]);
+
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+  });
 });

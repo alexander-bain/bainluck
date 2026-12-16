@@ -88,7 +88,9 @@ export default function SearchEvalWorkspace({
 }: SearchEvalWorkspaceProps) {
   const safeTotal = Math.max(total, 0);
   const safeGraded = Math.min(Math.max(gradedCount, 0), safeTotal || gradedCount);
-  const pctDone = safeTotal > 0 ? Math.min(100, Math.round((safeGraded / safeTotal) * 100)) : 0;
+  const rawPct = safeTotal > 0 ? Math.round((safeGraded / safeTotal) * 100) : 0;
+  const pctDone =
+    safeTotal <= 0 ? 0 : safeGraded >= safeTotal ? 100 : Math.min(99, rawPct);
   const allComplete = safeTotal > 0 && safeGraded >= safeTotal;
   const passDayLabel = formatPassDay(passDay);
 

@@ -218,6 +218,9 @@ function SearchEvalSession() {
       ) {
         return;
       }
+      if (document.querySelector('[data-testid="search-eval-something-fit-panel"]')) {
+        return;
+      }
       const playableCards = filterPlayableSearchEvalCards(currentItem.cards);
       if (
         playableCards.length === 0 &&
