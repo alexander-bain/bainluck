@@ -95,7 +95,7 @@ async def test_call389_matches_daily_and_rodeo_writers_on_real_postgres(monkeypa
 
     kinds = [
         ("sports", "basketball", "futures"),
-        ("politics", "politics", "futures"),
+        ("entertainment", "entertainment", "futures"),
         ("tech", "science", "futures"),
     ]
     created_market_ids: list[int] = []
@@ -133,7 +133,7 @@ async def test_call389_matches_daily_and_rodeo_writers_on_real_postgres(monkeypa
                                 "topic": (
                                     "Sports"
                                     if cat == "sports"
-                                    else ("World and money" if cat == "politics" else "Space and tech")
+                                    else ("Stars" if cat == "entertainment" else "Space and tech")
                                 ),
                                 "audience_scope": "broad",
                                 "breadth": 5,
