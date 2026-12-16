@@ -620,6 +620,9 @@ class TestEnforcementScope:
             # #15445 items 2 & 3: surface missed 90% publication coverage and zero-row Discover label evals.
             "probability_publication_coverage",
             "discover_label_eval_snapshot",
+            # #15871 / Call 392: generic market history fills must fail loudly
+            # (never silent empty fill on HTTP 410 / venue unavailability).
+            "generic_market_history",
         }
 
     def test_deliver_activitykit_starts_truncation_is_loud_partial(self):

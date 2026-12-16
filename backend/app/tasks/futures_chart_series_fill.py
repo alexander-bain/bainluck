@@ -271,6 +271,9 @@ async def fetch_clob_tier(
         history = await service.get_prices_history(**kwargs)
     except PolymarketHistoryUnavailable as exc:
         stats["fetch_errors"] = stats.get("fetch_errors", 0) + 1
+        stats.setdefault("errors", []).append(
+            f"clob {call.interval}/{call.fidelity}: {str(exc)[:140]}"
+        )
         logger.warning("futures chart series: clob %s/%s failed for %s: %s",
                        call.interval, call.fidelity, token_id[:12], str(exc)[:140])
         return []

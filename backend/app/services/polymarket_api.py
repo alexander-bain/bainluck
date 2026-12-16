@@ -251,11 +251,19 @@ class PolymarketAPIService:
                 "Accept": "application/json",
             },
         )
+        self.data_client = httpx.AsyncClient(
+            base_url=self.DATA_BASE_URL,
+            timeout=30.0,
+            headers={
+                "Accept": "application/json",
+            },
+        )
 
     async def close(self):
         """Close HTTP clients."""
         await self.gamma_client.aclose()
         await self.clob_client.aclose()
+        await self.data_client.aclose()
 
     # =========================================================================
     # Gamma API — Market Discovery
@@ -715,29 +723,19 @@ class PolymarketAPIService:
         end_ts: Optional[int] = None,
     ) -> list[dict]:
         """
-        Get historical price time series for a token.
+        Get historical price time series for a token from Data API `/v2/prices-history`.
 
-        Two mutually exclusive forms, and which one you get is decided by
-        ``start_ts``: with it, the EXPLICIT-WINDOW form (`startTs`/`endTs`) is
-        sent and ``interval`` is not, because the CLOB rejects both together.
-
-        🔴 The forms have different granularity rules, measured 2026-09-21:
-        a named range enforces a MINIMUM fidelity (5 for `1w`, 10 for `1m`, and
-        `max` silently serves ~600s buckets at any fidelity), while the explicit
-        window honours `fidelity=1` out to its own ~15-day duration cap. Asking
-        for a week of minutes therefore requires this second form.
-
-        🪤 ``end_ts`` in the PAST is ignored by the venue: the response still runs
-        to now, with a single anchor point at ``start_ts`` across a multi-week
-        gap. The series' MEDIAN spacing still reads 60s, so it looks healthy — it
-        is not. Pass ``end_ts`` as now, or not at all.
+        CLOB `/prices-history` returned 410 Gone and migrated to
+        `https://data-api.polymarket.com/v2/prices-history` (#15871 / Call 392),
+        which accepts `tokenId`, `bucketSeconds`, and either `start`/`end` or
+        named `interval`, returning `{"data": [{"timestamp", "price"}], "pagination": ...}`.
 
         Args:
             token_id: The clobTokenId for the outcome
-            interval: Time range ('1h', '6h', '1d', '1w', 'max'). Ignored when
+            interval: Time range ('1h', '6h', '1d', '1w', '1m', 'max'). Ignored when
                 ``start_ts`` is given.
-            fidelity: Granularity in minutes (e.g., 60 = hourly)
-            start_ts: Unix seconds; switches to the explicit-window form
+            fidelity: Granularity in minutes (converted to `bucketSeconds`)
+            start_ts: Unix seconds; switches to explicit `start`/`end` window
             end_ts: Unix seconds, defaults to now when ``start_ts`` is given
 
         Returns:
@@ -746,40 +744,87 @@ class PolymarketAPIService:
 
         Raises:
             PolymarketHistoryUnavailable: the venue could not be asked at all —
-                transport error, non-2xx status, or a body we cannot read. This
-                is deliberately NOT folded into the empty list; see the exception's
-                own docstring and gotcha #53.
+                transport error, non-2xx status (e.g. 410 gone, 429, 5xx), or a
+                body we cannot read.
         """
+        bucket_seconds = max(60, int(fidelity) * 60)
         if start_ts is not None:
-            params = {
-                "market": token_id,
-                "startTs": int(start_ts),
-                "endTs": int(end_ts if end_ts is not None else time.time()),
-                "fidelity": fidelity,
+            params: dict = {
+                "tokenId": token_id,
+                "start": int(start_ts),
+                "end": int(end_ts if end_ts is not None else time.time()),
+                "bucketSeconds": bucket_seconds,
             }
         else:
+            # Data API v2 rejects sub-floor bucketSeconds on wider named intervals
+            # (400 invalid_request); match the finest resolution the interval serves.
+            min_bucket = {"1w": 300, "1m": 600, "max": 600}.get(interval, 60)
             params = {
-                "market": token_id,
+                "tokenId": token_id,
                 "interval": interval,
-                "fidelity": fidelity,
+                "bucketSeconds": max(min_bucket, bucket_seconds),
             }
+
+        history: list[dict] = []
+        cursor: Optional[str] = None
+        seen_cursors: set[str] = set()
+        max_pages = 10
         try:
-            response = await self.clob_client.get("/prices-history", params=params)
-            response.raise_for_status()
-            data = response.json()
-            history = data.get("history", [])
+            for _ in range(max_pages):
+                page_params = dict(params)
+                if cursor:
+                    page_params["cursor"] = cursor
+                response = await self.data_client.get(
+                    "/v2/prices-history", params=page_params
+                )
+                response.raise_for_status()
+                body = response.json()
+                raw_points = body.get("data") if isinstance(body, dict) else None
+                if not isinstance(raw_points, list):
+                    raise PolymarketHistoryUnavailable(
+                        f"v2/prices-history token={token_id} bucketSeconds={params['bucketSeconds']}: "
+                        f"data was {type(raw_points).__name__}, not a list"
+                    )
+                for pt in raw_points:
+                    if not isinstance(pt, dict):
+                        raise PolymarketHistoryUnavailable(
+                            f"v2/prices-history token={token_id}: point was {type(pt).__name__}, not a dict"
+                        )
+                    ts_val = pt["timestamp"] if "timestamp" in pt else pt.get("t")
+                    price_val = pt["price"] if "price" in pt else pt.get("p")
+                    history.append({"t": ts_val, "p": price_val})
+                pagination = body.get("pagination") if isinstance(body, dict) else None
+                if (
+                    isinstance(pagination, dict)
+                    and pagination.get("has_more") is True
+                    and pagination.get("next_cursor")
+                ):
+                    next_cursor = str(pagination["next_cursor"])
+                    if next_cursor in seen_cursors:
+                        break
+                    seen_cursors.add(next_cursor)
+                    cursor = next_cursor
+                else:
+                    break
+        except PolymarketHistoryUnavailable:
+            raise
+        except httpx.HTTPStatusError as e:
+            status_code = getattr(getattr(e, "response", None), "status_code", None)
+            gone_note = " gone" if status_code == 410 else ""
+            logger.warning(
+                "Failed to get price history for token %s (status=%s%s): %s",
+                token_id, status_code, gone_note, e,
+            )
+            raise PolymarketHistoryUnavailable(
+                f"v2/prices-history token={token_id} bucketSeconds={params['bucketSeconds']} "
+                f"status={status_code}{gone_note}: {type(e).__name__}: {str(e)[:140]}"
+            ) from e
         except Exception as e:
             logger.warning("Failed to get price history for token %s: %s", token_id, e)
             raise PolymarketHistoryUnavailable(
-                f"prices-history token={token_id} fidelity={fidelity}: "
+                f"v2/prices-history token={token_id} bucketSeconds={params['bucketSeconds']}: "
                 f"{type(e).__name__}: {str(e)[:160]}"
             ) from e
-        # A 200 whose body is not the documented shape is not "no history" either.
-        if not isinstance(history, list):
-            raise PolymarketHistoryUnavailable(
-                f"prices-history token={token_id} fidelity={fidelity}: "
-                f"history was {type(history).__name__}, not a list"
-            )
         return history
 
     # =========================================================================

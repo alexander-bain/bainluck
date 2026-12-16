@@ -751,6 +751,8 @@ ENFORCED_TASKS = frozenset({
     # #15445 items 2 & 3: surface missed 90% publication coverage and zero-row Discover label evals.
     "probability_publication_coverage",  # status (ok / alarm / degraded / disabled) + coverage_alarm
     "discover_label_eval_snapshot",      # terminal + row_count (complete when > 0, no_work when 0)
+    # #15871 / Call 392: a venue "gone" (410) or fetch failure in generic history fill must report failed/partial, never silent empty/complete.
+    "generic_market_history",          # terminal + errors
 })
 
 

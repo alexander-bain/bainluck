@@ -410,13 +410,27 @@ class Venue:
 
     def _clob(self, request: httpx.Request) -> httpx.Response:
         q = parse_qs(request.url.query.decode())
-        key = (q["market"][0], q["interval"][0], int(q["fidelity"][0]))
+        token = q.get("tokenId", q.get("market", [""]))[0]
+        interval = q.get("interval", ["1d"])[0]
+        fidelity = (
+            int(q["bucketSeconds"][0]) // 60
+            if "bucketSeconds" in q
+            else int(q["fidelity"][0])
+        )
+        key = (token, interval, fidelity)
         self.requests.append({"venue": "polymarket-clob", "token": key[0],
                               "interval": key[1], "fidelity": key[2]})
         answer = self.clob.get(key, self.clob_default)
         if answer == "http_500":
             return httpx.Response(500, json={"error": "synthetic"})
-        return httpx.Response(200, json={"history": answer})
+        v2_rows = [
+            {"timestamp": pt.get("t"), "price": pt.get("p")}
+            for pt in answer
+        ]
+        return httpx.Response(
+            200,
+            json={"data": v2_rows, "pagination": {"has_more": False, "next_cursor": None}},
+        )
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         host, path = request.url.host, request.url.path
@@ -424,7 +438,9 @@ class Venue:
             return self._kalshi(request)
         if "gamma" in host and "/events/" in path:
             return self._gamma(request)
-        if "clob" in host and path.endswith("/prices-history"):
+        if ("data-api" in host and path.endswith("/v2/prices-history")) or (
+            "clob" in host and path.endswith("/prices-history")
+        ):
             return self._clob(request)
         self.requests.append({"venue": "UNEXPECTED", "url": str(request.url)})
         return httpx.Response(599, json={"error": "unexpected request in a sealed test"})
