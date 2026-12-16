@@ -29,7 +29,7 @@ import importlib
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
-from sqlalchemy import and_, case, func, select, text
+from sqlalchemy import and_, case, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import FuturesMarket, FuturesOutcome, GuessDailyEdition
@@ -2851,7 +2851,10 @@ async def load_candidate_markets_for_writer(
     played_fps: Optional[Mapping[str, Any] | set[str]] = None,
 ) -> tuple[list[dict[str, Any]], dict[int, dict[str, Any]]]:
     """Load kind-diverse, maturity-ordered, validator-verified candidate markets for `target_day`."""
+    from app.utils.fun_flag import load_fun_flagged_market_ids
     from app.utils.guess_daily import load_site_market_details
+
+    fun_ids = await load_fun_flagged_market_ids(db)
 
     ref_utc = reference_time if reference_time.tzinfo is not None else reference_time.replace(tzinfo=timezone.utc)
     effective_day = target_day or (today_pt(ref_utc) + timedelta(days=1))
@@ -2913,10 +2916,15 @@ async def load_candidate_markets_for_writer(
         .where(FuturesMarket.status == "open")
         .subquery()
     )
+    where_clause = (
+        or_(ranked.c._rn <= int(per_kind_limit), ranked.c.id.in_(fun_ids))
+        if fun_ids
+        else (ranked.c._rn <= int(per_kind_limit))
+    )
     rows = (
         await db.execute(
             select(ranked)
-            .where(ranked.c._rn <= int(per_kind_limit))
+            .where(where_clause)
             .order_by(
                 ranked.c._rn.asc(),
                 ranked.c._maturity_rank.asc(),

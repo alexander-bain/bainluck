@@ -1434,8 +1434,10 @@ async def scan_rodeo_open_markets(
     *,
     market_scan_limit: int = RODEO_MARKET_SCAN_LIMIT,
 ) -> list[FuturesMarket]:
-    """Scan open non-crypto markets in Rodeo's exact volume/tier order."""
-    return list(
+    """Scan open non-crypto markets in Rodeo's exact volume/tier order, plus Great-flagged fun markets."""
+    from app.utils.fun_flag import load_fun_flagged_market_ids
+
+    markets = list(
         (
             await db.scalars(
                 select(FuturesMarket)
@@ -1456,6 +1458,28 @@ async def scan_rodeo_open_markets(
             )
         ).all()
     )
+    fun_ids = await load_fun_flagged_market_ids(db)
+    if fun_ids:
+        seen_ids = {int(m.id) for m in markets}
+        missing_fun_ids = fun_ids - seen_ids
+        if missing_fun_ids:
+            extra = (
+                await db.scalars(
+                    select(FuturesMarket)
+                    .options(selectinload(FuturesMarket.sport))
+                    .where(
+                        FuturesMarket.id.in_(missing_fun_ids),
+                        FuturesMarket.status.in_(("open",)),
+                        or_(
+                            FuturesMarket.llm_sport_category.is_(None),
+                            FuturesMarket.llm_sport_category != "crypto",
+                        ),
+                    )
+                    .order_by(FuturesMarket.id.asc())
+                )
+            ).all()
+            markets.extend(extra)
+    return markets
 
 
 async def refresh_guess_rodeo_cards_bank(

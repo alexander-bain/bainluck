@@ -842,8 +842,12 @@ async def enrich_market_hooks(limit: int = 50):
             ),
             else_=1,
         )
+        from app.utils.fun_flag import load_fun_flagged_market_ids
+
+        fun_ids = await load_fun_flagged_market_ids(session)
         liquidity_priority = case(
             (FuturesMarket.volume_24h >= 5_000, 0),
+            *(((FuturesMarket.id.in_(fun_ids), 0),) if fun_ids else ()),
             else_=1,
         )
 
@@ -851,6 +855,7 @@ async def enrich_market_hooks(limit: int = 50):
             FuturesMarket.llm_sport_category.in_(feed_categories),
             FuturesMarket.volume_24h >= 5_000,
             FuturesMarket.market_tier <= 3,
+            *((FuturesMarket.id.in_(fun_ids),) if fun_ids else ()),
         )
 
         # #5531: the candidate window holds only markets the evidence gate below
@@ -1185,6 +1190,9 @@ async def enrich_discover_llm_metadata(limit: int = 100):
             "soccer",
             "golf",
         ]
+        from app.utils.fun_flag import load_fun_flagged_market_ids
+
+        fun_ids = await load_fun_flagged_market_ids(session)
         feed_category_priority = case(
             (FuturesMarket.llm_sport_category.in_(feed_categories), 0),
             else_=1,
@@ -1193,6 +1201,7 @@ async def enrich_discover_llm_metadata(limit: int = 100):
             FuturesMarket.llm_sport_category.in_(feed_categories),
             FuturesMarket.volume_24h >= 5_000,
             FuturesMarket.market_tier <= 3,
+            *((FuturesMarket.id.in_(fun_ids),) if fun_ids else ()),
         )
         non_crypto_filter = or_(
             FuturesMarket.llm_sport_category.is_(None),

@@ -22,6 +22,7 @@ from app.models.models import (
     GuessRodeoCard,
 )
 from app.utils.discover_llm_view import get_discover_llm_view
+from app.utils.fun_flag import load_fun_flagged_market_ids
 from app.utils.futures_price_screen import withheld_price_outcome_ids_for_markets
 from app.utils.guess_daily import MAX_OUTCOME_AGE, today_pt
 from app.utils.guess_daily_writer import (
@@ -335,8 +336,16 @@ async def diagnose_market_why_not_card(
                 )
                 daily_steps["topic"] = {"status": "passed", "topic": d_topic}
 
+                fun_ids = await load_fun_flagged_market_ids(db)
                 place, cut = await _daily_volume_rank(db, market, per_kind_cut=daily_per_kind_limit)
-                if place > cut:
+                if place > cut and int(market_id) in fun_ids:
+                    daily_steps["volume_rank"] = {
+                        "status": "passed",
+                        "reason": "skipped_cut_fun_flag",
+                        "place": place,
+                        "cut": cut,
+                    }
+                elif place > cut:
                     daily_steps["volume_rank"] = {
                         "status": "dropped",
                         "reason": "below_volume_cut",
@@ -345,6 +354,7 @@ async def diagnose_market_why_not_card(
                     }
                 else:
                     daily_steps["volume_rank"] = {"status": "passed", "place": place, "cut": cut}
+                if daily_steps["volume_rank"]["status"] == "passed":
                     daily_steps["parked_or_refused"] = {"status": "not_applicable"}
 
                     past_played = await _past_daily_market_ids(db, before_day_pt=cur_day_pt)
@@ -418,8 +428,16 @@ async def diagnose_market_why_not_card(
                         rodeo_steps["band_and_horizon"] = {"status": "passed"}
                         rodeo_steps["topic"] = {"status": "passed", "topic": r_topic}
 
+                        fun_ids = await load_fun_flagged_market_ids(db)
                         place, cut = await _rodeo_volume_rank(db, market, scan_cut=rodeo_scan_limit)
-                        if place > cut:
+                        if place > cut and int(market_id) in fun_ids:
+                            rodeo_steps["volume_rank"] = {
+                                "status": "passed",
+                                "reason": "skipped_cut_fun_flag",
+                                "place": place,
+                                "cut": cut,
+                            }
+                        elif place > cut:
                             rodeo_steps["volume_rank"] = {
                                 "status": "dropped",
                                 "reason": "below_volume_cut",
@@ -428,6 +446,7 @@ async def diagnose_market_why_not_card(
                             }
                         else:
                             rodeo_steps["volume_rank"] = {"status": "passed", "place": place, "cut": cut}
+                        if rodeo_steps["volume_rank"]["status"] == "passed":
 
                             existing_cards = (
                                 await db.execute(
