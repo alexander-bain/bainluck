@@ -270,19 +270,39 @@ def _strip_sequel_suffix(norm_title: str) -> tuple[str, Optional[str]]:
     return norm_title[: m.start()].strip(), m.group(0).strip()
 
 
+_FILM_AFTER_PREP_RE = re.compile(
+    r"\b(?:rotten\s+tomatoes(?:\s+score)?|tomatometer(?:\s+score)?|"
+    r"popcornmeter(?:\s+score)?|popcorn\s+meter(?:\s+score)?|metacritic(?:\s+score)?|metascore|"
+    r"audience\s+score|critics?\s+score|score)\b\s+(?:for|of)\s+(.+)$",
+    re.IGNORECASE,
+)
+_MARKET_TAIL_CUT_RE = re.compile(
+    r"(?:\b(?:rotten\s+tomatoes(?:\s+score)?|tomatometer(?:\s+score)?|"
+    r"popcornmeter(?:\s+score)?|popcorn\s+meter(?:\s+score)?|metacritic(?:\s+score)?|metascore|"
+    r"audience\s+score|critics?\s+score|score)\b|"
+    r"\b(?:above|over|below|under|at\s+least|at\s+most|more\s+than|less\s+than|fewer\s+than)\s+\d+|"
+    r"[><=]+\s*\d+)",
+    re.IGNORECASE,
+)
+_THRESHOLD_TAIL_RE = re.compile(
+    r"(?:\s+\b(?:above|over|below|under|at\s+least|at\s+most|more\s+than|less\s+than|fewer\s+than)\s+\d+.*$|"
+    r"\s*[><=]+\s*\d+.*$|\s+on\s+(?:rotten\s+tomatoes|tomatometer|popcornmeter|metacritic|metascore).*$|"
+    r"[?:!]+$)",
+    re.IGNORECASE,
+)
+
+
 def _extract_market_film_title(market_name: str) -> str:
     cleaned = " ".join(str(market_name or "").split())
     q_m = re.search(r'"([^"]+)"|“([^”]+)”', cleaned)
     if q_m:
         return (q_m.group(1) or q_m.group(2) or "").strip()
-    cut_m = re.split(
-        r"\b(?:rotten\s+tomatoes|tomatometer|popcornmeter|metacritic|metascore|"
-        r"audience\s+score|critics?\s+score|score|above|over|below|under)\b|[><]",
-        cleaned,
-        maxsplit=1,
-        flags=re.IGNORECASE,
-    )
-    head = cut_m[0].strip() if cut_m else cleaned
+    cut_m = _MARKET_TAIL_CUT_RE.split(cleaned, maxsplit=1)
+    head = cut_m[0].strip() if cut_m else ""
+    if not head:
+        prep_m = _FILM_AFTER_PREP_RE.search(cleaned)
+        if prep_m:
+            head = _THRESHOLD_TAIL_RE.sub("", prep_m.group(1)).strip()
     return re.sub(r"\(\s*\d{4}\s*\)$", "", head).strip()
 
 
@@ -392,6 +412,7 @@ def validate_review_score_card(
             return "review_form_kind_mismatch"
         opts = template.get("options") or ()
         parsed_legs: list[tuple[str, str, int]] = []
+        opt_films: list[str] = []
         for opt in opts:
             if not isinstance(opt, Mapping):
                 return "invalid_options"
@@ -413,6 +434,11 @@ def validate_review_score_card(
             else:
                 if not effective_below_threshold(comp, bound, target_n):
                     return "review_threshold_mismatch"
+            film_norm = _normalize_film_title(_extract_market_film_title(mname))
+            if film_norm:
+                if film_norm in opt_films:
+                    return "review_duplicate_film"
+                opt_films.append(film_norm)
             parsed_legs.append((scale, comp, bound))
 
         if len({leg[0] for leg in parsed_legs}) != 1:
@@ -444,10 +470,11 @@ def validate_review_score_card(
             return "sequel_threshold_mismatch"
 
         market_film_norm = _normalize_film_title(_extract_market_film_title(market_name_raw))
-        market_base_norm, _ = _strip_sequel_suffix(market_film_norm) if market_film_norm else ("", None)
+        if not market_film_norm:
+            return "sequel_prior_score_unverified"
+        market_base_norm, _ = _strip_sequel_suffix(market_film_norm)
         if (
-            market_film_norm
-            and sequel_phrase_norm
+            sequel_phrase_norm
             and sequel_phrase_norm not in _GENERIC_SEQUEL_PHRASES
             and sequel_phrase_norm != market_film_norm
         ):
@@ -498,6 +525,7 @@ def find_review_score_pair_hints(
     groups_high: dict[tuple[str, str, int], list[dict[str, Any]]] = {}
     groups_low: dict[tuple[str, int], list[dict[str, Any]]] = {}
     seen_subjects: dict[tuple[str, str, int], set[str]] = {}
+    seen_low_films: dict[tuple[str, int], set[str]] = {}
 
     for cand in candidates:
         q = str(cand.get("q") or "").strip()
@@ -506,6 +534,7 @@ def find_review_score_pair_hints(
         mid = cand.get("id")
         if mid is None:
             continue
+        film_key = _normalize_film_title(_extract_market_film_title(q)) or q.lower().split(":")[0].strip()[:36]
         for out in cand.get("o") or ():
             if not isinstance(out, (list, tuple)) or len(out) < 2:
                 continue
@@ -515,13 +544,12 @@ def find_review_score_pair_hints(
             if parsed is None:
                 continue
             scale, comp, bound = parsed
-            subj_key = q.lower().split(":")[0].strip()[:36]
             if comp in ("gt", "gte") and oname.casefold() != "no":
                 gk = (scale, comp, bound)
                 s_set = seen_subjects.setdefault(gk, set())
-                if subj_key in s_set:
+                if film_key in s_set:
                     continue
-                s_set.add(subj_key)
+                s_set.add(film_key)
                 groups_high.setdefault(gk, []).append(
                     {"id": int(mid), "q": q, "outcome_name": oname, "pct": pct}
                 )
@@ -530,9 +558,13 @@ def find_review_score_pair_hints(
                 # Form 2 so 65+ high-threshold markets stay paired under Form 1.
                 target_n = bound if comp == "lt" else bound + 1
                 lk = (scale, target_n)
+                l_set = seen_low_films.setdefault(lk, set())
+                if film_key in l_set:
+                    continue
                 entry = {"id": int(mid), "q": q, "outcome_name": oname, "pct": pct}
                 existing = groups_low.setdefault(lk, [])
                 if not any(x["id"] == int(mid) for x in existing):
+                    l_set.add(film_key)
                     existing.append(entry)
 
     hints: list[dict[str, Any]] = []

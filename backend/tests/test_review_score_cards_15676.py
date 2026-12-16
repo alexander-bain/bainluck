@@ -807,3 +807,136 @@ async def test_rodeo_bank_sequel_rejects_wrong_film_and_trilogy_part2_16011(
     for row in rows:
         assert row.active is False
         assert "sequel_prior_score_unverified" in (row.tags or {}).get("rejected_faults", [])
+
+
+def test_reviewer2_unquoted_preposition_over_under_and_same_film_dedupe():
+    from app.utils.guess_review_score_cards import (
+        find_review_score_pair_hints,
+        validate_review_score_card,
+    )
+
+    # 1. Unquoted "Rotten Tomatoes score for <Film>" extracts the film after "for":
+    #    - "Velvet Tide scored 88. What are the chances Copper Station scores higher?" -> refused
+    #    - "The first film scored 88..." when 88 belongs to unrelated "Copper Station" -> refused
+    unquoted_details = {
+        9401: _detail(
+            9401,
+            "Rotten Tomatoes score for Velvet Tide 2 above 88",
+            [("Yes", 0.45), ("No", 0.55)],
+            review_score_facts=[
+                {
+                    "prior_title": "Copper Station",
+                    "prior_year": 2022,
+                    "prior_score": 88,
+                    "scale": "Rotten Tomatoes Tomatometer",
+                }
+            ],
+        ),
+        9402: _detail(
+            9402,
+            "Rotten Tomatoes score above 88",
+            [("Yes", 0.45), ("No", 0.55)],
+            review_score_facts=[
+                {
+                    "prior_title": "Copper Station",
+                    "prior_year": 2022,
+                    "prior_score": 88,
+                    "scale": "Rotten Tomatoes Tomatometer",
+                }
+            ],
+        ),
+        9403: _detail(
+            9403,
+            "Over the Horizon Rotten Tomatoes score above 80",
+            [("Yes", 0.50), ("No", 0.50)],
+            review_score_facts=[
+                {
+                    "prior_title": "Over the Horizon",
+                    "prior_year": 2021,
+                    "prior_score": 80,
+                    "scale": "Rotten Tomatoes Tomatometer",
+                }
+            ],
+        ),
+        9404: _detail(
+            9404,
+            "Over the Horizon 2 Rotten Tomatoes score above 80",
+            [("Yes", 0.50), ("No", 0.50)],
+            review_score_facts=[
+                {
+                    "prior_title": "Over the Horizon",
+                    "prior_year": 2021,
+                    "prior_score": 80,
+                    "scale": "Rotten Tomatoes Tomatometer",
+                }
+            ],
+        ),
+        9405: _detail(
+            9405,
+            "Under the Silver Glass Metacritic score below 30",
+            [("Yes", 0.30), ("No", 0.70)],
+        ),
+        9406: _detail(
+            9406,
+            "Metacritic score for Under the Silver Glass below 30",
+            [("Yes", 0.40), ("No", 0.60)],
+        ),
+    }
+
+    bad_copper_daily = {
+        "kind": "chance",
+        "topic": "Stars",
+        "prompt": "Velvet Tide scored 88. What are the chances Copper Station scores higher?",
+        "short": "Copper Station beats 88",
+        "context": "Velvet Tide scored 88 on Rotten Tomatoes Tomatometer.",
+        "source": {"market_id": 9401, "outcome_name": "Yes"},
+    }
+    assert validate_review_score_card(bad_copper_daily, market_details=unquoted_details) == "sequel_prior_score_unverified"
+
+    bad_generic_unrelated = {
+        **bad_copper_daily,
+        "prompt": "The first film scored 88. What are the chances the sequel scores higher?",
+    }
+    assert validate_review_score_card(bad_generic_unrelated, market_details=unquoted_details) == "sequel_prior_score_unverified"
+
+    # Missing extractable film title must refuse rather than skip checks:
+    bad_no_title = {
+        **bad_generic_unrelated,
+        "source": {"market_id": 9402, "outcome_name": "Yes"},
+    }
+    assert validate_review_score_card(bad_no_title, market_details=unquoted_details) == "sequel_prior_score_unverified"
+
+    # 2. Title containing "Over" or "Under" stays intact (neither truncated to first word nor empty):
+    ok_over_sequel = {
+        "kind": "chance",
+        "topic": "Stars",
+        "prompt": "Over the Horizon scored 80. What are the chances Over the Horizon 2 scores higher?",
+        "short": "Over the Horizon 2 beats 80",
+        "context": "Over the Horizon (2021) scored 80 on Rotten Tomatoes.",
+        "source": {"market_id": 9404, "outcome_name": "Yes"},
+    }
+    assert validate_review_score_card(ok_over_sequel, market_details=unquoted_details) is None
+
+    # 3. Same film in both options is refused even across two different markets,
+    #    and find_review_score_pair_hints dedupes low-end groups by film (not market_id alone).
+    dup_film_versus = {
+        "kind": "versus",
+        "topic": "Stars",
+        "prompt": "Which has the higher chance of scoring below 30?",
+        "short": "Same film below 30",
+        "context": "Metacritic below 30 comparison.",
+        "options": [
+            {"market_id": 9405, "outcome_name": "Yes", "label": "Under the Silver Glass", "short": "Glass A"},
+            {"market_id": 9406, "outcome_name": "Yes", "label": "Under the Silver Glass", "short": "Glass B"},
+        ],
+    }
+    assert validate_review_score_card(dup_film_versus, market_details=unquoted_details) == "review_duplicate_film"
+
+    hints = find_review_score_pair_hints(
+        [
+            {"id": 9405, "q": "Under the Silver Glass Metacritic score below 30", "o": [["Yes", 30]]},
+            {"id": 9406, "q": "Metacritic score for Under the Silver Glass below 30", "o": [["Yes", 40]]},
+        ]
+    )
+    assert hints == []
+
