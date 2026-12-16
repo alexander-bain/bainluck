@@ -459,6 +459,8 @@ nonisolated struct LabelInboxSlot: Codable, Equatable, Sendable {
     let place: Int
     let startHere: Bool
     let recordOnly: Bool
+    var title: String? = nil
+    var finished: Bool? = nil
 }
 
 nonisolated struct UnifiedBatchListResponse14562: Codable, Sendable, Equatable {

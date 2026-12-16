@@ -568,7 +568,7 @@ final class LabelAssignedSetTests: XCTestCase {
         }
         XCTAssertEqual(DailyLabelingStore14562.nextOpenBatch(from: [main, daily])?.id, main.id)
         XCTAssertEqual(rows(1).startId, main.id)
-        XCTAssertEqual(rows(1).beforeSearch.map(\.id), [main.id])
+        XCTAssertEqual(rows(1).beforeSearch, [main.id])
         XCTAssertEqual(rows(1).recordOnly.map(\.id), [unused.id])
         main.completedCount = main.totalItems
         XCTAssertEqual(rows(1).startId, "searches")
@@ -577,6 +577,92 @@ final class LabelAssignedSetTests: XCTestCase {
         XCTAssertFalse(rows(0).hasWaiting)
         XCTAssertNil(rows(0).startId)
         XCTAssertEqual(rows(0).finished.map(\.id), [main.id, daily.id])
+    }
+
+    func testMainButtonOpensMarkedDiscoverWithOrdinarySetWaiting() async throws {
+        defer { DailyLabelingStore14562.shared.reset() }
+        var ordinary = sample
+        ordinary["example_count"] = 0
+        ordinary["completed_count"] = 0
+        ordinary["place"] = 3
+        let list: UnifiedBatchListResponse14562 = try decode([
+            "batches": [ordinary], "inbox_order": [
+                ["id": "discover", "place": 1, "start_here": true, "record_only": false,
+                 "title": "Discover cards", "finished": false],
+                ["id": "searches", "place": 2, "start_here": false, "record_only": false]
+            ]
+        ])
+        var fetched: [String] = []
+        let model = DailyLabelingViewModel14562(fetchBatchesHandler: { list }, fetchBatchDetailHandler: { id in
+            fetched.append(id)
+            throw URLError(.unsupportedURL)
+        })
+        await model.load(searchesLeft: 1, owner: true)
+        XCTAssertTrue(fetched.isEmpty)
+        XCTAssertNil(model.detail)
+        let rows = LabelInboxRows(batches: model.batches, selectedId: nil, searchesLeft: 1,
+                                  searchSlot: model.searchSlot, discoverSlot: model.discoverSlot,
+                                  openDiscover: {}, open: { _ in }) { EmptyView() }
+        XCTAssertEqual(rows.waiting.count, 1)
+        let target = try XCTUnwrap(model.recommendation(owner: true, searchesLeft: 1))
+        XCTAssertEqual(target.id, rows.startId)
+        XCTAssertEqual(target.title, "Discover cards")
+        var opened: [String] = []
+        target.open(batch: { opened.append($0) }, searches: { opened.append("searches") },
+                    discover: { opened.append("discover") })
+        XCTAssertEqual(opened, ["discover"])
+        XCTAssertNil(model.recommendation(owner: false, searchesLeft: 1))
+
+        // A manual choice must still reach the ordinary set.
+        let id = try XCTUnwrap(list.batches.first?.batchId)
+        await model.load(preferredBatchId: id, searchesLeft: 1, owner: true)
+        XCTAssertEqual(fetched, [id])
+    }
+
+    func testDiscoverFollowsServedSlotsAndRefreshesWithoutLosingDraft() async throws {
+        defer { DailyLabelingStore14562.shared.reset() }
+        func response(_ done: Bool) throws -> UnifiedBatchListResponse14562 {
+            try decode(["batches": [], "inbox_order": [
+                ["id": "searches", "place": 1, "start_here": false, "record_only": false],
+                ["id": "discover", "place": 2, "start_here": !done, "record_only": false,
+                 "title": "Discover cards", "finished": done]
+            ]])
+        }
+        var current = try response(false)
+        let model = DailyLabelingViewModel14562(fetchBatchesHandler: { current })
+        func rows() -> LabelInboxRows<EmptyView> {
+            LabelInboxRows(batches: [], selectedId: nil, searchesLeft: 0,
+                           searchSlot: model.searchSlot, discoverSlot: model.discoverSlot,
+                           openDiscover: {}, open: { _ in }) { EmptyView() }
+        }
+        XCTAssertFalse(rows().hasWaiting)
+        await model.load()
+        XCTAssertEqual(rows().startId, "discover")
+        XCTAssertEqual(rows().beforeSearch, ["discover"])
+        var later = inboxSet("daily", title: "Daily", count: 1, done: 0, purpose: nil)
+        later.place = 3
+        let linked = LabelInboxRows(batches: [later], selectedId: later.id, searchesLeft: 1,
+                                    searchSlot: .init(id: "searches", place: 1, startHere: true, recordOnly: false),
+                                    discoverSlot: model.discoverSlot, openDiscover: {}, open: { _ in }) { EmptyView() }
+        XCTAssertTrue(linked.beforeSearch.isEmpty)
+        XCTAssertEqual(linked.startId, "searches")
+        let target = try XCTUnwrap(model.recommendation(owner: true, searchesLeft: 1))
+        var opened: [String] = []
+        target.open(batch: { opened.append($0) }, searches: { opened.append("searches") },
+                    discover: { opened.append("discover") })
+        XCTAssertEqual(opened, ["searches"])
+        XCTAssertEqual(linked.waitingIDs, ["discover", later.id])
+        model.noteText = "Draft"
+        current = try response(true)
+        await model.refreshSlots(searchesLeft: 0)
+        XCTAssertEqual(model.noteText, "Draft")
+        XCTAssertNil(rows().startId)
+        XCTAssertFalse(rows().hasWaiting)
+        XCTAssertEqual(rows().finishedIDs, ["discover"])
+        current = try response(false)
+        await model.refreshSlots(searchesLeft: 0)
+        XCTAssertTrue(rows().hasWaiting)
+        XCTAssertTrue(rows().finishedIDs.isEmpty)
     }
 
     func testEmptyMessageNeedsSuccessfulListAndAnyLinkedSearchRead() async throws {
@@ -648,13 +734,18 @@ final class LabelAssignedSetTests: XCTestCase {
             LabelObservedChange(title: "Will the Cloudberry Fair open early?", action: "fix", change: "changed", day: "2000-02-28"),
             LabelObservedChange(title: "Mooncup opening day", action: "drop", change: "removed", day: "2000-02-25")
         ]
-        let daily = inboxSet("daily", title: "Today’s Discover cards", count: 3, done: 0, purpose: "Choose what belongs on Discover.")
+        var daily = inboxSet("daily", title: "Today’s Discover cards", count: 3, done: 0, purpose: "Choose what belongs on Discover.")
+        daily.place = 3
         var assigned = inboxSet("label-cu-sample", title: "Assigned reviews", count: 6, done: 6, purpose: "Choose groups to review.")
         assigned.answeredCount = 5
         assigned.skippedCount = 1
         assigned.checkScore = .init(checksCorrect: 2, checksTotal: 2, accuracyPct: nil)
         try Self.capture("inbox-after") {
-            LabelInboxRows(batches: [assigned, daily], selectedId: daily.id, searchesLeft: 2, openDiscover: {}, open: { _ in }) {
+            LabelInboxRows(batches: [assigned, daily], selectedId: daily.id, searchesLeft: 2,
+                           searchSlot: .init(id: "searches", place: 1, startHere: true, recordOnly: false),
+                           discoverSlot: .init(id: "discover", place: 2, startHere: false, recordOnly: false,
+                                               title: "Discover cards", finished: false),
+                           openDiscover: {}, open: { _ in }) {
                 LabelSetRow(title: "Searches", purpose: "Choose the best first result for each search.",
                             count: "2 left", selected: false)
             }

@@ -4,6 +4,11 @@ import Foundation
 /// A round lives only in its sheet. Each step is a confirmed receipt or a local skip.
 @MainActor
 final class OwnerDiscoverReview: ObservableObject {
+    // Kept by the signed-in inbox across sheet presentations. Never persisted.
+    final class Skips {
+        fileprivate var marketIDs: Set<Int> = []
+    }
+    private let skips: Skips
     @Published private(set) var round: OwnerDiscoverRound?
     @Published private(set) var counts: OwnerDiscoverCounts?
     @Published private(set) var busy = false
@@ -18,10 +23,12 @@ final class OwnerDiscoverReview: ObservableObject {
     private let write: (OwnerDiscoverGrade) async throws -> OwnerDiscoverReceipt
 
     init(
+        skips: Skips = Skips(),
         draw: @escaping () async throws -> OwnerDiscoverRound = { try await APIClient.shared.fetchOwnerDiscoverRound() },
         readCounts: @escaping () async throws -> OwnerDiscoverCounts = { try await APIClient.shared.fetchOwnerDiscoverCounts() },
         write: @escaping (OwnerDiscoverGrade) async throws -> OwnerDiscoverReceipt = { try await APIClient.shared.gradeOwnerDiscoverCard($0) }
     ) {
+        self.skips = skips
         self.draw = draw
         self.readCounts = readCounts
         self.write = write
@@ -43,7 +50,11 @@ final class OwnerDiscoverReview: ObservableObject {
             let fresh = try await draw()
             guard currentSession else { return }
             guard fresh.valid else { throw URLError(.cannotParseResponse) }
-            round = fresh
+            // Verify the full draw before filtering. Preserve its order, ranks and totals.
+            round = OwnerDiscoverRound(
+                items: fresh.items.filter { !skips.marketIDs.contains($0.marketId) },
+                choices: fresh.choices, total: fresh.total, heldBack: fresh.heldBack
+            )
             counts = fresh.counts
             history.removeAll()
             stopped = false
@@ -61,6 +72,7 @@ final class OwnerDiscoverReview: ObservableObject {
 
     func skip(marketId: Int, owner: Bool) {
         guard owner, !busy, current?.marketId == marketId else { return }
+        skips.marketIDs.insert(marketId)
         history.append(nil)
         notice = "Skipped. No judgment saved."
     }
