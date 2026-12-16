@@ -1,8 +1,9 @@
-"""Guard tests for saving the server-served card with each RankingGrade (#14083, 833: B)."""
+"""Guard tests for saving the server-served card with each RankingGrade (#14083, 833: B, Call 398)."""
 
 from __future__ import annotations
 
 import pathlib
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
 
@@ -12,30 +13,32 @@ from httpx import ASGITransport, AsyncClient
 from app.main import app
 from app.models.models import RankingGrade
 from app.routes.admin_ranking_eval import _decode_grade_row
-from app.utils.ranking_grade_card import build_ranking_grade, require_served_card
+from app.utils.ranking_grade_card import build_ranking_grade, snapshot_card_or_marker
 
 
-def test_require_served_card_rejects_missing_or_empty() -> None:
-    """Guard: an answer saved without its card fails."""
-    with pytest.raises(ValueError, match="served card"):
-        require_served_card(None)
-    with pytest.raises(ValueError, match="served card"):
-        require_served_card({})
-    with pytest.raises(ValueError, match="served card"):
-        build_ranking_grade(
-            slate_id="s1",
-            surface="label_rodeo_in_play",
-            grader="owner",
-            expert=True,
-            position=1,
-            item_key="rodeo:m1",
-            grade="shareable",
-            served_card=None,
-        )
+def test_missing_served_card_stores_marker_instead_of_refusing() -> None:
+    """Call 398: missing or empty served card never raises; it stores the missing-snapshot marker."""
+    assert snapshot_card_or_marker(None) == {"snapshot": "missing", "reason": "card_unavailable"}
+    assert snapshot_card_or_marker({}, missing_reason="empty_item") == {
+        "snapshot": "missing",
+        "reason": "empty_item",
+    }
+    row = build_ranking_grade(
+        slate_id="s1",
+        surface="label_rodeo_in_play",
+        grader="owner",
+        expert=True,
+        position=1,
+        item_key="rodeo:m1",
+        grade="shareable",
+        served_card=None,
+    )
+    assert isinstance(row, RankingGrade)
+    assert row.served_card_json == {"snapshot": "missing", "reason": "card_unavailable"}
 
 
-def test_build_ranking_grade_deep_copies_served_card_with_numbers() -> None:
-    """Server's own copy of the served card and its numbers are preserved independently."""
+def test_build_ranking_grade_deep_copies_and_decode_respects_include_flag() -> None:
+    """Served card is deep-copied; _decode_grade_row omits it unless include_served_card=True."""
     original = {
         "item_key": "rodeo:m1",
         "kind": "chance",
@@ -54,7 +57,6 @@ def test_build_ranking_grade_deep_copies_served_card_with_numbers() -> None:
         served_card=original,
     )
     original["probability"] = 12
-    assert isinstance(row, RankingGrade)
     assert row.served_card_json == {
         "item_key": "rodeo:m1",
         "kind": "chance",
@@ -62,21 +64,20 @@ def test_build_ranking_grade_deep_copies_served_card_with_numbers() -> None:
         "probability": 63,
         "number": 63,
     }
-    decoded = _decode_grade_row(
-        SimpleNamespace(
-            slate_id=row.slate_id,
-            surface=row.surface,
-            grader=row.grader,
-            expert=row.expert,
-            position=row.position,
-            item_key=row.item_key,
-            grade=row.grade,
-            note=row.note,
-            graded_at=None,
-            served_card_json=row.served_card_json,
-        )
+    row_ns = SimpleNamespace(
+        slate_id=row.slate_id,
+        surface=row.surface,
+        grader=row.grader,
+        expert=row.expert,
+        position=row.position,
+        item_key=row.item_key,
+        grade=row.grade,
+        note=row.note,
+        graded_at=None,
+        served_card_json=row.served_card_json,
     )
-    assert decoded["served_card"]["probability"] == 63
+    assert "served_card" not in _decode_grade_row(row_ns)
+    assert _decode_grade_row(row_ns, include_served_card=True)["served_card"]["probability"] == 63
 
 
 def test_no_direct_ranking_grade_instantiation_in_app_code() -> None:
@@ -97,10 +98,10 @@ def test_no_direct_ranking_grade_instantiation_in_app_code() -> None:
 
 
 @pytest.mark.asyncio
-async def test_post_label_grade_rejects_missing_card_and_saves_served_card(
+async def test_post_label_answer_saves_served_card_and_allows_missing_marker(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """POST /label/grade fails if the resolved card is empty, and stores served_card_json when present."""
+    """POST /label/answers saves served_card_json and still returns 200 with missing marker if card is None."""
     from app.routes import admin_ranking_eval as eval_route
     from app.services import database as db_mod
 
@@ -192,7 +193,7 @@ async def test_post_label_grade_rejects_missing_card_and_saves_served_card(
                 "build_ranking_grade",
                 lambda **kw: build_ranking_grade(**{**kw, "served_card": None}),
             )
-            res_fail = await client.post(
+            res_missing = await client.post(
                 "/api/admin/ranking/label/answers",
                 headers={"X-Grader-Name": "owner"},
                 json={
@@ -203,7 +204,12 @@ async def test_post_label_grade_rejects_missing_card_and_saves_served_card(
                     "grader": "owner",
                 },
             )
-            assert res_fail.status_code == 422
+            assert res_missing.status_code == 200, res_missing.text
+            assert len(added_rows) == 2
+            assert added_rows[1].served_card_json == {
+                "snapshot": "missing",
+                "reason": "card_unavailable",
+            }
     finally:
         app.dependency_overrides = prior_overrides
 
@@ -221,10 +227,12 @@ def test_alembic_single_head_and_revision_length() -> None:
 
 
 @pytest.mark.asyncio
-async def test_game_nugget_grade_rejects_missing_nugget_with_no_row(
+async def test_game_nugget_grade_saves_rebuilt_or_missing_marker_without_refusing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Guard: missing game nugget returns 422 and writes no RankingGrade row."""
+    """Call 398: game-nuggets/grades never refuses on missing/failed rebuild; stores marker or rebuilt_at_answer."""
+    from fastapi import HTTPException
+
     from app.routes import admin_ranking_eval as eval_route
     from app.routes import events as events_route
     from app.services import database as db_mod
@@ -254,7 +262,26 @@ async def test_game_nugget_grade_rejects_missing_nugget_with_no_row(
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://testserver"
         ) as client:
-            res = await client.post(
+            res_ok = await client.post(
+                "/api/admin/ranking/game-nuggets/grades",
+                json={
+                    "slate_id": "game-nuggets-2024-01-15",
+                    "event_id": 15353569,
+                    "nugget_id": "nug-real",
+                    "position": 1,
+                    "grade": "yes",
+                    "grader": "owner",
+                },
+            )
+            assert res_ok.status_code == 200, res_ok.text
+            assert added_rows[0].served_card_json == {
+                "id": "nug-real",
+                "position": 1,
+                "probability": 0.55,
+                "snapshot": "rebuilt_at_answer",
+            }
+
+            res_missing = await client.post(
                 "/api/admin/ranking/game-nuggets/grades",
                 json={
                     "slate_id": "game-nuggets-2024-01-15",
@@ -265,12 +292,13 @@ async def test_game_nugget_grade_rejects_missing_nugget_with_no_row(
                     "grader": "owner",
                 },
             )
-            assert res.status_code == 422
-            assert added_rows == []
+            assert res_missing.status_code == 200, res_missing.text
+            assert added_rows[1].served_card_json == {
+                "snapshot": "missing",
+                "reason": "nugget_not_in_rebuilt_list",
+            }
 
             async def _raise_503(*_a, **_kw):
-                from fastapi import HTTPException
-
                 raise HTTPException(status_code=503, detail="nugget builder timed out")
 
             monkeypatch.setattr(events_route, "build_event_nuggets", _raise_503)
@@ -285,7 +313,129 @@ async def test_game_nugget_grade_rejects_missing_nugget_with_no_row(
                     "grader": "owner",
                 },
             )
-            assert res_503.status_code == 503
-            assert added_rows == []
+            assert res_503.status_code == 200, res_503.text
+            assert added_rows[2].served_card_json == {
+                "snapshot": "missing",
+                "reason": "game_nuggets_rebuild_http_503",
+            }
+    finally:
+        app.dependency_overrides = prior_overrides
+
+
+@pytest.mark.asyncio
+async def test_cu_label_inbox_submit_invalid_task_saves_missing_marker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Call 398: invalid inbox task never blocks saving the answer; stores inbox_task_invalid."""
+    from app.services import cu_label_inbox as inbox_service
+
+    added_rows: list[Any] = []
+
+    class _FakeDB:
+        def add(self, obj: Any) -> None:
+            added_rows.append(obj)
+
+        async def commit(self) -> None:
+            return None
+
+    book = {
+        "active": {
+            "items": [
+                {
+                    "key": "search:synthetic-1",
+                    "flip": False,
+                    "task": {"purpose": "pair"},  # invalid Exercise payload
+                }
+            ],
+            "done": {},
+        },
+        "checks": {},
+    }
+
+    async def _fake_assigned(*_a, **_kw):
+        return ("uid-1", book, 1)
+
+    async def _fake_save(*_a, **_kw):
+        return None
+
+    monkeypatch.setattr(inbox_service, "assigned", _fake_assigned)
+    monkeypatch.setattr(inbox_service, "save", _fake_save)
+    monkeypatch.setattr(inbox_service, "account_access_level", lambda *_a, **_kw: "owner")
+    monkeypatch.setattr(inbox_service.practice, "catalog", lambda *_a, **_kw: None)
+    monkeypatch.setattr(inbox_service.inbox, "answer", lambda *_a, **_kw: ("label_inbox", "keep"))
+
+    body = SimpleNamespace(
+        batch_id="unified-2024-01-15",
+        position=1,
+        item_key="search:synthetic-1",
+        answer="keep",
+        note=None,
+        elapsed_ms=100,
+    )
+    res = await inbox_service.submit(_FakeDB(), SimpleNamespace(), body, None)
+    assert res["status"] == "ok"
+    assert len(added_rows) == 1
+    assert added_rows[0].served_card_json == {
+        "snapshot": "missing",
+        "reason": "inbox_task_invalid",
+    }
+
+
+@pytest.mark.asyncio
+async def test_get_grades_omits_served_card_by_default_and_includes_when_requested(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Call 398: GET /api/admin/ranking/grades omits served_card by default and includes with include_served_card=true."""
+    from app.routes import admin_ranking_eval as eval_route
+    from app.services import database as db_mod
+
+    fake_row = SimpleNamespace(
+        id=1,
+        slate_id="2024-01-15",
+        surface="discover",
+        grader="owner",
+        expert=True,
+        position=1,
+        item_key="ev:1",
+        grade="shareable",
+        note=None,
+        graded_at=datetime(2024, 1, 15, 12, 0, tzinfo=timezone.utc),
+        served_card_json={"item_key": "ev:1", "title": "Synthetic event"},
+    )
+
+    class _FakeResult:
+        def scalars(self):
+            return self
+
+        def all(self):
+            return [fake_row]
+
+    class _FakeDB:
+        async def execute(self, *_args, **_kwargs):
+            return _FakeResult()
+
+    async def _fake_db():
+        yield _FakeDB()
+
+    monkeypatch.setattr(eval_route, "_check_admin_secret", lambda *a, **kw: None)
+
+    prior_overrides = dict(app.dependency_overrides)
+    app.dependency_overrides[db_mod.get_db] = _fake_db
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            res_default = await client.get("/api/admin/ranking/grades?slate_id=2024-01-15")
+            assert res_default.status_code == 200, res_default.text
+            assert "served_card" not in res_default.json()["grades"][0]
+
+            res_with = await client.get(
+                "/api/admin/ranking/grades?slate_id=2024-01-15&include_served_card=true"
+            )
+            assert res_with.status_code == 200, res_with.text
+            assert res_with.json()["grades"][0]["served_card"] == {
+                "item_key": "ev:1",
+                "title": "Synthetic event",
+            }
     finally:
         app.dependency_overrides = prior_overrides

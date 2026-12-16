@@ -1,4 +1,4 @@
-"""Helpers for attaching the server-served card snapshot to RankingGrade rows (#14083, 833: B)."""
+"""Helpers for attaching the server-served card snapshot to RankingGrade rows (#14083, 833: B, Call 398)."""
 
 from __future__ import annotations
 
@@ -9,11 +9,19 @@ from typing import Any
 from app.models.models import RankingGrade
 
 
-def require_served_card(card: Mapping[str, Any] | None) -> dict[str, Any]:
-    """Return a deep copy of the server-served card, or raise ValueError if missing."""
-    if not isinstance(card, Mapping) or not card:
-        raise ValueError("Cannot save a grade without the served card")
-    return copy.deepcopy(dict(card))
+def snapshot_card_or_marker(
+    card: Mapping[str, Any] | None,
+    *,
+    missing_reason: str = "card_unavailable",
+    rebuilt_at_answer: bool = False,
+) -> dict[str, Any]:
+    """Return a deep copy of the served card, or a missing-snapshot marker (Call 398: never refuse)."""
+    if isinstance(card, Mapping) and card:
+        copied = copy.deepcopy(dict(card))
+        if rebuilt_at_answer:
+            copied["snapshot"] = "rebuilt_at_answer"
+        return copied
+    return {"snapshot": "missing", "reason": missing_reason}
 
 
 def build_ranking_grade(
@@ -26,11 +34,17 @@ def build_ranking_grade(
     item_key: str,
     grade: str,
     served_card: Mapping[str, Any] | None,
+    missing_reason: str = "card_unavailable",
+    rebuilt_at_answer: bool = False,
     note: str | None = None,
     graded_at: Any = None,
 ) -> RankingGrade:
-    """Construct a RankingGrade row that always carries the server-served card."""
-    card_copy = require_served_card(served_card)
+    """Construct a RankingGrade row carrying the served card or a missing-snapshot marker."""
+    card_copy = snapshot_card_or_marker(
+        served_card,
+        missing_reason=missing_reason,
+        rebuilt_at_answer=rebuilt_at_answer,
+    )
     kwargs: dict[str, Any] = {
         "slate_id": slate_id,
         "surface": surface,

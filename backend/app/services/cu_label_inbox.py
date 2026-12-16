@@ -301,24 +301,27 @@ async def submit(
     if new_grade is not None:
         surface, grade = new_grade
         row_item = book["active"]["items"][body.position - 1]
-        served_card = inbox.Exercise.model_validate(row_item["task"]).item(
-            row_item["key"], body.position, row_item["flip"]
-        )
         try:
-            grade_row = build_ranking_grade(
-                slate_id=body.batch_id,
-                surface=surface,
-                grader=grader,
-                expert=expert,
-                position=body.position,
-                item_key=body.item_key,
-                grade=grade,
-                note=note,
-                graded_at=now,
-                served_card=served_card,
+            served_card = inbox.Exercise.model_validate(row_item["task"]).item(
+                row_item["key"], body.position, row_item["flip"]
             )
-        except ValueError:
-            raise HTTPException(422, "Check the answer or reload the assignment.") from None
+            missing_reason = "card_unavailable"
+        except Exception:
+            served_card = None
+            missing_reason = "inbox_task_invalid"
+        grade_row = build_ranking_grade(
+            slate_id=body.batch_id,
+            surface=surface,
+            grader=grader,
+            expert=expert,
+            position=body.position,
+            item_key=body.item_key,
+            grade=grade,
+            note=note,
+            graded_at=now,
+            served_card=served_card,
+            missing_reason=missing_reason,
+        )
         await save(db, uid, book, version, now, helper_only=not expert)
         db.add(grade_row)
         try:
