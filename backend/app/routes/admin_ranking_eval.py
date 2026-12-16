@@ -3549,8 +3549,11 @@ async def _load_owner_kept_triage_cards(
     *,
     slate_cache: dict[str, dict[str, Any] | None] | None = None,
 ) -> list[dict[str, Any]]:
-    """Load real cards recently marked Keep by the owner for known-clean checks."""
-    keep_grade = SURFACE_TO_DB_MAP[SURFACE_LABEL_TRIAGE]["keep"]
+    """Load real cards recently marked Keep or Great by the owner for known-clean checks."""
+    keep_grades = (
+        SURFACE_TO_DB_MAP[SURFACE_LABEL_TRIAGE]["keep"],
+        SURFACE_TO_DB_MAP[SURFACE_LABEL_TRIAGE]["great"],
+    )
     kept_keys_rows = (
         await db.execute(
             select(RankingGrade.item_key)
@@ -3561,7 +3564,7 @@ async def _load_owner_kept_triage_cards(
                     RankingGrade.slate_id.like(f"{DAILY_TRIAGE_PREFIX}%"),
                 ),
                 RankingGrade.expert.is_(True),
-                RankingGrade.grade == keep_grade,
+                RankingGrade.grade.in_(keep_grades),
             )
             .order_by(RankingGrade.graded_at.desc())
             .limit(120)
