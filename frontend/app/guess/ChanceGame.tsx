@@ -5646,7 +5646,7 @@ export default function ChanceGame({
                   <button
                     type="button"
                     onClick={renameConflictAndSave}
-                    disabled={!cleanDraftName(conflictName) || (!isLegacyPack && !isAllowedNicknameChars(conflictName))}
+                    disabled={!cleanDraftName(conflictName) || !isAllowedNicknameChars(conflictName)}
                     data-testid="conflict-save-button"
                     className={QUIET}
                   >
@@ -6021,7 +6021,7 @@ export default function ChanceGame({
                   renameBusy ||
                   !cleanDraftName(boardNameDraft) ||
                   cleanDraftName(boardNameDraft).toLowerCase() === "you" ||
-                  (!isLegacyPack && !isAllowedNicknameChars(boardNameDraft))
+                  !isAllowedNicknameChars(boardNameDraft)
                 }
                 data-testid="board-save-button"
                 className="min-h-[44px] rounded-2xl bg-text-primary px-4 text-sm font-black text-surface-deep disabled:opacity-40"
