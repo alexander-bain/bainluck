@@ -2323,12 +2323,21 @@ def _assemble_day_entry(
                 topic_counts[t] += 1
 
     # Ensure Easy has both <50 and >50 side answers when feasible by reordering/swapping from spare sides.
+    # Under R22 / 839: A, count mains + spares together when capping cross-market pairs in the Daily set.
     spares_out: dict[str, list[dict[str, Any]]] = {}
+    total_pairs_in_set = selected_cross_market_pairs
     for step_key in ("easy", "medium", "hard"):
         prim_fps = {card_claim_fingerprint(c) for c in chosen_primaries[step_key]}
-        spares_out[step_key] = [
-            c for c in pools[step_key] if card_claim_fingerprint(c) not in prim_fps
-        ]
+        kept_spares: list[dict[str, Any]] = []
+        for c in pools[step_key]:
+            if card_claim_fingerprint(c) in prim_fps:
+                continue
+            if max_daily_pairs is not None and _cross_market_pair_ids(c) is not None:
+                if total_pairs_in_set >= max_daily_pairs:
+                    continue
+                total_pairs_in_set += 1
+            kept_spares.append(c)
+        spares_out[step_key] = kept_spares
 
     # Ensure consecutive `ours` cards do not collide in order.
     candidate_entry = {

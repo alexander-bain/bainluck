@@ -581,4 +581,10 @@ def test_assemble_day_entry_enforces_at_most_one_daily_pair_839a():
     assert entry is not None, failure_out
     easy_pairs = [c for c in entry["step_cards"]["easy"] if c.get("kind") == "versus"]
     assert len(easy_pairs) == 1
+    total_pairs = [
+        c
+        for c in (entry["step_cards"]["easy"] + entry["spares"]["easy"])
+        if c.get("kind") == "versus"
+    ]
+    assert len(total_pairs) == 1
 
