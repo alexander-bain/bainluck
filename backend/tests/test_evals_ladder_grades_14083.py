@@ -36,37 +36,37 @@ async def test_public_evals_ladder_grades_returns_counts_and_latest_dates_only(
     daily_rows = [
         SimpleNamespace(
             slate_id="label-triage-daily-2025-01-14",
-            item_key="secret-daily-item-1",
+            item_key="item-daily-1",
             graded_at=datetime(2025, 1, 14, 18, 0, tzinfo=timezone.utc),
         ),
         SimpleNamespace(
             slate_id="label-triage-daily-2025-01-15",
-            item_key="secret-daily-item-2",
+            item_key="item-daily-2",
             graded_at=datetime(2025, 1, 15, 20, 0, tzinfo=timezone.utc),
         ),
         # Duplicate (slate_id, item_key) should count once.
         SimpleNamespace(
             slate_id="label-triage-daily-2025-01-15",
-            item_key="secret-daily-item-2",
+            item_key="item-daily-2",
             graded_at=datetime(2025, 1, 15, 21, 0, tzinfo=timezone.utc),
         ),
     ]
     rodeo_rows = [
         SimpleNamespace(
             slate_id="label-rodeo-in-play-v1",
-            item_key="secret-rodeo-item-1",
+            item_key="item-rodeo-1",
             graded_at=datetime(2025, 1, 15, 19, 0, tzinfo=timezone.utc),
         ),
     ]
     grouping_rows = [
         SimpleNamespace(
             slate_id="grouping-candidates-2026-11",
-            item_key="secret-grouping-slug-1",
+            item_key="item-grouping-1",
             graded_at=datetime(2025, 1, 12, 10, 0, tzinfo=timezone.utc),
         ),
         SimpleNamespace(
             slate_id="grouping-candidates-2026-11",
-            item_key="secret-grouping-slug-2",
+            item_key="item-grouping-2",
             graded_at=datetime(2025, 1, 13, 11, 0, tzinfo=timezone.utc),
         ),
     ]
@@ -109,7 +109,7 @@ async def test_public_evals_ladder_grades_returns_counts_and_latest_dates_only(
     }
 
     raw = json.dumps(body)
-    for forbidden in ("secret-daily", "secret-rodeo", "secret-grouping", "label-triage"):
+    for forbidden in ("item-daily", "item-rodeo", "item-grouping", "label-triage"):
         assert forbidden not in raw
 
 
