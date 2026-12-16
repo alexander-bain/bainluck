@@ -222,4 +222,61 @@ final class RodeoSpreadDealCall384Tests: XCTestCase {
         XCTAssertFalse(firstTen.contains(where: { $0.id == "div-13" }), "Played card stays after unplayed cards")
         XCTAssertEqual(firstTen.filter { $0.dealCluster14919 == "g1" }.count, 1)
     }
+
+    func testAvoidingFirstRunsBeforeSpreadDealWithoutMovingAdjacentClustersTogether() {
+        // Every card is played (`first` is empty); `j` sits at index 0 and shares cluster `clu-B` with `b1`.
+        // Moving `j` off index 0 before `spreadDealIndices` guarantees `j` is not dealt first and the
+        // returned order is still a pure `spreadDeal` output (`[c1, j, d1...]` then `b1` in block 2).
+        var restDeck: [RodeoCard14919] = [
+            RodeoCard14919(id: "j", marketId: 1, topic: .sports, prompt: "Last played", sub: "Context", answer: 50, cluster: "clu-B"),
+            RodeoCard14919(id: "c1", marketId: 2, topic: .spaceAndTech, prompt: "Card C1", sub: "Context", answer: 50, cluster: "clu-C"),
+            RodeoCard14919(id: "b1", marketId: 3, topic: .screenAndMusic, prompt: "Card B1", sub: "Context", answer: 50, cluster: "clu-B"),
+        ]
+        for idx in 4...12 {
+            let topic = RodeoTopic14919.allCases[idx % RodeoTopic14919.allCases.count]
+            restDeck.append(
+                RodeoCard14919(
+                    id: "u-\(idx)",
+                    marketId: idx,
+                    topic: topic,
+                    prompt: "Unique cluster \(idx)",
+                    sub: "Context",
+                    answer: 50,
+                    cluster: "clu-\(idx)"
+                )
+            )
+        }
+
+        let order = RodeoRules14919.dealUnplayedFirst(
+            cards: restDeck,
+            playedIds: restDeck.map(\.id),
+            avoidingFirst: "j",
+            random: { 0.9999999 }
+        )
+        let dealt = order.map { restDeck[$0] }
+        XCTAssertNotEqual(dealt.first?.id, "j", "avoidingFirst must move justPlayed off slot 0")
+        XCTAssertEqual(dealt.first?.id, "c1")
+        // Block 1 (first 10 cards) has zero duplicate clusters because pre-spread swap keeps spreadDeal intact.
+        let firstTenClusters = dealt.prefix(10).map(\.dealCluster14919)
+        XCTAssertEqual(Set(firstTenClusters).count, 10, "First 10 cards must all hold distinct clusters: \(firstTenClusters)")
+        // Also matches spreadDeal directly on the pre-swapped pool.
+        var preSwapped = restDeck
+        preSwapped.swapAt(0, 1)
+        XCTAssertEqual(dealt.map(\.id), RodeoRules14919.spreadDeal(first: preSwapped, rest: []).map(\.id))
+
+        // When unplayed cards exist and avoidingFirst is passed for the leading unplayed card,
+        // swapping within `first` keeps every `first` card ahead of `rest`.
+        let mixedDeck = [
+            RodeoCard14919(id: "u1", marketId: 10, topic: .sports, prompt: "Unplayed 1", sub: "Ctx", answer: 50, cluster: "clu-X"),
+            RodeoCard14919(id: "u2", marketId: 11, topic: .spaceAndTech, prompt: "Unplayed 2", sub: "Ctx", answer: 50, cluster: "clu-Y"),
+            RodeoCard14919(id: "r1", marketId: 12, topic: .worldAndMoney, prompt: "Played 1", sub: "Ctx", answer: 50, cluster: "clu-Z"),
+        ]
+        let mixedOrder = RodeoRules14919.dealUnplayedFirst(
+            cards: mixedDeck,
+            playedIds: ["r1"],
+            avoidingFirst: "u1",
+            random: { 0.9999999 }
+        )
+        XCTAssertEqual(mixedOrder.map { mixedDeck[$0].id }, ["u2", "u1", "r1"])
+    }
 }

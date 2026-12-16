@@ -283,21 +283,26 @@ nonisolated enum RodeoRules14919 {
     ) -> [Int] {
         let played = Set(playedIds)
         let shuffled = dealOrder(count: cards.count, random: random)
-        let unplayedIndices = shuffled.filter { !played.contains(cards[$0].id) }
-        let playedIndices = shuffled.filter { played.contains(cards[$0].id) }
-        var order = spreadDealIndices(
+        var unplayedIndices = shuffled.filter { !played.contains(cards[$0].id) }
+        var playedIndices = shuffled.filter { played.contains(cards[$0].id) }
+        if let justPlayed {
+            if let first = unplayedIndices.first,
+               cards[first].id == justPlayed,
+               let next = unplayedIndices.firstIndex(where: { cards[$0].id != justPlayed }) {
+                unplayedIndices.swapAt(0, next)
+            } else if unplayedIndices.isEmpty,
+                      let first = playedIndices.first,
+                      cards[first].id == justPlayed,
+                      let next = playedIndices.firstIndex(where: { cards[$0].id != justPlayed }) {
+                playedIndices.swapAt(0, next)
+            }
+        }
+        return spreadDealIndices(
             first: unplayedIndices,
             rest: playedIndices,
             cluster: { cards[$0].dealCluster14919 },
             topic: { cards[$0].topic.rawValue }
         )
-        if let justPlayed,
-           let first = order.first,
-           cards[first].id == justPlayed,
-           let next = order.firstIndex(where: { cards[$0].id != justPlayed }) {
-            order.swapAt(0, next)
-        }
-        return order
     }
 
     static func dealUnplayedFirst(
