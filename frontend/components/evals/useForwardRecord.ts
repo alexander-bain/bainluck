@@ -11,7 +11,13 @@ import { useEvalsSingleFlightRetry } from "./useEvalsRetry";
 export type ForwardRecordState =
   | { status: "loading" }
   | { status: "unavailable"; reason?: "error" | "incomplete"; onRetry?: () => void }
-  | { status: "ready"; view: ForwardRecordView; truth: MeasuredTruth };
+  | {
+      status: "ready";
+      view: ForwardRecordView;
+      truth: MeasuredTruth;
+      refreshError?: string | null;
+      onRetry?: () => void;
+    };
 
 const SOURCE = { label: "The live calibration record", href: "https://api.bainluck.com/api/calibration" };
 
@@ -22,7 +28,8 @@ const SOURCE = { label: "The live calibration record", href: "https://api.bainlu
  * page reuses the payload it already holds and the hero tile and the section
  * share one request. A failed initial read shows "Unavailable right now" with
  * a single-flight retry; once a dated record is loaded, a later failed
- * refresh keeps the loaded view on screen rather than discarding it (#15847).
+ * refresh keeps the loaded view visible, downgrades the badge from `live` to
+ * `last_run`, and surfaces an inline retry notice (#15847).
  */
 export function useForwardRecord(): ForwardRecordState {
   const { data, error, isValidating, mutate } = useSWR("calibration-data", fetchCalibration, {
@@ -33,7 +40,13 @@ export function useForwardRecord(): ForwardRecordState {
     if (data) {
       const view = forwardRecordView(data);
       if (view.generatedAt) {
-        return { status: "ready", view, truth: { kind: "live", asOf: view.generatedAt, source: SOURCE } };
+        return {
+          status: "ready",
+          view,
+          truth: { kind: error ? "last_run" : "live", asOf: view.generatedAt, source: SOURCE },
+          refreshError: error ? "Could not refresh calibration. Showing last saved record." : null,
+          onRetry,
+        };
       }
       if (!error) return { status: "unavailable", reason: "incomplete" };
     }
