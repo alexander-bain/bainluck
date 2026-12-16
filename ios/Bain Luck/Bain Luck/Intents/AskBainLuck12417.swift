@@ -9,8 +9,9 @@ import Foundation
 ///
 /// - an exact game, outcome or market answers at once, through the same answer
 ///   "Get Probability" gives (a market with several outcomes asks which);
-/// - anything else offers the top few rows to pick from, best guess first and
-///   never spoken as the answer;
+/// - a lone best guess or unconfirmed single hit names the closest match and
+///   asks for confirmation before speaking a chance (Call 401);
+/// - several plausible matches offer the top two or three by name;
 /// - nothing found says so, in the reader's words.
 ///
 /// Apple lets a phrase hold no free text, so the words are the intent's one
@@ -65,6 +66,14 @@ struct AskBainLuckIntent12417: AppIntent {
             return SpokenRequest12417.notFoundReply(first)
         case .answer(let entity):
             subject = entity
+        case .confirm(let entity):
+            let confirmed = try await $pick.requestConfirmation(
+                for: entity,
+                dialog: IntentDialog("\(AskChoice12417.confirmPrompt(for: entity))"))
+            guard confirmed else {
+                return SpokenRequest12417.notFoundReply(first)
+            }
+            subject = entity
         case .ask(let options):
             subject = try await $pick.requestDisambiguation(among: options, dialog: "Which one?")
         }
@@ -79,27 +88,25 @@ struct AskBainLuckIntent12417: AppIntent {
 nonisolated enum AskChoice12417 {
     case none
     case answer(GameOrMarketEntity10873)
+    case confirm(GameOrMarketEntity10873)
     case ask([GameOrMarketEntity10873])
 
-    /// "Which one?" reads its rows aloud, so it offers a handful, not a page.
-    static let askLimit = 5
+    /// Call 401: several plausible matches offer the top two or three by name.
+    static let askLimit = 3
+
+    static func confirmPrompt(for entity: GameOrMarketEntity10873) -> String {
+        "Did you mean \(entity.title)?"
+    }
 
     static func decide(_ plan: SearchAnswerPlan12417) -> Self {
         switch plan {
         case .game(let entity), .outcome(let entity), .market(let entity):
             return .answer(entity)
-        case .set(let entities):
+        case .set(let entities), .list(let entities):
             let options = Array(entities.prefix(askLimit))
             switch options.count {
             case 0: return .none
-            case 1: return .answer(options[0])
-            default: return .ask(options)
-            }
-        case .list(let entities, let hasGuess):
-            let options = Array(entities.prefix(askLimit))
-            switch options.count {
-            case 0: return .none
-            case 1: return hasGuess ? .ask(options) : .answer(options[0])
+            case 1: return .confirm(options[0])
             default: return .ask(options)
             }
         }
