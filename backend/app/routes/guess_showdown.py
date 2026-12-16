@@ -32,6 +32,7 @@ from app.utils.guess_rodeo_bank import (
     RodeoBankUnavailableError,
     load_served_rodeo_cards,
 )
+from app.utils.guess_rodeo_rules import resolve_card_cluster, spread_deal
 
 logger = logging.getLogger(__name__)
 
@@ -184,12 +185,14 @@ def _snapshot_card(card: Mapping[str, Any]) -> dict[str, Any]:
         emoji = str(tags.get("emoji") or "").strip()
     if not emoji:
         emoji = _TOPIC_EMOJIS.get(str(card.get("topic") or ""), "🎯")
+    cluster = str(card.get("cluster") or resolve_card_cluster(card, card_id=int(card["card_id"]))).strip()
     return {
         "id": str(card["id"]),
         "card_id": int(card["card_id"]),
         "prompt": str(card["prompt"]),
         "sub": str(card.get("sub") or ""),
         "topic": str(card["topic"]),
+        "cluster": cluster,
         "emoji": emoji,
         "answer": int(card["answer"]),
     }
@@ -212,14 +215,10 @@ def _select_round_cards(
 
     excluded = exclude_card_ids or set()
     fresh = [c for c in eligible if int(c["card_id"]) not in excluded]
-    if len(fresh) >= SHOWDOWN_CARDS_PER_ROUND:
-        chosen = _SYSTEM_RNG.sample(fresh, SHOWDOWN_CARDS_PER_ROUND)
-    else:
-        chosen = list(fresh)
-        needed = SHOWDOWN_CARDS_PER_ROUND - len(chosen)
-        chosen_ids = {int(c["card_id"]) for c in chosen}
-        fallback_pool = [c for c in eligible if int(c["card_id"]) not in chosen_ids]
-        chosen.extend(_SYSTEM_RNG.sample(fallback_pool, needed))
+    fallback = [c for c in eligible if int(c["card_id"]) in excluded]
+    _SYSTEM_RNG.shuffle(fresh)
+    _SYSTEM_RNG.shuffle(fallback)
+    chosen = spread_deal(fresh, fallback)[:SHOWDOWN_CARDS_PER_ROUND]
 
     return [_snapshot_card(c) for c in chosen]
 

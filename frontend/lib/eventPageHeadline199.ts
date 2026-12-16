@@ -1060,6 +1060,9 @@ export function resolveEventPageHeadline199(
           (!awayProjCell || !homeProjCell) &&
           showsMissingPreGameProjDash(event.sport, {
             winProbabilitySources: event.win_probability_sources,
+            commenceTime: event.commence_time,
+            status: event.status,
+            nowMs,
           });
         if (showPreGameMissingProj) {
           awayProjCell = "—";
@@ -1186,6 +1189,9 @@ export function resolveEventPageHeadline199(
       (!awayProjCell || !homeProjCell) &&
       showsMissingPreGameProjDash(event.sport, {
         winProbabilitySources: event.win_probability_sources,
+        commenceTime: event.commence_time,
+        status: event.status,
+        nowMs,
       });
     if (showPreGameMissingProj) {
       awayProjCell = "—";
