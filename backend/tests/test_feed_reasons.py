@@ -172,7 +172,7 @@ def test_a_live_signal_outranks_a_dated_lifetime_move():
         now=NOW,
     )
 
-    assert headline == "Resolving soon: Fed cut leads at 62%"
+    assert headline == "Resolving within a week"
 
 
 def test_futures_reason_describes_movement_as_points_not_percent():
@@ -203,7 +203,7 @@ def test_futures_reason_names_leader_when_sources_disagree():
         source_count=3,
     )
 
-    assert reason == "Sentimental Favorite (37%) leads Best Picture"
+    assert reason == ""
     assert "disagree" not in reason
 
 
@@ -217,9 +217,7 @@ def test_futures_reason_names_leader_for_monthly_resolution():
 
     # #2096: trailing `?` dropped in SUBJECT position; the leader clause, which
     # is what this test is about, is unchanged.
-    assert reason == (
-        "Fed Decision in June resolves within a month, No change leads at 64%"
-    )
+    assert reason == "Fed Decision in June resolves within a month"
 
 
 def test_futures_reason_avoids_date_leader_for_monthly_resolution():
@@ -296,7 +294,7 @@ def test_futures_context_summary_uses_leader_when_headline_missing():
         leader_probability=0.51,
     )
 
-    assert summary == "Shohei Ohtani leads at 51%"
+    assert summary == ""
 
 
 def test_futures_context_summary_does_not_repeat_leader_already_in_headline():
@@ -307,7 +305,7 @@ def test_futures_context_summary_does_not_repeat_leader_already_in_headline():
         leader_probability=0.51,
     )
 
-    assert summary == "Shohei Ohtani leads at 51%"
+    assert summary == ""
 
 
 def test_futures_reason_says_nothing_rather_than_echoing_the_market_name():
@@ -408,7 +406,7 @@ def test_futures_headline_falls_back_to_leader_when_no_signal_detail():
         leader_probability=0.42,
     )
 
-    assert headline == "Jane Doe leads at 42%"
+    assert headline == ""
 
 
 def test_futures_headline_formats_binary_side_naturally():
@@ -431,7 +429,7 @@ def test_futures_context_summary_expands_generic_resolving_copy():
         leader_probability=0.61,
     )
 
-    assert summary == "No leads at 61%; resolves within a month"
+    assert summary == "Resolves within a month"
 
 
 def test_futures_headline_names_leader_for_monthly_resolution():
@@ -441,7 +439,7 @@ def test_futures_headline_names_leader_for_monthly_resolution():
         leader_probability=0.61,
     )
 
-    assert headline == "No leads; resolves within a month"
+    assert headline == "Resolving within a month"
 
 
 def test_futures_headline_avoids_date_leader_for_monthly_resolution():
@@ -452,9 +450,7 @@ def test_futures_headline_avoids_date_leader_for_monthly_resolution():
         market_name="Russia x Ukraine ceasefire agreement by...?",
     )
 
-    assert headline == (
-        "Russia x Ukraine ceasefire agreement by... resolves within a month"
-    )
+    assert headline == "Resolving within a month"
 
 
 def test_futures_context_summary_combines_signal_and_leader():
@@ -465,7 +461,7 @@ def test_futures_context_summary_combines_signal_and_leader():
         leader_probability=0.88,
     )
 
-    assert summary == "Yes side up 10 points today; No leads at 88%"
+    assert summary == "Yes side up 10 points today"
 
 
 def test_futures_context_summary_adds_leader_to_source_disagreement_headline():
@@ -484,10 +480,10 @@ def test_futures_context_summary_adds_leader_to_source_disagreement_headline():
         source_count=3,
     )
 
-    # #4160/#4133 — see the reason-side test above. Both slots now say the one
-    # thing the card can stand behind.
-    assert headline == "Sentimental Favorite leads at 37%"
-    assert summary == "Sentimental Favorite leads at 37%"
+    # #4160/#4133 + Call 383 (822: A) — neither divergence nor standalone
+    # leader restatement reaches the reader.
+    assert headline == ""
+    assert summary == ""
     assert "disagree" not in headline and "disagree" not in summary
 
 
@@ -750,8 +746,8 @@ def test_13602_mover_cards_use_whole_points_and_never_offer_zero_point_moves():
         if delta == 0.005:
             assert headline == "Yes side up 1 point since Mar 4"
             assert "1 point" in reason and "1 points" not in reason
-            assert binary.headline == "Up 1 point since Mar 4"
-            assert binary.context_summary == "9% chance, up 1 point since Mar 4"
+            assert binary.headline == "Yes is up 1 point since Mar 4"
+            assert binary.context_summary == "Yes is up 1 point since Mar 4"
         else:
             assert "since Mar 4" in headline
             assert "since Mar 4" in binary.headline
@@ -839,7 +835,7 @@ def test_13602_half_point_rounding_is_half_up_after_float_noise_cleanup():
         top_mover_change=0.005,
         now=NOW,
     )
-    assert half_pt.headline == "Up 1 point today"
+    assert half_pt.headline == "Yes is up 1 point today"
     assert (
         generate_futures_headline(
             highlight_reasons=["moderate_movement_24h"],

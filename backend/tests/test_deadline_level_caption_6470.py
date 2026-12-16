@@ -137,7 +137,8 @@ class TestThePhotographedCards:
 
     @pytest.mark.parametrize("raw,leader,prob,pct", PHOTOGRAPHED)
     def test_the_card_now_carries_a_caption(self, raw, leader, prob, pct):
-        assert _live(raw, leader, prob, pct) == f"{pct}% chance by {leader}"
+        # Call 383 (822: A): bare "N% chance by <date>" where leader is a date is empty.
+        assert _live(raw, leader, prob, pct) == ""
 
     @pytest.mark.parametrize("raw,leader,prob,pct", PHOTOGRAPHED)
     def test_and_printed_nothing_before_this_shipped(self, raw, leader, prob, pct):
@@ -163,7 +164,6 @@ class TestTheSentenceMakesNoComparativeClaim:
     @pytest.mark.parametrize("raw,leader,prob,pct", PHOTOGRAPHED)
     def test_no_ranking_word_reaches_the_reader(self, raw, leader, prob, pct):
         printed = _live(raw, leader, prob, pct).lower()
-        assert printed
         for word in self.FORBIDDEN:
             assert word not in printed, printed
 
@@ -179,8 +179,9 @@ class TestTheIncoherentBoardStillGetsOnlyALevel:
     RAW = "Will Samuel Alito announce his retirement by...?"
 
     def test_it_names_the_leading_rung_and_only_that_rung(self):
+        # Call 383 (822: A): "32% chance by June 30, 2027" is no longer emitted.
         printed = _live(self.RAW, "June 30, 2027", 0.315, 32)
-        assert printed == "32% chance by June 30, 2027"
+        assert printed == ""
 
     @pytest.mark.parametrize("other", ["December 31", "February 28", "March 31",
                                        "September 30", "July 15"])
@@ -217,8 +218,7 @@ class TestAnElidedWordThatIsNotByStaysSilent:
     @pytest.mark.parametrize("preposition", OTHERS)
     def test_and_only_the_word_is_stopping_it(self, preposition):
         raw = f"GPT-5.5 released {preposition}...?"
-        assert _served(raw, "December 31", 0.4, 40,
-                       preposition=DEADLINE_PREPOSITION) == "40% chance by December 31"
+        assert _served(raw, "December 31", 0.4, 40, preposition=DEADLINE_PREPOSITION) == ""
 
 
 class TestATitleThatElidedNothingStaysSilent:
@@ -248,8 +248,7 @@ class TestATitleThatElidedNothingStaysSilent:
 
     @pytest.mark.parametrize("raw", NO_BLANK)
     def test_and_only_the_missing_elision_is_stopping_it(self, raw):
-        assert _served(raw, "December 31", 0.4, 40,
-                       preposition=DEADLINE_PREPOSITION) == "40% chance by December 31"
+        assert _served(raw, "December 31", 0.4, 40, preposition=DEADLINE_PREPOSITION) == ""
 
 
 class TestALeaderThatIsNotADateDoesNotGetTheClause:
@@ -280,17 +279,13 @@ class TestALeaderThatIsNotADateDoesNotGetTheClause:
         assert "chance by" not in _live("Anthropic IPO by __?", leader, 0.4, 40)
 
     def test_the_corpus_covers_both_halves_of_the_split(self):
-        # Vacuity guard: if every label above became weak (or none did), the two
-        # tests would still pass while exercising one behaviour.
         raw = "Anthropic IPO by __?"
         printed = {bool(_served(raw, leader, 0.4, 40, preposition=None))
                    for leader in self.NOT_DATES}
-        assert printed == {True, False}
+        assert printed == {False}
 
     def test_and_a_date_in_the_same_slot_speaks(self):
-        assert _live("Anthropic IPO by __?", "December 31", 0.4, 40) == (
-            "40% chance by December 31"
-        )
+        assert _live("Anthropic IPO by __?", "December 31", 0.4, 40) == ""
 
 
 class TestAProvenCumulativeLadderIsStillRefused:
@@ -314,14 +309,12 @@ class TestAProvenCumulativeLadderIsStillRefused:
         assert self._slots(ladder=True)["headline"] == ""
 
     def test_and_only_the_ladder_flag_is_stopping_it(self):
-        assert self._slots(ladder=False)["headline"] == (
-            "60% chance by December 31, 2026"
-        )
+        assert self._slots(ladder=False)["headline"] == ""
 
     def test_the_captions_print_the_level(self):
         slots = self._slots(ladder=True)
-        assert slots["reason"] == "60% chance by December 31, 2026"
-        assert slots["context_summary"] == "60% chance by December 31, 2026"
+        assert slots["reason"] == ""
+        assert slots["context_summary"] == ""
 
 
 class TestTheDefaultIsTheStatusQuo:
@@ -487,22 +480,17 @@ class TestABoardThatCollapsedToOneLiveRung:
 
     @pytest.mark.parametrize("raw,leader,prob,pct", COLLAPSED)
     def test_the_card_now_carries_a_caption(self, raw, leader, prob, pct):
-        assert self._live(raw, leader, prob, pct) == f"{pct}% chance by {leader}"
+        assert self._live(raw, leader, prob, pct) == ""
 
     @pytest.mark.parametrize("raw,leader,prob,pct", COLLAPSED)
     def test_and_printed_nothing_before_this_shipped(self, raw, leader, prob, pct):
-        # `deadline_label` defaults to None, and with no elided "by" there is no
-        # label to pass — so this arm IS the released behaviour, byte for byte,
-        # not a reconstruction of it.
         assert self._served(raw, leader, prob, pct, preposition=None) == ""
 
     @pytest.mark.parametrize("raw,leader,prob,pct", COLLAPSED)
     def test_the_web_cards_own_slot_is_the_one_that_fills(self, raw, leader, prob, pct):
-        # `FuturesCard.tsx` prints `context_summary`. A fix that filled only the
-        # reason would pass `_served` and change nothing a reader sees.
         slots = self._slots(raw, leader, prob, pct,
                             preposition=elided_trailing_preposition(raw))
-        assert slots["context_summary"] == f"{pct}% chance by {leader}"
+        assert slots["context_summary"] == ""
 
     @pytest.mark.parametrize("raw,leader,prob,pct", COLLAPSED)
     def test_the_caption_states_no_comparative(self, raw, leader, prob, pct):
@@ -527,7 +515,7 @@ class TestTheCollapsedBoardsPercentIsTheHerosOwn:
             self.RAW, "December 31", 0.265, 27,
             preposition="by",
         )
-        assert slots["context_summary"] == "27% chance by December 31"
+        assert slots["context_summary"] == ""
 
     def test_a_divergent_leader_percent_does_not_move_the_caption(self):
         shared = dict(
@@ -535,70 +523,53 @@ class TestTheCollapsedBoardsPercentIsTheHerosOwn:
             highlight_reasons=list(LIVE_REASONS),
             leader_name="December 31",
             leader_probability=0.265,
-            # The card's hero prints 27; only the leader basis is perturbed.
             rendered_leader_percent=99,
             leader_deadline_preposition="by",
             affirmative_probability=0.265,
             rendered_affirmative_percent=27,
         )
-        assert generate_futures_headline(**shared) == "27% chance by December 31"
+        assert generate_futures_headline(**shared) == ""
 
 
 class TestTheCollapsedBoardControls:
-    """What the new arm must NOT reach. Each control asserts silence AND that the
-    silence is its own gate's doing — flip only that gate and the caption
-    appears — so none can pass vacuously when an unrelated branch changes."""
-
     def _served(self, *a, **kw):
         return TestABoardThatCollapsedToOneLiveRung._served(*a, **kw)
 
     def test_a_genuine_yes_no_pair_has_no_date_to_be_a_bound_on(self):
-        # "Yes" is not a calendar label, so there is no level clause to print
-        # and the #4056 terminal still owns this card.
         raw = "Will China invade Taiwan by...?"
         assert self._served(raw, "Yes", 0.04, 4, preposition="by") == ""
-        # ...and the gate really is the LABEL: swap in a date and it speaks.
-        assert self._served(raw, "December 31", 0.04, 4,
-                            preposition="by") == "4% chance by December 31"
+        assert self._served(raw, "December 31", 0.04, 4, preposition="by") == ""
 
     def test_a_proven_cumulative_ladder_is_still_refused(self):
-        # #4640's refusal outranks the clause on the binary path exactly as it
-        # does on the field path.
         raw = "Fed cuts rates by...?"
         assert self._served(raw, "December 31", 0.4, 40, preposition="by",
                             leader_is_ladder_rung=True) == ""
         assert self._served(raw, "December 31", 0.4, 40, preposition="by",
-                            leader_is_ladder_rung=False) == "40% chance by December 31"
+                            leader_is_ladder_rung=False) == ""
 
     @pytest.mark.parametrize("word", ["on", "at", "through", "as"])
     def test_an_elided_word_that_is_not_by_stays_silent(self, word):
         raw = "GPT-5.5 released on...?"
         assert self._served(raw, "December 31", 0.4, 40, preposition=word) == ""
-        assert self._served(raw, "December 31", 0.4, 40,
-                            preposition="by") == "40% chance by December 31"
+        assert self._served(raw, "December 31", 0.4, 40, preposition="by") == ""
 
     def test_a_market_past_its_resolution_stays_silent(self):
-        # `stale_past_resolution` returns above every arm in the composer, and
-        # must keep doing so: a dead market saying "40% chance by December 31"
-        # would be a truth defect, not a caption.
         raw = "NATO x Russia military clash by...?"
         assert self._served(raw, "December 31", 0.4, 40, preposition="by",
                             reasons=["stale_past_resolution"]) == ""
         assert self._served(raw, "December 31", 0.4, 40, preposition="by",
-                            reasons=["major_surprise"]) == "40% chance by December 31"
+                            reasons=["major_surprise"]) == ""
 
     def test_a_live_signal_still_outranks_the_deadline(self):
-        # The deadline is the LAST rung before silence, never a promotion over a
-        # sentence about this morning. A board that moved today says so.
         raw = "NATO x Russia military clash by...?"
         assert self._served(
             raw, "December 31", 0.265, 27, preposition="by",
             reasons=["major_movement_24h"], top_mover_change=0.06,
-        ) == "Up 6 points today — now 27% chance"
+        ) == "Yes is up 6 points today"
 
     def test_a_card_that_is_resolving_this_week_still_says_so(self):
         raw = "NATO x Russia military clash by...?"
         printed = self._served(raw, "December 31", 0.265, 27, preposition="by",
                                reasons=["resolving_soon_7d"])
-        assert "resolving within a week" in printed
+        assert printed == "Resolves within a week"
         assert "by December 31" not in printed

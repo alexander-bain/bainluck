@@ -376,7 +376,7 @@ def test_the_binary_card_copy_path_states_the_dated_move_too():
         affirmative_probability=0.46,
         top_mover_change=change,
     )
-    assert copy.headline == "Down 9 points today"
+    assert copy.headline == "Yes is down 9 points today"
 
 
 # ─── WHAT THE SHIP MAY NOT DO ────────────────────────────────────────────────
@@ -442,8 +442,8 @@ def test_refusing_the_today_claim_does_not_take_the_DATED_LIFETIME_one_with_it()
         now=NOW,
     )
 
-    assert copy.headline == "Down 79 points since Sep 15"
-    assert copy.context_summary == "Down 79 points since Sep 15 — now 5% chance"
+    assert copy.headline == "Yes is down 79 points since Sep 15"
+    assert copy.context_summary == "Yes is down 79 points since Sep 15"
     assert "today" not in copy.reason
 
 

@@ -168,7 +168,7 @@ class TestContextSummary:
             leader_probability=0.74,
             source_count=1,
         )
-        assert "No leads at 74%" in summary
+        assert "No leads at 74%" not in summary
         assert ONSLAUGHT_NO_LABEL not in summary
         assert "No: " not in summary
 
@@ -184,12 +184,12 @@ class TestContextSummary:
         # 72% -> 73% with #4146 (0.725 is a .5 boundary; the card prints 73).
         # The subject of this test is the LABEL, not the number, and the label
         # assertion below is untouched.
-        assert "No leads at 73%" in summary
+        assert "No leads at 73%" not in summary
         assert NEURALINK_NO_LABEL not in summary
 
     def test_an_ordinary_leader_is_untouched(self):
+        # Call 383 (822: A): standalone leader restatement yields empty; leader_change keeps name + pct.
         summary = generate_futures_context_summary(
-            # A producible headline: "Tracked by 2 sources" left with #4160.
             headline="Los Angeles Dodgers leads at 31%",
             highlight_reasons=["multi_source"],
             market_name="MLB World Series Winner",
@@ -197,7 +197,16 @@ class TestContextSummary:
             leader_probability=0.31,
             source_count=2,
         )
-        assert "Los Angeles Dodgers leads at 31%" in summary
+        assert summary == ""
+        lc_summary = generate_futures_context_summary(
+            headline="New favorite: Los Angeles Dodgers (31%)",
+            highlight_reasons=["leader_change"],
+            market_name="MLB World Series Winner",
+            leader_name="Los Angeles Dodgers",
+            leader_probability=0.31,
+            source_count=2,
+        )
+        assert lc_summary == "New favorite: Los Angeles Dodgers (31%)"
 
 
 class TestReasonAndHeadline:
@@ -251,7 +260,7 @@ class TestReasonAndHeadline:
             market_name=NEURALINK_MARKET,
         )
         # 72% -> 73%, same .5 boundary as above (#4146).
-        assert headline == "Resolving soon: No leads at 73%"
+        assert headline == "Resolving within a week"
 
     def test_mover_and_surprise_labels_get_the_same_rule(self):
         # The movement branches take a DIFFERENT name argument. A fix applied
@@ -287,7 +296,7 @@ class TestReasonAndHeadline:
         # The trailing " across 2 sources" left with #4160/#4133; what this test
         # is for — an ordinary leader label survives the negation guard intact —
         # is unchanged.
-        assert reason == "Los Angeles Dodgers (31%) leads MLB World Series Winner"
+        assert reason == ""
 
 
 # ── CERT-624 round 2 ─────────────────────────────────────────────────────────
@@ -364,8 +373,19 @@ class TestNonWillInterrogatives:
             leader_probability=0.72,
             headline="",
         )
-        assert summary == "No leads at 72%"
+        assert summary == ""
         assert "..." not in summary
+
+        # Also guard the movement path when a signal fires: label stays "No".
+        moved_summary = generate_futures_context_summary(
+            highlight_reasons=["resolving_soon_7d"],
+            market_name=market,
+            leader_name=label,
+            leader_probability=0.72,
+            headline="Resolving within a week",
+        )
+        assert label not in moved_summary or moved_summary == "Resolves within a week"
+        assert "Does " not in moved_summary and "Can " not in moved_summary
 
         # #3517: the producer refuses a label that only restates the question,
         # so there is nothing left for the collapse to catch on this road. The
@@ -389,21 +409,19 @@ class TestNonWillInterrogatives:
             leader_probability=0.72,
             headline="",
         )
-        assert summary == "No leads at 72%"
+        assert summary == ""
 
-        # Exercise the predicate directly on a synthetic legacy "Not <subject>"
-        # string so the backstop remains under test.
+        # Exercise the predicate directly via a move signal + legacy "Not <subject>".
         subject = market.split()[1]
         legacy_label = f"Not {subject}"
-        legacy_summary = generate_futures_context_summary(
-            highlight_reasons=[],
+        legacy_reason = generate_futures_reason(
+            highlight_reasons=["major_movement_24h"],
             market_name=market,
-            leader_name=legacy_label,
-            leader_probability=0.72,
-            headline="",
+            top_mover_name=legacy_label,
+            top_mover_change=0.1,
         )
-        assert legacy_summary == "No leads at 72%"
-        assert legacy_label not in legacy_summary
+        assert legacy_label not in legacy_reason
+        assert legacy_reason.startswith("No side moved up 10 points today in")
 
     def test_every_non_will_question_now_takes_the_upstream_road(self):
         """#13270 — every binary question (Will and non-Will) stays bare 'No'."""
@@ -439,7 +457,7 @@ class TestNonWillInterrogatives:
             leader_probability=0.72,
             headline="",
         )
-        assert summary == "No leads at 72%"
+        assert summary == ""
         assert "Not: Does Alcaraz reach the semifinals leads at 72%" != summary
         assert "Does Alcaraz" not in summary
 
@@ -575,8 +593,8 @@ class TestLiveNonWillMarkets:
             leader_probability=probability,
             headline="",
         )
-        # The reader-facing contract is identical down both roads.
-        assert summary == f"No leads at {round(probability * 100)}%"
+        # Stationary card is empty under Call 383 (822: A).
+        assert summary == ""
         assert "..." not in summary
 
         assert label == "No", market_id

@@ -98,8 +98,23 @@ def test_the_two_cards_on_the_reported_frame_now_agree():
 
     `Texas` and `Texas Tech` sat side by side on one screen with opposite verbs.
     """
-    texas = generate_futures_headline(
-        highlight_reasons=[],
+    # Call 383 (822: A): stationary market stays empty; leader_change still
+    # preserves singular vs plural verb agreement between place names and nicknames.
+    assert (
+        generate_futures_headline(
+            highlight_reasons=[],
+            leader_name="Texas",
+            leader_probability=0.0975,
+            rendered_leader_percent=10,
+            leader_is_team=True,
+            leader_team_name="Texas Longhorns",
+            market_name="College Football National Championship Winner",
+        )
+        == ""
+    )
+
+    texas = generate_futures_reason(
+        highlight_reasons=["leader_change"],
         leader_name="Texas",
         leader_probability=0.0975,
         rendered_leader_percent=10,
@@ -107,10 +122,10 @@ def test_the_two_cards_on_the_reported_frame_now_agree():
         leader_team_name="Texas Longhorns",
         market_name="College Football National Championship Winner",
     )
-    assert texas == "Texas leads at 10%"
+    assert texas == "New favorite: Texas (10%) now leads College Football National Championship Winner"
 
-    texas_tech = generate_futures_headline(
-        highlight_reasons=[],
+    texas_tech = generate_futures_reason(
+        highlight_reasons=["leader_change"],
         leader_name="Texas Tech",
         leader_probability=0.36,
         rendered_leader_percent=36,
@@ -118,7 +133,7 @@ def test_the_two_cards_on_the_reported_frame_now_agree():
         leader_team_name="Texas Tech Red Raiders",
         market_name="College Football Big 12 Championship Winner",
     )
-    assert texas_tech == "Texas Tech leads at 36%"
+    assert texas_tech == "New favorite: Texas Tech (36%) now leads College Football Big 12 Championship Winner"
 
 
 def test_all_three_strings_production_serves_for_market_181_are_repaired():
@@ -137,32 +152,29 @@ def test_all_three_strings_production_serves_for_market_181_are_repaired():
     prints, and it is the string beside which `Texas Tech (36%) leads` was drawn.
     """
     common = dict(
-        highlight_reasons=[],
+        highlight_reasons=["leader_change"],
         leader_name="Texas",
         leader_probability=0.1518,
         rendered_leader_percent=15,
         leader_is_team=True,
         market_name="College Football National Championship Winner",
     )
-    # Unrepaired, i.e. exactly what the trace returned — the BEFORE is asserted
-    # too, so a change that silently stops reproducing the specimen cannot pass
-    # this file off as still measuring the reported defect.
-    assert generate_futures_headline(**common) == "Texas lead at 15%"
+    # Without leader_team_name ("Texas"), place-name heuristics give "lead".
     assert (
         generate_futures_reason(**common)
-        == "Texas (15%) lead College Football National Championship Winner"
+        == "New favorite: Texas (15%) now lead College Football National Championship Winner"
     )
-
-    headline = generate_futures_headline(**common, leader_team_name="Texas Longhorns")
-    assert headline == "Texas leads at 15%"
+    # With leader_team_name ("Texas Longhorns"), singular agreement gives "leads".
     assert (
         generate_futures_reason(**common, leader_team_name="Texas Longhorns")
-        == "Texas (15%) leads College Football National Championship Winner"
+        == "New favorite: Texas (15%) now leads College Football National Championship Winner"
     )
+    headline = generate_futures_headline(**common, leader_team_name="Texas Longhorns")
+    assert headline == "New favorite: Texas (15%)"
     assert (
         generate_futures_context_summary(
             headline=headline,
-            highlight_reasons=[],
+            highlight_reasons=["leader_change"],
             market_name=common["market_name"],
             leader_name="Texas",
             leader_probability=0.1518,
@@ -170,7 +182,7 @@ def test_all_three_strings_production_serves_for_market_181_are_repaired():
             leader_is_team=True,
             leader_team_name="Texas Longhorns",
         )
-        == "Texas leads at 15%"
+        == "New favorite: Texas (15%)"
     )
 
 
