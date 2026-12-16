@@ -366,3 +366,203 @@ async def test_fun_flagged_low_volume_market_enters_enrich_backlog_ahead_of_405_
         stats = await enrich_markets.enrich_discover_llm_metadata(limit=1)
         assert stats["generated"] == 1
         assert any("Synthetic Tiny Fun Market" in msg for msg in seen_market_names)
+
+
+@pytest.mark.asyncio
+async def test_call399_rodeo_scan_puts_fun_flagged_ahead_of_unflagged(monkeypatch):
+    """Call 399: in Rodeo, fun-flagged markets go ahead of unflagged markets regardless of volume."""
+    from datetime import datetime, timezone
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app.models.models import Base, FuturesMarket, FuturesOutcome, RankingGrade, Sport
+    from app.utils import guess_rodeo_bank
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(
+        engine,
+        tables=[Sport.__table__, FuturesMarket.__table__, FuturesOutcome.__table__, RankingGrade.__table__],
+    )
+    Session = sessionmaker(bind=engine)
+    now = datetime(2024, 6, 10, 12, 0, tzinfo=timezone.utc)
+
+    with Session() as s:
+        s.add_all(
+            [
+                FuturesMarket(
+                    id=101,
+                    source="kalshi",
+                    external_id="KX-BIG",
+                    name="Big Volume Unflagged",
+                    status="open",
+                    volume_24h=900000.0,
+                    llm_sport_category="sports",
+                ),
+                FuturesMarket(
+                    id=102,
+                    source="kalshi",
+                    external_id="KX-IN-CUT-FUN",
+                    name="In-Cut Flagged",
+                    status="open",
+                    volume_24h=100000.0,
+                    llm_sport_category="sports",
+                ),
+                FuturesMarket(
+                    id=103,
+                    source="kalshi",
+                    external_id="KX-OUT-CUT-FUN",
+                    name="Out-of-Cut Flagged",
+                    status="open",
+                    volume_24h=10.0,
+                    llm_sport_category="sports",
+                ),
+                RankingGrade(
+                    id=1,
+                    slate_id="label-fun-or-not-v1",
+                    surface="label_triage",
+                    grader="owner",
+                    expert=True,
+                    position=1,
+                    item_key="fun:kalshi:KX-IN-CUT-FUN",
+                    grade="great",
+                    graded_at=now,
+                ),
+                RankingGrade(
+                    id=2,
+                    slate_id="label-fun-or-not-v1",
+                    surface="label_triage",
+                    grader="owner",
+                    expert=True,
+                    position=2,
+                    item_key="fun:kalshi:KX-OUT-CUT-FUN",
+                    grade="great",
+                    graded_at=now,
+                ),
+            ]
+        )
+        s.commit()
+
+        class _AsyncSessionShim:
+            async def scalars(self, stmt):
+                return s.scalars(stmt)
+
+            async def execute(self, stmt):
+                return s.execute(stmt)
+
+        scanned = await guess_rodeo_bank.scan_rodeo_open_markets(
+            _AsyncSessionShim(),
+            market_scan_limit=2,
+        )
+        scanned_ids = [int(m.id) for m in scanned]
+        assert scanned_ids == [102, 103, 101]
+
+
+@pytest.mark.asyncio
+async def test_call399_daily_pool_puts_fun_ahead_and_caps_1_per_topic_3_total(monkeypatch):
+    """Call 399: in Daily, fun-flagged markets lead their topic's slots, capped at 1 per topic and 3 total."""
+    from datetime import date, datetime, timedelta, timezone
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app.models.models import Base, FuturesMarket, FuturesOutcome, RankingGrade, Sport
+    from app.utils import guess_daily, guess_daily_writer
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(
+        engine,
+        tables=[Sport.__table__, FuturesMarket.__table__, FuturesOutcome.__table__, RankingGrade.__table__],
+    )
+    Session = sessionmaker(bind=engine)
+    now = datetime(2024, 6, 10, 12, 0, tzinfo=timezone.utc)
+    res_dt = now + timedelta(days=30)
+
+    # Create 2 fun-flagged markets in Sports, 1 in Tech, 1 in Culture, 1 in Money (4 topics, 5 flagged)
+    # plus 1 high-volume unflagged market in Sports.
+    markets_spec = [
+        (201, "KX-UNFLAGGED-SPORTS", "Big Sports Unflagged", "sports", 900000.0, False),
+        (202, "KX-FUN-SPORTS-1", "Fun Sports One", "sports", 500.0, True),
+        (203, "KX-FUN-SPORTS-2", "Fun Sports Two", "sports", 400.0, True),
+        (204, "KX-FUN-TECH-1", "Fun Tech One", "tech", 500.0, True),
+        (205, "KX-FUN-CULTURE-1", "Fun Culture One", "entertainment", 500.0, True),
+        (206, "KX-FUN-MONEY-1", "Fun Money One", "economics", 500.0, True),
+    ]
+
+    with Session() as s:
+        for mid, ext, name, cat, vol, is_fun in markets_spec:
+            s.add(
+                FuturesMarket(
+                    id=mid,
+                    source="kalshi",
+                    external_id=ext,
+                    name=name,
+                    status="open",
+                    volume_24h=vol,
+                    llm_sport_category=cat,
+                    category=cat,
+                    market_type="binary",
+                    resolution_date=res_dt,
+                )
+            )
+            s.add(
+                FuturesOutcome(
+                    market_id=mid,
+                    external_id=f"{ext}-yes",
+                    name="Yes",
+                    current_probability=0.45,
+                    last_updated=now,
+                )
+            )
+            if is_fun:
+                s.add(
+                    RankingGrade(
+                        id=mid,
+                        slate_id="label-fun-or-not-v1",
+                        surface="label_triage",
+                        grader="owner",
+                        expert=True,
+                        position=mid,
+                        item_key=f"fun:kalshi:{ext}",
+                        grade="great",
+                        graded_at=now,
+                    )
+                )
+        s.commit()
+
+        class _AsyncSessionShim:
+            def get_bind(self):
+                return engine
+
+            async def execute(self, stmt):
+                return s.execute(stmt)
+
+        async def _fake_details(db, mids, **_kw):
+            return {
+                int(mid): {
+                    "id": int(mid),
+                    "name": f"Market {mid}",
+                    "status": "open",
+                    "outcomes": [{"id": mid * 10, "name": "Yes", "current_probability": 0.45}],
+                }
+                for mid in mids
+            }
+
+        monkeypatch.setattr(guess_daily, "load_site_market_details", _fake_details)
+        monkeypatch.setattr(
+            guess_daily_writer,
+            "filter_candidate_pool_for_day",
+            lambda cands, **_kw: list(cands),
+        )
+
+        cands, _details = await guess_daily_writer.load_candidate_markets_for_writer(
+            _AsyncSessionShim(),
+            reference_time=now,
+            target_day=date(2024, 6, 11),
+        )
+        cand_ids = [int(c["id"]) for c in cands]
+        fun_ids = {202, 203, 204, 205, 206}
+        selected_fun = [cid for cid in cand_ids if cid in fun_ids]
+        # Sports gets 202 ahead of unflagged 201, and 203 is dropped (1 per topic).
+        assert cand_ids.index(202) < cand_ids.index(201)
+        assert 203 not in cand_ids
+        # At most 3 flagged total across all topics.
+        assert len(selected_fun) == 3

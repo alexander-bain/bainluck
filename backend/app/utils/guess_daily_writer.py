@@ -3040,6 +3040,8 @@ async def load_candidate_markets_for_writer(
             for rk in kind_keys:
                 if pos < len(kind_map[rk]):
                     pre_by_topic[topic].append(kind_map[rk][pos])
+        if fun_ids:
+            pre_by_topic[topic].sort(key=lambda pair: (0 if int(pair[0].id) in fun_ids else 1))
 
     per_topic_kind: dict[str, dict[str, list[dict[str, Any]]]] = {t: {} for t in ALLOWED_TOPICS}
     per_topic_count: dict[str, int] = {t: 0 for t in ALLOWED_TOPICS}
@@ -3155,6 +3157,24 @@ async def load_candidate_markets_for_writer(
             for rk in kind_keys:
                 if pos < len(kind_map[rk]) and len(per_topic[topic]) < MAX_CANDIDATES_PER_TOPIC:
                     per_topic[topic].append(kind_map[rk][pos])
+        if fun_ids:
+            per_topic[topic].sort(key=lambda c: (0 if int(c["id"]) in fun_ids else 1))
+
+    # Call 399: fun-flagged markets lead their topic's slots, capped at 1 per topic and 3 total in Daily.
+    fun_topics_used: set[str] = set()
+    fun_total_used = 0
+    if fun_ids:
+        for topic in ALLOWED_TOPICS:
+            filtered_topic: list[dict[str, Any]] = []
+            for cand in per_topic[topic]:
+                mid = int(cand["id"])
+                if mid in fun_ids:
+                    if topic in fun_topics_used or fun_total_used >= 3:
+                        continue
+                    fun_topics_used.add(topic)
+                    fun_total_used += 1
+                filtered_topic.append(cand)
+            per_topic[topic] = filtered_topic
 
     candidates: list[dict[str, Any]] = []
     final_by_kind: dict[str, int] = {}

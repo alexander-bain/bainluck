@@ -1479,6 +1479,7 @@ async def scan_rodeo_open_markets(
                 )
             ).all()
             markets.extend(extra)
+        markets.sort(key=lambda m: (0 if int(m.id) in fun_ids else 1))
     return markets
 
 
