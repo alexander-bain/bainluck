@@ -1944,7 +1944,7 @@ def test_13696_fable_nov27_v5_four_guards(monkeypatch) -> None:
     store1 = merge_preview_store(None, [fam_a_page, fam_b_page], now=t1)
     assert [p["slug"] for p in store1["pages"]] == ["alpha-family", "beta-family"]
     store2 = merge_preview_store(store1, [fam_b_page], now=t2)
-    assert [p["slug"] for p in store2["pages"]] == ["beta-family"], store2["pages"]
+    assert [p["slug"] for p in store2["pages"]] == ["beta-family", "alpha-family"], store2["pages"]
     assert store2["updated_at"] == t2.isoformat()
     assert store2["updated_last_run"] == 1 and store2["added_last_run"] == 0
 
@@ -1987,7 +1987,7 @@ def test_13696_fable_nov27_v5_four_guards(monkeypatch) -> None:
             redis_client=rc,
         )
     )
-    assert [p["title"] for p in task_run2["store"]["pages"]] == ["Beta Systems"], task_run2["store"]["pages"]
+    assert [p["title"] for p in task_run2["store"]["pages"]] == ["Beta Systems", "Alpha Corp"], task_run2["store"]["pages"]
     assert task_run2["store"]["updated_at"] == t2.isoformat()
     # Earlier deck frozen under its own deck_id still keeps both pages intact for saved grades.
     assert len(json.loads(rc.get(f"{cp_task.CONTAINER_PREVIEWS_DECK_KEY_PREFIX}{deck1_id}"))["pages"]) == 2
@@ -2377,3 +2377,129 @@ def test_conftest_restore_roundup_producers_registry_guard(monkeypatch):
         next(gen_lazy)
         with pytest.raises(StopIteration):
             next(gen_lazy)
+
+
+def test_14353_supply_22_accumulates_unseen_and_excludes_answered():
+    """#14353: nightly proposer yields up to 22, accumulates unseen, and drops answered."""
+    from datetime import timedelta
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.models.models import Base, RankingJudgment
+
+    t1 = REF_NOW
+    t2 = REF_NOW + timedelta(days=1)
+
+    # 1. Default max_proposals is 22 across 25 distinct uncovered families (0 model calls).
+    all_mkts = []
+    for idx in range(25):
+        slug_tok = f"Zeta{idx:02d} Corp"
+        series = f"KXZ{idx:02d}"
+        base_id = 98000 + idx * 10
+        all_mkts.extend([
+            {**_bin(base_id + 1, f"{slug_tok} ship chip Before Nov 28 2026", 35, category="tech", series=series, vol=80000 - idx * 100, move=0.12, res_days=10, sources_count=2), "event_title": slug_tok},
+            {**_bin(base_id + 2, f"{slug_tok} ship chip Before Dec 15 2026", 68, category="tech", series=series, vol=75000 - idx * 100, move=0.10, res_days=21, sources_count=2), "event_title": slug_tok},
+            {**_bin(base_id + 3, f"{slug_tok} pass audit by Dec 31", 72, category="tech", series=series, vol=65000 - idx * 100, move=0.08, res_days=18, sources_count=2), "event_title": slug_tok},
+            {**_bin(base_id + 4, f"{slug_tok} launch hub by Dec 31", 44, category="tech", series=series, vol=60000 - idx * 100, move=0.07, res_days=12, sources_count=2), "event_title": slug_tok},
+            {**_bin(base_id + 5, f"{slug_tok} acquire lab in 2027", 14, category="tech", series=series, vol=55000 - idx * 100, move=0.05, res_days=80, sources_count=2), "event_title": slug_tok},
+            {**_bin(base_id + 6, f"{slug_tok} open Tokyo site in 2027", 8, category="tech", series=series, vol=50000 - idx * 100, move=0.03, res_days=120, sources_count=2), "event_title": slug_tok},
+            {**_bin(base_id + 7, f"{slug_tok} split stock in 2027", 6, category="tech", series=series, vol=45000 - idx * 100, move=0.02, res_days=130, sources_count=2), "event_title": slug_tok},
+        ])
+
+    class FakeRedis:
+        def __init__(self):
+            self.store = {}
+
+        def get(self, k):
+            return self.store.get(k)
+
+        def set(self, k, v, ex=None):
+            self.store[k] = v
+
+    rc = FakeRedis()
+    run1 = asyncio.run(
+        run_nightly_container_proposer(
+            markets=all_mkts[: 22 * 7],
+            covered_ids=frozenset(),
+            covered_public_set_names=(),
+            answered_keys=(),
+            now=t1,
+            redis_client=rc,
+        )
+    )
+    assert run1["proposed_count"] == 22
+    assert len(run1["store"]["pages"]) == 22
+
+    # 2. Second night with new families accumulates unseen proposals instead of overwriting.
+    run2 = asyncio.run(
+        run_nightly_container_proposer(
+            markets=all_mkts[22 * 7 :],
+            covered_ids=frozenset(),
+            covered_public_set_names=(),
+            answered_keys=(),
+            now=t2,
+            redis_client=rc,
+        )
+    )
+    assert run2["proposed_count"] == 3
+    assert len(run2["store"]["pages"]) == 25
+
+    # 3. Answered proposals (both keep and kill in ranking_judgments) are excluded on DB-backed runs
+    #    and evicted from the accumulated Redis preview store.
+    kept_slug = run2["store"]["pages"][0]["slug"]
+    killed_slug = run2["store"]["pages"][-1]["slug"]
+
+    class _FakeResult:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def all(self):
+            return self._rows
+
+    class _FakeAnsweredSession:
+        async def execute(self, stmt):
+            sql_text = str(stmt)
+            assert "ranking_judgments" in sql_text
+            return _FakeResult([
+                (f"roundup:machinery-{kept_slug}",),
+                (f"roundup:machinery-{killed_slug}",),
+            ])
+
+    run3 = asyncio.run(
+        run_nightly_container_proposer(
+            session=_FakeAnsweredSession(),
+            markets=all_mkts[22 * 7 :],
+            covered_ids=frozenset(),
+            covered_public_set_names=(),
+            now=t2,
+            redis_client=rc,
+        )
+    )
+    remaining_slugs = {p["slug"] for p in run3["store"]["pages"]}
+    assert kept_slug not in remaining_slugs
+    assert killed_slug not in remaining_slugs
+    assert len(remaining_slugs) == 23
+
+    # 4. Answered families must not use up the scan window: with 90 families and top 66 answered,
+    #    tonight still gets 22 pages; with top 80 answered, tonight gets 10 pages.
+    many_mkts = []
+    for idx in range(90):
+        slug_tok = f"Nova{idx:03d} Corp"
+        series = f"KXN{idx:03d}"
+        base_id = 190000 + idx * 10
+        many_mkts.extend([
+            {**_bin(base_id + 1, f"{slug_tok} ship chip Before Nov 28 2026", 35, category="tech", series=series, vol=95000 - idx * 100, move=0.12, res_days=10, sources_count=2), "event_title": slug_tok},
+            {**_bin(base_id + 2, f"{slug_tok} ship chip Before Dec 15 2026", 68, category="tech", series=series, vol=90000 - idx * 100, move=0.10, res_days=21, sources_count=2), "event_title": slug_tok},
+            {**_bin(base_id + 3, f"{slug_tok} pass audit by Dec 31", 72, category="tech", series=series, vol=85000 - idx * 100, move=0.08, res_days=18, sources_count=2), "event_title": slug_tok},
+            {**_bin(base_id + 4, f"{slug_tok} launch hub by Dec 31", 44, category="tech", series=series, vol=80000 - idx * 100, move=0.07, res_days=12, sources_count=2), "event_title": slug_tok},
+            {**_bin(base_id + 5, f"{slug_tok} acquire lab in 2027", 14, category="tech", series=series, vol=75000 - idx * 100, move=0.05, res_days=80, sources_count=2), "event_title": slug_tok},
+            {**_bin(base_id + 6, f"{slug_tok} open Tokyo site in 2027", 8, category="tech", series=series, vol=70000 - idx * 100, move=0.03, res_days=120, sources_count=2), "event_title": slug_tok},
+            {**_bin(base_id + 7, f"{slug_tok} split stock in 2027", 6, category="tech", series=series, vol=65000 - idx * 100, move=0.02, res_days=130, sources_count=2), "event_title": slug_tok},
+        ])
+    full_90 = propose_top_containers(many_mkts, covered_ids=frozenset(), covered_public_set_names=(), now=t1, max_proposals=90)
+    assert len(full_90["pages"]) == 90
+    top_66_slugs = [p["slug"] for p in full_90["pages"][:66]]
+    top_80_slugs = [p["slug"] for p in full_90["pages"][:80]]
+    after_66 = propose_top_containers(many_mkts, covered_ids=frozenset(), covered_public_set_names=(), now=t1, max_proposals=22, excluded_slugs=top_66_slugs)
+    assert len(after_66["pages"]) == 22
+    after_80 = propose_top_containers(many_mkts, covered_ids=frozenset(), covered_public_set_names=(), now=t1, max_proposals=22, excluded_slugs=top_80_slugs)
+    assert len(after_80["pages"]) == 10

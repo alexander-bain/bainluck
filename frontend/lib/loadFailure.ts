@@ -69,12 +69,13 @@ export function describeLoadFailure(
 ): LoadFailure {
   const status = error?.status;
   const served = typeof error?.message === "string" ? error.message.trim() : "";
+  const sanitized = sanitizeServedFailureDetail(served);
 
   // 404 — and ONLY 404 — means the thing is not there.
   if (status === 404) {
     return {
       title: `${capitalize(subject)} not found`,
-      message: served || `This ${subject} does not exist, or it has been removed.`,
+      message: sanitized || `This ${subject} does not exist, or it has been removed.`,
       // Not retryable: reloading a 404 reloads a 404, and offering the button
       // invites the reader to keep pressing it.
       retryable: false,
@@ -100,7 +101,7 @@ export function describeLoadFailure(
     return {
       title: `This ${subject} is no longer listed`,
       message:
-        served ||
+        sanitized ||
         `This ${subject} was removed from the site and is not coming back.`,
       // Not retryable, and for a stronger reason than 404's: this is a
       // deliberate, recorded removal, not an absence we are unsure about.
@@ -115,7 +116,7 @@ export function describeLoadFailure(
     return {
       title: "Too many requests",
       message:
-        served ||
+        sanitized ||
         "We are being rate limited right now. Wait a moment and try again.",
       retryable: true,
       tone: "error",
@@ -125,7 +126,7 @@ export function describeLoadFailure(
   if (typeof status === "number" && status >= 500) {
     return {
       title: `Couldn't load this ${subject}`,
-      message: served || "The server had a problem. Try again in a moment.",
+      message: sanitized || "The server had a problem. Try again in a moment.",
       retryable: true,
       tone: "error",
     };
@@ -134,7 +135,7 @@ export function describeLoadFailure(
   if (typeof status === "number" && status >= 400) {
     return {
       title: `Couldn't load this ${subject}`,
-      message: served || `The server refused the request (${status}).`,
+      message: sanitized || `The server refused the request (${status}).`,
       retryable: true,
       tone: "error",
     };
@@ -142,21 +143,31 @@ export function describeLoadFailure(
 
   // No status at all: a timeout, an abort, DNS, an offline device. `apiFetch`
   // throws a plain Error for these, so the absence of a status IS the signal.
-  const cleanServed =
-    /^Request timeout:/i.test(served)
-      ? "The request timed out. Wait a moment and try again."
-      : /^Request failed after \d+ attempts:/i.test(served)
-        ? "We could not reach the server. Check your connection and try again."
-        : isRawTransportErrorMessage(served)
-          ? ""
-          : served;
   return {
     title: `Couldn't reach the server`,
     message:
-      cleanServed || `We could not load this ${subject}. Check your connection and try again.`,
+      sanitized || `We could not load this ${subject}. Check your connection and try again.`,
     retryable: true,
     tone: "error",
   };
+}
+
+function sanitizeServedFailureDetail(served: string): string {
+  if (!served) return "";
+  if (/^Request timeout:/i.test(served)) {
+    return "The request timed out. Wait a moment and try again.";
+  }
+  if (/^Request failed after \d+ attempts:/i.test(served)) {
+    return "We could not reach the server. Check your connection and try again.";
+  }
+  if (
+    isRawTransportErrorMessage(served) ||
+    /\/api\//i.test(served) ||
+    /unexpected token|not valid json|syntaxerror|json\.parse/i.test(served)
+  ) {
+    return "";
+  }
+  return served;
 }
 
 function isRawTransportErrorMessage(message: string): boolean {
