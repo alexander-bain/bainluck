@@ -648,10 +648,11 @@ function SearchContent() {
     );
   }
 
+  const futuresDisplayCount = families.length + flatFutures.length;
   const teamQuery = results.teams.some((team) => team.query_names_team === true);
   const totalCount = (results.teams?.length ?? 0)
     + (results.pagination?.total_results ?? 0)
-    + (results.futures?.length ?? 0)
+    + futuresDisplayCount
     + eventConcepts.length
     + collections.length;
 
@@ -862,7 +863,7 @@ function SearchContent() {
           {totalCount} result{totalCount !== 1 ? "s" : ""}
           {hasTeams && ` · ${results.teams.length} team${results.teams.length !== 1 ? "s" : ""}`}
           {hasEvents && ` · ${results.pagination.total_results} game${results.pagination.total_results !== 1 ? "s" : ""}`}
-          {hasFutures && ` · ${results.futures.length} market${results.futures.length !== 1 ? "s" : ""}`}
+          {hasFutures && futuresDisplayCount > 0 && ` · ${futuresDisplayCount} market${futuresDisplayCount !== 1 ? "s" : ""}`}
           {hasEventConcepts && ` · ${eventConcepts.length} event${eventConcepts.length !== 1 ? "s" : ""}`}
           {hasCollections && ` · ${collections.length} collection${collections.length !== 1 ? "s" : ""}`}
         </p>

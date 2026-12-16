@@ -182,6 +182,62 @@ describe("840: D search labeled choices by type", () => {
     expect(gamesGroup?.count).toBe(26);
   });
 
+  it("matches the Markets pill and All pill to the rendered Markets and Teams section headers when a family and flat market appear together", () => {
+    const familyHeadline = makeFuture(101, "Tavora Cup Winner");
+    const familyMemberA = makeFuture(102, "Tavora Runner Up");
+    const familyMemberB = makeFuture(103, "Tavora Top Scorer");
+    const flatMarket = makeFuture(201, "Tavora Coach Next Team");
+    const team = makeTeam(1, "Tavora Athletic");
+
+    const families = [
+      {
+        family_key: "tavora-cup",
+        label: "Tavora Cup",
+        headline: familyHeadline,
+        members: [familyMemberA, familyMemberB],
+        more_count: 0,
+        member_count: 3,
+      },
+    ];
+    const allFutures = [familyHeadline, familyMemberA, familyMemberB, flatMarket];
+
+    const shownIds = new Set<number>([
+      families[0].headline.id,
+      ...families[0].members.map((m) => m.id),
+    ]);
+    const renderedFlatFutures = allFutures.filter((m) => !shownIds.has(m.id));
+    const renderedHeaderTotal = families.length + renderedFlatFutures.length;
+
+    const decision = classifySearchTypeChoices({
+      query: "Tavora",
+      teams: [team],
+      events: [],
+      futures: allFutures,
+      families,
+    });
+
+    expect(decision.mode).toBe("labeled-choices");
+    const marketsGroup = decision.groups.find((g) => g.kind === "futures");
+    expect(marketsGroup?.count).toBe(renderedHeaderTotal);
+    expect(marketsGroup?.count).toBe(2);
+
+    const totalCount = 1 + renderedHeaderTotal;
+    const html = renderToStaticMarkup(
+      <SearchTypeChoices
+        decision={decision}
+        query="Tavora"
+        totalCount={totalCount}
+        selectedType={null}
+        onSelectType={() => {}}
+      />,
+    );
+    expect(html).toContain("All (3)");
+    expect(html).toContain("Teams (1)");
+    expect(html).toContain("Markets (2)");
+    expect(SEARCH_PAGE_CODE).toContain("const futuresDisplayCount = families.length + flatFutures.length;");
+    expect(SEARCH_PAGE_CODE).toContain("+ futuresDisplayCount");
+  });
+
   it("resets and ignores selectedResultType when pagination moves to a page without that type", () => {
     expect(SEARCH_PAGE_CODE).toContain("useEffect(() => {\n    setSelectedResultType(null);\n  }, [query, sportFilter, currentPage]);");
     expect(SEARCH_PAGE_CODE).toContain("typeChoices.groups.some((group) => group.kind === selectedResultType)");

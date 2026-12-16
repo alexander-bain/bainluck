@@ -97,11 +97,17 @@ export function classifySearchTypeChoices(input: {
   const collections = input.collections ?? [];
 
   const futuresById = new Map<number, FuturesMarket>();
+  const familyShownIdsSet = new Set<number>();
   for (const m of input.futures) futuresById.set(m.id, m);
   for (const family of families) {
     futuresById.set(family.headline.id, family.headline);
-    for (const member of family.members) futuresById.set(member.id, member);
+    familyShownIdsSet.add(family.headline.id);
+    for (const member of family.members) {
+      futuresById.set(member.id, member);
+      familyShownIdsSet.add(member.id);
+    }
   }
+  const flatFuturesCount = input.futures.filter((m) => !familyShownIdsSet.has(m.id)).length;
 
   const counts: Record<SearchResultKind, number> = {
     collection: collections.length,
@@ -111,7 +117,7 @@ export function classifySearchTypeChoices(input: {
       input.events.length > 0
         ? Math.max(input.events.length, input.eventsTotalCount ?? 0)
         : 0,
-    futures: futuresById.size,
+    futures: families.length + flatFuturesCount,
   };
 
   const groups: SearchTypeGroupSummary[] = [];
