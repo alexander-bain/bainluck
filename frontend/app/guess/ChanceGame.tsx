@@ -5743,7 +5743,7 @@ export default function ChanceGame({
                   ? `Pure Luck beat you by ${coinPoints - myTotal}. It happens to the best.`
                   : "You tied Pure Luck.";
             return (
-              <div className="text-center">
+              <div className="min-h-[176px] text-center" data-testid="results-hero-summary">
                 {myTotal > coinPoints ? (
                   <div className="text-5xl" aria-hidden="true">
                     🏆
@@ -5769,7 +5769,7 @@ export default function ChanceGame({
             );
           }
           return (
-            <div className="text-center">
+            <div className="min-h-[176px] text-center" data-testid="results-hero-summary">
               {firstPlaceEntries.some((e) => e.from === "house") ? (
                 <div className="flex justify-center">
                   <PureLuckFace
