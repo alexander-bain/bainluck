@@ -1425,6 +1425,9 @@ def _is_owner_good_machine_row(row: GuessRodeoCard) -> bool:
     return is_owner_positive_verdict(owner_card_rating_for_statement(row.prompt))
 
 
+RODEO_MARKET_SCAN_LIMIT = 1500
+
+
 async def refresh_guess_rodeo_cards_bank(
     db: AsyncSession,
     *,
@@ -1434,7 +1437,7 @@ async def refresh_guess_rodeo_cards_bank(
     min_per_topic: int = RODEO_MIN_PER_TOPIC,
     min_live_cards: int = RODEO_MIN_LIVE_CARDS,
     max_new_cards: int = RODEO_MAX_NEW_CARDS_PER_RUN,
-    market_scan_limit: int = 1500,
+    market_scan_limit: int = RODEO_MARKET_SCAN_LIMIT,
     wall_budget_s: float = RODEO_REFRESH_WALL_BUDGET_S,
     soft_limit_s: float = RODEO_REFRESH_SOFT_LIMIT_S,
     call_timeout_s: float = RODEO_WRITER_CALL_TIMEOUT_S,

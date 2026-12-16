@@ -2781,13 +2781,17 @@ def is_candidate_load_statement_timeout(exc: BaseException) -> bool:
     return False
 
 
+DAILY_WRITER_POOL_LIMIT = 1500
+DAILY_WRITER_PER_KIND_LIMIT = 40
+
+
 async def load_candidate_markets_for_writer(
     db: AsyncSession,
     *,
     reference_time: datetime,
     target_day: Optional[date] = None,
-    limit: int = 1500,
-    per_kind_limit: int = 40,
+    limit: int = DAILY_WRITER_POOL_LIMIT,
+    per_kind_limit: int = DAILY_WRITER_PER_KIND_LIMIT,
     played_fps: Optional[Mapping[str, Any] | set[str]] = None,
 ) -> tuple[list[dict[str, Any]], dict[int, dict[str, Any]]]:
     """Load kind-diverse, maturity-ordered, validator-verified candidate markets for `target_day`."""

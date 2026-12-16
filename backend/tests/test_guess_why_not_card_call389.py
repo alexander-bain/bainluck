@@ -181,6 +181,7 @@ async def test_call389_eligible_and_coming_daily_hidden(monkeypatch) -> None:
     assert res["daily"]["first_drop"] is None
     assert list(res["daily"]["steps"].keys()) == list(STEP_ORDER)
     assert res["daily"]["steps"]["volume_rank"] == {"status": "passed", "place": 4, "cut": 40}
+    assert res["daily"]["steps"]["parked_or_refused"] == {"status": "not_applicable"}
 
     assert res["rodeo"]["eligible"] is True
     assert res["rodeo"]["first_drop"] is None
@@ -336,3 +337,21 @@ def test_call389_route_requires_admin_or_readonly_token(monkeypatch) -> None:
     assert res.status_code == 200
     assert seen == [True]
     assert res.json()["daily"]["first_drop"] == "open_in_catalog"
+
+
+def test_call389_volume_cuts_match_writer_constants() -> None:
+    """Fail if why-not-card volume cuts ever drift from the writers' own constants."""
+    from app.utils.guess_daily_writer import (
+        DAILY_WRITER_PER_KIND_LIMIT,
+        DAILY_WRITER_POOL_LIMIT,
+    )
+    from app.utils.guess_rodeo_bank import RODEO_MARKET_SCAN_LIMIT
+    from app.utils.guess_why_not_card import (
+        DAILY_GLOBAL_VOLUME_CUT,
+        DAILY_PER_KIND_VOLUME_CUT,
+        RODEO_GLOBAL_VOLUME_CUT,
+    )
+
+    assert DAILY_PER_KIND_VOLUME_CUT == DAILY_WRITER_PER_KIND_LIMIT == 40
+    assert DAILY_GLOBAL_VOLUME_CUT == DAILY_WRITER_POOL_LIMIT == 1500
+    assert RODEO_GLOBAL_VOLUME_CUT == RODEO_MARKET_SCAN_LIMIT == 1500

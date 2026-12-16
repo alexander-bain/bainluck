@@ -25,6 +25,8 @@ from app.utils.discover_llm_view import get_discover_llm_view
 from app.utils.futures_price_screen import withheld_price_outcome_ids_for_markets
 from app.utils.guess_daily import MAX_OUTCOME_AGE, PT_TZ, today_pt
 from app.utils.guess_daily_writer import (
+    DAILY_WRITER_PER_KIND_LIMIT,
+    DAILY_WRITER_POOL_LIMIT,
     _MATURE_MARKET_CATEGORIES,
     _SINGLE_GAME_MARKET_TYPES,
     _classify_market_topic,
@@ -35,6 +37,7 @@ from app.utils.guess_daily_writer import (
     is_disallowed_daily_subject,
 )
 from app.utils.guess_rodeo_bank import (
+    RODEO_MARKET_SCAN_LIMIT,
     _is_parked_rodeo_card_row,
     _load_grade_block_entries,
     _load_thumbs_down_retired_card_ids,
@@ -47,9 +50,9 @@ from app.utils.guess_rodeo_rules import (
     rodeo_topic,
 )
 
-DAILY_PER_KIND_VOLUME_CUT = 40
-DAILY_GLOBAL_VOLUME_CUT = 1500
-RODEO_GLOBAL_VOLUME_CUT = 1500
+DAILY_PER_KIND_VOLUME_CUT = DAILY_WRITER_PER_KIND_LIMIT
+DAILY_GLOBAL_VOLUME_CUT = DAILY_WRITER_POOL_LIMIT
+RODEO_GLOBAL_VOLUME_CUT = RODEO_MARKET_SCAN_LIMIT
 
 STEP_ORDER = (
     "open_in_catalog",
@@ -107,7 +110,12 @@ def _rodeo_profile_drop_reason(profile: Any, topic: Optional[str]) -> str:
     return "no_rodeo_topic"
 
 
-async def _daily_volume_rank(db: AsyncSession, market: FuturesMarket) -> tuple[int, int]:
+async def _daily_volume_rank(
+    db: AsyncSession,
+    market: FuturesMarket,
+    *,
+    per_kind_cut: int = DAILY_PER_KIND_VOLUME_CUT,
+) -> tuple[int, int]:
     """Return 1-based ``(place_in_kind, cut)`` for Daily's per-kind volume cut."""
     kind_label = _row_kind_label(market)
     cat_low = str(getattr(market, "category", "") or "").strip().lower()
@@ -160,10 +168,15 @@ async def _daily_volume_rank(db: AsyncSession, market: FuturesMarket) -> tuple[i
             )
         )
     ).scalar_one()
-    return int(ahead_count or 0) + 1, DAILY_PER_KIND_VOLUME_CUT
+    return int(ahead_count or 0) + 1, int(per_kind_cut)
 
 
-async def _rodeo_volume_rank(db: AsyncSession, market: FuturesMarket) -> tuple[int, int]:
+async def _rodeo_volume_rank(
+    db: AsyncSession,
+    market: FuturesMarket,
+    *,
+    scan_cut: int = RODEO_GLOBAL_VOLUME_CUT,
+) -> tuple[int, int]:
     """Return 1-based ``(place, cut)`` for Rodeo's global volume scan cut."""
     my_vol = getattr(market, "volume_24h", None)
     my_tier = getattr(market, "market_tier", None)
@@ -204,7 +217,7 @@ async def _rodeo_volume_rank(db: AsyncSession, market: FuturesMarket) -> tuple[i
             )
         )
     ).scalar_one()
-    return int(ahead_count or 0) + 1, RODEO_GLOBAL_VOLUME_CUT
+    return int(ahead_count or 0) + 1, int(scan_cut)
 
 
 async def _past_daily_market_ids(db: AsyncSession, *, before_day_pt: Any) -> set[int]:
@@ -243,6 +256,8 @@ async def diagnose_market_why_not_card(
     market_id: int,
     *,
     now_utc: Optional[datetime] = None,
+    daily_per_kind_limit: int = DAILY_PER_KIND_VOLUME_CUT,
+    rodeo_scan_limit: int = RODEO_GLOBAL_VOLUME_CUT,
 ) -> dict[str, Any]:
     """Return read-only Daily and Rodeo step-by-step eligibility for ``market_id``."""
     now = now_utc if now_utc is not None else datetime.now(timezone.utc)
@@ -312,7 +327,7 @@ async def diagnose_market_why_not_card(
                 )
                 daily_steps["topic"] = {"status": "passed", "topic": d_topic}
 
-                place, cut = await _daily_volume_rank(db, market)
+                place, cut = await _daily_volume_rank(db, market, per_kind_cut=daily_per_kind_limit)
                 if place > cut:
                     daily_steps["volume_rank"] = {
                         "status": "dropped",
@@ -322,7 +337,7 @@ async def diagnose_market_why_not_card(
                     }
                 else:
                     daily_steps["volume_rank"] = {"status": "passed", "place": place, "cut": cut}
-                    daily_steps["parked_or_refused"] = {"status": "passed"}
+                    daily_steps["parked_or_refused"] = {"status": "not_applicable"}
 
                     past_played = await _past_daily_market_ids(db, before_day_pt=cur_day_pt)
                     if int(market_id) in past_played:
@@ -395,7 +410,7 @@ async def diagnose_market_why_not_card(
                         rodeo_steps["band_and_horizon"] = {"status": "passed"}
                         rodeo_steps["topic"] = {"status": "passed", "topic": r_topic}
 
-                        place, cut = await _rodeo_volume_rank(db, market)
+                        place, cut = await _rodeo_volume_rank(db, market, scan_cut=rodeo_scan_limit)
                         if place > cut:
                             rodeo_steps["volume_rank"] = {
                                 "status": "dropped",
