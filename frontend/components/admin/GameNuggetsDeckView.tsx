@@ -59,6 +59,23 @@ export default function GameNuggetsDeckView({
     filterUsableDeckItems(g.nuggets, (n) => isPlaceholderCardText(n.claim));
   const currentUsableInfo = currentGame ? usableNuggetsForGame(currentGame) : { usable: [], heldBackCount: 0 };
   const heldBackNuggetsNotice = formatHeldBackNoWordsNotice(currentUsableInfo.heldBackCount, "card");
+  const usableKindCounts = new Map<string, number>();
+  for (const n of currentUsableInfo.usable) {
+    usableKindCounts.set(n.kind, (usableKindCounts.get(n.kind) ?? 0) + 1);
+  }
+  const visibleEverythingMap =
+    !currentGame || currentUsableInfo.heldBackCount === 0
+      ? (currentGame?.everything_map ?? [])
+      : currentGame.everything_map
+          .map((entry) => ({
+            ...entry,
+            count: usableKindCounts.get(entry.kind) ?? 0,
+          }))
+          .filter((entry) => entry.count > 0);
+  const visibleFirstEightKinds =
+    !currentGame || currentUsableInfo.heldBackCount === 0
+      ? (currentGame?.first_eight_kinds ?? 0)
+      : usableKindCounts.size;
   const allGamesGraded =
     deck.games.length > 0 &&
     deck.games.every((g) => {
@@ -173,7 +190,7 @@ export default function GameNuggetsDeckView({
               </div>
               {currentUsableInfo.usable.length > 0 && (
                 <div className="text-xs text-text-secondary">
-                  {currentGame.first_eight_kinds} kinds represented in top{" "}
+                  {visibleFirstEightKinds} kinds represented in top{" "}
                   {currentUsableInfo.usable.length}
                 </div>
               )}
@@ -183,9 +200,9 @@ export default function GameNuggetsDeckView({
                 {heldBackNuggetsNotice}
               </p>
             )}
-            {currentUsableInfo.usable.length > 0 && (
+            {visibleEverythingMap.length > 0 && currentUsableInfo.usable.length > 0 && (
               <div className="mt-3 flex flex-wrap gap-2">
-                {currentGame.everything_map.map((entry) => (
+                {visibleEverythingMap.map((entry) => (
                   <span
                     key={entry.kind}
                     className="rounded-full border border-surface-border bg-surface-elevated px-2.5 py-0.5 text-xs text-text-secondary"
