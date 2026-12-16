@@ -253,7 +253,7 @@ function SearchHumanGradesCell({
             <Figure truth={truth} value={String(data.practice.excluded)} className="font-semibold text-text-primary">
               {(data.practice.excluded ?? 0).toLocaleString("en-US")}
             </Figure>{" "}
-            left out as incomplete or not judged
+            left out as incomplete, not judged, or graded before the empty-search change
           </>
         )}
         ;{" "}

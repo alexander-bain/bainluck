@@ -5325,30 +5325,9 @@ def _decode_search_eval_grade_row(
     candidate_by_key: Mapping[str, Mapping[str, Any]],
 ) -> dict[str, Any]:
     """Decode a SearchEval RankingGrade row and flag pre-Call-388 empty-search grades."""
-    answer = "unclear"
-    chosen_card_id = None
-    empty_search_v2 = False
-    if row.note:
-        try:
-            note_obj = json.loads(row.note)
-            answer = str(note_obj.get("answer") or "unclear")
-            chosen_card_id = note_obj.get("chosen_card_id")
-            empty_search_v2 = bool(note_obj.get("empty_search_v2"))
-        except ValueError:
-            answer = "unclear"
-    item_entry = candidate_by_key.get(str(row.item_key)) or {}
-    has_cards = bool(item_entry.get("cards"))
-    pre_call388_empty = (
-        not has_cards
-        and not empty_search_v2
-        and answer != "something_should_have_come_up"
-    )
-    return {
-        "item_key": str(row.item_key),
-        "answer": answer,
-        "chosen_card_id": chosen_card_id,
-        "pre_call388_empty": pre_call388_empty,
-    }
+    from app.utils.search_eval_batch import decode_search_eval_grade_row
+
+    return decode_search_eval_grade_row(row, candidate_by_key)
 
 
 @router.get("/search-eval")
