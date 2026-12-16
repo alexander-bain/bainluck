@@ -129,7 +129,7 @@ function GroupingsPreviewBody() {
           secret
         ),
         adminFetchJSON<{ pages?: KitPreviewPage[] }>(
-          "/api/containers/kit-pages/preview",
+          "/api/containers/preview/kit-pages",
           secret
         ).catch(() => ({ pages: [] })),
       ]);
