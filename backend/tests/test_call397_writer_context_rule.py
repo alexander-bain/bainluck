@@ -73,6 +73,63 @@ def test_measured_number_requires_reading_unit_and_date():
         "As of January 5, 2025, its gauge stood at 52.",
     ) == ["missing_measured_context"]
 
+    # Restating the card's own threshold + settlement date does not count as a reading.
+    assert writer_context_requirement_faults(
+        "Does Cedar Coin close above $100,000 on Dec 31, 2025?",
+        "Settles on Dec 31, 2025 at $100,000.",
+    ) == ["missing_measured_context"]
+    assert (
+        writer_context_requirement_faults(
+            "Does Cedar Coin close above $100,000 on Dec 31, 2025?",
+            "Cedar Coin traded at $92,400 on Dec 10, 2025 before the year-end close.",
+        )
+        == []
+    )
+
+    # Non-sports quantity phrasing parity ("passes N unit" vs "hits N or more unit").
+    assert writer_context_requirement_faults(
+        "Riverbend Peak snowfall reaches 80 or more inches before February 1, 2025",
+        "Official gauge reading at Riverbend Peak.",
+    ) == ["missing_measured_context"]
+    assert (
+        writer_context_requirement_faults(
+            "Riverbend Peak snowfall reaches 80 or more inches before February 1, 2025",
+            "Its gauge stood at 52 inches on January 5, 2025.",
+        )
+        == []
+    )
+
+    # In-game sports counts (points, touchdowns, goals) are understood without a dated prior reading,
+    # and phrasing ("score 2 goals" vs "get 2 or more goals") does not flip the verdict.
+    assert (
+        writer_context_requirement_faults(
+            "Does Jordan Vance score 30 or more points against the Bay Bears?",
+            "The Hawks host the Bears in Sunday's title game.",
+        )
+        == []
+    )
+    assert (
+        writer_context_requirement_faults(
+            "Does Morgan Rivers throw 3 touchdowns against the Bay Bears?",
+            "Rivers starts at quarterback in Sunday's title game.",
+        )
+        == []
+    )
+    assert (
+        writer_context_requirement_faults(
+            "Does Alex Moreno score 2 goals in the cup final?",
+            "Harbor FC meets Bay United in the cup final.",
+        )
+        == []
+    )
+    assert (
+        writer_context_requirement_faults(
+            "Does Alex Moreno get 2 or more goals in the cup final?",
+            "Harbor FC meets Bay United in the cup final.",
+        )
+        == []
+    )
+
     # Review-score threshold missing prior score + date.
     assert writer_context_requirement_faults(
         "Moonlight Harbor scores above 65 with critics on Rotten Tomatoes",
@@ -113,6 +170,16 @@ def test_band_card_requires_endpoint_significance():
     assert writer_context_requirement_faults(
         "Silverwood temperature stays between 70°F and 80°F",
         "Temperature band",
+    ) == ["missing_band_context"]
+
+    assert writer_context_requirement_faults(
+        "Does Pine Ridge get between 2 and 4 inches of snow on Dec 20?",
+        "Snowfall has to land in this range for Yes to win.",
+    ) == ["missing_band_context"]
+
+    assert writer_context_requirement_faults(
+        "Does Pine Ridge get between 2 and 4 inches of snow on Dec 20?",
+        "Totals above 2 and below 4 inches count for Yes.",
     ) == ["missing_band_context"]
 
     # Explaining why the lower/upper bounds matter passes.
