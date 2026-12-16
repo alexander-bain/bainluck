@@ -63,13 +63,14 @@ export default function GradeContainersV2Page() {
 }
 
 function ContainersV2Session() {
-  const { secret, mode, email, accessLevel, clearSecret } = useAdminAuth();
+  const { secret, mode, email, displayName, accessLevel, clearSecret } = useAdminAuth();
 
   const [pages, setPages] = useState<KitContainerPageSpec[]>([]);
   const [heldBackCount, setHeldBackCount] = useState(0);
   const [deckStatus, setDeckStatus] = useState<"ready" | "not_built_yet" | "error" | null>(null);
   const [deckId, setDeckId] = useState<string | null>(null);
   const [reviewer, setReviewer] = useState<string>("");
+  const [graderDisplay, setGraderDisplay] = useState<string>("");
   const [snapshotAt, setSnapshotAt] = useState<string | null>(null);
   const [coveragePartial, setCoveragePartial] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -107,6 +108,15 @@ function ContainersV2Session() {
     const resolvedReviewer =
       resolveGradingPostReviewer({ mode, accessLevel, email, explicitReviewer }) || "";
     setReviewer(resolvedReviewer);
+    const allowExplicitDisplay = accessLevel === "owner" || mode === "secret";
+    setGraderDisplay(
+      resolveWhoIsGrading({
+        mode,
+        displayName,
+        email,
+        explicitName: allowExplicitDisplay ? explicitReviewer : null,
+      }),
+    );
     const restoreReviewer =
       resolvedReviewer || (accessLevel === "owner" || mode === "secret" ? "alex" : null);
     const previewEndpoint = requestedDeckId
@@ -186,7 +196,7 @@ function ContainersV2Session() {
     return () => {
       cancelled = true;
     };
-  }, [secret, mode, accessLevel, email, clearSecret]);
+  }, [secret, mode, accessLevel, displayName, email, clearSecret]);
 
   const currentPage = pages[index] ?? pages[0] ?? null;
   const currentSlug = currentPage?.slug ?? "";
@@ -308,11 +318,11 @@ function ContainersV2Session() {
               {formatHeldBackNoWordsNotice(heldBackCount, "card")}
             </p>
           )}
-          {(snapshotAt || deckId || reviewer) && (
+          {(snapshotAt || deckId || graderDisplay) && (
             <p className="mt-1 text-[11px] font-medium text-text-muted">
               {snapshotAt ? `Snapshot: ${snapshotAt}` : "Snapshot: pending"}
               {deckId ? ` · Deck ${deckId}` : ""}
-              {reviewer ? ` · Grader: ${reviewer}` : ""}
+              {graderDisplay ? ` · Grader: ${graderDisplay}` : ""}
             </p>
           )}
           {coveragePartial && (

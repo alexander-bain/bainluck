@@ -5,6 +5,8 @@ export interface ReviewerContext {
   explicitReviewer?: string | null;
 }
 
+export const RANKING_REVIEWER_MAX_LEN = 100;
+
 /**
  * Call 377 item 4 (#14562): stop hardcoding fixed `"alex"` / `"admin"`
  * reviewers in judgment POST payloads across Containers, Containers v2, Forms,
@@ -22,11 +24,11 @@ export function resolveGradingPostReviewer({
 }: ReviewerContext): string | undefined {
   const cleanExplicit = (explicitReviewer || "").trim();
   if (cleanExplicit && (accessLevel === "owner" || mode === "secret")) {
-    return cleanExplicit;
+    return cleanExplicit.slice(0, RANKING_REVIEWER_MAX_LEN);
   }
   if (mode === "account" && accessLevel !== "owner") {
     const cleanEmail = (email || "").trim();
-    return cleanEmail || undefined;
+    return cleanEmail ? cleanEmail.slice(0, RANKING_REVIEWER_MAX_LEN) : undefined;
   }
   return undefined;
 }
