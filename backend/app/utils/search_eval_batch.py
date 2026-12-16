@@ -919,12 +919,15 @@ def score_search_eval_grades(
             if isinstance(c, Mapping) and c.get("card_id") is not None
         }
 
+        if g.get("pre_call388_empty"):
+            continue
+
         if answer == "unclear":
             verdict = "unclear"
         elif first_card_id is None:
             verdict = (
                 "nothing_shown_something_fit"
-                if answer == "pick"
+                if answer in ("pick", "something_should_have_come_up")
                 else "nothing_shown_nothing_fit"
             )
         elif first_card_id not in shown_ids:
