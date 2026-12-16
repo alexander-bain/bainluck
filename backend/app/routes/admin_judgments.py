@@ -3,14 +3,15 @@
 import csv
 import hashlib
 import io
+import asyncio
 import json
 import logging
 import re
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, desc, func, or_, select
@@ -26,7 +27,9 @@ from app.routes.admin_utils import (
     _resolve_admin_email,
     resolve_bearer_user_email,
 )
+from app.services import discover_round as rounds
 from app.services import get_db, get_db_rw
+from app.utils.ranking_slate_capture import read_served_discover_deck
 from app.utils.card_integrity import display_scale, field_coherence, is_unlabelable
 from app.utils.sport_keys import NON_SPORT_LLM_CATEGORIES
 from app.utils.discover_reason_tags import canonical_reason_tags
@@ -1059,6 +1062,62 @@ def _build_fixable_clusters(rows: list[RankingJudgment]) -> list[dict[str, Any]]
         )
     )
     return clusters
+
+
+class DiscoverVote(BaseModel):
+    model_config = {"extra": "forbid", "strict": True}
+
+    market_id: int = Field(gt=0)
+    card_fingerprint: str = Field(min_length=1, max_length=128)
+    rank_seen: int = Field(gt=0)
+    label: Literal["great", "keep", "fix", "dull", "drop"]
+
+
+def _discover_owner(request: Request, response: Response) -> rounds.Owner:
+    from app.routes.admin_utils import require_owner_account
+    from app.services.cu_label_search_local import catalog
+
+    _check_admin_secret(request=request, min_level="owner")
+    owner = require_owner_account(request)
+    if not owner[1] or catalog(request) is not None:
+        raise HTTPException(403, "A signed-in owner account is required.")
+    response.headers["Cache-Control"] = "private, no-store"
+    return rounds.Owner(*owner, frozenset(_UNATTRIBUTED_REVIEWERS))
+
+
+_DECK_TIMEOUT_SECONDS = 10
+
+
+@router.get("/discover-round")
+async def discover_round(
+    owner: rounds.Owner = Depends(_discover_owner),
+    db: AsyncSession = Depends(get_db),
+):
+    # Use the full page limit so the random draw can reach the tail of the deck.
+    try:
+        deck = await asyncio.wait_for(
+            read_served_discover_deck(db, limit=5000), timeout=_DECK_TIMEOUT_SECONDS
+        )
+    except asyncio.TimeoutError as exc:
+        raise HTTPException(503, "Could not check the full Discover list. Try again.") from exc
+    return await rounds.draw(db, owner, deck, _serialize_labeling_candidate)
+
+
+@router.get("/discover-round/counts")
+async def discover_counts(
+    owner: rounds.Owner = Depends(_discover_owner),
+    db: AsyncSession = Depends(get_db),
+):
+    return (await rounds.history(db, owner)).counts()
+
+
+@router.post("/discover-round")
+async def save_discover_vote(
+    vote: DiscoverVote,
+    owner: rounds.Owner = Depends(_discover_owner),
+    db: AsyncSession = Depends(get_db_rw),
+):
+    return await rounds.save(db, owner, _serialize_labeling_candidate, **vote.model_dump())
 
 
 @router.post("")
