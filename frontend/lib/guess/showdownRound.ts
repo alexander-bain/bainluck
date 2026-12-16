@@ -159,10 +159,7 @@ function repairLocalRoundCards(
   const validBank = sanitizeRodeoBank(replacementBank);
   const keptIds = new Set(cleanedCards.filter((c) => hasRodeoCardWords(c)).map((c) => c.id));
   const pool = validBank.filter((c) => !keptIds.has(c.id));
-  const order = dealUnplayedFirst(
-    pool.map((c) => c.id),
-    [...seenIds],
-  );
+  const order = dealUnplayedFirst(pool, [...seenIds]);
   let cursor = 0;
   const nextCards = cleanedCards.map((c, idx) => {
     if (idx < locked || hasRodeoCardWords(c)) return c;
