@@ -259,8 +259,11 @@ async def test_a_feed_cards_mini_list_names_the_club_6479(serve):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("serve", [_serve_discover, _serve_sports])
 async def test_a_feed_cards_headline_names_the_club_6479(serve):
-    """The defect's loudest surface: `Los Angeles R leads at 11%`."""
-    prose = _prose(_card(await serve([_board()])))
+    """The defect's loudest surface, exercised through a named move/lead change."""
+    board = _board()
+    board.outcomes[0].rank = 1
+    board.outcomes[0].rank_change_24h = 1
+    prose = _prose(_card(await serve([board])))
 
     assert "Los Angeles Rams" in prose
     # Substring, deliberately: `Los Angeles R` is a PREFIX of the repaired name,
@@ -491,6 +494,8 @@ def _settled_board():
     for o in board.outcomes:
         o.opening_probability = 0.30 if o.name == "Los Angeles R" else 0.20
         o.probability_change_24h = 0.05 if o.name == "Los Angeles R" else 0.0
+        if o.name == "Los Angeles R":
+            o.opening_captured_at = board.updated_at - timedelta(days=5)
     return board
 
 

@@ -25,12 +25,18 @@ import {
   type ContainerGrade,
   type ContainerGradeEntry,
 } from "@/lib/ranking/blindDeckGrade363a";
+import {
+  matchesGradingReviewerRow,
+  resolveGradingPostReviewer,
+  scopedDraftStorageKey,
+} from "@/lib/ranking/reviewerIdentity";
 
 const CONTAINERS_DECK = containersDeckRaw as unknown as BlindContainersDeck;
 const DRAFT_STORAGE_KEY = "bainluck_363a_containers_grades_v1";
 
 interface SavedContainerRow {
   market_name?: string;
+  reviewer?: string | null;
   label?: string;
   notes?: string | null;
   created_at?: string;
@@ -60,7 +66,13 @@ export default function GradeContainersDeckPage() {
 }
 
 function ContainersDeckSession() {
-  const { secret, clearSecret } = useAdminAuth();
+  const { secret, mode, email, accessLevel, clearSecret } = useAdminAuth();
+  const reviewerCtx = useMemo(
+    () => ({ mode, accessLevel, email }),
+    [mode, accessLevel, email],
+  );
+  const draftStorageKey = scopedDraftStorageKey(DRAFT_STORAGE_KEY, reviewerCtx);
+  const postReviewer = resolveGradingPostReviewer(reviewerCtx);
   const items = CONTAINERS_DECK.items;
 
   const [index, setIndex] = useState(0);
@@ -75,7 +87,7 @@ function ContainersDeckSession() {
 
   useEffect(() => {
     try {
-      const raw = localStorage.getItem(DRAFT_STORAGE_KEY);
+      const raw = localStorage.getItem(draftStorageKey);
       if (raw) {
         const parsed = JSON.parse(raw) as Record<string, ContainerGradeEntry>;
         if (parsed && typeof parsed === "object") {
@@ -85,7 +97,7 @@ function ContainersDeckSession() {
     } catch {
       // storage unavailable
     }
-  }, []);
+  }, [draftStorageKey]);
 
   useEffect(() => {
     if (!secret) return;
@@ -100,6 +112,7 @@ function ContainersDeckSession() {
         const restored: Record<string, ContainerGradeEntry> = {};
         // Rows arrive newest-first; keep newest per item_id
         for (const row of res.judgments || []) {
+          if (!matchesGradingReviewerRow(row.reviewer, reviewerCtx)) continue;
           const itemId = row.label_metadata?.item_id || row.market_name;
           const grade = (row.label_metadata?.grade || row.label) as ContainerGrade | undefined;
           if (!itemId || !grade || !["Keep", "Fix", "Drop"].includes(grade) || restored[itemId]) {
@@ -121,7 +134,7 @@ function ContainersDeckSession() {
     return () => {
       cancelled = true;
     };
-  }, [secret]);
+  }, [secret, reviewerCtx]);
 
   const currentItem = items[index] ?? items[0];
 
@@ -134,7 +147,7 @@ function ContainersDeckSession() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(grades));
+      localStorage.setItem(draftStorageKey, JSON.stringify(grades));
     } catch {
       // ignore
     }
@@ -145,7 +158,7 @@ function ContainersDeckSession() {
     } else {
       setFrozenSha(null);
     }
-  }, [grades, items]);
+  }, [grades, items, draftStorageKey]);
 
   const counts = useMemo(() => {
     const out: Record<ContainerGrade, number> = { Keep: 0, Fix: 0, Drop: 0 };
@@ -175,7 +188,7 @@ function ContainersDeckSession() {
           market_name: currentItem.item_id,
           label: grade,
           notes: trimmedNote || null,
-          reviewer: "alex",
+          ...(postReviewer ? { reviewer: postReviewer } : {}),
           label_metadata: {
             deck_id: CONTAINERS_DECK.deck_id,
             seed: CONTAINERS_DECK.seed,
@@ -232,7 +245,7 @@ function ContainersDeckSession() {
             <span>Seed {CONTAINERS_DECK.seed}</span>
           </div>
           <h1 className="mt-1.5 text-lg font-bold text-text-primary">
-            Containers blind 20 (363: A)
+            Collections blind 20 (363: A)
           </h1>
           <div className="mt-2 flex items-center justify-between text-xs font-semibold">
             <span className="text-accent-brand">

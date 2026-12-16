@@ -56,9 +56,17 @@ nonisolated enum DailyLabelFixReasons14562 {
     ]
 
     static let maxNoteLength = 300
-    private static let longestTagPrefixLength = (options.map(\.tag.count).max() ?? 0) + 1 // "[second] " = 9
+    private static let longestTagPrefixLength = (options.map(\.tag.unicodeScalars.count).max() ?? 0) + 1 // "[second] " = 9
     static let maxFixNoteInputLength = 150
     static let maxOptionalNoteInputLength = maxNoteLength - longestTagPrefixLength - maxFixNoteInputLength - 1 // 140
+
+    /// Matches Python `len(s)` (Unicode scalar count, not Swift extended grapheme clusters)
+    /// so combining marks / multi-scalar graphemes never exceed the server's 300-scalar limit.
+    static func truncateToMaxScalars(_ text: String, maxScalars: Int) -> String {
+        guard maxScalars > 0 else { return "" }
+        guard text.unicodeScalars.count > maxScalars else { return text }
+        return String(text.unicodeScalars.prefix(maxScalars))
+    }
 
     static func formatFixReasonNote(
         reasonTag: String?,
@@ -78,7 +86,7 @@ nonisolated enum DailyLabelFixReasons14562 {
         if !cleanOptional.isEmpty {
             parts.append(cleanOptional)
         }
-        return String(parts.joined(separator: " ").prefix(maxNoteLength))
+        return truncateToMaxScalars(parts.joined(separator: " "), maxScalars: maxNoteLength)
     }
 }
 
@@ -251,6 +259,10 @@ nonisolated struct UnifiedBatchSummaryOption14562: Codable, Sendable, Equatable,
     var answeredCount: Int? = nil
     var skippedCount: Int? = nil
 
+    var place: Int? = nil
+    var startHere: Bool? = nil
+    var recordOnly: Bool? = nil
+
     var answerBreakdown: String? {
         guard let answeredCount, let skippedCount,
               answeredCount >= 0, skippedCount >= 0, completedCount >= skippedCount,
@@ -374,6 +386,13 @@ nonisolated struct AnswerCheckFeedback14562: Codable, Sendable, Equatable {
     let line: String?
 }
 
+nonisolated struct LabelInboxSlot: Codable, Equatable, Sendable {
+    let id: String
+    let place: Int
+    let startHere: Bool
+    let recordOnly: Bool
+}
+
 nonisolated struct UnifiedBatchListResponse14562: Codable, Sendable, Equatable {
     let grader: String?
     let allowedCategories: [String]?
@@ -382,6 +401,7 @@ nonisolated struct UnifiedBatchListResponse14562: Codable, Sendable, Equatable {
     let flaggedResolvedMessage: String?
     let dailyStatusMessage: String?
     let batches: [UnifiedBatchSummaryOption14562]
+    var inboxOrder: [LabelInboxSlot]? = nil
     var flaggedChanges: [LabelObservedChange]? = nil
 }
 

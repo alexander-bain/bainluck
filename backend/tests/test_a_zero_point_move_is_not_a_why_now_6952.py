@@ -123,7 +123,7 @@ class TestARealMoveStillPrints:
                 str(getattr(copy, slot, "") or "")
                 for slot in ("headline", "context_summary", "reason")
             )
-            assert "Up 1 point since Sep 18" in blob, (one_pt, blob)
+            assert "Yes is up 1 point since Sep 18" in blob, (one_pt, blob)
             assert "1 points" not in blob
 
     def test_the_production_taiwan_card_prints_whole_points(self):

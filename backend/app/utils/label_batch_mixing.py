@@ -57,8 +57,36 @@ MIN_MARKET_REPEAT_DISTANCE = 13
 _STRUCTURED_MARKET_ITEM_KEY_RE = re.compile(
     r"^(?:outside:)?(?:claim|triage|compare|futures|market):(\d+)(?:$|:)"
 )
-_BUNDLE_MARKET_IDS_RE = re.compile(r"^bundle:(?:[^:]+:)+(\d+(?:-\d+)*)$")
+_BUNDLE_MARKET_IDS_RE = re.compile(r"^bundle:(?:[^:]+:)+([0-9][0-9-]*|-[0-9-]+)$")
 _EVENT_ITEM_KEY_RE = re.compile(r"^(?:outside:)?event:(\d+)(?:$|:)")
+
+
+def parse_positive_int_id(raw: Any) -> int | None:
+    """Return a positive integer ID or None if empty, bool, or non-numeric."""
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw if raw > 0 else None
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text.isdigit():
+            return None
+        val = int(text)
+        return val if val > 0 else None
+    return None
+
+
+def extract_bundle_key_market_ids(item_key: str) -> set[str]:
+    """Extract valid ``mid:<id>`` tokens from a structured bundle item key."""
+    m_bundle = _BUNDLE_MARKET_IDS_RE.match(item_key.strip())
+    if not m_bundle:
+        return set()
+    keys: set[str] = set()
+    for mid_str in m_bundle.group(1).split("-"):
+        parsed = parse_positive_int_id(mid_str)
+        if parsed is not None:
+            keys.add(f"mid:{parsed}")
+    return keys
 
 
 def extract_item_market_keys(item: Mapping[str, Any]) -> set[str]:
@@ -69,16 +97,22 @@ def extract_item_market_keys(item: Mapping[str, Any]) -> set[str]:
         if isinstance(node, Mapping):
             for k, v in node.items():
                 if k in ("market_id", "source_market_id", "original_market_id") and v is not None:
-                    keys.add(f"mid:{v}")
-                elif k == "market_ids" and isinstance(v, (list, tuple)):
+                    if not isinstance(v, bool):
+                        text = str(v).strip()
+                        if text:
+                            keys.add(f"mid:{text}")
+                elif k in ("market_ids", "member_ids") and isinstance(v, (list, tuple)):
                     for mid in v:
-                        if mid is not None:
-                            keys.add(f"mid:{mid}")
+                        parsed = parse_positive_int_id(mid)
+                        if parsed is not None:
+                            keys.add(f"mid:{parsed}")
                 elif k == "id" and parent_key == "data" and v is not None:
-                    if str(node.get("type") or "") == "event":
-                        keys.add(f"event:{v}")
-                    else:
-                        keys.add(f"mid:{v}")
+                    parsed = parse_positive_int_id(v)
+                    if parsed is not None:
+                        if str(node.get("type") or "").strip().lower() == "event":
+                            keys.add(f"event:{parsed}")
+                        else:
+                            keys.add(f"mid:{parsed}")
                 else:
                     _walk(v, str(k))
         elif isinstance(node, (list, tuple)):
@@ -96,15 +130,14 @@ def extract_item_market_keys(item: Mapping[str, Any]) -> set[str]:
             srv_id = item_key[len("rodeo:srv-") :].split(":", 1)[0]
             if srv_id:
                 keys.add(f"rodeo_srv:{srv_id}")
-        elif not any(k.startswith(("mid:", "rodeo_srv:", "event:")) for k in keys):
-            m_key = _STRUCTURED_MARKET_ITEM_KEY_RE.match(item_key)
-            if m_key:
-                keys.add(f"mid:{m_key.group(1)}")
-            else:
-                m_bundle = _BUNDLE_MARKET_IDS_RE.match(item_key)
-                if m_bundle:
-                    for mid_str in m_bundle.group(1).split("-"):
-                        keys.add(f"mid:{mid_str}")
+        else:
+            # Always merge valid member IDs from a structured roundup key even when
+            # another member already populated ``keys`` (Checker #14562).
+            keys.update(extract_bundle_key_market_ids(item_key))
+            if not any(k.startswith(("mid:", "rodeo_srv:", "event:")) for k in keys):
+                m_key = _STRUCTURED_MARKET_ITEM_KEY_RE.match(item_key)
+                if m_key:
+                    keys.add(f"mid:{m_key.group(1)}")
                 else:
                     m_ev = _EVENT_ITEM_KEY_RE.match(item_key)
                     if m_ev:

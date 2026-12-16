@@ -495,10 +495,12 @@ final class GamePageRulings492to494Tests: XCTestCase {
                         ("NFL", scrolledNFL.image, "SF 24 - WAS 21"),
                         ("NBA", scrolledNBA.image, "OKC 108 - MIN 104"),
                     ] {
-                        // Read the title without the large chart controls just below it.
+                        // Read the title band between the leading refresh pill (~16..68pt)
+                        // and trailing Share/Save toolbar capsule (Share icon starts ~292pt;
+                        // clamping < 280pt keeps the Share glyph out of Vision OCR).
                         let navBoxes = try croppedOCRBoxes(
-                            in: scrolledImg, rectPt: CGRect(x: 45, y: 30, width: 265, height: 80)
-                        ).filter { $0.rect.maxY <= 120 && $0.rect.minX > 45 && $0.rect.maxX < 310 }
+                            in: scrolledImg, rectPt: CGRect(x: 55, y: 30, width: 225, height: 80)
+                        ).filter { $0.rect.maxY <= 120 && $0.rect.minX > 55 && $0.rect.maxX < 280 }
                         let rawJoined = navBoxes.map(\.text).joined(separator: " ")
                         // Vision occasionally emits Cyrillic homoglyphs (e.g. О in OKC) under language-agnostic detection.
                         let joined = rawJoined

@@ -107,6 +107,10 @@ from app.utils.game_cards_label_batch import (
     filter_valid_game_card_grade_rows,
     load_game_cards_triage_spec,
 )
+from app.utils.card_lines_writer import (
+    BATCH_CARD_LINES_PAIR,
+    load_card_lines_pair_spec,
+)
 from app.utils.rodeo_in_play_label_batch import (
     BATCH_RODEO_IN_PLAY,
     load_rodeo_in_play_spec,
@@ -3930,6 +3934,11 @@ async def _resolve_label_batch_spec(
             include_grade_retired=include_rodeo_grade_retired,
         )
         return rodeo_spec, rodeo_spec
+    if batch_id == BATCH_CARD_LINES_PAIR:
+        card_lines_spec = load_card_lines_pair_spec()
+        if card_lines_spec is None:
+            raise HTTPException(status_code=404, detail="no such labeling batch")
+        return card_lines_spec, card_lines_spec
 
     static_spec = get_batch_spec(batch_id)
     if static_spec is not None:
@@ -4247,6 +4256,9 @@ async def list_unified_label_batches(
         rodeo_in_play_spec = await load_rodeo_in_play_spec(db)
         if rodeo_in_play_spec.get("real_items"):
             extra_specs.append(rodeo_in_play_spec)
+        card_lines_spec = load_card_lines_pair_spec()
+        if card_lines_spec and card_lines_spec.get("real_items"):
+            extra_specs.append(card_lines_spec)
     game_cards_spec = await _load_cached_game_cards_triage_spec(db)
     if game_cards_spec.get("real_items"):
         extra_specs.append(game_cards_spec)
@@ -4309,7 +4321,7 @@ async def get_unified_label_batch(
     response: Response = None,
 ) -> dict[str, Any]:
     """Return instructions, 5 worked examples, and check-mixed cards for one 506: A or daily batch."""
-    if batch_id in ("search-first-200-v1", BATCH_RODEO_IN_PLAY):
+    if batch_id in ("search-first-200-v1", BATCH_RODEO_IN_PLAY, BATCH_CARD_LINES_PAIR):
         _check_admin_secret(secret, request=request, min_level="owner")
     else:
         _check_admin_secret(secret, request=request, min_level="labeler")
@@ -4414,7 +4426,7 @@ async def post_unified_label_answer(
     db: AsyncSession = Depends(get_db_rw),
 ) -> dict[str, Any]:
     """Save one unified 506: A or daily #14562 labeling answer to ``ranking_grades``."""
-    if body.batch_id in ("search-first-200-v1", BATCH_RODEO_IN_PLAY):
+    if body.batch_id in ("search-first-200-v1", BATCH_RODEO_IN_PLAY, BATCH_CARD_LINES_PAIR):
         _check_admin_secret(secret, request=request, min_level="owner")
     else:
         _check_admin_secret(secret, request=request, min_level="labeler")
@@ -4554,7 +4566,7 @@ async def get_unified_label_summary(
     """Return batch completion, peer match rate, check metrics, and expert-vs-helper split."""
     from app.routes.admin_utils import account_access_level
 
-    if batch_id in ("search-first-200-v1", BATCH_RODEO_IN_PLAY):
+    if batch_id in ("search-first-200-v1", BATCH_RODEO_IN_PLAY, BATCH_CARD_LINES_PAIR):
         _check_admin_secret(secret, request=request, min_level="owner")
     else:
         _check_admin_secret(secret, request=request, min_level="labeler")
@@ -5128,6 +5140,14 @@ async def get_unified_label_results(
             rodeo_in_play_rows, set(), item_kinds_by_key=None
         )
         extra_owner_specs[BATCH_RODEO_IN_PLAY] = rodeo_in_play_spec
+    card_lines_spec = load_card_lines_pair_spec()
+    card_lines_rows = [r for r in rows if str(r.slate_id or "") == BATCH_CARD_LINES_PAIR]
+    if (card_lines_spec and card_lines_spec.get("real_items")) or card_lines_rows:
+        rows_by_batch[BATCH_CARD_LINES_PAIR] = grades_for_label_scoring(
+            card_lines_rows, set(), item_kinds_by_key=None
+        )
+        if card_lines_spec is not None:
+            extra_owner_specs[BATCH_CARD_LINES_PAIR] = card_lines_spec
     game_cards_spec = await _load_cached_game_cards_triage_spec(db)
     game_card_rows = [r for r in rows if str(r.slate_id or "") == BATCH_GAME_CARDS_TRIAGE]
     if game_card_rows:
@@ -5401,6 +5421,110 @@ async def get_owner_search_eval_scores(
             decoded_grades,
             include_held_back=include_held_back,
         ),
+    }
+
+
+def _parse_game_card_answer_meta(slate_id: str, item_key: str) -> dict[str, Any] | None:
+    """Extract `(game, day, card_or_roast, served_or_draft)` for game-card answers (Call 379 #5)."""
+    key = str(item_key or "")
+    bid = str(slate_id or "")
+    game: str | None = None
+    day: str | None = None
+    served_or_draft = "served"
+    if key.startswith("daily-draft:"):
+        game = "daily"
+        served_or_draft = "draft"
+        parts = key.split(":", 2)
+        if len(parts) >= 2 and re.match(r"^\d{4}-\d{2}-\d{2}$", parts[1]):
+            day = parts[1]
+    elif key.startswith("daily:"):
+        game = "daily"
+        parts = key.split(":", 2)
+        if len(parts) >= 2 and re.match(r"^\d{4}-\d{2}-\d{2}$", parts[1]):
+            day = parts[1]
+    elif key.startswith("rodeo:"):
+        game = "rodeo"
+        if not key.startswith("rodeo:srv-"):
+            served_or_draft = "draft"
+    elif key.startswith("showdown:"):
+        game = "showdown"
+    elif bid.startswith("label-triage-daily-"):
+        game = "daily"
+        cand = bid.removeprefix("label-triage-daily-")
+        if re.match(r"^\d{4}-\d{2}-\d{2}$", cand):
+            day = cand
+    else:
+        return None
+    card_or_roast = "roast" if (":roast" in key or "roast" in bid) else "card"
+    return {
+        "game": game,
+        "day": day,
+        "card_or_roast": card_or_roast,
+        "served_or_draft": served_or_draft,
+    }
+
+
+@router.get("/label/answers-export")
+async def export_unified_label_answers_with_keys(
+    request: Request,
+    grader: str | None = Query(None, max_length=120),
+    batch_id: str | None = Query(None, max_length=120),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Owner-only, read-only export of unified labeling answers with stable item keys (Call 379 #5)."""
+    from app.routes.admin_utils import account_access_level, require_owner_account
+
+    if account_access_level(request) is not None:
+        require_owner_account(request)
+    else:
+        _check_admin_secret(None, request=request, allow_readonly=True)
+
+    stmt = select(RankingGrade).where(RankingGrade.surface.in_(LABEL_SURFACES))
+    clean_grader = str(grader or "").strip() or None
+    clean_batch = str(batch_id or "").strip() or None
+    if clean_grader is not None:
+        stmt = stmt.where(func.lower(RankingGrade.grader) == clean_grader.lower())
+    if clean_batch is not None:
+        stmt = stmt.where(RankingGrade.slate_id == clean_batch)
+    stmt = stmt.order_by(RankingGrade.graded_at.asc(), RankingGrade.id.asc())
+    rows = (await db.execute(stmt)).scalars().all()
+
+    outside_item_kinds = {
+        str(it["item_key"]): str(it.get("kind") or "")
+        for it in get_mixed_batch_items(BATCH_OUTSIDE_TEST_100)
+        if it.get("item_key")
+    }
+
+    exported: list[dict[str, Any]] = []
+    for r in rows:
+        sid = str(r.slate_id or "")
+        ikey = str(r.item_key or "")
+        bspec = get_batch_spec(sid) or {}
+        item_kind = (
+            outside_item_kinds.get(ikey)
+            if (r.surface == SURFACE_LABEL_OUTSIDE_100 or bspec.get("surface") == SURFACE_LABEL_OUTSIDE_100)
+            else None
+        )
+        entry: dict[str, Any] = {
+            "set": sid,
+            "item_key": ikey,
+            "answer": decode_label_grade(r.surface, r.grade, item_kind=item_kind),
+            "note": str(r.note) if getattr(r, "note", None) else None,
+            "time": r.graded_at.isoformat() if r.graded_at else None,
+            "grader": str(r.grader or ""),
+        }
+        if item_kind:
+            entry["kind"] = item_kind
+        game_meta = _parse_game_card_answer_meta(sid, ikey)
+        if game_meta is not None:
+            entry.update(game_meta)
+        exported.append(entry)
+
+    return {
+        "grader": clean_grader,
+        "batch_id": clean_batch,
+        "count": len(exported),
+        "rows": exported,
     }
 
 

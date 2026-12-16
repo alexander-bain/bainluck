@@ -142,7 +142,7 @@ final class RodeoViewModel14973: ObservableObject {
                 let resumed = RodeoRules14919.resumeRodeo(
                     plays: saved.plays,
                     savedBest: saved.best,
-                    bankIds: cleanBank.map(\.id),
+                    cards: cleanBank,
                     random: randomSource,
                     alsoSeenIds: loadedSeenIds
                 )
@@ -287,7 +287,7 @@ final class RodeoViewModel14973: ObservableObject {
             let resumed = RodeoRules14919.resumeRodeo(
                 plays: plays,
                 savedBest: best,
-                bankIds: validCards.map(\.id),
+                cards: validCards,
                 random: randomSource,
                 alsoSeenIds: seenIds
             )
@@ -370,7 +370,7 @@ final class RodeoViewModel14973: ObservableObject {
         if !order.isEmpty && nextPosition % order.count == 0 {
             seenIds = seenStore.loadSeenIds()
             order = RodeoRules14919.dealUnplayedFirst(
-                bankIds: bank.map(\.id),
+                cards: bank,
                 playedIds: plays.map(\.cardId) + seenIds,
                 avoidingFirst: currentCard?.id,
                 random: randomSource
@@ -414,7 +414,7 @@ final class RodeoViewModel14973: ObservableObject {
                 if nextPosition % order.count == 0 {
                     seenIds = seenStore.loadSeenIds()
                     order = RodeoRules14919.dealUnplayedFirst(
-                        bankIds: bank.map(\.id),
+                        cards: bank,
                         playedIds: seenIds,
                         avoidingFirst: currentCard?.id,
                         random: randomSource

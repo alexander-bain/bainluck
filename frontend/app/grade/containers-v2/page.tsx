@@ -40,6 +40,10 @@ import {
   restoreContainerV2Grades,
   type SavedContainerV2JudgmentRow,
 } from "@/lib/ranking/containersV2Grade12221";
+import {
+  resolveGradingPostReviewer,
+  scopedDraftStorageKey,
+} from "@/lib/ranking/reviewerIdentity";
 
 export default function GradeContainersV2Page() {
   usePageTracking({ pageType: "admin_grade" });
@@ -59,13 +63,14 @@ export default function GradeContainersV2Page() {
 }
 
 function ContainersV2Session() {
-  const { secret, mode, email, displayName, clearSecret } = useAdminAuth();
+  const { secret, mode, email, displayName, accessLevel, clearSecret } = useAdminAuth();
 
   const [pages, setPages] = useState<KitContainerPageSpec[]>([]);
   const [heldBackCount, setHeldBackCount] = useState(0);
   const [deckStatus, setDeckStatus] = useState<"ready" | "not_built_yet" | "error" | null>(null);
   const [deckId, setDeckId] = useState<string | null>(null);
-  const [reviewer, setReviewer] = useState<string>("alex");
+  const [reviewer, setReviewer] = useState<string>("");
+  const [graderDisplay, setGraderDisplay] = useState<string>("");
   const [snapshotAt, setSnapshotAt] = useState<string | null>(null);
   const [coveragePartial, setCoveragePartial] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -83,7 +88,12 @@ function ContainersV2Session() {
   const storageBase = deckId
     ? `${CONTAINERS_V2_DRAFT_STORAGE_KEY}:${deckId}`
     : CONTAINERS_V2_DRAFT_STORAGE_KEY;
-  const storageKey = reviewer !== "alex" ? `${storageBase}:${reviewer}` : storageBase;
+  const storageKey = scopedDraftStorageKey(storageBase, {
+    mode,
+    accessLevel,
+    email,
+    explicitReviewer: reviewer,
+  });
 
   useEffect(() => {
     if (!secret) return;
@@ -94,14 +104,19 @@ function ContainersV2Session() {
     const searchParams =
       typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
     const requestedDeckId = searchParams?.get("deck_id")?.trim() || null;
-    const resolvedReviewer = resolveWhoIsGrading({
-      mode,
-      displayName,
-      email,
-      explicitName: searchParams?.get("reviewer"),
-      fallbackName: "alex",
-    });
+    const explicitReviewer = searchParams?.get("reviewer")?.trim() || null;
+    const resolvedReviewer =
+      resolveGradingPostReviewer({ mode, accessLevel, email, explicitReviewer }) || "";
     setReviewer(resolvedReviewer);
+    const allowExplicitDisplay = accessLevel === "owner" || mode === "secret";
+    setGraderDisplay(
+      resolveWhoIsGrading({
+        mode,
+        displayName,
+        email,
+        explicitName: allowExplicitDisplay ? explicitReviewer : null,
+      }),
+    );
     const previewEndpoint = requestedDeckId
       ? `/api/containers/preview/kit-pages?deck_id=${encodeURIComponent(requestedDeckId)}`
       : "/api/containers/preview/kit-pages";
@@ -139,8 +154,12 @@ function ContainersV2Session() {
         const baseDraftKey = resolvedDeckId
           ? `${CONTAINERS_V2_DRAFT_STORAGE_KEY}:${resolvedDeckId}`
           : CONTAINERS_V2_DRAFT_STORAGE_KEY;
-        const activeDraftKey =
-          resolvedReviewer !== "alex" ? `${baseDraftKey}:${resolvedReviewer}` : baseDraftKey;
+        const activeDraftKey = scopedDraftStorageKey(baseDraftKey, {
+          mode,
+          accessLevel,
+          email,
+          explicitReviewer,
+        });
         let localDraft: Record<string, ContainerGradeEntry> = {};
         try {
           const raw = localStorage.getItem(activeDraftKey);
@@ -156,7 +175,7 @@ function ContainersV2Session() {
         const restored = restoreContainerV2Grades(judgmentsRes.judgments || [], {
           deckId: resolvedDeckId,
           pages: resolvedPages,
-          reviewer: resolvedReviewer,
+          reviewerContext: { mode, accessLevel, email, explicitReviewer },
         });
         setGrades({ ...localDraft, ...restored });
         setLoading(false);
@@ -175,7 +194,7 @@ function ContainersV2Session() {
     return () => {
       cancelled = true;
     };
-  }, [secret, clearSecret, mode, displayName, email]);
+  }, [secret, mode, accessLevel, displayName, email, clearSecret]);
 
   const currentPage = pages[index] ?? pages[0] ?? null;
   const currentSlug = currentPage?.slug ?? "";
@@ -287,7 +306,7 @@ function ContainersV2Session() {
             <span>Decision 386: A · Preview only</span>
           </div>
           <h1 className="mt-1.5 text-lg font-bold text-text-primary">
-            Container pages v2 (#12221)
+            Collections pages v2 (#12221)
           </h1>
           <p className="mt-1 text-xs leading-relaxed text-text-secondary">
             Keep, Fix or Drop each page, with a note.
@@ -297,11 +316,11 @@ function ContainersV2Session() {
               {formatHeldBackNoWordsNotice(heldBackCount, "card")}
             </p>
           )}
-          {(snapshotAt || deckId || reviewer !== "alex") && (
+          {(snapshotAt || deckId || graderDisplay) && (
             <p className="mt-1 text-[11px] font-medium text-text-muted">
               {snapshotAt ? `Snapshot: ${snapshotAt}` : "Snapshot: pending"}
               {deckId ? ` · Deck ${deckId}` : ""}
-              {reviewer !== "alex" ? ` · Grader: ${reviewer}` : ""}
+              {graderDisplay ? ` · Grader: ${graderDisplay}` : ""}
             </p>
           )}
           {coveragePartial && (

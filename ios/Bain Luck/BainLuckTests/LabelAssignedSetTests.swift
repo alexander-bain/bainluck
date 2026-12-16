@@ -543,6 +543,106 @@ final class LabelAssignedSetTests: XCTestCase {
         }
     }
 
+    func testServedOrderMakesOneRecommendationAndMovesPastCompletedSets() throws {
+        var first = sample
+        first["example_count"] = 0
+        first["completed_count"] = 0
+        first["place"] = 1
+        first["start_here"] = true
+        first["record_only"] = false
+        let decoded: UnifiedBatchListResponse14562 = try decode([
+            "batches": [first],
+            "inbox_order": [["id": "searches", "place": 2, "start_here": false, "record_only": false]]
+        ])
+        var main = try XCTUnwrap(decoded.batches.first)
+        let linked = try XCTUnwrap(decoded.inboxOrder?.first)
+        XCTAssertEqual(main.place, 1)
+        XCTAssertEqual(main.startHere, true)
+        var daily = inboxSet("label-triage-daily-example", title: "Daily", count: 1, done: 0, purpose: "Check the day.")
+        daily.place = 3
+        var unused = inboxSet("sample", title: "Screens", count: 1, done: 0, purpose: "Review a screen.")
+        unused.recordOnly = true
+        func rows(_ left: Int) -> LabelInboxRows<EmptyView> {
+            LabelInboxRows(batches: [main, daily, unused], selectedId: nil, searchesLeft: left,
+                           searchSlot: linked, open: { _ in }) { EmptyView() }
+        }
+        XCTAssertEqual(DailyLabelingStore14562.nextOpenBatch(from: [main, daily])?.id, main.id)
+        XCTAssertEqual(rows(1).startId, main.id)
+        XCTAssertEqual(rows(1).beforeSearch.map(\.id), [main.id])
+        XCTAssertEqual(rows(1).recordOnly.map(\.id), [unused.id])
+        main.completedCount = main.totalItems
+        XCTAssertEqual(rows(1).startId, "searches")
+        XCTAssertEqual(rows(0).startId, daily.id)
+        daily.completedCount = daily.totalItems
+        XCTAssertFalse(rows(0).hasWaiting)
+        XCTAssertNil(rows(0).startId)
+        XCTAssertEqual(rows(0).finished.map(\.id), [main.id, daily.id])
+    }
+
+    func testEmptyMessageNeedsSuccessfulListAndAnyLinkedSearchRead() async throws {
+        defer { DailyLabelingStore14562.shared.reset() }
+        let empty: UnifiedBatchListResponse14562 = try decode(["batches": []])
+        let inbox = DailyLabelingViewModel14562(fetchBatchesHandler: { empty })
+        var offline = true
+        let searches = OwnerSearchReview(read: {
+            if offline { throw URLError(.timedOut) }
+            return OwnerSearchSet(total: 0, graded: 0, passDayPt: nil, items: [])
+        })
+        func showsEmpty(_ linked: OwnerSearchReview?) -> Bool {
+            LabelInboxRows(batches: inbox.batches, selectedId: nil, searchesLeft: linked?.inboxCount,
+                           countsReady: inbox.hasInboxCounts(searches: linked), open: { _ in }) { EmptyView() }
+                .showsEmptyMessage
+        }
+        XCTAssertFalse(showsEmpty(nil))
+        XCTAssertFalse(showsEmpty(searches))
+        await inbox.load()
+        XCTAssertTrue(showsEmpty(nil))
+        XCTAssertFalse(showsEmpty(searches))
+        await searches.load(owner: true)
+        XCTAssertTrue(searches.needsRefresh)
+        XCTAssertFalse(showsEmpty(searches))
+        offline = false
+        await searches.load(owner: true)
+        XCTAssertTrue(showsEmpty(searches))
+        inbox.isLoading = true
+        XCTAssertFalse(showsEmpty(nil))
+        inbox.isLoading = false
+        inbox.errorMessage = "Read failed"
+        XCTAssertFalse(showsEmpty(nil))
+    }
+
+    func testStartingSetsAt390Points() throws {
+        for owner in [true, false] {
+            for waiting in [true, false] {
+                let role = owner ? "owner" : "helper"
+                let state = waiting ? "waiting" : "empty"
+                func set(_ id: String, _ title: String, _ purpose: String, _ place: Int) -> UnifiedBatchSummaryOption14562 {
+                    var b = inboxSet(id, title: title, count: 6, done: waiting ? 2 : 6, purpose: purpose)
+                    b.place = place
+                    b.startHere = waiting && place == 1
+                    return b
+                }
+                let game = set("game", "Game cards", "Choose which cards belong in the game.", owner ? 4 : 1)
+                let pair = set("pair", "Rodeo head-to-head, part two", "Choose which of two cards to show.", owner ? 1 : 3)
+                let daily = set("daily", "Today’s Discover cards", "Choose what belongs on Discover.", owner ? 5 : 2)
+                let played = set("live", "Rodeo cards in play", "Check the cards players see now.", 2)
+                let done = inboxSet("done", title: "Finished checks", count: 4, done: 4, purpose: "Check a claim.")
+                let batches = owner ? [pair, played, game, daily, done] : [game, daily, pair, done]
+                let slot = LabelInboxSlot(id: "searches", place: 3, startHere: false, recordOnly: false)
+                let rows = LabelInboxRows(batches: batches, selectedId: waiting ? batches.first?.id : nil,
+                                          searchesLeft: owner ? (waiting ? 2 : 0) : nil,
+                                          searchSlot: owner ? slot : nil, open: { _ in }) {
+                    if owner {
+                        LabelSetRow(title: "Searches", purpose: "Choose the best first result for each search.",
+                                    count: waiting ? "2 left" : "Done", selected: false)
+                    }
+                }
+                XCTAssertEqual(rows.startId, waiting ? batches.first?.id : nil)
+                try Self.capture("priority-\(role)-\(state)") { rows }
+            }
+        }
+    }
+
     func testInboxAndSearchComponentsAt390Points() throws {
         let changes = [
             LabelObservedChange(title: "Will the Cloudberry Fair open early?", action: "fix", change: "changed", day: "2000-02-28"),

@@ -305,18 +305,9 @@ def test_a_card_past_thirty_days_says_neither(specimen, shape):
     assert "within a month" not in joined, served
     assert "within a week" not in joined, served
     assert "resolving soon" not in joined, served
-    # What is left depends on whether the card has anything else to say, and both
-    # answers are correct here.
-    if shape == "named":
-        # The served production row: a named leader carries the card on its own.
-        assert any((s or "").strip() for s in served), served
-        assert "team usa" in joined, served
-    else:
-        # No leader, and now no honest resolution clause either, so the generators
-        # produce nothing — which is the RIGHT outcome and not a hole. #4080's ship
-        # is that a card naming nothing yields its slot; an empty copy set is how it
-        # does that. The alternative on offer was a sentence that is false by a day.
-        assert joined.strip() == "", served
+    # Under Call 383 (822: A), past 30 days with no move or leader change stays empty
+    # regardless of whether a leader name exists.
+    assert joined.strip() == "", served
 
 
 @pytest.mark.parametrize("shape", sorted(LEADER_SHAPES))
@@ -484,7 +475,7 @@ def test_the_context_branch_fires_on_the_label_the_other_module_emits():
         leader_name="No",
         leader_probability=0.61,
     )
-    assert summary == "No leads at 61%; resolves within a month"
+    assert summary == "Resolves within a month"
 
 
 def test_the_retired_headline_no_longer_unlocks_the_branch():

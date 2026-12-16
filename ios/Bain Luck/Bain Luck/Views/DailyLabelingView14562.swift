@@ -25,7 +25,8 @@ final class DailyLabelingViewModel14562: ObservableObject {
     @Published var isSubmitting: Bool = false
     @Published var errorMessage: String?
 
-    private let fetchBatchesHandler: () async throws -> UnifiedBatchListResponse14562
+    @Published private(set) var searchSlot: LabelInboxSlot?
+    private let fetchBatchesHandler: (() async throws -> UnifiedBatchListResponse14562)?
     private let fetchSummaryHandler: ((String) async throws -> LabelAssignmentSummary)?
     private let fetchBatchDetailHandler: (String) async throws -> UnifiedBatchDetailResponse14562
     private let submitAnswerHandler: (UnifiedLabelAnswerRequest14562) async throws -> UnifiedLabelAnswerResponse14562
@@ -41,6 +42,12 @@ final class DailyLabelingViewModel14562: ObservableObject {
     private var previewGeneration: UInt64 = 0
     private let pacificDayProvider: () -> String
     private(set) var loadedDayPT: String?
+    // The owner's linked read starts before load(). Idle alone doesn't mean empty.
+    func hasInboxCounts(searches: OwnerSearchReview?) -> Bool {
+        guard loadedDayPT != nil, !isLoading, errorMessage == nil else { return false }
+        guard let searches else { return true }
+        return searches.batch != nil && !searches.busy && !searches.needsRefresh
+    }
     private var selectGeneration: UInt64 = 0
     // Includes acknowledged skips. Keep this event counter monotonic for scrolling.
     @Published private(set) var savedAnswers: UInt64 = 0
@@ -206,9 +213,7 @@ final class DailyLabelingViewModel14562: ObservableObject {
 
     init(
         searchHandlers: SearchHandlers? = nil,
-        fetchBatchesHandler: @escaping () async throws -> UnifiedBatchListResponse14562 = {
-            try await APIClient.shared.fetchUnifiedLabelBatches14562(grader: nil)
-        },
+        fetchBatchesHandler: (() async throws -> UnifiedBatchListResponse14562)? = nil,
         fetchBatchDetailHandler: @escaping (String) async throws -> UnifiedBatchDetailResponse14562 = { batchId in
             try await APIClient.shared.fetchUnifiedLabelBatch14562(batchId: batchId, grader: nil)
         },
@@ -301,7 +306,7 @@ final class DailyLabelingViewModel14562: ObservableObject {
         return remaining
     }
 
-    func load(preferredBatchId: String? = nil) async {
+    func load(preferredBatchId: String? = nil, searchesLeft: Int? = nil) async {
         guard !isLoading, !isSubmitting else { return }
         isLoading = true
         errorMessage = nil
@@ -310,10 +315,16 @@ final class DailyLabelingViewModel14562: ObservableObject {
         let session = DailyLabelingStore14562.shared.sessionGeneration
         let initialSelectGeneration = selectGeneration
         do {
-            let list = try await fetchBatchesHandler()
+            let list: UnifiedBatchListResponse14562
+            if let fetchBatchesHandler {
+                list = try await fetchBatchesHandler()
+            } else {
+                list = try await APIClient.shared.fetchUnifiedLabelBatches14562(searchesLeft: searchesLeft)
+            }
             guard !Task.isCancelled, session == DailyLabelingStore14562.shared.sessionGeneration else { return }
             if !isLocalInbox { DailyLabelingStore14562.shared.apply(batchList: list) }
             let available = isLocalInbox ? list.batches.filter { $0.batchId.hasPrefix("label-cu-") } : list.batches
+            searchSlot = list.inboxOrder?.first { $0.id == "searches" }
             batches = available
             dailyStreak = list.dailyStreak ?? 0
             flaggedResolvedMessage = list.flaggedResolvedMessage
@@ -331,9 +342,7 @@ final class DailyLabelingViewModel14562: ObservableObject {
             }
             let targetId = preferred
                 ?? selectedBatchId.flatMap { id in available.contains { $0.batchId == id } ? id : nil }
-                ?? available.first(where: { $0.isDailyTriage && $0.remainingCount > 0 })?.batchId
-                ?? available.first(where: { $0.remainingCount > 0 })?.batchId
-                ?? available.first?.batchId
+                ?? DailyLabelingStore14562.nextOpenBatch(from: available)?.batchId
 
             guard let targetId else {
                 detail = nil
@@ -351,12 +360,12 @@ final class DailyLabelingViewModel14562: ObservableObject {
         }
     }
 
-    func reloadIfPacificDayChanged() async {
+    func reloadIfPacificDayChanged(searchesLeft: Int? = nil) async {
         guard !isLoading, !isSubmitting else { return }
         let todayPT = pacificDayProvider()
         guard loadedDayPT != todayPT else { return }
         selectedBatchId = nil
-        await load(preferredBatchId: nil)
+        await load(preferredBatchId: nil, searchesLeft: searchesLeft)
     }
 
     func selectBatch(_ batchId: String) async throws {
@@ -469,7 +478,10 @@ final class DailyLabelingViewModel14562: ObservableObject {
         let submittedItemKey = item.itemKey
         let outgoingNote: String = {
             if let noteOverride {
-                return noteOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+                return DailyLabelFixReasons14562.truncateToMaxScalars(
+                    noteOverride.trimmingCharacters(in: .whitespacesAndNewlines),
+                    maxScalars: DailyLabelFixReasons14562.maxNoteLength
+                )
             }
             if choice.value.lowercased() == "fix" {
                 return DailyLabelFixReasons14562.formatFixReasonNote(
@@ -478,7 +490,10 @@ final class DailyLabelingViewModel14562: ObservableObject {
                     optionalText: noteText
                 )
             }
-            return noteText.trimmingCharacters(in: .whitespacesAndNewlines)
+            return DailyLabelFixReasons14562.truncateToMaxScalars(
+                noteText.trimmingCharacters(in: .whitespacesAndNewlines),
+                maxScalars: DailyLabelFixReasons14562.maxNoteLength
+            )
         }()
         let req = UnifiedLabelAnswerRequest14562(
             batchId: submittedBatchId,
@@ -855,7 +870,7 @@ private struct DailyLabelingSession: View {
         }
         .refreshable {
             guard authManager.isListedLabeler else { return }
-            await vm.load()
+            await loadInbox()
         }
         .onChange(of: vm.detail?.batchId) { _, _ in
             manualIntroOverride = nil
@@ -874,15 +889,15 @@ private struct DailyLabelingSession: View {
         .task(id: authManager.isListedLabeler) {
             guard authManager.isListedLabeler else { return }
             if vm.detail == nil {
-                await vm.load(preferredBatchId: initialBatchId)
+                await loadInbox(preferredBatchId: initialBatchId)
             } else {
-                await vm.reloadIfPacificDayChanged()
+                await vm.reloadIfPacificDayChanged(searchesLeft: linkedSearchCount)
             }
         }
         .onChange(of: scenePhase) { _, phase in
             vm.setActive(phase == .active && !showingProgress && !showingSearches && !showingIntro)
             if phase == .active, authManager.isListedLabeler {
-                Task { await vm.reloadIfPacificDayChanged() }
+                Task { await vm.reloadIfPacificDayChanged(searchesLeft: linkedSearchCount) }
                 if reminderPermissionNotGranted || awaitingReminderSettingsReturn {
                     let userId = authManager.user?.id
                     let remaining = labelingStore.remainingDailyCount
@@ -953,7 +968,9 @@ private struct DailyLabelingSession: View {
         }
 
         if !vm.isLocalInbox && reminderPermissionNotGranted { reminderOptInCard }
-        if !vm.batches.isEmpty || showsSearches { reviewRows }
+        if !vm.batches.isEmpty || inboxCountsReady || (showsSearches && (ownerSearch.batch != nil || ownerSearch.needsRefresh)) {
+            reviewRows
+        }
 
         if let dailyNotice = vm.dailyStatusMessage, !dailyNotice.isEmpty {
             bannerBox(text: dailyNotice, icon: "clock.badge.exclamationmark", tint: .orange)
@@ -970,6 +987,21 @@ private struct DailyLabelingSession: View {
 
     private var showsSearches: Bool {
         allowsProgress && !vm.isLocalInbox && authManager.accessLevel == "owner" && authManager.user?.id != nil
+    }
+
+    private var inboxCountsReady: Bool {
+        vm.hasInboxCounts(searches: showsSearches ? ownerSearch : nil)
+    }
+
+    private var linkedSearchCount: Int? {
+        guard showsSearches, !ownerSearch.needsRefresh else { return nil }
+        return ownerSearch.inboxCount
+    }
+
+    private func loadInbox(preferredBatchId: String? = nil) async {
+        if showsSearches { await ownerSearch.load(owner: true) }
+        guard !Task.isCancelled, authManager.isListedLabeler else { return }
+        await vm.load(preferredBatchId: preferredBatchId, searchesLeft: linkedSearchCount)
     }
 
     private var nextSearchCount: Int? {
@@ -999,7 +1031,8 @@ private struct DailyLabelingSession: View {
     private var reviewRows: some View {
         LabelInboxRows(batches: vm.batches, selectedId: vm.selectedBatchId,
                        searchesLeft: showsSearches ? ownerSearch.inboxCount : nil,
-                       searchesHeld: showsSearches ? ownerSearch.held : 0, open: openSet) {
+                       searchesHeld: showsSearches ? ownerSearch.held : 0,
+                       searchSlot: vm.searchSlot, countsReady: inboxCountsReady, open: openSet) {
             if showsSearches {
                 let next = vm.batches.first { $0.batchId == vm.selectedBatchId && $0.remainingCount > 0 }
                     ?? vm.batches.first { $0.remainingCount > 0 }
@@ -1034,7 +1067,7 @@ private struct DailyLabelingSession: View {
                 .id(DailyLabelingViewModel14562.feedbackAnchor)
         }
 
-        if vm.isLoading && vm.detail == nil {
+        if vm.detail == nil && (vm.isLoading || (vm.loadedDayPT == nil && vm.errorMessage == nil)) {
             ProgressView("Loading today's cards...")
                 .frame(maxWidth: .infinity, minHeight: 160)
         } else if let detail = vm.detail {
@@ -1044,7 +1077,7 @@ private struct DailyLabelingSession: View {
             } else {
                 reviewContent(detail: detail)
             }
-        } else {
+        } else if inboxCountsReady && (linkedSearchCount ?? 0) == 0 {
             VStack(alignment: .leading, spacing: 8) {
                 Text("No labeling set ready right now")
                     .font(.headline)
@@ -1313,8 +1346,11 @@ private struct DailyLabelingSession: View {
             .padding(12)
             .disabled(vm.isSubmitting)
             .onChange(of: vm.fixNoteText) { _, newValue in
-                if newValue.count > DailyLabelFixReasons14562.maxFixNoteInputLength {
-                    vm.fixNoteText = String(newValue.prefix(DailyLabelFixReasons14562.maxFixNoteInputLength))
+                if newValue.unicodeScalars.count > DailyLabelFixReasons14562.maxFixNoteInputLength {
+                    vm.fixNoteText = DailyLabelFixReasons14562.truncateToMaxScalars(
+                        newValue,
+                        maxScalars: DailyLabelFixReasons14562.maxFixNoteInputLength
+                    )
                 }
             }
             .onSubmit {
@@ -1391,7 +1427,6 @@ private struct DailyLabelingSession: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .stroke(Color.orange.opacity(colorScheme == .dark ? 0.55 : 0.35), lineWidth: 1)
         )
-        .accessibilityIdentifier("daily-labeling-fix-panel-14562")
     }
 
     private func fixReasonButton(
@@ -1682,8 +1717,11 @@ private struct DailyLabelingSession: View {
                             .font(.subheadline)
                             .padding(12)
                             .onChange(of: vm.noteText) { _, newValue in
-                                if newValue.count > DailyLabelFixReasons14562.maxOptionalNoteInputLength {
-                                    vm.noteText = String(newValue.prefix(DailyLabelFixReasons14562.maxOptionalNoteInputLength))
+                                if newValue.unicodeScalars.count > DailyLabelFixReasons14562.maxOptionalNoteInputLength {
+                                    vm.noteText = DailyLabelFixReasons14562.truncateToMaxScalars(
+                                        newValue,
+                                        maxScalars: DailyLabelFixReasons14562.maxOptionalNoteInputLength
+                                    )
                                 }
                             }
                             .background(

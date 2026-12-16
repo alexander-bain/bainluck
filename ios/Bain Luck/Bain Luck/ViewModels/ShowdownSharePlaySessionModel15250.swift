@@ -654,7 +654,7 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
         )
 
         let indices = ShowdownRules14919.dealRound(
-            bankIds: bank.map(\.id),
+            cards: bank,
             seenIds: seenIds,
             random: randomSource
         )

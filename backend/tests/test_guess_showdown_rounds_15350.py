@@ -536,4 +536,101 @@ def test_showdown_routes_mounted_at_api_guess_showdown_15350():
         "/api/guess/showdown/rounds/{round_code}",
         "/api/guess/showdown/rounds/{round_code}/entries",
         "/api/guess/showdown/rounds/{round_code}/rematch",
+        "/api/guess/showdown/admin/finished-rounds",
     } <= paths
+
+
+def test_call378_item8_finished_rounds_stats_readonly_and_zero_pii(monkeypatch):
+    """Call 378 #8: read-only finished rounds endpoint returns seat/win/miss stats with zero PII."""
+    import json
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI, HTTPException
+    from fastapi.testclient import TestClient
+
+    from app.routes import admin_utils, guess_showdown
+    from app.services import get_db
+
+    fake_app = FastAPI()
+    fake_app.include_router(guess_showdown.router)
+
+    cards = [{"prompt": "Secret Owls win?", "answer": 50} for _ in range(10)]
+    luck_guesses = [50, 50, 50, 70, 70, 70, 70, 70, 70, 70]
+    rnd = SimpleNamespace(
+        id=77,
+        round_code="SECRET99",
+        cards_json=cards,
+        luck_guesses=luck_guesses,
+    )
+    seat1 = SimpleNamespace(
+        round_id=77,
+        seat_number=1,
+        nickname="Maya Lin",
+        hidden_at=None,
+        # Misses: [10, 10, 10, 5, 5, 5, 5, 5, 2, 2]
+        guesses_json=[40, 40, 40, 45, 45, 45, 45, 45, 48, 48],
+    )
+    seat2 = SimpleNamespace(
+        round_id=77,
+        seat_number=2,
+        nickname="Jordan Rivera",
+        hidden_at=None,
+        # Misses: [15, 15, 15, 10, 10, 10, 10, 10, 2, 2] (ties seat 1 on cards 9-10)
+        guesses_json=[35, 35, 35, 40, 40, 40, 40, 40, 52, 52],
+    )
+    seat3_unfinished = SimpleNamespace(
+        round_id=77,
+        seat_number=3,
+        nickname="Sam Unfinished",
+        hidden_at=None,
+        guesses_json=[],
+    )
+
+    class _FakeDB:
+        def __init__(self):
+            self.calls = 0
+
+        async def execute(self, *_args, **_kwargs):
+            self.calls += 1
+            rows = [rnd] if self.calls == 1 else [seat1, seat2, seat3_unfinished]
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: rows))
+
+    async def _override_db():
+        yield _FakeDB()
+
+    fake_app.dependency_overrides[get_db] = _override_db
+    client = TestClient(fake_app)
+
+    def _reject(*_a, **_kw):
+        raise HTTPException(status_code=403, detail="Admin secret required")
+
+    monkeypatch.setattr(admin_utils, "_check_admin_secret", _reject)
+    assert client.get("/api/guess/showdown/admin/finished-rounds").status_code == 403
+
+    seen_allow_ro = []
+
+    def _allow_ro(*_a, allow_readonly=False, **_kw):
+        seen_allow_ro.append(allow_readonly)
+        return True
+
+    monkeypatch.setattr(admin_utils, "_check_admin_secret", _allow_ro)
+    res = client.get("/api/guess/showdown/admin/finished-rounds")
+    assert res.status_code == 200, res.text
+    assert seen_allow_ro == [True]
+    raw = json.dumps(res.json())
+    assert "Maya Lin" not in raw
+    assert "Jordan Rivera" not in raw
+    assert "Sam Unfinished" not in raw
+    assert "SECRET99" not in raw
+    assert "Secret Owls win?" not in raw
+    row = res.json()["rounds"][0]
+    assert row["seats_joined"] == 3
+    assert row["seats_count"] == 2
+    assert row["pure_luck_seat"] == "pure_luck"
+    assert row["cards_won_per_seat"] == {"pure_luck": 3, "1": 7, "2": 2}
+    assert row["misses"] == {
+        "pure_luck": [0, 0, 0, 20, 20, 20, 20, 20, 20, 20],
+        "1": [10, 10, 10, 5, 5, 5, 5, 5, 2, 2],
+        "2": [15, 15, 15, 10, 10, 10, 10, 10, 2, 2],
+    }
+    assert row["miss_per_card"] == {"pure_luck": 14.0, "1": 5.9, "2": 9.9}

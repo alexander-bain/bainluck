@@ -88,6 +88,18 @@
         "/api/admin/bug-reports/{report_id}"
       ],
       "description": "Read-only single app bug report: words, screenshot, app_state; zero writes (820: A)."
+    },
+    {
+      "name": "ranking_label_answers_export",
+      "path": "/api/admin/ranking/label/answers-export",
+      "templates": [],
+      "description": "Owner-only read-only export of unified labeling answers with item keys and game-card metadata (Call 379 #5, #14562, 823: A)."
+    },
+    {
+      "name": "guess_showdown_finished_rounds",
+      "path": "/api/guess/showdown/admin/finished-rounds",
+      "templates": [],
+      "description": "Read-only finished Showdown link rounds stats without names, round codes, or card words (Call 378 #8, 823: A)."
     }
   ]
 }

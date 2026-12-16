@@ -262,7 +262,7 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
         ...names.map((name) => ({ name, misses: [], isLuck: false })),
         { name: PURE_LUCK, misses: [], isLuck: true },
       ];
-      const dealt = dealRound(bankIds, seen).map((i) => playableBank[i]);
+      const dealt = dealRound(playableBank, seen).map((i) => playableBank[i]);
       const drawnLuck = drawPureLuckRound(SHOWDOWN_CARDS);
       setServerRound(null);
       setFinalServerRound(null);
@@ -294,7 +294,7 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
       trackGuessShowdownStart({ player_count: typed.length });
       if (typeof window !== "undefined") window.scrollTo(0, 0);
     },
-    [bankIds, freshAnswers, names, playableBank, readLabel, rememberShownCard, seen, served, typed.length],
+    [freshAnswers, names, playableBank, readLabel, rememberShownCard, seen, served, typed.length],
   );
 
   const start = useCallback(() => {
