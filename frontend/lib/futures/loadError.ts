@@ -38,6 +38,9 @@ export function resolveFuturesLoadError(
   const normalizedTitle = failure.title.trim().toLowerCase();
   const normalizedMessage = failure.message.trim().toLowerCase();
   const isDuplicate = normalizedMessage === normalizedTitle;
+  const claimsAbsenceOnRetryable =
+    failure.retryable &&
+    /\b(not found|no longer listed|does not exist|was removed)\b/i.test(failure.message);
   const fallbackMessage = !failure.retryable
     ? DEFAULT_EMPTY_MESSAGE
     : marketError?.status === 429
@@ -46,7 +49,7 @@ export function resolveFuturesLoadError(
 
   return {
     title: failure.title,
-    message: isDuplicate ? fallbackMessage : failure.message,
+    message: isDuplicate || claimsAbsenceOnRetryable ? fallbackMessage : failure.message,
     retryable: failure.retryable,
     tone: failure.tone,
   };
