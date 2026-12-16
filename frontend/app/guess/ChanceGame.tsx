@@ -1429,78 +1429,15 @@ function RatingDeliveryStatus({ day }: { day: string }) {
   );
 }
 
-interface BoardErrorState {
-  title: string;
-  message: string;
-  canRetry: boolean;
-  showDailyLink: boolean;
-}
-
-function toInitialBoardError(raw: string | null): BoardErrorState | null {
-  if (!raw) return null;
-  return {
-    title: "Could not load the group board.",
-    message: raw,
-    canRetry: true,
-    showDailyLink: true,
-  };
-}
-
-function describeGroupBoardError(err: unknown): BoardErrorState {
-  if (err instanceof GuessApiError && err.status === 404) {
-    return {
-      title: "Group not found.",
-      message: "That group link could not be found. Play today's cards to start a fresh group board.",
-      canRetry: false,
-      showDailyLink: true,
-    };
-  }
-  if (err instanceof GuessApiError && err.status === 410) {
-    return {
-      title: "Group expired.",
-      message: "That group link has expired. Play today's cards to start a fresh group board.",
-      canRetry: false,
-      showDailyLink: true,
-    };
-  }
-  if (err instanceof GuessApiError && err.status === 429) {
-    return {
-      title: "Too many requests.",
-      message: "Too many requests from here right now. Wait a moment and try again.",
-      canRetry: true,
-      showDailyLink: true,
-    };
-  }
-  return {
-    title: "Could not load the group board.",
-    message: readerSafeBoardError(err, "Could not load the group board right now."),
-    canRetry: true,
-    showDailyLink: true,
-  };
-}
-
-function BoardErrorBanner({ error, canRetry, onRetry }: { error: BoardErrorState; canRetry: boolean; onRetry: () => void }) {
+function BoardErrorBanner({ message, canRetry, onRetry }: { message: string; canRetry: boolean; onRetry: () => void }) {
   return (
     <div className={PANEL} data-testid="board-error" role="alert">
-      <div className="text-sm font-black text-text-primary" data-testid="board-error-title">{error.title}</div>
-      <p className="mt-1 text-sm text-text-secondary">{error.message}</p>
-      {(canRetry || error.showDailyLink) && (
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          {canRetry && (
-            <button type="button" className={QUIET} onClick={onRetry} data-testid="board-retry">
-              Try again
-            </button>
-          )}
-          {error.showDailyLink && (
-            <a
-              href="/guess?from=start"
-              className={`inline-flex items-center justify-center ${QUIET}`}
-              data-testid="board-error-daily-link"
-            >
-              Play today&apos;s cards
-            </a>
-          )}
-        </div>
+      <div className="text-sm font-black text-text-primary">Could not load the group board.</div>
+      <p className="mt-1 text-sm text-text-secondary">{message}</p>
+      {canRetry && (
+        <button type="button" className={`${QUIET} mt-3`} onClick={onRetry} data-testid="board-retry">
+          Try again
+        </button>
       )}
     </div>
   );
@@ -1706,34 +1643,9 @@ function PublicBoardPanel({
       )}
 
       {readyBoard && readyBoard.entries.length === 0 && !readyBoard.pure_luck && (
-        <div className="space-y-2.5" data-testid="public-board-empty">
-          <p className="text-sm text-text-secondary">
-            No finished games saved on {dayPossessive} public board yet.
-          </p>
-          {(onSendChallenge || isToday) && (
-            <div className="flex flex-wrap items-center gap-2">
-              {onSendChallenge && (
-                <button
-                  type="button"
-                  className={QUIET}
-                  onClick={onSendChallenge}
-                  data-testid="public-board-empty-challenge"
-                >
-                  {challengeCopied ? "Link copied" : "Send to a friend"}
-                </button>
-              )}
-              {isToday && (
-                <a
-                  href="/guess/rodeo"
-                  className={`inline-flex items-center justify-center ${QUIET}`}
-                  data-testid="public-board-empty-rodeo"
-                >
-                  Play the Rodeo
-                </a>
-              )}
-            </div>
-          )}
-        </div>
+        <p className="text-sm text-text-secondary" data-testid="public-board-empty">
+          No finished games saved on {dayPossessive} public board yet.
+        </p>
       )}
 
       {readyBoard && isSoloBoard ? (
@@ -2209,7 +2121,7 @@ export default function ChanceGame({
   const [storedEntries, setStoredEntries] = useState<PlayerEntry[]>([]);
   const [savedEntryIds, setSavedEntryIds] = useState<Record<string, number>>({});
   const [boardLoading, setBoardLoading] = useState<boolean>(Boolean(initialGroupCode && !isLegacyPack));
-  const [boardError, setBoardError] = useState<BoardErrorState | null>(() => toInitialBoardError(initialGroupError));
+  const [boardError, setBoardError] = useState<string | null>(initialGroupError);
   const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "conflict" | "error">("idle");
   const [saveError, setSaveError] = useState<string | null>(null);
   const [conflictName, setConflictName] = useState("");
@@ -2716,7 +2628,7 @@ export default function ChanceGame({
         setStoredEntries(resp.entries.map((entry) => groupEntryToPlayerEntry(pack, entry)));
         recordSavedEntryIds(resp.entries);
       } catch (err) {
-        setBoardError(describeGroupBoardError(err));
+        setBoardError(readerSafeBoardError(err, "Could not load the group board right now."));
       } finally {
         setBoardLoading(false);
       }
@@ -4781,8 +4693,8 @@ export default function ChanceGame({
 
           {boardError && (
             <BoardErrorBanner
-              error={boardError}
-              canRetry={Boolean(groupCode) && boardError.canRetry}
+              message={boardError}
+              canRetry={Boolean(groupCode)}
               onRetry={() => {
                 if (groupCode) void loadBoard(groupCode);
               }}
@@ -5142,8 +5054,8 @@ export default function ChanceGame({
         <div className="mx-auto max-w-md space-y-2">
           {boardError && (
             <BoardErrorBanner
-              error={boardError}
-              canRetry={Boolean(groupCode) && boardError.canRetry}
+              message={boardError}
+              canRetry={Boolean(groupCode)}
               onRetry={() => {
                 if (groupCode) void loadBoard(groupCode);
               }}
@@ -5277,8 +5189,8 @@ export default function ChanceGame({
         <div className="mx-auto max-w-md space-y-2">
           {boardError && (
             <BoardErrorBanner
-              error={boardError}
-              canRetry={Boolean(groupCode) && boardError.canRetry}
+              message={boardError}
+              canRetry={Boolean(groupCode)}
               onRetry={() => {
                 if (groupCode) void loadBoard(groupCode);
               }}
@@ -5426,8 +5338,8 @@ export default function ChanceGame({
           <Header pack={pack} right="" />
           {boardError && (
             <BoardErrorBanner
-              error={boardError}
-              canRetry={Boolean(groupCode) && boardError.canRetry}
+              message={boardError}
+              canRetry={Boolean(groupCode)}
               onRetry={() => {
                 if (groupCode) void loadBoard(groupCode);
               }}
@@ -5758,8 +5670,8 @@ export default function ChanceGame({
         />
         {boardError && (
           <BoardErrorBanner
-            error={boardError}
-            canRetry={Boolean(groupCode) && boardError.canRetry}
+            message={boardError}
+            canRetry={Boolean(groupCode)}
             onRetry={() => {
               if (groupCode) void loadBoard(groupCode);
             }}
