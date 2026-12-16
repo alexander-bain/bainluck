@@ -410,6 +410,34 @@ def test_repair_bounds_candidate_orders_on_dense_200_search_500_card_deck() -> N
     assert _repeat_score(out, min_distance=13)[0] == 0
 
 
+@pytest.mark.parametrize("hash_seed", ["0", "6"])
+def test_dense_60_card_deck_deterministic_under_hash_seeds(hash_seed: str) -> None:
+    """Reviewer ask (#16004): result must not depend on PYTHONHASHSEED and must leave 0 back-to-back pairs."""
+    import os
+    import subprocess
+    import sys
+
+    env = dict(os.environ, PYTHONHASHSEED=hash_seed)
+    code = (
+        "import random; from app.utils.search_eval_batch import space_search_eval_items, _repeat_score; "
+        "rng = random.Random(16004); "
+        "hot = [f'future:hot-{i}' for i in range(5)]; "
+        "pool = [f'future:card-{i}' for i in range(55)]; "
+        "raw = []; "
+        "\nfor idx in range(1, 201):\n"
+        "    k = rng.randint(1, 6)\n"
+        "    chosen = [rng.choice(hot)] if rng.random() < 0.65 else []\n"
+        "    while len(chosen) < k:\n"
+        "        c = rng.choice(pool if rng.random() < 0.7 else hot)\n"
+        "        if c not in chosen: chosen.append(c)\n"
+        "    raw.append({'item_key': str(idx), 'cards': [{'card_id': c} for c in chosen]})\n"
+        "out = space_search_eval_items(raw, min_distance=13, keep_first_fixed=True); "
+        "assert _repeat_score(out, min_distance=13)[0] == 0"
+    )
+    res = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=False)
+    assert res.returncode == 0, f"PYTHONHASHSEED={hash_seed} failed: {res.stderr}"
+
+
 def test_dense_60_card_multi_card_deck_never_produces_back_to_back_pair() -> None:
     """Reviewer ask (#16004): 200 searches over 60 cards (up to 6 per search, a few very common) -> 0 back-to-back."""
     import random
@@ -461,3 +489,31 @@ def test_repair_bounds_candidate_orders_on_dense_200_search_500_card_deck() -> N
 
     out = space_search_eval_items(raw, min_distance=13, keep_first_fixed=True)
     assert _repeat_score(out, min_distance=13)[0] == 0
+
+
+@pytest.mark.parametrize("hash_seed", ["0", "6"])
+def test_dense_60_card_deck_deterministic_under_hash_seeds(hash_seed: str) -> None:
+    """Reviewer ask (#16004): result must not depend on PYTHONHASHSEED and must leave 0 back-to-back pairs."""
+    import os
+    import subprocess
+    import sys
+
+    env = dict(os.environ, PYTHONHASHSEED=hash_seed)
+    code = (
+        "import random; from app.utils.search_eval_batch import space_search_eval_items, _repeat_score; "
+        "rng = random.Random(16004); "
+        "hot = [f'future:hot-{i}' for i in range(5)]; "
+        "pool = [f'future:card-{i}' for i in range(55)]; "
+        "raw = []; "
+        "\nfor idx in range(1, 201):\n"
+        "    k = rng.randint(1, 6)\n"
+        "    chosen = [rng.choice(hot)] if rng.random() < 0.65 else []\n"
+        "    while len(chosen) < k:\n"
+        "        c = rng.choice(pool if rng.random() < 0.7 else hot)\n"
+        "        if c not in chosen: chosen.append(c)\n"
+        "    raw.append({'item_key': str(idx), 'cards': [{'card_id': c} for c in chosen]})\n"
+        "out = space_search_eval_items(raw, min_distance=13, keep_first_fixed=True); "
+        "assert _repeat_score(out, min_distance=13)[0] == 0"
+    )
+    res = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=False)
+    assert res.returncode == 0, f"PYTHONHASHSEED={hash_seed} failed: {res.stderr}"
