@@ -682,4 +682,192 @@ describe("Call 371 items 3-4 & Call 373 items 1, 3: guide, 2x2 server choices, o
     });
     host.remove();
   });
+
+  it("uses eligible batch total on finish and reopened summary when raw summary deck is larger", async () => {
+    const jsonResponse = (data: unknown) =>
+      ({ ok: true, status: 200, json: async () => data }) as Response;
+    mockAuthState = {
+      secret: "tok-maya",
+      mode: "account",
+      email: "maya@example.com",
+      displayName: "Maya",
+      accessLevel: "labeler",
+      clearSecret: jest.fn(),
+    };
+    const fiveChoices = [
+      { value: "great", label: "Great", hint: "One of the best. A card you would show a friend." },
+      { value: "keep", label: "Keep", hint: "Good as it is." },
+      { value: "fix", label: "Fix", hint: "Needs a wording or detail fix." },
+      { value: "dull", label: "Dull", hint: "Nothing wrong with it, but not interesting." },
+      { value: "drop", label: "Drop", hint: "Wrong or broken. Not worth fixing." },
+    ];
+    localStorage.setItem(
+      "bainluck_unified_label_guide_seen",
+      JSON.stringify({ "game_cards_triage::maya": true }),
+    );
+    let reopenCompleted = false;
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/admin/ranking/label/batches")) {
+        return jsonResponse({
+          grader: "Maya",
+          batches: [
+            {
+              batch_id: "game_cards_triage",
+              surface: "label_triage",
+              question_kind: "keep_fix_drop",
+              title: "Game Cards",
+              short_label: "Game cards",
+              intro: "Review each card.",
+              example_count: 0,
+              total_items: 199,
+              completed_count: reopenCompleted ? 199 : 198,
+            },
+          ],
+        });
+      }
+      if (url.includes("/api/admin/ranking/label/batch/game_cards_triage")) {
+        return jsonResponse({
+          batch_id: "game_cards_triage",
+          surface: "label_triage",
+          question_kind: "keep_fix_drop",
+          title: "Game Cards",
+          short_label: "Game cards",
+          intro: "Review each card.",
+          instructions: [],
+          choices: fiveChoices,
+          examples: [],
+          total_items: 199,
+          already_completed: reopenCompleted ? 199 : 198,
+          items: reopenCompleted
+            ? []
+            : [
+                {
+                  item_key: "triage:last-eligible",
+                  position: 200,
+                  kind: "keep_fix_drop",
+                  prompt: "Great, keep, fix, dull, or drop this card?",
+                  card: {
+                    title: "Stags win Spring Invitational",
+                    headline: "Stags clinch title",
+                    category: "Basketball",
+                    date_line: "As it looked Mar 2, 2025",
+                    layout: "binary",
+                    preview_rows: [
+                      { label: "Yes", percent: 58 },
+                      { label: "No", percent: 42 },
+                    ],
+                    outcomes: ["Yes", "No"],
+                    what_to_check: ["Check card clarity."],
+                  },
+                },
+              ],
+        });
+      }
+      if (url.includes("/api/admin/ranking/label/answers")) {
+        reopenCompleted = true;
+        return jsonResponse({
+          status: "ok",
+          batch_id: "game_cards_triage",
+          surface: "label_triage",
+          item_key: "triage:last-eligible",
+          position: 200,
+          answer: "keep",
+          grader: "Maya",
+          expert: false,
+        });
+      }
+      if (url.includes("/api/admin/ranking/label/summary")) {
+        return jsonResponse({
+          batch_id: "game_cards_triage",
+          surface: "label_triage",
+          question_kind: "keep_fix_drop",
+          title: "Game Cards",
+          total_items: 200,
+          grader: "Maya",
+          grader_expert: false,
+          grader_pool: "helper_separate",
+          done_count: 199,
+          peer_overlap_items: 0,
+          peer_matched_items: 0,
+          peer_agreement_rate: null,
+          other_labeler_count: 0,
+          check_performance: {
+            planted_seen: 0,
+            planted_caught: 0,
+            catch_rate: null,
+            known_clean_seen: 0,
+            false_alarms: 0,
+            false_alarm_rate: null,
+            known_total: 0,
+            known_exact_matches: 0,
+            known_accuracy: null,
+          },
+          helper_rows_kept_apart: true,
+          expert_labeler_count: 0,
+          helper_labeler_count: 1,
+        });
+      }
+      return jsonResponse({});
+    }) as jest.Mock;
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(React.createElement(UnifiedLabelPage));
+    });
+    await flushEffects();
+
+    const resumeBtn = Array.from(host.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Continue"),
+    );
+    await act(async () => {
+      resumeBtn?.click();
+    });
+    await flushEffects();
+
+    const contBtn = Array.from(host.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Continue"),
+    );
+    if (contBtn) {
+      await act(async () => {
+        contBtn.click();
+      });
+      await flushEffects();
+    }
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "2" }));
+    });
+    await flushEffects();
+
+    expect(host.textContent).toContain("199 of 199 cards finished, Maya.");
+    expect(host.textContent).not.toContain("199 of 200");
+
+    const backBtn = Array.from(host.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Back to Labeling"),
+    );
+    await act(async () => {
+      backBtn?.click();
+    });
+    await flushEffects();
+
+    const summaryBtn = Array.from(host.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("View summary"),
+    );
+    expect(summaryBtn).toBeDefined();
+    await act(async () => {
+      summaryBtn?.click();
+    });
+    await flushEffects();
+
+    expect(host.textContent).toContain("199 of 199 cards finished, Maya.");
+    expect(host.textContent).not.toContain("199 of 200");
+
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+  });
 });
