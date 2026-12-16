@@ -1553,10 +1553,15 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         b.batch_id !== finishedBatchId &&
         b.total_items > b.completed_count,
     ) ?? null;
-  const usedForText =
+  const wording = inInbox && (batchDetail?.title ?? selectedBatchMeta?.title) === "Search wording";
+  const purpose =
     (summary?.used_for || batchDetail?.used_for || selectedBatchMeta?.used_for || "").trim() ||
     purposeFor(batchDetail?.question_kind ?? selectedBatchMeta?.question_kind, selectedBatchMeta?.short_label) +
       " What this set is used for is not listed yet.";
+  const usedForText = wording && !summary?.answered_count
+    ? "This set tests how people ask for a market." +
+      (summary?.answered_count === 0 ? " No wording was submitted." : "")
+    : purpose;
   const searchesNext = !nextWaitingBatch && secret ? searchRemaining ?? 0 : 0;
 
   return (
@@ -1666,7 +1671,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           data-testid="label-summary-saved"
           className="mt-3 text-xs leading-relaxed text-text-secondary-strong"
         >
-          Saved.
+          {wording && summary?.answered_count === 0 ? "Skips saved." : "Saved."}
         </p>
 
         <div className="mt-5 space-y-2.5">
