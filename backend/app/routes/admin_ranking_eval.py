@@ -1788,7 +1788,8 @@ async def post_pair_pick(
             pair_card["served"] = served_cards
             pair_card["candidate"] = candidate_cards
         except HTTPException:
-            pass
+            # Explicit-pair unit tests may omit a stored slate snapshot; keep the explicit keys.
+            pair_card.setdefault("served", [])
     # The first saved pick stands: a pick made again after grading that morning's
     # deck is no longer blind.
     earlier = (await db.execute(
