@@ -14,6 +14,7 @@ changes:
 
 from __future__ import annotations
 
+import re
 from datetime import date, datetime, timezone
 from typing import Any, Mapping, Sequence
 
@@ -25,6 +26,7 @@ from app.models.models import FuturesOutcome, GuessDailyEdition, GuessRodeoCard
 from app.utils.daily_label_set import is_placeholder_card_text, item_lacks_card_words
 from app.utils.graded_card import rendered_percent as site_rendered_percent
 from app.utils.guess_daily import PT_TZ, _is_draft_edition
+from app.utils.guess_rodeo_bank import rodeo_card_item_key
 from app.utils.owner_card_ratings import is_owner_rated_statement
 from app.utils.outside_test_set import KEEP_FIX_DROP_CHOICES, KEEP_FIX_DROP_INSTRUCTIONS
 
@@ -79,6 +81,40 @@ def _clamp_item_key(raw: str) -> str:
     return raw[:120]
 
 
+_RODEO_ITEM_KEY_RE = re.compile(r"^rodeo:srv-(\d+)(?::v(\d+))?$")
+
+
+def parse_rodeo_item_key(raw: str) -> tuple[int, int | None] | None:
+    """Parse ``(card_id, version_suffix)`` from a Rodeo label key, or ``None``."""
+    match = _RODEO_ITEM_KEY_RE.match(str(raw or "").strip())
+    if match is None:
+        return None
+    card_id = int(match.group(1))
+    ver = int(match.group(2)) if match.group(2) is not None else None
+    return card_id, ver
+
+
+class _CanonicalGradeRow:
+    """Read-only proxy overriding ``item_key`` without mutating a tracked ORM row."""
+
+    __slots__ = ("_row", "item_key")
+
+    def __init__(self, row: Any, *, item_key: str) -> None:
+        self._row = row
+        self.item_key = item_key
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._row, name)
+
+
+def _as_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
 def _card_render_fields(prompt_text: str, sub_text: str) -> tuple[str | None, str]:
     """Place prompt prominently as bold headline when sub is non-empty, or as title alone."""
     clean_prompt = prompt_text.strip()
@@ -105,7 +141,7 @@ def _game_card_triage_item(
     item: dict[str, Any] = {
         "item_key": _clamp_item_key(item_key),
         "kind": GAME_CARDS_QUESTION_KIND,
-        "prompt": "Keep, fix, or drop this game card?",
+        "prompt": "Keep, fix, dull, or drop this game card?",
         "card": {
             "title": title,
             "headline": headline,
@@ -425,10 +461,85 @@ async def load_excluded_game_card_item_keys(db: AsyncSession) -> set[str]:
             return set()
         raise
     return {
-        _clamp_item_key(f"rodeo:srv-{int(row.id)}")
+        rodeo_card_item_key(int(row.id))
         for row in rows
         if is_excluded_rodeo_label_row(row)
     }
+
+
+async def filter_valid_game_card_grade_rows(
+    db: AsyncSession,
+    rows: Sequence[Any],
+) -> list[Any]:
+    """Keep valid grades by Rodeo card key version, with legacy bare-key fallback (#15824).
+
+    Rules:
+    - Current key (`rodeo:srv-<id>` at v1, `rodeo:srv-<id>:v<n>` at v>=2) ALWAYS counts.
+    - Any older explicit version (`:v<k>` != current version) NEVER counts.
+    - Bare `rodeo:srv-<id>` on `version >= 2` (pre-versioning answers) counts for
+      the current version ONLY when `graded_at >= updated_at`, mapped to `:v<n>`.
+    """
+    if not rows:
+        return []
+    parsed_rows = [
+        (grade_row, parse_rodeo_item_key(str(getattr(grade_row, "item_key", "") or "")))
+        for grade_row in rows
+    ]
+    card_ids = {parsed[0] for _row, parsed in parsed_rows if parsed is not None}
+    if not card_ids:
+        return list(rows)
+    try:
+        card_rows = (
+            await db.execute(
+                select(
+                    GuessRodeoCard.id,
+                    GuessRodeoCard.version,
+                    GuessRodeoCard.prompt,
+                    GuessRodeoCard.tags,
+                    GuessRodeoCard.updated_at,
+                ).where(GuessRodeoCard.id.in_(card_ids))
+            )
+        ).all()
+    except (OperationalError, DBAPIError) as err:
+        if _is_missing_table_error(err):
+            return list(rows)
+        raise
+
+    by_id: dict[int, tuple[bool, int, str, datetime | None]] = {}
+    for card in card_rows:
+        cid = int(card.id)
+        cur_ver = max(1, int(getattr(card, "version", 1) or 1))
+        by_id[cid] = (
+            is_excluded_rodeo_label_row(card),
+            cur_ver,
+            rodeo_card_item_key(cid, version=cur_ver),
+            _as_utc(getattr(card, "updated_at", None)),
+        )
+
+    valid_rows: list[Any] = []
+    for grade_row, parsed in parsed_rows:
+        if parsed is None:
+            valid_rows.append(grade_row)
+            continue
+        card_id, key_ver = parsed
+        info = by_id.get(card_id)
+        if info is None:
+            continue
+        excluded, cur_ver, cur_key, updated_at = info
+        if excluded:
+            continue
+        # Rule 2: answer stored under the row's current key always counts (no clock).
+        if (cur_ver <= 1 and key_ver is None) or (cur_ver >= 2 and key_ver == cur_ver):
+            valid_rows.append(grade_row)
+            continue
+        # Rule 4: legacy bare-key answer on version >= 2 counts iff graded_at >= updated_at.
+        if key_ver is None and cur_ver >= 2:
+            graded_at = _as_utc(getattr(grade_row, "graded_at", None))
+            if updated_at is not None and graded_at is not None and graded_at >= updated_at:
+                valid_rows.append(_CanonicalGradeRow(grade_row, item_key=cur_key))
+            continue
+        # Rule 3: answer under any other explicit version never counts.
+    return valid_rows
 
 
 def _items_from_rodeo_cards(
@@ -471,7 +582,6 @@ def _items_from_rodeo_cards(
             continue
 
         card_id = f"srv-{int(card.id)}"
-        status_word = "active" if card.active else "inactive"
         source_word = "stock" if card_source == _DAILY_STOCK_SOURCE else "machine candidate"
         pct = site_rendered_percent(float(current_prob)) if current_prob is not None else None
         preview_rows: list[dict[str, Any]] = [
@@ -480,17 +590,13 @@ def _items_from_rodeo_cards(
                 "percent": pct,
                 "display_value": None if pct is not None else "Live at serve",
             },
-            {
-                "label": "Card status",
-                "percent": None,
-                "display_value": f"{card.card_kind} · {status_word}",
-            },
         ]
         footer = f"Card {card_id} ({source_word})"
         clean_sub = "" if is_placeholder_card_text(card.sub) else str(card.sub or "")
 
+        card_version = max(1, int(getattr(card, "version", 1) or 1))
         item = _game_card_triage_item(
-            item_key=f"rodeo:{card_id}",
+            item_key=rodeo_card_item_key(int(card.id), version=card_version),
             category=f"Rodeo · {card.topic}",
             date_line=f"{card_id} · {source_word}",
             prompt_text=prompt,

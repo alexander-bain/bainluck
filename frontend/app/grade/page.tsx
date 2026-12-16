@@ -396,7 +396,7 @@ function Shell({ children, tally }: { children: React.ReactNode; tally?: string 
           </Link>
           {" · "}
           <Link href="/grade/containers" className="hover:underline">
-            Containers blind 20 (363: A) →
+            Collections blind 20 (363: A) →
           </Link>
           {" · "}
           <Link href="/grade/sets-v2" className="hover:underline">

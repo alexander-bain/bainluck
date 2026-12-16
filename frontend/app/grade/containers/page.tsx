@@ -245,7 +245,7 @@ function ContainersDeckSession() {
             <span>Seed {CONTAINERS_DECK.seed}</span>
           </div>
           <h1 className="mt-1.5 text-lg font-bold text-text-primary">
-            Containers blind 20 (363: A)
+            Collections blind 20 (363: A)
           </h1>
           <div className="mt-2 flex items-center justify-between text-xs font-semibold">
             <span className="text-accent-brand">

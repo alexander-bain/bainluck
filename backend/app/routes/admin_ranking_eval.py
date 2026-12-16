@@ -104,13 +104,14 @@ from app.utils.unified_labeling import (
 from app.utils.game_cards_label_batch import (
     BATCH_GAME_CARDS_TRIAGE,
     _is_missing_table_error,
-    load_excluded_game_card_item_keys,
+    filter_valid_game_card_grade_rows,
     load_game_cards_triage_spec,
 )
 from app.utils.rodeo_in_play_label_batch import (
     BATCH_RODEO_IN_PLAY,
     load_rodeo_in_play_spec,
 )
+from app.utils.label_inbox_order import inbox_list
 from app.utils.label_flagged_list import (
     build_daily_flagged_list,
     count_helper_resolved_flags,
@@ -4126,6 +4127,8 @@ async def list_unified_label_batches(
     secret: str = Query(None),
     db: AsyncSession = Depends(get_db),
     response: Response = None,
+    waiting_links: str = Query("", max_length=256),
+    finished_links: str = Query("", max_length=256),
 ) -> dict[str, Any]:
     """List the daily Discover card set (when captured) plus static 506: A sets (#11996, #14562)."""
     _check_admin_secret(secret, request=request, min_level="labeler")
@@ -4139,7 +4142,7 @@ async def list_unified_label_batches(
     # Rehearsals need only the assigned inbox. Never open unrelated decks.
     if cu_inbox is True and cu_label_search_local.catalog(request) is not None:
         option = await cu_inbox_service.option(db, request, allowed_categories)
-        return {"grader": clean_grader, "batches": [option] if option else []}
+        return {"grader": clean_grader, **inbox_list([option] if option else [], "labeler")}
 
     completed: dict[tuple[str, str], set[str]] = {}
     all_triage_pairs: list[tuple[str, str]] = []
@@ -4175,11 +4178,14 @@ async def list_unified_label_batches(
                 all_triage_pairs.append((slate_str, item_str))
                 all_triage_grade_rows.append(r)
 
-    excluded_game_keys: set[str] | None = None
     if (SURFACE_LABEL_TRIAGE, BATCH_GAME_CARDS_TRIAGE) in completed:
-        excluded_game_keys = await load_excluded_game_card_item_keys(db)
-        if excluded_game_keys:
-            completed[(SURFACE_LABEL_TRIAGE, BATCH_GAME_CARDS_TRIAGE)] -= excluded_game_keys
+        game_card_grade_rows = [
+            r for r in all_triage_grade_rows if str(r.slate_id) == BATCH_GAME_CARDS_TRIAGE
+        ]
+        valid_game_rows = await filter_valid_game_card_grade_rows(db, game_card_grade_rows)
+        completed[(SURFACE_LABEL_TRIAGE, BATCH_GAME_CARDS_TRIAGE)] = {
+            str(r.item_key) for r in valid_game_rows
+        }
 
     slate_cache: dict[str, dict[str, Any] | None] = {}
     owner_kept_cards = await _load_owner_kept_triage_cards(db, slate_cache=slate_cache)
@@ -4236,9 +4242,8 @@ async def list_unified_label_batches(
     )
 
     extra_specs: list[dict[str, Any]] = []
-    from app.routes.admin_utils import account_access_level
-
-    if account_access_level(request) == "owner":
+    access = account_access_level(request)
+    if access == "owner":
         rodeo_in_play_spec = await load_rodeo_in_play_spec(db)
         if rodeo_in_play_spec.get("real_items"):
             extra_specs.append(rodeo_in_play_spec)
@@ -4270,7 +4275,7 @@ async def list_unified_label_batches(
             )
         option = await cu_inbox_service.option(db, request, allowed_categories)
         if option:
-            batches.insert(int(daily_spec is not None), option)
+            batches.append(option)
 
     return {
         "grader": clean_grader or None,
@@ -4280,7 +4285,16 @@ async def list_unified_label_batches(
         "flagged_resolved_message": resolved_summary["banner_message"],
         "flagged_changes": resolved_summary.get("flagged_changes", []),
         "daily_status_message": STALE_SLATE_REFUSAL_MESSAGE if refused_stale else None,
-        "batches": batches,
+        **(
+            inbox_list(
+                batches,
+                access,
+                waiting_links=waiting_links,
+                finished_links=finished_links,
+            )
+            if cu_inbox is True
+            else {"batches": batches}
+        ),
     }
 
 
@@ -4342,9 +4356,7 @@ async def get_unified_label_batch(
             )
         ).scalars().all()
         if batch_id == BATCH_GAME_CARDS_TRIAGE and rows:
-            excluded_game_keys = await load_excluded_game_card_item_keys(db)
-            if excluded_game_keys:
-                rows = [r for r in rows if str(r.item_key or "") not in excluded_game_keys]
+            rows = await filter_valid_game_card_grade_rows(db, rows)
         first_decoded = first_grades(rows, item_kinds_by_key=item_kinds)
         completed_keys = {str(r.item_key) for r in rows}
         answered_map = {str(entry["item_key"]): str(entry["grade"]) for entry in first_decoded}
@@ -4575,9 +4587,7 @@ async def get_unified_label_summary(
         )
     ).scalars().all()
     if batch_id == BATCH_GAME_CARDS_TRIAGE and rows:
-        excluded_game_keys = await load_excluded_game_card_item_keys(db)
-        if excluded_game_keys:
-            rows = [r for r in rows if str(r.item_key or "") not in excluded_game_keys]
+        rows = await filter_valid_game_card_grade_rows(db, rows)
     check_keys = {
         str(chk.get("item_key") or "")
         for chk in (
@@ -5121,11 +5131,7 @@ async def get_unified_label_results(
     game_cards_spec = await _load_cached_game_cards_triage_spec(db)
     game_card_rows = [r for r in rows if str(r.slate_id or "") == BATCH_GAME_CARDS_TRIAGE]
     if game_card_rows:
-        excluded_game_keys = await load_excluded_game_card_item_keys(db)
-        if excluded_game_keys:
-            game_card_rows = [
-                r for r in game_card_rows if str(r.item_key or "") not in excluded_game_keys
-            ]
+        game_card_rows = await filter_valid_game_card_grade_rows(db, game_card_rows)
     if game_cards_spec.get("real_items") or game_card_rows:
         rows_by_batch[BATCH_GAME_CARDS_TRIAGE] = grades_for_label_scoring(
             game_card_rows, set(), item_kinds_by_key=None

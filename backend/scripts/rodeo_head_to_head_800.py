@@ -422,7 +422,7 @@ def _build_blind_batch_from_results(
                     "_outcome_id": oid,
                     "_topic": topic,
                     "kind": "keep_fix_drop",
-                    "prompt": "Keep, fix, or drop this game card?",
+                    "prompt": "Keep, fix, dull, or drop this game card?",
                     "card": {
                         "title": card_sub if card_sub else card_prompt,
                         "headline": card_prompt if card_sub else None,

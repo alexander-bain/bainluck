@@ -7,6 +7,7 @@ import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthPro
 import GameNuggetsDeckView from "@/components/admin/GameNuggetsDeckView";
 import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
 import { saveWithOneRetry } from "@/lib/ranking/gradeSession";
+import { isPlaceholderCardText } from "@/lib/ranking/noWordsRule";
 import { resolveWhoIsGrading } from "@/lib/ranking/whoIsGrading";
 import { handleGradeDeckReadError } from "@/lib/ranking/groupingGradeSession";
 import {
@@ -147,7 +148,7 @@ function GameNuggetsGradeSession() {
     grade: NuggetGrade,
   ) => {
     const activeGrader = grader || nameInput.trim();
-    if (!deck || !activeGrader || savingKey) return;
+    if (!deck || !activeGrader || savingKey || isPlaceholderCardText(nugget.claim)) return;
     const itemKey = nugget.item_key || `event:${game.event_id}:${nugget.id}`;
     const noteText = (notesByKey[itemKey] || "").trim();
     setSavingKey(itemKey);

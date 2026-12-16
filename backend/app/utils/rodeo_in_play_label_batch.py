@@ -22,6 +22,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.utils.daily_label_set import is_placeholder_card_text, item_lacks_card_words
 from app.utils.game_cards_label_batch import _game_card_triage_item
 from app.utils.guess_rodeo_bank import (
+    RODEO_MIN_LIVE_CARDS,
+    RODEO_MIN_PER_TOPIC,
     RodeoBankUnavailableError,
     load_served_rodeo_cards,
     rodeo_card_item_key,
@@ -33,18 +35,19 @@ RODEO_IN_PLAY_QUESTION_KIND = "keep_fix_drop"
 RODEO_IN_PLAY_BATCH_TITLE = "Rodeo cards in play"
 RODEO_IN_PLAY_BATCH_SHORT_LABEL = "Rodeo in play"
 RODEO_IN_PLAY_USED_FOR = (
-    "Your answers change what stays in Rodeo: Drop, Dull, and Fix take a card out of play, "
-    "and Keep leaves it in. Fix notes go to the card writer review."
+    "Your answers change what stays in Rodeo: Drop takes a card out of play, Dull and Fix "
+    "take a card out of play once Rodeo has enough cards without it, and Keep leaves it in. "
+    "Fix notes go to the card writer review."
 )
 RODEO_IN_PLAY_INTRO = (
     "Cards players can be dealt in Rodeo right now. Judge each card on its own: "
-    "Keep leaves it in play, and Fix, Dull, or Drop takes it out of play "
-    "(Fix notes go to the card writer review)."
+    "Keep leaves it in play, Drop takes it out of play, and Fix or Dull takes it out of "
+    "play once Rodeo has enough cards without it (Fix notes go to the card writer review)."
 )
 RODEO_IN_PLAY_INSTRUCTIONS: tuple[str, ...] = (
     "Keep: Good as it is; leaves the card in play.",
-    "Fix: Good subject, wrong words. Takes the card out of play; say what to change in the note for the card writer.",
-    "Dull: Accurate, not fun or surprising enough to play; takes it out of play.",
+    "Fix: Good subject, wrong words. Takes it out of play once Rodeo has enough cards without it; say what to change in the note for the card writer.",
+    "Dull: Accurate, not fun or surprising enough to play; takes it out of play once Rodeo has enough cards without it.",
     "Drop: Wrong, broken, or not worth fixing; takes it out of play.",
 )
 RODEO_IN_PLAY_CHOICES: tuple[dict[str, str], ...] = (
@@ -52,12 +55,12 @@ RODEO_IN_PLAY_CHOICES: tuple[dict[str, str], ...] = (
     {
         "value": "fix",
         "label": "Fix",
-        "hint": "Good subject, wrong words; takes it out of play and logs your note.",
+        "hint": "Good subject, wrong words; takes it out of play once Rodeo has enough cards without it and logs your note.",
     },
     {
         "value": "dull",
         "label": "Dull",
-        "hint": "Not fun or surprising enough; takes it out of play.",
+        "hint": "Not fun or surprising enough; takes it out of play once Rodeo has enough cards without it.",
     },
     {"value": "drop", "label": "Drop", "hint": "Not worth fixing; takes it out of play."},
 )
@@ -69,7 +72,36 @@ def _is_missing_table_error(exc: Exception) -> bool:
     return "no such table" in msg or "undefinedtable" in msg or "does not exist" in msg
 
 
-def _item_from_served_rodeo_card(card: Mapping[str, Any]) -> dict[str, Any] | None:
+def _card_status_display(
+    *,
+    waiting_reason: str | None = None,
+    retired_reason: str | None = None,
+) -> str:
+    if waiting_reason in ("dull", "fix"):
+        grade_word = "Dull" if waiting_reason == "dull" else "Fix"
+        return f"In play · your {grade_word} is saved"
+    if retired_reason in ("drop", "dull", "fix"):
+        grade_word = retired_reason.capitalize()
+        return f"Out of play · you chose {grade_word}"
+    return "In play"
+
+
+def _waiting_footer_note(card_slug: str, ver_tag: str, source_word: str, *, waiting_reason: str | None) -> str:
+    base = f"Card {card_slug}{ver_tag} ({source_word})"
+    if waiting_reason in ("dull", "fix"):
+        return (
+            f"{base} · Rodeo keeps at least {RODEO_MIN_LIVE_CARDS} cards in play "
+            f"and {RODEO_MIN_PER_TOPIC} in each topic, so this card stays until more are added."
+        )
+    return base
+
+
+def _item_from_served_rodeo_card(
+    card: Mapping[str, Any],
+    *,
+    waiting_reason: str | None = None,
+    retired_reason: str | None = None,
+) -> dict[str, Any] | None:
     prompt = str(card.get("prompt") or "").strip()
     if is_placeholder_card_text(prompt):
         return None
@@ -95,7 +127,10 @@ def _item_from_served_rodeo_card(card: Mapping[str, Any]) -> dict[str, Any] | No
         {
             "label": "Card status",
             "percent": None,
-            "display_value": f"In play · {source_word}{ver_tag}",
+            "display_value": _card_status_display(
+                waiting_reason=waiting_reason,
+                retired_reason=retired_reason,
+            ),
         },
     ]
     market_id = card.get("market_id")
@@ -106,7 +141,12 @@ def _item_from_served_rodeo_card(card: Mapping[str, Any]) -> dict[str, Any] | No
         prompt_text=prompt,
         sub_text=clean_sub,
         preview_rows=preview_rows,
-        footer_note=f"Card {card_slug}{ver_tag} ({source_word})",
+        footer_note=_waiting_footer_note(
+            card_slug,
+            ver_tag,
+            source_word,
+            waiting_reason=waiting_reason,
+        ),
         source=f"guess_rodeo:{source}",
         issue_context=f"rodeo_id={card_slug}",
         market_ids=[int(market_id)] if market_id is not None else (),
@@ -147,6 +187,8 @@ async def load_rodeo_in_play_spec(
 ) -> dict[str, Any]:
     """Build ``label-rodeo-in-play-v1`` directly from live served Rodeo cards."""
     cards: list[dict[str, Any]] = []
+    waiting_by_card: dict[int, str] = {}
+    retired_by_card: dict[int, str] = {}
     try:
         if hasattr(db, "begin_nested"):
             async with db.begin_nested():
@@ -156,6 +198,7 @@ async def load_rodeo_in_play_spec(
                     limit=limit,
                     include_all=False,
                     include_grade_retired=include_grade_retired,
+                    include_waiting_reasons=True,
                 )
         else:
             payload = await load_served_rodeo_cards(
@@ -164,8 +207,15 @@ async def load_rodeo_in_play_spec(
                 limit=limit,
                 include_all=False,
                 include_grade_retired=include_grade_retired,
+                include_waiting_reasons=True,
             )
         cards = list(payload.get("cards") or ())
+        waiting_by_card = {
+            int(k): str(v) for k, v in (payload.get("waiting_behind_floor") or {}).items()
+        }
+        retired_by_card = {
+            int(k): str(v) for k, v in (payload.get("retired_by_grade") or {}).items()
+        }
     except RodeoBankUnavailableError:
         cards = []
     except (OperationalError, DBAPIError) as exc:
@@ -175,7 +225,13 @@ async def load_rodeo_in_play_spec(
 
     items: list[dict[str, Any]] = []
     for card in cards:
-        item = _item_from_served_rodeo_card(card)
+        cid_raw = card.get("card_id")
+        cid = int(cid_raw) if cid_raw is not None else None
+        item = _item_from_served_rodeo_card(
+            card,
+            waiting_reason=waiting_by_card.get(cid) if cid is not None else None,
+            retired_reason=retired_by_card.get(cid) if cid is not None else None,
+        )
         if item is not None:
             items.append(item)
     return build_rodeo_in_play_spec(items)

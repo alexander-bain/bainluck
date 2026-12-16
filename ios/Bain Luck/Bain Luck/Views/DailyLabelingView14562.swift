@@ -15,6 +15,8 @@ final class DailyLabelingViewModel14562: ObservableObject {
     @Published var lastFeedbackLine: String?
     @Published var lastFeedbackCaught: Bool?
     @Published var noteText: String = ""
+    @Published var fixNoteText: String = ""
+    @Published var pendingFixChoice: LabelChoiceSpec14562?
     @Published private(set) var searchText = ""
     @Published private(set) var searchPreview: LabelSearchPreview?
     @Published private(set) var isPreviewing = false
@@ -390,6 +392,8 @@ final class DailyLabelingViewModel14562: ObservableObject {
         let changed = detail?.batchId != loaded.batchId || currentItem != loaded.items.first
         if changed {
             noteText = ""
+            fixNoteText = ""
+            pendingFixChoice = nil
             clearSearch()
         }
         if detail?.batchId != loaded.batchId || loadedDayPT != pacificDayProvider() {
@@ -431,7 +435,20 @@ final class DailyLabelingViewModel14562: ObservableObject {
         }
     }
 
-    func submit(choice: LabelChoiceSpec14562, playedReason: String? = nil) async {
+    func triggerChoice(_ choice: LabelChoiceSpec14562) async {
+        guard canSubmit(choice) else { return }
+        if !isInbox && choice.value.lowercased() == "fix" {
+            pendingFixChoice = choice
+            return
+        }
+        await submit(choice: choice)
+    }
+
+    func cancelFixPrompt() {
+        pendingFixChoice = nil
+    }
+
+    func submit(choice: LabelChoiceSpec14562, playedReason: String? = nil, noteOverride: String? = nil) async {
         guard let detail, let item = currentItem, canSubmit(choice) else { return }
         let session = DailyLabelingStore14562.shared.sessionGeneration
         if let playedReason {
@@ -450,7 +467,19 @@ final class DailyLabelingViewModel14562: ObservableObject {
 
         let submittedBatchId = detail.batchId
         let submittedItemKey = item.itemKey
-        let trimmedNote = noteText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let outgoingNote: String = {
+            if let noteOverride {
+                return noteOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if choice.value.lowercased() == "fix" {
+                return DailyLabelFixReasons14562.formatFixReasonNote(
+                    reasonTag: nil,
+                    fixText: fixNoteText,
+                    optionalText: noteText
+                )
+            }
+            return noteText.trimmingCharacters(in: .whitespacesAndNewlines)
+        }()
         let req = UnifiedLabelAnswerRequest14562(
             batchId: submittedBatchId,
             grader: nil,
@@ -458,7 +487,7 @@ final class DailyLabelingViewModel14562: ObservableObject {
             position: item.position,
             itemKey: submittedItemKey,
             answer: choice.value,
-            note: isInbox || choice.value == "skip" || trimmedNote.isEmpty ? nil : trimmedNote,
+            note: isInbox || choice.value == "skip" || outgoingNote.isEmpty ? nil : outgoingNote,
             elapsedMs: answerClock.milliseconds(),
             previewReceipt: isSearch && choice.value != "skip" ? searchPreview?.receipt : nil,
             playedReason: playedReason
@@ -491,6 +520,8 @@ final class DailyLabelingViewModel14562: ObservableObject {
                 remainingItems.removeAll { $0.itemKey == submittedItemKey }
                 restartClock()
                 noteText = ""
+                fixNoteText = ""
+                pendingFixChoice = nil
                 if let score = res.checkScore {
                     checkScore = score
                 }
@@ -704,6 +735,7 @@ private struct DailyLabelingSession: View {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var vm: DailyLabelingViewModel14562
     @FocusState private var isNoteFieldFocused: Bool
+    @FocusState private var isFixNoteFieldFocused: Bool
     @State private var reminderEnabled = false
     @State private var showingProgress = false
     @StateObject private var ownerSearch = OwnerSearchReview()
@@ -728,6 +760,7 @@ private struct DailyLabelingSession: View {
 
     private func dismissNoteKeyboard() {
         isNoteFieldFocused = false
+        isFixNoteFieldFocused = false
         #if os(iOS)
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         #endif
@@ -1195,11 +1228,17 @@ private struct DailyLabelingSession: View {
     private func choiceButton(_ choice: LabelChoiceSpec14562) -> some View {
         let tint = choiceColor(for: choice.value)
         return Button {
-            dismissNoteKeyboard()
-            if vm.availablePlay && ["meh", "bad"].contains(choice.value) {
-                vm.requestReason(choice)
+            if !vm.isInbox && choice.value.lowercased() == "fix" {
+                vm.pendingFixChoice = choice
+                isNoteFieldFocused = false
+                isFixNoteFieldFocused = true
             } else {
-                Task { await vm.submit(choice: choice) }
+                dismissNoteKeyboard()
+                if vm.availablePlay && ["meh", "bad"].contains(choice.value) {
+                    vm.requestReason(choice)
+                } else {
+                    Task { await vm.submit(choice: choice) }
+                }
             }
         } label: {
             VStack(spacing: 2) {
@@ -1233,6 +1272,161 @@ private struct DailyLabelingSession: View {
         .buttonStyle(.plain)
         .disabled(!vm.canSubmit(choice))
         .accessibilityIdentifier("daily-labeling-choice-\(choice.value)-14562")
+    }
+
+    private func fixNotePanel(pendingFix: LabelChoiceSpec14562) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Tap a reason to save, or write your own.")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(DS.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(spacing: 8) {
+                    ForEach(DailyLabelFixReasons14562.options) { reason in
+                        fixReasonButton(reason, pendingFix: pendingFix)
+                    }
+                }
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        ForEach(DailyLabelFixReasons14562.options) { reason in
+                            fixReasonButton(reason, pendingFix: pendingFix)
+                        }
+                    }
+                    VStack(spacing: 8) {
+                        ForEach(DailyLabelFixReasons14562.options) { reason in
+                            fixReasonButton(reason, pendingFix: pendingFix)
+                        }
+                    }
+                }
+            }
+
+            TextField(
+                #"e.g., name the team instead of "both sides""#,
+                text: $vm.fixNoteText,
+                axis: .vertical
+            )
+            .focused($isFixNoteFieldFocused)
+            .lineLimit(1...3)
+            .font(.subheadline)
+            .padding(12)
+            .disabled(vm.isSubmitting)
+            .onChange(of: vm.fixNoteText) { _, newValue in
+                if newValue.count > DailyLabelFixReasons14562.maxFixNoteInputLength {
+                    vm.fixNoteText = String(newValue.prefix(DailyLabelFixReasons14562.maxFixNoteInputLength))
+                }
+            }
+            .onSubmit {
+                guard !vm.isSubmitting else { return }
+                dismissNoteKeyboard()
+                let noteBody = DailyLabelFixReasons14562.formatFixReasonNote(
+                    reasonTag: nil,
+                    fixText: vm.fixNoteText,
+                    optionalText: vm.noteText
+                )
+                Task { await vm.submit(choice: pendingFix, noteOverride: noteBody) }
+            }
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color.cardBackground)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(Color.barTrack.opacity(0.45), lineWidth: 1)
+            )
+            .accessibilityIdentifier("daily-labeling-fix-note-field-14562")
+
+            HStack(spacing: 10) {
+                Button {
+                    dismissNoteKeyboard()
+                    vm.cancelFixPrompt()
+                } label: {
+                    Text("Back")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(DS.textPrimary)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(Color.cardBackground)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .stroke(Color.barTrack.opacity(0.55), lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .disabled(vm.isSubmitting)
+                .accessibilityIdentifier("daily-labeling-fix-back-14562")
+
+                Button {
+                    dismissNoteKeyboard()
+                    let noteBody = DailyLabelFixReasons14562.formatFixReasonNote(
+                        reasonTag: nil,
+                        fixText: vm.fixNoteText,
+                        optionalText: vm.noteText
+                    )
+                    Task { await vm.submit(choice: pendingFix, noteOverride: noteBody) }
+                } label: {
+                    Text(vm.isSubmitting ? "Saving..." : "Save Fix")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(Color.orange)
+                        )
+                }
+                .buttonStyle(.plain)
+                .disabled(vm.isSubmitting)
+                .accessibilityIdentifier("daily-labeling-save-fix-14562")
+            }
+        }
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color.orange.opacity(colorScheme == .dark ? 0.14 : 0.08))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(Color.orange.opacity(colorScheme == .dark ? 0.55 : 0.35), lineWidth: 1)
+        )
+        .accessibilityIdentifier("daily-labeling-fix-panel-14562")
+    }
+
+    private func fixReasonButton(
+        _ reason: FixReasonOption14562,
+        pendingFix: LabelChoiceSpec14562
+    ) -> some View {
+        Button {
+            dismissNoteKeyboard()
+            let noteBody = DailyLabelFixReasons14562.formatFixReasonNote(
+                reasonTag: reason.tag,
+                fixText: vm.fixNoteText,
+                optionalText: vm.noteText
+            )
+            Task { await vm.submit(choice: pendingFix, noteOverride: noteBody) }
+        } label: {
+            Text(reason.label)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(DS.textPrimary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.cardBackground)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(Color.barTrack.opacity(0.55), lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(vm.isSubmitting)
+        .accessibilityIdentifier("daily-labeling-fix-reason-\(reason.id)-14562")
     }
 
     private func choiceColor(for value: String) -> Color {
@@ -1487,6 +1681,11 @@ private struct DailyLabelingSession: View {
                             .lineLimit(1...3)
                             .font(.subheadline)
                             .padding(12)
+                            .onChange(of: vm.noteText) { _, newValue in
+                                if newValue.count > DailyLabelFixReasons14562.maxOptionalNoteInputLength {
+                                    vm.noteText = String(newValue.prefix(DailyLabelFixReasons14562.maxOptionalNoteInputLength))
+                                }
+                            }
                             .background(
                                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                                     .fill(Color.cardBackground)
@@ -1503,6 +1702,8 @@ private struct DailyLabelingSession: View {
 
                 if vm.availablePlay, let pick = vm.pendingRating {
                     playedReasonButtons(pick)
+                } else if !vm.isInbox, let pendingFix = vm.pendingFixChoice {
+                    fixNotePanel(pendingFix: pendingFix)
                 } else {
                     answerButtonsRow(choices: vm.activeChoices)
                 }

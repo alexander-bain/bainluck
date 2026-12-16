@@ -30,7 +30,6 @@ import {
 } from "@/lib/ranking/fixReasons";
 import {
   OTHER_GRADING_PROBE_TIMEOUT_MS,
-  RECORD_ONLY_OTHER_GRADING_IDS,
   loadWaitingAdminGradingRows,
   type OtherGradingRow,
 } from "@/lib/ranking/otherGradingInbox373";
@@ -55,6 +54,7 @@ import {
   type AnswerCheckFeedback,
   type CheckScoreSummary,
   type FlaggedChange,
+  type InboxSlot,
   type LabelChoiceSpec,
   type UnifiedBatchDetailResponse,
   type UnifiedBatchListResponse,
@@ -64,6 +64,7 @@ import {
   type UnifiedLabelSummaryResponse,
 } from "@/lib/ranking/unifiedLabelSession";
 import { useRetryNotice } from "@/lib/ranking/useRetryNotice";
+import { itemLacksCardWords } from "@/lib/ranking/noWordsRule";
 import { resolveWhoIsGrading } from "@/lib/ranking/whoIsGrading";
 
 type Stage = "intro" | "guide" | "examples" | "batch" | "summary";
@@ -124,6 +125,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     fallbackName: "Helper",
   });
   const [batches, setBatches] = useState<UnifiedBatchSummaryOption[]>([]);
+  const [inboxOrder, setInboxOrder] = useState<InboxSlot[]>();
   const [selectedBatchId, setSelectedBatchId] = useState<string>("");
   const [batchDetail, setBatchDetail] = useState<UnifiedBatchDetailResponse | null>(null);
   const [summary, setSummary] = useState<UnifiedLabelSummaryResponse | null>(null);
@@ -205,18 +207,36 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     window.scrollTo(0, 0);
   }, [stage, exampleIdx, itemIdx]);
 
+  const searchHeld = accessLevel === "owner" ? searchEvalCounts?.held ?? 0 : 0;
+  const searchRemaining = accessLevel === "owner" && searchEvalCounts
+    ? Math.max(0, searchEvalCounts.total - searchEvalCounts.graded - searchHeld)
+    : null;
+  // Only send IDs of linked screens we can actually draw, never their content.
+  const links = otherGradingRows.map(({ id, remaining }) => ({ id, remaining }));
+  if (searchRemaining !== null && (searchRemaining > 0 || searchHeld === 0)) {
+    links.push({ id: "searches", remaining: searchRemaining });
+  }
+  const query = new URLSearchParams();
+  const waiting = links.filter(row => row.remaining !== 0).map(row => row.id);
+  const finished = links.filter(row => row.remaining === 0).map(row => row.id);
+  if (waiting.length) query.set("waiting_links", waiting.join(","));
+  if (finished.length) query.set("finished_links", finished.join(","));
+  const listPath = batchesPath(isAccountLabeler) + (isAccountLabeler && query.size ? `&${query}` : "");
+  const linksReady = otherGradingSettled && searchEvalSettled;
+
   const loadBatches = useCallback(
     async (graderName: string | null) => {
       setLoading(true);
       try {
         const res = await read<UnifiedBatchListResponse>(
-          batchesPath(isAccountLabeler),
+          listPath,
           secret,
           labelRequestInit(isAccountLabeler ? null : graderName),
         );
         const available = res.batches.filter((b) =>
           b.total_items > 0 && (!local || b.batch_id.startsWith("label-cu-")),
         );
+        setInboxOrder(res.inbox_order);
         setBatches(available);
         setChanges(res.flagged_changes ?? []);
         setDailyStatusMessage(res.daily_status_message ?? null);
@@ -228,6 +248,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         }
         setSelectedBatchId((selected) => {
           if (available.some((b) => b.batch_id === selected)) return selected;
+          if (res.inbox_order) {
+            return available.find(b => b.start_here)?.batch_id
+              ?? available.find(b => !b.record_only && b.completed_count < b.total_items)?.batch_id
+              ?? available[0]?.batch_id ?? "";
+          }
           const assigned = available.find((b) =>
             b.batch_id.startsWith("label-cu-") && b.completed_count < b.total_items,
           );
@@ -245,15 +270,15 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         setInitialBatchesLoaded(true);
       }
     },
-    [secret, clearSecret, isAccountLabeler, local, read],
+    [secret, clearSecret, isAccountLabeler, local, read, listPath],
   );
 
   // Entering a signed-in set changes the display name only. A second list read
   // at that point can race the detail or summary and erase a verification error.
   const listGrader = isAccountLabeler ? null : grader;
   useEffect(() => {
-    void loadBatches(listGrader);
-  }, [listGrader, loadBatches]);
+    if (linksReady) void loadBatches(listGrader);
+  }, [listGrader, loadBatches, linksReady]);
 
   useEffect(() => {
     if (accessLevel !== "owner" || !secret) {
@@ -508,7 +533,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     ) => {
       if (!batchDetail || !grader || saving) return;
       const item = batchDetail.items[itemIdx];
-      if (!item || !hasCardWords(item)) return;
+      if (!item || !hasCardWords(item) || itemLacksCardWords(item)) return;
       const choices = inInbox ? item.choices ?? [] : item.choices ?? batchDetail.choices;
       if (played && (!local || !pastPlay(item))) return;
       if (answer === "preview" || (inInbox && answer === "typed") || (searchTask && !local)) return;
@@ -643,8 +668,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
 
   useEffect(() => {
     if (stage !== "batch" || !batchDetail || searchTask || played) return;
+    const currentItem = batchDetail.items[itemIdx];
+    if (!currentItem || itemLacksCardWords(currentItem)) return;
     const activeChoices = inInbox
-      ? (batchDetail.items[itemIdx]?.choices ?? []).filter((c) => c.value !== "typed")
+      ? (currentItem.choices ?? []).filter((c) => c.value !== "typed")
       : batchDetail.items[itemIdx]?.choices ?? batchDetail.choices;
     const onKeyDown = (e: KeyboardEvent) => {
       if (pendingFix) return;
@@ -691,35 +718,27 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     );
   }
 
-  const searchHeld = accessLevel === "owner" ? searchEvalCounts?.held ?? 0 : 0;
-  const searchRemaining = accessLevel === "owner" && searchEvalCounts
-    ? Math.max(0, searchEvalCounts.total - searchEvalCounts.graded - searchHeld)
-    : null;
   if (stage === "intro") {
-    const waitingBatches = batches.filter(
-      (b) => b.total_items - b.completed_count > 0,
+    const byId = new Map(batches.map(b => [b.batch_id, b]));
+    const otherById = new Map(otherGradingRows.map(row => [row.id, row]));
+    const remaining = new Map(links.map(row => [row.id, row.remaining]));
+    for (const b of batches) remaining.set(b.batch_id, Math.max(0, b.total_items - b.completed_count));
+
+    // Keep the server's order across ordinary sets and independently loaded links.
+    // An older server has no marks. Keep its existing rows usable during rollout.
+    const order = inboxOrder ?? [
+      ...batches.map(b => ({ id: b.batch_id, record_only: b.record_only, start_here: b.start_here })),
+      ...links.map(row => ({ id: row.id, record_only: false, start_here: false })),
+    ];
+    const visible = order.filter(slot => remaining.has(slot.id));
+    const waitingRows = visible.filter(slot => !slot.record_only && remaining.get(slot.id) !== 0);
+    const recordRows = visible.filter(slot => slot.record_only);
+    const finishedRows = visible.filter(slot => !slot.record_only && remaining.get(slot.id) === 0);
+    const first = waitingRows[0];
+    const startId = first?.start_here ? first.id : undefined;
+    const startMark = (
+      <span className="mb-1 block text-xs font-bold text-accent-brand">Start here</span>
     );
-    const finishedBatches = batches.filter(
-      (b) => b.total_items - b.completed_count <= 0,
-    );
-    const activeOtherRows = otherGradingRows.filter(
-      (row) => !row.recordOnly && !RECORD_ONLY_OTHER_GRADING_IDS.has(row.id),
-    );
-    const recordOnlyOtherRows = otherGradingRows.filter(
-      (row) => row.recordOnly || RECORD_ONLY_OTHER_GRADING_IDS.has(row.id),
-    );
-    const waitingOtherRows = activeOtherRows.filter(
-      (row) => row.remaining === null || row.remaining > 0,
-    );
-    const finishedOtherRows = activeOtherRows.filter(
-      (row) => row.remaining !== null && row.remaining <= 0,
-    );
-    const hasWaitingSearches = searchRemaining !== null && searchRemaining > 0;
-    const hasFinishedSearches = searchRemaining === 0 && !searchHeld;
-    const hasAnyWaiting =
-      waitingBatches.length > 0 || hasWaitingSearches || waitingOtherRows.length > 0;
-    const hasAnyFinished =
-      finishedBatches.length > 0 || hasFinishedSearches || finishedOtherRows.length > 0;
 
     const renderBatchButton = (b: UnifiedBatchSummaryOption) => {
       const active = b.batch_id === (selectedBatchMeta?.batch_id || selectedBatchId);
@@ -738,6 +757,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               : "border-surface-border bg-surface-deep hover:bg-surface-elevated"
           }`}
         >
+          {startId === b.batch_id && startMark}
           <div className="flex items-center justify-between gap-2">
             <span className="text-sm font-semibold text-text-primary">
               {formatLabelCardEyebrowDate(b.title)}
@@ -752,7 +772,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       );
     };
 
-    const renderOtherGradingRow = (row: OtherGradingRow) => (
+    const renderOtherGradingRow = (row: OtherGradingRow, recordOnly: boolean) => (
       <Link
         key={row.id}
         href={row.href}
@@ -760,9 +780,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         className="block w-full rounded-lg border border-surface-border bg-surface-deep p-3 text-left transition-colors hover:bg-surface-elevated"
       >
         <div className="flex items-center justify-between gap-2">
-          <span className="text-sm font-semibold text-text-primary">{row.title}</span>
+          <span className="text-sm font-semibold text-text-primary">{startId === row.id && startMark}{row.title}</span>
           <span className="shrink-0 whitespace-nowrap rounded bg-surface-card px-2 py-0.5 text-xs font-medium text-text-secondary-strong border border-surface-border">
-            {row.badge}
+            {recordOnly ? "Open" : row.badge}
           </span>
         </div>
         <p className="mt-1 text-xs text-text-secondary-strong">{row.description}</p>
@@ -777,7 +797,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         className="block w-full rounded-lg border border-surface-border bg-surface-deep p-3 text-left transition-colors hover:bg-surface-elevated"
       >
         <div className="flex items-center justify-between gap-2">
-          <span className="text-sm font-semibold text-text-primary">Searches</span>
+          <span className="text-sm font-semibold text-text-primary">{startId === "searches" && startMark}Searches</span>
           <span className="shrink-0 whitespace-nowrap rounded bg-surface-card px-2 py-0.5 text-xs font-medium text-text-secondary-strong border border-surface-border">
             {searchRemaining === 0 ? "Done" : `${searchRemaining} left`}
           </span>
@@ -788,6 +808,14 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         </p>
       </Link>
     );
+
+    const renderSlot = (slot: { id: string; record_only?: boolean }) => {
+      const batch = byId.get(slot.id);
+      if (batch) return renderBatchButton(batch);
+      if (slot.id === "searches") return renderSearchesRow();
+      const row = otherById.get(slot.id);
+      return row ? renderOtherGradingRow(row, !!slot.record_only) : null;
+    };
 
     return (
       <Shell balance={balance} showOwnerResultsLink={showOwnerResultsLink}>
@@ -875,9 +903,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             Waiting for you
           </p>
           <div className="mt-2 space-y-2" data-testid="label-inbox-waiting">
-            {waitingBatches.map(renderBatchButton)}
-            {hasWaitingSearches && renderSearchesRow()}
-            {waitingOtherRows.map(renderOtherGradingRow)}
+            {waitingRows.map(renderSlot)}
             {(() => {
               const totalProbeFailures = otherGradingFailedCount + (searchEvalFailed ? 1 : 0);
               return (
@@ -892,7 +918,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                       {totalProbeFailures === 1 ? "screen" : "screens"} right now.
                     </p>
                   )}
-                  {!hasAnyWaiting && totalProbeFailures === 0 && (
+                  {!waitingRows.length && !error && totalProbeFailures === 0 && (
                     <p className="rounded-lg border border-surface-border bg-surface-deep p-3 text-xs text-text-secondary-strong">
                       Nothing waiting right now.
                     </p>
@@ -907,26 +933,24 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               Searches · {searchHeld} on hold because wording is missing.
             </p>
           )}
-          {hasAnyFinished && (
+          {recordRows.length > 0 && (
+            <>
+              <p className="mt-5 text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
+                Nothing reads these yet
+              </p>
+              <div className="mt-2 space-y-2" data-testid="label-inbox-record-only">
+                {recordRows.map(renderSlot)}
+              </div>
+            </>
+          )}
+
+          {finishedRows.length > 0 && (
             <>
               <p className="mt-5 text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
                 Finished
               </p>
               <div className="mt-2 space-y-2" data-testid="label-inbox-finished">
-                {finishedBatches.map(renderBatchButton)}
-                {hasFinishedSearches && renderSearchesRow()}
-                {finishedOtherRows.map(renderOtherGradingRow)}
-              </div>
-            </>
-          )}
-
-          {recordOnlyOtherRows.length > 0 && (
-            <>
-              <p className="mt-5 text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
-                Record only: nothing reads these yet
-              </p>
-              <div className="mt-2 space-y-2" data-testid="label-inbox-record-only">
-                {recordOnlyOtherRows.map(renderOtherGradingRow)}
+                {finishedRows.map(renderSlot)}
               </div>
             </>
           )}
@@ -1101,7 +1125,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
 
   const displayed = stage === "batch" ? batchDetail?.items[itemIdx]
     : stage === "examples" ? batchDetail?.examples[exampleIdx] : undefined;
-  if (displayed && !hasCardWords(displayed)) {
+  if (displayed && (!hasCardWords(displayed) || itemLacksCardWords(displayed))) {
     return (
       <Shell balance={balance}>
         <p role="alert" className="text-sm text-text-primary">This card is missing its wording. Reopen the set to try again.</p>
@@ -1219,6 +1243,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     const total = batchDetail.items.length;
     const progressPct = Math.round(((itemIdx + 1) / Math.max(1, total)) * 100);
     const activeChoices = choices;
+    const activeItemNoWords = itemLacksCardWords(item);
     const useTwoByTwo = activeChoices.length >= 4;
 
     return (
@@ -1307,9 +1332,14 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                     className="mt-1 min-h-11 w-full rounded-lg border border-surface-border bg-surface-card px-3 py-2 text-base font-normal text-text-primary"
                     placeholder={typing ? "Use your own words" : "What looks wrong?"}
                     value={note}
+                    readOnly={saving}
                     autoComplete="off"
                     maxLength={typing ? 150 : MAX_OPTIONAL_NOTE_INPUT_LENGTH}
-                    onChange={(e) => { setNote(e.target.value); setError(null); }}
+                    onChange={(e) => {
+                      if (saving) return;
+                      setNote(e.target.value);
+                      setError(null);
+                    }}
                   />
                 )}
               </div>
@@ -1344,10 +1374,13 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                     ref={fixNoteInputRef}
                     aria-label="What should change? A few words is enough."
                     placeholder='e.g., name the team instead of "both sides"'
-                    className="mt-2 w-full rounded-lg border border-surface-border bg-surface-base px-3 py-2 text-sm text-text-primary"
+                    className="mt-2 w-full rounded-lg border border-surface-border bg-surface-base px-3 py-2 text-sm text-text-primary read-only:opacity-60"
                     value={fixNote}
+                    readOnly={saving}
                     maxLength={MAX_FIX_NOTE_INPUT_LENGTH}
-                    onChange={(e) => setFixNote(e.target.value)}
+                    onChange={(e) => {
+                      if (!saving) setFixNote(e.target.value);
+                    }}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" && !saving) {
                         e.preventDefault();
@@ -1358,6 +1391,15 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                       }
                     }}
                   />
+                  {note.trim() && (
+                    <p
+                      data-testid="label-fix-optional-note-preview"
+                      className="mt-2 rounded-lg border border-surface-border bg-surface-base px-2.5 py-1.5 text-xs text-text-secondary-strong"
+                    >
+                      Note kept:{" "}
+                      <span className="font-medium text-text-primary">{note.trim()}</span>
+                    </p>
+                  )}
                   <div className="mt-2.5 grid grid-cols-2 gap-2">
                     <button
                       type="button"
@@ -1378,17 +1420,24 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                   </div>
                 </div>
               ) : (
-                activeChoices.map((c, idx) => (
-                  <ChoiceButton
-                    key={c.value}
-                    choice={c}
-                    shortcut={CHOICE_KEY_HINTS[idx]}
-                    compact={useTwoByTwo}
-                    fullWidth={inInbox && c.value === "skip" && activeChoices.length === 5}
-                    disabled={saving || (c.value === "typed" && !note.trim())}
-                    onClick={() => handleChoiceTrigger(c.value)}
-                  />
-                ))
+                <>
+                  {activeItemNoWords && (
+                    <p className="col-span-full mb-1 text-xs font-medium text-accent-danger">
+                      This card has no usable words and cannot be answered.
+                    </p>
+                  )}
+                  {activeChoices.map((c, idx) => (
+                    <ChoiceButton
+                      key={c.value}
+                      choice={c}
+                      shortcut={CHOICE_KEY_HINTS[idx]}
+                      compact={useTwoByTwo}
+                      fullWidth={inInbox && c.value === "skip" && activeChoices.length === 5}
+                      disabled={saving || activeItemNoWords || (c.value === "typed" && !note.trim())}
+                      onClick={() => handleChoiceTrigger(c.value)}
+                    />
+                  ))}
+                </>
               )}
             </div>
           </>

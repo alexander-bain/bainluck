@@ -523,6 +523,85 @@ enum ScheduledCardProjectedFinal12616 {
         let home: Int
     }
 
+    /// Decision 815: A — exact copy for the game's page when a scheduled game
+    /// in a projected-final league has no spread and total posted yet.
+    nonisolated static let pendingNoticeText815A = "No projected final yet. It arrives when a spread and total are posted, usually the day before."
+
+    /// Call 386 rule 3 — outside NFL/NBA, the server polls spreads/totals within
+    /// two hours of kickoff, so soccer drops the "usually the day before." clause.
+    nonisolated static let pendingNoticeTextSoccerCall386 = "No projected final yet. It arrives when a spread and total are posted."
+
+    nonisolated static func pendingNoticeText(for sportKey: String?) -> String {
+        let lower = (sportKey ?? "").lowercased()
+        if lower == "soccer" || lower.hasPrefix("soccer_") {
+            return pendingNoticeTextSoccerCall386
+        }
+        return pendingNoticeText815A
+    }
+
+    /// Sports/leagues where we project a final score once sportsbook spread and
+    /// total lines exist (football, basketball, soccer). Baseball (run line),
+    /// hockey (puck line), tennis, fighting/MMA, golf, cricket and undeclared
+    /// sports never project a final and return false.
+    nonisolated static func sportSupportsProjectedFinal(_ sportKey: String?) -> Bool {
+        guard FinalForecastComparison11296.unit(forSport: sportKey) != nil else { return false }
+        return SportVocab.forSport(sportKey).sportsbookSpreadIsAMargin
+    }
+
+    /// Call 386 rule 1 — a game only expects a projected final when either a
+    /// sportsbook prices it (`betting` entry or `betting_book_count > 0` in
+    /// `win_probability_sources`) or the sport key is `americanfootball_nfl` /
+    /// `basketball_nba` (`SCHEDULED_FULL_MARKET_SPORTS`).
+    nonisolated static func expectsProjectedFinalForPricing(
+        sportKey: String?,
+        winProbabilitySources: [String: WinProbSource]?
+    ) -> Bool {
+        let lower = (sportKey ?? "").lowercased()
+        if lower == "americanfootball_nfl" || lower == "basketball_nba" {
+            return true
+        }
+        guard let sources = winProbabilitySources else { return false }
+        if sources["betting"] != nil { return true }
+        if let count = sources["betting_book_count"]?.value?.doubleValue, count > 0 {
+            return true
+        }
+        return false
+    }
+
+    nonisolated static func hasRawPositiveProjectedScorePair(odds: CurrentOdds?) -> Bool {
+        guard let odds,
+              let home = odds.projectedHomeScore,
+              let away = odds.projectedAwayScore,
+              home.isFinite, away.isFinite,
+              home > 0, away > 0 else { return false }
+        return Int(exactly: home.rounded()) != nil && Int(exactly: away.rounded()) != nil
+    }
+
+    nonisolated static func isPendingBeforeKickoff(
+        status: String?,
+        commenceTime: Date?,
+        sportKey: String?,
+        odds: CurrentOdds?,
+        winProbabilitySources: [String: WinProbSource]?,
+        hasAdmittedProjection: Bool,
+        now: Date = Date()
+    ) -> Bool {
+        guard !hasAdmittedProjection else { return false }
+        let lower = (status ?? "").lowercased()
+        guard lower != "postponed", lower != "canceled", lower != "cancelled" else { return false }
+        guard lower != "live",
+              EventState.canStillBeGraded(status, commenceTime: commenceTime, now: now),
+              !EventState.hasStarted(commenceTime: commenceTime, now: now) else {
+            return false
+        }
+        guard sportSupportsProjectedFinal(sportKey) else { return false }
+        guard !hasRawPositiveProjectedScorePair(odds: odds) else { return false }
+        return expectsProjectedFinalForPricing(
+            sportKey: sportKey,
+            winProbabilitySources: winProbabilitySources
+        )
+    }
+
     nonisolated static func card(_ event: FeedEventData) -> Pair? {
         let cardOdds = CompactGameCard12616.currentOddsForCard(event)
         let canGrade = EventState.canStillBeGraded(

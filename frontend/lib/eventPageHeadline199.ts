@@ -36,6 +36,7 @@ import { sportVocab } from "@/lib/marketMapUtils";
 import {
   projectedFinalFormat,
   projectedPairConflictsWithChance,
+  showsMissingPreGameProjDash,
   type ProjectedChancePair,
 } from "@/lib/projectedFinalPair";
 import {
@@ -60,8 +61,11 @@ import type { EventDetailResponse } from "@/lib/types";
 import {
   HEADLINE_STYLE_199,
   NO_PROBABILITY_YET_250A,
+  NO_PROJECTED_FINAL_YET_815A,
+  NO_PROJECTED_FINAL_YET_SOCCER_CALL386,
   NO_RECENT_PROBABILITY_250A,
   isUnavailableProbabilityCellText250A,
+  noProjectedFinalNotice815A,
   resolveWithheldAwayCellLabel250A,
   type HeadlineBottomBar199,
   type HeadlineColumnRole199,
@@ -77,8 +81,11 @@ import {
 export {
   HEADLINE_STYLE_199,
   NO_PROBABILITY_YET_250A,
+  NO_PROJECTED_FINAL_YET_815A,
+  NO_PROJECTED_FINAL_YET_SOCCER_CALL386,
   NO_RECENT_PROBABILITY_250A,
   isUnavailableProbabilityCellText250A,
+  noProjectedFinalNotice815A,
   resolveWithheldAwayCellLabel250A,
   type HeadlineBottomBar199,
   type HeadlineColumnRole199,
@@ -1033,6 +1040,7 @@ export function resolveEventPageHeadline199(
         nowMs,
       });
       if (snap.openShares) {
+        let projectedWithheldByConflict = false;
         if (
           printedBeforePair &&
           projectedPairConflictsWithChance(
@@ -1043,6 +1051,19 @@ export function resolveEventPageHeadline199(
         ) {
           awayProjCell = "";
           homeProjCell = "";
+          projectedWithheldByConflict = true;
+        }
+        const showPreGameMissingProj =
+          hasProjCol &&
+          !isStoppedBeforePlay &&
+          !projectedWithheldByConflict &&
+          (!awayProjCell || !homeProjCell) &&
+          showsMissingPreGameProjDash(event.sport, {
+            winProbabilitySources: event.win_probability_sources,
+          });
+        if (showPreGameMissingProj) {
+          awayProjCell = "—";
+          homeProjCell = "—";
         }
         const texts = formatSoccerThreeWayTexts199(
           snap.openShares.home,
@@ -1083,7 +1104,7 @@ export function resolveEventPageHeadline199(
             opponentFullName: "",
             shortName: "Draw",
             record: null,
-            cells: hasProjCol ? ["", texts.draw] : [texts.draw],
+            cells: hasProjCol ? [showPreGameMissingProj ? "—" : "", texts.draw] : [texts.draw],
             rawProbability: snap.openShares.draw,
             won: null,
             emphasizedColumns: [],
@@ -1112,6 +1133,9 @@ export function resolveEventPageHeadline199(
             awayShare: snap.openShares.away,
           },
           livePregameSummary: null,
+          projectedMissingNotice: showPreGameMissingProj
+            ? noProjectedFinalNotice815A(event.sport)
+            : null,
           colors,
         };
       }
@@ -1142,6 +1166,7 @@ export function resolveEventPageHeadline199(
       }
     }
 
+    let projectedWithheldByConflict = false;
     if (
       printedBeforePair &&
       projectedPairConflictsWithChance(
@@ -1152,6 +1177,19 @@ export function resolveEventPageHeadline199(
     ) {
       awayProjCell = "";
       homeProjCell = "";
+      projectedWithheldByConflict = true;
+    }
+    const showPreGameMissingProj =
+      hasProjCol &&
+      !isStoppedBeforePlay &&
+      !projectedWithheldByConflict &&
+      (!awayProjCell || !homeProjCell) &&
+      showsMissingPreGameProjDash(event.sport, {
+        winProbabilitySources: event.win_probability_sources,
+      });
+    if (showPreGameMissingProj) {
+      awayProjCell = "—";
+      homeProjCell = "—";
     }
 
     const rows: HeadlineCompetitorRow199[] = [
@@ -1198,6 +1236,9 @@ export function resolveEventPageHeadline199(
       rows,
       bottomBar,
       livePregameSummary: null,
+      projectedMissingNotice: showPreGameMissingProj
+        ? noProjectedFinalNotice815A(event.sport)
+        : null,
       colors,
     };
   }

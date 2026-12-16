@@ -75,7 +75,8 @@ const SAMPLE_DYNAMIC_PAGES: KitContainerPageSpec[] = [
 describe("Decision 386: A (#12221) — /grade/containers-v2", () => {
   test("renders header copy, light-mode tokens only, and zero Condition 1 hardcoded strings", () => {
     const html = renderToStaticMarkup(React.createElement(GradeContainersV2Page));
-    expect(html).toContain("Container pages v2 (#12221)");
+    expect(html).toContain("Collections pages v2 (#12221)");
+    expect(html).not.toContain("Container pages v2");
     expect(html).toContain("Keep, Fix or Drop each page, with a note.");
 
     const pageSource = fs.readFileSync(
