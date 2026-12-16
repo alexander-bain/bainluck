@@ -454,7 +454,7 @@ describe("Call 376 (#15642) — typed_names marker on GET /api/guess/board and n
 
   test("#15973 follow-up: keeps add-name-button disabled and blocks Enter for names with disallowed characters", async () => {
     localStorage.clear();
-    const pack: GamePack = { ...GUESS_PACK, id: "2026-12-16", code: "p145" };
+    const pack: GamePack = { ...GUESS_PACK, id: "2024-11-15", code: "p145" };
     globalThis.fetch = jest.fn(async () => ({
       ok: true,
       status: 200,
