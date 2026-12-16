@@ -5209,8 +5209,40 @@ async def get_unified_label_results(
 
 class SearchEvalGradeRequest(BaseModel):
     item_key: str = Field(..., min_length=1, max_length=32)
-    answer: str = Field(..., pattern="^(pick|nothing_fits|unclear)$")
+    answer: str = Field(..., pattern="^(pick|nothing_fits|unclear|something_should_have_come_up)$")
     chosen_card_id: str | None = Field(None, max_length=120)
+    note: str | None = Field(None, max_length=200)
+
+
+def _decode_search_eval_grade_row(
+    row: RankingGrade,
+    candidate_by_key: Mapping[str, Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Decode a SearchEval RankingGrade row and flag pre-Call-388 empty-search grades."""
+    answer = "unclear"
+    chosen_card_id = None
+    empty_search_v2 = False
+    if row.note:
+        try:
+            note_obj = json.loads(row.note)
+            answer = str(note_obj.get("answer") or "unclear")
+            chosen_card_id = note_obj.get("chosen_card_id")
+            empty_search_v2 = bool(note_obj.get("empty_search_v2"))
+        except ValueError:
+            answer = "unclear"
+    item_entry = candidate_by_key.get(str(row.item_key)) or {}
+    has_cards = bool(item_entry.get("cards"))
+    pre_call388_empty = (
+        not has_cards
+        and not empty_search_v2
+        and answer != "something_should_have_come_up"
+    )
+    return {
+        "item_key": str(row.item_key),
+        "answer": answer,
+        "chosen_card_id": chosen_card_id,
+        "pre_call388_empty": pre_call388_empty,
+    }
 
 
 @router.get("/search-eval")
@@ -5246,7 +5278,13 @@ async def get_owner_search_eval_batch(
             )
         )
     ).scalars().all()
-    completed_keys = {str(r.item_key) for r in graded_rows}
+    candidate_by_key = {str(c.get("item_key")): c for c in (snap.candidates or [])}
+    latest_by_key: dict[str, dict[str, Any]] = {}
+    for r in sorted(graded_rows, key=lambda x: (x.graded_at or datetime.min, x.id or 0)):
+        latest_by_key[str(r.item_key)] = _decode_search_eval_grade_row(r, candidate_by_key)
+    completed_keys = {
+        k for k, g in latest_by_key.items() if not g.get("pre_call388_empty")
+    }
     candidates = list(snap.candidates or [])
     items = [
         {
@@ -5296,12 +5334,21 @@ async def submit_owner_search_eval_grade(
     if item_entry is None:
         raise HTTPException(status_code=404, detail="Unknown search eval item_key")
     if body.answer == "pick":
+        if not item_entry.get("cards"):
+            raise HTTPException(status_code=400, detail="pick not valid when search has no cards")
         if not body.chosen_card_id:
             raise HTTPException(status_code=400, detail="chosen_card_id required when answer is pick")
         valid_card_ids = {str(card.get("card_id")) for card in (item_entry.get("cards") or [])}
         if body.chosen_card_id not in valid_card_ids:
             raise HTTPException(status_code=400, detail="chosen_card_id not in item cards")
         chosen_id: str | None = body.chosen_card_id
+    elif body.answer == "something_should_have_come_up":
+        if item_entry.get("cards"):
+            raise HTTPException(
+                status_code=400,
+                detail="something_should_have_come_up only valid when search has no cards",
+            )
+        chosen_id = None
     else:
         chosen_id = None
 
@@ -5310,14 +5357,18 @@ async def submit_owner_search_eval_grade(
         "pick": "shareable",
         "nothing_fits": "neither",
         "unclear": "interesting",
+        "something_should_have_come_up": "dull",
     }
-    note_payload = json.dumps(
-        {
-            "answer": body.answer,
-            "chosen_card_id": chosen_id,
-        },
-        sort_keys=True,
-    )[:300]
+    payload_dict: dict[str, Any] = {
+        "answer": body.answer,
+        "chosen_card_id": chosen_id,
+    }
+    if not item_entry.get("cards"):
+        payload_dict["empty_search_v2"] = True
+    clean_note = " ".join(str(body.note or "").split())[:160]
+    if clean_note:
+        payload_dict["note"] = clean_note
+    note_payload = json.dumps(payload_dict, sort_keys=True)[:300]
     row = RankingGrade(
         slate_id=SEARCH_EVAL_SLATE_ID,
         surface=SEARCH_EVAL_SURFACE,
@@ -5374,24 +5425,11 @@ async def get_owner_search_eval_scores(
                 detail="Search eval grades exist but snapshot is missing",
             )
         return {"slate_id": SEARCH_EVAL_SLATE_ID, "per_group": {}, "weighted_headline": {}}
-    decoded_grades: list[dict[str, Any]] = []
-    for r in sorted(graded_rows, key=lambda x: x.id):
-        answer = "unclear"
-        chosen_card_id = None
-        if r.note:
-            try:
-                note_obj = json.loads(r.note)
-                answer = str(note_obj.get("answer") or "unclear")
-                chosen_card_id = note_obj.get("chosen_card_id")
-            except ValueError:
-                answer = "unclear"
-        decoded_grades.append(
-            {
-                "item_key": str(r.item_key),
-                "answer": answer,
-                "chosen_card_id": chosen_card_id,
-            }
-        )
+    candidate_by_key = {str(c.get("item_key")): c for c in (snap.candidates or [])}
+    latest_by_key: dict[str, dict[str, Any]] = {}
+    for r in sorted(graded_rows, key=lambda x: (x.graded_at or datetime.min, x.id or 0)):
+        latest_by_key[str(r.item_key)] = _decode_search_eval_grade_row(r, candidate_by_key)
+    decoded_grades: list[dict[str, Any]] = list(latest_by_key.values())
 
     return {
         "slate_id": SEARCH_EVAL_SLATE_ID,
