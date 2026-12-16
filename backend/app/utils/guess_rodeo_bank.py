@@ -12,6 +12,7 @@ Separates:
 
 from __future__ import annotations
 
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 import json
 import logging
@@ -1587,6 +1588,7 @@ async def refresh_guess_rodeo_cards_bank(
     owner_good_kept_market_ids: set[int] = set()
     drop_reason_by_market_id: dict[int, str] = {}
     drop_reason_by_pair: dict[tuple[int, int], str] = {}
+    scan_drops_by_reason: Counter[str] = Counter()
     stock_cards_synced = 0
     new_by_topic: dict[str, list[dict[str, Any]]] = {t: [] for t in RODEO_TOPICS}
     feedback_fallback_by_topic: dict[str, list[dict[str, Any]]] = {t: [] for t in RODEO_TOPICS}
@@ -1912,6 +1914,7 @@ async def refresh_guess_rodeo_cards_bank(
         outcomes = outcomes_by_market.get(mid, [])
         if not outcomes:
             drop_reason_by_market_id[mid] = "no_dealable_outcome"
+            scan_drops_by_reason["no_outcomes"] += 1
             continue
         event = (
             events_by_id.get(int(market.event_id))
@@ -1923,19 +1926,26 @@ async def refresh_guess_rodeo_cards_bank(
             market, event, now=now, buffer=RODEO_NEXT_RUN_WINDOW
         ):
             drop_reason_by_market_id[mid] = "live_or_settling_soon"
+            scan_drops_by_reason["live_or_settling_soon"] += 1
             continue
 
         outcome_names = [out.name for out in outcomes]
         profile = get_discover_llm_view(
             market.market_metadata, outcome_names=outcome_names
         )
-        topic = rodeo_topic(profile)
-        if topic is None or profile is None:
+        if profile is None:
             drop_reason_by_market_id[mid] = "no_dealable_outcome"
+            scan_drops_by_reason["missing_discover_llm"] += 1
+            continue
+        topic = rodeo_topic(profile)
+        if topic is None:
+            drop_reason_by_market_id[mid] = "no_dealable_outcome"
+            scan_drops_by_reason["no_rodeo_topic"] += 1
             continue
 
         if mid not in withheld_by_market:
             drop_reason_by_market_id[mid] = "no_dealable_outcome"
+            scan_drops_by_reason["no_withheld_percents"] += 1
             continue
 
         selection = _select_market_outcome(
@@ -1946,6 +1956,7 @@ async def refresh_guess_rodeo_cards_bank(
         )
         if selection is None:
             drop_reason_by_market_id[mid] = "no_dealable_outcome"
+            scan_drops_by_reason["no_dealable_outcome"] += 1
             continue
         selected, _ = selection
 
@@ -1956,6 +1967,7 @@ async def refresh_guess_rodeo_cards_bank(
             category=f"{getattr(market, 'llm_sport_category', '') or ''} {getattr(market, 'category', '') or ''}",
         ):
             drop_reason_by_market_id[mid] = "fault"
+            scan_drops_by_reason["disallowed_subject"] += 1
             continue
 
         group_key = (market.group_id or "").strip()
@@ -1964,6 +1976,7 @@ async def refresh_guess_rodeo_cards_bank(
             canonical_key and canonical_key in seen_canonical_keys
         ):
             drop_reason_by_market_id[mid] = "group_or_key_taken"
+            scan_drops_by_reason["group_or_key_taken"] += 1
             continue
 
         pair = (mid, int(selected.id))
@@ -1979,6 +1992,7 @@ async def refresh_guess_rodeo_cards_bank(
             existing_tags = existing.tags or {}
             if _is_parked_rodeo_card_row(existing):
                 drop_reason_by_pair[pair] = "fault"
+                scan_drops_by_reason["parked_existing"] += 1
                 continue
             is_retryable_empty = bool(
                 existing_tags.get("rejected_faults")
@@ -1990,9 +2004,11 @@ async def refresh_guess_rodeo_cards_bank(
             if existing_entry is not None and (
                 existing_entry[0] == "drop" or not existing.active
             ):
+                scan_drops_by_reason["grade_dropped"] += 1
                 continue
             if not is_daily_stock and int(existing.id) in thumbs_down_retired_ids:
                 drop_reason_by_pair[pair] = "thumbs_down_outnumber_up"
+                scan_drops_by_reason["thumbs_down_outnumber_up"] += 1
                 continue
             if is_daily_stock or has_proposer_mark:
                 if (
@@ -2013,9 +2029,11 @@ async def refresh_guess_rodeo_cards_bank(
                     )
                 ):
                     drop_reason_by_pair[pair] = "fault"
+                    scan_drops_by_reason["existing_statement_fault"] += 1
                     continue
                 if _kept_existing_count(topic) >= max_per_topic:
                     drop_reason_by_pair[pair] = "topic_full"
+                    scan_drops_by_reason["topic_full"] += 1
                     continue
                 if group_key:
                     seen_groups.add(group_key)
@@ -2064,6 +2082,7 @@ async def refresh_guess_rodeo_cards_bank(
             if is_fault_free:
                 if _kept_existing_count(topic) >= max_per_topic:
                     drop_reason_by_pair[pair] = "topic_full"
+                    scan_drops_by_reason["topic_full"] += 1
                     continue
                 if group_key:
                     seen_groups.add(group_key)
@@ -2084,11 +2103,13 @@ async def refresh_guess_rodeo_cards_bank(
                     _kept_existing_count(topic) + _new_slot_candidates_count(topic)
                     >= max_per_topic
                 ):
+                    scan_drops_by_reason["topic_full"] += 1
                     continue
                 matched_buckets = _matched_skipped_bucket_keys(
                     topic=topic, tags=tags, feedback_ctx=feedback_ctx
                 )
                 if matched_buckets:
+                    scan_drops_by_reason["feedback_passed_over"] += 1
                     _record_passed_over_candidate(
                         {
                             "existing_id": int(existing.id),
@@ -2130,10 +2151,12 @@ async def refresh_guess_rodeo_cards_bank(
             _kept_existing_count(topic) + _new_slot_candidates_count(topic)
             >= max_per_topic
         ):
+            scan_drops_by_reason["topic_full"] += 1
             continue
         if _is_passed_over_by_feedback(
             topic=topic, tags=tags, feedback_ctx=feedback_ctx
         ):
+            scan_drops_by_reason["feedback_passed_over"] += 1
             _record_passed_over_candidate(
                 {
                     "market": market,
@@ -2607,6 +2630,8 @@ async def refresh_guess_rodeo_cards_bank(
         "stock_cards_synced": stock_cards_synced,
         "cards_deactivated": deactivated,
         "cards_deactivated_by_reason": deactivated_by_reason,
+        "scan_drops_by_reason": dict(sorted(scan_drops_by_reason.items())),
+        "missing_discover_llm_count": int(scan_drops_by_reason.get("missing_discover_llm", 0)),
         "thumbs_down_retired_ids": sorted(thumbs_down_retired_this_run),
         "feedback_passed_over_count": feedback_passed_over_count,
         "feedback_passed_over_by_topic": feedback_passed_over_by_topic,
