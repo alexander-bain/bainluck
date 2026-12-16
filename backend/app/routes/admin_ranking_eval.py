@@ -55,7 +55,7 @@ from app.models.models import Event, FuturesMarket, RankingGrade, RankingSlateSn
 from app.routes.admin_utils import _check_admin_secret
 from app.services.database import get_db, get_db_rw
 from app.services import cu_label_inbox as cu_inbox_service
-from app.services import cu_label_search_local
+from app.services import cu_label_search_local, discover_round
 from app.utils import cu_label_inbox as cu_inbox_types
 from app.utils.game_nuggets import reader_league_name
 from app.utils.sport_keys import SPORT_PREFIX_TO_LLM_CATEGORY
@@ -4308,7 +4308,15 @@ async def list_unified_label_batches(
         source = dynamic_specs.get(key) or get_batch_spec(key)
         if source and source.get("used_for"):
             option["used_for"] = source["used_for"]
+    discover_finished = None
     if cu_inbox is True:
+        if access == "owner":
+            from app.routes.admin_utils import require_owner_account
+
+            _, reviewer = require_owner_account(request)
+            bounds = slate_date_bounds(today_day)
+            if reviewer and bounds:
+                discover_finished = await discover_round.answered_between(db, reviewer, *bounds)
         if clean_grader and account_access_level(request) is not None:
             _add_finished_check_scores(
                 batches,
@@ -4332,6 +4340,7 @@ async def list_unified_label_batches(
             inbox_list(
                 batches,
                 access,
+                discover_finished=discover_finished,
                 waiting_links=waiting_links,
                 finished_links=finished_links,
             )

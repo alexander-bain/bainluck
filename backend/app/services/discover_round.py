@@ -6,6 +6,7 @@ import hashlib
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from fastapi import HTTPException
@@ -57,6 +58,26 @@ class Owner:
 
 
 Renderer = Callable[..., dict[str, Any]]
+
+
+async def answered_between(
+    db: AsyncSession, reviewer: str, start: datetime, end: datetime
+) -> bool:
+    """A skipped or refused review leaves no bound answer."""
+    j = RankingJudgment
+    query = select(j.id).where(
+        j.reviewer == reviewer,
+        j.created_at >= start,
+        j.created_at < end,
+        j.surface == "discover",
+        j.item_type == "futures",
+        j.market_id.is_not(None),
+        j.label.in_(GOLD_LABELS),
+        j.label_metadata["drift_gate"]["surface"].astext == GATE,
+        j.label_metadata["drift_gate"]["bound"].astext == "true",
+        gold_filter(),
+    )
+    return await db.scalar(select(query.exists())) is True
 
 
 async def history(db: AsyncSession, owner: Owner) -> History:

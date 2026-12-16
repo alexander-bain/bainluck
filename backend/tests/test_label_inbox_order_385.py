@@ -1,11 +1,14 @@
 """Synthetic inboxes for Call 385. No deck, name or amount is needed."""
 
 from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 
 from app.main import app
+from app.routes.admin_ranking_eval import slate_date_bounds
+from app.services import discover_round
 from app.utils.label_inbox_order import inbox_list
 from tests.test_daily_real_card_label_set_14562 import _install_auth_and_db, _setup_db
 
@@ -84,11 +87,13 @@ def test_empty_filtered_set_and_unknown_links_cannot_steal_the_mark():
 async def test_route_checks_caller_before_listing_links(monkeypatch):
     db, owner, helper, _ = _setup_db(add_categories_column=True)
     _install_auth_and_db(monkeypatch, db, {"one": owner, "two": helper})
+    answer = AsyncMock(side_effect=[False, True])
+    monkeypatch.setattr(discover_round, "answered_between", answer)
     try:
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://testserver"
         ) as client:
-            for token in ("one", "two"):
+            for token in ("one", "two", "one"):
                 response = await client.get(
                     "/api/admin/ranking/label/batches",
                     params={"cu_inbox": 1, "waiting_links": "searches,containers"},
@@ -99,10 +104,36 @@ async def test_route_checks_caller_before_listing_links(monkeypatch):
                 order = response.json()["inbox_order"]
                 ids = {row["id"] for row in order}
                 if token == "two":
-                    assert ids.isdisjoint({"searches", "containers", PLAY})
+                    assert ids.isdisjoint({"searches", "containers", PLAY, "discover"})
                 else:
-                    assert {"searches", "containers"} <= ids
+                    assert {"searches", "containers", "discover"} <= ids
+                    slot = next(r for r in order if r["id"] == "discover")
+                    assert slot["title"] == "Discover cards"
+                    assert slot["finished"] is (answer.await_count == 2)
+                    assert answer.await_args.args[1] == owner.email
                 assert sum(row["start_here"] for row in order) <= 1
+            assert answer.await_count == 2
     finally:
         app.dependency_overrides.clear()
         db.close()
+
+
+@pytest.mark.parametrize("done", [False, True])
+def test_discover_slot_is_server_only_and_stays_openable(done):
+    data = inbox_list(
+        sets(GAME), "owner", discover_finished=done,
+        waiting_links="discover", finished_links="searches,discover",
+    )
+    check(data, ["searches", "discover", GAME], GAME if done else "discover")
+    assert data["inbox_order"][1]["finished"] is done
+    assert [b["batch_id"] for b in data["batches"]] == [GAME]
+    for access in (None, "admin", "labeler"):
+        other = inbox_list(sets("discover"), access, discover_finished=done, waiting_links="discover")
+        check(other, [], None)
+    check(inbox_list([], "owner", waiting_links="discover"), [], None)
+
+
+@pytest.mark.parametrize("day,hours", [("2024-03-10", 23), ("2024-11-03", 25)])
+def test_pacific_day_can_be_short_or_long(day, hours):
+    start, end = slate_date_bounds(day)
+    assert (end - start).total_seconds() == hours * 3600
