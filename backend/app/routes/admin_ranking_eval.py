@@ -1767,6 +1767,7 @@ async def post_pair_pick(
         raise HTTPException(status_code=422, detail="grader needs a name")
     explicit_pair = load_pairs().get(body.slate_id, {}).get(body.pair)
     pair_card: dict[str, Any]
+    missing_reason = "card_unavailable"
     if explicit_pair is None:
         if body.pair not in _frozen_pair_rankers():
             raise HTTPException(status_code=404, detail="no such pair for this slate")
@@ -1775,13 +1776,17 @@ async def post_pair_pick(
         resolved_keys = _resolve_pair_keys(row, body.pair)
         if resolved_keys is None:
             raise HTTPException(status_code=404, detail="no such pair for this slate")
-        served_cards, candidate_cards = _pair_sides(row, list(resolved_keys))
-        pair_card = {
-            "pair": body.pair,
-            "keys": list(resolved_keys),
-            "served": served_cards,
-            "candidate": candidate_cards,
-        }
+        try:
+            served_cards, candidate_cards = _pair_sides(row, list(resolved_keys))
+            pair_card: dict[str, Any] | None = {
+                "pair": body.pair,
+                "keys": list(resolved_keys),
+                "served": served_cards,
+                "candidate": candidate_cards,
+            }
+        except HTTPException:
+            pair_card = None
+            missing_reason = "pair_sides_unavailable"
     else:
         pair_card = {"pair": body.pair, "keys": list(explicit_pair)}
         try:
@@ -1790,8 +1795,9 @@ async def post_pair_pick(
             pair_card["served"] = served_cards
             pair_card["candidate"] = candidate_cards
         except HTTPException:
-            # Explicit-pair unit tests may omit a stored slate snapshot; keep the explicit keys.
-            pair_card.setdefault("served", [])
+            # Explicit-pair unit tests may omit a stored slate snapshot; record missing-snapshot marker.
+            pair_card = None
+            missing_reason = "pair_slate_unavailable"
     # The first saved pick stands: a pick made again after grading that morning's
     # deck is no longer blind.
     earlier = (await db.execute(
@@ -1819,6 +1825,7 @@ async def post_pair_pick(
         grade=_PAIR_TO_DB_GRADE[meaning],
         note=OPENED_NOTE.format("yes" if body.opened_discover_today else "no"),
         served_card=pair_card,
+        missing_reason=missing_reason,
     )
     db.add(grade_row)
     await db.commit()

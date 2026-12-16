@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import copy
+import json
 from collections.abc import Mapping
 from typing import Any
 
@@ -15,12 +15,16 @@ def snapshot_card_or_marker(
     missing_reason: str = "card_unavailable",
     rebuilt_at_answer: bool = False,
 ) -> dict[str, Any]:
-    """Return a deep copy of the served card, or a missing-snapshot marker (Call 398: never refuse)."""
+    """Return a JSON-safe copy of the served card, or a missing-snapshot marker (Call 398: never refuse)."""
     if isinstance(card, Mapping) and card:
-        copied = copy.deepcopy(dict(card))
-        if rebuilt_at_answer:
-            copied["snapshot"] = "rebuilt_at_answer"
-        return copied
+        try:
+            copied = json.loads(json.dumps(dict(card), allow_nan=False))
+        except (TypeError, ValueError):
+            return {"snapshot": "missing", "reason": "non_json_snapshot"}
+        if isinstance(copied, dict):
+            if rebuilt_at_answer:
+                copied["snapshot"] = "rebuilt_at_answer"
+            return copied
     return {"snapshot": "missing", "reason": missing_reason}
 
 

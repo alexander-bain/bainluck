@@ -439,3 +439,228 @@ async def test_get_grades_omits_served_card_by_default_and_includes_when_request
             }
     finally:
         app.dependency_overrides = prior_overrides
+
+
+@pytest.mark.asyncio
+async def test_post_pair_pick_morning_branch_guards_pair_sides_failure_call398(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Call 398: morning-pair branch never refuses 422/409 from _pair_sides; stores marker."""
+    from fastapi import HTTPException
+    from app.routes import admin_ranking_eval as eval_route
+    from app.services import database as db_mod
+
+    monkeypatch.setattr(eval_route, "ranking_snapshots_enabled", lambda: True)
+
+    added: list[Any] = []
+
+    class _FakeScalarResult:
+        def scalars(self):
+            return self
+
+        def all(self):
+            return []
+
+    class _FakeDB:
+        async def execute(self, *_args, **_kwargs):
+            return _FakeScalarResult()
+
+        def add(self, obj: Any) -> None:
+            added.append(obj)
+
+        async def commit(self) -> None:
+            return None
+
+    async def _fake_db():
+        yield _FakeDB()
+
+    async def _fake_slate_row(*_args, **_kwargs):
+        return SimpleNamespace(
+            id="snap-1",
+            surface="discover",
+            slate_id="2024-01-15",
+            captured_at=datetime(2024, 1, 15, 12, 0, tzinfo=timezone.utc),
+            ranker_version="v1",
+            served_order=["k1", "k2"],
+            candidates=[{"item_key": "k1"}, {"item_key": "k2"}],
+            summary={},
+        )
+
+    def _bad_pair_sides(*_args, **_kwargs):
+        raise HTTPException(status_code=422, detail="corrupt pair sides")
+
+    monkeypatch.setattr(eval_route, "_check_admin_secret", lambda *a, **kw: None)
+    monkeypatch.setattr(eval_route, "_frozen_pair_rankers", lambda: ("r1",))
+    monkeypatch.setattr(eval_route, "_slate_row", _fake_slate_row)
+    monkeypatch.setattr(eval_route, "_resolve_pair_keys", lambda *_a: ["k1", "k2"])
+    monkeypatch.setattr(eval_route, "_pair_sides", _bad_pair_sides)
+
+    prior_overrides = dict(app.dependency_overrides)
+    app.dependency_overrides[db_mod.get_db_rw] = _fake_db
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            res = await client.post(
+                "/api/admin/ranking/pair-picks",
+                json={
+                    "slate_id": "2024-01-15",
+                    "pair": "r1",
+                    "choice": "left",
+                    "grader": "owner",
+                    "opened_discover_today": False,
+                },
+            )
+        assert res.status_code == 200, res.text
+        assert len(added) == 1
+        assert added[0].served_card_json == {
+            "snapshot": "missing",
+            "reason": "pair_sides_unavailable",
+        }
+    finally:
+        app.dependency_overrides = prior_overrides
+
+
+@pytest.mark.asyncio
+async def test_post_pair_pick_explicit_branch_marks_missing_slate_call398(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Call 398: explicit-pair branch with failed slate read stores missing marker with reason."""
+    from fastapi import HTTPException
+    from app.routes import admin_ranking_eval as eval_route
+    from app.services import database as db_mod
+
+    monkeypatch.setattr(eval_route, "ranking_snapshots_enabled", lambda: True)
+
+    added: list[Any] = []
+
+    class _FakeScalarResult:
+        def scalars(self):
+            return self
+
+        def all(self):
+            return []
+
+    class _FakeDB:
+        async def execute(self, *_args, **_kwargs):
+            return _FakeScalarResult()
+
+        def add(self, obj: Any) -> None:
+            added.append(obj)
+
+        async def commit(self) -> None:
+            return None
+
+    async def _fake_db():
+        yield _FakeDB()
+
+    async def _missing_slate(*_args, **_kwargs):
+        raise HTTPException(status_code=404, detail="no slate")
+
+    monkeypatch.setattr(eval_route, "_check_admin_secret", lambda *a, **kw: None)
+    monkeypatch.setattr(eval_route, "load_pairs", lambda: {"2024-01-15": {"explicit-r1": ("k1", "k2")}})
+    monkeypatch.setattr(eval_route, "_slate_row", _missing_slate)
+
+    prior_overrides = dict(app.dependency_overrides)
+    app.dependency_overrides[db_mod.get_db_rw] = _fake_db
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            res = await client.post(
+                "/api/admin/ranking/pair-picks",
+                json={
+                    "slate_id": "2024-01-15",
+                    "pair": "explicit-r1",
+                    "choice": "right",
+                    "grader": "owner",
+                    "opened_discover_today": True,
+                    "candidate_keys": ["k1", "k2"],
+                },
+            )
+        assert res.status_code == 200, res.text
+        assert len(added) == 1
+        assert added[0].served_card_json == {
+            "snapshot": "missing",
+            "reason": "pair_slate_unavailable",
+        }
+    finally:
+        app.dependency_overrides = prior_overrides
+
+
+@pytest.mark.asyncio
+async def test_grade_save_with_non_json_datetime_in_snapshot_stores_marker_call398(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Call 398: non-JSON value (datetime) in served card stores marker and saves 200."""
+    from app.routes import admin_ranking_eval as eval_route
+    from app.services import database as db_mod
+
+    added: list[Any] = []
+
+    class _FakeDB:
+        def add(self, obj: Any) -> None:
+            added.append(obj)
+
+        async def commit(self) -> None:
+            return None
+
+    async def _fake_db():
+        yield _FakeDB()
+
+    async def _fake_slate_row(*_args, **_kwargs):
+        return SimpleNamespace(
+            id="snap-1",
+            surface="discover",
+            slate_id="2024-01-15",
+            captured_at=datetime(2024, 1, 15, 12, 0, tzinfo=timezone.utc),
+            ranker_version="v1",
+            served_order=["ev:1"],
+            candidates=[
+                {
+                    "item_key": "ev:1",
+                    "title": "Synthetic event",
+                    "card_type": "future",
+                    "card": {
+                        "item_key": "ev:1",
+                        "type": "future",
+                        "title": "Synthetic event",
+                        "card_type": "future",
+                        "captured_dt": datetime(2024, 1, 15, 12, 0, tzinfo=timezone.utc),
+                    },
+                    "captured_dt": datetime(2024, 1, 15, 12, 0, tzinfo=timezone.utc),
+                }
+            ],
+            summary={},
+        )
+
+    monkeypatch.setattr(eval_route, "_check_admin_secret", lambda *a, **kw: None)
+    monkeypatch.setattr(eval_route, "ranking_snapshots_enabled", lambda: True)
+    monkeypatch.setattr(eval_route, "_slate_row", _fake_slate_row)
+
+    prior_overrides = dict(app.dependency_overrides)
+    app.dependency_overrides[db_mod.get_db_rw] = _fake_db
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            res = await client.post(
+                "/api/admin/ranking/grades",
+                json={
+                    "slate_id": "2024-01-15",
+                    "surface": "discover",
+                    "grader": "owner",
+                    "expert": True,
+                    "position": 1,
+                    "item_key": "ev:1",
+                    "grade": "shareable",
+                },
+            )
+        assert res.status_code == 200, res.text
+        assert len(added) == 1
+        assert added[0].served_card_json == {
+            "snapshot": "missing",
+            "reason": "non_json_snapshot",
+        }
+    finally:
+        app.dependency_overrides = prior_overrides
