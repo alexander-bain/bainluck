@@ -679,6 +679,8 @@ final class LabelReviewInboxTests: XCTestCase {
         XCTAssertEqual(queries.count, 1)
         XCTAssertEqual(model.searchText, "snow tomorrow")
         XCTAssertEqual(model.activeChoices.map(\.value), ["fits", "nothing", "miss", "skip"])
+        XCTAssertEqual(model.activeChoices[1].label, "I expected no results")
+        XCTAssertEqual(model.activeChoices[2].label, "I expected another result")
         model.noteText = "No note here"
         await model.submit(choice: model.activeChoices[0])
         let encoder = JSONEncoder()

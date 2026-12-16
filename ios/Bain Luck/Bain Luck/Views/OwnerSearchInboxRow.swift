@@ -284,9 +284,9 @@ final class OwnerSearchReview: ObservableObject {
     }
 
     // Capture the key at tap time. A double tap must never answer the next search.
-    func answer(_ answer: OwnerSearchGrade.Answer, key: String, cardId: String? = nil, owner: Bool) async {
+    func answer(_ answer: OwnerSearchGrade.Answer, key: String, cardId: String? = nil, note: String? = nil, owner: Bool) async {
         guard owner, !busy, !needsRefresh, let item = current, item.itemKey == key,
-              let grade = OwnerSearchGrade(item: item, answer: answer, cardId: cardId) else { return }
+              let grade = OwnerSearchGrade(item: item, answer: answer, cardId: cardId, note: note) else { return }
         busy = true
         defer { busy = false }
         do {
@@ -360,8 +360,8 @@ struct OwnerSearchInboxRow: View {
                                         Label("How to answer", systemImage: "questionmark.circle")
                                             .frame(minHeight: 44)
                                     }
-                                    OwnerSearchCard(item: item, countLine: review.countLine, day: review.batch?.displayDay) { answer, cardId in
-                                        Task { await review.answer(answer, key: item.itemKey, cardId: cardId, owner: owner) }
+                                    OwnerSearchCard(item: item, countLine: review.countLine, day: review.batch?.displayDay) { answer, cardId, note in
+                                        Task { await review.answer(answer, key: item.itemKey, cardId: cardId, note: note, owner: owner) }
                                     }
                                 }
                             } else if let answered = review.answeredAtEnd {
@@ -405,6 +405,7 @@ struct OwnerSearchGuide: View {
         VStack(alignment: .leading, spacing: 16) {
             meaning("Tap a result", "Choose the one that best matches the search.")
             meaning("Nothing here fits", "You understand the search, but the right result is missing.")
+            meaning("No results", "Say whether the empty list was right or a result was missing.")
             meaning("Can’t tell what they wanted", "The search could mean several things.")
         }
         .padding(16)
@@ -432,6 +433,7 @@ struct OwnerSearchFinish: View {
     let held: Int
     let nextSet: String?
     let finish: () -> Void
+    var purpose: String { "This set checks which result Search should show first and when it should show nothing." }
 
     var body: some View {
         Label(answered == 1 ? "1 search answered" : "\(answered) searches answered",
@@ -440,10 +442,8 @@ struct OwnerSearchFinish: View {
         if held > 0 {
             Text("\(held) on hold. The search or a result is missing text.")
         }
-        if answered > 0 {
-            Text("Your choices help us check which result Search should show first.")
-        }
-        if held == 0 { Text("Saved.").foregroundStyle(DS.textSecondaryReadable) }
+        Text(purpose)
+        if held == 0 && answered > 0 { Text("Saved.").foregroundStyle(DS.textSecondaryReadable) }
         Button(action: finish) {
             Text(nextSet.map { "Next set: \($0)" } ?? "Back to inbox")
                 .frame(maxWidth: .infinity, minHeight: 44)
@@ -458,7 +458,9 @@ struct OwnerSearchCard: View {
     let item: OwnerSearchSet.Item
     let countLine: String
     let day: String?
-    let answer: (OwnerSearchGrade.Answer, String?) -> Void
+    let answer: (OwnerSearchGrade.Answer, String?, String?) -> Void
+    @State private var reportingMiss = false
+    @State private var note = ""
 
     var body: some View {
         Text(countLine).font(.caption.weight(.semibold))
@@ -472,7 +474,7 @@ struct OwnerSearchCard: View {
             Text("Which result should come first?").font(.headline)
             ForEach(item.cards, id: \.cardId) { candidate in
                 Button {
-                    answer(.pick, candidate.cardId)
+                    answer(.pick, candidate.cardId, nil)
                 } label: {
                     VStack(alignment: .leading, spacing: 5) {
                         Text(candidate.context).font(.caption).foregroundStyle(DS.textSecondaryReadable)
@@ -486,9 +488,30 @@ struct OwnerSearchCard: View {
                 .buttonStyle(.plain)
             }
         }
-        Button("Nothing here fits") { answer(.nothingFits, nil) }
-            .buttonStyle(.bordered).frame(minHeight: 44)
-        Button("Can’t tell what they wanted") { answer(.unclear, nil) }
-            .buttonStyle(.bordered).frame(minHeight: 44)
+        if item.cards.isEmpty && reportingMiss {
+            Text("What should have come up?").font(.headline)
+            TextField("Optional note", text: $note, axis: .vertical)
+                .textFieldStyle(.roundedBorder)
+            Text("\(note.unicodeScalars.count) of 160").font(.caption)
+            Button("Save missing result") { answer(.missed, nil, note) }
+                .buttonStyle(.borderedProminent).frame(minHeight: 44)
+                .disabled(note.unicodeScalars.count > 160)
+            Button("Back") {
+                note = ""
+                reportingMiss = false
+            }.frame(minHeight: 44)
+        } else {
+            if item.cards.isEmpty {
+                Button("Right, nothing should come up") { answer(.nothingFits, nil, nil) }
+                    .buttonStyle(.bordered).frame(minHeight: 44)
+                Button("Something should have come up") { reportingMiss = true }
+                    .buttonStyle(.bordered).frame(minHeight: 44)
+            } else {
+                Button("Nothing here fits") { answer(.nothingFits, nil, nil) }
+                    .buttonStyle(.bordered).frame(minHeight: 44)
+            }
+            Button("Can’t tell what they wanted") { answer(.unclear, nil, nil) }
+                .buttonStyle(.bordered).frame(minHeight: 44)
+        }
     }
 }

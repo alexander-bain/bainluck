@@ -289,6 +289,52 @@ final class LabelAssignedSetTests: XCTestCase {
         XCTAssertTrue(LabelDisplay.hasText("<1%"))
     }
 
+    func testAllSharedWordingCasesReachSearchAndAssignmentChecks() throws {
+        struct Example: Decodable { let subject: String; let no_words: Bool }
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("shared/text/no_words_cases_call379.json")
+        let examples = try JSONDecoder().decode([Example].self, from: Data(contentsOf: url))
+        XCTAssertGreaterThanOrEqual(examples.count, 53)
+        for example in examples {
+            let card = OwnerSearchSet.Card(cardId: "one", kind: "market", title: example.subject,
+                                           subtitle: nil, category: nil, outcomes: nil)
+            let item = OwnerSearchSet.Item(itemKey: "key", query: "Harbor", cards: [card])
+            XCTAssertEqual(item.valid, !example.no_words)
+            XCTAssertEqual(LabelDisplay.hasText(example.subject), !example.no_words)
+            XCTAssertEqual(OwnerSearchGrade(item: item, answer: .pick, cardId: "one") == nil, example.no_words)
+        }
+    }
+
+    func testEmptySearchMissAndExpectedEmptyAreSeparateGrades() throws {
+        let deck = try makeDeck()
+        let empty = deck.items[1]
+        let shown = deck.items[0]
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        for choice in [OwnerSearchGrade.Answer.nothingFits, .missed, .unclear] {
+            let grade = try XCTUnwrap(OwnerSearchGrade(item: empty, answer: choice))
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: encoder.encode(grade)) as? [String: String])
+            XCTAssertEqual(body, ["item_key": "b", "answer": choice.rawValue])
+        }
+        let miss = try XCTUnwrap(OwnerSearchGrade(item: empty, answer: .missed, note: " Harbor "))
+        XCTAssertEqual(miss.answer.rawValue, "something_should_have_come_up")
+        XCTAssertEqual(miss.note, "Harbor")
+        XCTAssertNil(OwnerSearchGrade(item: shown, answer: .missed))
+        XCTAssertNil(OwnerSearchGrade(item: empty, answer: .nothingFits, note: "Harbor"))
+        XCTAssertNil(OwnerSearchGrade(item: empty, answer: .missed, note: String(repeating: "x", count: 161)))
+        XCTAssertNotNil(OwnerSearchGrade(item: shown, answer: .nothingFits))
+        let held = OwnerSearchFinish(answered: 0, held: 3, nextSet: nil) {}
+        XCTAssertTrue(held.purpose.contains("Search"))
+        XCTAssertEqual(held.purpose, OwnerSearchFinish(answered: 3, held: 0, nextSet: nil) {}.purpose)
+        XCTAssertTrue(LabelDisplay.finishPurpose("Used", title: "Search wording", answered: 0)
+            .contains("No wording was submitted"))
+        try Self.capture("search-empty") {
+            OwnerSearchCard(item: empty, countLine: "1 left", day: nil) { _, _, _ in }
+        }
+    }
+
     func testOwnerSearchGuideStaysWithAccountAndSet() throws {
         let suite = "OwnerSearchGuide.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -579,6 +625,44 @@ final class LabelAssignedSetTests: XCTestCase {
         XCTAssertEqual(rows(0).finished.map(\.id), [main.id, daily.id])
     }
 
+    func testMainButtonOpensMarkedOrdinarySetWithLinkedSetsWaiting() async throws {
+        defer { DailyLabelingStore14562.shared.reset() }
+        var ordinary = sample
+        ordinary["example_count"] = 0
+        ordinary["completed_count"] = 0
+        ordinary["place"] = 1
+        ordinary["start_here"] = true
+        let list: UnifiedBatchListResponse14562 = try decode([
+            "batches": [ordinary], "inbox_order": [
+                ["id": "searches", "place": 2, "start_here": false, "record_only": false],
+                ["id": "discover", "place": 3, "start_here": false, "record_only": false,
+                 "title": "Discover cards", "finished": false]
+            ]
+        ])
+        var fields = sample
+        fields["already_completed"] = 0
+        fields["instructions"] = []
+        fields["examples"] = []
+        fields["choices"] = [["value": "keep", "label": "Keep", "hint": ""]]
+        fields["items"] = [["item_key": "sample", "position": 1, "kind": "keep_fix_drop",
+                            "prompt": "Keep?", "card": ["title": "Example"]]]
+        let detail: UnifiedBatchDetailResponse14562 = try decode(fields)
+        var fetched: [String] = []
+        let model = DailyLabelingViewModel14562(fetchBatchesHandler: { list }, fetchBatchDetailHandler: { id in
+            fetched.append(id)
+            return detail
+        })
+        await model.load(searchesLeft: 1, owner: true)
+        let target = try XCTUnwrap(model.recommendation(owner: true, searchesLeft: 1))
+        var opened: [String] = []
+        target.open(batch: { opened.append($0) }, searches: { XCTFail("Opened Searches") },
+                    discover: { XCTFail("Opened Discover") })
+        XCTAssertEqual(opened, [detail.batchId])
+        XCTAssertEqual(fetched, opened)
+        XCTAssertEqual(model.selectedBatchId, detail.batchId)
+        XCTAssertEqual(model.currentItem?.itemKey, "sample")
+    }
+
     func testMainButtonOpensMarkedDiscoverWithOrdinarySetWaiting() async throws {
         defer { DailyLabelingStore14562.shared.reset() }
         var ordinary = sample
@@ -761,7 +845,7 @@ final class LabelAssignedSetTests: XCTestCase {
             OwnerSearchFinish(answered: 3, held: 0, nextSet: "Assigned reviews") {}
         }
         try Self.capture("search-after") {
-            OwnerSearchCard(item: Self.exampleItem, countLine: "2 left", day: LabelDisplay.calendarDay("2000-02-29")) { _, _ in }
+            OwnerSearchCard(item: Self.exampleItem, countLine: "2 left", day: LabelDisplay.calendarDay("2000-02-29")) { _, _, _ in }
         }
     }
 
