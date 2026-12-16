@@ -425,3 +425,69 @@ async def test_rodeo_writer_rejects_missing_measured_context_and_prompt_includes
     assert saved is not None
     assert saved.active is False
     assert "missing_measured_context" in (saved.tags or {}).get("rejected_faults", [])
+
+
+def test_reviewer2_nine_call397_edge_cases():
+    # 1. Restatement with number word ("three times last year") does NOT qualify as a reading:
+    assert writer_context_requirement_faults(
+        "Does Cedar Coin close above $100,000 on Dec 31, 2025?",
+        "Cedar Coin crossed $100,000 three times last year.",
+    ) == ["missing_measured_context"]
+
+    # 2. Bare price / index / rate levels without $ or % still require a dated reading:
+    assert writer_context_requirement_faults(
+        "Does Cedar Coin close above 100,000 on Dec 31, 2025?",
+        "Cedar Coin closes at year end.",
+    ) == ["missing_measured_context"]
+    assert (
+        writer_context_requirement_faults(
+            "Does Cedar Coin close above 100,000 on Dec 31, 2025?",
+            "Cedar Coin closed at 92,400 on Dec 10, 2025.",
+        )
+        == []
+    )
+    assert writer_context_requirement_faults(
+        "Does Harbor Index close above 50,000 points in 2025?",
+        "Tracks the Harbor Index at year end.",
+    ) == ["missing_measured_context"]
+    assert (
+        writer_context_requirement_faults(
+            "Does Harbor Index close above 50,000 points in 2025?",
+            "Harbor Index sat at 48,100 points on Jan 10, 2025.",
+        )
+        == []
+    )
+    assert writer_context_requirement_faults(
+        "Central bank cuts rates by 0.25 points in March 2025",
+        "Monetary board meets in March 2025.",
+    ) == ["missing_measured_context"]
+    assert (
+        writer_context_requirement_faults(
+            "Central bank cuts rates by 0.25 points in March 2025",
+            "Policy rate stood at 4.50% on Feb 1, 2025.",
+        )
+        == []
+    )
+
+    # 3. In-game player/race counts skip user/people/length groups and pass:
+    for game_claim, game_ctx in (
+        ("2 or more players score 30 points in the final", "Starters tip off Sunday."),
+        ("Two players are ejected during Sunday's cup game", "Final whistle settles the call."),
+        ("Devon finishes 100 meters under 9.9 seconds in the final", "Track final runs Saturday."),
+    ):
+        assert writer_context_requirement_faults(game_claim, game_ctx) == [], game_claim
+
+    # 4. Money reading requires a currency symbol or currency word (not bare "40 million users"):
+    assert writer_context_requirement_faults(
+        "Apex Tech revenue is above $80 billion in 2025",
+        "Apex Tech reported 40 million users in Q4 2024.",
+    ) == ["missing_measured_context"]
+
+    # 5. A dated reading equal to the threshold passes when it carries its own prior reading date:
+    assert (
+        writer_context_requirement_faults(
+            "Harbor City inflation stays above 3% in December 2025",
+            "Inflation was 3% last month.",
+        )
+        == []
+    )

@@ -1116,6 +1116,37 @@ _BAND_EXPLANATION_RE = re.compile(
     r"signals?|triggers?|separates?)\b",
     re.I,
 )
+_GAME_OR_SPORT_EVENT_RE = re.compile(
+    r"\b(?:touchdowns?|tds?|yards?|yds?|assists?|rebounds?|saves?|sacks?|home\s+runs?|"
+    r"threes?|receptions?|shots?|innings?|quarters?|halves|overtime|ejected|fouls?|"
+    r"red\s+cards?|yellow\s+cards?|players?\s+(?:score|scored|ejected|foul|rebound)|"
+    r"cup\s+final|title\s+game|playoff\s+game|finish\s+\d+(?:\.\d+)?\s*(?:meters?|metres?|yards?)|"
+    r"(?:under|over|in)\s+\d+(?:\.\d+)?\s+seconds?)\b",
+    re.I,
+)
+_BARE_FINANCIAL_LEVEL_RE = re.compile(
+    r"\b(?:close[ds]?|finish(?:es)?|settle[ds]?|trades?|lands?|reaches?|passes?|tops?|exceeds?|above|over|below|under|at\s+least|at\s+most|cut|cuts|hike|hikes)\s+"
+    r"(?:above|over|below|under|at\s+least|at\s+most|by)?\s*(?:\$|€|£)?\d[\d,]*(?:\.\d+)?\b",
+    re.I,
+)
+_FINANCIAL_SUBJECT_CUE_RE = re.compile(
+    r"\b(?:price|index|stock|share|shares|coin|bitcoin|btc|eth|gold|oil|rate|rates|interest|"
+    r"yield|fed|central\s+bank|cut|cuts|hike|hikes|treasury|dow|nasdaq|s&p|sp500|cpi|inflation)\b",
+    re.I,
+)
+_POINTS_RATE_OR_INDEX_RE = re.compile(
+    r"\b\d[\d,]*(?:\.\d+)?\s+(?:points?|pts)\b",
+    re.I,
+)
+_PRIOR_DATE_WORD_CUE_RE = re.compile(
+    r"\b(?:last\s+(?:month|week|year|quarter|reading|print|report)|"
+    r"previous\s+(?:month|week|year|quarter|reading|print)|prior\s+(?:month|week|year|reading))\b",
+    re.I,
+)
+_EQUAL_READING_STATE_VERB_RE = re.compile(
+    r"\b(?:was|were|stood\s+at|sat\s+at|held\s+at|printed|averaged|matched|equaled|settled\s+at|closed\s+at)\b",
+    re.I,
+)
 _SPORTS_COUNT_CLAIM_RE = re.compile(
     r"\b(?:scores?|gets?|throws?|rushes?\s+for|records?|hits?|strikes?\s+out|passes?\s+for|makes?)?\s*"
     r"(?:(?:at\s+least|at\s+most|over|above|under|below|between)\s+)?"
@@ -1179,10 +1210,14 @@ _MEASURED_QTY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
 )
 _MEASURED_UNIT_MATCHERS: dict[str, re.Pattern[str]] = {
     "money": re.compile(
-        r"\$|€|£|\b(?:dollars?|cents?|euros?|pounds?|thousand|million|billion|trillion|revenue|sales)\b",
+        r"\$|€|£|\b(?:dollars?|cents?|euros?|pounds?|usd|eur|gbp)\b",
         re.I,
     ),
-    "rate": re.compile(r"%|basis\s+points?|bps|percent(?:age)?|per\s+cent", re.I),
+    "rate": re.compile(r"%|basis\s+points?|bps|percent(?:age)?|per\s+cent|points?|pts|rate|rates", re.I),
+    "level": re.compile(
+        r"\$|€|£|\b(?:dollars?|euros?|pounds?|points?|pts|%|percent|bps|level|price|index|close|closed|traded|sat|stood|reading)\b",
+        re.I,
+    ),
     "score": re.compile(
         r"\b(?:score|scored|scores|rating|ratings|points?|pts|%|percent|critics?|audience|"
         r"tomatometer|popcornmeter|metascore|imdb|rotten\s+tomatoes)\b",
@@ -1222,9 +1257,19 @@ _SCALE_MULTIPLIERS: dict[str, float] = {
 }
 
 
+def _is_game_card_claim(text: str) -> bool:
+    s = str(text or "")
+    if _FINANCIAL_SUBJECT_CUE_RE.search(s):
+        return False
+    return bool(_GAME_OR_SPORT_EVENT_RE.search(s) or re.search(r"\b(?:beats?\s+the|against\s+the)\b", s, re.I))
+
+
 def _scrub_claim_non_measurements(text: str) -> str:
     cleaned = _CALENDAR_DATE_RE.sub(" ", str(text or ""))
-    cleaned = _SPORTS_COUNT_CLAIM_RE.sub(" ", cleaned)
+    if _is_game_card_claim(text) or not _FINANCIAL_SUBJECT_CUE_RE.search(cleaned):
+        # Remove sports counts ("points" etc.) ONLY when not a financial/rate/index card.
+        if not _FINANCIAL_SUBJECT_CUE_RE.search(str(text or "")):
+            cleaned = _SPORTS_COUNT_CLAIM_RE.sub(" ", cleaned)
     cleaned = _CLAIM_YEAR_RE.sub(" ", cleaned)
     cleaned = _CLAIM_ORDINAL_RE.sub(" ", cleaned)
     cleaned = _CLAIM_VERSION_RE.sub(" ", cleaned)
@@ -1246,17 +1291,32 @@ def _extract_scaled_numbers(text: str) -> set[float]:
 
 def _required_measurement_families(claim_texts: Sequence[str]) -> list[str]:
     needed: list[str] = []
+    combined_raw = " ".join(str(r or "") for r in claim_texts)
+    is_game_card = _is_game_card_claim(combined_raw)
+    is_financial = bool(_FINANCIAL_SUBJECT_CUE_RE.search(combined_raw))
     for raw in claim_texts:
         scrubbed = _scrub_claim_non_measurements(raw)
         if not scrubbed.strip():
             continue
         if _MEASURED_MONEY_RE.search(scrubbed) and "money" not in needed:
             needed.append("money")
-        if _MEASURED_RATE_RE.search(scrubbed) and "rate" not in needed:
+        if (
+            _MEASURED_RATE_RE.search(scrubbed)
+            or (is_financial and re.search(r"\b(?:rate|rates|cut|cuts|hike|hikes)\b", raw, re.I) and _POINTS_RATE_OR_INDEX_RE.search(scrubbed))
+        ) and "rate" not in needed:
             needed.append("rate")
+        if (
+            is_financial
+            and "money" not in needed
+            and "rate" not in needed
+            and (_BARE_FINANCIAL_LEVEL_RE.search(scrubbed) or _POINTS_RATE_OR_INDEX_RE.search(scrubbed))
+        ) and "level" not in needed:
+            needed.append("level")
         if _MEASURED_SCORE_RE.search(scrubbed) and "score" not in needed:
             needed.append("score")
         for group_name, qty_pat in _MEASURED_QTY_PATTERNS:
+            if is_game_card and group_name in ("users", "people", "length"):
+                continue
             if qty_pat.search(scrubbed) and group_name not in needed:
                 needed.append(group_name)
     return needed
@@ -1286,17 +1346,27 @@ def _context_has_reading_unit_and_date(
     context_text: str,
     families: Sequence[str],
     claim_numbers: set[float] | None = None,
+    claim_texts: Sequence[str] = (),
 ) -> bool:
     own_numbers = claim_numbers or set()
+    claim_joined = " ".join(str(c or "") for c in claim_texts)
+    claim_cal_dates = {
+        m.group(0).casefold()
+        for pat in (_CALENDAR_DATE_RE, _MONTH_YEAR_RE, _QUARTER_YEAR_RE, _ISO_DATE_RE)
+        for m in pat.finditer(claim_joined)
+    }
     for sent in _split_sub_sentences(context_text):
         if _CONTEXT_SETTLEMENT_BOILERPLATE_RE.search(sent):
             continue
+        sent_explicit_dates = [
+            m.group(0).casefold()
+            for pat in (_CALENDAR_DATE_RE, _MONTH_YEAR_RE, _QUARTER_YEAR_RE, _ISO_DATE_RE)
+            for m in pat.finditer(sent)
+        ]
         has_date = bool(
-            _CALENDAR_DATE_RE.search(sent)
-            or _MONTH_YEAR_RE.search(sent)
-            or _QUARTER_YEAR_RE.search(sent)
-            or _ISO_DATE_RE.search(sent)
+            sent_explicit_dates
             or _CONTEXT_READING_YEAR_RE.search(sent)
+            or _PRIOR_DATE_WORD_CUE_RE.search(sent)
         )
         if not has_date:
             continue
@@ -1306,10 +1376,20 @@ def _context_has_reading_unit_and_date(
         s_clean = _CLAIM_YEAR_RE.sub(" ", s_clean)
         s_clean = _CLAIM_ORDINAL_RE.sub(" ", s_clean)
         reading_nums = _extract_scaled_numbers(s_clean)
-        has_distinct_num = any(val not in own_numbers for val in reading_nums) or bool(
-            _EXTENDED_NUMBER_WORDS_RE.search(s_clean)
+        if not reading_nums:
+            continue
+        has_different_num = any(val not in own_numbers for val in reading_nums)
+        # Accept an equal digit reading ONLY when it states an actual reading ("was 3%") with its own
+        # non-target date (never a bare restatement like "crossed $100,000 three times last year").
+        sent_has_non_target_date = any(d not in claim_cal_dates for d in sent_explicit_dates) or bool(
+            _PRIOR_DATE_WORD_CUE_RE.search(sent)
         )
-        if not has_distinct_num:
+        has_equal_dated_reading = bool(
+            not has_different_num
+            and sent_has_non_target_date
+            and _EQUAL_READING_STATE_VERB_RE.search(sent)
+        )
+        if not (has_different_num or has_equal_dated_reading):
             continue
         if any(_MEASURED_UNIT_MATCHERS[fam].search(sent) for fam in families):
             return True
@@ -1345,7 +1425,7 @@ def writer_context_requirement_faults(
         own_numbers = _claim_measured_numbers(claims)
         return (
             []
-            if (ctx and _context_has_reading_unit_and_date(ctx, needed_families, own_numbers))
+            if (ctx and _context_has_reading_unit_and_date(ctx, needed_families, own_numbers, claims))
             else ["missing_measured_context"]
         )
     return []
