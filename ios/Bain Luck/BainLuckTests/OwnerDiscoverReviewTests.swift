@@ -82,6 +82,42 @@ final class OwnerDiscoverReviewTests: XCTestCase {
         XCTAssertEqual(draws, 1)
     }
 
+    func testSkipOpenerFinishEarlyAndRestartExcludesItOnlyForThisInbox() async throws {
+        let first = try round([card(1), card(2), card(3)])
+        var changed = card(1)
+        changed["card_fingerprint"] = "updated"
+        let again = try round([changed, card(2), card(3)])
+        let skips = OwnerDiscoverReview.Skips()
+        var draw = first
+        let review = OwnerDiscoverReview(skips: skips, draw: { draw }, write: { _ in
+            XCTFail("Skip must not post a grade")
+            throw URLError(.unsupportedURL)
+        })
+        await review.start(owner: true)
+        review.skip(marketId: 1, owner: true)
+        review.stop()
+        draw = again
+        await review.start(owner: true)
+        XCTAssertEqual(review.round?.items.map(\.marketId), [2, 3])
+        XCTAssertEqual(review.current?.rank, 2)
+        XCTAssertEqual(review.index, 0)
+        XCTAssertEqual(review.answered, 0)
+        XCTAssertEqual(review.counts, first.counts)
+
+        let reopened = OwnerDiscoverReview(skips: skips, draw: { again })
+        await reopened.start(owner: true)
+        XCTAssertEqual(reopened.current?.marketId, 2)
+        reopened.skip(marketId: 2, owner: true)
+        reopened.skip(marketId: 3, owner: true)
+        await reopened.start(owner: true)
+        XCTAssertEqual(reopened.round?.items.count, 0)
+        XCTAssertEqual(reopened.index, 0)
+        XCTAssertNil(reopened.error)
+        let nextVisit = OwnerDiscoverReview(draw: { first })
+        await nextVisit.start(owner: true)
+        XCTAssertEqual(nextVisit.current?.marketId, 1)
+    }
+
     func testAllFiveGradesFollowTheServedChoicesAndSkipIsLocal() async throws {
         let first = try round((1...6).map { card($0) })
         var saved = [OwnerDiscoverGrade]()

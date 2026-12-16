@@ -5,8 +5,12 @@ struct OwnerDiscoverSheet: View {
     @EnvironmentObject private var auth: AuthManager
     @Environment(\.scenePhase) private var phase
     @Environment(\.dismiss) private var dismiss
-    @StateObject private var review = OwnerDiscoverReview()
+    @StateObject private var review: OwnerDiscoverReview
     @State private var tracked = false
+
+    init(skips: OwnerDiscoverReview.Skips) {
+        _review = StateObject(wrappedValue: OwnerDiscoverReview(skips: skips))
+    }
 
     private var owner: Bool {
         auth.user?.id != nil && auth.accessLevel == "owner" && auth.isListedLabeler && review.currentSession
