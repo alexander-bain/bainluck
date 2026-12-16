@@ -4,12 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-import logging
 from collections.abc import Callable
 from dataclasses import dataclass
-from time import monotonic
 from typing import Any
-from uuid import uuid4
 
 from fastapi import HTTPException
 from sqlalchemy import and_, select
@@ -17,7 +14,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.models.models import FuturesMarket, RankingJudgment, User
-from app.utils import request_cache
 from app.utils.discover_round import (
     GATE,
     SURFACES,
@@ -28,7 +24,6 @@ from app.utils.discover_round import (
     readable,
 )
 from app.utils.feed_market_quality import classify_market_quality
-from app.utils.feed_served_markets import market_ids_in_feed_payload
 from app.utils.gold_label_store import (
     GOLD_LABELS,
     gold_label_row,
@@ -39,161 +34,19 @@ from app.utils.graded_card import drift_outcome
 from app.utils.labeling_queue import review_key_for_feed_item
 from app.utils.reviewer_tier import gold_filter
 
-logger = logging.getLogger(__name__)
+# Preserve the exact choice in the judgment envelope. Existing ranking
+# readers use the coarser recommendation. No answer implies removal.
+RANKING_LABEL = {"great": "love", "keep": "fine", "fix": "bad", "dull": "bad", "drop": "bad"}
 
 
-@dataclass
-class _HideState:
-    """Process-local fallback. Writes always use the database."""
+def choices() -> list[dict[str, str]]:
+    from app.utils.outside_test_set import KEEP_FIX_DROP_CHOICES
 
-    last: frozenset[int] | None = None
-    writer: str | None = None
-    retry_at: float = 0.0
-
-
-_hides = _HideState()
-
-# A short-lived copy of IDs only. The existing judgment rows are authoritative.
-HIDES_KEY = "discover:reviewed-hides:v1"
-_PUBLISH = """
-if redis.call('get', KEYS[1]) == ARGV[1] then
-    return redis.call('setex', KEYS[1], 900, ARGV[2])
-end
-return 0
-"""
-
-
-async def _cache(method: str, *args, **kwargs):
-    async def call():
-        client = await request_cache.get_shared_async_redis()
-        return await getattr(client, method)(*args, **kwargs)
-
-    if method == "get":
-        return await request_cache.bounded_redis_call(call, deadline_ms=100)
-    return await request_cache.bounded_redis_call(call)
-
-
-async def _stored_hides(db: AsyncSession) -> set[int]:
-    j = RankingJudgment
-    return set(
-        await db.scalars(
-            select(j.market_id).where(
-                j.label == "kill",
-                j.surface == "discover",
-                j.item_type == "futures",
-                j.market_id.is_not(None),
-                j.label_metadata["drift_gate"]["surface"].astext == GATE,
-                j.label_metadata["drift_gate"]["bound"].astext == "true",
-                gold_filter(),
-            )
-        )
-    )
-
-
-async def _publish(marker: str, hidden: set[int]) -> None:
-    # A slow read must never overwrite a newer Kill or Undo. A failed publish
-    # leaves the marker in place, so readers consult the database until expiry.
-    await _cache("eval", _PUBLISH, 1, HIDES_KEY, marker, json.dumps(sorted(hidden)))
-
-
-async def _outage_hides(db: AsyncSession) -> set[int]:
-    # Reserve the retry before yielding, including when the database also fails.
-    now = monotonic()
-    if now < _hides.retry_at:
-        return set(_hides.last or ())
-    _hides.retry_at = now + 30
-    writer = _hides.writer
-    hidden = await _stored_hides(db)
-    if writer == _hides.writer and _hides.retry_at == now + 30:
-        _hides.last = frozenset(hidden)
-    return hidden
-
-
-async def _hidden_ids(db: AsyncSession) -> set[int]:
-    result = await _cache("get", HIDES_KEY)
-    if result.is_ok:
-        try:
-            ids = json.loads(result.value)
-            if isinstance(ids, list) and all(type(i) is int and i > 0 for i in ids):
-                _hides.retry_at = 0.0
-                return set(ids)
-        except (TypeError, ValueError):
-            return await _outage_hides(db)
-        # A writer's reservation is not an outage. Use committed rows until publish.
-        if isinstance(ids, str):
-            return await _stored_hides(db)
-        return await _outage_hides(db)
-    if not result.is_miss:
-        return await _outage_hides(db)
-    marker = json.dumps(uuid4().hex)
-    reserved = await _cache("set", HIDES_KEY, marker, ex=30, nx=True)
-    if not reserved.is_ok and not reserved.is_miss:
-        return await _outage_hides(db)
-    hidden = await _stored_hides(db)
-    if reserved.value:
-        await _publish(marker, hidden)
-    return hidden
-
-
-async def _commit(db: AsyncSession, label: str) -> None:
-    if label != "kill":
-        await db.commit()
-        return
-    # Remove the previous answer *before* committing. While the marker is
-    # present the feed consults committed rows. Never confirm an unsafe hide.
-    marker = json.dumps(uuid4().hex)
-    reserved = await _cache("set", HIDES_KEY, marker, ex=30)
-    if not reserved.value:
-        raise HTTPException(503, "Could not refresh Discover. Please try again.")
-    _hides.writer = marker
-    hidden = await _stored_hides(db)
-    await db.commit()
-    # Only a later writer can supersede this commit. A concurrent reader
-    # could still have seen the list from before this transaction.
-    if _hides.writer == marker:
-        _hides.last = frozenset(hidden)
-    await _publish(marker, hidden)
-
-
-async def _feed_hides(db: AsyncSession) -> frozenset[int]:
-    """Use this process's last good hide list if both stores are unavailable.
-
-    Without a saved list, serve the deck as built so Discover stays usable.
-    A card the owner hid may reappear until the next successful read.
-    """
-    previous = _hides.last
-    try:
-        current = frozenset(await _hidden_ids(db))
-    except Exception:
-        # Do not log SQL, parameters or the contents of the list.
-        if _hides.last is None:
-            logger.error("Discover hide list unavailable. Serving the unfiltered deck.")
-            return frozenset()
-        logger.error("Discover hide list unavailable. Using the last successful read.")
-        return _hides.last
-    if _hides.last is previous:
-        _hides.last = current
-    return current
-
-
-async def apply_owner_hides(db: AsyncSession, payload: dict) -> dict:
-    """Apply explicit inbox hides even on cache hits, without rewriting a cached deck.
-
-    A group containing a hidden market cannot be served with its original caption
-    or totals. Leave it out as a unit. Undo makes the original eligible again.
-    """
-    ids = market_ids_in_feed_payload(payload)
-    if not ids:
-        return payload
-    hidden = await _feed_hides(db)
-    if hidden.isdisjoint(ids):
-        return payload
-    items = [
-        item
-        for item in payload["items"]
-        if hidden.isdisjoint(market_ids_in_feed_payload({"items": [item]}))
-    ]
-    return {**payload, "items": items}
+    shared = {choice["value"]: choice for choice in KEEP_FIX_DROP_CHOICES}
+    # The judgment store accepts all five independently of the grade table rollout.
+    shared.setdefault("great", {"value": "great", "label": "Great", "hint": "One of the best. A card you would show a friend."})
+    shared["fix"] = {**shared["fix"], "hint": "Good subject, wrong words."}
+    return [dict(shared[key]) for key in RANKING_LABEL]
 
 
 @dataclass(frozen=True)
@@ -325,17 +178,6 @@ async def draw(
     ):
         raise HTTPException(503, "Could not check the full Discover list. Try again.")
     prior = await history(db, owner)
-    grouped = set(
-        market_ids_in_feed_payload(
-            {
-                "items": [
-                    item
-                    for item in deck["items"]
-                    if isinstance(item, dict) and item.get("type") == "bundle"
-                ]
-            }
-        )
-    )
     positions: dict[int, int] = {}
     for rank, item in enumerate(deck["items"], 1):
         if not isinstance(item, dict) or not isinstance(item.get("data"), dict):
@@ -357,16 +199,7 @@ async def draw(
         if mid in markets
     ]
     items = choose(candidates, prior)
-    for card in items:
-        card["in_roundup"] = card["market_id"] in grouped
-        if card["in_roundup"]:
-            card["card_fingerprint"] = _roundup_digest(card["card_fingerprint"])
-    return {"items": items, **prior.counts()}
-
-
-def _roundup_digest(fingerprint: str) -> str:
-    # Bind the warning to the served card. No extra read, client flag or stored field.
-    return hashlib.sha256(("roundup:" + fingerprint).encode()).hexdigest()
+    return {"items": items, "choices": choices(), **prior.counts()}
 
 
 async def _serialize_writes(db: AsyncSession, uid: int) -> None:
@@ -384,7 +217,6 @@ async def save(
     card_fingerprint: str,
     rank_seen: int,
     label: str,
-    reason_tags: list[str],
 ) -> dict[str, Any]:
     await _serialize_writes(db, owner.uid)
     market = (await _markets(db, [market_id])).get(market_id)
@@ -392,35 +224,30 @@ async def save(
         raise HTTPException(409, "This card is no longer available.")
     offered = _candidate(market, rank_seen, render)
     card = offered.card
-    grouped_digest = _roundup_digest(card["card_fingerprint"])
-    in_roundup = card_fingerprint == grouped_digest
-    if in_roundup:
-        card["card_fingerprint"] = grouped_digest
     gate = drift_outcome(card_fingerprint, card["card_fingerprint"])
     if gate["status"] != "bound" or not readable(card):
         raise HTTPException(409, "This card changed. No answer was stored.")
     prior = await history(db, owner)
     if not prior.seen.isdisjoint(offered.keys):
         raise HTTPException(409, "You already reviewed this story.")
+    ranking_label = RANKING_LABEL[label]
     row = gold_label_row(
-        label=label,
+        label=ranking_label,
         surface="discover",
         reviewer=owner.reviewer,
         market_id=market_id,
         market_name=card["name"],
         rank_seen=rank_seen,
-        reason_tags=reason_tags,
         category_at_review=card["category"],
         archetype_at_review=card["archetype"],
         quality_class_at_review=card["quality_class"],
         metadata=structured_label_metadata(
             {"card_snapshot": card},
-            None,
+            {"discover_answer": label},
             gate=gate,
             live_card=card,
             gate_surface=GATE,
-            label=label,
-            reason_tags=reason_tags,
+            label=ranking_label,
         ),
         origin=label_origin(surface="discover"),
     )
@@ -431,33 +258,7 @@ async def save(
         "status": "ok",
         "id": row.id,
         "label": label,
-        "hidden": label == "kill",
-        "in_roundup": in_roundup,
         **prior.counts(),
     }
-    await _commit(db, label)
+    await db.commit()
     return result
-
-
-async def undo(db: AsyncSession, owner: Owner, judgment_id: int) -> dict[str, Any]:
-    await _serialize_writes(db, owner.uid)
-    j = RankingJudgment
-    row = await db.scalar(
-        select(j)
-        .where(
-            j.id == judgment_id,
-            j.surface == "discover",
-            j.reviewer == owner.reviewer,
-            j.label_metadata["drift_gate"]["surface"].astext == GATE,
-            gold_filter(),
-        )
-        .with_for_update()
-    )
-    if row is None:
-        raise HTTPException(404, "Review unavailable.")
-    label = row.label
-    await db.delete(row)
-    await db.flush()
-    prior = await history(db, owner)
-    await _commit(db, label)
-    return {"status": "deleted", "id": judgment_id, "label": label, **prior.counts()}

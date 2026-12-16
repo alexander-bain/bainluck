@@ -290,10 +290,8 @@ def market_ids_in_feed_payload(payload) -> list[int]:
             # A bundle is a container, so both of its id-bearing fields are read.
             # They overlap in practice and the dict dedupes them; relying on the
             # overlap would make whichever one is dropped look harmless.
-            members = data.get("member_ids")
-            if isinstance(members, (list, tuple)):
-                for member in members:
-                    _add(member)
+            for member in data.get("member_ids") or []:
+                _add(member)
             _collect(data.get("items"))
 
     def _add(value) -> None:
