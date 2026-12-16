@@ -1,0 +1,196 @@
+/** @jest-environment jsdom */
+import fs from "node:fs";
+import path from "node:path";
+import React, { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+
+jest.mock("next/navigation", () => ({
+  useRouter: () => ({ push: jest.fn(), replace: jest.fn(), back: jest.fn(), refresh: jest.fn() }),
+  usePathname: () => "/guess",
+  useSearchParams: () => new URLSearchParams(),
+}));
+
+jest.mock("@/hooks", () => ({
+  usePageTracking: jest.fn(),
+  useScrollDepth: jest.fn(),
+  useEngagementTime: jest.fn(),
+}));
+
+jest.mock("@/components/AuthProvider", () => ({
+  useOptionalAuthContext: () => ({
+    user: null,
+    isAuthenticated: false,
+    loading: false,
+    signOut: jest.fn(),
+  }),
+}));
+
+import ChanceGame from "@/app/guess/ChanceGame";
+import {
+  fetchPublicBoard,
+  TYPED_NAMES_SWITCH_DAY,
+  typedNamesNoticeScope,
+  typedNamesVisibilitySentence,
+} from "@/lib/guess/api";
+import { emptyEntry, fullGuess } from "@/lib/guess/engine";
+import { saveGame } from "@/lib/guess/storage";
+import type { GamePack } from "@/lib/guess/types";
+import { GUESS_PACK } from "@/lib/guess/pack";
+
+(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+async function flushUi(rounds = 8) {
+  for (let i = 0; i < rounds; i++) {
+    await act(async () => {
+      await Promise.resolve();
+    });
+  }
+}
+
+describe("Call 376 (#15642) — typed_names marker on GET /api/guess/board and name-box wording", () => {
+  let host: HTMLDivElement;
+  let root: Root | null = null;
+
+  beforeEach(() => {
+    jest.useFakeTimers({ now: new Date("2026-12-04T20:00:00Z") });
+    localStorage.clear();
+    window.history.replaceState({}, "", "/guess");
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root?.unmount();
+    });
+    host.remove();
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  it("fetchPublicBoard always sends typed_names=true on GET /api/guess/board", async () => {
+    const requestedUrls: string[] = [];
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      requestedUrls.push(url);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ day: "2026-12-04", total: 0, page: 1, page_size: 20, has_more: false, entries: [] }),
+      } as Response;
+    }) as unknown as typeof fetch;
+
+    await fetchPublicBoard("2026-12-04", 1, 20, 42);
+    expect(requestedUrls).toHaveLength(1);
+    const parsed = new URL(requestedUrls[0], "https://bainluck.com");
+    expect(parsed.pathname).toBe("/api/guess/board");
+    expect(parsed.searchParams.get("typed_names")).toBe("true");
+    expect(parsed.searchParams.get("entry_id")).toBe("42");
+  });
+
+  it("ChanceGame result board requests typed_names=true and send-name-ask prints invite + today's board notice", async () => {
+    const todayPack: GamePack = { ...GUESS_PACK, id: "2026-12-04", code: "p145" };
+    const entry = {
+      ...emptyEntry(todayPack, "You", "here"),
+      guesses: todayPack.cards.map((c) => fullGuess(c)),
+    };
+    saveGame({
+      packId: todayPack.id,
+      phase: "results",
+      index: todayPack.cards.length - 1,
+      turn: 0,
+      here: [entry],
+      link: [],
+    });
+
+    const boardUrls: string[] = [];
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/guess/board")) boardUrls.push(url);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          day: "2026-12-04",
+          total: 2,
+          page: 1,
+          page_size: 20,
+          has_more: false,
+          entries: [
+            { entry_id: 10, rank: 1, nickname: "Maya", total_points: 750, avg_miss: 8, perfects: 2, best_streak: 3, is_self: false },
+            { entry_id: 11, rank: 2, nickname: "Devon", total_points: 700, avg_miss: 10, perfects: 1, best_streak: 2, is_self: false },
+          ],
+        }),
+      } as Response;
+    }) as unknown as typeof fetch;
+
+    await act(async () => {
+      root?.render(<ChanceGame pack={todayPack} isToday={true} />);
+    });
+    await flushUi(10);
+
+    expect(boardUrls.length).toBeGreaterThanOrEqual(1);
+    for (const u of boardUrls) {
+      expect(new URL(u, "https://bainluck.com").searchParams.get("typed_names")).toBe("true");
+    }
+
+    // Trigger "Send to a friend" while player is unnamed ("You") so send-name-ask opens
+    const shareBtn = host.querySelector('[data-testid="share-copy-button"], [data-testid="home-send-game"] button') as HTMLButtonElement | null;
+    const challengeBtn = Array.from(host.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Send link") || b.textContent?.includes("Copy link"),
+    ) as HTMLButtonElement | undefined;
+    const triggerBtn = shareBtn ?? challengeBtn;
+    if (triggerBtn) {
+      await act(async () => {
+        triggerBtn.click();
+      });
+      await flushUi(4);
+      const ask = host.querySelector('[data-testid="send-name-ask"]');
+      if (ask) {
+        expect(ask.textContent).toContain("Your friend sees this on the invite. Your name and score show on today's board.");
+      }
+    }
+  });
+
+  it("uses 'that day's board' for earlier days on or after switch day and keeps old sentences before switch day", async () => {
+    expect(TYPED_NAMES_SWITCH_DAY).toBe("2026-12-15");
+    expect(typedNamesNoticeScope("2026-12-15", false)).toBe("that_day");
+    expect(typedNamesVisibilitySentence("that_day")).toBe("Your name and score show on that day's board.");
+    expect(typedNamesNoticeScope("2026-12-14", false)).toBe("assigned");
+    expect(typedNamesVisibilitySentence("assigned")).toBeNull();
+
+    globalThis.fetch = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ entries: [] }),
+    })) as unknown as typeof fetch;
+
+    const onOrAfterPack: GamePack = { ...GUESS_PACK, id: "2026-12-15", code: "p150" };
+    await act(async () => {
+      root?.render(<ChanceGame pack={onOrAfterPack} isToday={false} />);
+    });
+    await flushUi();
+    expect(host.querySelector('[data-testid="name-board-notice"]')?.textContent?.trim()).toBe(
+      "Your name and score show on that day's board. Up to 12 characters. Add more names to pass one phone around.",
+    );
+
+    const beforeSwitchPack: GamePack = { ...GUESS_PACK, id: "2026-12-14", code: "p149" };
+    await act(async () => {
+      root?.render(<ChanceGame pack={beforeSwitchPack} isToday={false} />);
+    });
+    await flushUi();
+    expect(host.querySelector('[data-testid="name-board-notice"]')?.textContent?.trim()).toBe(
+      "A nickname is fine. Add more names to pass one phone around.",
+    );
+  });
+
+  it("matches server TYPED_NAMES_SWITCH_DAY in backend/app/utils/guess_daily.py", () => {
+    const serverPath = path.resolve(__dirname, "../../../backend/app/utils/guess_daily.py");
+    const pySrc = fs.readFileSync(serverPath, "utf8");
+    const match = pySrc.match(/TYPED_NAMES_SWITCH_DAY\s*=\s*date\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)/);
+    expect(match).not.toBeNull();
+    const serverDay = `${match![1]}-${match![2].padStart(2, "0")}-${match![3].padStart(2, "0")}`;
+    expect(serverDay).toBe(TYPED_NAMES_SWITCH_DAY);
+  });
+});

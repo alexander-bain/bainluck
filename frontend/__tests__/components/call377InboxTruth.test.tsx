@@ -277,7 +277,12 @@ describe("Call 377 (#14562) — inbox readiness, active grader identity, and emp
       const url = typeof input === "string" ? input : input.toString();
       const hdrs = new Headers(init?.headers);
       if (url.includes("/api/admin/ranking/label/batches")) {
-        return jsonRes({ grader: "Devon", batches: [] });
+        return jsonRes({
+          batches: [],
+          inbox_order: ["containers-v2", "game-nuggets"].map((id, i) => ({
+            id, place: i + 1, start_here: false, record_only: true,
+          })),
+        });
       }
       if (url.includes("/api/containers/preview/kit-pages")) {
         return jsonRes({ status: "ready", deck_id: "kit-v2-1", pages: kitPages });

@@ -28,9 +28,20 @@ import {
   SCOUT_DECK_ITEM_TYPE,
   type ScoutMorningDeckResponse,
 } from "@/lib/ranking/scoutMorningDeck13102";
+import {
+  matchesGradingReviewerRow,
+  resolveGradingPostReviewer,
+  scopedDraftStorageKey,
+} from "@/lib/ranking/reviewerIdentity";
+import {
+  filterUsableDeckItems,
+  formatHeldBackNoWordsNotice,
+  isPlaceholderCardText,
+} from "@/lib/ranking/noWordsRule";
 
 interface SavedScoutJudgmentRow {
   market_name?: string;
+  reviewer?: string | null;
   label?: string;
   notes?: string | null;
   created_at?: string;
@@ -73,7 +84,12 @@ export default function GradeScoutMorningDeckPage() {
 }
 
 function ScoutDeckSession() {
-  const { secret, clearSecret } = useAdminAuth();
+  const { secret, mode, email, accessLevel, clearSecret } = useAdminAuth();
+  const reviewerCtx = useMemo(
+    () => ({ mode, accessLevel, email }),
+    [mode, accessLevel, email],
+  );
+  const postReviewer = resolveGradingPostReviewer(reviewerCtx);
   const [paramsInfo, setParamsInfo] = useState<{
     deckDate: string | null;
     activeSurface: string;
@@ -129,8 +145,11 @@ function ScoutDeckSession() {
 
   const draftStorageKey = useMemo(() => {
     if (!deck || !paramsInfo) return null;
-    return `bainluck_385a_scout_${paramsInfo.activeSurface}_${deck.deck_date}`;
-  }, [deck, paramsInfo]);
+    return scopedDraftStorageKey(
+      `bainluck_385a_scout_${paramsInfo.activeSurface}_${deck.deck_date}`,
+      reviewerCtx,
+    );
+  }, [deck, paramsInfo, reviewerCtx]);
 
   useEffect(() => {
     if (!draftStorageKey) return;
@@ -159,6 +178,7 @@ function ScoutDeckSession() {
         if (cancelled) return;
         const restored: Record<string, ContainerGradeEntry> = {};
         for (const row of res.judgments || []) {
+          if (!matchesGradingReviewerRow(row.reviewer, reviewerCtx)) continue;
           const rowDate = row.label_metadata?.deck_date;
           if (rowDate && rowDate !== deck.deck_date) continue;
           const itemId = row.label_metadata?.item_id || row.market_name;
@@ -182,7 +202,7 @@ function ScoutDeckSession() {
     return () => {
       cancelled = true;
     };
-  }, [secret, deck, paramsInfo]);
+  }, [secret, deck, paramsInfo, reviewerCtx]);
 
   useEffect(() => {
     if (!draftStorageKey) return;
@@ -193,7 +213,11 @@ function ScoutDeckSession() {
     }
   }, [draftStorageKey, grades]);
 
-  const items = useMemo(() => deck?.items ?? [], [deck]);
+  const { usable: items, heldBackCount } = useMemo(
+    () => filterUsableDeckItems(deck?.items ?? [], (it) => isPlaceholderCardText(it.title)),
+    [deck],
+  );
+  const heldBackNotice = formatHeldBackNoWordsNotice(heldBackCount, "card");
   const currentCard = items[index] ?? null;
 
   useEffect(() => {
@@ -231,8 +255,10 @@ function ScoutDeckSession() {
     setFrozenSha(null);
   }, [gradedCount, items, grades, deck, paramsInfo]);
 
+  const cardLacksWords = Boolean(currentCard && isPlaceholderCardText(currentCard.title));
+
   const submitGrade = async (grade: ContainerGrade) => {
-    if (!currentCard || !deck || !paramsInfo || saving) return;
+    if (!currentCard || !deck || !paramsInfo || saving || cardLacksWords) return;
     setSaving(true);
     setErrorMsg(null);
     setStatusMsg(null);
@@ -249,7 +275,7 @@ function ScoutDeckSession() {
           market_name: currentCard.item_id,
           label: grade,
           notes: trimmedNote || null,
-          reviewer: "admin",
+          ...(postReviewer ? { reviewer: postReviewer } : {}),
           category_at_review: currentCard.category,
           headline_at_review: currentCard.title,
           label_metadata: {
@@ -309,6 +335,11 @@ function ScoutDeckSession() {
           <h1 className="mt-1.5 text-lg font-bold text-text-primary">
             Scout Morning Deck (385: A)
           </h1>
+          {heldBackNotice && (
+            <p data-testid="scout-held-back-notice" className="mt-1.5 text-xs font-medium text-text-secondary">
+              {heldBackNotice}
+            </p>
+          )}
           {deck && items.length > 0 && (
             <>
               <div className="mt-2 flex items-center justify-between text-xs font-semibold">
@@ -359,9 +390,13 @@ function ScoutDeckSession() {
 
         {!loading && !errorMsg && deck && items.length === 0 && (
           <section className="rounded-xl border border-surface-border bg-surface-card p-4 space-y-1.5">
-            <h2 className="text-sm font-bold text-text-primary">No staged sets waiting yet</h2>
+            <h2 className="text-sm font-bold text-text-primary">
+              {heldBackCount > 0 ? "No usable cards in deck" : "No staged sets waiting yet"}
+            </h2>
             <p className="text-xs text-text-secondary">
-              {deck.message || "The nightly scout has not staged sets for this date yet."}
+              {heldBackCount > 0
+                ? "All cards in this deck had no usable words and were held back."
+                : deck.message || "The nightly scout has not staged sets for this date yet."}
             </p>
           </section>
         )}
@@ -488,6 +523,10 @@ function ScoutDeckSession() {
               noteInput={noteInput}
               onNoteChange={setNoteInput}
               saving={saving}
+              answersDisabled={cardLacksWords}
+              noWordsMessage={
+                cardLacksWords ? "This card has no usable words and cannot be graded." : null
+              }
               onSubmit={(option) => void submitGrade(option)}
               statusMsg={statusMsg}
               errorMsg={errorMsg}

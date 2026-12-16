@@ -1154,6 +1154,63 @@ def _match_outcome_by_name(
     return None
 
 
+def _collect_market_ids_recursive(node: Any, out: set[int]) -> None:
+    """Recursively collect integer `market_id` values from schedule/card structures (Call 378 #11)."""
+    if isinstance(node, Mapping):
+        raw_mid = node.get("market_id")
+        if isinstance(raw_mid, int) and not isinstance(raw_mid, bool):
+            out.add(int(raw_mid))
+        for val in node.values():
+            _collect_market_ids_recursive(val, out)
+    elif isinstance(node, Sequence) and not isinstance(node, (str, bytes)):
+        for item in node:
+            _collect_market_ids_recursive(item, out)
+
+
+async def _blocked_daily_market_ids_today_and_ahead(
+    db: AsyncSession,
+    *,
+    today_pt: date,
+    daily_edition: Optional[GuessDailyEdition],
+) -> set[int]:
+    """Every market behind today's Daily (written or stock) and any scheduled day ahead (Call 378 #11)."""
+    from app.utils.guess_daily import load_daily_schedule, synthesize_daily_schedule_day
+
+    blocked = _daily_edition_source_market_ids(daily_edition)
+
+    ahead_editions = (
+        await db.execute(
+            select(GuessDailyEdition).where(GuessDailyEdition.day_pt >= today_pt)
+        )
+    ).scalars().all()
+    for ed in ahead_editions:
+        blocked |= _daily_edition_source_market_ids(ed)
+        pack = getattr(ed, "pack_json", None)
+        if isinstance(pack, Mapping):
+            _collect_market_ids_recursive(pack.get("draft_day_entry"), blocked)
+
+    sched = load_daily_schedule()
+    days_map = sched.get("days") if isinstance(sched, Mapping) else None
+    today_has_written = False
+    if isinstance(days_map, Mapping):
+        for day_str, entry in days_map.items():
+            try:
+                day_val = date.fromisoformat(str(day_str))
+            except ValueError:
+                continue
+            if day_val < today_pt:
+                continue
+            if day_val == today_pt:
+                today_has_written = True
+            _collect_market_ids_recursive(entry, blocked)
+
+    if not today_has_written and (daily_edition is None or _is_draft_edition(daily_edition)):
+        stock_entry = synthesize_daily_schedule_day(today_pt, sched)
+        _collect_market_ids_recursive(stock_entry, blocked)
+
+    return blocked
+
+
 def _daily_edition_source_market_ids(
     edition: Optional[GuessDailyEdition],
 ) -> set[int]:
@@ -2554,6 +2611,7 @@ async def load_served_rodeo_cards(
     limit: int = 120,
     include_all: bool = False,
     include_grade_retired: bool = False,
+    include_waiting_reasons: bool = False,
 ) -> dict[str, Any]:
     """Load active Rodeo cards paired with market-route whole percents and live status."""
     now = _as_utc(now_utc) or datetime.now(timezone.utc)
@@ -2624,17 +2682,20 @@ async def load_served_rodeo_cards(
     daily_edition = await _db_scalar(
         db, select(GuessDailyEdition).where(GuessDailyEdition.day_pt == today_pt)
     )
-    blocked_daily_market_ids = _daily_edition_source_market_ids(daily_edition)
+    blocked_daily_market_ids = await _blocked_daily_market_ids_today_and_ahead(
+        db, today_pt=today_pt, daily_edition=daily_edition
+    )
     thumbs_down_retired_ids = (
         await _load_thumbs_down_retired_card_ids(db, [int(card.id) for card, _ in rows])
         if not include_all
         else set()
     )
-    grade_block_entries = (
+    floor_grade_entries = (
         await _load_grade_block_entries(db, [card for card, _ in rows])
-        if not include_all and not include_grade_retired
+        if not include_all and (not include_grade_retired or include_waiting_reasons)
         else {}
     )
+    grade_block_entries = floor_grade_entries if not include_grade_retired else {}
     candidate_entries: list[tuple[int, str, dict[str, Any]]] = []
     base_by_topic: dict[str, int] = {topic: 0 for topic in RODEO_TOPICS}
 
@@ -2683,7 +2744,7 @@ async def load_served_rodeo_cards(
             continue
 
         ev_commence = getattr(event, "commence_time", None) if event is not None else None
-        if statement_faults(
+        if is_placeholder_card_text(card.prompt) or statement_faults(
             card.prompt,
             card.sub,
             market_name=str(market.name or ""),
@@ -2725,7 +2786,7 @@ async def load_served_rodeo_cards(
                     "outcome_id": int(outcome.id),
                     "topic": card.topic,
                     "prompt": card.prompt,
-                    "sub": card.sub,
+                    "sub": "" if is_placeholder_card_text(card.sub) else card.sub,
                     "answer": pct,
                     "source": card_source,
                     "tags": dict(card.tags or {}),
@@ -2734,16 +2795,44 @@ async def load_served_rodeo_cards(
             )
         )
 
-    floor_blocked_ids = (
-        _apply_grade_block_floor(
-            [(cid, topic) for cid, topic, _ in candidate_entries],
-            grade_block_entries,
-            total_count=len(candidate_entries),
-            topic_counts=base_by_topic,
-        )
-        if grade_block_entries and candidate_entries
-        else set()
-    )
+    waiting_behind_floor: dict[int, str] = {}
+    retired_by_grade: dict[int, str] = {}
+    floor_blocked_ids: set[int] = set()
+    if floor_grade_entries and candidate_entries:
+        if not include_grade_retired:
+            floor_blocked_ids = _apply_grade_block_floor(
+                [(cid, topic) for cid, topic, _ in candidate_entries],
+                grade_block_entries,
+                total_count=len(candidate_entries),
+                topic_counts=base_by_topic,
+            )
+            if include_waiting_reasons:
+                for cid, _topic, _ in candidate_entries:
+                    entry = floor_grade_entries.get(int(cid))
+                    if entry is not None and entry[0] in ("dull", "fix") and cid not in floor_blocked_ids:
+                        waiting_behind_floor[int(cid)] = entry[0]
+        elif include_waiting_reasons:
+            live_candidates: list[tuple[int, str]] = []
+            live_topic_counts: dict[str, int] = {t: 0 for t in RODEO_TOPICS}
+            for cid, topic, _ in candidate_entries:
+                entry = floor_grade_entries.get(int(cid))
+                if entry is not None and entry[0] == "drop":
+                    retired_by_grade[int(cid)] = "drop"
+                    continue
+                live_candidates.append((cid, topic))
+                live_topic_counts[topic] += 1
+            acted_ids = _apply_grade_block_floor(
+                live_candidates,
+                floor_grade_entries,
+                total_count=len(live_candidates),
+                topic_counts=live_topic_counts,
+            )
+            for cid in acted_ids:
+                retired_by_grade[int(cid)] = floor_grade_entries[int(cid)][0]
+            for cid, _topic in live_candidates:
+                entry = floor_grade_entries.get(int(cid))
+                if entry is not None and entry[0] in ("dull", "fix") and cid not in acted_ids:
+                    waiting_behind_floor[int(cid)] = entry[0]
     cards: list[dict[str, Any]] = []
     by_topic: dict[str, int] = {topic: 0 for topic in RODEO_TOPICS}
     for cid, topic, payload in candidate_entries:
@@ -2760,7 +2849,7 @@ async def load_served_rodeo_cards(
     ready_for_switch = len(cards) >= RODEO_MIN_LIVE_CARDS and all(
         by_topic[t] >= RODEO_MIN_PER_TOPIC for t in RODEO_TOPICS
     )
-    return {
+    result: dict[str, Any] = {
         "cards": cards,
         "read_at": now.isoformat(),
         "count": len(cards),
@@ -2769,3 +2858,12 @@ async def load_served_rodeo_cards(
         "max_percent": RODEO_MAX_PERCENT,
         "ready_for_switch": ready_for_switch,
     }
+    if include_waiting_reasons:
+        served_cids = {int(c["card_id"]) for c in cards if c.get("card_id") is not None}
+        result["waiting_behind_floor"] = {
+            cid: reason for cid, reason in waiting_behind_floor.items() if cid in served_cids
+        }
+        result["retired_by_grade"] = {
+            cid: reason for cid, reason in retired_by_grade.items() if cid in served_cids
+        }
+    return result

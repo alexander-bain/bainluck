@@ -18,14 +18,6 @@ import type { ScreenWeek } from "@/lib/ranking/screenSession";
 import { sizePairsInit, type SizePairsDeck } from "@/lib/ranking/sizePairSession";
 import type { KitContainerPageSpec } from "@/components/collections/KitContainerPageView";
 
-export const RECORD_ONLY_OTHER_GRADING_IDS: ReadonlySet<string> = new Set([
-  "containers",
-  "containers-v2",
-  "forms",
-  "game-nuggets",
-  "screens",
-]);
-
 export interface OtherGradingRow {
   id: string;
   title: string;
@@ -33,7 +25,6 @@ export interface OtherGradingRow {
   href: string;
   remaining: number | null;
   badge: string;
-  recordOnly?: boolean;
 }
 
 export interface OtherGradingLoadResult {
@@ -143,17 +134,6 @@ function formatProgressRow({
   href: string;
   remaining: number;
 }): OtherGradingRow {
-  if (RECORD_ONLY_OTHER_GRADING_IDS.has(id)) {
-    return {
-      id,
-      title,
-      description,
-      href,
-      remaining: null,
-      badge: "Open",
-      recordOnly: true,
-    };
-  }
   const safeRemaining = Math.max(0, remaining);
   return {
     id,
@@ -162,7 +142,6 @@ function formatProgressRow({
     href,
     remaining: safeRemaining,
     badge: safeRemaining === 0 ? "Done" : `${safeRemaining} left`,
-    recordOnly: false,
   };
 }
 
