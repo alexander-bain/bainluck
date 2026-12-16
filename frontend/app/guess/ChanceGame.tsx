@@ -188,6 +188,7 @@ import {
 import {
   addBlockedBoardName,
   clearGame,
+  clearLastPlayerNameIfMatches,
   hasAnsweredBetCheck,
   hasAnsweredSendNameAsk,
   loadBlockedBoardNames,
@@ -210,6 +211,7 @@ import {
   buildDailySubmissionFingerprint,
   withSavedGroupBoardEntry,
   type Phase,
+  type RefusedBoardName,
   type SavedGame,
   type SavedGroupBoardEntry,
 } from "@/lib/guess/storage";
@@ -2124,6 +2126,7 @@ export default function ChanceGame({
   const [saveError, setSaveError] = useState<string | null>(null);
   const [conflictName, setConflictName] = useState("");
   const [conflictOldName, setConflictOldName] = useState("");
+  const [refusedBoardName, setRefusedBoardName] = useState<RefusedBoardName | null>(null);
   const [boardNameDraft, setBoardNameDraft] = useState("");
   const [boardNickname, setBoardNickname] = useState<string | null>(null);
   const [boardEntryId, setBoardEntryId] = useState<number | null>(null);
@@ -2687,6 +2690,7 @@ export default function ChanceGame({
         const restoredEntryKey =
           targetGroupMeta?.entryKey ?? (matchesSingleGroupFallback ? (local.boardEntryKey ?? null) : null);
         setGame({ phase: "results", index: local.index, turn: local.turn, here: local.here, link: localLinks });
+        setRefusedBoardName(local.refusedBoardName ?? null);
         setPendingJoinBoard(visit.needsAddTap);
         setBoardNickname(restoredNick);
         boardNicknameRef.current = restoredNick;
@@ -2774,6 +2778,7 @@ export default function ChanceGame({
           groupCode: pendingJoinBoard ? (joinedGroups[0] ?? null) : groupCode,
           joinedGroups,
           groupEntries,
+          ...(refusedBoardName ? { refusedBoardName } : {}),
           boardNickname,
           boardEntryId,
           boardEntryKey,
@@ -2785,7 +2790,7 @@ export default function ChanceGame({
     } else {
       setBrowserSaved(false);
     }
-  }, [game, pack.id, groupCode, joinedGroups, groupEntries, pendingJoinBoard, boardNickname, boardEntryId, boardEntryKey, linkSenderName, linkSenderEntryId]);
+  }, [game, pack.id, groupCode, joinedGroups, groupEntries, refusedBoardName, pendingJoinBoard, boardNickname, boardEntryId, boardEntryKey, linkSenderName, linkSenderEntryId]);
 
   const card: PackCard = pack.cards[Math.min(game.index, total - 1)];
   const step = stepOf(pack, Math.min(game.index, total - 1));
@@ -3137,6 +3142,7 @@ export default function ChanceGame({
     }
     if (effectiveReturnStage === "first_return") setSettledOnHomeThisVisit(true);
     setNameDraft("");
+    setRefusedBoardName(null);
     setBoardNameDraft("");
     setBoardNickname(null);
     boardNicknameRef.current = null;
@@ -3577,7 +3583,8 @@ export default function ChanceGame({
       setSaveError(null);
       try {
         for (const player of unsaved) {
-          const isUnnamed = player.name.trim().toLowerCase() === "you";
+          const isReplacement = Boolean(conflictReplacement && player.name === conflictReplacement.oldName);
+          const isUnnamed = !isReplacement && player.name.trim().toLowerCase() === "you";
           const roundedTimes = pack.steps.map((_, s) =>
             Math.max(0, Math.min(pack.perRound * MAX_CARD_SECONDS, Math.round(player.times[s] ?? 0))),
           );
@@ -3701,8 +3708,8 @@ export default function ChanceGame({
             continue;
           }
 
-          const isReplacement = Boolean(conflictReplacement && player.name === conflictReplacement.oldName);
-          const submittedNick = isReplacement ? conflictReplacement!.newName : player.name;
+          const isReplacementTarget = Boolean(conflictReplacement && player.name === conflictReplacement.oldName);
+          const submittedNick = isReplacementTarget ? conflictReplacement!.newName : player.name;
           const submittedKey = submittedNick.trim().toLowerCase();
           try {
             const resp = await submitGroupEntry(code, {
@@ -3726,10 +3733,11 @@ export default function ChanceGame({
                 prev[submittedKey] === savedEntryId ? prev : { ...prev, [submittedKey]: savedEntryId },
               );
             }
-            if (isReplacement) {
+            if (isReplacementTarget) {
               saveLastPlayerName(submittedNick);
               setConflictOldName("");
               setConflictName("");
+              setRefusedBoardName(null);
               const oldKey = player.name.trim().toLowerCase();
               setGame((g) => ({
                 ...g,
@@ -3740,6 +3748,7 @@ export default function ChanceGame({
                 ),
               }));
             } else if (savedEntryId) {
+              setRefusedBoardName(null);
               setGame((g) => ({
                 ...g,
                 here: g.here.map((p) =>
@@ -3750,9 +3759,27 @@ export default function ChanceGame({
             savedKeysRef.current.add(`${code}:${submittedKey}`);
           } catch (err) {
             if (err instanceof GuessApiError && (err.status === 409 || err.reason === "nickname_refused")) {
+              clearLastPlayerNameIfMatches(player.name);
+              const fallbackName =
+                !isReplacementTarget &&
+                !gameRef.current.here.some(
+                  (p) => p !== player && p.name.trim().toLowerCase() === "you",
+                )
+                  ? "You"
+                  : player.name;
+              if (!isReplacementTarget && fallbackName !== player.name) {
+                const refusedKey = player.name.trim().toLowerCase();
+                setGame((g) => ({
+                  ...g,
+                  here: g.here.map((p) =>
+                    p.name.trim().toLowerCase() === refusedKey ? { ...p, name: fallbackName } : p,
+                  ),
+                }));
+              }
+              setRefusedBoardName({ groupCode: code, name: fallbackName, error: err.message });
               setSaveStatus("conflict");
               setSaveError(err.message);
-              setConflictOldName(player.name);
+              setConflictOldName(fallbackName);
               setConflictName("");
             } else {
               setSaveStatus("error");
@@ -4335,6 +4362,24 @@ export default function ChanceGame({
       setGroupCode(code);
       replaceGroupShareAddress(code, pack.id, !isToday);
     }
+    const refusedForGroup =
+      refusedBoardName &&
+      refusedBoardName.groupCode === code &&
+      game.here.some(
+        (p) =>
+          p.name.trim().toLowerCase() === refusedBoardName.name.trim().toLowerCase() &&
+          !savedEntryIds[p.name.trim().toLowerCase()],
+      )
+        ? refusedBoardName
+        : null;
+    if (refusedForGroup) {
+      const key = `${code}:${game.here.map((p) => p.name).join(",")}`;
+      autoSubmittedRef.current = key;
+      setSaveStatus("conflict");
+      setConflictOldName(refusedForGroup.name);
+      setSaveError(refusedForGroup.error || "Pick another name to put this score on the board.");
+      return;
+    }
     const key = `${code}:${game.here.map((p) => p.name).join(",")}`;
     if (autoSubmittedRef.current === key) return;
     autoSubmittedRef.current = key;
@@ -4348,6 +4393,8 @@ export default function ChanceGame({
     groupCode,
     joinedGroups,
     groupEntries,
+    refusedBoardName,
+    savedEntryIds,
     pendingJoinBoard,
     initialGroupCode,
     boardLoading,

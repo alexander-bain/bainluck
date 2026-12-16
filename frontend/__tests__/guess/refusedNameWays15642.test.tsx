@@ -86,11 +86,12 @@ describe("#15642 website remaining refused-name paths", () => {
   });
 
   it.each([
-    { label: "422 nickname_refused", status: 422, body: { detail: "Pick another name.", reason: "nickname_refused" } },
-    { label: "409 already on board", status: 409, body: { detail: "That name is already on this board." } },
+    { label: "422 nickname_refused -> 422 nickname_refused", status: 422, retryStatus: 422, body: { detail: "Pick another name.", reason: "nickname_refused" }, retryBody: { detail: "Pick another name.", reason: "nickname_refused" } },
+    { label: "409 already on board -> 409 already on board", status: 409, retryStatus: 409, body: { detail: "That name is already on this board." }, retryBody: { detail: "That name is already on this board." } },
+    { label: "409 already on board -> unrelated 422", status: 409, retryStatus: 422, body: { detail: "That name is already on this board." }, retryBody: { detail: "Field formatting error", reason: "validation_error" } },
   ])(
-    "refused conflict replacement never overwrites saved name or resubmits after reload ($label)",
-    async ({ status, body }) => {
+    "clears refused names, never resends on reload, and preserves finished game ($label)",
+    async ({ status, retryStatus, body, retryBody }) => {
       const pack = makePastPack();
       const postNicknames: string[] = [];
       let acceptSam = false;
@@ -137,10 +138,11 @@ describe("#15642 website remaining refused-name paths", () => {
               }),
             } as Response;
           }
+          const isRetryAttempt = postNicknames.length >= 2;
           return {
             ok: false,
-            status,
-            json: async () => body,
+            status: isRetryAttempt ? retryStatus : status,
+            json: async () => (isRetryAttempt ? retryBody : body),
           } as Response;
         }
         if (url.includes("/api/guess/groups/INV123")) {
@@ -200,10 +202,10 @@ describe("#15642 website remaining refused-name paths", () => {
         await flushUi(8);
       }
 
-      // Initial submit for "Jordan" failed with conflict
+      // Initial submit for "Jordan" failed with conflict -> immediately cleared from remembered & saved game
       expect(postNicknames).toEqual(["Jordan"]);
-      expect(loadLastPlayerName()).toBe("Jordan");
-      expect(loadGame(pack)?.here[0]?.name).toBe("Jordan");
+      expect(loadLastPlayerName()).toBe("");
+      expect(loadGame(pack)?.here[0]?.name).toBe("You");
 
       const conflictInput = host.querySelector('[data-testid="conflict-name-input"]') as HTMLInputElement;
       const conflictSaveBtn = host.querySelector('[data-testid="conflict-save-button"]') as HTMLButtonElement;
@@ -218,12 +220,15 @@ describe("#15642 website remaining refused-name paths", () => {
       });
       await flushUi();
 
-      // Replacement "Devon" was also refused -> must NOT persist in remembered-name or saved game
+      // Refused original "Jordan" and refused replacement "Devon" must NOT persist in remembered-name or saved game
       expect(postNicknames).toEqual(["Jordan", "Devon"]);
-      expect(loadLastPlayerName()).toBe("Jordan");
-      expect(loadGame(pack)?.here[0]?.name).toBe("Jordan");
+      expect(loadLastPlayerName()).toBe("");
+      const savedAfterRefusal = loadGame(pack);
+      expect(savedAfterRefusal?.here[0]?.name).toBe("You");
+      expect(savedAfterRefusal?.here[0]?.guesses).toHaveLength(pack.cards.length);
+      expect(savedAfterRefusal?.refusedBoardName?.groupCode).toBe("INV123");
 
-      // Simulate browser reload
+      // Simulate browser reload -> must NOT resend Jordan or Devon without a tap, and must ask for a new name
       await act(async () => {
         root!.unmount();
       });
@@ -234,11 +239,11 @@ describe("#15642 website remaining refused-name paths", () => {
       });
       await flushUi();
 
-      // "Devon" must not reappear on screen or be resubmitted on reload
+      expect(postNicknames).toEqual([]);
+      expect(host.textContent).not.toContain("Jordan");
       expect(host.textContent).not.toContain("Devon");
-      expect(postNicknames).not.toContain("Devon");
 
-      // Submitting an accepted 3rd replacement ("Sam") now persists cleanly
+      // Submitting an accepted replacement ("Sam") now persists cleanly
       acceptSam = true;
       const conflictInputReloaded = host.querySelector('[data-testid="conflict-name-input"]') as HTMLInputElement;
       const conflictSaveReloaded = host.querySelector('[data-testid="conflict-save-button"]') as HTMLButtonElement;
@@ -250,9 +255,24 @@ describe("#15642 website remaining refused-name paths", () => {
       });
       await flushUi();
 
+      expect(postNicknames).toEqual(["Sam"]);
       expect(loadLastPlayerName()).toBe("Sam");
-      expect(loadGame(pack)?.here[0]?.name).toBe("Sam");
+      const savedAfterAccept = loadGame(pack);
+      expect(savedAfterAccept?.here[0]?.name).toBe("Sam");
+      expect(savedAfterAccept?.refusedBoardName).toBeUndefined();
       expect(host.querySelector('[data-testid="conflict-name-input"]')).toBeNull();
+
+      // Subsequent reload keeps Sam cleanly without resubmitting
+      await act(async () => {
+        root!.unmount();
+      });
+      postNicknames.length = 0;
+      root = createRoot(host);
+      await act(async () => {
+        root!.render(<ChanceGame pack={pack} initialGroupCode="INV123" isLegacyPack={false} isToday={true} />);
+      });
+      await flushUi();
+      expect(postNicknames).toEqual([]);
     },
   );
 
