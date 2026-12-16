@@ -130,6 +130,7 @@ struct DailyGameGroupBoardCard12619: View {
             )
 
             let trimmedName = currentPlayerNickname?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let addScoreInsideNameSlot = (onChangeName != nil) && trimmedName.isEmpty && (onAddScore != nil && addScoreTitle != nil)
             if let onChangeName {
                 let isWaitingOnName: Bool = isSubmittingAutoScore || {
                     switch vm.state {
@@ -139,13 +140,15 @@ struct DailyGameGroupBoardCard12619: View {
                         return false
                     }
                 }()
-                if !trimmedName.isEmpty || isWaitingOnName {
+                if !trimmedName.isEmpty || isWaitingOnName || addScoreInsideNameSlot {
                     ZStack(alignment: .topLeading) {
                         currentPlayerNameBar(currentName: "Player 0000", onChangeName: {})
                             .hidden()
                             .accessibilityHidden(true)
                         if !trimmedName.isEmpty {
                             currentPlayerNameBar(currentName: trimmedName, onChangeName: onChangeName)
+                        } else if let onAddScore, let addScoreTitle {
+                            addScoreButton(title: addScoreTitle, action: onAddScore)
                         }
                     }
                 }
@@ -158,14 +161,8 @@ struct DailyGameGroupBoardCard12619: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            if let onAddScore, let addScoreTitle {
-                Button(addScoreTitle) {
-                    onAddScore()
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(DS.blueReadable)
-                .disabled(vm.isSubmitting)
-                .accessibilityIdentifier("dailyGame12619.groupBoard.addScore")
+            if !addScoreInsideNameSlot, let onAddScore, let addScoreTitle {
+                addScoreButton(title: addScoreTitle, action: onAddScore)
             }
 
             if let onJoinFriendInput {
@@ -390,6 +387,14 @@ struct DailyGameGroupBoardCard12619: View {
             }
         }
         .padding(.top, 2)
+    }
+
+    private func addScoreButton(title: String, action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .buttonStyle(.borderedProminent)
+            .tint(DS.blueReadable)
+            .disabled(vm.isSubmitting)
+            .accessibilityIdentifier("dailyGame12619.groupBoard.addScore")
     }
 
     private func changeNameButton(onChangeName: @escaping () -> Void) -> some View {
