@@ -8,6 +8,7 @@ import { RoundupCard } from "@/components/discover/roundup/RoundupCard";
 import { MachineryProposalFeedbackBar } from "@/components/discover/MachineryProposalControls";
 import {
   describeProposalChangesSinceVerdict,
+  extractKitPreviewProposals,
   extractProposedGroupingsFromFeed,
   isProposedMachineryGrouping,
   shouldReaskKeptProposal,
@@ -349,5 +350,33 @@ describe("#14353 Proposed machinery grouping controls", () => {
       "roundup:machinery-mid",
       "roundup:machinery-old",
     ]);
+  });
+
+  it("extracts preview-only Kit container proposals and wires /api/containers/kit-pages/preview on /admin/groupings-preview", () => {
+    const pageSrc = fs.readFileSync(
+      path.join(__dirname, "..", "..", "app", "admin", "groupings-preview", "page.tsx"),
+      "utf-8"
+    );
+    expect(pageSrc).toContain("/api/containers/kit-pages/preview");
+    expect(pageSrc).toContain("extractKitPreviewProposals");
+
+    const extracted = extractKitPreviewProposals([
+      {
+        slug: "synthetic-harbor-races",
+        title: "Synthetic Harbor Races",
+        kicker: "SPORTS",
+        caption: "2 disjoint views across 4 open markets",
+        covered_market_ids: [101, 102, 103, 104],
+        sections: [
+          { id: "s1", variant: "ranked_list", common_headline: "Top Harbor Contenders" },
+          { id: "s2", variant: "dated_tiles", common_headline: "Upcoming Regatta Dates" },
+        ],
+      },
+    ]);
+    expect(extracted).toHaveLength(1);
+    expect(extracted[0].grouping_id).toBe("roundup:machinery-synthetic-harbor-races");
+    expect(extracted[0].member_ids).toEqual([101, 102, 103, 104]);
+    expect(extracted[0].member_names).toEqual(["Top Harbor Contenders", "Upcoming Regatta Dates"]);
+    expect(extracted[0].kit_preview?.kicker).toBe("SPORTS");
   });
 });
