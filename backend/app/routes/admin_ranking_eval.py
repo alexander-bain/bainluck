@@ -2651,7 +2651,16 @@ def _select_eval_events(events: list[Event], *, limit: int) -> list[Event]:
 
 def _summarize_game_nugget_grades(rows: list[RankingGrade]) -> dict[str, Any]:
     latest_by_pair: dict[tuple[str, str], RankingGrade] = {}
-    for r in sorted(rows, key=lambda x: (x.graded_at or datetime.min.replace(tzinfo=timezone.utc), x.id or 0)):
+
+    def _sort_key(x: RankingGrade) -> tuple[datetime, int]:
+        dt = x.graded_at
+        if dt is None:
+            dt = datetime.min.replace(tzinfo=timezone.utc)
+        elif dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return (dt, x.id or 0)
+
+    for r in sorted(rows, key=_sort_key):
         latest_by_pair[(str(r.grader or "").lower(), str(r.item_key or ""))] = r
 
     yes_count = 0
