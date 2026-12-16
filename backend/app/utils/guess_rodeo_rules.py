@@ -33,6 +33,7 @@ RODEO_MAX_PER_TOPIC = 50
 # cleared to be dealt, because Rodeo shares the card writers' daily stop (resetting
 # at 4:00 PM PT) with the Daily nightly writer.
 RODEO_MAX_NEW_CARDS_PER_RUN = 6
+RODEO_MARKET_SCAN_LIMIT = 1500
 
 RODEO_TOPICS: tuple[str, ...] = (
     "Sports",
@@ -1072,6 +1073,284 @@ def statement_market_faults(
             break
 
     return faults
+
+
+_MONTH_YEAR_RE = re.compile(
+    r"\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|"
+    r"Aug(?:ust)?|Sep(?:t|tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
+    r"\.?\s+(?:of\s+)?(?:19|20)\d{2}\b",
+    re.I,
+)
+_QUARTER_YEAR_RE = re.compile(r"\bQ[1-4]\s+(?:19|20)\d{2}\b", re.I)
+_ISO_DATE_RE = re.compile(r"\b(?:19|20)\d{2}-\d{2}-\d{2}\b")
+_CONTEXT_READING_YEAR_RE = re.compile(
+    r"\b(?:in|as\s+of|from|during|through|since|for|by|winter\s+of|spring\s+of|summer\s+of|fall\s+of)\s+"
+    r"(?:19\d{2}|20\d{2})(?:-\d{2})?\b|"
+    r"\b(?:19\d{2}|20\d{2})(?:-\d{2})?\s+"
+    r"(?:revenue|sales|total|reading|score|rate|users|players|hours|snowfall|average|edition)\b",
+    re.I,
+)
+_CLAIM_ORDINAL_RE = re.compile(r"\b\d+(?:st|nd|rd|th)\b|#[1-9]\d*", re.I)
+_CLAIM_YEAR_RE = re.compile(r"\b(?:19|20)\d{2}(?:-\d{2})?\b")
+_CLAIM_VERSION_RE = re.compile(
+    rf"\b(?:{_VERSION_BEARING_NOUNS}|v|version|release|part)[\s-]*\d+(?:\.\d+)?\+?\b",
+    re.I,
+)
+_BAND_BETWEEN_RE = re.compile(
+    r"\bbetween\s+(?:\$|€|£)?\d[\d,]*(?:\.\d+)?(?:\s*(?:%|°[CF]?|percent|per\s+cent|billion|million|thousand|inches?|degrees?|goals?|points?|bps|basis\s+points?))?\s+and\s+(?:\$|€|£)?\d[\d,]*(?:\.\d+)?",
+    re.I,
+)
+_BAND_FROM_TO_RE = re.compile(
+    r"\bfrom\s+(?:\$|€|£)?\d[\d,]*(?:\.\d+)?(?:\s*(?:%|°[CF]?|percent|per\s+cent|billion|million|thousand|inches?|degrees?|goals?|points?))\s+(?:to|through)\s+(?:\$|€|£)?\d[\d,]*(?:\.\d+)?",
+    re.I,
+)
+_BAND_HYPHEN_UNIT_RE = re.compile(
+    r"\b\d[\d,]*(?:\.\d+)?\s*(?:-|–|to)\s*\d[\d,]*(?:\.\d+)?\s*"
+    r"(?:%|percent(?:age)?|per\s+cent|dollars?|billion|million|inches?|degrees?|°[CF]?|goals?|points?|wins?|basis\s+points?|bps)\b",
+    re.I,
+)
+_BAND_EXPLANATION_RE = re.compile(
+    r"\b(?:targets?|ceiling|floor|threshold|cutoffs?|fresh|rotten|recession|"
+    r"benchmarks?|consensus|average|typical|records?|median|normal|"
+    r"advisory|warning|watch|alert|"
+    r"caps?|tiers?|brackets?|qualif\w*|playoffs?|championship|medal|podium|"
+    r"forecast\w*|estimate\w*|projection\w*|prior|previous|currently|stood|peaked|historical\w*|"
+    r"signals?|triggers?|separates?)\b",
+    re.I,
+)
+_SPORTS_COUNT_CLAIM_RE = re.compile(
+    r"\b(?:scores?|gets?|throws?|rushes?\s+for|records?|hits?|strikes?\s+out|passes?\s+for|makes?)?\s*"
+    r"(?:(?:at\s+least|at\s+most|over|above|under|below|between)\s+)?"
+    r"\d+(?:\.\d+)?(?:\s*(?:\+|or\s+(?:more|fewer|less|higher|lower)))?\s+"
+    r"(?:points?|pts|goals?|runs?|hits?|strikeouts?|touchdowns?|tds?|yards?|yds?|"
+    r"assists?|rebounds?|saves?|sacks?|home\s+runs?|threes?|receptions?|shots?)\b",
+    re.I,
+)
+_MEASURED_MONEY_RE = re.compile(
+    r"(?:\$|€|£)\s*\d[\d,]*(?:\.\d+)?(?:\s*(?:thousand|million|billion|trillion|k|m|b|t))?\b|"
+    r"\b\d[\d,]*(?:\.\d+)?\s*(?:dollars?|cents?|euros?|pounds?)\b",
+    re.I,
+)
+_MEASURED_RATE_RE = re.compile(
+    r"\b\d+(?:\.\d+)?\s*(?:basis\s+points?|bps|percent(?:age)?|per\s+cent)\b|\d+(?:\.\d+)?%",
+    re.I,
+)
+_MEASURED_SCORE_RE = re.compile(
+    r"\b(?:(?:rotten\s+tomatoes|metacritic|imdb|tomatometer|popcornmeter|metascore|"
+    r"critics?|audience)\s+(?:score|rating|scores)|"
+    r"scores?\s+(?:above|over|under|below|at\s+least|at\s+most|between)?\s*\d{1,3}\s+"
+    r"(?:with\s+critics|audience\s+score|on\s+(?:rotten\s+tomatoes|metacritic|imdb))|"
+    r"(?:tomatometer|popcornmeter|metascore|imdb)\b[^.]{0,45}?\b\d{1,3}|"
+    r"\b(?:rating|scores?)\b[^.]{0,30}?\b\d{1,3}\s*(?:%|percent|with\s+critics|on\s+(?:rotten\s+tomatoes|metacritic|imdb))?)\b|"
+    r"\b(?:above|over|under|below|at\s+least|at\s+most)\s+\d{1,3}\s+"
+    r"(?:with\s+critics|audience\s+score|on\s+(?:rotten\s+tomatoes|metacritic|imdb))\b",
+    re.I,
+)
+_MEASURED_UNIT_GROUPS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("length", re.compile(r"\b(?:inches?|inch|feet|ft|meters?|metres?|km|kilometers?|miles?)\b", re.I)),
+    ("temp", re.compile(r"(?:°[CF]?|\bdegrees?\b)", re.I)),
+    ("speed", re.compile(r"\b(?:mph|km/h)\b", re.I)),
+    ("power", re.compile(r"\b(?:gw|gigawatts?|mw|megawatts?)\b", re.I)),
+    ("mass_vol", re.compile(r"\b(?:tons?|tonnes?|barrels?)\b", re.I)),
+    ("users", re.compile(r"\b(?:subscribers?|users?|dau|players?|daily\s+players?|viewers?|downloads?)\b", re.I)),
+    ("units", re.compile(r"\b(?:copies|units?)\b", re.I)),
+    ("hours", re.compile(r"\bhours?\b", re.I)),
+    ("people", re.compile(r"\b(?:people|astronauts?)\b", re.I)),
+)
+_MEASURED_QTY_PREFIX = (
+    r"\b(?:\d[\d,]*(?:\.\d+)?|zero|one|two|three|four|five|six|seven|eight|nine|ten|"
+    r"eleven|twelve|fifteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)\b"
+    r"(?:\s*(?:\+|or\s+(?:more|fewer|less|higher|lower)))?"
+    r"(?:\s+(?:hundred|thousand|million|billion|trillion))?"
+    r"(?:\s+(?:reported|daily|monthly|annual|total))*"
+)
+_MEASURED_QTY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (
+        group_name,
+        re.compile(
+            _MEASURED_QTY_PREFIX
+            + (
+                r"(?:\s*°[CF]?(?![A-Za-z])|\s+\bdegrees?\b)"
+                if group_name == "temp"
+                else r"\s+" + unit_pat.pattern
+            ),
+            re.I,
+        ),
+    )
+    for group_name, unit_pat in _MEASURED_UNIT_GROUPS
+)
+_MEASURED_UNIT_MATCHERS: dict[str, re.Pattern[str]] = {
+    "money": re.compile(
+        r"\$|€|£|\b(?:dollars?|cents?|euros?|pounds?|thousand|million|billion|trillion|revenue|sales)\b",
+        re.I,
+    ),
+    "rate": re.compile(r"%|basis\s+points?|bps|percent(?:age)?|per\s+cent", re.I),
+    "score": re.compile(
+        r"\b(?:score|scored|scores|rating|ratings|points?|pts|%|percent|critics?|audience|"
+        r"tomatometer|popcornmeter|metascore|imdb|rotten\s+tomatoes)\b",
+        re.I,
+    ),
+    **dict(_MEASURED_UNIT_GROUPS),
+}
+_CONTEXT_SETTLEMENT_BOILERPLATE_RE = re.compile(
+    r"(?:^\s*(?:(?:this|it|the\s+market|the\s+answer)\s+)?(?:settles|resolves|expires|is\s+decided|is\s+known|counts)\b|"
+    r"^\s*(?:(?:this|it|the\s+market|the\s+answer|totals?|snowfall|temperatures?|prices?|scores?)\s+)?"
+    r"(?:has|have|must|needs?)\s+to\s+(?:be|land|fall|stay|finish|end|close|settle)\b|"
+    r"\bfor\s+(?:this|yes|no)\s+to\s+(?:count|come\s+true|win)\b|"
+    r"\bcounts?\s+(?:for|as)\s+yes\b|"
+    r"\blands?\s+in\s+(?:this|that|the)\s+range\b|"
+    r"\bhas\s+to\s+be\s+(?:above|below|under|over|at\s+least|between)\b)",
+    re.I,
+)
+_EXTENDED_NUMBER_WORDS_RE = re.compile(
+    r"\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|"
+    r"fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|"
+    r"sixty|seventy|eighty|ninety|hundred|million|billion)\b",
+    re.I,
+)
+_SCALED_NUMBER_RE = re.compile(
+    r"(?<![A-Za-z0-9.])(\d[\d,]*(?:\.\d+)?)\s*(thousand|million|billion|trillion|k|m|b|t)?\b",
+    re.I,
+)
+_SCALE_MULTIPLIERS: dict[str, float] = {
+    "k": 1_000.0,
+    "thousand": 1_000.0,
+    "m": 1_000_000.0,
+    "million": 1_000_000.0,
+    "b": 1_000_000_000.0,
+    "billion": 1_000_000_000.0,
+    "t": 1_000_000_000_000.0,
+    "trillion": 1_000_000_000_000.0,
+}
+
+
+def _scrub_claim_non_measurements(text: str) -> str:
+    cleaned = _CALENDAR_DATE_RE.sub(" ", str(text or ""))
+    cleaned = _SPORTS_COUNT_CLAIM_RE.sub(" ", cleaned)
+    cleaned = _CLAIM_YEAR_RE.sub(" ", cleaned)
+    cleaned = _CLAIM_ORDINAL_RE.sub(" ", cleaned)
+    cleaned = _CLAIM_VERSION_RE.sub(" ", cleaned)
+    return cleaned
+
+
+def _extract_scaled_numbers(text: str) -> set[float]:
+    values: set[float] = set()
+    for match in _SCALED_NUMBER_RE.finditer(text):
+        raw_num = match.group(1).replace(",", "")
+        try:
+            num = float(raw_num)
+        except ValueError:
+            continue
+        suffix = (match.group(2) or "").lower()
+        values.add(num * _SCALE_MULTIPLIERS.get(suffix, 1.0))
+    return values
+
+
+def _required_measurement_families(claim_texts: Sequence[str]) -> list[str]:
+    needed: list[str] = []
+    for raw in claim_texts:
+        scrubbed = _scrub_claim_non_measurements(raw)
+        if not scrubbed.strip():
+            continue
+        if _MEASURED_MONEY_RE.search(scrubbed) and "money" not in needed:
+            needed.append("money")
+        if _MEASURED_RATE_RE.search(scrubbed) and "rate" not in needed:
+            needed.append("rate")
+        if _MEASURED_SCORE_RE.search(scrubbed) and "score" not in needed:
+            needed.append("score")
+        for group_name, qty_pat in _MEASURED_QTY_PATTERNS:
+            if qty_pat.search(scrubbed) and group_name not in needed:
+                needed.append(group_name)
+    return needed
+
+
+def _claim_measured_numbers(claim_texts: Sequence[str]) -> set[float]:
+    nums: set[float] = set()
+    for raw in claim_texts:
+        scrubbed = _scrub_claim_non_measurements(raw)
+        nums.update(_extract_scaled_numbers(scrubbed))
+    return nums
+
+
+def _is_band_claim(claim_texts: Sequence[str]) -> bool:
+    for raw in claim_texts:
+        txt = str(raw or "")
+        if (
+            _BAND_BETWEEN_RE.search(txt)
+            or _BAND_FROM_TO_RE.search(txt)
+            or _BAND_HYPHEN_UNIT_RE.search(txt)
+        ):
+            return True
+    return False
+
+
+def _context_has_reading_unit_and_date(
+    context_text: str,
+    families: Sequence[str],
+    claim_numbers: set[float] | None = None,
+) -> bool:
+    own_numbers = claim_numbers or set()
+    for sent in _split_sub_sentences(context_text):
+        if _CONTEXT_SETTLEMENT_BOILERPLATE_RE.search(sent):
+            continue
+        has_date = bool(
+            _CALENDAR_DATE_RE.search(sent)
+            or _MONTH_YEAR_RE.search(sent)
+            or _QUARTER_YEAR_RE.search(sent)
+            or _ISO_DATE_RE.search(sent)
+            or _CONTEXT_READING_YEAR_RE.search(sent)
+        )
+        if not has_date:
+            continue
+        s_clean = _CALENDAR_DATE_RE.sub(" ", sent)
+        s_clean = _QUARTER_YEAR_RE.sub(" ", s_clean)
+        s_clean = _ISO_DATE_RE.sub(" ", s_clean)
+        s_clean = _CLAIM_YEAR_RE.sub(" ", s_clean)
+        s_clean = _CLAIM_ORDINAL_RE.sub(" ", s_clean)
+        reading_nums = _extract_scaled_numbers(s_clean)
+        has_distinct_num = any(val not in own_numbers for val in reading_nums) or bool(
+            _EXTENDED_NUMBER_WORDS_RE.search(s_clean)
+        )
+        if not has_distinct_num:
+            continue
+        if any(_MEASURED_UNIT_MATCHERS[fam].search(sent) for fam in families):
+            return True
+    return False
+
+
+def _context_explains_band_endpoints(context_text: str) -> bool:
+    for sent in _split_sub_sentences(context_text):
+        if _CONTEXT_SETTLEMENT_BOILERPLATE_RE.search(sent):
+            continue
+        words = sent.split()
+        if len(words) >= 5 and _BAND_EXPLANATION_RE.search(sent):
+            return True
+    return False
+
+
+def writer_context_requirement_faults(
+    prompt: Any,
+    context: Any = "",
+    *,
+    extra_claim_texts: Sequence[str] = (),
+) -> list[str]:
+    """Enforce Call 397 (#15676) measured-number and band context rules on newly written cards."""
+    claims = [str(prompt or "").strip(), *(str(t or "").strip() for t in extra_claim_texts)]
+    claims = [c for c in claims if c]
+    if not claims:
+        return []
+    ctx = re.sub(r"\s+", " ", str(context or "").strip())
+    if _is_band_claim(claims):
+        return [] if (ctx and _context_explains_band_endpoints(ctx)) else ["missing_band_context"]
+    needed_families = _required_measurement_families(claims)
+    if needed_families:
+        own_numbers = _claim_measured_numbers(claims)
+        return (
+            []
+            if (ctx and _context_has_reading_unit_and_date(ctx, needed_families, own_numbers))
+            else ["missing_measured_context"]
+        )
+    return []
 
 
 def resolve_card_cluster(

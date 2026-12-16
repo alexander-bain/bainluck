@@ -129,12 +129,13 @@ _WORD_NUMBER_RE = re.compile(r"\b(" + "|".join(_WORD_NUMBERS) + r")\b", re.I)
 _SPORTS_COUNT_UNIT_RE = re.compile(
     r"\b(?:points?|pts|goals?|runs?|hits?|strikeouts?|touchdowns?|tds?|yards?|yds?|"
     r"assists?|rebounds?|saves?|sacks?|home\s+runs?|threes?|receptions?|shots?|"
-    r"sets?|games?)\b",
+    r"sets?|games?|wins?|losses?|victories|regular\s+wins)\b",
     re.I,
 )
 _ORDINARY_GAME_COUNT_RE = re.compile(
     r"\b(?:in|during|within)\s+(?:one|a|the)\s+(?:set|match|game|inning|half|quarter)\b|"
-    r"\b(?:same\s+court\s+and\s+set|against\s+the\b|in\s+the\s+cup\s+final)\b",
+    r"\b(?:same\s+court\s+and\s+set|against\s+the\b|in\s+the\s+cup\s+final|"
+    r"regular\s+(?:season\s+)?wins?|playoff\s+wins?|season\s+wins?)\b",
     re.I,
 )
 _BAND_BETWEEN_RE = re.compile(
@@ -152,8 +153,8 @@ _BAND_HYPHEN_RE = re.compile(
 )
 _MEASURED_SCALE_UNIT_RE = re.compile(
     r"(?:°[CF]?(?![A-Za-z])|\b(?:degrees?|inches?|inch|feet|ft|meters?|metres?|miles?|km|"
-    r"parcels?|jars?|murals?|badges?|bundles?|goals?|runs?|wins?|hits?|saves?|crowns?|dollars?|"
-    r"cents?|euros?|pounds?|visits?|entries?|seconds?|minutes?|hours?|points?|votes?|percent|bps|"
+    r"parcels?|jars?|murals?|badges?|bundles?|crowns?|dollars?|"
+    r"cents?|euros?|pounds?|visits?|entries?|seconds?|minutes?|hours?|votes?|percent|bps|"
     r"million|billion|thousand|kilos?|tons?|tickets?)\b|%)",
     re.I,
 )
@@ -170,9 +171,10 @@ _STREAK_RE = re.compile(
     re.I,
 )
 _FIRST_RE = re.compile(
-    r"\bfirst\b|\bbeats?\s+[A-Z]\w+(?:\s+[A-Z]\w+)*\b|\breaches?\s+\w+\s+before\b|\bends?\s+a\s+wait\b",
+    r"\bfirst\b|\breaches?\s+\w+\s+before\b|\bends?\s+a\s+wait\b",
     re.I,
 )
+_ORDER_BEAT_RE = re.compile(r"\b[A-Z][A-Za-z'’-]*\s+beats?\s+[A-Z]\w+(?:\s+[A-Z]\w+)*\b")
 _SWEEP_RE = re.compile(
     r"\bsweeps?\b|\btakes?\s+both\b|\bfills?\s+(?:the\s+)?top\s+(?:two|three|four|\d+)\b|"
     r"\bwins?\s+(?:both|all\s+(?:two|three|four|\d+))\b|\bfills?\s+three\s+slots\b",
@@ -220,11 +222,23 @@ _GAMING_SUBJECT_RE = re.compile(
     r"esports?|e-sports?|playstation|xbox|nintendo\s+switch|steam\s+deck)\b",
     re.I,
 )
-_SOCCER_CLUB_RESULT_RE = re.compile(
-    r"\b[A-Z][A-Za-z'’-]+\s+(?:FC|SC|CF|AFC)\s+"
-    r"(?:wins?|loses?|draws?|qualifies|relegat\w*|promot\w*|advances?|beats?)\b|"
-    r"\b(?:premier\s+league|champions\s+league|la\s+liga|serie\s+a|bundesliga|ligue\s+1|mls\s+cup|fa\s+cup)\b"
-    r"[^.?!]{0,60}\b(?:wins?\s+(?:its\s+cup|the\s+league|the\s+match)|qualifies|relegat\w*|promot\w*)\b",
+_SOCCER_CLUB_SUFFIX_RESULT_RE = re.compile(
+    r"\b[A-Z][A-Za-z'’-]+\s+(?:FC|SC|CF|AFC)\b[^.?!]{0,45}"
+    r"\b(?:wins?|loses?|draws?|qualifies|relegat\w*|promot\w*|advances?|beats?|titles?|cups?|derby)\b"
+    r"|\b[A-Z][A-Za-z'’-]+\s+United\b"
+    r"(?!\s+(?:States|Nations|Kingdom|Airlines|Parcel|Way))[^.?!]{0,30}"
+    r"\b(?:wins?|loses?|draws?|qualifies|relegat\w*|promot\w*|advances?|beats?|avoids?\s+relegation|"
+    r"takes?\s+(?:the\s+)?(?:cup|derby|league|match|tie)|tops?\s+the\s+table)\b"
+    r"|\b(?:Real|Inter|Sporting)\s+[A-Z][A-Za-z'’-]+\s+"
+    r"(?:wins?|loses?|draws?|qualifies|relegat\w*|promot\w*|advances?|beats?)\b",
+)
+_SOCCER_LEAGUE_RESULT_RE = re.compile(
+    r"\b(?:premier\s+league|champions\s+league|europa\s+league|la\s+liga|serie\s+a|bundesliga|"
+    r"ligue\s+1|mls\s+cup|fa\s+cup|carabao\s+cup|world\s+cup\s+qualifier)\b"
+    r"[^.?!]{0,65}\b(?:wins?\s+(?:its\s+cup|the\s+league|the\s+match|the\s+title)|"
+    r"qualifies|relegat\w*|promot\w*|avoids?\s+relegation)\b"
+    r"|\b[A-Z][A-Za-z'’-]+\s+(?:City|Rovers|Wanderers|Athletic|Albion|Hotspur)\b"
+    r"[^.?!]{0,45}\b(?:derby|relegat\w*|promot\w*|premier\s+league|fa\s+cup|champions\s+league|la\s+liga)\b",
     re.I,
 )
 _TECHNICAL_BENCHMARK_RE = re.compile(
@@ -387,7 +401,7 @@ def classify_single_form(
         return "S08"
     if _HONOUR_RE.search(c) or re.search(r"\b(?:shortlist|finalist)\s+notice\b|\bjoint\s+wins\s+count\b", ev_and_rules, re.I):
         return "S04"
-    if _FIRST_RE.search(c) or re.search(r"\bprior\s+\w+\s+unknown\b", ev_and_rules, re.I):
+    if _FIRST_RE.search(c) or _ORDER_BEAT_RE.search(c) or re.search(r"\bprior\s+\w+\s+unknown\b", ev_and_rules, re.I):
         return "S02"
     if _MILESTONE_CLAIM_RE.search(c):
         return "S09"
@@ -541,6 +555,19 @@ def _check_s08_role(ctx: SheetV3Context) -> list[str]:
     return faults
 
 
+_NON_MONOTONIC_LEVEL_RE = re.compile(
+    r"(?:°\s*[CF]?|\b(?:degrees?|fahrenheit|celsius|temp(?:erature)?|price|closing\s+price|"
+    r"share\s+price|spot\s+rate|rate|yield|index|rotten\s+tomatoes|metacritic|imdb|"
+    r"review\s+score|critic\s+score|box\s+office|percentage|percent)\b|[$€£%])",
+    re.I,
+)
+_PRIOR_EDITION_OR_SERIES_CUE_RE = re.compile(
+    r"\b(?:prequel|original|first\s+(?:film|movie|installment|edition)|earlier\s+(?:edition|season|year)|"
+    r"last\s+(?:year|season|summer|winter|spring|fall)|previous\s+(?:year|season|edition|reading))\b",
+    re.I,
+)
+
+
 def _check_s09_milestone(ctx: SheetV3Context) -> list[str]:
     ev = f"{ctx.evidence} {ctx.market_rules}".strip()
     faults: list[str] = []
@@ -555,7 +582,21 @@ def _check_s09_milestone(ctx: SheetV3Context) -> list[str]:
         faults.append("S09:milestone_missing_count")
         return faults
 
-    if other_nums and _has_dated_anchor(ev):
+    # "already decided" applies only to cumulative running counts in the SAME series and window,
+    # NEVER to dated point-in-time levels (temperature, review score, price) from another date/work.
+    combined_lvl = f"{ctx.claim} {ctx.market_name} {ev}"
+    is_spot_level = bool(_NON_MONOTONIC_LEVEL_RE.search(combined_lvl))
+    is_prior_edition = bool(_PRIOR_EDITION_OR_SERIES_CUE_RE.search(ev))
+    claim_years = {int(y) for y in _YEAR_RE.findall(f"{ctx.claim} {ctx.market_name}")}
+    ev_years = {int(y) for y in _YEAR_RE.findall(ev)}
+    different_year_window = bool(claim_years and ev_years and not (claim_years & ev_years))
+    if (
+        other_nums
+        and _has_dated_anchor(ev)
+        and not is_spot_level
+        and not is_prior_edition
+        and not different_year_window
+    ):
         current = other_nums[-1]
         if current >= target:
             faults.append("S09:milestone_already_decided")
@@ -652,16 +693,26 @@ def _check_r01_clock(ctx: SheetV3Context) -> list[str]:
     if ctx.metadata.get("cutoff_mismatch"):
         return ["R01:clock_earlier_cutoff_hidden"]
 
-    # Equivalent UTC timestamps explicitly presented in the claim/context pass.
-    utc_clauses = re.findall(
+    # Compare only the two sides' end/closing instants (never open/start times vs close times).
+    combined_clock = f"{ctx.claim} {ev}"
+    end_instant_hours: list[float] = []
+    utc_pat = re.compile(
         r"\b(?:noon|midnight|\d{1,2}(?::\d{2})?(?:\s*(?:am|pm))?)\s*utc(?:[+-]\d{1,2})?\b",
-        f"{ctx.claim} {ev}",
         re.I,
     )
-    if len(utc_clauses) >= 2:
-        parsed_hours = [_parse_utc_hour(cl) for cl in utc_clauses]
-        if all(h is not None for h in parsed_hours) and len(set(parsed_hours)) > 1:
-            return ["R01:clock_timezone_mismatch"]
+    for seg in re.split(r"\b(?:and|vs\.?|versus|while|,|;)\b", combined_clock, flags=re.I):
+        if re.search(r"\b(?:opens?|starts?|begins?)\b", seg, re.I) and not re.search(
+            r"\b(?:closes?|ends?|stops?|expires?|settles?|cutoff|deadline)\b",
+            seg,
+            re.I,
+        ):
+            continue
+        for cl in utc_pat.findall(seg):
+            h = _parse_utc_hour(cl)
+            if h is not None:
+                end_instant_hours.append(h)
+    if len(end_instant_hours) >= 2 and len(set(end_instant_hours)) > 1:
+        return ["R01:clock_timezone_mismatch"]
 
     if re.search(r"\bthrough\s+(" + _MONTH_PATTERN + r")\s+(\d{1,2})\b", ctx.claim, re.I):
         m_claim = re.search(rf"\bthrough\s+({_MONTH_PATTERN})\s+(\d{{1,2}})\b", ctx.claim, re.I)
@@ -779,14 +830,54 @@ def _check_r06_count(ctx: SheetV3Context) -> list[str]:
     return []
 
 
+_RECONCILED_CONFLICT_RE = re.compile(
+    r"\b(?:later\s+correction|now\s+agree|reconciled|corrected\s+\w+\s+now\s+(?:agree|match)|same\s+settled\s+reading)\b",
+    re.I,
+)
+_SINGLE_SOURCE_CIRCULAR_RE = re.compile(
+    r"\b(?:two\s+sites?\s+copy\s+one\s+wire|copy\s+one\s+(?:source|wire|feed|release)|"
+    r"both\s+(?:sites?|reports?|outlets?|tallies?|logs?|bulletins?)\s+"
+    r"(?:reprint|mirror|relay|copy|republish|pull\s+from|cite)\s+(?:the\s+)?(?:exact\s+)?"
+    r"(?:same|one)\s+(?:single\s+)?(?:wire|source|feed|release|bulletin|report)|"
+    r"one\s+upstream\s+(?:source|wire|feed|release)\s+(?:reprinted|relayed|cited)\s+(?:twice|by\s+both))\b",
+    re.I,
+)
+_SAME_SCOPE_CONFLICT_CUE_RE = re.compile(
+    r"\b(?:same\s+(?:cutoff|date|day|period|reading|roll|race|contest|tally|figure|measure|event)|"
+    r"disagree\w*|conflict\w*|contradict\w*|diverg\w*|split\s+between|midpoint|average[ds]?\s+of)\b|"
+    r"\b(?:one|first)\s+(?:source|tally|log|report|outlet|desk|agency|site|panel|count)\b"
+    r"[^.?!]{0,50}\b(?:while|whereas|but|and\s+the\s+other)\b",
+    re.I,
+)
+_DISTINCT_GAME_OR_STEP_RE = re.compile(
+    r"\b(?:game|match|round|quarter|half|period|inning|set|week|day|month)\s*(?:\d+|one|two|three)\b|"
+    r"\b(?:first|second|third|fourth|prior|earlier|later|tuesday|wednesday|thursday|friday|saturday|sunday|monday)\s+"
+    r"(?:game|match|round|print|reading|report|release|day|night)\b",
+    re.I,
+)
+
+
 def _check_r07_both_readings(ctx: SheetV3Context) -> list[str]:
     ev = f"{ctx.evidence} {ctx.market_rules}".strip()
-    if re.search(r"\bblank\b[^.?!]{0,30}\b(?:as\s+zero|means\s+zero)\b|\bno\s+reviews\s+means\s+zero\b", ev, re.I):
-        return ["R07:both_readings_missing_side"]
-    if re.search(r"\bcounts?\s+ticket\s+scans\b", ev, re.I) and re.search(
-        r"\bvisitors?\b|\bgate\b",
-        ctx.claim,
+    if re.search(
+        r"\b(?:blank|missing|absent|unreported|unrated|no\s+(?:reviews?|entries?|reports?|readings?))\b"
+        r"[^.?!]{0,40}\b(?:as\s+zero|means?\s+zero|treated\s+as\s+zero|counted\s+as\s+zero|scored\s+as\s+zero|set\s+to\s+0|becomes?\s+0)\b",
+        ev,
         re.I,
+    ):
+        return ["R07:both_readings_missing_side"]
+    claim_attendance = bool(re.search(r"\b(?:visitors?|attendance|crowd|people|buyers?|entrants?)\b", ctx.claim, re.I))
+    ev_proxy_only = bool(
+        re.search(
+            r"\b(?:counts?\s+ticket\s+scans?|ticket\s+scans?\s+(?:only|instead)|badge\s+swipes?\s+(?:only|instead)|"
+            r"gate\s+clicks?|unique\s+logins?\s+while\s+the\s+other\s+counts?)\b",
+            ev,
+            re.I,
+        )
+    )
+    if (claim_attendance and ev_proxy_only) or (
+        re.search(r"\bone\s+side\b[^.?!]{0,40}\bcounts?\b", ev, re.I)
+        and re.search(r"\b(?:different\s+(?:base|proxy|metric)|counts?\s+ticket\s+scans)\b", ev, re.I)
     ):
         return ["R07:both_readings_base_mismatch"]
     return []
@@ -794,17 +885,36 @@ def _check_r07_both_readings(ctx: SheetV3Context) -> list[str]:
 
 def _check_r08_conflict(ctx: SheetV3Context) -> list[str]:
     ev = f"{ctx.evidence} {ctx.market_rules}".strip()
-    if re.search(r"\btwo\s+sites?\s+copy\s+one\s+wire\b|\bcopy\s+one\s+source\b", ev, re.I):
+    if _SINGLE_SOURCE_CIRCULAR_RE.search(ev):
         return ["R08:conflict_single_source"]
-    claim_nums = _extract_numbers(ctx.claim)
+    if _RECONCILED_CONFLICT_RE.search(ev):
+        return []
     ev_nums = _extract_numbers(ev)
-    if (
-        claim_nums
-        and len(ev_nums) >= 2
-        and not re.search(r"\b(?:later\s+correction|now\s+agree|reconciled)\b", ev, re.I)
-    ):
+    if len(ev_nums) < 2:
+        return []
+    # Distinct dated/period readings ("2% in October and 4% in November" or two games) are NOT a conflict.
+    distinct_months = {m.lower()[:3] for m in _MONTH_ONLY_RE.findall(ev)}
+    distinct_cal = _CALENDAR_DATE_RE.findall(ev)
+    distinct_periods = _DISTINCT_GAME_OR_STEP_RE.findall(ev)
+    if len(distinct_months) >= 2 or len(distinct_cal) >= 2 or len(distinct_periods) >= 2:
+        return []
+    claim_nums = _extract_numbers(ctx.claim)
+    has_conflict_cue = bool(_SAME_SCOPE_CONFLICT_CUE_RE.search(ev))
+    has_two_sources_while = bool(
+        re.search(r"\b(?:while|whereas|versus)\b", ev, re.I)
+        and re.search(
+            r"\b(?:log|tally|bureau|agency|board|desk|panel|source|report|observers?|officials?|record|site|feed|outlet|count)\b",
+            ev,
+            re.I,
+        )
+    )
+    if has_conflict_cue or has_two_sources_while:
         a, b = ev_nums[0], ev_nums[1]
-        if a != b and any(abs(c - (a + b) / 2.0) < 1e-6 for c in claim_nums):
+        if a != b and (
+            not claim_nums
+            or any(abs(c - (a + b) / 2.0) < 1e-6 for c in claim_nums)
+            or min(a, b) <= claim_nums[0] <= max(a, b)
+        ):
             return ["R08:conflict_averaged"]
     return []
 
@@ -818,18 +928,41 @@ def _check_r09_band(ctx: SheetV3Context) -> list[str]:
     )
     if not is_band:
         return []
-    if re.search(r"\bmiddle\s+of\s+(?:\w+\s+)?buckets?\b|\barbitrary\s+slice\b", ev, re.I):
+    if re.search(
+        r"\b(?:middle\s+of\s+(?:\w+\s+)?buckets?|arbitrary\s+slice|splits?\s+(?:an|existing|prior)\s+(?:buckets?|tiers?|intervals?)|"
+        r"cut\s+down\s+the\s+middle|straddles?\s+the\s+midpoint)\b",
+        ev,
+        re.I,
+    ):
         return ["R09:band_arbitrary_slice"]
-    if re.search(r"\bno\s+reason\s+for\s+\d+\b|\bmissing\s+(?:upper|lower)\s+edge\b", ev, re.I):
+    if re.search(
+        r"\b(?:no\s+(?:external\s+|operational\s+|rule\s+)?reason\s+for\s+(?:the\s+)?(?:\d+|upper|lower|either)|"
+        r"missing\s+(?:upper|lower)\s+(?:edge|limit|reason)|"
+        r"(?:upper|lower|top|bottom)\s+(?:edge|limit|bound)\s+(?:is\s+)?(?:unexplained|arbitrary|picked\s+at\s+random)|"
+        r"chosen\s+at\s+random|no\s+rule\s+anchor\s+for\s+(?:both|the\s+limits))\b",
+        ev,
+        re.I,
+    ):
         return ["R09:band_missing_edge_reason"]
     return []
 
 
 def _check_r10_binary(ctx: SheetV3Context) -> list[str]:
     ev = f"{ctx.evidence} {ctx.market_rules}".strip()
-    if re.search(r"\beach\s+wet\s+day\s+adds\s+a\s+fraction\b|\bsliding\s+fraction\b|\bpartial\s+payment\b", ev, re.I):
+    if re.search(
+        r"\b(?:each\s+(?:\w+\s+){1,2}adds?\s+a\s+fraction|every\s+(?:\w+\s+){1,2}earns?\s+partial\s+(?:payout|credit)|"
+        r"sliding\s+(?:fraction|scale)|"
+        r"partial\s+(?:payment|credit|award|payout|win)|prorated\s+(?:payout|settlement|score))\b",
+        ev,
+        re.I,
+    ):
         return ["R10:binary_sliding_result"]
-    if re.search(r"\bcombined\s+from\s+two\s+independent\s+readings\b|\bderived?\s+joint\b", ev, re.I):
+    if re.search(
+        r"\b(?:combined\s+from\s+(?:two|multiple|separate)\s+(?:independent\s+)?readings?|"
+        r"derived?\s+joint|synthesized\s+from\s+separate|weighted\s+average\s+of\s+(?:two|independent))\b",
+        ev,
+        re.I,
+    ):
         return ["R10:binary_unsupported_joint"]
     return []
 
@@ -847,7 +980,8 @@ def _check_r12_gaming(ctx: SheetV3Context) -> list[str]:
 
 
 def _check_r13_team_result(ctx: SheetV3Context) -> list[str]:
-    if _SOCCER_CLUB_RESULT_RE.search(f"{ctx.claim} {ctx.evidence}"):
+    text = f"{ctx.claim} {ctx.evidence}"
+    if _SOCCER_CLUB_SUFFIX_RESULT_RE.search(text) or _SOCCER_LEAGUE_RESULT_RE.search(text):
         return ["R13:team_result"]
     return []
 
@@ -887,35 +1021,76 @@ def _check_r17_pair_approval(ctx: SheetV3Context) -> list[str]:
 
 def _check_r18_final_value(ctx: SheetV3Context) -> list[str]:
     ev = f"{ctx.evidence} {ctx.market_rules}".strip()
-    if re.search(
-        r"\buses?\s+the\s+lunch\s+count\b|\bpartial\s+day\s+treated\s+as\s+final\b",
+    # Final settled reading referenced explicitly ("settles on the final/closing...") passes even if
+    # an earlier midday snapshot was also noted.
+    has_final_close_override = bool(
+        re.search(r"\bsettles?\s+(?:on|using|at)\s+(?:the\s+)?(?:final|official\s+closing|end-of-day)\b", ev, re.I)
+    )
+    if not has_final_close_override and re.search(
+        r"\b(?:uses?|settles?\s+(?:on|from|at|using|with|by)|relies?\s+on|treated\s+as\s+final|taken\s+as\s+final)\b"
+        r"[^.?!]{0,55}\b(?:lunch\s+count|noon\s+count|midday|preliminary|provisional|unrevised|incomplete|partial\s+day)\b|"
+        r"\bpartial\s+day\s+(?:is\s+)?treated\s+as\s+final\b",
         ev,
         re.I,
     ):
         return ["R18:final_value_partial"]
-    if re.search(r"\bmaker\s+predicts?\b|\bestimate\s+substituted\b", ev, re.I):
+    if re.search(
+        r"\b(?:maker\s+predicts?|estimate\s+substituted|"
+        r"(?:uses?|relies?\s+on|based\s+on|settles?\s+(?:on|from|using))\s+(?:a|an|the)\s+"
+        r"(?:forecast|projection|estimate|projected\s+\w+|estimated\s+\w+))\b",
+        ev,
+        re.I,
+    ):
         return ["R18:final_value_estimate"]
     return []
 
 
 def _check_r19_unit_scope(ctx: SheetV3Context) -> list[str]:
     ev = f"{ctx.evidence} {ctx.market_rules}".strip()
-    if re.search(r"\bcounts?\s+each\s+visitor\s+once\b", ev, re.I) and re.search(
-        r"\bentries\b",
-        ctx.claim,
+    claim_total_uses = bool(re.search(r"\b(?:entries|visits|trips|transactions|scans|passes|uses)\b", ctx.claim, re.I))
+    ev_unique_person = bool(
+        re.search(
+            r"\b(?:counts?\s+each\s+(?:visitor|person|guest|user|entrant|buyer)\s+once|"
+            r"dedup(?:ed|licated)\s+(?:per|to\s+unique)\s+(?:visitor|person|guest|user)|"
+            r"unique\s+(?:visitors?|individuals?|guests?)\s+only)\b",
+            ev,
+            re.I,
+        )
+    )
+    claim_unique_person = bool(re.search(r"\bunique\s+(?:visitors?|people|guests?|entrants?)\b", ctx.claim, re.I))
+    ev_repeat_scans = bool(re.search(r"\b(?:includes?\s+repeat\s+(?:visits|entries|scans)|counts?\s+every\s+scan)\b", ev, re.I))
+    if (claim_total_uses and ev_unique_person) or (claim_unique_person and ev_repeat_scans):
+        return ["R19:unit_scope_wrong_unit"]
+    if re.search(
+        r"\b(?:only\s+(?:one|two|three)\s+(?:depots?|stations?|sites?|branches?|regions?)\s+reported|"
+        r"only\s+\d+\s+of\s+\d+\s+(?:depots?|stations?|sites?|branches?|regions?)\s+(?:reported|included|counted)|"
+        r"excludes?\s+(?:rural|outer|northern|southern|remaining)\s+(?:sites?|branches?|stations?|depots?|subgroups?)|"
+        r"missing\s+subgroups?)\b",
+        ev,
         re.I,
     ):
-        return ["R19:unit_scope_wrong_unit"]
-    if re.search(r"\bonly\s+(?:two|one|three)\s+\w+\s+reported\b|\bmissing\s+subgroups?\b", ev, re.I):
         return ["R19:unit_scope_incomplete"]
     return []
 
 
 def _check_r20_publication(ctx: SheetV3Context) -> list[str]:
     ev = f"{ctx.evidence} {ctx.market_rules}".strip()
-    if re.search(r"\buses?\s+(?:filming|recording)\s+days?\b|\brecording\s+dates?\b", ev, re.I):
+    claim_asks_filming = bool(re.search(r"\b(?:filmed|recorded|shot|taped)\b", ctx.claim, re.I))
+    if not claim_asks_filming and re.search(
+        r"\b(?:uses?|counts?|graded\s+by|measured\s+by|based\s+on)\s+(?:the\s+)?"
+        r"(?:filming|recording|shooting|production|wrap|editing)\s+(?:day|date|schedule)\b|"
+        r"\brecording\s+dates?\s+(?:determine|decide|count)\b",
+        ev,
+        re.I,
+    ):
         return ["R20:publication_wrong_clock"]
-    if re.search(r"\bsame\s+\w+\s+reported\s+twice\b|\bcounted\s+twice\b", ev, re.I):
+    if re.search(
+        r"\b(?:same\s+\w+\s+(?:reported|uploaded|published|counted)\s+twice|counted\s+twice|"
+        r"(?:re-?uploads?|reposts?|reprints?|reruns?|syndicated\s+copies)\s+(?:are\s+)?"
+        r"(?:count(?:ed)?\s+as\s+(?:separate|new)|not\s+dedup\w+))\b",
+        ev,
+        re.I,
+    ):
         return ["R20:publication_duplicate"]
     return []
 
@@ -1122,8 +1297,8 @@ def daily_writer_sheet_v3_faults(
         outcome_name=oname,
         daily_pair_count=daily_pair_count,
     )
-    # Apply unambiguous single-card form checks & Sheet v3 refusal checks without
-    # re-running Call 397 (already invoked directly by `validate_written_card`).
+    # Run all unambiguous single-card form and refusal checks, including R05 scale-reading
+    # coverage until #16006's Call 397 check lands (both remain compatible).
     return validate_sheet_v3_single_card(
         ctx,
         refusal_ids=(
@@ -1131,6 +1306,7 @@ def daily_writer_sheet_v3_faults(
             "R02",
             "R03",
             "R04",
+            "R05",
             "R06",
             "R07",
             "R08",
@@ -1175,6 +1351,7 @@ def rodeo_writer_sheet_v3_faults(
             "R02",
             "R03",
             "R04",
+            "R05",
             "R06",
             "R07",
             "R08",

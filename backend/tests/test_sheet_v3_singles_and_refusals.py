@@ -432,3 +432,139 @@ def test_daily_and_rodeo_writers_enforce_sheet_v3_single_refusals():
         "Evi wins the winter Quill outright in 2025",
         "A tie has its own result.",
     ) == []
+
+
+def test_reviewer2_s09_level_reads_r01_open_close_first_case_and_r05_enforcement():
+    # 1. S09: historical / other-work / spot levels above the threshold NEVER trigger already_decided
+    # (these are the readings Call 397 requires):
+    assert (
+        single_form_faults(
+            "Station K9 tops 95 degrees Fahrenheit on July 4, 2025",
+            "On July 4, 2024 the station reached 98 degrees Fahrenheit.",
+        )
+        == []
+    )
+    assert (
+        single_form_faults(
+            "Velvet Tide 2 exceeds 82% on Rotten Tomatoes in 2026",
+            "Original film scored 89% on May 2, 2024.",
+        )
+        == []
+    )
+    assert (
+        single_form_faults(
+            "Copper index tops $120 by December 2025",
+            "May 2, 2025 closing price sat at $134.",
+        )
+        == []
+    )
+    # Genuine same-series cumulative running count past target still refuses:
+    assert "S09:milestone_already_decided" in single_form_faults(
+        "Lenn collects more than 920 shells by June 2025",
+        "May 2, 2025 count reached 930 shells.",
+    )
+
+    # 2. _FIRST_RE is case-sensitive on "beats <ProperName>": lowercase "beat the" does NOT classify as S02:
+    assert classify_single_form("Jori finishes strong to beat the rain in July 2025", "") != "S02"
+    assert classify_single_form("Orra beats Pym to Harbor Point", "") == "S02"
+
+    # 3. R01 compares only the two sides' closing/end instants, never open vs close UTC hours:
+    assert (
+        sheet_v3_refusal_faults(
+            "Trading opens at 9 AM UTC and closes at 5 PM UTC+0 vs West closes at 5 PM UTC+0",
+            "",
+            refusal_ids=("R01",),
+        )
+        == []
+    )
+    assert "R01:clock_timezone_mismatch" in sheet_v3_refusal_faults(
+        "East ends at noon UTC while West ends at 3 PM UTC+2",
+        "",
+        refusal_ids=("R01",),
+    )
+
+    # 4. Daily writer sheet_v3 enforces R05 (scale without dated reading) alongside Call 397:
+    now = datetime(2025, 1, 15, 18, 0, tzinfo=timezone.utc)
+    stamp = (now - timedelta(hours=1)).isoformat()
+    res = (now + timedelta(days=30)).isoformat()
+    d_scale = _detail_for(
+        840010,
+        [("Yes", 0.52), ("No", 0.48)],
+        stamp=stamp,
+        name="Nym depot handles over 517 parcels by June 2025",
+        resolution_date=res,
+    )
+    d_scale["description"] = "Settles using the June 3, 2025 closing date depot bulletin."
+    scale_reasons: list[str] = []
+    assert not validate_written_card(
+        {
+            "kind": "side",
+            "topic": "Odd stuff",
+            "emoji": "📦",
+            "extras": ["📋", "⏳"],
+            "prompt": "Nym tops 517 parcels by June 2025",
+            "short": "Nym tops 517 parcels",
+            "context": "June 3, 2025 is the closing date.",
+            "source": {"market_id": 840010, "outcome_name": "Yes"},
+        },
+        expected_step="easy",
+        market_details={840010: d_scale},
+        reference_time=now,
+        day_seed="2025-01-16",
+        played_fps=set(),
+        reasons_out=scale_reasons,
+    )
+    assert any(r.startswith("R05:") for r in scale_reasons), scale_reasons
+
+
+@pytest.mark.parametrize(
+    "refusal_id,claim,evidence,should_pass",
+    [
+        # R07: paraphrased fails (imputed zero / wrong proxy base) & near-miss pass
+        ("R07", "Oak Hall vs Pine Hall gate attendance", "Unreported evenings are counted as zero in Pine Hall.", False),
+        ("R07", "Elo vs Ivi visitors in May 2025", "One side tracks badge swipes only while the other uses turnstile visitors.", False),
+        ("R07", "Oak Hall vs Pine Hall gate attendance", "May 7, 2025 turnstiles recorded 410 visitors at Oak and 390 at Pine.", True),
+        # R08: paraphrased fails (same-cutoff source conflict / single upstream reprint) & near-miss passes
+        ("R08", "City turnout tops 40 thousand", "Registry reports 39 while observers count 41 on the same roll.", False),
+        ("R08", "Two bulletins agree on 17 wins", "Both outlets reprint the exact same wire release.", False),
+        ("R08", "Inflation above 3% in December 2025", "October print was 2% and November print was 4%.", True),
+        ("R08", "Milo scores more than 20 points", "Posted 18 points in game 1 and 22 points in game 2.", True),
+        # R09: paraphrased fails & near-miss pass (both edges reasoned)
+        ("R09", "Channel open between 7 and 12 feet", "Span splits an interval down the middle of prior tiers.", False),
+        ("R09", "Channel open from 7 to 12 feet", "Lower limit chosen at random with no operational cutoff.", False),
+        ("R09", "Channel open from 7 to 12 feet", "Below 7 feet grounds hulls and above 12 feet blocks the bridge; May 2, 2025 level was 9 feet.", True),
+        # R10: paraphrased fails & near-miss pass
+        ("R10", "May rain clears threshold", "Every wet day earns partial payout toward the win.", False),
+        ("R10", "Joint winter award passes", "Result is a weighted average of two independent tallies.", False),
+        ("R10", "Noll rain gauge hits 2 inches in May 2025", "Settles Yes if the single official gauge logs 2 inches by May 31, 2025.", True),
+        # R13: "United" club results refused, non-match club hiring passes
+        ("R13", "Riverton United wins the summer derby", "", False),
+        ("R13", "Northbridge United avoids relegation", "", False),
+        ("R13", "Ari accepts a coaching job with Valen United in July 2025", "", True),
+        # R18: paraphrased fails & near-miss pass
+        ("R18", "Toll fair tops 417 flags", "Settles using the preliminary midday count before closing.", False),
+        ("R18", "Koro tops 63 jars", "Payout relies on a projected forecast of jars.", False),
+        ("R18", "Koro tops 63 jars", "May 2, 2025 noon count was 41 jars so far; settles on the official closing ledger.", True),
+        # R19: paraphrased fails & near-miss pass
+        ("R19", "Zera passes 386 entries", "Ledger deduplicates to unique individuals only.", False),
+        ("R19", "Pelo reaches 83 bundles", "Only 2 of 3 depots reported this season.", False),
+        ("R19", "Zera passes 386 unique visitors", "May 2, 2025 ledger counts 341 distinct guests across all 3 gates.", True),
+        # R20: paraphrased fails & near-miss pass
+        ("R20", "Venn posts six films in spring", "Rule is graded by the shooting schedule rather than release date.", False),
+        ("R20", "Liro publishes five columns in May 2025", "Syndicated copies are not deduplicated and count as new.", False),
+        ("R20", "Venn films three scenes in spring", "Studio log tracks filming days for those scenes.", True),
+    ],
+)
+def test_reviewer2_paraphrased_refusals_and_near_miss_passes(
+    refusal_id: str,
+    claim: str,
+    evidence: str,
+    should_pass: bool,
+):
+    faults = sheet_v3_refusal_faults(claim, evidence, refusal_ids=(refusal_id,))
+    if should_pass:
+        assert faults == [], f"Expected {refusal_id} near-miss pass for {claim!r} / {evidence!r}, got {faults}"
+    else:
+        assert any(f.startswith(f"{refusal_id}:") for f in faults), (
+            f"Expected {refusal_id} paraphrased fail for {claim!r} / {evidence!r}, got {faults}"
+        )

@@ -476,6 +476,7 @@ enum DailyGameCopy12619 {
     static let publicBoardHideButton = "Hide today's board"
     static let publicBoardLoading = "Loading today's board..."
     static let publicBoardEmpty = "No finished games saved on today's public board yet."
+    static let boardAllRowsHidden = "All entries on this page are hidden on this device."
     static let publicBoardLoadError = "Could not load today's board right now."
     static let publicBoardRefreshError = "Couldn't refresh today's board. Showing the last saved list."
     static let publicBoardYouBadge = "You"

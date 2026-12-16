@@ -201,7 +201,7 @@ struct DailyGamePublicBoardCard12619: View {
             }
             DailyGameBoardBlockedBar15642(controller: reportController, board: .publicBoard)
             if rows.isEmpty {
-                Text(DailyGameCopy12619.publicBoardEmpty)
+                Text(allRows.isEmpty ? DailyGameCopy12619.publicBoardEmpty : DailyGameCopy12619.boardAllRowsHidden)
                     .font(.subheadline)
                     .foregroundStyle(DS.textSecondaryReadable)
                     .fixedSize(horizontal: false, vertical: true)
