@@ -1285,9 +1285,14 @@ def _handed_inputs_for_market(
     event: Optional[Event] = None,
     outcomes_count: Optional[int] = None,
 ) -> dict[str, Any]:
+    from app.utils.guess_review_score_cards import extract_review_score_fact_lines
+
     res_dt = _as_utc(getattr(market, "resolution_date", None))
     ev_dt = _as_utc(getattr(event, "commence_time", None)) if event is not None else None
-    return {
+    fact_lines = extract_review_score_fact_lines(
+        {"market_metadata": getattr(market, "market_metadata", None)}
+    )
+    handed: dict[str, Any] = {
         "market_name": str(getattr(market, "name", "") or ""),
         "outcome_name": str(outcome_name or ""),
         "description": _market_description_text(market),
@@ -1295,6 +1300,9 @@ def _handed_inputs_for_market(
         "commence_time": ev_dt,
         "field_size": outcomes_count if isinstance(outcomes_count, int) and outcomes_count >= 3 else None,
     }
+    if fact_lines:
+        handed["facts"] = " ".join(fact_lines)
+    return handed
 
 
 def _parse_writer_proposal(text: str) -> tuple[str, str, list[Any], bool, str]:
@@ -1354,6 +1362,12 @@ def _build_writer_prompt(
         ev_dt.strftime("%B %-d, %Y %H:%M UTC") if ev_dt is not None else "none"
     )
     desc_text = _market_description_text(market) or "none"
+    from app.utils.guess_review_score_cards import extract_review_score_fact_lines
+
+    fact_lines = extract_review_score_fact_lines(
+        {"market_metadata": getattr(market, "market_metadata", None)}
+    )
+    facts_line = " ".join(fact_lines) if fact_lines else "none"
     field_line = (
         f"{int(outcomes_count)} outcomes"
         if isinstance(outcomes_count, int) and outcomes_count >= 3
@@ -1368,20 +1382,23 @@ def _build_writer_prompt(
         "Step 2 — IF PLAYABLE, return compact JSON with keys `prompt`, `sub`, and `sub_sources`:\n"
         f"- `prompt` MUST be one plain sentence without a trailing period, <= {RODEO_STATEMENT_MAX_CHARS} chars, "
         "present or near-future tense, using the common name people know "
-        "(e.g. 'The Kansas City Chiefs win Super Bowl LXI', 'Apple releases a foldable phone').\n"
+        "(e.g. 'The Kansas City Chiefs win Super Bowl LXI', 'Apple releases a foldable phone'). "
+        "EXCEPTION: for a sequel review-score market whose `Facts:` supply the first film's verified score `N` and scale, "
+        "you may use the two-sentence form `'The first film scored N. What are the chances the sequel scores higher?'` "
+        "with `N` and the scale in `sub` grounded to `facts`.\n"
         f"- `sub` MUST be 1 or 2 short factual sentences (<= {RODEO_SUB_MAX_CHARS} chars total) giving who is involved, "
         "when it settles, or how the rule works. NEVER write a noun label like '... outcome', '... prediction', "
         "'... competition', '... results', or '... conflict'.\n"
         "- EVERY fact, number, year, and date in `sub` MUST come ONLY from the handed inputs below (`market`, "
-        "`outcome`, `description`, `resolution_date`, `game_start`, `field_size`), NEVER from memory.\n"
-        "- `sub_sources` MUST name which handed input key (`market_name`, `outcome_name`, `description`, "
+        "`outcome`, `description`, `facts`, `resolution_date`, `game_start`, `field_size`), NEVER from memory.\n"
+        "- `sub_sources` MUST name which handed input key (`market_name`, `outcome_name`, `description`, `facts`, "
         "`resolution_date`, `commence_time`, `field_size`) each sentence of `sub` rests on, e.g. "
         "`[{\"sentence\": 1, \"input\": \"description\"}]`.\n"
         "- Keep any date in the market or outcome name, and keep rung words ('at least', 'before', 'by').\n"
         "- Keep every word that narrows the claim ('first', 'again', 'another', 'only', a named version or model, or a threshold).\n"
         "- No relative time words ('this season', 'next game', 'tonight', 'this week').\n"
         "- Never write 'wins' on a nomination market.\n"
-        "- No question marks, no percentages or non-version decimals "
+        "- No question marks (except the verified sequel review-score form), no percentages or non-version decimals "
         "(keep a named model/software version like 'Opus 5.6' when in the market), no em/en dashes, no leading "
         "'Not:', no 'Name: label' colons, and no prediction-market/betting venue or jargon words.\n"
         + (
@@ -1399,6 +1416,7 @@ def _build_writer_prompt(
         f"Market: {market.name}\n"
         f"Outcome: {outcome_name}\n"
         f"Description: {desc_text}\n"
+        f"Facts: {facts_line}\n"
     )
 
 
@@ -2480,6 +2498,9 @@ async def refresh_guess_rodeo_cards_bank(
 
             ev = cand["event"]
             ev_commence = getattr(ev, "commence_time", None) if ev is not None else None
+            fact_lines = (
+                [str(handed_inputs["facts"])] if handed_inputs.get("facts") else ()
+            )
             faults = (
                 statement_faults(
                     card_prompt,
@@ -2495,9 +2516,37 @@ async def refresh_guess_rodeo_cards_bank(
                     event_commence_time=ev_commence,
                     edition_year=_market_edition_year(cand["market"], now=now),
                     is_cumulative_date_ladder=cand["is_cum_ladder"],
+                    fact_texts=fact_lines,
                 )
                 + sub_faults
             )
+            from app.utils.guess_review_score_cards import (
+                parse_review_sequel_prompt,
+                validate_review_score_card,
+            )
+
+            if parse_review_sequel_prompt(card_prompt) is not None:
+                rev_err = validate_review_score_card(
+                    {
+                        "kind": "chance",
+                        "prompt": card_prompt,
+                        "context": card_sub,
+                        "source": {
+                            "market_id": cand["market_id"],
+                            "outcome_name": cand["outcome_name"],
+                        },
+                    },
+                    market_details={
+                        int(cand["market_id"]): {
+                            "name": cand["market_name"],
+                            "description": getattr(cand["market"], "description", None),
+                            "market_metadata": getattr(cand["market"], "market_metadata", None),
+                            "facts": fact_lines,
+                        }
+                    },
+                )
+                if rev_err:
+                    faults.append(rev_err)
             if is_placeholder_card_text(card_prompt):
                 llm_errors += 1
                 logger.warning(

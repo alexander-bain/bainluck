@@ -1,0 +1,442 @@
+"""Review-score card helpers for the owner's three forms (Dec 15 direction, #15676).
+
+Three forms:
+1. Two films comparing an upward threshold: "Which has the higher chance of beating 65?"
+2. Low-end comparison (2-film versus or 4-film leader): "Which has the higher chance of scoring below 30?"
+3. Sequel against the first film: "The first film scored N. What are the chances the sequel scores higher?"
+
+Pure module: zero database, network, or LLM imports.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any, Mapping, Optional, Sequence
+
+_SCALE_PATTERNS: tuple[tuple[str, str, re.Pattern[str]], ...] = (
+    (
+        "rotten_tomatoes_popcornmeter",
+        "Popcornmeter",
+        re.compile(r"\b(?:popcornmeter|popcorn\s+meter|audience\s+score)\b", re.IGNORECASE),
+    ),
+    (
+        "rotten_tomatoes_tomatometer",
+        "Rotten Tomatoes",
+        re.compile(r"\b(?:rotten\s+tomatoes|tomatometer)\b", re.IGNORECASE),
+    ),
+    (
+        "metacritic",
+        "Metacritic",
+        re.compile(r"\b(?:metacritic|metascore)\b", re.IGNORECASE),
+    ),
+)
+
+_HIGH_GT_RE = re.compile(r"(?:^|\b)(?:above|over)\s+(\d{1,3})\b|>\s*(\d{1,3})\b", re.IGNORECASE)
+_HIGH_GTE_RE = re.compile(
+    r"(?:>=\s*(\d{1,3})\b|\bat\s+least\s+(\d{1,3})\b|\b(\d{1,3})\s*(?:\+|or\s+(?:more|higher|above|greater))\b)",
+    re.IGNORECASE,
+)
+_LOW_LT_RE = re.compile(
+    r"(?:(?:^|\b)(?:below|under|less\s+than|fewer\s+than)\s+(\d{1,3})\b|<\s*(\d{1,3})\b)",
+    re.IGNORECASE,
+)
+_LOW_LTE_RE = re.compile(
+    r"(?:<=\s*(\d{1,3})\b|\bat\s+most\s+(\d{1,3})\b|\b(\d{1,3})\s*or\s+(?:lower|below|less|fewer)\b)",
+    re.IGNORECASE,
+)
+
+_COMPARISON_HIGH_RE = re.compile(
+    r"^Which(?:\s+film)?\s+has\s+the\s+higher\s+chance\s+of\s+"
+    r"(?:beating|scoring\s+(?:above|over|at\s+least))\s+(\d{1,3})\?$",
+    re.IGNORECASE,
+)
+_COMPARISON_LOW_VERSUS_RE = re.compile(
+    r"^Which(?:\s+film)?\s+has\s+the\s+higher\s+chance\s+of\s+scoring\s+"
+    r"(?:below|under)\s+(\d{1,3})\?$",
+    re.IGNORECASE,
+)
+_COMPARISON_LOW_LEADER_RE = re.compile(
+    r"^Which(?:\s+film)?\s+has\s+the\s+highest\s+chance\s+of\s+(?:scoring\s+)?"
+    r"(?:below|under)\s+(\d{1,3})\?$",
+    re.IGNORECASE,
+)
+_SEQUEL_PROMPT_RE = re.compile(
+    r"^[A-Za-z0-9\"'“”][^?.!]{3,90}?\bscored\s+(\d{1,3})(?:\s*(?:%|points?|on\s+[^?.!]{2,40}))?\.\s+"
+    r"What\s+are\s+the\s+chances\s+[^?.!]{2,65}?\bscores?\s+higher\?$",
+    re.IGNORECASE,
+)
+
+_SCALE_MENTION_RE = re.compile(
+    r"\b(?:rotten\s+tomatoes|tomatometer|popcornmeter|metacritic|metascore|critics?\s+score)\b",
+    re.IGNORECASE,
+)
+
+_INVERT_COMPARATOR = {
+    "gt": "lte",
+    "gte": "lt",
+    "lt": "gte",
+    "lte": "gt",
+}
+
+
+def parse_review_scale(text: str) -> Optional[str]:
+    """Return canonical review-score scale name from `text`, or None."""
+    cleaned = " ".join(str(text or "").split())
+    if not cleaned:
+        return None
+    for scale_id, _label, pattern in _SCALE_PATTERNS:
+        if pattern.search(cleaned):
+            return scale_id
+    return None
+
+
+def review_scale_label(scale_id: str) -> str:
+    """Return human-facing scale name for hints and validation."""
+    for sid, label, _ in _SCALE_PATTERNS:
+        if sid == scale_id:
+            return label
+    return scale_id
+
+
+def _first_match_int(pattern: re.Pattern[str], text: str) -> Optional[int]:
+    m = pattern.search(text)
+    if not m:
+        return None
+    for grp in m.groups():
+        if grp is not None:
+            val = int(grp)
+            if 0 <= val <= 100:
+                return val
+    return None
+
+
+def _extract_raw_comparator(text: str) -> Optional[tuple[str, int]]:
+    for comp, pat in (
+        ("gte", _HIGH_GTE_RE),
+        ("gt", _HIGH_GT_RE),
+        ("lte", _LOW_LTE_RE),
+        ("lt", _LOW_LT_RE),
+    ):
+        val = _first_match_int(pat, text)
+        if val is not None:
+            return comp, val
+    return None
+
+
+def parse_review_threshold_from_market(
+    market_name: str,
+    outcome_name: str = "",
+) -> Optional[tuple[str, str, int]]:
+    """Extract ``(scale, effective_comparator, threshold)`` for a review-score market leg."""
+    m_name = " ".join(str(market_name or "").split())
+    o_name = " ".join(str(outcome_name or "").split())
+    scale = parse_review_scale(f"{m_name} {o_name}")
+    if scale is None:
+        return None
+
+    o_low = o_name.casefold()
+    raw: Optional[tuple[str, int]] = None
+    if o_low not in ("yes", "no") and o_name:
+        raw = _extract_raw_comparator(o_name)
+    if raw is None:
+        raw = _extract_raw_comparator(m_name)
+    if raw is None:
+        return None
+
+    comp, bound = raw
+    if o_low == "no":
+        comp = _INVERT_COMPARATOR[comp]
+    return scale, comp, bound
+
+
+def parse_review_comparison_prompt(prompt: str) -> Optional[dict[str, Any]]:
+    """Parse two-film or four-film review-score comparison prompts."""
+    cleaned = " ".join(str(prompt or "").split())
+    if not cleaned:
+        return None
+    m_high = _COMPARISON_HIGH_RE.fullmatch(cleaned)
+    if m_high:
+        n = int(m_high.group(1))
+        if 0 <= n <= 100:
+            return {"kind": "versus", "direction": "high", "threshold": n}
+        return None
+    m_low_v = _COMPARISON_LOW_VERSUS_RE.fullmatch(cleaned)
+    if m_low_v:
+        n = int(m_low_v.group(1))
+        if 0 <= n <= 100:
+            return {"kind": "versus", "direction": "low", "threshold": n}
+        return None
+    m_low_l = _COMPARISON_LOW_LEADER_RE.fullmatch(cleaned)
+    if m_low_l:
+        n = int(m_low_l.group(1))
+        if 0 <= n <= 100:
+            return {"kind": "leader", "direction": "low", "threshold": n}
+        return None
+    return None
+
+
+def is_review_score_versus_prompt(prompt: str) -> bool:
+    """Return True when `prompt` is a valid two-film review-score comparison question."""
+    parsed = parse_review_comparison_prompt(prompt)
+    return bool(parsed and parsed.get("kind") == "versus")
+
+
+def parse_review_sequel_prompt(prompt: str) -> Optional[int]:
+    """Return integer prior film score when `prompt` uses the grounded sequel question form."""
+    cleaned = " ".join(str(prompt or "").split())
+    if not cleaned:
+        return None
+    m = _SEQUEL_PROMPT_RE.fullmatch(cleaned)
+    if not m:
+        return None
+    n = int(m.group(1))
+    if 0 <= n <= 100:
+        return n
+    return None
+
+
+def effective_above_threshold(comparator: str, boundary: int, target_score: int) -> bool:
+    """True when `(comparator, boundary)` compares beating/scoring above `target_score`."""
+    if comparator == "gt":
+        return boundary == target_score
+    if comparator == "gte":
+        return boundary in (target_score, target_score + 1)
+    return False
+
+
+def effective_exceeds_threshold(comparator: str, boundary: int, prior_score: int) -> bool:
+    """True iff `(comparator, boundary)` means strictly higher than integer `prior_score`."""
+    if comparator == "gt":
+        return boundary == prior_score
+    if comparator == "gte":
+        return boundary == prior_score + 1
+    return False
+
+
+def effective_below_threshold(comparator: str, boundary: int, target_score: int) -> bool:
+    """True iff `(comparator, boundary)` means strictly below integer `target_score`."""
+    if comparator == "lt":
+        return boundary == target_score
+    if comparator == "lte":
+        return boundary == target_score - 1
+    return False
+
+
+def extract_review_score_fact_lines(detail: Mapping[str, Any]) -> list[str]:
+    """Read structured or plain-text prior review-score facts from detail/market_metadata."""
+    lines: list[str] = []
+    seen: set[str] = set()
+
+    def _add(line: str) -> None:
+        cleaned = " ".join(str(line or "").split())
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            lines.append(cleaned)
+
+    def _ingest_entry(entry: Any) -> None:
+        if isinstance(entry, str):
+            _add(entry)
+        elif isinstance(entry, Mapping):
+            txt = entry.get("text") or entry.get("fact")
+            if isinstance(txt, str) and txt.strip():
+                _add(txt)
+                return
+            title = str(entry.get("prior_title") or entry.get("title") or "").strip()
+            score = entry.get("prior_score")
+            if score is None:
+                score = entry.get("score")
+            scale = str(entry.get("scale") or entry.get("metric") or "").strip()
+            year = entry.get("prior_year") or entry.get("year")
+            if title and score is not None and not isinstance(score, bool):
+                scale_part = f" on {scale}" if scale else ""
+                year_part = f" ({year})" if year else ""
+                _add(f"{title}{year_part} scored {int(score)}{scale_part}.")
+
+    for key in ("review_score_facts", "facts"):
+        raw = detail.get(key)
+        if isinstance(raw, (list, tuple)):
+            for item in raw:
+                _ingest_entry(item)
+        elif raw is not None:
+            _ingest_entry(raw)
+
+    meta = detail.get("market_metadata")
+    if isinstance(meta, Mapping):
+        for key in ("review_score_facts", "facts"):
+            raw = meta.get(key)
+            if isinstance(raw, (list, tuple)):
+                for item in raw:
+                    _ingest_entry(item)
+            elif raw is not None:
+                _ingest_entry(raw)
+
+    return lines
+
+
+def validate_review_score_card(
+    template: Mapping[str, Any],
+    *,
+    market_details: Mapping[int, Mapping[str, Any]],
+) -> Optional[str]:
+    """Validate TRUTH & scale-parity rules when a card uses one of the 3 review-score forms."""
+    prompt = " ".join(str(template.get("prompt") or "").split())
+    context = " ".join(str(template.get("context") or "").split())
+    kind = str(template.get("kind") or "").strip()
+
+    comp_spec = parse_review_comparison_prompt(prompt)
+    if comp_spec is not None:
+        if kind != comp_spec["kind"]:
+            return "review_form_kind_mismatch"
+        opts = template.get("options") or ()
+        parsed_legs: list[tuple[str, str, int]] = []
+        for opt in opts:
+            if not isinstance(opt, Mapping):
+                return "invalid_options"
+            raw_mid = opt.get("market_id") if opt.get("market_id") is not None else template.get("market_id")
+            if raw_mid is None:
+                return "review_missing_market"
+            mid = int(raw_mid)
+            detail = market_details.get(mid) or {}
+            mname = str(detail.get("name") or "")
+            oname = str(opt.get("outcome_name") or "")
+            parsed = parse_review_threshold_from_market(mname, oname)
+            if parsed is None:
+                return "review_threshold_mismatch"
+            scale, comp, bound = parsed
+            target_n = int(comp_spec["threshold"])
+            if comp_spec["direction"] == "high":
+                if not effective_above_threshold(comp, bound, target_n):
+                    return "review_threshold_mismatch"
+            else:
+                if not effective_below_threshold(comp, bound, target_n):
+                    return "review_threshold_mismatch"
+            parsed_legs.append((scale, comp, bound))
+
+        if len({leg[0] for leg in parsed_legs}) != 1:
+            return "review_scale_mismatch"
+        if comp_spec["direction"] == "high" and len({(leg[1], leg[2]) for leg in parsed_legs}) != 1:
+            return "review_threshold_mismatch"
+
+        if not _SCALE_MENTION_RE.search(context) or str(comp_spec["threshold"]) not in context:
+            return "review_context_missing"
+        return None
+
+    prior_score = parse_review_sequel_prompt(prompt)
+    if prior_score is not None:
+        src = template.get("source")
+        if not isinstance(src, Mapping) or src.get("market_id") is None:
+            return "review_missing_market"
+        mid = int(src["market_id"])
+        oname = str(src.get("outcome_name") or "")
+        detail = market_details.get(mid) or {}
+        parsed = parse_review_threshold_from_market(str(detail.get("name") or ""), oname)
+        if parsed is None:
+            return "sequel_threshold_mismatch"
+        _scale, comp, bound = parsed
+        if not effective_exceeds_threshold(comp, bound, prior_score):
+            return "sequel_threshold_mismatch"
+
+        fact_blobs = list(extract_review_score_fact_lines(detail))
+        for k in ("description", "rules", "rules_primary", "rules_secondary"):
+            if detail.get(k):
+                fact_blobs.append(str(detail[k]))
+        meta = detail.get("market_metadata")
+        if isinstance(meta, Mapping):
+            for k in ("rules", "rules_primary", "rules_secondary"):
+                if meta.get(k):
+                    fact_blobs.append(str(meta[k]))
+        fact_text = " ".join(fact_blobs)
+        score_pat = re.compile(rf"(?<!\d){prior_score}(?!\d)")
+        if not score_pat.search(fact_text):
+            return "sequel_prior_score_unverified"
+
+        if not _SCALE_MENTION_RE.search(context) or not score_pat.search(context):
+            return "review_context_missing"
+        return None
+
+    return None
+
+
+def find_review_score_pair_hints(
+    candidates: Sequence[Mapping[str, Any]],
+    *,
+    max_pairs: int = 8,
+) -> list[dict[str, Any]]:
+    """Find candidate pairs/groups sharing a review scale + threshold for writer messages."""
+    groups_high: dict[tuple[str, str, int], list[dict[str, Any]]] = {}
+    groups_low: dict[tuple[str, int], list[dict[str, Any]]] = {}
+    seen_subjects: dict[tuple[str, str, int], set[str]] = {}
+
+    for cand in candidates:
+        q = str(cand.get("q") or "").strip()
+        if not q:
+            continue
+        mid = cand.get("id")
+        if mid is None:
+            continue
+        for out in cand.get("o") or ():
+            if not isinstance(out, (list, tuple)) or len(out) < 2:
+                continue
+            oname = str(out[0])
+            pct = int(out[1])
+            parsed = parse_review_threshold_from_market(q, oname)
+            if parsed is None:
+                continue
+            scale, comp, bound = parsed
+            subj_key = q.lower().split(":")[0].strip()[:36]
+            if comp in ("gt", "gte") and oname.casefold() != "no":
+                gk = (scale, comp, bound)
+                s_set = seen_subjects.setdefault(gk, set())
+                if subj_key in s_set:
+                    continue
+                s_set.add(subj_key)
+                groups_high.setdefault(gk, []).append(
+                    {"id": int(mid), "q": q, "outcome_name": oname, "pct": pct}
+                )
+            elif comp in ("lt", "lte") and bound <= 40:
+                target_n = bound if comp == "lt" else bound + 1
+                lk = (scale, target_n)
+                entry = {"id": int(mid), "q": q, "outcome_name": oname, "pct": pct}
+                existing = groups_low.setdefault(lk, [])
+                if not any(x["id"] == int(mid) for x in existing):
+                    existing.append(entry)
+
+    hints: list[dict[str, Any]] = []
+    for (scale, _comp, bound), rows in sorted(groups_high.items()):
+        if len(rows) < 2:
+            continue
+        rows_sorted = sorted(rows, key=lambda r: r["pct"])
+        if rows_sorted[-1]["pct"] - rows_sorted[0]["pct"] < 8:
+            continue
+        hints.append(
+            {
+                "form": "two_films_beating",
+                "prompt": f"Which has the higher chance of beating {bound}?",
+                "scale": review_scale_label(scale),
+                "threshold": bound,
+                "options": [rows_sorted[0], rows_sorted[-1]],
+            }
+        )
+        if len(hints) >= max_pairs:
+            return hints
+
+    for (scale, target_n), rows in sorted(groups_low.items()):
+        if len(rows) < 2:
+            continue
+        hints.append(
+            {
+                "form": "low_end_below",
+                "prompt": (
+                    f"Which has the highest chance of scoring below {target_n}?"
+                    if len(rows) >= 4
+                    else f"Which has the higher chance of scoring below {target_n}?"
+                ),
+                "scale": review_scale_label(scale),
+                "threshold": target_n,
+                "options": rows[:4],
+            }
+        )
+        if len(hints) >= max_pairs:
+            return hints
+
+    return hints

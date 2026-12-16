@@ -94,8 +94,11 @@ def leader_prompt_is_valid(prompt: str) -> bool:
 
 
 def versus_prompt_is_valid(prompt: str) -> bool:
-    """Return True iff a ``versus`` prompt uses the pinned 'Which is more likely?' phrasing (ruling 714)."""
-    return str(prompt or "").strip() == VERSUS_REQUIRED_PROMPT
+    """Return True iff a ``versus`` prompt uses 'Which is more likely?' or a valid review-score form."""
+    from app.utils.guess_review_score_cards import is_review_score_versus_prompt
+
+    cleaned = " ".join(str(prompt or "").split())
+    return cleaned == VERSUS_REQUIRED_PROMPT or is_review_score_versus_prompt(cleaned)
 _RESERVED_NICKNAMES = frozenset({"the coin", "together", "pure luck"})
 _RESERVED_NICKNAME_KEYS = frozenset(
     re.sub(r"\s+", "", name.casefold()) for name in _RESERVED_NICKNAMES
@@ -1210,16 +1213,22 @@ def resolve_card_from_markets(
         if not leader_prompt_is_valid(card["prompt"]):
             _reject_card(f"leader_prompt_wrong_form:{card['id']}")
             return None
-        market_id = int(template["market_id"])
+        top_market_id = template.get("market_id")
         raw_opts = template.get("options") or []
         if len(raw_opts) != 4:
             _reject_card(f"invalid_options:{card['id']}")
             return None
         built_opts = []
         for opt in raw_opts:
+            opt_raw_mid = opt.get("market_id") if isinstance(opt, Mapping) else None
+            raw_mid = opt_raw_mid if opt_raw_mid is not None else top_market_id
+            if raw_mid is None:
+                _reject_card(f"missing_leader_market_id:{card['id']}")
+                return None
+            opt_market_id = int(raw_mid)
             resolved = _read_outcome_percent(
                 market_details,
-                market_id,
+                opt_market_id,
                 str(opt["outcome_name"]),
                 reference_time,
                 refusal_reason_out=refusal_reasons_out,
@@ -1238,7 +1247,7 @@ def resolve_card_from_markets(
             provenance.append(
                 {
                     "card_id": card["id"],
-                    "market_id": market_id,
+                    "market_id": opt_market_id,
                     "outcome_id": outcome_id,
                     "outcome_name": str(opt["outcome_name"]),
                     "probability": raw_prob,
