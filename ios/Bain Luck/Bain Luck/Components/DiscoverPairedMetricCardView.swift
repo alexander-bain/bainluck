@@ -907,76 +907,93 @@ struct DiscoverPairedMetricCardView: View {
     }
 
     @ViewBuilder
+    private func stage1Badge(entry: PairedSubjectEntry, s1: FormattedPairedStageDisplay, wraps: Bool = false) -> some View {
+        switch s1.kind {
+        case .percent:
+            HStack(spacing: 3) {
+                PairedQuietNumberBox(
+                    fraction: PairedMetricPresentation.quietFillFraction(for: s1) ?? 0,
+                    isPrimaryStage: false,
+                    trackColor: trackBgColor,
+                    fixedWidth: 48,
+                    contentAlignment: .trailing,
+                    horizontalPadding: 6,
+                    verticalPadding: 2.5
+                ) {
+                    Text(s1.label)
+                        .font(.system(size: effectiveDetailSize, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(primaryInk)
+                        .lineLimit(1)
+                        .accessibilityLabel(spokenProbabilityText(s1.label))
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                stage1SourceMarkButton(for: entry)
+            }
+        case .tick:
+            HStack(spacing: 3) {
+                Text(s1.label)
+                    .font(.system(size: effectiveDetailSize, weight: .semibold))
+                    .foregroundStyle(greenReadableInk)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2)
+                    .background(trackBgColor)
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                    .fixedSize(horizontal: !wraps, vertical: wraps)
+                stage1SourceMarkButton(for: entry)
+            }
+        case .cross:
+            HStack(spacing: 4) {
+                Text(s1.label)
+                    .font(.system(size: effectiveDetailSize, weight: .medium))
+                    .strikethrough()
+                    .foregroundStyle(secondaryInk)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2)
+                    .background(trackBgColor)
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                    .fixedSize(horizontal: !wraps, vertical: wraps)
+                if let sublabel = s1.sublabel {
+                    Text(sublabel)
+                        .font(.system(size: effectiveDetailSize, weight: .regular).monospacedDigit())
+                        .foregroundStyle(secondaryInk)
+                        .fixedSize(horizontal: !wraps, vertical: wraps)
+                }
+                stage1SourceMarkButton(for: entry)
+            }
+            .fixedSize(horizontal: !wraps, vertical: wraps)
+        case .missing:
+            Text(s1.label)
+                .font(.system(size: effectiveDetailSize, weight: .medium))
+                .foregroundStyle(secondaryInk)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 2)
+                .background(trackBgColor)
+                .clipShape(RoundedRectangle(cornerRadius: 4))
+                .overlay(RoundedRectangle(cornerRadius: 4).stroke(borderColor, lineWidth: 1))
+                .fixedSize(horizontal: !wraps, vertical: wraps)
+        }
+    }
+
+    @ViewBuilder
     private func stage1BarLine(entry: PairedSubjectEntry, s1: FormattedPairedStageDisplay) -> some View {
         if dynamicTypeSize >= .xLarge {
             VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(metricSet.stage1Label)
-                        .font(.system(size: effectiveDetailSize, weight: .regular))
-                        .foregroundStyle(mutedInk)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 6)
-                    switch s1.kind {
-                    case .percent:
-                        HStack(spacing: 3) {
-                            PairedQuietNumberBox(
-                                fraction: PairedMetricPresentation.quietFillFraction(for: s1) ?? 0,
-                                isPrimaryStage: false,
-                                trackColor: trackBgColor,
-                                fixedWidth: 48,
-                                contentAlignment: .trailing,
-                                horizontalPadding: 6,
-                                verticalPadding: 2.5
-                            ) {
-                                Text(s1.label)
-                                    .font(.system(size: effectiveDetailSize, weight: .semibold).monospacedDigit())
-                                    .foregroundStyle(primaryInk)
-                                    .lineLimit(1)
-                                    .accessibilityLabel(spokenProbabilityText(s1.label))
-                            }
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(metricSet.stage1Label)
+                            .font(.system(size: effectiveDetailSize, weight: .regular))
+                            .foregroundStyle(mutedInk)
                             .fixedSize(horizontal: true, vertical: false)
-                            stage1SourceMarkButton(for: entry)
-                        }
-                    case .tick:
-                        HStack(spacing: 3) {
-                            Text(s1.label)
-                                .font(.system(size: effectiveDetailSize, weight: .semibold))
-                                .foregroundStyle(greenReadableInk)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 2)
-                                .background(trackBgColor)
-                                .clipShape(RoundedRectangle(cornerRadius: 4))
-                                .fixedSize(horizontal: true, vertical: false)
-                            stage1SourceMarkButton(for: entry)
-                        }
-                    case .cross:
-                        HStack(spacing: 4) {
-                            Text(s1.label)
-                                .font(.system(size: effectiveDetailSize, weight: .medium))
-                                .strikethrough()
-                                .foregroundStyle(secondaryInk)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 2)
-                                .background(trackBgColor)
-                                .clipShape(RoundedRectangle(cornerRadius: 4))
-                            if let sublabel = s1.sublabel {
-                                Text(sublabel)
-                                    .font(.system(size: effectiveDetailSize, weight: .regular).monospacedDigit())
-                                    .foregroundStyle(secondaryInk)
-                            }
-                            stage1SourceMarkButton(for: entry)
-                        }
-                        .fixedSize(horizontal: true, vertical: false)
-                    case .missing:
-                        Text(s1.label)
-                            .font(.system(size: effectiveDetailSize, weight: .medium))
-                            .foregroundStyle(secondaryInk)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 2)
-                            .background(trackBgColor)
-                            .clipShape(RoundedRectangle(cornerRadius: 4))
-                            .overlay(RoundedRectangle(cornerRadius: 4).stroke(borderColor, lineWidth: 1))
-                            .fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: 6)
+                        stage1Badge(entry: entry, s1: s1)
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(metricSet.stage1Label)
+                            .font(.system(size: effectiveDetailSize, weight: .regular))
+                            .foregroundStyle(mutedInk)
+                            .fixedSize(horizontal: false, vertical: true)
+                        stage1Badge(entry: entry, s1: s1, wraps: true)
                     }
                 }
                 if s1.kind == .percent {
@@ -1079,51 +1096,66 @@ struct DiscoverPairedMetricCardView: View {
     }
 
     @ViewBuilder
+    private func stage2Badge(entry: PairedSubjectEntry, s2: FormattedPairedStageDisplay, wraps: Bool = false) -> some View {
+        switch s2.kind {
+        case .percent:
+            HStack(spacing: 3) {
+                PairedQuietNumberBox(
+                    fraction: PairedMetricPresentation.quietFillFraction(for: s2) ?? 0,
+                    isPrimaryStage: true,
+                    trackColor: trackBgColor,
+                    fixedWidth: 48,
+                    contentAlignment: .trailing,
+                    horizontalPadding: 6,
+                    verticalPadding: 2.5
+                ) {
+                    Text(s2.label)
+                        .font(.system(size: effectiveSubjectSize, weight: .bold).monospacedDigit())
+                        .foregroundStyle(primaryInk)
+                        .lineLimit(1)
+                        .accessibilityLabel(spokenProbabilityText(s2.label))
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                stage2SourceMarkButton(for: entry)
+            }
+        case .cross:
+            Text(s2.label)
+                .font(.system(size: effectiveDetailSize, weight: .medium))
+                .foregroundStyle(secondaryInk)
+                .fixedSize(horizontal: !wraps, vertical: wraps)
+        case .missing, .tick:
+            Text(s2.label)
+                .font(.system(size: effectiveDetailSize, weight: .medium))
+                .foregroundStyle(secondaryInk)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 2)
+                .background(trackBgColor)
+                .clipShape(RoundedRectangle(cornerRadius: 4))
+                .overlay(RoundedRectangle(cornerRadius: 4).stroke(borderColor, lineWidth: 1))
+                .fixedSize(horizontal: !wraps, vertical: wraps)
+        }
+    }
+
+    @ViewBuilder
     private func stage2BarLine(entry: PairedSubjectEntry, s2: FormattedPairedStageDisplay) -> some View {
         if dynamicTypeSize >= .xLarge {
             VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(metricSet.stage2Label)
-                        .font(.system(size: effectiveDetailSize, weight: .medium))
-                        .foregroundStyle(primaryInk)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 6)
-                    switch s2.kind {
-                    case .percent:
-                        HStack(spacing: 3) {
-                            PairedQuietNumberBox(
-                                fraction: PairedMetricPresentation.quietFillFraction(for: s2) ?? 0,
-                                isPrimaryStage: true,
-                                trackColor: trackBgColor,
-                                fixedWidth: 48,
-                                contentAlignment: .trailing,
-                                horizontalPadding: 6,
-                                verticalPadding: 2.5
-                            ) {
-                                Text(s2.label)
-                                    .font(.system(size: effectiveSubjectSize, weight: .bold).monospacedDigit())
-                                    .foregroundStyle(primaryInk)
-                                    .lineLimit(1)
-                                    .accessibilityLabel(spokenProbabilityText(s2.label))
-                            }
-                            .fixedSize(horizontal: true, vertical: false)
-                            stage2SourceMarkButton(for: entry)
-                        }
-                    case .cross:
-                        Text(s2.label)
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(metricSet.stage2Label)
                             .font(.system(size: effectiveDetailSize, weight: .medium))
-                            .foregroundStyle(secondaryInk)
+                            .foregroundStyle(primaryInk)
                             .fixedSize(horizontal: true, vertical: false)
-                    case .missing, .tick:
-                        Text(s2.label)
+                        Spacer(minLength: 6)
+                        stage2Badge(entry: entry, s2: s2)
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(metricSet.stage2Label)
                             .font(.system(size: effectiveDetailSize, weight: .medium))
-                            .foregroundStyle(secondaryInk)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 2)
-                            .background(trackBgColor)
-                            .clipShape(RoundedRectangle(cornerRadius: 4))
-                            .overlay(RoundedRectangle(cornerRadius: 4).stroke(borderColor, lineWidth: 1))
-                            .fixedSize(horizontal: true, vertical: false)
+                            .foregroundStyle(primaryInk)
+                            .fixedSize(horizontal: false, vertical: true)
+                        stage2Badge(entry: entry, s2: s2, wraps: true)
                     }
                 }
                 if s2.kind == .percent {
@@ -1358,7 +1390,6 @@ struct DiscoverPairedMetricCardView: View {
                                         .foregroundStyle(DS.textPrimary)
                                         .lineLimit(1)
                                         .accessibilityLabel(spokenProbabilityText(s1.label))
-                                        .accessibilityLabel(spokenProbabilityText(s1.label))
                                     stage1SourceMarkButton(for: spot.entry)
                                 }
                                 Text(s1Short)
@@ -1469,53 +1500,9 @@ struct DiscoverPairedMetricCardView: View {
     }
 
     @ViewBuilder
-    private func tierRowValues(entry: PairedSubjectEntry, s1: FormattedPairedStageDisplay, s2: FormattedPairedStageDisplay) -> some View {
-        if s2.kind == .percent {
-            HStack(spacing: 4) {
-                if s1.kind == .percent, let frac1 = PairedMetricPresentation.quietFillFraction(for: s1) {
-                    PairedQuietNumberBox(
-                        fraction: frac1,
-                        isPrimaryStage: false,
-                        trackColor: DS.trackBg,
-                        fixedWidth: 46,
-                        contentAlignment: .trailing,
-                        horizontalPadding: 6,
-                        verticalPadding: 2.5
-                    ) {
-                        Text(s1.label)
-                            .font(.system(size: effectiveDetailSize, weight: .medium).monospacedDigit())
-                            .foregroundStyle(DS.textPrimary)
-                            .lineLimit(1)
-                            .accessibilityLabel(spokenProbabilityText(s1.label))
-                    }
-                    stage1SourceMarkButton(for: entry)
-                } else {
-                    Text(s1.label)
-                        .font(.system(size: effectiveKickerSize, weight: .medium).monospacedDigit())
-                        .foregroundStyle(DS.textSecondaryReadable)
-                        .accessibilityLabel(spokenProbabilityText(s1.label))
-                }
-
-                PairedQuietNumberBox(
-                    fraction: PairedMetricPresentation.quietFillFraction(for: s2) ?? 0,
-                    isPrimaryStage: true,
-                    trackColor: DS.trackBg,
-                    fixedWidth: 46,
-                    contentAlignment: .trailing,
-                    horizontalPadding: 6,
-                    verticalPadding: 2.5
-                ) {
-                    Text(s2.label)
-                        .font(.system(size: effectiveDetailSize, weight: .bold).monospacedDigit())
-                        .foregroundStyle(DS.textPrimary)
-                        .lineLimit(1)
-                        .accessibilityLabel(spokenProbabilityText(s2.label))
-                }
-                stage2SourceMarkButton(for: entry, numberSize: effectiveDetailSize)
-            }
-            .fixedSize(horizontal: true, vertical: false)
-        } else if s1.kind == .percent, let frac1 = PairedMetricPresentation.quietFillFraction(for: s1) {
-            HStack(spacing: 5) {
+    private func tierStage1Chip(entry: PairedSubjectEntry, s1: FormattedPairedStageDisplay) -> some View {
+        if s1.kind == .percent, let frac1 = PairedMetricPresentation.quietFillFraction(for: s1) {
+            HStack(spacing: 3) {
                 PairedQuietNumberBox(
                     fraction: frac1,
                     isPrimaryStage: false,
@@ -1532,12 +1519,87 @@ struct DiscoverPairedMetricCardView: View {
                         .accessibilityLabel(spokenProbabilityText(s1.label))
                 }
                 stage1SourceMarkButton(for: entry)
-                Text(s2.label)
-                    .font(.system(size: effectiveKickerSize, weight: .medium))
-                    .foregroundStyle(DS.textSecondaryReadable)
-                    .multilineTextAlignment(.trailing)
             }
-            .fixedSize(horizontal: true, vertical: false)
+        } else {
+            Text(s1.label)
+                .font(.system(size: effectiveKickerSize, weight: .medium).monospacedDigit())
+                .foregroundStyle(DS.textSecondaryReadable)
+                .accessibilityLabel(spokenProbabilityText(s1.label))
+        }
+    }
+
+    @ViewBuilder
+    private func tierStage2Chip(entry: PairedSubjectEntry, s2: FormattedPairedStageDisplay) -> some View {
+        HStack(spacing: 3) {
+            PairedQuietNumberBox(
+                fraction: PairedMetricPresentation.quietFillFraction(for: s2) ?? 0,
+                isPrimaryStage: true,
+                trackColor: DS.trackBg,
+                fixedWidth: 46,
+                contentAlignment: .trailing,
+                horizontalPadding: 6,
+                verticalPadding: 2.5
+            ) {
+                Text(s2.label)
+                    .font(.system(size: effectiveDetailSize, weight: .bold).monospacedDigit())
+                    .foregroundStyle(DS.textPrimary)
+                    .lineLimit(1)
+                    .accessibilityLabel(spokenProbabilityText(s2.label))
+            }
+            stage2SourceMarkButton(for: entry, numberSize: effectiveDetailSize)
+        }
+    }
+
+    @ViewBuilder
+    private func tierRowValues(entry: PairedSubjectEntry, s1: FormattedPairedStageDisplay, s2: FormattedPairedStageDisplay) -> some View {
+        if s2.kind == .percent {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 4) {
+                    tierStage1Chip(entry: entry, s1: s1)
+                    tierStage2Chip(entry: entry, s2: s2)
+                }
+                .fixedSize(horizontal: true, vertical: false)
+
+                VStack(alignment: .trailing, spacing: 4) {
+                    tierStage2Chip(entry: entry, s2: s2)
+                    tierStage1Chip(entry: entry, s1: s1)
+                }
+            }
+        } else if s1.kind == .percent, let frac1 = PairedMetricPresentation.quietFillFraction(for: s1) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 5) {
+                    PairedQuietNumberBox(
+                        fraction: frac1,
+                        isPrimaryStage: false,
+                        trackColor: DS.trackBg,
+                        fixedWidth: 46,
+                        contentAlignment: .trailing,
+                        horizontalPadding: 6,
+                        verticalPadding: 2.5
+                    ) {
+                        Text(s1.label)
+                            .font(.system(size: effectiveDetailSize, weight: .medium).monospacedDigit())
+                            .foregroundStyle(DS.textPrimary)
+                            .lineLimit(1)
+                            .accessibilityLabel(spokenProbabilityText(s1.label))
+                    }
+                    stage1SourceMarkButton(for: entry)
+                    Text(s2.label)
+                        .font(.system(size: effectiveKickerSize, weight: .medium))
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .multilineTextAlignment(.trailing)
+                }
+                .fixedSize(horizontal: true, vertical: false)
+
+                VStack(alignment: .trailing, spacing: 4) {
+                    tierStage1Chip(entry: entry, s1: s1)
+                    Text(s2.label)
+                        .font(.system(size: effectiveKickerSize, weight: .medium))
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
         } else {
             Text("\(s1.label) · \(s2.label)")
                 .font(.system(size: effectiveDetailSize, weight: .medium).monospacedDigit())
