@@ -225,9 +225,15 @@ describe("#14341 / #15967: SharedMoreFromDiscoverSection holds footer still whil
         expect(section.querySelector('[data-testid="shared-landing-suggestions-empty"]')).toBeNull();
         expect(section.querySelector('[data-testid="shared-landing-suggestions-error"]')).toBeNull();
       } else {
-        const emptyEl = section.querySelector('[data-testid="shared-landing-suggestions-empty"]');
+        const emptyEl = section.querySelector('[data-testid="shared-landing-suggestions-empty"]') as HTMLElement | null;
         expect(emptyEl).not.toBeNull();
-        expect(emptyEl?.textContent).toBe("No additional highlights to show right now. Open Discover to browse.");
+        expect(emptyEl?.className).toContain("min-h-[382px]");
+        expect(emptyEl?.className).toContain("items-center justify-center");
+        expect(emptyEl?.textContent).toContain("No additional highlights to show right now.");
+        const openBtn = emptyEl?.querySelector('[data-testid="shared-landing-suggestions-open-discover"]') as HTMLAnchorElement | null;
+        expect(openBtn).not.toBeNull();
+        expect(openBtn?.textContent).toBe("Open Discover");
+        expect(openBtn?.getAttribute("href")).toBe("/discover");
         expect(section.querySelector('[data-testid="shared-landing-suggestions-error"]')).toBeNull();
       }
     },
@@ -329,10 +335,89 @@ describe("#14341 / #15967: SharedMoreFromDiscoverSection holds footer still whil
     const after = measurePreFooterSlotHeight(section);
     expect(after.footerIndex).toBe(before.footerIndex);
     expect(after.contributedHeight).toBe(before.contributedHeight);
-    const errorEl = section.querySelector('[data-testid="shared-landing-suggestions-error"]');
+    const errorEl = section.querySelector('[data-testid="shared-landing-suggestions-error"]') as HTMLElement | null;
     expect(errorEl).not.toBeNull();
+    expect(errorEl?.className).toContain("min-h-[382px]");
+    expect(errorEl?.className).toContain("items-center justify-center");
     expect(section.querySelector('[data-testid="shared-landing-suggestions-empty"]')).toBeNull();
-    expect(errorEl?.textContent).toBe("Couldn't load more from Discover. Open Discover to browse.");
-    expect(errorEl?.textContent).not.toBe("No additional highlights to show right now. Open Discover to browse.");
+    expect(errorEl?.textContent).toContain("Couldn't load more from Discover right now.");
+    const openBtn = errorEl?.querySelector('[data-testid="shared-landing-suggestions-open-discover"]') as HTMLAnchorElement | null;
+    expect(openBtn).not.toBeNull();
+    expect(openBtn?.textContent).toBe("Open Discover");
+    expect(openBtn?.getAttribute("href")).toBe("/discover");
+    expect(errorEl?.textContent).not.toContain("No additional highlights to show right now.");
+  });
+
+  it("pins SharedFuturesTeaserCard height and keeps category+change header single-line truncated even with 32-char sport names", async () => {
+    const longSportItem = (id: number): FeedItem => {
+      const base = makeFuturesSuggestion(id, `Meadowlark long sport market ${id}`, true);
+      return {
+        ...base,
+        context_summary: "Odds steady after regional qualifier",
+        data: {
+          ...base.data,
+          llm_sport_category: null,
+          sport_name: "International Championship Athletics",
+          top_outcomes: [
+            {
+              id: id * 10 + 1,
+              name: "Yes",
+              probability: 0.68,
+              rank: 1,
+              movement: 0.06,
+              rendered_percent: 68,
+            },
+            {
+              id: id * 10 + 2,
+              name: "No",
+              probability: 0.32,
+              rank: 2,
+              movement: -0.06,
+              rendered_percent: 32,
+            },
+          ],
+        } as FeedItem["data"],
+      };
+    };
+
+    let resolveLong!: (value: FeedResponse) => void;
+    mockFetchFeed.mockImplementation(
+      () =>
+        new Promise<FeedResponse>((resolve) => {
+          resolveLong = resolve;
+        }),
+    );
+
+    await act(async () => {
+      root.render(
+        <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+          <SharedMoreFromDiscoverSection currentEventId={555} />
+        </SWRConfig>,
+      );
+    });
+
+    const section = host.querySelector('[data-testid="shared-landing-more-discover"]') as HTMLElement;
+    const before = measurePreFooterSlotHeight(section);
+
+    await act(async () => {
+      resolveLong({
+        items: [9301, 9302, 9303, 9304].map(longSportItem),
+      } as unknown as FeedResponse);
+    });
+    await flushUi();
+
+    const after = measurePreFooterSlotHeight(section);
+    expect(after.footerIndex).toBe(before.footerIndex);
+    expect(after.contributedHeight).toBe(before.contributedHeight);
+
+    const cards = Array.from(section.querySelectorAll('[data-testid="shared-landing-futures-teaser"]')) as HTMLElement[];
+    expect(cards).toHaveLength(4);
+    for (const card of cards) {
+      expect(card.className).toContain("h-[88px]");
+      expect(card.className).toContain("overflow-hidden");
+      const headerRow = card.querySelector(".text-\\[11px\\]") as HTMLElement | null;
+      expect(headerRow?.className).toContain("truncate");
+      expect(headerRow?.className).not.toContain("flex-wrap");
+    }
   });
 });
