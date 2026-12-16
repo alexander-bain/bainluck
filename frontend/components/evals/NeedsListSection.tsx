@@ -220,6 +220,16 @@ function GroupingsStatus({
           <span>
             {groupingsState?.status === "loading" ? "loading…" : "not available"}
           </span>
+          {groupingsState?.status === "unavailable" && groupingsState.reason === "error" && groupingsState.onRetry && (
+            <button
+              type="button"
+              onClick={groupingsState.onRetry}
+              data-testid="evals-groupings-retry"
+              className="min-h-[36px] rounded-lg border border-surface-border bg-surface-elevated px-2.5 text-caption font-semibold text-text-primary hover:bg-surface-border transition-colors"
+            >
+              Try again
+            </button>
+          )}
           <RepoRefLink repoRef={issueRef(14353)} />
         </div>
       )}
