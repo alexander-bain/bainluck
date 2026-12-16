@@ -1036,7 +1036,7 @@ struct EventCardView: View {
             if isFinished { return isNarrowFinishedCard ? 52 : min(max(compactPregameWidth, 56), 62) }
             return min(compactLiveScoreWidth, 44)
         }()
-        guard dynamicTypeSize > .large else { return baseW }
+        guard isLive && !isFinished && !isSuspended || dynamicTypeSize > .large else { return baseW }
         let s = columnSamples14200
         let valFont = isFinished ? min(compactPregameSize, 18) : min(compactScoreSize, 20)
         let measured = GameCardAXLayout466A.columnWidth(
@@ -1046,6 +1046,9 @@ struct EventCardView: View {
             valueFontSize: valFont,
             valueWeight: .semibold
         )
+        if isLive && !isFinished && !isSuspended {
+            return max(36, measured)
+        }
         return max(baseW, measured)
     }
 
@@ -1054,7 +1057,7 @@ struct EventCardView: View {
             return axLayout466A.projectedColWidth
         }
         let baseW = min(compactLiveScoreWidth, 44)
-        guard dynamicTypeSize > .large else { return baseW }
+        guard isLive && !isFinished && !isSuspended || dynamicTypeSize > .large else { return baseW }
         let s = columnSamples14200
         let measured = GameCardAXLayout466A.columnWidth(
             header: s.headers.pregame ?? "",
@@ -1063,6 +1066,9 @@ struct EventCardView: View {
             valueFontSize: min(compactScoreSize, 20),
             valueWeight: .semibold
         )
+        if isLive && !isFinished && !isSuspended {
+            return max(36, measured)
+        }
         return max(baseW, measured)
     }
 
@@ -1075,7 +1081,7 @@ struct EventCardView: View {
             if isSuspended { return min(compactPregameWidth, 66) }
             return min(compactLargeChanceWidth, 86)
         }()
-        guard dynamicTypeSize > .large else { return baseW }
+        guard isLive && !isFinished && !isSuspended || dynamicTypeSize > .large else { return baseW }
         let s = columnSamples14200
         let valFont: CGFloat = isFinished
             ? max(min(compactLargeSize, 24), min(compactScoreSize, 20))
@@ -1088,6 +1094,9 @@ struct EventCardView: View {
             valueFontSize: valFont,
             valueWeight: valWeight
         )
+        if isLive && !isFinished && !isSuspended {
+            return max(44, measured)
+        }
         return max(baseW, measured)
     }
 
