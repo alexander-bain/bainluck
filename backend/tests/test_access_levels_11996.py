@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 
 from app.main import app
-from app.models.models import Base, RankingGrade, User
+from app.models.models import Base, FuturesMarket, RankingGrade, User
 from app.routes import admin_utils
 from app.services import get_db, get_db_rw
 
@@ -75,7 +75,9 @@ def env_db(monkeypatch):
     engine = create_engine(
         "sqlite:///:memory:", connect_args={"check_same_thread": False}
     )
-    Base.metadata.create_all(engine, tables=[User.__table__, RankingGrade.__table__])
+    Base.metadata.create_all(
+        engine, tables=[User.__table__, RankingGrade.__table__, FuturesMarket.__table__]
+    )
     SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
 
     with SessionLocal() as seed:

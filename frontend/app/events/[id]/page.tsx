@@ -161,6 +161,7 @@ import ErrorBoundary from "@/components/ErrorBoundary";
 import SectionErrorBoundary from "@/components/SectionErrorBoundary";
 import ErrorMessage from "@/components/ErrorMessage";
 import { describeLoadFailure } from "@/lib/loadFailure";
+import EventLoadFailureLinks, { nonDuplicateEventMessage } from "@/components/event/EventLoadFailureCard";
 import Tooltip from "@/components/Tooltip";
 import RelatedByTag from "@/components/RelatedByTag";
 import { getLeagueDisplay } from "@/lib/sportCategories";
@@ -2329,14 +2330,17 @@ export default function EventPage({ params }: EventPageProps) {
   if (!event) {
     const failure = describeLoadFailure(eventError, "event");
     return (
-      <ErrorMessage
-        title={failure.title}
-        message={failure.message}
-        onRetry={failure.retryable ? () => refreshEvent() : undefined}
-        // #5857: a retired fixture (410) and a missing one (404) are answers,
-        // not failures, and this card used to paint both in danger red.
-        tone={failure.tone}
-      />
+      <div className="space-y-4" data-testid="event-error-state">
+        <ErrorMessage
+          title={failure.title}
+          message={nonDuplicateEventMessage(failure)}
+          onRetry={failure.retryable ? () => refreshEvent() : undefined}
+          // #5857: a retired fixture (410) and a missing one (404) are answers,
+          // not failures, and this card used to paint both in danger red.
+          tone={failure.tone}
+        />
+        <EventLoadFailureLinks />
+      </div>
     );
   }
 

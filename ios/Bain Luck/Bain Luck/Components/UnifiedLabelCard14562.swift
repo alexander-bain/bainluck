@@ -118,29 +118,42 @@ struct UnifiedLabelCard14562: View {
                     .foregroundStyle(DS.textSecondaryReadable)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            ForEach([card.cardA, card.cardB].compactMap { $0 }, id: \.label) { side in
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(side.label)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(Color.barTrack.opacity(0.28))
-                        )
+            if card.layout == "fun_pair", let first = card.cardA, let second = card.cardB {
+                HStack(alignment: .top, spacing: 8) {
+                    ForEach([first, second], id: \.label) { side in
+                        Text(side.title)
+                            .font(.body.weight(.semibold))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(10)
+                            .background(Color.barTrack.opacity(0.28), in: RoundedRectangle(cornerRadius: 12))
+                    }
+                }
+            } else {
+                ForEach([card.cardA, card.cardB].compactMap { $0 }, id: \.label) { side in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(side.label)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(Color.barTrack.opacity(0.28))
+                            )
 
-                    discoverPreviewCard(
-                        prompt: prompt,
-                        source: side.source,
-                        category: side.category ?? "",
-                        eyebrowDate: side.eyebrowDate ?? "",
-                        title: side.title,
-                        headline: side.headline,
-                        cardStyle: side.layout ?? "rows",
-                        rows: side.previewRows ?? [],
-                        footerNote: side.footerNote
-                    )
+                        discoverPreviewCard(
+                            prompt: prompt,
+                            source: side.source,
+                            category: side.category ?? "",
+                            eyebrowDate: side.eyebrowDate ?? "",
+                            title: side.title,
+                            headline: side.headline,
+                            cardStyle: side.layout ?? "rows",
+                            rows: side.previewRows ?? [],
+                            footerNote: side.footerNote
+                        )
+                    }
                 }
             }
         }

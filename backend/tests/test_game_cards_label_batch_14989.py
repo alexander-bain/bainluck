@@ -1660,3 +1660,26 @@ async def test_short_resume_http_finish_and_reopen_consistency(game_cards_env):
         gc2 = next(b for b in r_batches2.json()["batches"] if b["batch_id"] == BATCH_GAME_CARDS_TRIAGE)
         assert gc2["completed_count"] == 5
         assert gc2["total_items"] == 5
+
+
+@pytest.mark.asyncio
+async def test_owner_extra_room_only_adds_ended_played_daily(game_cards_env, monkeypatch):
+    from app.utils import game_cards_label_batch as cards
+
+    monkeypatch.setattr(cards, "GAME_CARDS_MAX_ITEMS", 3)
+    kwargs = dict(
+        now_utc=datetime(2025, 11, 15, 18, 0, tzinfo=timezone.utc),
+        machine_cards_cleared=False,
+    )
+    with game_cards_env() as session:
+        db = _AsyncSessionAdapter(session)
+        ordinary = await load_game_cards_triage_spec(db, limit=3, **kwargs)
+        more = await load_game_cards_triage_spec(db, limit=cards.OWNER_GAME_CARDS_MAX_ITEMS, **kwargs)
+        bounded = await load_game_cards_triage_spec(db, limit=5, **kwargs)
+    rows = more["real_items"]
+    assert rows[:3] == ordinary["real_items"]
+    assert rows[:5] == bounded["real_items"]
+    assert [r["item_key"] for r in rows[3:]] == [
+        "daily:2025-11-14:e1", "daily:2025-11-14:e2", "daily:2025-11-14:m1",
+        "daily:2025-11-14:h1", "daily:2025-11-14:h5", "daily:2025-11-12:c2",
+    ]

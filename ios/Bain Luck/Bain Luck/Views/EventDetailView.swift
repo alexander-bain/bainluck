@@ -464,10 +464,9 @@ struct EventDetailView: View {
                                 )
                             }
                             PinButton(type: "event", id: eventId)
-                            #if os(iOS)
-                            // #10880 — present only on an eligible upcoming game.
+                            // #10880 — present only on an eligible upcoming game;
+                            // the system editor on iPhone, Calendar's import on the Mac.
                             CalendarDetailMenu10880(pageEventId: eventId, event: vm.event)
-                            #endif
                         }
                     }
                 }
@@ -806,7 +805,7 @@ struct EventDetailView: View {
                 // quarter-by-quarter score strip below; every refusal keeps
                 // the differential and segment strip.
                 // Score Differential Chart
-                if let history = vm.history, (isLive || isFinished), event.scoreSourceUnavailable != true, !projectionReplacesDifferential {
+                if !vm.suppressLateSegmentsAfterInitialTimeout, let history = vm.history, (isLive || isFinished), event.scoreSourceUnavailable != true, !projectionReplacesDifferential {
                     ScoreDifferentialChartView(
                         history: history,
                         homeTeam: event.homeTeam,
@@ -882,7 +881,7 @@ struct EventDetailView: View {
                 if (isLive || isFinished),
                    event.scoreSourceUnavailable != true,
                    !projectionReplacesDifferential,
-                   vm.history != nil || event.boxScoreData != nil {
+                   (!vm.suppressLateSegmentsAfterInitialTimeout && vm.history != nil) || event.boxScoreData != nil {
                     GameSegmentsView(
                         history: vm.history,
                         lineScore: event.boxScoreData,

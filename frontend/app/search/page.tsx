@@ -27,7 +27,7 @@ import { admitSearchCollection } from "@/lib/discover/collectionFeed";
 import { familyShownIds } from "@/components/searchFamilyDisplay";
 import CategoryBrowser from "@/components/CategoryBrowser";
 import LoadingState from "@/components/LoadingState";
-import ErrorState from "@/components/ErrorState";
+import SearchErrorFallback, { type MaybeSearchApiError } from "@/components/SearchErrorFallback";
 import SearchDegradedState from "@/components/SearchDegradedState";
 import { searchAnswerState } from "@/lib/searchAnswerState";
 import LeagueChips from "@/components/LeagueChips";
@@ -326,7 +326,7 @@ function SearchContent() {
 
   const [results, setResults] = useState<SearchResponse | null>(null);
   const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<MaybeSearchApiError>(null);
   const [refreshTick, setRefreshTick] = useState(0);
   const prevRefreshTickRef = useRef(0);
   const [isRefreshingNumbers, setIsRefreshingNumbers] = useState(false);
@@ -435,7 +435,11 @@ function SearchContent() {
       })
       .catch((err) => {
         if (ignore) return;
-        setError(err.message);
+        setError(
+          err && typeof err === "object"
+            ? (err as MaybeSearchApiError)
+            : { message: String(err) },
+        );
         setIsLoading(false);
         setIsRefreshingNumbers(false);
       });
@@ -509,9 +513,13 @@ function SearchContent() {
 
   if (error) {
     return (
-      <ErrorState
-        message={error}
-        onRetry={() => window.location.reload()}
+      <SearchErrorFallback
+        error={error}
+        onRetry={() => {
+          setIsLoading(true);
+          setError(null);
+          setRefreshTick((t) => t + 1);
+        }}
       />
     );
   }

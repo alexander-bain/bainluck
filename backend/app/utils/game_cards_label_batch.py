@@ -44,6 +44,7 @@ GAME_CARDS_WHAT_TO_CHECK = (
     "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
 )
 GAME_CARDS_MAX_ITEMS = 200
+OWNER_GAME_CARDS_MAX_ITEMS = 500  # Existing sequential mixer and answer position ceiling.
 
 _DAILY_STOCK_SOURCE = "daily_stock"
 _MAYA_PLAYER = {
@@ -699,7 +700,15 @@ async def load_game_cards_triage_spec(
         machine_cards_cleared=cleared,
     )
 
-    combined = (
-        machine_daily_items + machine_rodeo_items + hand_daily_items + stock_rodeo_items
-    )[: max(0, int(limit))]
+    ranked = machine_daily_items + machine_rodeo_items + hand_daily_items + stock_rodeo_items
+    # Keep the normal mix. Extra owner slots are for played, ended Daily cards
+    # only. All day, spoiler, placeholder and prior statement checks ran above.
+    cap = min(OWNER_GAME_CARDS_MAX_ITEMS, max(0, int(limit)))
+    combined = ranked[:min(cap, GAME_CARDS_MAX_ITEMS)]
+    if cap > GAME_CARDS_MAX_ITEMS:
+        for item in ranked[GAME_CARDS_MAX_ITEMS:]:
+            if item["item_key"].startswith("daily:"):
+                combined.append(item)
+                if len(combined) == cap:
+                    break
     return build_game_cards_triage_spec(combined)

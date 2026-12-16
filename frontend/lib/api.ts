@@ -3214,6 +3214,18 @@ export async function fetchEvalsSearch(): Promise<EvalsSearchSummary> {
   return apiFetch<EvalsSearchSummary>("/api/evals/search");
 }
 
+export interface EvalsGroupingsSummary {
+  as_of: string;
+  total: number;
+  keep: number;
+  kill: number;
+  keep_rate: number;
+}
+
+export async function fetchEvalsGroupings(): Promise<EvalsGroupingsSummary> {
+  return apiFetch<EvalsGroupingsSummary>("/api/evals/groupings");
+}
+
 /** L2-103 Item 2: a real sample of the outcomes inside one calibration bucket,
  *  so a skeptic can click any point and verify what it's made of. */
 export interface CalibrationExample {

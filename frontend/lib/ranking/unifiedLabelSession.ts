@@ -54,6 +54,7 @@ export interface ComparePairSide {
 }
 
 export interface ComparePairCardData {
+  layout?: "fun_pair";
   context_line?: string;
   card_a: ComparePairSide;
   card_b: ComparePairSide;

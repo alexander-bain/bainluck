@@ -19,10 +19,12 @@ import {
 } from "@/components/discover/MachineryProposalControls";
 import {
   describeProposalChangesSinceVerdict,
+  extractKitPreviewProposals,
   extractProposedGroupingsFromFeed,
   shouldReaskKeptProposal,
   sortProposalsNewestFirst,
   type ExtractedProposedGrouping,
+  type KitPreviewPage,
   type MachineryProposalVerdict,
 } from "@/lib/machineryProposals";
 import {
@@ -111,6 +113,7 @@ function GroupingsPreviewBody() {
   const [summary, setSummary] = useState<ProposalSummaryResponse | null>(null);
   const [loadingProposals, setLoadingProposals] = useState(true);
   const [proposalsError, setProposalsError] = useState<string | null>(null);
+  const [kitPreviewError, setKitPreviewError] = useState<string | null>(null);
 
   const [publicSwitchEnabled, setPublicSwitchEnabled] = useState(false);
   const [itemsBySlug, setItemsBySlug] = useState<Record<string, MachineryPreviewEntry>>({});
@@ -119,19 +122,51 @@ function GroupingsPreviewBody() {
   const loadProposals = useCallback(async () => {
     setLoadingProposals(true);
     setProposalsError(null);
+    setKitPreviewError(null);
     try {
-      const [feedRes, feedbackRes] = await Promise.all([
+      let kitFetchError: string | null = null;
+      const kitPromise = adminFetchJSON<{ pages?: KitPreviewPage[] }>(
+        "/api/containers/preview/kit-pages",
+        secret
+      ).catch((err) => {
+        if (isAdminAuthError(err)) {
+          throw err;
+        }
+        kitFetchError =
+          err instanceof Error && err.message
+            ? err.message
+            : "Kit preview request failed.";
+        return null;
+      });
+      const [feedRes, feedbackRes, kitRes] = await Promise.all([
         fetch(`${API_URL}/api/feed?limit=80&machinery=1`, { cache: "no-store" }),
         adminFetchJSON<ProposalSummaryResponse>(
           "/api/admin/ranking-judgments/machinery-proposals",
           secret
         ),
+        kitPromise,
       ]);
       if (!feedRes.ok) {
         throw new Error(`Feed returned ${feedRes.status}`);
       }
       const feedJson = (await feedRes.json()) as { items?: FeedItem[] };
-      setProposals(extractProposedGroupingsFromFeed(feedJson.items));
+      const feedProposals = extractProposedGroupingsFromFeed(feedJson.items);
+      const seenIds = new Set(feedProposals.map((p) => p.grouping_id));
+      if (kitFetchError) {
+        setKitPreviewError(
+          `Kit preview proposals could not load (${kitFetchError}).`
+        );
+      }
+      setProposals((prev) => {
+        const kitProposals =
+          kitRes !== null
+            ? extractKitPreviewProposals(kitRes?.pages)
+            : prev.filter((p) => Boolean(p.kit_preview));
+        return [
+          ...feedProposals,
+          ...kitProposals.filter((p) => !seenIds.has(p.grouping_id)),
+        ];
+      });
       setSummary(feedbackRes);
       setVerdicts(feedbackRes.latest_verdicts ?? feedbackRes.today_verdicts ?? {});
     } catch (err) {
@@ -277,8 +312,8 @@ function GroupingsPreviewBody() {
 
   const overallRateText =
     summary?.overall.keep_rate != null
-      ? `${Math.round(summary.overall.keep_rate * 100)}% keep (${summary.overall.keep}/${summary.overall.total})`
-      : "No verdicts yet";
+      ? `All-time distinct: ${Math.round(summary.overall.keep_rate * 100)}% keep (${summary.overall.keep}/${summary.overall.total} groupings)`
+      : "All-time distinct: No verdicts yet";
 
   return (
     <main className="min-h-screen bg-surface-primary px-3 py-5 text-text-primary sm:px-6">
@@ -305,7 +340,7 @@ function GroupingsPreviewBody() {
                   : "border-surface-border bg-surface-card text-text-primary hover:bg-surface-elevated"
               }`}
             >
-              Today&apos;s proposals ({proposals.length})
+              Proposals in feed ({proposals.length})
             </button>
             <button
               type="button"
@@ -346,11 +381,15 @@ function GroupingsPreviewBody() {
             >
               <div className="space-y-1">
                 <div className="text-xs font-semibold text-text-primary">
-                  {proposals.length} proposed today · {answeredCount}/{proposals.length} answered · {overallRateText}
+                  {proposals.length} in feed · {answeredCount}/{proposals.length} answered (any day) · {overallRateText}
                 </div>
                 {summary && summary.by_day.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5 text-[11px] text-text-secondary">
-                    {summary.by_day.slice(0, 5).map((d) => (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-text-secondary">
+                    <span className="font-medium text-text-muted">
+                      By day ({summary.by_day.reduce((acc, d) => acc + d.total, 0)} verdicts across{" "}
+                      {summary.by_day.length} {summary.by_day.length === 1 ? "day" : "days"}):
+                    </span>
+                    {summary.by_day.map((d) => (
                       <span
                         key={d.day}
                         className="rounded-md border border-surface-border bg-surface-primary px-2 py-0.5"
@@ -396,15 +435,26 @@ function GroupingsPreviewBody() {
               </div>
             )}
 
+            {kitPreviewError && (
+              <div
+                data-testid="kit-preview-error"
+                className="rounded-xl border border-accent-danger/40 bg-surface-card p-4 text-sm text-accent-danger"
+              >
+                {kitPreviewError} Previously loaded previews are kept below; refresh to retry.
+              </div>
+            )}
+
             {loadingProposals && proposals.length === 0 ? (
               <div className="rounded-xl border border-surface-border bg-surface-card p-6 text-sm text-text-secondary">
                 Loading today&apos;s proposed groupings…
               </div>
             ) : visibleProposals.length === 0 ? (
               <div className="rounded-xl border border-surface-border bg-surface-card p-6 text-sm text-text-secondary">
-                {filterMode === "unanswered"
-                  ? "Every proposal for today has an answer."
-                  : "No proposed groupings returned in today's feed."}
+                {proposalsError || kitPreviewError
+                  ? "Proposed groupings could not be fully loaded. Refresh to retry."
+                  : filterMode === "unanswered"
+                    ? "Every proposal for today has an answer."
+                    : "No proposed groupings returned."}
               </div>
             ) : (
               <div
@@ -415,8 +465,9 @@ function GroupingsPreviewBody() {
                 }
               >
                 {visibleProposals.map((proposal) => {
-                  const card = proposal.contract.machinery_card;
-                  const paired = proposal.contract.paired_metric_set;
+                  const card = proposal.contract?.machinery_card ?? null;
+                  const paired = proposal.contract?.paired_metric_set ?? null;
+                  const kitPreview = proposal.kit_preview ?? null;
                   const saved = verdicts[proposal.grouping_id];
                   const change = changeByGrouping[proposal.grouping_id];
                   const needsReanswer = Boolean(saved && shouldReaskKeptProposal(proposal, saved));
@@ -441,6 +492,39 @@ function GroupingsPreviewBody() {
                         <AwardCategoryPairedCard set={paired} surface="discover" />
                       ) : card ? (
                         <MachineryDiscoverCard card={card} />
+                      ) : kitPreview ? (
+                        <div
+                          data-testid={`kit-preview-card-${proposal.slug}`}
+                          className="space-y-2 rounded-xl border border-surface-border bg-surface-card p-3.5"
+                        >
+                          {kitPreview.kicker && (
+                            <div className="text-[11px] font-bold uppercase tracking-wider text-accent-brand">
+                              {kitPreview.kicker} · Preview-Only Proposal
+                            </div>
+                          )}
+                          <h2 className="text-base font-bold text-text-primary">
+                            {proposal.title}
+                          </h2>
+                          {kitPreview.caption && (
+                            <p className="text-xs text-text-secondary">
+                              {kitPreview.caption}
+                            </p>
+                          )}
+                          {Array.isArray(kitPreview.sections) && kitPreview.sections.length > 0 && (
+                            <ul className="space-y-1 border-t border-surface-border pt-2 text-xs text-text-secondary">
+                              {kitPreview.sections.map((sec, idx) => (
+                                <li key={sec.id ?? idx} className="flex items-baseline justify-between gap-2">
+                                  <span className="font-medium text-text-primary">
+                                    {sec.common_headline || sec.variant || `Section ${idx + 1}`}
+                                  </span>
+                                  {sec.stat_caption && (
+                                    <span className="text-[11px] text-text-muted">{sec.stat_caption}</span>
+                                  )}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
                       ) : null}
                       {needsReanswer && change?.summaryText ? (
                         <div
