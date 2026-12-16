@@ -7,7 +7,7 @@ import { fetchEvalsSearch, type EvalsSearchSummary } from "@/lib/api";
 
 export type EvalsSearchState =
   | { status: "loading" }
-  | { status: "unavailable" }
+  | { status: "unavailable"; reason?: "error" | "incomplete"; onRetry?: () => void }
   | { status: "ready"; data: EvalsSearchSummary };
 
 /**
@@ -15,11 +15,19 @@ export type EvalsSearchState =
  * Fails closed to `"unavailable"` on error or incomplete payload — never shows zeros.
  */
 export function useEvalsSearch(): EvalsSearchState {
-  const { data, error } = useSWR("evals-search", fetchEvalsSearch, {
+  const { data, error, mutate } = useSWR("evals-search", fetchEvalsSearch, {
     revalidateOnFocus: false,
   });
   return useMemo(() => {
-    if (error) return { status: "unavailable" };
+    if (error) {
+      return {
+        status: "unavailable",
+        reason: "error",
+        onRetry: () => {
+          void mutate();
+        },
+      };
+    }
     if (!data) return { status: "loading" };
     if (
       !data.as_of ||
@@ -28,8 +36,8 @@ export function useEvalsSearch(): EvalsSearchState {
       data.practice.graded <= 0 ||
       data.practice.total_weight <= 0
     ) {
-      return { status: "unavailable" };
+      return { status: "unavailable", reason: "incomplete" };
     }
     return { status: "ready", data };
-  }, [data, error]);
+  }, [data, error, mutate]);
 }

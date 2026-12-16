@@ -2088,11 +2088,21 @@ final class GamePageHoldsStill14341Tests: XCTestCase {
         XCTAssertNotNil(elementFrame(identifier: "__none__", labelPrefix: "Make Playoffs", in: host.view), "footerMarketsBlock teamProgression must render after reload")
     }
 
-    func testColdOpenSlowGameMarketsAndHistoryPastBudgetHoldStill14341() async throws {
+    private func verifySlowWave2HoldsGameInfoStill(
+        boxScoreJSON: String?,
+        releaseHistoryFirst: Bool,
+        expectsSegmentsBeforeRefresh: Bool,
+        emptyHistoryAndMarkets: Bool = false,
+        failOptionalWave2: Bool = false,
+        dynamicTypeSize: DynamicTypeSize = .large,
+        scenario: String
+    ) async throws {
         let dec = JSONDecoder()
         dec.keyDecodingStrategy = .convertFromSnakeCase
 
         let fixedNow = Date(timeIntervalSince1970: 1_760_000_000)
+        let boxScoreField = boxScoreJSON.map { ",\n          \"box_score_data\": \($0)" } ?? ""
+        let priceHistoryField = emptyHistoryAndMarkets ? ",\n          \"has_price_history\": true" : ""
         let event = try dec.decode(EventDetail.self, from: Data("""
         {
           "id": 9143424,
@@ -2114,11 +2124,23 @@ final class GamePageHoldsStill14341Tests: XCTestCase {
           },
           "espn": {
             "venue": "Harbor Arena"
-          }
+          }\(priceHistoryField)\(boxScoreField)
         }
         """.utf8))
 
-        let history = try dec.decode(EventHistoryResponse.self, from: Data("""
+        let history = try dec.decode(EventHistoryResponse.self, from: Data((emptyHistoryAndMarkets ? """
+        {
+          "event_id": 9143424,
+          "home_team": "Harbor Hawks",
+          "away_team": "Metro Owls",
+          "status": "live",
+          "history": [],
+          "espn_history": [],
+          "aggregate_line": [],
+          "win_prob_history": {},
+          "win_prob_sources": {}
+        }
+        """ : """
         {
           "event_id": 9143424,
           "home_team": "Harbor Hawks",
@@ -2143,9 +2165,19 @@ final class GamePageHoldsStill14341Tests: XCTestCase {
             "betting": { "display_name": "Sportsbooks", "weight": 3.0 }
           }
         }
-        """.utf8))
+        """).utf8))
 
-        let gameMarkets = try dec.decode(GameMarketsResponse.self, from: Data("""
+        let gameMarkets = try dec.decode(GameMarketsResponse.self, from: Data((emptyHistoryAndMarkets ? """
+        {
+          "event_id": 9143424,
+          "home_team": "Harbor Hawks",
+          "away_team": "Metro Owls",
+          "status": "live",
+          "spreads": [],
+          "totals": [],
+          "player_props": []
+        }
+        """ : """
         {
           "event_id": 9143424,
           "home_team": "Harbor Hawks",
@@ -2166,32 +2198,53 @@ final class GamePageHoldsStill14341Tests: XCTestCase {
             }
           ]
         }
-        """.utf8))
+        """).utf8))
 
         final class SlowMarketsAndHistoryClient: EventDetailProviding, @unchecked Sendable {
             struct Declined: Error {}
             let event: EventDetail
             let history: EventHistoryResponse
             let gameMarkets: GameMarketsResponse
+            let failOptionalWave2: Bool
             private let lock = NSLock()
-            private var wave2Released = false
+            private var historyReleased = false
+            private var marketsReleased = false
             private var fastAfterRelease = false
 
-            init(event: EventDetail, history: EventHistoryResponse, gameMarkets: GameMarketsResponse) {
+            init(event: EventDetail, history: EventHistoryResponse, gameMarkets: GameMarketsResponse, failOptionalWave2: Bool = false) {
                 self.event = event
                 self.history = history
                 self.gameMarkets = gameMarkets
+                self.failOptionalWave2 = failOptionalWave2
+            }
+
+            func releaseHistory() {
+                lock.withLock { historyReleased = true }
+            }
+
+            func releaseMarkets() {
+                lock.withLock { marketsReleased = true }
             }
 
             func releaseWave2(fastAfterwards: Bool = false) {
                 lock.withLock {
-                    wave2Released = true
+                    historyReleased = true
+                    marketsReleased = true
                     if fastAfterwards { fastAfterRelease = true }
                 }
             }
 
-            private func waitWave2() async {
-                while !lock.withLock({ wave2Released }) {
+            private func waitHistory() async {
+                while !lock.withLock({ historyReleased }) {
+                    try? await Task.sleep(for: .milliseconds(10))
+                }
+                if !lock.withLock({ fastAfterRelease }) {
+                    try? await Task.sleep(for: .milliseconds(20))
+                }
+            }
+
+            private func waitMarkets() async {
+                while !lock.withLock({ marketsReleased }) {
                     try? await Task.sleep(for: .milliseconds(10))
                 }
                 if !lock.withLock({ fastAfterRelease }) {
@@ -2202,11 +2255,13 @@ final class GamePageHoldsStill14341Tests: XCTestCase {
             func fetchEvent(id: Int) async throws -> EventDetail { event }
             func fetchFreshEvent(id: Int) async throws -> EventDetail { event }
             func fetchEventHistory(id: Int, hours: Int) async throws -> EventHistoryResponse {
-                await waitWave2()
+                await waitHistory()
+                if failOptionalWave2 { throw Declined() }
                 return history
             }
             func fetchGameMarkets(eventId: Int) async throws -> GameMarketsResponse {
-                await waitWave2()
+                await waitMarkets()
+                if failOptionalWave2 { throw Declined() }
                 return gameMarkets
             }
             func fetchRelatedFutures(eventId: Int) async throws -> RelatedFuturesResponse { throw Declined() }
@@ -2215,7 +2270,7 @@ final class GamePageHoldsStill14341Tests: XCTestCase {
             func fetchRelatedByTagFeed(tags: [String], limit: Int) async throws -> FeedResponse? { nil }
         }
 
-        let client = SlowMarketsAndHistoryClient(event: event, history: history, gameMarkets: gameMarkets)
+        let client = SlowMarketsAndHistoryClient(event: event, history: history, gameMarkets: gameMarkets, failOptionalWave2: failOptionalWave2)
         let vm = EventDetailViewModel(
             eventId: 9143424,
             client: client,
@@ -2231,9 +2286,10 @@ final class GamePageHoldsStill14341Tests: XCTestCase {
             }
             .environment(\.scenePhase, .active)
             .environment(\.colorScheme, .light)
+            .environment(\.dynamicTypeSize, dynamicTypeSize)
             .environmentObject(PinManager(allowLegacyGuestPins: false))
         )
-        host.view.frame = CGRect(x: 0, y: 0, width: 390, height: 2600)
+        host.view.frame = CGRect(x: 0, y: 0, width: 390, height: dynamicTypeSize.isAccessibilitySize ? 3800 : 2600)
         let window = UIWindow(windowScene: scene)
         window.frame = host.view.frame
         window.rootViewController = host
@@ -2251,7 +2307,7 @@ final class GamePageHoldsStill14341Tests: XCTestCase {
             host.view.layoutIfNeeded()
             try await Task.sleep(for: .milliseconds(10))
         }
-        XCTAssertTrue(vm.initialRevealSettled, "initialRevealSettled must settle after optionalWaitBudget")
+        XCTAssertTrue(vm.initialRevealSettled, "[\(scenario)] initialRevealSettled must settle after optionalWaitBudget")
         for _ in 0..<4 {
             host.view.setNeedsLayout()
             host.view.layoutIfNeeded()
@@ -2260,10 +2316,53 @@ final class GamePageHoldsStill14341Tests: XCTestCase {
 
         let beforeGameInfo = try XCTUnwrap(
             elementFrame(identifier: "__none__", labelPrefix: "Game Info", in: host.view),
-            "Game Info must render on initial reveal"
+            "[\(scenario)] Game Info must render on initial reveal"
         )
+        if expectsSegmentsBeforeRefresh {
+            XCTAssertNotNil(
+                elementFrame(identifier: "__none__", labelPrefix: "Game Segments", in: host.view),
+                "[\(scenario)] Complete stored periods must render Game Segments immediately"
+            )
+        }
 
-        client.releaseWave2()
+        if releaseHistoryFirst {
+            client.releaseHistory()
+            try await Task.sleep(for: .milliseconds(120))
+            for _ in 0..<6 {
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            let midGameInfo = try XCTUnwrap(
+                elementFrame(identifier: "__none__", labelPrefix: "Game Info", in: host.view),
+                "[\(scenario)] Game Info must stay rendered after history alone"
+            )
+            let midShift = abs(midGameInfo.minY - beforeGameInfo.minY)
+            XCTAssertLessThanOrEqual(
+                midShift, 1.0,
+                "[\(scenario)] Game Info shifted by \(midShift) pt when history arrived first"
+            )
+            client.releaseMarkets()
+        } else {
+            client.releaseMarkets()
+            try await Task.sleep(for: .milliseconds(120))
+            for _ in 0..<6 {
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            let midGameInfo = try XCTUnwrap(
+                elementFrame(identifier: "__none__", labelPrefix: "Game Info", in: host.view),
+                "[\(scenario)] Game Info must stay rendered after markets alone"
+            )
+            let midShift = abs(midGameInfo.minY - beforeGameInfo.minY)
+            XCTAssertLessThanOrEqual(
+                midShift, 1.0,
+                "[\(scenario)] Game Info shifted by \(midShift) pt when markets arrived first"
+            )
+            client.releaseHistory()
+        }
+
         await loadTask.value
         for _ in 0..<8 {
             host.view.setNeedsLayout()
@@ -2273,31 +2372,88 @@ final class GamePageHoldsStill14341Tests: XCTestCase {
 
         let afterGameInfo = try XCTUnwrap(
             elementFrame(identifier: "__none__", labelPrefix: "Game Info", in: host.view),
-            "Game Info must remain rendered after late wave-2"
+            "[\(scenario)] Game Info must remain rendered after late wave-2"
         )
         let shift = abs(afterGameInfo.minY - beforeGameInfo.minY)
         XCTAssertLessThanOrEqual(
             shift, 1.0,
-            "Game Info must hold still when slow history + game_markets arrive after optionalWaitBudget (shifted \(shift) pt)"
+            "[\(scenario)] Game Info shifted \(shift) pt after late wave-2"
         )
-        XCTAssertNotNil(vm.history, "Chart history must still load into the already-mounted chart")
-
-        // Manual pull-to-refresh lifts suppression so late segments & game markets render cleanly.
-        client.releaseWave2(fastAfterwards: true)
-        await vm.load(fresh: true, awaitingOptionalSections: true)
-        for _ in 0..<8 {
-            host.view.setNeedsLayout()
-            host.view.layoutIfNeeded()
-            try await Task.sleep(for: .milliseconds(25))
+        if !failOptionalWave2 {
+            XCTAssertNotNil(vm.history, "[\(scenario)] Chart history must still load into the already-mounted chart")
         }
-        XCTAssertNotNil(
-            elementFrame(identifier: "__none__", labelPrefix: "Game Segments", in: host.view),
-            "Manual refresh must unlock suppressed Game Segments"
+
+        if !emptyHistoryAndMarkets && !failOptionalWave2 {
+            // Manual pull-to-refresh lifts suppression so late segments & game markets render cleanly.
+            client.releaseWave2(fastAfterwards: true)
+            await vm.load(fresh: true, awaitingOptionalSections: true)
+            for _ in 0..<8 {
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            XCTAssertNotNil(
+                elementFrame(identifier: "__none__", labelPrefix: "Game Segments", in: host.view),
+                "[\(scenario)] Manual refresh must unlock suppressed Game Segments"
+            )
+            XCTAssertNotNil(
+                elementFrame(identifier: "__none__", labelPrefix: "Jordan Miles", in: host.view)
+                    ?? elementFrame(identifier: "__none__", labelPrefix: "Player Props", in: host.view),
+                "[\(scenario)] Manual refresh must unlock suppressed game_markets props"
+            )
+        }
+    }
+
+    func testColdOpenSlowGameMarketsAndHistoryPastBudgetHoldStill14341() async throws {
+        try await verifySlowWave2HoldsGameInfoStill(
+            boxScoreJSON: nil,
+            releaseHistoryFirst: true,
+            expectsSegmentsBeforeRefresh: false,
+            scenario: "absent boxScoreData"
         )
-        XCTAssertNotNil(
-            elementFrame(identifier: "__none__", labelPrefix: "Jordan Miles", in: host.view)
-                ?? elementFrame(identifier: "__none__", labelPrefix: "Player Props", in: host.view),
-            "Manual refresh must unlock suppressed game_markets props"
+    }
+
+    func testPlayersOnlyBoxScoreWithLateHistoryPastBudgetHoldsGameInfoStill14341() async throws {
+        let playersOnly = #"{"players": {"away": [], "home": []}}"#
+        try await verifySlowWave2HoldsGameInfoStill(
+            boxScoreJSON: playersOnly,
+            releaseHistoryFirst: true,
+            expectsSegmentsBeforeRefresh: false,
+            scenario: "players-only boxScoreData (history first)"
+        )
+        try await verifySlowWave2HoldsGameInfoStill(
+            boxScoreJSON: playersOnly,
+            releaseHistoryFirst: false,
+            expectsSegmentsBeforeRefresh: false,
+            scenario: "players-only boxScoreData (markets first)"
+        )
+        let completePeriods = #"{"home_period_scores": [32, 36], "away_period_scores": [30, 34]}"#
+        try await verifySlowWave2HoldsGameInfoStill(
+            boxScoreJSON: completePeriods,
+            releaseHistoryFirst: true,
+            expectsSegmentsBeforeRefresh: true,
+            scenario: "complete period scores boxScoreData"
+        )
+        try await verifySlowWave2HoldsGameInfoStill(
+            boxScoreJSON: playersOnly,
+            releaseHistoryFirst: true,
+            expectsSegmentsBeforeRefresh: false,
+            emptyHistoryAndMarkets: true,
+            scenario: "players-only boxScoreData + empty wave-2"
+        )
+        try await verifySlowWave2HoldsGameInfoStill(
+            boxScoreJSON: playersOnly,
+            releaseHistoryFirst: true,
+            expectsSegmentsBeforeRefresh: false,
+            failOptionalWave2: true,
+            scenario: "players-only boxScoreData + failed wave-2"
+        )
+        try await verifySlowWave2HoldsGameInfoStill(
+            boxScoreJSON: playersOnly,
+            releaseHistoryFirst: true,
+            expectsSegmentsBeforeRefresh: false,
+            dynamicTypeSize: .accessibility3,
+            scenario: "players-only boxScoreData at AX3"
         )
     }
 }

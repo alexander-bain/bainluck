@@ -17,12 +17,15 @@ function apiError(status: number | undefined, message: string) {
 }
 
 describe("Futures detail failed vs empty states (#15847)", () => {
-  it("never renders Market not found on 500, 429, or network failures", () => {
+  it("never renders Market not found or missing-market prose on 500, 429, or when error detail repeats heading", () => {
     for (const [status, detail] of [
       [500, "Server error"],
+      [500, "Couldn't load this market"],
       [503, "Service unavailable"],
       [429, "Rate limit exceeded: 60/minute"],
+      [429, "Too many requests"],
       [undefined, ""],
+      [undefined, "Couldn't reach the server"],
     ] as const) {
       const view = resolveFuturesLoadError(true, apiError(status, detail));
       expect(view.title).not.toMatch(/not found/i);
@@ -38,9 +41,32 @@ describe("Futures detail failed vs empty states (#15847)", () => {
         />,
       );
       expect(html).not.toMatch(/Market not found/i);
+      expect(html).not.toContain("does not exist");
       expect(html).toContain("Tap to retry");
       expect(html).toContain("text-accent-danger");
     }
+  });
+
+  it("drops synthetic absence wording returned on 429 or 500 and wraps long unspaced errors", () => {
+    for (const [status, detail] of [
+      [429, "Market not found"],
+      [500, "This market does not exist"],
+    ] as const) {
+      const view = resolveFuturesLoadError(true, apiError(status, detail));
+      expect(view.retryable).toBe(true);
+      expect(view.message).not.toMatch(/not found|does not exist/i);
+    }
+
+    const html = renderToStaticMarkup(
+      <ErrorMessage
+        title="Couldn't load this market"
+        message={"x".repeat(100)}
+        tone="error"
+        onRetry={() => {}}
+      />,
+    );
+    expect(html).toContain("min-w-0");
+    expect(html).toContain("overflow-wrap:anywhere");
   });
 
   it("renders a single non-duplicate neutral not-found answer without retry on 404 or invalid id", () => {

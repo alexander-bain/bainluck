@@ -129,10 +129,26 @@ struct DailyGameGroupBoardCard12619: View {
                 alignment: .topLeading
             )
 
-            if let currentName = currentPlayerNickname?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !currentName.isEmpty,
-               let onChangeName {
-                currentPlayerNameBar(currentName: currentName, onChangeName: onChangeName)
+            let trimmedName = currentPlayerNickname?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if let onChangeName {
+                let isWaitingOnName: Bool = isSubmittingAutoScore || {
+                    switch vm.state {
+                    case .idle, .loading:
+                        return true
+                    case .loaded, .failed:
+                        return false
+                    }
+                }()
+                if !trimmedName.isEmpty || isWaitingOnName {
+                    ZStack(alignment: .topLeading) {
+                        currentPlayerNameBar(currentName: "Player 0000", onChangeName: {})
+                            .hidden()
+                            .accessibilityHidden(true)
+                        if !trimmedName.isEmpty {
+                            currentPlayerNameBar(currentName: trimmedName, onChangeName: onChangeName)
+                        }
+                    }
+                }
             }
 
             if let submissionError = vm.submissionError {
