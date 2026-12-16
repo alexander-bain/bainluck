@@ -7,33 +7,50 @@ import os
 
 import pytest
 from sqlalchemy import delete, or_, select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.models.models import FuturesMarket, FuturesOutcome
+from app.services.database import Base
 from app.utils.guess_daily import today_pt
 from app.utils.guess_daily_writer import load_candidate_markets_for_writer
 from app.utils.guess_why_not_card import diagnose_market_why_not_card
-from tests.integration.test_live_blend_grouped_commit_8129_pg import (  # noqa: F401 — rig fixture
-    DB_URL,
-    rig,
-)
+
+DB_URL = os.environ.get("DATABASE_URL") or ""
 
 pytestmark = pytest.mark.skipif(
-    not DB_URL,
-    reason="SEARCH_TEST_DATABASE_URL required for real-Postgres Call 389 parity test",
+    "postgresql" not in DB_URL,
+    reason="PostgreSQL DATABASE_URL required for real-Postgres Call 389 parity test",
 )
+
+
+def _async_pg_url(raw_url: str) -> str:
+    if raw_url.startswith("postgres://"):
+        return raw_url.replace("postgres://", "postgresql+asyncpg://", 1)
+    if raw_url.startswith("postgresql://"):
+        return raw_url.replace("postgresql://", "postgresql+asyncpg://", 1)
+    return raw_url
 
 
 @pytest.mark.asyncio
-async def test_call389_matches_daily_and_rodeo_writers_on_real_postgres(rig, monkeypatch) -> None:
+async def test_call389_matches_daily_and_rodeo_writers_on_real_postgres(monkeypatch) -> None:
     """60 made-up open markets over 3 kinds: check and writers agree on every market."""
     import app.utils.guess_daily as guess_daily_mod
     import app.utils.guess_why_not_card as why_mod
 
-    maker = rig.maker
+    engine = create_async_engine(_async_pg_url(DB_URL), echo=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(
+            lambda sync_conn: Base.metadata.create_all(
+                sync_conn,
+                tables=[FuturesMarket.__table__, FuturesOutcome.__table__],
+                checkfirst=True,
+            )
+        )
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+
     now = datetime(2025, 6, 10, 18, 0, tzinfo=timezone.utc)
     target_day = today_pt(now) + timedelta(days=1)
 
-    # Avoid network/detail lookups in load_candidate_markets_for_writer; return simple detail dict.
     async def _fake_load_site_details(_db, mids, **_kw):
         return {
             int(mid): {
@@ -59,19 +76,16 @@ async def test_call389_matches_daily_and_rodeo_writers_on_real_postgres(rig, mon
 
     try:
         async with maker() as db:
-            # Build 60 made-up open markets (20 per kind) with tied, distinct, and missing volumes,
-            # plus stale outcomes and early resolution dates.
             for k_idx, (cat, llm_cat, mtype) in enumerate(kinds):
                 for j in range(20):
                     idx = k_idx * 20 + j
                     if j in (14, 15):
-                        vol = None  # missing volume
+                        vol = None
                     elif j in (3, 4):
-                        vol = 5000.0  # tied volume
+                        vol = 5000.0
                     else:
                         vol = float(10000 - j * 250 - k_idx * 10)
 
-                    # Include early resolution dates on j == 1 and stale outcomes on j == 2.
                     res_dt = now + timedelta(hours=2) if j == 1 else now + timedelta(days=30)
                     out_updated = now - timedelta(hours=72) if j == 2 else now - timedelta(hours=1)
 
@@ -89,7 +103,11 @@ async def test_call389_matches_daily_and_rodeo_writers_on_real_postgres(rig, mon
                         market_metadata={
                             "discover_llm": {
                                 "schema_version": 1,
-                                "topic": "Sports" if cat == "sports" else ("World and money" if cat == "politics" else "Space and tech"),
+                                "topic": (
+                                    "Sports"
+                                    if cat == "sports"
+                                    else ("World and money" if cat == "politics" else "Space and tech")
+                                ),
                                 "audience_scope": "broad",
                                 "breadth": 5,
                                 "junk_flags": [],
@@ -129,7 +147,7 @@ async def test_call389_matches_daily_and_rodeo_writers_on_real_postgres(rig, mon
                     await db.execute(
                         select(FuturesMarket.id)
                         .where(
-                            FuturesMarket.status == "open",
+                            FuturesMarket.status.in_(("open",)),
                             or_(
                                 FuturesMarket.category.is_(None),
                                 FuturesMarket.category != "crypto",
@@ -171,6 +189,11 @@ async def test_call389_matches_daily_and_rodeo_writers_on_real_postgres(rig, mon
     finally:
         if created_market_ids:
             async with maker() as db:
-                await db.execute(delete(FuturesOutcome).where(FuturesOutcome.market_id.in_(created_market_ids)))
-                await db.execute(delete(FuturesMarket).where(FuturesMarket.id.in_(created_market_ids)))
+                await db.execute(
+                    delete(FuturesOutcome).where(FuturesOutcome.market_id.in_(created_market_ids))
+                )
+                await db.execute(
+                    delete(FuturesMarket).where(FuturesMarket.id.in_(created_market_ids))
+                )
                 await db.commit()
+        await engine.dispose()
