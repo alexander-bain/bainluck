@@ -697,3 +697,61 @@ def test_resuming_a_mixed_assignment_explains_the_first_unanswered_card():
     assert resumed["choices"] == second["choices"]
     assert resumed["question_kind"] == second["kind"]
     assert resumed["real_items"] == [first, second]
+
+
+@pytest.mark.parametrize("purpose", list(inbox.KINDS))
+def test_assignment_validates_every_shared_wording_example(purpose):
+    import json
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[2] / "shared/text/no_words_cases_call379.json"
+    examples = json.loads(path.read_text(encoding="utf-8"))
+    assert len(examples) >= 53
+    raw = task(5, purpose).model_dump()
+    for case in examples:
+        raw["panels"][-1]["title"] = case["subject"]
+        if case["no_words"]:
+            with pytest.raises(ValueError):
+                inbox.Exercise.model_validate(raw)
+        else:
+            inbox.Exercise.model_validate(raw)
+    raw["panels"][-1]["title"] = "<3.5>"
+    inbox.Exercise.model_validate(raw)
+
+
+@pytest.mark.parametrize("alias", [True, False])
+def test_next_assignment_starts_with_fresh_evidence_even_after_skip(alias):
+    book = inbox.new_book()
+    inbox.assign(book, UID, [task(8, "visual")], START, reserved=set())
+    submit(book, 1, "skip", START + timedelta(seconds=2))
+    returning = task(10, "group")
+    if alias:
+        returning.aliases = ["m8"]
+    else:
+        returning.refs = [10, 8]
+    now = START + timedelta(minutes=1)
+    before = deepcopy(book)
+    assert inbox.followup(book, [returning], now, reserved=set()) == []
+    with pytest.raises(ValueError, match="new source"):
+        inbox.assign(book, UID, [returning], now, reserved=set())
+    assert book == before
+    fresh = task(11, "group")
+    pool = [returning, fresh]
+    assert inbox.followup(book, pool, now, reserved=set()) == [fresh, returning]
+    inbox.assign(book, UID, pool, now, reserved=set())
+    assert book["active"]["items"][0]["task"]["refs"] == [11]
+    assert pool == [returning, fresh]
+    assert "previous set" in inbox.spec(book)["intro"]
+    submit(book, 1, "keep", now + timedelta(seconds=2))
+    assert inbox.spec(book)["real_items"][1]["position"] == 2
+    submit(book, 2, "fix", now + timedelta(seconds=4))
+    assert book["signals"][returning.canonical_id()]["vote"] == "fix"
+
+
+def test_collection_fix_has_the_same_scope_and_skips_supply_no_wording():
+    fix = next(c for c in task(1, "group").choices() if c["value"] == "fix")
+    assert fix["hint"].lower() in inbox.GUIDE["group"].lower()
+    book = inbox.new_book()
+    inbox.assign(book, UID, [task(3, "words")], START, reserved=set())
+    submit(book, 1, "skip", START + timedelta(seconds=2))
+    assert "No wording was submitted" in inbox.spec(book)["used_for"]

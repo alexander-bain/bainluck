@@ -39,7 +39,7 @@ USES = {
     "played": "Your ratings help writers choose which game cards to make more of.",
     "lookup": "Your answers test whether Search finds the right first result.",
     "search": "Your choices help us compare ways to rank Search results.",
-    "words": "Your wording helps test how people ask for a market.",
+    "words": "This set tests how people ask for a market.",
     "group": "Your choices help editors pick and improve Discover collections.",
     "visual": "Your choices help us find the clearest way to show chances.",
     "identity": "Your answers help us catch markets linked to the wrong subject.",
@@ -57,6 +57,7 @@ MAIN = {
 }
 OTHER = ("skip", "neither")
 CODES = ("shareable", "interesting", "neither")
+COLLECTION_FIX = "Keep the idea, but change the wording."
 OPTIONS = {
     "great": ("Great", "I want more like this."),
     "good": ("Good", "I enjoyed this one."),
@@ -70,7 +71,7 @@ OPTIONS = {
     "typed": ("Save search", "Use your own words."),
     "skip": ("Skip", "Move on without judging."),
     "keep": ("Keep", "Good as it is."),
-    "fix": ("Fix", "Good subject, wrong words."),
+    "fix": ("Fix", COLLECTION_FIX),
     "dull": ("Dull", "Nothing wrong with it, but not interesting."),
     "drop": ("Drop", "Wrong or broken. Not worth fixing."),
     "true": ("True", "Supported"),
@@ -83,7 +84,7 @@ GUIDE = {
     "words": "Use words you would actually type. Leave out personal details.",
     "visual": "Which makes the chances easiest to compare?",
     "search": "Which result would you want first? Choose Neither if both miss.",
-    "group": "Do these belong together? Choose Fix if the idea needs work.",
+    "group": f"Do these belong together? When you choose Fix, {COLLECTION_FIX.lower()}",
     "identity": "Judge the match only from the evidence shown.",
     "fact": "Judge the match only from the evidence shown.",
 }
@@ -384,6 +385,25 @@ def _prior_evidence(book: dict) -> set[str]:
     return set(book["exposed"]) | {f"m{ref}" for ref in book["checks"]}
 
 
+def _recent_sources(book: dict) -> set[str]:
+    """Include every member and alias from the last assignment, even after Skip."""
+    recent: set[str] = set()
+    for row in (book.get("active") or {}).get("items", []):
+        task = row["task"]
+        recent.update(f"m{ref}" for ref in task["refs"])
+        recent.update(task.get("aliases", []))
+    return recent
+
+
+def _fresh_first(tasks: list[Exercise], recent: set[str]) -> list[Exercise]:
+    # Stable partition before positions and receipt keys are bound. A producer
+    # with only returning sources must wait for a different opener.
+    fresh, returning = [], []
+    for task in tasks:
+        (fresh if recent.isdisjoint(task.evidence()) else returning).append(task)
+    return fresh + returning if fresh else []
+
+
 def followup(
     book: dict,
     pool: list[Exercise],
@@ -407,6 +427,8 @@ def followup(
         "new": 10,
     }
     selected = []
+    recent = _recent_sources(book)
+    pool = _fresh_first(pool, recent)
     for target in ("check", "repeat", "new"):
         for task in pool:
             if not need[target] or len(selected) == 10:
@@ -437,9 +459,10 @@ def followup(
                 selected.append(task)
                 blocked.update(task.evidence())
                 need[target] -= 1
-    return sorted(
+    ordered = sorted(
         selected, key=lambda x: fingerprint([len(book["history"]), x.canonical_id()])
     )
+    return _fresh_first(ordered, recent)
 
 
 def assign(
@@ -455,11 +478,17 @@ def assign(
         and now < datetime.fromisoformat(active["expires"])
     ):
         raise ValueError("Unfinished round")
+    prior_evidence = _prior_evidence(book)
+    if any(t.purpose == "fact" and prior_evidence.intersection(t.evidence()) for t in tasks):
+        raise ValueError("Repeated fact source")
+    recent = _recent_sources(book)
+    tasks = _fresh_first(tasks, recent)
+    if not tasks:
+        raise ValueError("Need a new source to start the next assignment")
     ids = [t.canonical_id() for t in tasks]
     if len(set(ids)) != len(tasks):
         raise ValueError("Repeated task in round")
     prior = set(book["seen"])
-    prior_evidence = _prior_evidence(book)
     used = set()
     day = now.astimezone(PT).date()
     rows = []
@@ -475,8 +504,6 @@ def assign(
         previous = book["signals"].get(cid)
         if cid in prior and not repeat_ready(book, task):
             raise ValueError("Already answered or changed on repeat")
-        if task.purpose == "fact" and prior_evidence.intersection(evidence):
-            raise ValueError("Repeated fact source")
         raw = task.model_dump()
         key = fingerprint([uid, len(book["history"]), i, cid])
         flip = not previous["flip"] if previous else int(key[0], 16) % 2 == 1
@@ -489,6 +516,8 @@ def assign(
         done={},
         last_at=now.isoformat(),
     )
+    if recent.intersection(used):
+        book["active"]["returning_sources"] = True
     book["history"].append(batch)
     book["exposed"] = sorted(set(book["exposed"]) | used)
     return batch
@@ -542,7 +571,11 @@ def spec(book: dict, *, text_enabled: bool = False) -> dict:
         if len(primary) == 1
         else "Your answers help us review " + ", ".join(KINDS[k] for k in primary) + "."
     )
+    if primary == ["words"] and len(a["done"]) == len(items) and not round_summary(book)["answered_count"]:
+        used_for += " No wording was submitted."
     intro = "Use the evidence on each card. Skip anything you cannot judge."
+    if a.get("returning_sources"):
+        intro += " Some markets from your previous set appear again."
     if any(row["repeat"] for row in a["items"]):
         intro += " You may see a card from an earlier set again to check consistency."
     return dict(
