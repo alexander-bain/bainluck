@@ -802,6 +802,7 @@ private struct DailyLabelingSession: View {
     @StateObject private var ownerSearch = OwnerSearchReview()
     @State private var showingSearches = false
     @State private var showingDiscover = false
+    @State private var discoverSkips = OwnerDiscoverReview.Skips()
     @State private var showingSearchGuide = false
     @State private var openedSet = 0
     @State private var reminderTime: LabelerDailyReminder14562.ReminderTimeOfDay = .defaultTime
@@ -915,7 +916,7 @@ private struct DailyLabelingSession: View {
             guard showsOwnerSets else { return }
             Task { await vm.refreshSlots(searchesLeft: linkedSearchCount) }
         }) {
-            if showsOwnerSets { OwnerDiscoverSheet() }
+            if showsOwnerSets { OwnerDiscoverSheet(skips: discoverSkips) }
         }
         .onDisappear { vm.setActive(false) }
         .onChange(of: timingAnswer) { _, active in vm.setActive(active) }
