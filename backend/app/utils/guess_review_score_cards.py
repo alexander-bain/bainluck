@@ -47,7 +47,7 @@ _LOW_LTE_RE = re.compile(
 
 _COMPARISON_HIGH_RE = re.compile(
     r"^Which(?:\s+film)?\s+has\s+the\s+higher\s+chance\s+of\s+"
-    r"(?:beating|scoring\s+(?:above|over|at\s+least))\s+(\d{1,3})\?$",
+    r"(?:beating|scoring\s+(?:above|over))\s+(\d{1,3})\?$",
     re.IGNORECASE,
 )
 _COMPARISON_LOW_VERSUS_RE = re.compile(
@@ -196,11 +196,11 @@ def parse_review_sequel_prompt(prompt: str) -> Optional[int]:
 
 
 def effective_above_threshold(comparator: str, boundary: int, target_score: int) -> bool:
-    """True when `(comparator, boundary)` compares beating/scoring above `target_score`."""
+    """True when `(comparator, boundary)` compares strictly beating/above `target_score`."""
     if comparator == "gt":
         return boundary == target_score
     if comparator == "gte":
-        return boundary in (target_score, target_score + 1)
+        return boundary == target_score + 1
     return False
 
 
@@ -336,15 +336,9 @@ def validate_review_score_card(
         if not effective_exceeds_threshold(comp, bound, prior_score):
             return "sequel_threshold_mismatch"
 
+        # Search only structured facts (`review_score_facts` / `facts`), never the market's
+        # own description or rules text which routinely mentions the threshold `N`.
         fact_blobs = list(extract_review_score_fact_lines(detail))
-        for k in ("description", "rules", "rules_primary", "rules_secondary"):
-            if detail.get(k):
-                fact_blobs.append(str(detail[k]))
-        meta = detail.get("market_metadata")
-        if isinstance(meta, Mapping):
-            for k in ("rules", "rules_primary", "rules_secondary"):
-                if meta.get(k):
-                    fact_blobs.append(str(meta[k]))
         fact_text = " ".join(fact_blobs)
         score_pat = re.compile(rf"(?<!\d){prior_score}(?!\d)")
         if not score_pat.search(fact_text):

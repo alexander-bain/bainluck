@@ -14,6 +14,7 @@ from app.utils.guess_review_score_cards import (
     find_review_score_pair_hints,
     parse_review_sequel_prompt,
     parse_review_threshold_from_market,
+    validate_review_score_card,
 )
 from app.utils.guess_rodeo_bank import _build_writer_prompt, _handed_inputs_for_market
 from app.utils.guess_rodeo_rules import (
@@ -344,6 +345,13 @@ def test_form3_sequel_requires_verified_prior_score_and_matches_daily_and_rodeo(
                 }
             ],
         ),
+        9303: _detail(
+            9303,
+            '"Harbor Lantern 2" Rotten Tomatoes Tomatometer score Above 78',
+            [("Yes", 0.38), ("No", 0.62)],
+            facts=[],
+            desc="Resolves Yes if the score is above 78.",
+        ),
     }
 
     sequel_card = {
@@ -386,6 +394,29 @@ def test_form3_sequel_requires_verified_prior_score_and_matches_daily_and_rodeo(
         reasons_out=hal_reasons,
     )
     assert "context_ungrounded_fact" in hal_reasons or "sequel_prior_score_unverified" in hal_reasons
+
+    # Threshold mentioned only in description/rules with empty facts must NOT satisfy prior score.
+    unfacted_sequel = {
+        **sequel_card,
+        "prompt": "The first film scored 78. What are the chances the sequel scores higher?",
+        "context": "Harbor Lantern scored 78 on Rotten Tomatoes.",
+        "source": {"market_id": 9303, "outcome_name": "Yes"},
+    }
+    assert (
+        validate_review_score_card(unfacted_sequel, market_details=details)
+        == "sequel_prior_score_unverified"
+    )
+    unfacted_reasons: list[str] = []
+    assert not validate_written_card(
+        unfacted_sequel,
+        expected_step="hard",
+        market_details=details,
+        reference_time=REF_NOW,
+        day_seed="2025-01-16",
+        played_fps=set(),
+        reasons_out=unfacted_reasons,
+    )
+    assert "sequel_prior_score_unverified" in unfacted_reasons
 
     # Wrong threshold rung (Above 70 instead of Above 78) must reject
     wrong_rung = {
