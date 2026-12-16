@@ -84,6 +84,37 @@ describe("Event page & shared game link not-found next steps (#15847)", () => {
     expect(html).toContain("text-accent-danger");
   });
 
+  it("keeps failure heading and omits duplicate detail on 429/500 without claiming event is gone", () => {
+    for (const [status, detail] of [
+      [429, "Too many requests"],
+      [500, "Couldn't load this event"],
+      [undefined, "Couldn't reach the server"],
+    ] as const) {
+      const failure = describeLoadFailure(apiError(status, detail), "event");
+      const msg = nonDuplicateEventMessage(failure);
+      expect(msg).toBe("");
+
+      const html = renderToStaticMarkup(
+        <div className="space-y-4">
+          <ErrorMessage
+            title={failure.title}
+            message={msg}
+            onRetry={() => {}}
+            tone={failure.tone}
+          />
+          <EventLoadFailureLinks />
+        </div>,
+      );
+
+      expect(html).toContain(failure.title.replace(/'/g, "&#x27;"));
+      expect(html).not.toContain("does not exist");
+      expect(html).not.toContain("Event not found");
+      expect(html).toContain("Tap to retry");
+      expect(html).toContain('href="/discover"');
+      expect(html).toContain('href="/search"');
+    }
+  });
+
   it("wires EventLoadFailureLinks and nonDuplicateEventMessage in events/[id]/page.tsx", () => {
     expect(PAGE_CODE).toContain("EventLoadFailureLinks");
     expect(PAGE_CODE).toContain("nonDuplicateEventMessage(failure)");
