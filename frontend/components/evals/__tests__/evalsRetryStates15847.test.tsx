@@ -78,7 +78,7 @@ describe("/evals live-read retry vs empty state (#15847)", () => {
     fetchEvalsSearchMock
       .mockRejectedValueOnce(new Error("500 search"))
       .mockResolvedValue({
-        as_of: "2026-12-16T12:00:00Z",
+        as_of: "2024-11-15T12:00:00Z",
         practice: {
           searches: 120,
           graded: 120,
@@ -102,7 +102,7 @@ describe("/evals live-read retry vs empty state (#15847)", () => {
     fetchEvalsGroupingsMock
       .mockRejectedValueOnce(new Error("500 groupings"))
       .mockResolvedValue({
-        as_of: "2026-12-16T12:00:00Z",
+        as_of: "2024-11-15T12:00:00Z",
         total: 40,
         keep: 36,
         kill: 4,
