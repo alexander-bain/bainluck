@@ -1,8 +1,13 @@
 "use client";
 
+import { useEffect, useRef, useState } from "react";
 import GradeUsedForNotice from "@/components/ranking/GradeUsedForNotice";
 
 import {
+  EMPTY_SEARCH_RIGHT_NOTHING_LABEL,
+  EMPTY_SEARCH_SOMETHING_FIT_ANSWER,
+  EMPTY_SEARCH_SOMETHING_FIT_LABEL,
+  EMPTY_SEARCH_SOMETHING_FIT_NOTE_PROMPT,
   NOTHING_FITS_LABEL,
   NO_CARDS_FOUND_COPY,
   REFUSED_CARDS_COPY,
@@ -42,7 +47,11 @@ export interface SearchEvalWorkspaceProps {
   onSkipRefusedItem?: () => void;
   submitting: boolean;
   submitError: string | null;
-  onSubmitAnswer: (answer: SearchEvalAnswer, chosenCardId?: string | null) => void;
+  onSubmitAnswer: (
+    answer: SearchEvalAnswer,
+    chosenCardId?: string | null,
+    note?: string | null,
+  ) => void;
   scores: SearchEvalScoresResponse | null;
   scoresLoading: boolean;
   scoresError: string | null;
@@ -94,6 +103,45 @@ export default function SearchEvalWorkspace({
       playableCards.length === 0 &&
       (currentItem.cards.length > 0 || withheldCardCount > 0)
   );
+  const isEmptySearch = Boolean(currentItem && playableCards.length === 0 && !cardsWereRefused);
+  const [pendingSomethingFit, setPendingSomethingFit] = useState(false);
+  const [missingNote, setMissingNote] = useState("");
+  const missingNoteInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setPendingSomethingFit(false);
+    setMissingNote("");
+  }, [currentItem?.item_key]);
+
+  useEffect(() => {
+    if (!pendingSomethingFit) return;
+    missingNoteInputRef.current?.focus();
+  }, [pendingSomethingFit]);
+
+  useEffect(() => {
+    if (tab !== "grade" || ownerForbidden || !isEmptySearch || pendingSomethingFit || submitting) {
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === "s" || e.key === "S") {
+        e.preventDefault();
+        setPendingSomethingFit(true);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [tab, ownerForbidden, isEmptySearch, pendingSomethingFit, submitting]);
 
   return (
     <div className="min-h-screen bg-surface-deep px-4 pt-5 pb-36">
@@ -422,32 +470,126 @@ export default function SearchEvalWorkspace({
                     className="sticky bottom-[calc(57px+env(safe-area-inset-bottom)+var(--consent-banner-height,0px)+8px)] z-40 mt-3 md:bottom-4 rounded-2xl border border-surface-border bg-surface-card p-2 shadow-sm"
                     data-testid="search-eval-pinned-answers"
                   >
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        disabled={submitting}
-                        onClick={() => onSubmitAnswer("nothing_fits")}
-                        data-testid="search-eval-nothing-fits"
-                        className="min-h-[44px] px-3.5 rounded-xl border border-surface-border bg-surface-elevated hover:bg-surface-hover text-sm font-medium text-text-primary transition-colors disabled:opacity-60 flex items-center justify-between gap-2"
-                      >
-                        <span>{NOTHING_FITS_LABEL}</span>
-                        <span className="text-xs text-text-muted border border-surface-border bg-surface-card rounded px-1.5 py-0.5">
-                          N
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={submitting}
-                        onClick={() => onSubmitAnswer("unclear")}
-                        data-testid="search-eval-unclear"
-                        className="min-h-[44px] px-3.5 rounded-xl border border-surface-border bg-surface-elevated hover:bg-surface-hover text-sm font-medium text-text-primary transition-colors disabled:opacity-60 flex items-center justify-between gap-2"
-                      >
-                        <span>{UNCLEAR_LABEL}</span>
-                        <span className="text-xs text-text-muted border border-surface-border bg-surface-card rounded px-1.5 py-0.5">
-                          C
-                        </span>
-                      </button>
-                    </div>
+                    {isEmptySearch && pendingSomethingFit ? (
+                      <div data-testid="search-eval-something-fit-panel" className="space-y-2 p-1">
+                        <label
+                          htmlFor="search-eval-missing-note"
+                          className="block text-xs font-medium text-text-primary"
+                        >
+                          {EMPTY_SEARCH_SOMETHING_FIT_NOTE_PROMPT}
+                        </label>
+                        <input
+                          id="search-eval-missing-note"
+                          ref={missingNoteInputRef}
+                          type="text"
+                          value={missingNote}
+                          readOnly={submitting}
+                          maxLength={200}
+                          placeholder={EMPTY_SEARCH_SOMETHING_FIT_NOTE_PROMPT}
+                          onChange={(e) => {
+                            if (!submitting) setMissingNote(e.target.value);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && !submitting) {
+                              e.preventDefault();
+                              onSubmitAnswer(EMPTY_SEARCH_SOMETHING_FIT_ANSWER, null, missingNote);
+                            } else if (e.key === "Escape" && !submitting) {
+                              e.preventDefault();
+                              setPendingSomethingFit(false);
+                            }
+                          }}
+                          className="w-full min-h-[44px] rounded-lg border border-surface-border bg-surface-deep px-3 py-2 text-sm text-text-primary read-only:opacity-60"
+                        />
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            disabled={submitting}
+                            onClick={() =>
+                              onSubmitAnswer(EMPTY_SEARCH_SOMETHING_FIT_ANSWER, null, missingNote)
+                            }
+                            data-testid="search-eval-something-fit-save"
+                            className="min-h-[44px] rounded-xl bg-accent-brand px-3.5 text-sm font-semibold text-text-inverse disabled:opacity-60"
+                          >
+                            Save
+                          </button>
+                          <button
+                            type="button"
+                            disabled={submitting}
+                            onClick={() => setPendingSomethingFit(false)}
+                            data-testid="search-eval-something-fit-back"
+                            className="min-h-[44px] rounded-xl border border-surface-border bg-surface-elevated px-3.5 text-sm font-medium text-text-primary hover:bg-surface-hover disabled:opacity-60"
+                          >
+                            Back
+                          </button>
+                        </div>
+                      </div>
+                    ) : isEmptySearch ? (
+                      <div className="grid grid-cols-1 gap-2">
+                        <button
+                          type="button"
+                          disabled={submitting}
+                          onClick={() => onSubmitAnswer("nothing_fits")}
+                          data-testid="search-eval-nothing-fits"
+                          className="min-h-[44px] px-3.5 rounded-xl border border-surface-border bg-surface-elevated hover:bg-surface-hover text-sm font-medium text-text-primary transition-colors disabled:opacity-60 flex items-center justify-between gap-2"
+                        >
+                          <span>{EMPTY_SEARCH_RIGHT_NOTHING_LABEL}</span>
+                          <span className="text-xs text-text-muted border border-surface-border bg-surface-card rounded px-1.5 py-0.5">
+                            N
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={submitting}
+                          onClick={() => setPendingSomethingFit(true)}
+                          data-testid="search-eval-something-fit"
+                          className="min-h-[44px] px-3.5 rounded-xl border border-surface-border bg-surface-elevated hover:bg-surface-hover text-sm font-medium text-text-primary transition-colors disabled:opacity-60 flex items-center justify-between gap-2"
+                        >
+                          <span>{EMPTY_SEARCH_SOMETHING_FIT_LABEL}</span>
+                          <span className="text-xs text-text-muted border border-surface-border bg-surface-card rounded px-1.5 py-0.5">
+                            S
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={submitting}
+                          onClick={() => onSubmitAnswer("unclear")}
+                          data-testid="search-eval-unclear"
+                          className="min-h-[44px] px-3.5 rounded-xl border border-surface-border bg-surface-elevated hover:bg-surface-hover text-sm font-medium text-text-primary transition-colors disabled:opacity-60 flex items-center justify-between gap-2"
+                        >
+                          <span>{UNCLEAR_LABEL}</span>
+                          <span className="text-xs text-text-muted border border-surface-border bg-surface-card rounded px-1.5 py-0.5">
+                            C
+                          </span>
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          disabled={submitting}
+                          onClick={() => onSubmitAnswer("nothing_fits")}
+                          data-testid="search-eval-nothing-fits"
+                          className="min-h-[44px] px-3.5 rounded-xl border border-surface-border bg-surface-elevated hover:bg-surface-hover text-sm font-medium text-text-primary transition-colors disabled:opacity-60 flex items-center justify-between gap-2"
+                        >
+                          <span>{NOTHING_FITS_LABEL}</span>
+                          <span className="text-xs text-text-muted border border-surface-border bg-surface-card rounded px-1.5 py-0.5">
+                            N
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={submitting}
+                          onClick={() => onSubmitAnswer("unclear")}
+                          data-testid="search-eval-unclear"
+                          className="min-h-[44px] px-3.5 rounded-xl border border-surface-border bg-surface-elevated hover:bg-surface-hover text-sm font-medium text-text-primary transition-colors disabled:opacity-60 flex items-center justify-between gap-2"
+                        >
+                          <span>{UNCLEAR_LABEL}</span>
+                          <span className="text-xs text-text-muted border border-surface-border bg-surface-card rounded px-1.5 py-0.5">
+                            C
+                          </span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

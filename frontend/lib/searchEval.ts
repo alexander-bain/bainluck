@@ -9,7 +9,13 @@
 import { getLeagueDisplay } from "@/lib/sportCategories";
 import { isPlaceholderCardText } from "@/lib/text/noWordsRule";
 
-export type SearchEvalAnswer = "pick" | "nothing_fits" | "unclear";
+export const EMPTY_SEARCH_SOMETHING_FIT_ANSWER = "something_should_have_come_up" as const;
+
+export type SearchEvalAnswer =
+  | "pick"
+  | "nothing_fits"
+  | typeof EMPTY_SEARCH_SOMETHING_FIT_ANSWER
+  | "unclear";
 
 export interface SearchEvalCard {
   card_id: string;
@@ -56,6 +62,7 @@ export interface SearchEvalGradeRequest {
   item_key: string;
   answer: SearchEvalAnswer;
   chosen_card_id: string | null;
+  note?: string | null;
 }
 
 export interface SearchEvalGroupTotals {
@@ -94,9 +101,13 @@ export interface SearchEvalScoresResponse {
 export type SearchEvalAction =
   | { answer: "pick"; cardIndex: number }
   | { answer: "nothing_fits" }
+  | { answer: typeof EMPTY_SEARCH_SOMETHING_FIT_ANSWER }
   | { answer: "unclear" };
 
 export const NOTHING_FITS_LABEL = "Nothing here fits";
+export const EMPTY_SEARCH_RIGHT_NOTHING_LABEL = "Right, nothing should come up";
+export const EMPTY_SEARCH_SOMETHING_FIT_LABEL = "Something should have come up";
+export const EMPTY_SEARCH_SOMETHING_FIT_NOTE_PROMPT = "What should have come up?";
 export const UNCLEAR_LABEL = "Can't tell what they wanted";
 export const NO_CARDS_FOUND_COPY = "No cards were found for this search.";
 export const REFUSED_CARDS_COPY =
@@ -388,7 +399,8 @@ export function extractOutcomeCounts(
 export function buildGradePayload(
   itemKey: string,
   answer: SearchEvalAnswer,
-  chosenCardId?: string | null
+  chosenCardId?: string | null,
+  note?: string | null,
 ): SearchEvalGradeRequest {
   if (answer === "pick") {
     if (!chosenCardId) {
@@ -400,6 +412,21 @@ export function buildGradePayload(
       chosen_card_id: chosenCardId,
     };
   }
+  if (answer === EMPTY_SEARCH_SOMETHING_FIT_ANSWER) {
+    const cleanNote = (note || "").trim().slice(0, 200);
+    return cleanNote
+      ? {
+          item_key: itemKey,
+          answer,
+          chosen_card_id: null,
+          note: cleanNote,
+        }
+      : {
+          item_key: itemKey,
+          answer,
+          chosen_card_id: null,
+        };
+  }
   return {
     item_key: itemKey,
     answer,
@@ -410,7 +437,8 @@ export function buildGradePayload(
 /** Map a key press while grading to a candidate pick (1-6) or non-pick answer. */
 export function keyToSearchEvalAction(
   key: string,
-  cardCount: number
+  cardCount: number,
+  opts?: { isEmptySearch?: boolean },
 ): SearchEvalAction | null {
   if (/^[1-6]$/.test(key)) {
     const idx = Number(key) - 1;
@@ -421,6 +449,9 @@ export function keyToSearchEvalAction(
   }
   if (key === "n" || key === "N") {
     return { answer: "nothing_fits" };
+  }
+  if (opts?.isEmptySearch && (key === "s" || key === "S")) {
+    return { answer: EMPTY_SEARCH_SOMETHING_FIT_ANSWER };
   }
   if (key === "c" || key === "C" || key === "u" || key === "U") {
     return { answer: "unclear" };
