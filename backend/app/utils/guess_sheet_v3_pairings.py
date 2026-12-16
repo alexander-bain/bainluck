@@ -159,7 +159,9 @@ _G3_CREATIVE_SIGNAL_RE = re.compile(
     r"studio\s+notice|original\s+script|adapted\s+from|remake|sequel|remix)\b",
     re.IGNORECASE,
 )
-_G3_ROLE_CAST_RE = re.compile(r"\bas\s+[A-Z][a-z]{2,}\b")
+_G3_ROLE_CAST_RE = re.compile(
+    r"\b(?:cast|starring|stars|plays?(?:\s+[A-Za-z'’-]+){0,2}|billed|appears?|returns?|voices?|credited)\s+as\s+[A-Z][a-z]{2,}\b"
+)
 _G3_MISSING_LINK_RE = re.compile(
     r"\b(?:no\s+link|no\s+parody|unlinked|unrelated\s+titles?|unproved\s+creative\s+connection|"
     r"any\s+show|any\s+role|any\s+part|role\s+missing|wrong\s+part|wrong\s+film|wrong\s+medium|"

@@ -715,6 +715,15 @@ def test_reviewer2_wording_patterns_rivals_series_as_many_and_valid_device_acces
     assert g_series in ("G2", "G4", "G8")
     assert f_series == []
 
+    # 2b. "as <Name>" comparisons ("Hawks score as many runs as Rams") are not cast as acting roles:
+    as_comp_ctx = PairingContext(
+        claim_a="Hawks score as many runs as Rams",
+        claim_b="Rams win the Cup final",
+    )
+    g_comp, f_comp = pairing_group_faults(as_comp_ctx)
+    assert g_comp in ("G2", "G8")
+    assert f_comp == []
+
     # 3. Valid device + official accessory comparison passes G5, while accessory-standing-in still refuses:
     valid_dev_ctx = PairingContext(
         claim_a="Kiro One battery lasts 12 hours",
