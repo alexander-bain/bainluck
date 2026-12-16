@@ -29,6 +29,11 @@ import {
   type ContainerGradeEntry,
 } from "@/lib/ranking/blindDeckGrade363a";
 import {
+  filterUsableDeckItems,
+  formatHeldBackNoWordsNotice,
+  isPlaceholderCardText,
+} from "@/lib/ranking/noWordsRule";
+import {
   buildContainerV2JudgmentPayload,
   CONTAINERS_V2_DRAFT_STORAGE_KEY,
   CONTAINERS_V2_SURFACE,
@@ -57,6 +62,7 @@ function ContainersV2Session() {
   const { secret, mode, email, displayName, clearSecret } = useAdminAuth();
 
   const [pages, setPages] = useState<KitContainerPageSpec[]>([]);
+  const [heldBackCount, setHeldBackCount] = useState(0);
   const [deckStatus, setDeckStatus] = useState<"ready" | "not_built_yet" | "error" | null>(null);
   const [deckId, setDeckId] = useState<string | null>(null);
   const [reviewer, setReviewer] = useState<string>("alex");
@@ -117,11 +123,16 @@ function ContainersV2Session() {
           setLoading(false);
           return;
         }
-        const resolvedPages = previewRes.pages || [];
+        const rawPages = previewRes.pages || [];
+        const { usable: resolvedPages, heldBackCount: heldCount } = filterUsableDeckItems(
+          rawPages,
+          (p) => isPlaceholderCardText(p.title),
+        );
         const resolvedDeckId = previewRes.deck_id ?? null;
         setPages(resolvedPages);
+        setHeldBackCount(heldCount);
         setDeckId(resolvedDeckId);
-        setDeckStatus(previewRes.status || (resolvedPages.length > 0 ? "ready" : "not_built_yet"));
+        setDeckStatus(previewRes.status || (rawPages.length > 0 ? "ready" : "not_built_yet"));
         setSnapshotAt(previewRes.snapshot_captured_at || null);
         setCoveragePartial(Boolean(previewRes.coverage_partial));
 
@@ -211,8 +222,10 @@ function ContainersV2Session() {
 
   const gradedCount = counts.Keep + counts.Fix + counts.Drop;
 
+  const pageLacksWords = Boolean(currentPage && isPlaceholderCardText(currentPage.title));
+
   const submitGrade = async (grade: ContainerGrade) => {
-    if (!currentPage || saving) return;
+    if (!currentPage || saving || pageLacksWords) return;
     setSaving(true);
     setErrorMsg(null);
     setStatusMsg(null);
@@ -279,6 +292,11 @@ function ContainersV2Session() {
           <p className="mt-1 text-xs leading-relaxed text-text-secondary">
             Keep, Fix or Drop each page, with a note.
           </p>
+          {formatHeldBackNoWordsNotice(heldBackCount, "card") && (
+            <p data-testid="containers-v2-held-back-notice" className="mt-1.5 text-xs font-medium text-text-secondary">
+              {formatHeldBackNoWordsNotice(heldBackCount, "card")}
+            </p>
+          )}
           {(snapshotAt || deckId || reviewer !== "alex") && (
             <p className="mt-1 text-[11px] font-medium text-text-muted">
               {snapshotAt ? `Snapshot: ${snapshotAt}` : "Snapshot: pending"}
@@ -368,7 +386,7 @@ function ContainersV2Session() {
           </div>
         )}
 
-        {!loading && !errorMsg && (deckStatus === "not_built_yet" || pages.length === 0) && (
+        {!loading && !errorMsg && (deckStatus === "not_built_yet" || (pages.length === 0 && heldBackCount === 0)) && (
           <div
             data-testid="deck-status-not-built"
             className="rounded-xl border border-surface-border bg-surface-card p-6 text-center text-sm text-text-secondary"
@@ -440,6 +458,10 @@ function ContainersV2Session() {
               noteInput={noteInput}
               onNoteChange={setNoteInput}
               saving={saving}
+              answersDisabled={pageLacksWords}
+              noWordsMessage={
+                pageLacksWords ? "This page has no usable words and cannot be graded." : null
+              }
               onSubmit={(grade) => void submitGrade(grade)}
               statusMsg={statusMsg}
               useBrandTones={true}

@@ -12,6 +12,8 @@ interface ContainerGradeAnswerPanelProps {
   noteInput: string;
   onNoteChange: (next: string) => void;
   saving: boolean;
+  answersDisabled?: boolean;
+  noWordsMessage?: string | null;
   onSubmit: (grade: ContainerGrade) => void;
   statusMsg?: string | null;
   errorMsg?: string | null;
@@ -30,6 +32,8 @@ export default function ContainerGradeAnswerPanel({
   noteInput,
   onNoteChange,
   saving,
+  answersDisabled = false,
+  noWordsMessage,
   onSubmit,
   statusMsg,
   errorMsg,
@@ -52,6 +56,10 @@ export default function ContainerGradeAnswerPanel({
         placeholder="Note (optional: what to fix or why drop)"
         className="w-full rounded-lg border border-surface-border bg-surface-base px-3 py-2 text-xs text-text-primary placeholder:text-text-muted"
       />
+
+      {noWordsMessage && (
+        <p className="text-xs font-medium text-accent-danger">{noWordsMessage}</p>
+      )}
 
       <div className="space-y-2">
         {CONTAINER_GRADE_OPTIONS.map((option) => {
@@ -77,7 +85,7 @@ export default function ContainerGradeAnswerPanel({
               key={option}
               type="button"
               data-testid={buttonTestIdPrefix ? `${buttonTestIdPrefix}${option}` : undefined}
-              disabled={saving}
+              disabled={saving || answersDisabled}
               onClick={() => onSubmit(option)}
               className={`w-full min-h-[44px] rounded-xl border px-3.5 py-2.5 text-left transition disabled:opacity-50 ${tone}`}
             >

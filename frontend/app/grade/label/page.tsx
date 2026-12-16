@@ -64,6 +64,7 @@ import {
   type UnifiedLabelSummaryResponse,
 } from "@/lib/ranking/unifiedLabelSession";
 import { useRetryNotice } from "@/lib/ranking/useRetryNotice";
+import { itemLacksCardWords } from "@/lib/ranking/noWordsRule";
 import { resolveWhoIsGrading } from "@/lib/ranking/whoIsGrading";
 
 type Stage = "intro" | "guide" | "examples" | "batch" | "summary";
@@ -508,7 +509,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     ) => {
       if (!batchDetail || !grader || saving) return;
       const item = batchDetail.items[itemIdx];
-      if (!item || !hasCardWords(item)) return;
+      if (!item || !hasCardWords(item) || itemLacksCardWords(item)) return;
       const choices = inInbox ? item.choices ?? [] : item.choices ?? batchDetail.choices;
       if (played && (!local || !pastPlay(item))) return;
       if (answer === "preview" || (inInbox && answer === "typed") || (searchTask && !local)) return;
@@ -643,8 +644,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
 
   useEffect(() => {
     if (stage !== "batch" || !batchDetail || searchTask || played) return;
+    const currentItem = batchDetail.items[itemIdx];
+    if (!currentItem || itemLacksCardWords(currentItem)) return;
     const activeChoices = inInbox
-      ? (batchDetail.items[itemIdx]?.choices ?? []).filter((c) => c.value !== "typed")
+      ? (currentItem.choices ?? []).filter((c) => c.value !== "typed")
       : batchDetail.items[itemIdx]?.choices ?? batchDetail.choices;
     const onKeyDown = (e: KeyboardEvent) => {
       if (pendingFix) return;
@@ -1101,7 +1104,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
 
   const displayed = stage === "batch" ? batchDetail?.items[itemIdx]
     : stage === "examples" ? batchDetail?.examples[exampleIdx] : undefined;
-  if (displayed && !hasCardWords(displayed)) {
+  if (displayed && (!hasCardWords(displayed) || itemLacksCardWords(displayed))) {
     return (
       <Shell balance={balance}>
         <p role="alert" className="text-sm text-text-primary">This card is missing its wording. Reopen the set to try again.</p>
@@ -1219,6 +1222,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     const total = batchDetail.items.length;
     const progressPct = Math.round(((itemIdx + 1) / Math.max(1, total)) * 100);
     const activeChoices = choices;
+    const activeItemNoWords = itemLacksCardWords(item);
     const useTwoByTwo = activeChoices.length >= 4;
 
     return (
@@ -1395,17 +1399,24 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                   </div>
                 </div>
               ) : (
-                activeChoices.map((c, idx) => (
-                  <ChoiceButton
-                    key={c.value}
-                    choice={c}
-                    shortcut={CHOICE_KEY_HINTS[idx]}
-                    compact={useTwoByTwo}
-                    fullWidth={inInbox && c.value === "skip" && activeChoices.length === 5}
-                    disabled={saving || (c.value === "typed" && !note.trim())}
-                    onClick={() => handleChoiceTrigger(c.value)}
-                  />
-                ))
+                <>
+                  {activeItemNoWords && (
+                    <p className="col-span-full mb-1 text-xs font-medium text-accent-danger">
+                      This card has no usable words and cannot be answered.
+                    </p>
+                  )}
+                  {activeChoices.map((c, idx) => (
+                    <ChoiceButton
+                      key={c.value}
+                      choice={c}
+                      shortcut={CHOICE_KEY_HINTS[idx]}
+                      compact={useTwoByTwo}
+                      fullWidth={inInbox && c.value === "skip" && activeChoices.length === 5}
+                      disabled={saving || activeItemNoWords || (c.value === "typed" && !note.trim())}
+                      onClick={() => handleChoiceTrigger(c.value)}
+                    />
+                  ))}
+                </>
               )}
             </div>
           </>
