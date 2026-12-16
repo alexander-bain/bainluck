@@ -379,4 +379,17 @@ describe("#14353 Proposed machinery grouping controls", () => {
     expect(extracted[0].member_names).toEqual(["Top Harbor Contenders", "Upcoming Regatta Dates"]);
     expect(extracted[0].kit_preview?.kicker).toBe("SPORTS");
   });
+
+  it("keeps /admin/groupings-preview header counts honest and renders all day chips without 5-day truncation", () => {
+    const pageSrc = fs.readFileSync(
+      path.join(__dirname, "..", "..", "app", "admin", "groupings-preview", "page.tsx"),
+      "utf-8"
+    );
+    expect(pageSrc).not.toContain("proposed today");
+    expect(pageSrc).not.toContain("summary.by_day.slice(");
+    expect(pageSrc).toContain("in feed");
+    expect(pageSrc).toContain("answered (any day)");
+    expect(pageSrc).toContain("All-time distinct:");
+    expect(pageSrc).toContain("summary.by_day.map");
+  });
 });

@@ -290,8 +290,8 @@ function GroupingsPreviewBody() {
 
   const overallRateText =
     summary?.overall.keep_rate != null
-      ? `${Math.round(summary.overall.keep_rate * 100)}% keep (${summary.overall.keep}/${summary.overall.total})`
-      : "No verdicts yet";
+      ? `All-time distinct: ${Math.round(summary.overall.keep_rate * 100)}% keep (${summary.overall.keep}/${summary.overall.total} groupings)`
+      : "All-time distinct: No verdicts yet";
 
   return (
     <main className="min-h-screen bg-surface-primary px-3 py-5 text-text-primary sm:px-6">
@@ -318,7 +318,7 @@ function GroupingsPreviewBody() {
                   : "border-surface-border bg-surface-card text-text-primary hover:bg-surface-elevated"
               }`}
             >
-              Today&apos;s proposals ({proposals.length})
+              Proposals in feed ({proposals.length})
             </button>
             <button
               type="button"
@@ -359,11 +359,15 @@ function GroupingsPreviewBody() {
             >
               <div className="space-y-1">
                 <div className="text-xs font-semibold text-text-primary">
-                  {proposals.length} proposed today · {answeredCount}/{proposals.length} answered · {overallRateText}
+                  {proposals.length} in feed · {answeredCount}/{proposals.length} answered (any day) · {overallRateText}
                 </div>
                 {summary && summary.by_day.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5 text-[11px] text-text-secondary">
-                    {summary.by_day.slice(0, 5).map((d) => (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-text-secondary">
+                    <span className="font-medium text-text-muted">
+                      By day ({summary.by_day.reduce((acc, d) => acc + d.total, 0)} verdicts across{" "}
+                      {summary.by_day.length} {summary.by_day.length === 1 ? "day" : "days"}):
+                    </span>
+                    {summary.by_day.map((d) => (
                       <span
                         key={d.day}
                         className="rounded-md border border-surface-border bg-surface-primary px-2 py-0.5"
