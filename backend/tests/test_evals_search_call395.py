@@ -232,6 +232,38 @@ async def test_public_evals_search_returns_weighted_practice_totals_and_heldback
     finally:
         app.dependency_overrides.pop(get_db, None)
 
+    assert body["as_of"] == "2025-01-15T14:00:00+00:00"
+    assert body["weighted_by"] == "search_count"
+    assert body["practice"] == {
+        "searches": 5,
+        "graded": 4,
+        "excluded": 1,
+        "total_weight": 14,
+        "right_first": 5,
+        "wrong_first": 3,
+        "unclear": 2,
+        "nothing_shown": 4,
+    }
+    assert body["held_back"] == {
+        "searches": 2,
+        "graded": 1,
+    }
+
+    # Totals-only guard: no query text, item_key, card_id, grader, or note anywhere.
+    raw = json.dumps(body)
+    for forbidden in (
+        "made up harbor query",
+        "made up heldback query",
+        "secret-key-",
+        "future:1001",
+        "future:2001",
+        "owner:alex",
+        "secret owner note",
+        "Harbor Card",
+        "Heldback Card",
+    ):
+        assert forbidden not in raw
+
 
 @pytest.mark.asyncio
 async def test_public_evals_search_returns_503_when_slate_missing(
