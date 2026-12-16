@@ -21,7 +21,13 @@ export function useEvalsSearch(): EvalsSearchState {
   return useMemo(() => {
     if (error) return { status: "unavailable" };
     if (!data) return { status: "loading" };
-    if (!data.as_of || !data.practice || data.practice.searches <= 0) {
+    if (
+      !data.as_of ||
+      !data.practice ||
+      data.practice.searches <= 0 ||
+      data.practice.graded <= 0 ||
+      data.practice.total_weight <= 0
+    ) {
       return { status: "unavailable" };
     }
     return { status: "ready", data };

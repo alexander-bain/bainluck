@@ -3182,6 +3182,7 @@ export interface EvalsSearchSummary {
   practice: {
     searches: number;
     graded: number;
+    excluded?: number;
     total_weight: number;
     right_first: number;
     wrong_first: number;

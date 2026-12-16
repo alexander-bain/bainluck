@@ -212,11 +212,12 @@ async def test_public_evals_search_returns_weighted_practice_totals_and_heldback
     finally:
         app.dependency_overrides.pop(get_db, None)
 
-    assert body["as_of"] == "2025-01-15T15:00:00+00:00"
+    assert body["as_of"] == "2025-01-15T14:00:00+00:00"
     assert body["weighted_by"] == "search_count"
     assert body["practice"] == {
         "searches": 4,
         "graded": 4,
+        "excluded": 0,
         "total_weight": 14,
         "right_first": 5,
         "wrong_first": 3,
@@ -261,6 +262,47 @@ async def test_public_evals_search_returns_503_when_slate_missing(
 
     async def _fake_db():
         yield _EmptyDB()
+
+    app.dependency_overrides[get_db] = _fake_db
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            res = await client.get("/api/evals/search")
+        assert res.status_code == 503
+        assert evals_route._cache["data"] is None
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+
+@pytest.mark.asyncio
+async def test_public_evals_search_returns_503_when_nothing_graded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    evals_route._clear_evals_search_cache()
+
+    async def _no_redis():
+        return None
+
+    monkeypatch.setattr(evals_route._rc, "get_shared_async_redis", _no_redis)
+
+    snap = SimpleNamespace(
+        surface=SEARCH_EVAL_SURFACE,
+        slate_id=SEARCH_EVAL_SLATE_ID,
+        captured_at=datetime(2025, 1, 15, 10, 0, tzinfo=timezone.utc),
+        candidates=_make_candidates(),
+    )
+
+    class _UngradedDB:
+        def __init__(self):
+            self._idx = 0
+
+        async def execute(self, _stmt):
+            self._idx += 1
+            if self._idx == 1:
+                return _FakeResult(scalar_val=snap)
+            return _FakeResult(scalars_list=[])
+
+    async def _fake_db():
+        yield _UngradedDB()
 
     app.dependency_overrides[get_db] = _fake_db
     try:

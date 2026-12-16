@@ -246,7 +246,17 @@ function SearchHumanGradesCell({
         <Figure truth={truth} value={String(data.practice.searches)} className="font-semibold text-text-primary">
           {data.practice.searches.toLocaleString("en-US")}
         </Figure>{" "}
-        practice searches, weighted by how often each is searched;{" "}
+        practice searches, weighted by how often each is searched
+        {(data.practice.excluded ?? 0) > 0 && (
+          <>
+            ;{" "}
+            <Figure truth={truth} value={String(data.practice.excluded)} className="font-semibold text-text-primary">
+              {(data.practice.excluded ?? 0).toLocaleString("en-US")}
+            </Figure>{" "}
+            left out as incomplete or not judged
+          </>
+        )}
+        ;{" "}
         <Figure truth={truth} value={String(data.held_back.graded)} className="font-semibold text-text-primary">
           {data.held_back.graded.toLocaleString("en-US")}
         </Figure>{" "}

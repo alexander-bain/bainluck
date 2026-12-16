@@ -114,20 +114,21 @@ async def get_public_evals_search(
     if not candidates:
         raise HTTPException(status_code=503, detail="Search evals unavailable")
 
-    latest_by_key: dict[str, dict[str, Any]] = {}
-    latest_dt: datetime | None = None
-    for row in sorted(graded_rows, key=lambda r: _utc_sort_key(getattr(r, "graded_at", None), getattr(r, "id", None))):
-        decoded = _decode_grade_row(row)
-        latest_by_key[decoded["item_key"]] = decoded
-        row_dt = _utc_sort_key(getattr(row, "graded_at", None), 0)[0]
-        if getattr(row, "graded_at", None) is not None and (latest_dt is None or row_dt > latest_dt):
-            latest_dt = row_dt
-
     practice_items = [c for c in candidates if not c.get("holdout")]
     held_back_items = [c for c in candidates if bool(c.get("holdout"))]
 
     practice_keys = {str(c.get("item_key") or c.get("draw_index") or "") for c in practice_items}
     held_back_keys = {str(c.get("item_key") or c.get("draw_index") or "") for c in held_back_items}
+
+    latest_by_key: dict[str, dict[str, Any]] = {}
+    latest_practice_dt: datetime | None = None
+    for row in sorted(graded_rows, key=lambda r: _utc_sort_key(getattr(r, "graded_at", None), getattr(r, "id", None))):
+        decoded = _decode_grade_row(row)
+        latest_by_key[decoded["item_key"]] = decoded
+        if decoded["item_key"] in practice_keys and getattr(row, "graded_at", None) is not None:
+            row_dt = _utc_sort_key(getattr(row, "graded_at", None), 0)[0]
+            if latest_practice_dt is None or row_dt > latest_practice_dt:
+                latest_practice_dt = row_dt
 
     scored = score_search_eval_grades(
         candidates,
@@ -135,24 +136,40 @@ async def get_public_evals_search(
         include_held_back=False,
     )
     weighted = scored["weighted_headline"]
+    per_group = scored["per_group"]
 
-    as_of_dt = latest_dt
-    if as_of_dt is None and getattr(snap, "captured_at", None) is not None:
-        as_of_dt = _utc_sort_key(snap.captured_at, 0)[0]
-    as_of_str = as_of_dt.isoformat() if as_of_dt is not None else datetime.now(timezone.utc).isoformat()
+    scored_searches = sum(
+        int(bucket.get("right_first", 0))
+        + int(bucket.get("wrong_first", 0))
+        + int(bucket.get("unclear", 0))
+        + int(bucket.get("nothing_shown_something_fit", 0))
+        + int(bucket.get("nothing_shown_nothing_fit", 0))
+        for bucket in per_group.values()
+    )
+    total_practice_graded = sum(1 for k in practice_keys if k in latest_by_key)
+    excluded_searches = max(0, total_practice_graded - scored_searches)
+
+    right_first = int(weighted["right_first"])
+    wrong_first = int(weighted["wrong_first"])
+    unclear = int(weighted["unclear"])
+    nothing_shown = int(weighted["nothing_shown_something_fit"]) + int(weighted["nothing_shown_nothing_fit"])
+    shown_weight = right_first + wrong_first + unclear + nothing_shown
+
+    if scored_searches <= 0 or shown_weight <= 0 or latest_practice_dt is None:
+        raise HTTPException(status_code=503, detail="Search evals not graded yet")
 
     payload = {
-        "as_of": as_of_str,
+        "as_of": latest_practice_dt.isoformat(),
         "weighted_by": "search_count",
         "practice": {
             "searches": len(practice_items),
-            "graded": sum(1 for k in practice_keys if k in latest_by_key),
-            "total_weight": int(weighted["total_weight"]),
-            "right_first": int(weighted["right_first"]),
-            "wrong_first": int(weighted["wrong_first"]),
-            "unclear": int(weighted["unclear"]),
-            "nothing_shown": int(weighted["nothing_shown_something_fit"])
-            + int(weighted["nothing_shown_nothing_fit"]),
+            "graded": scored_searches,
+            "excluded": excluded_searches,
+            "total_weight": shown_weight,
+            "right_first": right_first,
+            "wrong_first": wrong_first,
+            "unclear": unclear,
+            "nothing_shown": nothing_shown,
         },
         "held_back": {
             "searches": len(held_back_items),
