@@ -448,7 +448,9 @@ describe("Call 377 item 5 + Call 379 v2 (#14562) — shared no-words rule across
     const disabledBtns = Array.from(gnHost.querySelectorAll("button")).filter(
       (b) => b.textContent?.includes("Yes — would repeat") && b.disabled,
     );
-    expect(disabledBtns).toHaveLength(1);
+    expect(disabledBtns).toHaveLength(0);
+    expect(gnHost.querySelectorAll("article")).toHaveLength(1);
+    expect(gnHost.textContent).not.toContain("<missing>");
 
     // Unified Labeler: claim_truth with placeholder claim_text uses the standard missing-wording screen
     global.fetch = jest.fn(async (input: RequestInfo | URL) => {
@@ -542,42 +544,56 @@ describe("Call 377 item 5 + Call 379 v2 (#14562) — shared no-words rule across
     lblHost.remove();
   });
 
-  test("Game nuggets disables placeholder buttons and empty-after-hold-back decks report 0 usable cards", async () => {
+  test("Game nuggets hides placeholder claims and shows purpose when all nuggets are held back", async () => {
     const jsonRes = (body: unknown, ok = true, status = 200) =>
       ({ ok, status, json: async () => body, text: async () => JSON.stringify(body) }) as unknown as Response;
 
-    // 1. GameNuggetsDeckView: placeholder claim disables Yes/No buttons
+    // 1. GameNuggetsDeckView: placeholder claims are not rendered; readable cards stay interactive
     const gnHost = document.createElement("div");
     document.body.appendChild(gnHost);
     const gnRoot = createRoot(gnHost);
-    const nuggetGame = {
+    const badNugget = {
+      id: "n-bad",
+      position: 1,
+      kind: "game_flow",
+      kind_label: "Game flow",
+      subject: { name: "Owls vs Stags" },
+      claim: "TBD",
+      probability: 0.5,
+      percent: 50,
+      change_points: null,
+      change_since: null,
+      pregame_percent: null,
+      form: "duel_bar",
+      rank_reason: "Line",
+    };
+    const goodNugget = {
+      id: "n-good",
+      position: 2,
+      kind: "game_flow",
+      kind_label: "Game flow",
+      subject: { name: "Owls vs Stags" },
+      claim: "Owls hold a four-point lead at halftime.",
+      probability: 0.62,
+      percent: 62,
+      change_points: 4,
+      change_since: "24h" as const,
+      pregame_percent: 58,
+      form: "duel_bar",
+      rank_reason: "Line",
+    };
+    const mixedGame = {
       event_id: 77,
       home_team: "Owls",
       away_team: "Stags",
       sport: "nba",
       status: "scheduled",
       commence_time: null,
-      nugget_count: 1,
+      nugget_count: 2,
       graded_count: 0,
       first_eight_kinds: 1,
-      everything_map: [{ kind: "game_flow", label: "Game flow", count: 1, target_section: "totals-spreads" }],
-      nuggets: [
-        {
-          id: "n-bad",
-          position: 1,
-          kind: "game_flow",
-          kind_label: "Game flow",
-          subject: { name: "Owls vs Stags" },
-          claim: "TBD",
-          probability: 0.5,
-          percent: 50,
-          change_points: null,
-          change_since: null,
-          pregame_percent: null,
-          form: "duel_bar",
-          rank_reason: "Line",
-        },
-      ],
+      everything_map: [{ kind: "game_flow", label: "Game flow", count: 2, target_section: "totals-spreads" }],
+      nuggets: [badNugget, goodNugget],
     };
     await act(async () => {
       gnRoot.render(
@@ -587,11 +603,11 @@ describe("Call 377 item 5 + Call 379 v2 (#14562) — shared no-words rule across
             surface: "game_nuggets",
             built_at: "2026-06-15T12:00:00Z",
             games_count: 1,
-            games: [nuggetGame],
+            games: [mixedGame],
             summary: { graded_count: 0, yes_count: 0, no_count: 0, repeat_rate: null, target_rate: 0.75, meets_target: false },
           },
           grader: "Devon",
-          gamesById: { 77: nuggetGame },
+          gamesById: { 77: mixedGame },
           selectedGameIdx: 0,
           loadingEventId: null,
           notice: null,
@@ -605,10 +621,48 @@ describe("Call 377 item 5 + Call 379 v2 (#14562) — shared no-words rule across
         }),
       );
     });
-    const gnYesBtn = Array.from(gnHost.querySelectorAll("button")).find((b) =>
+    expect(gnHost.textContent).not.toContain("TBD");
+    expect(gnHost.textContent).toContain("Owls hold a four-point lead at halftime.");
+    expect(gnHost.querySelector('[data-testid="game-nuggets-held-back-notice"]')?.textContent).toBe(
+      "1 card had no words and was held back.",
+    );
+    const gnYesButtons = Array.from(gnHost.querySelectorAll("button")).filter((b) =>
       b.textContent?.includes("Yes — would repeat"),
-    ) as HTMLButtonElement;
-    expect(gnYesBtn.disabled).toBe(true);
+    ) as HTMLButtonElement[];
+    expect(gnYesButtons).toHaveLength(1);
+    expect(gnYesButtons[0].disabled).toBe(false);
+
+    // 1b. When all nuggets are held back, draw zero answer cards/buttons and keep the purpose visible
+    const allBadGame = { ...mixedGame, nugget_count: 1, nuggets: [badNugget] };
+    await act(async () => {
+      gnRoot.render(
+        React.createElement(GameNuggetsDeckView, {
+          deck: {
+            slate_id: "s1",
+            surface: "game_nuggets",
+            built_at: "2026-06-15T12:00:00Z",
+            games_count: 1,
+            games: [allBadGame],
+            summary: { graded_count: 0, yes_count: 0, no_count: 0, repeat_rate: null, target_rate: 0.75, meets_target: false },
+          },
+          grader: "Devon",
+          gamesById: { 77: allBadGame },
+          selectedGameIdx: 0,
+          loadingEventId: null,
+          notice: null,
+          error: null,
+          gameError: null,
+          notesByKey: {},
+          savingKey: null,
+          onSelectGame: jest.fn(),
+          onChangeNote: jest.fn(),
+          onSubmitGrade: jest.fn(),
+        }),
+      );
+    });
+    expect(gnHost.querySelectorAll("article")).toHaveLength(0);
+    expect(gnHost.querySelector('[data-testid="game-nuggets-nothing-to-grade"]')?.textContent).toContain("Nothing to grade for this game");
+    expect(gnHost.querySelector('[data-testid="grade-used-for-game_nuggets"]')).not.toBeNull();
 
     // 2. Scout: U+115F filler title disables Keep/Fix/Drop buttons and blocks submit
     let scoutPostCalls = 0;

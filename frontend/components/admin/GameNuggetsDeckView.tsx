@@ -183,7 +183,7 @@ export default function GameNuggetsDeckView({
                 {heldBackNuggetsNotice}
               </p>
             )}
-            {currentGame.nuggets.length > 0 && (
+            {currentUsableInfo.usable.length > 0 && (
               <div className="mt-3 flex flex-wrap gap-2">
                 {currentGame.everything_map.map((entry) => (
                   <span
@@ -197,13 +197,17 @@ export default function GameNuggetsDeckView({
             )}
           </header>
 
-          {currentGame.nuggets.length === 0 ? (
-            <div className="rounded-xl border border-surface-border bg-surface-card p-6 text-sm text-text-secondary">
-              Nothing to grade for this game
+          {currentUsableInfo.usable.length === 0 ? (
+            <div
+              data-testid="game-nuggets-nothing-to-grade"
+              className="space-y-3 rounded-xl border border-surface-border bg-surface-card p-6 text-sm text-text-secondary"
+            >
+              <p>Nothing to grade for this game</p>
+              <GradeUsedForNotice surface="game_nuggets" />
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              {currentGame.nuggets.map((nugget) => {
+              {currentUsableInfo.usable.map((nugget) => {
                 const itemKey = nugget.item_key || `event:${currentGame.event_id}:${nugget.id}`;
                 const absMove =
                   nugget.change_points !== null ? Math.abs(nugget.change_points) : 0;
