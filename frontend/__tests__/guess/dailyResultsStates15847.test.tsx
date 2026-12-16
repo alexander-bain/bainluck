@@ -23,7 +23,7 @@ async function flushMicrotasks(): Promise<void> {
   }
 }
 
-const DAILY_PACK = { ...GUESS_PACK, id: "2026-11-28", code: "p097" };
+const DAILY_PACK = { ...GUESS_PACK, id: "2024-11-15", code: "p097" };
 
 describe("Daily results & group board failed/empty states (#15847)", () => {
   let host: HTMLDivElement;
