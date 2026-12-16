@@ -166,6 +166,9 @@ nonisolated struct UnifiedLabelItem14562: Codable, Sendable, Equatable, Identifi
     let question: String?
     let card: UnifiedCardPayload14562
     let choices: [LabelChoiceSpec14562]?
+    let priorAnswer: String?
+    let savedAnswer: String?
+    let ownerAnswer: String?
 
     var id: String { itemKey }
 
@@ -176,7 +179,10 @@ nonisolated struct UnifiedLabelItem14562: Codable, Sendable, Equatable, Identifi
         prompt: String,
         question: String? = nil,
         card: UnifiedCardPayload14562,
-        choices: [LabelChoiceSpec14562]? = nil
+        choices: [LabelChoiceSpec14562]? = nil,
+        priorAnswer: String? = nil,
+        savedAnswer: String? = nil,
+        ownerAnswer: String? = nil
     ) {
         self.itemKey = itemKey
         self.position = position
@@ -185,6 +191,9 @@ nonisolated struct UnifiedLabelItem14562: Codable, Sendable, Equatable, Identifi
         self.question = question
         self.card = card
         self.choices = choices
+        self.priorAnswer = priorAnswer
+        self.savedAnswer = savedAnswer
+        self.ownerAnswer = ownerAnswer
     }
 
     init(from decoder: Decoder) throws {
@@ -198,6 +207,65 @@ nonisolated struct UnifiedLabelItem14562: Codable, Sendable, Equatable, Identifi
         prompt = decodedPrompt ?? decodedQuestion ?? ""
         card = try c.decode(UnifiedCardPayload14562.self, forKey: .card)
         choices = try c.decodeIfPresent([LabelChoiceSpec14562].self, forKey: .choices)
+        priorAnswer = try c.decodeIfPresent(String.self, forKey: .priorAnswer)
+        savedAnswer = try c.decodeIfPresent(String.self, forKey: .savedAnswer)
+        ownerAnswer = try c.decodeIfPresent(String.self, forKey: .ownerAnswer)
+    }
+
+    /// Matches website `prior_answer ?? saved_answer ?? owner_answer` lookup (#14562 Call 387).
+    var effectiveSavedAnswer: String? {
+        for candidate in [priorAnswer, savedAnswer, ownerAnswer] {
+            let trimmed = (candidate ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return trimmed
+            }
+        }
+        return nil
+    }
+
+    /// Maps stored answer keys (`"great"`, `"keep"`, `"dull"`, etc.) to reader labels, keeping
+    /// Great distinct from Keep (Call 387 rule 7, parity with web `formatAnswerLabel`).
+    static func formatSavedAnswerLabel(_ raw: String, choices: [LabelChoiceSpec14562] = []) -> String {
+        let norm = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let match = choices.first(where: { $0.value.lowercased() == norm }), !match.label.isEmpty {
+            return match.label
+        }
+        switch norm {
+        case "great":
+            return "Great"
+        case "keep":
+            return "Keep"
+        case "fix":
+            return "Fix"
+        case "dull":
+            return "Dull"
+        case "drop":
+            return "Drop"
+        case "shareable":
+            return "Shareable"
+        case "interesting":
+            return "Interesting"
+        case "neither":
+            return "Neither"
+        case "amazing":
+            return "Amazing"
+        case "fine":
+            return "Fine"
+        case "no":
+            return "No"
+        case "true":
+            return "True"
+        case "false":
+            return "False"
+        case "cant_tell":
+            return "Can't tell"
+        case "a", "card_a":
+            return "Card A"
+        case "b", "card_b":
+            return "Card B"
+        default:
+            return raw
+        }
     }
 
     var hasCardWords: Bool {
@@ -333,8 +401,17 @@ nonisolated struct CheckScoreSummary14562: Codable, Sendable, Equatable {
 nonisolated enum LabelDisplay {
     /// Placeholder-only text can be a sequence of redacted tokens. Keep real thresholds like "<1%".
     static func hasText(_ value: String) -> Bool {
-        let words = value.replacingOccurrences(of: #"<[^<>]*>"#, with: "", options: .regularExpression)
-        return words.contains { $0.isLetter || $0.isNumber }
+        RodeoRules14919.hasReadableWords(value)
+    }
+
+    static func finishPurpose(_ supplied: String?, title: String, answered: Int?) -> String {
+        if title == "Search wording", answered == nil { return "This set tests how people ask for a market." }
+        if title == "Search wording", answered == 0 {
+            return "This set tests how people ask for a market. No wording was submitted."
+        }
+        guard let line = supplied?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !line.isEmpty else { return "This set does not yet list what it is used for." }
+        return line
     }
 
     static func useSentence(_ supplied: String?, surface: String, kind: String) -> String {
@@ -391,6 +468,8 @@ nonisolated struct LabelInboxSlot: Codable, Equatable, Sendable {
     let place: Int
     let startHere: Bool
     let recordOnly: Bool
+    var title: String? = nil
+    var finished: Bool? = nil
 }
 
 nonisolated struct UnifiedBatchListResponse14562: Codable, Sendable, Equatable {

@@ -161,16 +161,18 @@ function ContainersV2Session() {
           explicitReviewer,
         });
         let localDraft: Record<string, ContainerGradeEntry> = {};
-        try {
-          const raw = localStorage.getItem(activeDraftKey);
-          if (raw) {
-            const parsed = JSON.parse(raw) as Record<string, ContainerGradeEntry>;
-            if (parsed && typeof parsed === "object") {
-              localDraft = parsed;
+        if (activeDraftKey) {
+          try {
+            const raw = localStorage.getItem(activeDraftKey);
+            if (raw) {
+              const parsed = JSON.parse(raw) as Record<string, ContainerGradeEntry>;
+              if (parsed && typeof parsed === "object") {
+                localDraft = parsed;
+              }
             }
+          } catch {
+            // storage unavailable
           }
-        } catch {
-          // storage unavailable
         }
         const restored = restoreContainerV2Grades(judgmentsRes.judgments || [], {
           deckId: resolvedDeckId,
@@ -211,10 +213,12 @@ function ContainersV2Session() {
       setFrozenSha(null);
       return;
     }
-    try {
-      localStorage.setItem(storageKey, JSON.stringify(grades));
-    } catch {
-      // ignore
+    if (storageKey) {
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(grades));
+      } catch {
+        // ignore
+      }
     }
     const gradedNow = pages.filter((p) => Boolean(grades[p.slug])).length;
     if (pages.length > 0 && gradedNow === pages.length) {

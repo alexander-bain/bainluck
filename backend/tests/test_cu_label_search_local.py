@@ -198,6 +198,20 @@ async def test_reveal_once_no_query_saved_or_replayed(session):
     assert not learn.work(book) and not learn.propose(book, START.date())
 
 
+@pytest.mark.parametrize("vote,expected", [("nothing", "should_be_empty"), ("miss", "expected_another")])
+async def test_rejected_first_result_is_distinct_from_expecting_no_results(session, vote, expected):
+    req = await request_for(session)
+    result = await show(session, req)
+    assert result["first_title"]
+    response = await session.client.post("answers", json=answer(req, vote, result["receipt"]))
+    assert response.status_code == 200
+    book, _ = await service.load(session.adapter, session.uid)
+    next(iter(book["signals"].values()))["status"] = "reviewed"
+    counts = learn.lookup_counts(book)
+    assert counts[expected] == 1
+    assert sum(counts.values()) == 1
+
+
 @pytest.mark.parametrize("vote", ["nothing", "miss"])
 async def test_empty_result_can_be_correct_or_missed_never_a_hit(session, vote):
     s = session

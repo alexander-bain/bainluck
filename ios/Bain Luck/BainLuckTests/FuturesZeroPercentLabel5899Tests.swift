@@ -139,7 +139,7 @@ final class FuturesZeroPercentLabel5899Tests: XCTestCase {
              "struct ProbabilityNumber",
              "Text(\"\\(Int(value.rounded()))\")"),
             ("Views/FuturesDetailView.swift",
-             "size: 52, weight: .black",
+             "size: heroChanceSize12312, weight: .black",
              "Text(\"\\(Int((prob * 100).rounded()))%\")"),
         ]
 

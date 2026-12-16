@@ -344,4 +344,168 @@ describe("#15642 Slice 4 + Call 312 item 2 — Name asked once at Send", () => {
     expect(host.querySelector('[data-testid="send-name-ask"]')).toBeNull();
     expect(nativeShare).toHaveBeenCalledTimes(2);
   });
+
+  it("Checker #15642: disables Save and send on disallowed chars (#) and keeps prompt open without local save or share on server refusal", async () => {
+    const pack = makeInventedPack();
+    const me = emptyEntry(pack, "You", "here");
+    me.guesses = pack.cards.map((c) => fullGuess(c));
+    saveGame({
+      packId: pack.id,
+      phase: "results",
+      index: pack.cards.length - 1,
+      turn: 0,
+      here: [me],
+      link: [],
+    });
+
+    const baseFetch = global.fetch;
+    global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.includes("/api/guess/groups/") && method === "PATCH") {
+        return mockJsonResponse(422, { detail: "Please choose another name for the group board." });
+      }
+      return (baseFetch as typeof fetch)(input, init);
+    }) as typeof fetch;
+
+    await act(async () => {
+      root = createRoot(host);
+      root.render(<ChanceGame pack={pack} initialGroupCode={null} isLegacyPack={false} isToday={true} />);
+    });
+    await flushUi(8);
+
+    await act(async () => {
+      (host.querySelector('[data-testid="share-panel-share"]') as HTMLButtonElement).click();
+    });
+    await flushUi();
+
+    const input = host.querySelector('[data-testid="send-name-input"]') as HTMLInputElement;
+    const saveBtn = host.querySelector('[data-testid="send-name-save"]') as HTMLButtonElement;
+
+    // Invalid character "#" warns and disables Save and send; Enter does not share or save.
+    await act(async () => {
+      setInputValue(input, "Maya#");
+    });
+    expect(saveBtn.disabled).toBe(true);
+    expect(host.querySelector('[data-testid="send-name-error"]')?.textContent).toContain("Letters, numbers");
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    await flushUi(4);
+    expect(nativeShare).not.toHaveBeenCalled();
+    expect(loadLastPlayerName()).toBe("");
+    expect(host.querySelector('[data-testid="send-name-ask"]')).not.toBeNull();
+
+    // Even when a valid-char name hits a 422 server refusal, prompt stays open without local save or share.
+    await act(async () => {
+      setInputValue(input, "Maya");
+    });
+    expect(saveBtn.disabled).toBe(false);
+    await act(async () => {
+      saveBtn.click();
+    });
+    await flushUi(6);
+    expect(nativeShare).not.toHaveBeenCalled();
+    expect(loadLastPlayerName()).toBe("");
+    expect(hasAnsweredSendNameAsk()).toBe(false);
+    expect(host.querySelector('[data-testid="send-name-ask"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="send-name-error"]')?.textContent).toContain("Could not update your name right now.");
+  });
+
+  it("#15973 follow-up: pressing Enter in send-name-input while a save is running shows the same Saving… busy state as the button", async () => {
+    const pack = makeInventedPack();
+    const me = emptyEntry(pack, "You", "here");
+    me.guesses = pack.cards.map((c) => fullGuess(c));
+    saveGame({
+      packId: pack.id,
+      phase: "results",
+      index: pack.cards.length - 1,
+      turn: 0,
+      here: [me],
+      link: [],
+    });
+
+    let patchCalls = 0;
+    let resolvePatch!: (res: Response) => void;
+    const baseFetch = global.fetch;
+    global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.includes("/api/guess/groups/") && method === "PATCH") {
+        patchCalls += 1;
+        return new Promise<Response>((resolve) => {
+          resolvePatch = resolve;
+        });
+      }
+      return (baseFetch as typeof fetch)(input, init);
+    }) as typeof fetch;
+
+    await act(async () => {
+      root = createRoot(host);
+      root.render(<ChanceGame pack={pack} initialGroupCode={null} isLegacyPack={false} isToday={true} />);
+    });
+    await flushUi(8);
+
+    await act(async () => {
+      (host.querySelector('[data-testid="share-panel-share"]') as HTMLButtonElement).click();
+    });
+    await flushUi();
+
+    const input = host.querySelector('[data-testid="send-name-input"]') as HTMLInputElement;
+    const saveBtn = host.querySelector('[data-testid="send-name-save"]') as HTMLButtonElement;
+    await act(async () => {
+      setInputValue(input, "Maya");
+    });
+    expect(saveBtn.disabled).toBe(false);
+
+    // Start the save without resolving the PATCH yet.
+    await act(async () => {
+      saveBtn.click();
+    });
+    await flushUi(2);
+
+    expect(patchCalls).toBe(1);
+    expect(saveBtn.disabled).toBe(true);
+    expect(saveBtn.textContent).toBe("Saving…");
+
+    // Pressing Enter while the save is in flight must not double-PATCH or share,
+    // and must show the same Saving… busy indicator.
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    await flushUi(2);
+
+    expect(patchCalls).toBe(1);
+    expect(nativeShare).not.toHaveBeenCalled();
+    const busyEl = host.querySelector('[data-testid="send-name-busy"]');
+    expect(busyEl).not.toBeNull();
+    expect(busyEl?.getAttribute("role")).toBe("status");
+    expect(busyEl?.textContent).toBe("Saving…");
+
+    await act(async () => {
+      resolvePatch(
+        mockJsonResponse(200, {
+          day: "2024-01-15",
+          edition_code: "p145",
+          group_code: "grp12345ab",
+          entries: [
+            {
+              entry_id: 201,
+              nickname: "Maya",
+              answers: pack.cards.map((c) => fullGuess(c)),
+              step_times: pack.steps.map(() => 8),
+              points: 700,
+              step_points: pack.steps.map(() => 230),
+              total_time_seconds: 24,
+            },
+          ],
+        }),
+      );
+    });
+    await flushUi(8);
+
+    expect(patchCalls).toBe(1);
+    expect(nativeShare).toHaveBeenCalledTimes(1);
+    expect(host.querySelector('[data-testid="send-name-ask"]')).toBeNull();
+  });
 });

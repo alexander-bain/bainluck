@@ -24,7 +24,7 @@ import {
 } from "@/lib/guess/analytics";
 import {
   byTopic,
-  dealOrder,
+  dealUnplayedFirst,
   handicap,
   HANDICAP_CARDS,
   hasRodeoCardWords,
@@ -37,6 +37,7 @@ import {
   resumeRodeo,
   RODEO_WINDOW,
   sanitizeRodeoBank,
+  SPREAD_DEAL_NEAR,
   type RodeoCard,
   type RodeoPlay,
   yardstickLine,
@@ -309,18 +310,25 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
     setRestored(null);
     const nextPosition = occupiesDeckPosition ? position + 1 : position;
     if (occupiesDeckPosition && nextPosition % order.length === 0) {
-      const shuffled = dealOrder(playableBank.length);
-      if (shuffled.length > 1 && shuffled[0] === order[position % order.length]) {
-        const other = 1 + Math.floor(Math.random() * (shuffled.length - 1));
-        [shuffled[0], shuffled[other]] = [shuffled[other], shuffled[0]];
-      }
-      setOrder(shuffled);
+      const recentTailIds = order
+        .slice(-SPREAD_DEAL_NEAR)
+        .map((idx) => playableBank[idx]?.id)
+        .filter((id): id is string => Boolean(id));
+      setOrder(
+        dealUnplayedFirst(
+          playableBank,
+          [...plays.map((p) => p.cardId), ...loadShowdownSeen()],
+          Math.random,
+          card?.id ?? null,
+          recentTailIds,
+        ),
+      );
     }
     setPosition(nextPosition);
     setGuess(50);
     setPhase("guess");
     if (typeof window !== "undefined") window.scrollTo(0, 0);
-  }, [occupiesDeckPosition, order, playableBank.length, position, safe]);
+  }, [card?.id, occupiesDeckPosition, order, playableBank, plays, position, safe]);
 
   const startOver = useCallback(() => {
     const cardsPlayed = plays.length;

@@ -151,6 +151,24 @@ struct FuturesDetailView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .largeTitle) private var heroChanceSize12312: CGFloat = 52
+    @ScaledMetric(relativeTo: .largeTitle) private var heroVerdictSize12312: CGFloat = 40
+    @ScaledMetric(relativeTo: .title) private var heroUnknownSize12312: CGFloat = 28
+    @ScaledMetric(relativeTo: .title2) private var heroTitleSize12312: CGFloat = 22
+    @ScaledMetric(relativeTo: .headline) private var rowPercentSize12312: CGFloat = 18
+    @ScaledMetric(relativeTo: .subheadline) private var body15Size12312: CGFloat = 15
+    @ScaledMetric(relativeTo: .footnote) private var text13Size12312: CGFloat = 13
+    @ScaledMetric(relativeTo: .caption) private var text12Size12312: CGFloat = 12
+    @ScaledMetric(relativeTo: .caption2) private var text11Size12312: CGFloat = 11
+    @ScaledMetric(relativeTo: .caption2) private var text10Size12312: CGFloat = 10
+    @ScaledMetric(relativeTo: .caption2) private var text9Size12312: CGFloat = 9
+    @ScaledMetric(relativeTo: .caption2) private var glyph8Size12312: CGFloat = 8
+    @ScaledMetric(relativeTo: .caption2) private var glyph7Size12312: CGFloat = 7
+    @ScaledMetric(relativeTo: .caption2) private var glyph6Size12312: CGFloat = 6
+    @ScaledMetric(relativeTo: .caption2) private var iconColumnWidth12312: CGFloat = 6
+    @ScaledMetric(relativeTo: .footnote) private var rankColumnWidth12312: CGFloat = 30
+    @ScaledMetric(relativeTo: .caption2) private var rankDeltaWidth12312: CGFloat = 24
     @State private var pageVisible = false
     @StateObject private var viewModel: FuturesDetailViewModel
     @State private var sortField: FuturesSortField = .probability
@@ -160,6 +178,7 @@ struct FuturesDetailView: View {
     #if DEBUG
     private var preloadedTimelineForTest: ProbabilityTimelineResponse? = nil
     private var preloadedPairedImagesForTest: [String: PairedPlatformImage] = [:]
+    private var renderLegacySectionsForTest12312: Bool = false
     #endif
 
     private var chartPreloadedTimeline: ProbabilityTimelineResponse? {
@@ -188,12 +207,14 @@ struct FuturesDetailView: View {
         marketId: Int,
         viewModelForTest: FuturesDetailViewModel,
         preloadedTimelineForTest: ProbabilityTimelineResponse? = nil,
-        preloadedPairedImagesForTest: [String: PairedPlatformImage] = [:]
+        preloadedPairedImagesForTest: [String: PairedPlatformImage] = [:],
+        renderLegacySectionsForTest12312: Bool = false
     ) {
         self.requestedMarketId = marketId
         _viewModel = StateObject(wrappedValue: viewModelForTest)
         self.preloadedTimelineForTest = preloadedTimelineForTest
         self.preloadedPairedImagesForTest = preloadedPairedImagesForTest
+        self.renderLegacySectionsForTest12312 = renderLegacySectionsForTest12312
     }
     #endif
 
@@ -232,6 +253,14 @@ struct FuturesDetailView: View {
     /// the hero against the visible scroll area, as the event page does.
     static let scrollSpace = "futuresDetailScroll"
 
+    private var usesLegacySectionsForTest12312: Bool {
+        #if DEBUG
+        return renderLegacySectionsForTest12312
+        #else
+        return false
+        #endif
+    }
+
     var body: some View {
         Group {
             if viewModel.loading {
@@ -247,7 +276,7 @@ struct FuturesDetailView: View {
             } else if let market = viewModel.market {
                 ScrollView {
                     Group {
-                        if ReleaseSurfaces.isEventPageAtlasEnabled() {
+                        if ReleaseSurfaces.isEventPageAtlasEnabled(), !usesLegacySectionsForTest12312 {
                             FuturesAtlasPageView11666(
                                 market: market,
                                 marketId: marketId,
@@ -291,9 +320,10 @@ struct FuturesDetailView: View {
                                     // Hook description (journalist-style blurb)
                                     if let hook = market.hookDescription, !hook.isEmpty {
                                         Text(hook)
-                                            .font(.system(size: 15))
+                                            .font(.system(size: body15Size12312))
                                             .foregroundStyle(DS.textSecondary)
                                             .lineSpacing(4)
+                                            .fixedSize(horizontal: false, vertical: true)
                                             .frame(maxWidth: .infinity, alignment: .leading)
                                             .padding(16)
                                             .background(DS.cardBg)
@@ -358,7 +388,7 @@ struct FuturesDetailView: View {
                         message: Text(shareMessage)
                     ) {
                         Image(systemName: "square.and.arrow.up")
-                            .font(.system(size: 14))
+                            .font(.subheadline)
                     }
                     .recordsShareOpened { recordShareOpened() }
                     PinButton(type: "future", id: marketId)
@@ -414,42 +444,80 @@ struct FuturesDetailView: View {
         // later, not never. Backdrop is the content's background; 220 is a floor.
         return VStack(alignment: .leading, spacing: 10) {
             // Top row: category pill + status badges
-            HStack {
-                if let category = market.llmSportCategory {
-                    // #5723: `.uppercased()` on the raw key put the
-                    // underscore on the hero — a table-tennis page's pill
-                    // read "TABLE_TENNIS". The four Discover cards already
-                    // upper-case the shared rule's output; this is the same
-                    // form, so the pill and the card agree.
-                    Text(sportCategoryDisplayName(category).uppercased())
-                        .font(.system(size: 9, weight: .heavy))
-                        .tracking(0.8)
-                        .foregroundStyle(.white.opacity(0.78))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(.black.opacity(0.24), in: Capsule())
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    if let category = market.llmSportCategory {
+                        // #5723: `.uppercased()` on the raw key put the
+                        // underscore on the hero — a table-tennis page's pill
+                        // read "TABLE_TENNIS". The four Discover cards already
+                        // upper-case the shared rule's output; this is the same
+                        // form, so the pill and the card agree.
+                        Text(sportCategoryDisplayName(category).uppercased())
+                            .font(.system(size: text9Size12312, weight: .heavy))
+                            .tracking(0.8)
+                            .foregroundStyle(.white.opacity(0.78))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(.black.opacity(0.24), in: Capsule())
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    Spacer()
+                    if isResolved {
+                        Text("RESOLVED")
+                            .font(.system(size: text9Size12312, weight: .heavy))
+                            .tracking(0.8)
+                            .foregroundStyle(.white.opacity(0.78))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(.black.opacity(0.24), in: Capsule())
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    // #9387: the hero names ITS OWN outcome's contributors when the
+                    // page is verified — one contributor is one source, never a blend.
+                    if let label = VerifiedTitlePresentation.heroSourcePill(market, hero: leader) {
+                        Text(label.uppercased())
+                            .font(.system(size: text9Size12312, weight: .heavy))
+                            .tracking(0.8)
+                            .foregroundStyle(.white.opacity(0.78))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(.black.opacity(0.24), in: Capsule())
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
                 }
-                Spacer()
-                if isResolved {
-                    Text("RESOLVED")
-                        .font(.system(size: 9, weight: .heavy))
-                        .tracking(0.8)
-                        .foregroundStyle(.white.opacity(0.78))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(.black.opacity(0.24), in: Capsule())
+                VStack(alignment: .leading, spacing: 6) {
+                    if let category = market.llmSportCategory {
+                        Text(sportCategoryDisplayName(category).uppercased())
+                            .font(.system(size: text9Size12312, weight: .heavy))
+                            .tracking(0.8)
+                            .foregroundStyle(.white.opacity(0.78))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(.black.opacity(0.24), in: Capsule())
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if isResolved {
+                        Text("RESOLVED")
+                            .font(.system(size: text9Size12312, weight: .heavy))
+                            .tracking(0.8)
+                            .foregroundStyle(.white.opacity(0.78))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(.black.opacity(0.24), in: Capsule())
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let label = VerifiedTitlePresentation.heroSourcePill(market, hero: leader) {
+                        Text(label.uppercased())
+                            .font(.system(size: text9Size12312, weight: .heavy))
+                            .tracking(0.8)
+                            .foregroundStyle(.white.opacity(0.78))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(.black.opacity(0.24), in: Capsule())
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
-                // #9387: the hero names ITS OWN outcome's contributors when the
-                // page is verified — one contributor is one source, never a blend.
-                if let label = VerifiedTitlePresentation.heroSourcePill(market, hero: leader) {
-                    Text(label.uppercased())
-                        .font(.system(size: 9, weight: .heavy))
-                        .tracking(0.8)
-                        .foregroundStyle(.white.opacity(0.78))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(.black.opacity(0.24), in: Capsule())
-                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             Spacer(minLength: 16)
@@ -457,8 +525,9 @@ struct FuturesDetailView: View {
             // Probability + movement
             if heroResultUnknown {
                 Text("Result unknown")
-                    .font(.system(size: 28, weight: .bold))
+                    .font(.system(size: heroUnknownSize12312, weight: .bold))
                     .foregroundStyle(.white)
+                    .fixedSize(horizontal: false, vertical: true)
                     .shadow(color: .black.opacity(0.25), radius: 8, x: 0, y: 3)
             } else if let leader,
                       let heroVerdict = FuturesRungDisplay.verdict(
@@ -467,8 +536,9 @@ struct FuturesDetailView: View {
                           marketResolved: isResolved
                       ) {
                 Text(heroVerdict.label)
-                    .font(.system(size: 40, weight: .black))
+                    .font(.system(size: heroVerdictSize12312, weight: .black))
                     .foregroundStyle(.white)
+                    .minimumScaleFactor(0.72)
                     .shadow(color: .black.opacity(0.25), radius: 8, x: 0, y: 3)
             } else if let leader, let prob = leader.probability {
                 let resolvedNumber = percentNumber(prob * 100, renderedPercent: heroPercent)
@@ -478,36 +548,44 @@ struct FuturesDetailView: View {
                     isResolved: isResolved,
                     resolvedNumber: resolvedNumber
                 )
-                HStack(alignment: .bottom, spacing: 10) {
-                    // #5899: the 52pt figure said `0%` for a leader the venue
-                    // prices at 0.05%, three scrolls above `<1%` on every
-                    // other row of the same market.
-                    // #14518 (592: A): follow active hero percents with "chance"
-                    // on the same baseline.
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text("\(heroNumber)%")
-                            .font(.system(size: 52, weight: .black).monospacedDigit())
-                        if !isResolved {
-                            Text(MarketChanceLabel14518.unitWord)
-                                .font(.title3.weight(.bold))
-                                .foregroundStyle(.white.opacity(0.92))
-                        }
+                let heroChanceRow = HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("\(heroNumber)%")
+                        .font(.system(size: heroChanceSize12312, weight: .black).monospacedDigit())
+                    if !isResolved {
+                        Text(MarketChanceLabel14518.unitWord)
+                            .font(.title3.weight(.bold))
+                            .foregroundStyle(.white.opacity(0.92))
                     }
-                    .minimumScaleFactor(0.72)
-                    .lineLimit(1)
-                    .foregroundStyle(.white)
-                    .shadow(color: .black.opacity(0.25), radius: 8, x: 0, y: 3)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel(
-                        MarketChanceLabel14518.heroAccessibilityLabel(
-                            probability: prob,
-                            renderedPercent: heroPercent,
-                            isResolved: isResolved
-                        )
+                }
+                .minimumScaleFactor(0.65)
+                .lineLimit(1)
+                .foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.25), radius: 8, x: 0, y: 3)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(
+                    MarketChanceLabel14518.heroAccessibilityLabel(
+                        probability: prob,
+                        renderedPercent: heroPercent,
+                        isResolved: isResolved
                     )
+                )
 
-                    detailMovementBadge(leader.probabilityChange24h)
-                        .padding(.bottom, 8)
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .bottom, spacing: 10) {
+                        // #5899: the 52pt figure said `0%` for a leader the venue
+                        // prices at 0.05%, three scrolls above `<1%` on every
+                        // other row of the same market.
+                        // #14518 (592: A): follow active hero percents with "chance"
+                        // on the same baseline.
+                        heroChanceRow
+
+                        detailMovementBadge(leader.probabilityChange24h)
+                            .padding(.bottom, 8)
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        heroChanceRow
+                        detailMovementBadge(leader.probabilityChange24h)
+                    }
                 }
 
                 Text(leader.name)
@@ -518,7 +596,7 @@ struct FuturesDetailView: View {
 
                 if SettledResultDisplay698.heroWearsWinnerBadge(leader, in: market) {
                     Text("Winner")
-                        .font(.system(size: 10, weight: .bold))
+                        .font(.system(size: text10Size12312, weight: .bold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
@@ -532,7 +610,7 @@ struct FuturesDetailView: View {
 
             // Market name — larger and bolder
             Text(market.name)
-                .font(.system(size: 22, weight: .bold))
+                .font(.system(size: heroTitleSize12312, weight: .bold))
                 .foregroundStyle(.white)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -543,7 +621,7 @@ struct FuturesDetailView: View {
                 message: Text(shareMessage)
             ) {
                 Label("Share", systemImage: "square.and.arrow.up")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: text12Size12312, weight: .semibold))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
@@ -581,9 +659,9 @@ struct FuturesDetailView: View {
             let up = m > 0
             HStack(spacing: 2) {
                 Image(systemName: up ? "arrow.up" : "arrow.down")
-                    .font(.system(size: 7, weight: .black))
+                    .font(.system(size: glyph7Size12312, weight: .black))
                 Text(text)
-                    .font(.system(size: 10, weight: .bold).monospacedDigit())
+                    .font(.system(size: text10Size12312, weight: .bold).monospacedDigit())
             }
             .foregroundStyle(.white)
             .padding(.horizontal, 5)
@@ -603,6 +681,7 @@ struct FuturesDetailView: View {
                 Text(desc)
                     .font(.subheadline)
                     .foregroundStyle(DS.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             // Info rows — structured vertical layout for clarity
@@ -611,16 +690,16 @@ struct FuturesDetailView: View {
                 if let status = market.status {
                     HStack(spacing: 6) {
                         Image(systemName: "circle.fill")
-                            .font(.system(size: 6))
+                            .font(.system(size: glyph6Size12312))
                             .foregroundStyle(
                                 isResolved ? DS.textMuted :
                                 (status == "active" || status == "open") ? DS.emerald : DS.textMuted
                             )
                         Text("Status")
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.system(size: text12Size12312, weight: .medium))
                             .foregroundStyle(DS.textMuted)
                         Text(status.capitalized)
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.system(size: text12Size12312, weight: .semibold))
                             .foregroundStyle(
                                 isResolved ? DS.textMuted :
                                 (status == "active" || status == "open") ? DS.emerald : DS.textSecondary
@@ -636,11 +715,11 @@ struct FuturesDetailView: View {
                 if let sources = heroSources ?? market.source.map({ [$0] }) {
                     HStack(spacing: 6) {
                         Image(systemName: "building.2")
-                            .font(.system(size: 9))
+                            .font(.system(size: text9Size12312))
                             .foregroundStyle(DS.textMuted)
-                            .frame(width: 6, alignment: .center)
+                            .frame(minWidth: iconColumnWidth12312, alignment: .center)
                         Text(sources.count > 1 ? "Sources" : "Source")
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.system(size: text12Size12312, weight: .medium))
                             .foregroundStyle(DS.textMuted)
                         ForEach(sources, id: \.self) { SourceChip(source: $0) }
                     }
@@ -650,11 +729,11 @@ struct FuturesDetailView: View {
                    Set(union) != Set(heroSources) {
                     HStack(spacing: 6) {
                         Image(systemName: "square.stack.3d.up")
-                            .font(.system(size: 9))
+                            .font(.system(size: text9Size12312))
                             .foregroundStyle(DS.textMuted)
-                            .frame(width: 6, alignment: .center)
+                            .frame(minWidth: iconColumnWidth12312, alignment: .center)
                         Text("Venues")
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.system(size: text12Size12312, weight: .medium))
                             .foregroundStyle(DS.textMuted)
                         ForEach(union, id: \.self) { SourceChip(source: $0) }
                     }
@@ -663,14 +742,14 @@ struct FuturesDetailView: View {
                 // Outcomes count
                 HStack(spacing: 6) {
                     Image(systemName: "list.bullet")
-                        .font(.system(size: 9))
+                        .font(.system(size: text9Size12312))
                         .foregroundStyle(DS.textMuted)
-                        .frame(width: 6, alignment: .center)
+                        .frame(minWidth: iconColumnWidth12312, alignment: .center)
                     Text("Outcomes")
-                        .font(.system(size: 12, weight: .medium))
+                        .font(.system(size: text12Size12312, weight: .medium))
                         .foregroundStyle(DS.textMuted)
                     Text("\(market.outcomes.count)")
-                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .font(.system(size: text12Size12312, weight: .semibold, design: .monospaced))
                         .foregroundStyle(DS.textSecondary)
                 }
 
@@ -685,15 +764,16 @@ struct FuturesDetailView: View {
                 ) {
                     HStack(spacing: 6) {
                         Image(systemName: "calendar")
-                            .font(.system(size: 9))
+                            .font(.system(size: text9Size12312))
                             .foregroundStyle(DS.textMuted)
-                            .frame(width: 6, alignment: .center)
+                            .frame(minWidth: iconColumnWidth12312, alignment: .center)
                         Text("Starts")
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.system(size: text12Size12312, weight: .medium))
                             .foregroundStyle(DS.textMuted)
                         Text(text)
-                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                            .font(.system(size: text12Size12312, weight: .semibold, design: .monospaced))
                             .foregroundStyle(DS.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
 
@@ -706,25 +786,26 @@ struct FuturesDetailView: View {
                 if let text = CalendarDeadline.format(market.resolutionDate, style: .monthDayYear) {
                     HStack(spacing: 6) {
                         Image(systemName: "flag.checkered")
-                            .font(.system(size: 9))
+                            .font(.system(size: text9Size12312))
                             .foregroundStyle(DS.textMuted)
-                            .frame(width: 6, alignment: .center)
+                            .frame(minWidth: iconColumnWidth12312, alignment: .center)
                         Text("Resolves")
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.system(size: text12Size12312, weight: .medium))
                             .foregroundStyle(DS.textMuted)
                         Text(text)
-                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                            .font(.system(size: text12Size12312, weight: .semibold, design: .monospaced))
                             .foregroundStyle(DS.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 } else if let resolution = market.resolutionDate {
                     // Fallback: show the RelativeTimeText if asDate parsing fails
                     HStack(spacing: 6) {
                         Image(systemName: "flag.checkered")
-                            .font(.system(size: 9))
+                            .font(.system(size: text9Size12312))
                             .foregroundStyle(DS.textMuted)
-                            .frame(width: 6, alignment: .center)
+                            .frame(minWidth: iconColumnWidth12312, alignment: .center)
                         Text("Resolves")
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.system(size: text12Size12312, weight: .medium))
                             .foregroundStyle(DS.textMuted)
                         RelativeTimeText(dateString: resolution)
                     }
@@ -739,15 +820,16 @@ struct FuturesDetailView: View {
                 if let date = FuturesPriceAge.pricesAsOf(market.outcomes) {
                     HStack(spacing: 6) {
                         Image(systemName: "clock")
-                            .font(.system(size: 9))
+                            .font(.system(size: text9Size12312))
                             .foregroundStyle(DS.textMuted)
-                            .frame(width: 6, alignment: .center)
+                            .frame(minWidth: iconColumnWidth12312, alignment: .center)
                         Text("Updated")
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.system(size: text12Size12312, weight: .medium))
                             .foregroundStyle(DS.textMuted)
                         Text(date, format: .dateTime.month(.abbreviated).day().hour().minute())
-                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                            .font(.system(size: text12Size12312, weight: .semibold, design: .monospaced))
                             .foregroundStyle(DS.textMuted)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
@@ -760,8 +842,9 @@ struct FuturesDetailView: View {
                     Divider()
                         .overlay(DS.border)
                     Text(attribution)
-                        .font(.system(size: 11, weight: .medium))
+                        .font(.system(size: text11Size12312, weight: .medium))
                         .foregroundStyle(DS.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
                     if !chips.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
@@ -770,7 +853,7 @@ struct FuturesDetailView: View {
                                 // duplicated ForEach id is undefined behaviour.
                                 ForEach(Array(chips.enumerated()), id: \.offset) { _, name in
                                     Text(name)
-                                        .font(.system(size: 10, weight: .medium))
+                                        .font(.system(size: text10Size12312, weight: .medium))
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 3)
                                         .background(DS.trackBg)
@@ -849,23 +932,48 @@ struct FuturesDetailView: View {
         let modalLeaderId = isNumerical ? futuresDetailHeroOutcome(market)?.id : listed.first?.id
 
         return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Image(systemName: "chart.bar.fill")
-                    .font(.system(size: 12))
-                    .foregroundStyle(DS.textMuted)
-                Text("All Outcomes")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(DS.textPrimary)
-                Spacer()
-                if hasMore {
-                    Button(showAllOutcomes ? "Show less" : "Show all \(listed.count)") {
-                        ReduceMotionSupport.withMotion(.easeInOut(duration: 0.2), reduceMotion: accessibilityReduceMotion) {
-                            showAllOutcomes.toggle()
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    Image(systemName: "chart.bar.fill")
+                        .font(.system(size: text12Size12312))
+                        .foregroundStyle(DS.textMuted)
+                    Text("All Outcomes")
+                        .font(.system(size: body15Size12312, weight: .semibold))
+                        .foregroundStyle(DS.textPrimary)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer()
+                    if hasMore {
+                        Button(showAllOutcomes ? "Show less" : "Show all \(listed.count)") {
+                            ReduceMotionSupport.withMotion(.easeInOut(duration: 0.2), reduceMotion: accessibilityReduceMotion) {
+                                showAllOutcomes.toggle()
+                            }
                         }
+                        .font(.system(size: text12Size12312, weight: .medium))
+                        .foregroundStyle(DS.emerald)
+                        .fixedSize(horizontal: true, vertical: false)
                     }
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(DS.emerald)
                 }
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "chart.bar.fill")
+                            .font(.system(size: text12Size12312))
+                            .foregroundStyle(DS.textMuted)
+                        Text("All Outcomes")
+                            .font(.system(size: body15Size12312, weight: .semibold))
+                            .foregroundStyle(DS.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if hasMore {
+                        Button(showAllOutcomes ? "Show less" : "Show all \(listed.count)") {
+                            ReduceMotionSupport.withMotion(.easeInOut(duration: 0.2), reduceMotion: accessibilityReduceMotion) {
+                                showAllOutcomes.toggle()
+                            }
+                        }
+                        .font(.system(size: text12Size12312, weight: .medium))
+                        .foregroundStyle(DS.emerald)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             // Sort controls
@@ -923,8 +1031,9 @@ struct FuturesDetailView: View {
                     }
                 } label: {
                     Text("Show \(listed.count - 25) more outcomes")
-                        .font(.system(size: 13, weight: .medium))
+                        .font(.system(size: text13Size12312, weight: .medium))
                         .foregroundStyle(DS.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
                 }
@@ -956,10 +1065,10 @@ struct FuturesDetailView: View {
         } label: {
             HStack(spacing: 3) {
                 Text(field.rawValue)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: text11Size12312, weight: .medium))
                 if isActive {
                     Image(systemName: activeAscending ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 8, weight: .bold))
+                        .font(.system(size: glyph8Size12312, weight: .bold))
                 }
             }
             .padding(.horizontal, 10)
@@ -1052,113 +1161,104 @@ struct FuturesDetailView: View {
             : .of(outcome, marketStatus: marketStatus, marketSource: marketSource)
 
         return VStack(spacing: 6) {
-            HStack(alignment: .top) {
-                if showsRank && !isOut {
-                    // Rank number
-                    Text("#\(rank)")
-                        .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(isLeader ? DS.amber : DS.textMuted)
-                        .frame(width: 30, alignment: .leading)
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        if showsRank && !isOut {
+                            Text("#\(rank)")
+                                .font(.system(size: text13Size12312, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(isLeader ? DS.amber : DS.textMuted)
+                                .fixedSize(horizontal: true, vertical: false)
 
-                    // Rank change indicator
-                    if let rankChange = outcome.rankChange24h, rankChange != 0 {
-                        HStack(spacing: 1) {
-                            Image(systemName: rankChange < 0 ? "arrow.up" : "arrow.down")
-                                .font(.system(size: 7))
-                            Text("\(abs(rankChange))")
-                                .font(.system(size: 9, weight: .medium))
+                            if let rankChange = outcome.rankChange24h, rankChange != 0 {
+                                HStack(spacing: 1) {
+                                    Image(systemName: rankChange < 0 ? "arrow.up" : "arrow.down")
+                                        .font(.system(size: glyph7Size12312))
+                                    Text("\(abs(rankChange))")
+                                        .font(.system(size: text9Size12312, weight: .medium))
+                                }
+                                .foregroundStyle(rankChange < 0 ? DS.emerald : DS.danger)
+                                .fixedSize(horizontal: true, vertical: false)
+                            }
                         }
-                        .foregroundStyle(rankChange < 0 ? DS.emerald : DS.danger)
-                        .frame(width: 24, alignment: .leading)
-                    } else {
-                        Spacer().frame(width: 24)
-                    }
-                }
 
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack {
                         Text(outcome.name)
-                            .font(.system(size: 15, weight: isLeader ? .semibold : .medium))
+                            .font(.system(size: body15Size12312, weight: isLeader ? .semibold : .medium))
                             .foregroundStyle(DS.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
                         if value == .verdict(.won) {
                             Image(systemName: "checkmark.circle.fill")
-                                .font(.system(size: 13))
+                                .font(.system(size: text13Size12312))
                                 .foregroundStyle(DS.emerald)
                         }
                     }
 
-                    // A settled row prints its result, never a move (#10964).
-                    if value.printsMovement {
-                        HStack(spacing: 8) {
-                            // L2-48: American moneyline removed — probability only
-                            // (no-odds thesis: "60% vs 40%", never "-150/+130").
-                            // 24h movement via DeltaBadge
-                            if let change = outcome.probabilityChange24h, abs(change) >= 0.005 {
-                                DeltaBadge(value: change * 100)
-                            }
-                            // #8313: an opening its own odds give to the other side is not printed.
-                            if let opening = FuturesReadableOpening8313.of(outcome), let current = outcome.probability {
-                                let diff = current - opening
-                                if abs(diff) >= 0.005 {
-                                    Text("from \(formatProbability(opening))")
-                                        .font(.system(size: 11, design: .monospaced))
-                                        .foregroundStyle(DS.textMuted)
-                                        .accessibilityLabel("from \(spokenProbabilityText(formatProbability(opening)))")
-                                }
-                            }
-                        }
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        outcomeMovementContent(outcome, value: value)
+                        Spacer(minLength: 4)
+                        outcomeValueView(
+                            value,
+                            outcome: outcome,
+                            isLeader: isLeader,
+                            isOut: isOut,
+                            probPct: probPct,
+                            percent: percent,
+                            marketStatus: marketStatus
+                        )
                     }
                 }
+            } else {
+                HStack(alignment: .top) {
+                    if showsRank && !isOut {
+                        // Rank number
+                        Text("#\(rank)")
+                            .font(.system(size: text13Size12312, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(isLeader ? DS.amber : DS.textMuted)
+                            .frame(minWidth: rankColumnWidth12312, alignment: .leading)
+                            .fixedSize(horizontal: true, vertical: false)
 
-                Spacer()
-
-                switch value {
-                case .verdict(let verdict):
-                    // Search's and the event page's vocabulary: a win in the
-                    // live accent, a loss muted.
-                    Text(verdict.label)
-                        .font(.system(size: 18, weight: verdict == .won ? .semibold : .regular))
-                        .foregroundStyle(verdict == .won ? DS.emerald : DS.textSecondary)
-                case .price(let prob):
-                    // Lead probability via ProbabilityNumber
-                    if isLeader {
-                        ProbabilityNumber(
-                            value: prob * 100,
-                            size: 28,
-                            color: DS.probColor(prob * 100),
-                            renderedPercent: percent
-                        )
-                    } else {
-                        Text(formatProbability(prob, renderedPercent: percent))
-                            .font(.system(size: 18, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(DS.probColor(probPct))
-                            .accessibilityLabel(spokenProbabilityText(formatProbability(prob, renderedPercent: percent)))
-                    }
-                case .resultUnknown(let lastRecorded):
-                    // #698: settled, result not known. No Won/Lost, no tint.
-                    VStack(alignment: .trailing, spacing: 2) {
-                        Text("Result unknown")
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(DS.textSecondary)
-                        if let lastRecorded {
-                            Text("Last recorded \(formatProbability(lastRecorded, renderedPercent: percent))")
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(DS.textMuted)
-                                .accessibilityLabel("Last recorded \(spokenProbabilityText(formatProbability(lastRecorded, renderedPercent: percent)))")
+                        // Rank change indicator
+                        if let rankChange = outcome.rankChange24h, rankChange != 0 {
+                            HStack(spacing: 1) {
+                                Image(systemName: rankChange < 0 ? "arrow.up" : "arrow.down")
+                                    .font(.system(size: glyph7Size12312))
+                                Text("\(abs(rankChange))")
+                                    .font(.system(size: text9Size12312, weight: .medium))
+                            }
+                            .foregroundStyle(rankChange < 0 ? DS.emerald : DS.danger)
+                            .frame(minWidth: rankDeltaWidth12312, alignment: .leading)
+                        } else {
+                            Spacer().frame(width: rankDeltaWidth12312)
                         }
                     }
-                    .multilineTextAlignment(.trailing)
-                case .none:
-                    if isOut {
-                        Text("Out")
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(DS.textSecondary)
-                    } else if let bound = outcome.openProbabilityBound(marketStatus: marketStatus) {
-                        Text(bound)
-                            .font(.system(size: 18, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(DS.textPrimary)
-                            .accessibilityLabel(spokenProbabilityText(bound))
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Text(outcome.name)
+                                .font(.system(size: body15Size12312, weight: isLeader ? .semibold : .medium))
+                                .foregroundStyle(DS.textPrimary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if value == .verdict(.won) {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: text13Size12312))
+                                    .foregroundStyle(DS.emerald)
+                            }
+                        }
+
+                        outcomeMovementContent(outcome, value: value)
                     }
+
+                    Spacer()
+
+                    outcomeValueView(
+                        value,
+                        outcome: outcome,
+                        isLeader: isLeader,
+                        isOut: isOut,
+                        probPct: probPct,
+                        percent: percent,
+                        marketStatus: marketStatus
+                    )
                 }
             }
 
@@ -1173,6 +1273,98 @@ struct FuturesDetailView: View {
             }
         }
         .padding(.vertical, 6)
+    }
+
+    @ViewBuilder
+    private func outcomeMovementContent(_ outcome: FuturesOutcome, value: FuturesDetailRowValue) -> some View {
+        // A settled row prints its result, never a move (#10964).
+        if value.printsMovement {
+            HStack(spacing: 8) {
+                // L2-48: American moneyline removed — probability only
+                // (no-odds thesis: "60% vs 40%", never "-150/+130").
+                // 24h movement via DeltaBadge
+                if let change = outcome.probabilityChange24h, abs(change) >= 0.005 {
+                    DeltaBadge(value: change * 100)
+                }
+                // #8313: an opening its own odds give to the other side is not printed.
+                if let opening = FuturesReadableOpening8313.of(outcome), let current = outcome.probability {
+                    let diff = current - opening
+                    if abs(diff) >= 0.005 {
+                        Text("from \(formatProbability(opening))")
+                            .font(.system(size: text11Size12312, design: .monospaced))
+                            .foregroundStyle(DS.textMuted)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityLabel("from \(spokenProbabilityText(formatProbability(opening)))")
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func outcomeValueView(
+        _ value: FuturesDetailRowValue,
+        outcome: FuturesOutcome,
+        isLeader: Bool,
+        isOut: Bool,
+        probPct: Double,
+        percent: Int?,
+        marketStatus: String?
+    ) -> some View {
+        switch value {
+        case .verdict(let verdict):
+            // Search's and the event page's vocabulary: a win in the
+            // live accent, a loss muted.
+            Text(verdict.label)
+                .font(.system(size: rowPercentSize12312, weight: verdict == .won ? .semibold : .regular))
+                .foregroundStyle(verdict == .won ? DS.emerald : DS.textSecondary)
+                .fixedSize(horizontal: true, vertical: false)
+        case .price(let prob):
+            // Lead probability via ProbabilityNumber
+            if isLeader {
+                ProbabilityNumber(
+                    value: prob * 100,
+                    size: heroUnknownSize12312,
+                    color: DS.probColor(prob * 100),
+                    renderedPercent: percent
+                )
+                .fixedSize(horizontal: true, vertical: false)
+            } else {
+                Text(formatProbability(prob, renderedPercent: percent))
+                    .font(.system(size: rowPercentSize12312, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(DS.probColor(probPct))
+                    .fixedSize(horizontal: true, vertical: false)
+                    .accessibilityLabel(spokenProbabilityText(formatProbability(prob, renderedPercent: percent)))
+            }
+        case .resultUnknown(let lastRecorded):
+            // #698: settled, result not known. No Won/Lost, no tint.
+            VStack(alignment: .trailing, spacing: 2) {
+                Text("Result unknown")
+                    .font(.system(size: body15Size12312, weight: .medium))
+                    .foregroundStyle(DS.textSecondary)
+                if let lastRecorded {
+                    Text("Last recorded \(formatProbability(lastRecorded, renderedPercent: percent))")
+                        .font(.system(size: text11Size12312, design: .monospaced))
+                        .foregroundStyle(DS.textMuted)
+                        .accessibilityLabel("Last recorded \(spokenProbabilityText(formatProbability(lastRecorded, renderedPercent: percent)))")
+                }
+            }
+            .multilineTextAlignment(.trailing)
+            .fixedSize(horizontal: false, vertical: true)
+        case .none:
+            if isOut {
+                Text("Out")
+                    .font(.system(size: body15Size12312, weight: .medium))
+                    .foregroundStyle(DS.textSecondary)
+                    .fixedSize(horizontal: true, vertical: false)
+            } else if let bound = outcome.openProbabilityBound(marketStatus: marketStatus) {
+                Text(bound)
+                    .font(.system(size: rowPercentSize12312, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(DS.textPrimary)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .accessibilityLabel(spokenProbabilityText(bound))
+            }
+        }
     }
 
     // MARK: - Golf Tournament Dates

@@ -167,7 +167,7 @@ def test_outside_100_mixed_deck_counts_kinds_and_identical_sequence() -> None:
         i["item_key"] for i in payload_helper_b["items"]
     ]
     for item in payload_helper_a["items"]:
-        expected_count = 4 if item["kind"] == "keep_fix_drop" else 3
+        expected_count = 5 if item["kind"] == "keep_fix_drop" else 3
         assert len(item["choices"]) == expected_count
         assert item["choices"] == list(CHOICES_BY_KIND[item["kind"]])
         assert "check_kind" not in item
@@ -176,9 +176,9 @@ def test_outside_100_mixed_deck_counts_kinds_and_identical_sequence() -> None:
 
 def test_outside_kind_to_db_mapping_roundtrips_without_migration() -> None:
     three_db = {"shareable", "interesting", "neither"}
-    four_db = {"shareable", "interesting", "neither", "dull"}
+    five_db = {"shareable", "interesting", "neither", "dull", "great"}
     for kind, mapping in OUTSIDE_KIND_TO_DB.items():
-        valid_db = four_db if kind == "keep_fix_drop" else three_db
+        valid_db = five_db if kind == "keep_fix_drop" else three_db
         assert set(mapping.values()) == valid_db
         for answer in mapping:
             encoded = encode_outside_grade(kind, answer)

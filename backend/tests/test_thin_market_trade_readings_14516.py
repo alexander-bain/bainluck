@@ -470,6 +470,7 @@ _PRICE_SCREEN_READERS = [
     ("utils.guess_rodeo_bank", "load_served_rodeo_cards", "_market_route_outcome_percents"),
     ("utils.guess_rodeo_bank", "refresh_guess_rodeo_cards_bank", "_market_route_outcome_percents"),
     ("utils.guess_rodeo_history", "load_rodeo_outcome_history", "_build_market_outcome_series"),
+    ("utils.guess_why_not_card", "diagnose_market_why_not_card", "_select_market_outcome"),
 ]
 
 

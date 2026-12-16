@@ -38,7 +38,7 @@ nonisolated struct OwnerSearchSet: Decodable, Sendable {
 
         var valid: Bool {
             // One missing result can change the best choice. Never shorten the list.
-            hasValidIDs && LabelDisplay.hasText(query) && cards.allSatisfy { LabelDisplay.hasText($0.title) }
+            hasValidIDs && LabelDisplay.hasText(query) && cards.allSatisfy { RodeoRules14919.hasReadableWords($0.title) }
         }
     }
 
@@ -85,13 +85,22 @@ nonisolated struct OwnerSearchSet: Decodable, Sendable {
 }
 
 nonisolated struct OwnerSearchGrade: Encodable, Sendable {
-    nonisolated enum Answer: String, Codable, Sendable { case pick, nothingFits = "nothing_fits", unclear }
+    nonisolated enum Answer: String, Codable, Sendable {
+        case pick, nothingFits = "nothing_fits", unclear
+        case missed = "something_should_have_come_up"
+    }
     let itemKey: String
     let answer: Answer
     let chosenCardId: String?
 
-    init?(item: OwnerSearchSet.Item, answer: Answer, cardId: String? = nil) {
-        guard item.valid else { return nil }
+    let note: String?
+
+    init?(item: OwnerSearchSet.Item, answer: Answer, cardId: String? = nil, note: String? = nil) {
+        guard item.valid, answer != .missed || item.cards.isEmpty,
+              note == nil || answer == .missed else { return nil }
+        let trimmed = note?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard trimmed.unicodeScalars.count <= 160 else { return nil }
+        self.note = trimmed.isEmpty ? nil : trimmed
         if answer == .pick {
             guard let cardId, item.cards.contains(where: { $0.cardId == cardId }) else { return nil }
         } else if cardId != nil { return nil }

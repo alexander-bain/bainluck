@@ -3864,6 +3864,19 @@ struct DailyGameView12619: View {
 
     private func boardNameSheet(purpose: BoardNamePromptPurpose) -> some View {
         let isChallenge = purpose == .challenge
+        let trimmedDraft = draftBoardName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanedDraft = DailyGameChallengeLink639A.cleanNickname(draftBoardName)
+        let hasInvalidDraft = !trimmedDraft.isEmpty && (
+            !DailyGameChallengeLink639A.isAllowedNicknameChars(draftBoardName)
+                || cleanedDraft?.lowercased() == "you"
+        )
+        let activeError: String? = hasInvalidDraft
+            ? DailyGameCopy12619.sendNameInvalidError
+            : groupBoardVM.submissionError
+        let isConfirmDisabled = isPreparingChallenge
+            || groupBoardVM.isSubmitting
+            || cleanedDraft == nil
+            || hasInvalidDraft
         return NavigationStack {
             VStack(alignment: .leading, spacing: 14) {
                 Text(DailyGameCopy12619.boardNameSheetBody)
@@ -3877,10 +3890,19 @@ struct DailyGameView12619: View {
                     .textInputAutocapitalization(.words)
                     #endif
                     .autocorrectionDisabled()
+                    .onChange(of: draftBoardName) { _, newValue in
+                        let scalars = newValue.unicodeScalars
+                        if scalars.count > 12 {
+                            draftBoardName = String(String.UnicodeScalarView(scalars.prefix(12)))
+                        }
+                        if groupBoardVM.submissionError != nil {
+                            groupBoardVM.clearSubmissionError()
+                        }
+                    }
                     .accessibilityIdentifier("dailyGame12619.boardName.field")
 
-                if let submissionError = groupBoardVM.submissionError {
-                    Text(submissionError)
+                if let activeError {
+                    Text(activeError)
                         .font(.caption.weight(.medium))
                         .foregroundStyle(DS.danger)
                         .fixedSize(horizontal: false, vertical: true)
@@ -3907,7 +3929,7 @@ struct DailyGameView12619: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(DS.blueReadable)
-                .disabled(isPreparingChallenge || groupBoardVM.isSubmitting)
+                .disabled(isConfirmDisabled)
                 .accessibilityIdentifier("dailyGame12619.boardName.confirm")
 
                 Spacer(minLength: 0)
@@ -4048,8 +4070,9 @@ struct DailyGameView12619: View {
     @MainActor
     private func runChangeBoardName(usingName rawName: String) async {
         guard let pack = vm.pack else { return }
-        guard let cleaned = groupStore.saveBoardName(rawName) else {
-            await runAddScore(usingName: rawName, groupCode: activeGroupBoardCode ?? groupStore.ensureKeptGroupCode())
+        guard DailyGameChallengeLink639A.isAllowedNicknameChars(rawName),
+              let cleaned = DailyGameChallengeLink639A.cleanNickname(rawName),
+              cleaned.lowercased() != "you" else {
             return
         }
         let dayPT = vm.edition?.day ?? pack.id
@@ -4058,8 +4081,9 @@ struct DailyGameView12619: View {
             await runAddScore(usingName: cleaned, groupCode: targetCode)
             return
         }
-        savedBoardNameState = cleaned
-        boardNameSavedNote = DailyGameCopy12619.boardSavedForNextNote(cleaned)
+        guard let saved = groupStore.saveBoardName(cleaned) else { return }
+        savedBoardNameState = saved
+        boardNameSavedNote = DailyGameCopy12619.boardSavedForNextNote(saved)
         boardNamePromptPurpose = nil
     }
 

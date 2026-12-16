@@ -33,7 +33,7 @@ from app.utils.outside_test_set import KEEP_FIX_DROP_CHOICES, KEEP_FIX_DROP_INST
 BATCH_GAME_CARDS_TRIAGE = "label-game-cards-v1"
 GAME_CARDS_SURFACE = "label_triage"
 GAME_CARDS_QUESTION_KIND = "keep_fix_drop"
-GAME_CARDS_BATCH_TITLE = "Game cards: keep, fix or drop"
+GAME_CARDS_BATCH_TITLE = "Game cards"
 GAME_CARDS_BATCH_SHORT_LABEL = "Game cards"
 GAME_CARDS_BATCH_INTRO = (
     "Cards from days that have ended, and stored cards nobody has been dealt. Your answers are what the card writers learn from."
@@ -141,7 +141,7 @@ def _game_card_triage_item(
     item: dict[str, Any] = {
         "item_key": _clamp_item_key(item_key),
         "kind": GAME_CARDS_QUESTION_KIND,
-        "prompt": "Keep, fix, dull, or drop this game card?",
+        "prompt": "Great, keep, fix, dull, or drop this game card?",
         "card": {
             "title": title,
             "headline": headline,

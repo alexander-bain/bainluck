@@ -605,3 +605,167 @@ async def test_write_guess_daily_day_counts_roast_ungrounded_fallback_call334():
     )
     assert day_entry is not None, metrics
     assert metrics["rejections"].get("roast_ungrounded_fallback", 0) >= 1
+
+
+@pytest.mark.asyncio
+async def test_writer_prompt_grounding_guidance_and_token_feedback_15950():
+    import json as _json
+    from app.utils.guess_daily_writer import (
+        _build_choose_messages,
+        _build_writer_messages,
+        filter_candidate_pool_for_day,
+    )
+
+    now = _past_now()
+    details = _past_details()
+    details[900001]["description"] = "Boston must vote to ratify terms before the deadline."
+    details[900001]["group_title"] = "Northbay Series"
+    details[900001]["facts"] = ["A board rule counts regular season wins only."]
+    details[900001]["resolution_date"] = "2025-12-31T00:00:00+00:00"
+
+    filtered = filter_candidate_pool_for_day(
+        [{"id": 900001, "t": "Sports", "q": "Boston", "end": None, "o": [["Yes", 72], ["No", 28]]}],
+        market_details=details,
+        target_day=date(2025, 6, 16),
+        reference_time=now,
+        played_fps=set(),
+    )
+    assert filtered[0]["group"] == "Northbay Series"
+    assert filtered[0]["facts"] == ["A board rule counts regular season wins only."]
+
+    write_msgs = _build_writer_messages(
+        target_day=date(2025, 6, 16),
+        target_step="easy",
+        needed_count=7,
+        candidates=filtered,
+        recent_refused_cards=[{"step": "easy", "market_ids": [i], "reason": "x"} for i in range(20)],
+    )
+    assert "context_ungrounded_fact" in write_msgs[0]["content"]
+    assert "NEVER invent or pull external stats" in write_msgs[0]["content"]
+    assert len(_json.loads(write_msgs[1]["content"])["previous_refused_cards"]) == 12
+
+    choose_msgs = _build_choose_messages(
+        target_day=date(2025, 6, 16),
+        candidates=filtered,
+        recent_refused_cards=[{"step": "easy", "market_ids": [i], "reason": "x"} for i in range(15)],
+    )
+    assert "strictly from supplied fields" in choose_msgs[0]["content"]
+    assert len(_json.loads(choose_msgs[1]["content"])["previous_refused_cards"]) == 12
+
+    # 5-char -ed stems (`voted`, `ruled`) and structural framing (`resolves`, `market`, `deadline`)
+    # pass when anchored in supplied text, while bare dates and external trivia still fail.
+    detail_frame = _fictional_market_detail(
+        990106,
+        now=now,
+        name="Does Northbay ratify the charter?",
+        description="Northbay panels vote and rule on the charter.",
+    )
+    detail_frame["resolution_date"] = "2025-12-31T00:00:00+00:00"
+    frame_card = {
+        "kind": "side",
+        "topic": "Odd stuff",
+        "emoji": "🏛️",
+        "extras": ["📜", "🗳️"],
+        "prompt": "Northbay ratifies the charter in 2025",
+        "short": "Northbay ratifies charter",
+        "context": "The market resolves after Northbay panels have voted and ruled before December 31, 2025.",
+        "source": {"market_id": 990106, "outcome_name": "Yes"},
+    }
+    reasons: list[str] = []
+    assert (
+        validate_written_card(
+            frame_card,
+            expected_step="easy",
+            market_details={990106: detail_frame},
+            reference_time=now,
+            day_seed="2025-06-16",
+            played_fps=set(),
+            reasons_out=reasons,
+        )
+        is True
+    ), reasons
+
+    invented_reasons: list[str] = []
+    assert (
+        validate_written_card(
+            dict(frame_card, context="The market resolves after Northbay hired an astronaut in 1998."),
+            expected_step="easy",
+            market_details={990106: detail_frame},
+            reference_time=now,
+            day_seed="2025-06-16",
+            played_fps=set(),
+            reasons_out=invented_reasons,
+        )
+        is False
+    )
+    assert "context_ungrounded_fact" in invented_reasons
+
+    # Refusal feedback pinpoints the exact ungrounded words so retry drops them.
+    base_cards = _sample_written_cards()
+    candidates = [
+        {
+            "id": mid,
+            "t": "Sports",
+            "q": d["name"],
+            "end": d.get("resolution_date"),
+            "o": [[o["name"], round(o["probability"] * 100)] for o in d["outcomes"]],
+        }
+        for mid, d in details.items()
+    ]
+    recorded_payloads: list[dict] = []
+
+    def _reply(kwargs: dict) -> str:
+        payload = _json.loads((kwargs.get("messages") or [{}])[-1].get("content") or "{}")
+        if payload.get("stage") == "choose":
+            return _json.dumps({"plan": _plan_from_cards(base_cards, payload.get("candidates") or ())})
+        recorded_payloads.append(payload)
+        step = payload.get("step")
+        out = []
+        for c in base_cards:
+            k = c.get("kind")
+            cs = "easy" if k in ("side", "versus") else ("medium" if k in ("four", "leader") else "hard")
+            if cs != step:
+                continue
+            item = dict(c)
+            if isinstance(item.get("source"), dict) and item["source"].get("market_id") == 900001:
+                fb = payload.get("previous_refused_cards") or []
+                if any("ungrounded=" in str(row.get("reason") or "") for row in fb):
+                    item["context"] = "Boston must vote to ratify terms under board rule before deadline."
+                else:
+                    item["context"] = "Boston drafted an astronaut from Mars yesterday."
+            out.append(item)
+        return _json.dumps({"cards": out})
+
+    client = SimpleNamespace(
+        messages=SimpleNamespace(
+            create=lambda **kw: SimpleNamespace(
+                content=[SimpleNamespace(text=_reply(kw))],
+                usage=SimpleNamespace(input_tokens=800, output_tokens=1200),
+            )
+        ),
+        chat=SimpleNamespace(
+            completions=SimpleNamespace(
+                create=lambda **kw: SimpleNamespace(
+                    choices=[SimpleNamespace(message=SimpleNamespace(content=_reply(kw)))],
+                    usage=SimpleNamespace(prompt_tokens=800, completion_tokens=1200),
+                )
+            )
+        ),
+    )
+    day_entry, metrics = await write_guess_daily_day(
+        target_day=date(2025, 6, 16),
+        candidates=candidates,
+        market_details=details,
+        played_fps=set(),
+        reference_time=now,
+        client=client,
+        second_look_enabled=False,
+        max_calls=8,
+        today=date(2025, 6, 15),
+    )
+    assert day_entry is not None, metrics
+    assert any(
+        "ungrounded=" in str(row.get("reason") or "")
+        for p in recorded_payloads
+        for row in (p.get("previous_refused_cards") or [])
+    )

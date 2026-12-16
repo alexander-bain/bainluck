@@ -172,14 +172,14 @@ function SearchEvalSession() {
   }, [currentItem]);
 
   const submitAnswer = useCallback(
-    async (answer: SearchEvalAnswer, chosenCardId?: string | null) => {
+    async (answer: SearchEvalAnswer, chosenCardId?: string | null, note?: string | null) => {
       if (!secret || !currentItem || submittingRef.current) return;
       submittingRef.current = true;
       setSubmitting(true);
       setSubmitError(null);
       try {
         const itemKey = currentItem.item_key;
-        const payload = buildGradePayload(itemKey, answer, chosenCardId);
+        const payload = buildGradePayload(itemKey, answer, chosenCardId, note);
         await adminFetchJSON("/api/admin/ranking/search-eval/grade", secret, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -216,6 +216,9 @@ function SearchEvalSession() {
           target.tagName === "SELECT" ||
           target.isContentEditable)
       ) {
+        return;
+      }
+      if (document.querySelector('[data-testid="search-eval-something-fit-panel"]')) {
         return;
       }
       const playableCards = filterPlayableSearchEvalCards(currentItem.cards);
@@ -258,7 +261,7 @@ function SearchEvalSession() {
       onSkipRefusedItem={handleSkipRefusedItem}
       submitting={submitting}
       submitError={submitError}
-      onSubmitAnswer={(answer, chosen) => void submitAnswer(answer, chosen)}
+      onSubmitAnswer={(answer, chosen, note) => void submitAnswer(answer, chosen, note)}
       scores={scores}
       scoresLoading={scoresLoading}
       scoresError={scoresError}

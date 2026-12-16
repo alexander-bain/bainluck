@@ -338,6 +338,38 @@ function spreadTake<T extends SpreadDealCard>(
 }
 
 /**
+ * Partition shuffled `bank` into unplayed (`first`) and already-seen (`rest`),
+ * preserving an `id -> card` lookup for cross-round cluster history.
+ */
+function partitionUnplayedCards(
+  bank: readonly (string | SpreadDealCard)[],
+  playedIds: readonly string[],
+  random: () => number = Math.random,
+): {
+  first: (SpreadDealCard & { bankIdx: number })[];
+  rest: (SpreadDealCard & { bankIdx: number })[];
+  byId: Map<string, SpreadDealCard>;
+} {
+  const played = new Set(playedIds);
+  const shuffled = dealOrder(bank.length, random);
+  const first: (SpreadDealCard & { bankIdx: number })[] = [];
+  const rest: (SpreadDealCard & { bankIdx: number })[] = [];
+  const byId = new Map<string, SpreadDealCard>();
+  for (const idx of shuffled) {
+    const raw = bank[idx];
+    const card: SpreadDealCard & { bankIdx: number } =
+      typeof raw === "string" ? { id: raw, bankIdx: idx } : { ...raw, bankIdx: idx };
+    byId.set(card.id, card);
+    if (played.has(card.id)) {
+      rest.push(card);
+    } else {
+      first.push(card);
+    }
+  }
+  return { first, rest, byId };
+}
+
+/**
  * Call 384 (#15868): deal `first` before `rest` in blocks of 10 with no repeated
  * cluster and at most 3 cards per topic inside a ten, and no cluster from the
  * previous five cards repeated in the next ten; relax join -> topic -> cluster.
@@ -345,19 +377,33 @@ function spreadTake<T extends SpreadDealCard>(
 export function spreadDeal<T extends SpreadDealCard>(
   first: readonly T[],
   rest: readonly T[] = [],
+  recentCards: readonly SpreadDealCard[] = [],
 ): T[] {
   const a = [...first];
   const b = [...rest];
   const out: T[] = [];
+  const lastRecentCluster =
+    recentCards.length > 0 ? cardClusterKey(recentCards[recentCards.length - 1]) : null;
   while (a.length > 0 || b.length > 0) {
     const chosen: T[] = [];
     const seen = new Set<string>();
     const topics = new Map<string, number>();
-    const recent = new Set(out.slice(-SPREAD_DEAL_NEAR).map(cardClusterKey));
+    const tail: readonly SpreadDealCard[] =
+      out.length > 0 ? out.slice(-SPREAD_DEAL_NEAR) : recentCards.slice(-SPREAD_DEAL_NEAR);
+    const recent = new Set(tail.map(cardClusterKey));
     const size = Math.min(SPREAD_DEAL_BLOCK, a.length + b.length);
     spreadTake(a, chosen, seen, topics, recent, size);
     if (chosen.length < size) {
       spreadTake(b, chosen, seen, topics, recent, size);
+    }
+    if (
+      out.length === 0 &&
+      lastRecentCluster !== null &&
+      chosen.length > 1 &&
+      cardClusterKey(chosen[0]) === lastRecentCluster
+    ) {
+      const alt = chosen.findIndex((c) => cardClusterKey(c) !== lastRecentCluster);
+      if (alt > 0) [chosen[0], chosen[alt]] = [chosen[alt], chosen[0]];
     }
     out.push(...chosen);
   }
@@ -374,22 +420,24 @@ export function dealUnplayedFirst(
   bank: readonly (string | SpreadDealCard)[],
   playedIds: string[],
   random: () => number = Math.random,
+  avoidingFirst?: string | null,
+  recentIds: readonly string[] = [],
 ): number[] {
-  const played = new Set(playedIds);
-  const shuffled = dealOrder(bank.length, random);
-  const first: (SpreadDealCard & { bankIdx: number })[] = [];
-  const rest: (SpreadDealCard & { bankIdx: number })[] = [];
-  for (const idx of shuffled) {
-    const raw = bank[idx];
-    const card: SpreadDealCard & { bankIdx: number } =
-      typeof raw === "string" ? { id: raw, bankIdx: idx } : { ...raw, bankIdx: idx };
-    if (played.has(card.id)) {
-      rest.push(card);
-    } else {
-      first.push(card);
+  const { first, rest, byId } = partitionUnplayedCards(bank, playedIds, random);
+  if (avoidingFirst) {
+    if (first.length > 0 && first[0].id === avoidingFirst) {
+      const alt = first.findIndex((c) => c.id !== avoidingFirst);
+      if (alt > 0) [first[0], first[alt]] = [first[alt], first[0]];
+    } else if (first.length === 0 && rest.length > 0 && rest[0].id === avoidingFirst) {
+      const alt = rest.findIndex((c) => c.id !== avoidingFirst);
+      if (alt > 0) [rest[0], rest[alt]] = [rest[alt], rest[0]];
     }
   }
-  return spreadDeal(first, rest).map((entry) => entry.bankIdx);
+  const recentCards = recentIds
+    .map((id) => byId.get(id))
+    .filter((card): card is SpreadDealCard => card !== undefined)
+    .slice(-SPREAD_DEAL_NEAR);
+  return spreadDeal(first, rest, recentCards).map((entry) => entry.bankIdx);
 }
 
 export interface RodeoResume {

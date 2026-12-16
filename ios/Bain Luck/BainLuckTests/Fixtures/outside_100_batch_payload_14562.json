@@ -178,8 +178,13 @@
     {
       "item_key": "ex_outside_triage_fix",
       "kind": "keep_fix_drop",
-      "prompt": "Keep for readers, fix a detail, or drop it?",
+      "prompt": "Great, keep, fix, dull, or drop this card?",
       "choices": [
+        {
+          "value": "great",
+          "label": "Great",
+          "hint": "One of the best. A card you would show a friend."
+        },
         {
           "value": "keep",
           "label": "Keep",
@@ -1660,7 +1665,7 @@
     {
       "item_key": "triage:68948432",
       "kind": "keep_fix_drop",
-      "prompt": "Keep for readers, fix a detail, or drop it?",
+      "prompt": "Great, keep, fix, dull, or drop this card?",
       "card": {
         "title": "Team to win the 2027 World Series",
         "headline": "Milwaukee Brewers lead at 28%",
@@ -1699,6 +1704,11 @@
       },
       "position": 25,
       "choices": [
+        {
+          "value": "great",
+          "label": "Great",
+          "hint": "One of the best. A card you would show a friend."
+        },
         {
           "value": "keep",
           "label": "Keep",
@@ -2165,7 +2175,7 @@
     {
       "item_key": "triage:61380674",
       "kind": "keep_fix_drop",
-      "prompt": "Keep for readers, fix a detail, or drop it?",
+      "prompt": "Great, keep, fix, dull, or drop this card?",
       "card": {
         "title": "Will Boston Bruins advance to the Second Round of the 2027 Stanley Cup Playoffs?",
         "headline": "Up 39 points since Sep 18",
@@ -2198,6 +2208,11 @@
       },
       "position": 34,
       "choices": [
+        {
+          "value": "great",
+          "label": "Great",
+          "hint": "One of the best. A card you would show a friend."
+        },
         {
           "value": "keep",
           "label": "Keep",
@@ -3289,7 +3304,7 @@
     {
       "item_key": "triage:112818",
       "kind": "keep_fix_drop",
-      "prompt": "Keep for readers, fix a detail, or drop it?",
+      "prompt": "Great, keep, fix, dull, or drop this card?",
       "card": {
         "title": "Will the House impeach Trump?",
         "headline": null,
@@ -3322,6 +3337,11 @@
       },
       "position": 54,
       "choices": [
+        {
+          "value": "great",
+          "label": "Great",
+          "hint": "One of the best. A card you would show a friend."
+        },
         {
           "value": "keep",
           "label": "Keep",
@@ -4595,7 +4615,7 @@
     {
       "item_key": "triage:60626093",
       "kind": "keep_fix_drop",
-      "prompt": "Keep for readers, fix a detail, or drop it?",
+      "prompt": "Great, keep, fix, dull, or drop this card?",
       "card": {
         "title": "Kimi (Moonshot AI) IPO?",
         "headline": null,
@@ -4628,6 +4648,11 @@
       },
       "position": 77,
       "choices": [
+        {
+          "value": "great",
+          "label": "Great",
+          "hint": "One of the best. A card you would show a friend."
+        },
         {
           "value": "keep",
           "label": "Keep",
@@ -5507,7 +5532,7 @@
     {
       "item_key": "triage:roundup_oscars",
       "kind": "keep_fix_drop",
-      "prompt": "Keep for readers, fix a detail, or drop it?",
+      "prompt": "Great, keep, fix, dull, or drop this card?",
       "card": {
         "title": "Oscars Best Picture",
         "headline": "The Odyssey leads Best Picture at 53%, with 6 contenders at 75% or better to be nominated",
@@ -5546,6 +5571,11 @@
       },
       "position": 93,
       "choices": [
+        {
+          "value": "great",
+          "label": "Great",
+          "hint": "One of the best. A card you would show a friend."
+        },
         {
           "value": "keep",
           "label": "Keep",
@@ -6250,7 +6280,7 @@
     {
       "item_key": "triage:roundup_musk",
       "kind": "keep_fix_drop",
-      "prompt": "Keep for readers, fix a detail, or drop it?",
+      "prompt": "Great, keep, fix, dull, or drop this card?",
       "card": {
         "title": "Elon Musk side quests",
         "headline": "Visiting Mars in his lifetime is the likeliest Elon Musk side quest at 12%, with buying Ryanair at 6%",
@@ -6283,6 +6313,11 @@
       },
       "position": 106,
       "choices": [
+        {
+          "value": "great",
+          "label": "Great",
+          "hint": "One of the best. A card you would show a friend."
+        },
         {
           "value": "keep",
           "label": "Keep",

@@ -1,5 +1,6 @@
 import SwiftUI
 #if canImport(UIKit)
+import CoreText
 import UIKit
 #endif
 
@@ -76,8 +77,8 @@ nonisolated struct GameCardAXLayout466A: Equatable, Sendable {
             valueWeight: .heavy
         ) : 0
 
-        let rawMedToProjGap: CGFloat = (hasMedium && hasLiveProjected) ? 10 : 0
         let rawLargeGap: CGFloat = (hasLarge && (hasMedium || hasLiveProjected)) ? max(12, round(targetNow * 0.45)) : 0
+        let rawMedToProjGap: CGFloat = (hasMedium && hasLiveProjected) ? max(12, round(targetNow * 0.45)) : 0
         let rawClusterW = rawMedW + rawMedToProjGap + rawProjW + rawLargeGap + rawLargeW
 
         let clusterScale: CGFloat
@@ -159,15 +160,27 @@ nonisolated struct GameCardAXLayout466A: Equatable, Sendable {
     ) -> CGFloat {
         guard !text.isEmpty else { return 0 }
         #if canImport(UIKit)
-        let baseFont = UIFont.systemFont(ofSize: max(fontSize, 8), weight: uiFontWeight(weight))
-        let resolvedFont: UIFont
+        let uiSize = max(fontSize, 8)
+        let uiWeight = uiFontWeight(weight)
+        let baseFont = UIFont.systemFont(ofSize: uiSize, weight: uiWeight)
+        let monoFont = UIFont.monospacedDigitSystemFont(ofSize: uiSize, weight: uiWeight)
         if rounded, let desc = baseFont.fontDescriptor.withDesign(.rounded) {
-            resolvedFont = UIFont(descriptor: desc, size: baseFont.pointSize)
-        } else {
-            resolvedFont = baseFont
+            let resolvedFont = UIFont(descriptor: desc, size: baseFont.pointSize)
+            let monoDesc = desc.addingAttributes([
+                .featureSettings: [[
+                    UIFontDescriptor.FeatureKey.type: kNumberSpacingType,
+                    UIFontDescriptor.FeatureKey.selector: kMonospacedNumbersSelector,
+                ]],
+            ])
+            let featureMonoFont = UIFont(descriptor: monoDesc, size: baseFont.pointSize)
+            let monoWidth = (text as NSString).size(withAttributes: [.font: monoFont]).width
+            let roundedMonoWidth = (text as NSString).size(withAttributes: [.font: featureMonoFont]).width
+            let standardWidth = (text as NSString).size(withAttributes: [.font: resolvedFont]).width
+            return ceil(max(standardWidth, max(monoWidth, roundedMonoWidth))) + 2
         }
-        let size = (text as NSString).size(withAttributes: [.font: resolvedFont])
-        return ceil(size.width) + 2
+        let standardWidth = (text as NSString).size(withAttributes: [.font: baseFont]).width
+        let monoWidth = (text as NSString).size(withAttributes: [.font: monoFont]).width
+        return ceil(max(standardWidth, monoWidth)) + 2
         #else
         return CGFloat(text.count) * max(fontSize, 8) * (rounded ? 0.64 : 0.58) + 2
         #endif

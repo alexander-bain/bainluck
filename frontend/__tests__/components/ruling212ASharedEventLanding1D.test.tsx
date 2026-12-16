@@ -216,4 +216,19 @@ describe("Ruling 212-A (#11934 Step 1D) — Shared-link web landing", () => {
     );
     expect(maxPinsHtml).toContain('title="Max 6 pins"');
   });
+
+  it("Call 394 (#14563): explains Bain Luck in one line and bridges once to /guess/start", () => {
+    const html = renderToStaticMarkup(
+      <SharedMoreFromDiscoverSection currentEventId={123} seedItems={[]} />,
+    );
+    expect(html).toContain(
+      "One clean number, blended from algorithms, prediction markets and sportsbooks. Nothing to bet, nothing to buy.",
+    );
+    expect(html).toContain('data-testid="shared-landing-door-e-intro"');
+    expect(html).toContain('data-testid="shared-landing-guess-bridge"');
+    expect(html).toContain('href="/guess/start"');
+    expect(html).toContain("Play today&#x27;s Daily");
+    expect(html.match(/href="\/guess\/start"/g)).toHaveLength(1);
+    expect(html).not.toContain("Get the app");
+  });
 });

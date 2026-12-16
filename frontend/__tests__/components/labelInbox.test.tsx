@@ -6,7 +6,9 @@ import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import LabelPage from "@/app/grade/label/page";
 import LabelProgress from "@/components/admin/LabelProgress";
 import { adminFetchJSON, adminFetch } from "@/lib/adminFetch";
-import { batchesPath, hasLabelText } from "@/lib/ranking/unifiedLabelSession";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { batchesPath, hasCardWords, hasLabelText, type UnifiedLabelItem } from "@/lib/ranking/unifiedLabelSession";
 import { LocalSearchSession } from "@/lib/ranking/localSearchLabel";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -593,7 +595,8 @@ test("the search is typed blind, revealed once, then judged by receipt only", as
 });
 
 test.each([
-  [null, "Nothing fits", "nothing"],
+  [null, "I expected no results", "nothing"],
+  [preview.first_title, "I expected no results", "nothing"],
   [null, "I expected a result", "miss"],
   [preview.first_title, "I expected another result", "miss"],
 ])("a missing or unsuitable result allows an honest verdict (%s, %s)", async (first_title, label, verdict) => {
@@ -605,6 +608,7 @@ test.each([
     expect(host.textContent).toContain("No results found");
     expect(host.textContent).not.toContain("First result fits");
   }
+  expect(host.textContent).not.toContain("Nothing fits");
   await click(label!);
   expect(JSON.parse(write.mock.calls[1][2].body)).toMatchObject({
     ...previewRow, note: null, answer: verdict, preview_receipt: preview.receipt,
@@ -645,7 +649,7 @@ test("rejects bad previews and stale receipts without showing error bodies or sa
   expect(write.mock.calls.every(([url]) => url.endsWith("/search-preview"))).toBe(true);
   write.mockResolvedValueOnce(ok(preview)).mockResolvedValueOnce({ ...error, status: 409 });
   await click("See first result");
-  await click("Nothing fits");
+  await click("I expected another result");
   expect(host.textContent).toContain("This result expired");
   expect(host.textContent).not.toContain("First result fits");
   expect(host.textContent).toContain("0 saved");
@@ -1191,8 +1195,9 @@ test("a linked Search set stays between ordinary sets in the order the server se
     if (path === "/api/admin/ranking/search-eval") return { total: 3, graded: 2, items: [] };
     if (path === batchesPath(true) + "&waiting_links=searches") return {
       batches,
-      inbox_order: ["second", "searches", "first"].map((id, i) => ({
+      inbox_order: ["second", "searches", "discover", "first"].map((id, i) => ({
         id, place: i + 1, start_here: i === 0, record_only: false,
+        ...(id === "discover" ? { title: "Discover cards", finished: false } : {}),
       })),
     };
     return path.endsWith("/progress") ? progress : {};
@@ -1200,10 +1205,61 @@ test("a linked Search set stays between ordinary sets in the order the server se
   await act(async () => root.render(<LabelPage />));
   const group = host.querySelector('[data-testid="label-inbox-waiting"]')!;
   const rows = group.querySelectorAll("button,a");
-  expect(rows).toHaveLength(3);
+  expect(rows).toHaveLength(4);
+  expect(rows[2].textContent).toContain("Discover cards");
   expect(rows[0].textContent).toContain("second");
   expect(rows[0].textContent).toContain("Start here");
   expect(rows[1].getAttribute("href")).toBe("/grade/search");
-  expect(rows[2].textContent).toContain("first");
+  expect(rows[3].textContent).toContain("first");
   expect(group.textContent?.match(/Start here/g)).toHaveLength(1);
+});
+
+
+test("assigned and paired titles follow every shared no-words case", () => {
+  const cases = JSON.parse(readFileSync(resolve(__dirname, "../../../shared/text/no_words_cases_call379.json"), "utf8"));
+  expect(cases.length).toBeGreaterThanOrEqual(53);
+  for (const { subject, no_words } of cases) {
+    expect(hasLabelText(subject)).toBe(!no_words);
+    for (const item of [
+      { kind: "assigned_card", card: { title: subject } },
+      { kind: "compare_pair", card: { card_a: side, card_b: { title: subject } } },
+    ]) expect(hasCardWords(item as UnifiedLabelItem)).toBe(!no_words);
+  }
+  expect(hasLabelText("<3.5>")).toBe(true);
+});
+
+test("a reopened all-skip wording set explains the purpose without claiming any wording", async () => {
+  const complete = { ...meta, title: "Search wording", completed_count: 3, answered_count: 0,
+    skipped_count: 3, used_for: "Your wording helps test Search." };
+  read.mockImplementation(async (path: string) => {
+    if (path === batchesPath(true)) return { batches: [complete] };
+    if (path.endsWith("/progress")) return progress;
+    if (path.includes("/batch/")) return { ...batch, ...complete, already_completed: 3, items: [] };
+    if (path.includes("/summary")) return { ...complete, done_count: 3 };
+    throw Error("Unexpected read");
+  });
+  await act(async () => root.render(<LabelPage />));
+  await click("View summary");
+  expect(host.textContent).toContain("0 answered · 3 skipped");
+  expect(host.textContent).toContain("No wording was submitted.");
+  expect(host.textContent).not.toContain(complete.used_for);
+  expect(host.textContent).toContain("Skips saved.");
+});
+
+test("a linked recommendation takes precedence over default cards until the reviewer selects a set", async () => {
+  mockAccess = "owner";
+  mockSession = "signed-in-fixture";
+  read.mockImplementation(async (path: string) => {
+    if (path === "/api/admin/ranking/search-eval") return { total: 1, graded: 0, items: [] };
+    if (path.includes("/batches")) return { batches: [meta], inbox_order: [
+      { id: "searches", place: 1, record_only: false, start_here: true },
+      { id: meta.batch_id, place: 2, record_only: false, start_here: false },
+    ] };
+    return path.endsWith("/progress") ? progress : {};
+  });
+  await act(async () => root.render(<LabelPage />));
+  expect(host.querySelector('[data-testid="label-linked-start"]')?.getAttribute("href")).toBe("/grade/search");
+  await click(meta.title);
+  expect(host.querySelector('[data-testid="label-linked-start"]')).toBeNull();
+  expect(button("Start labeling")).toBeTruthy();
 });

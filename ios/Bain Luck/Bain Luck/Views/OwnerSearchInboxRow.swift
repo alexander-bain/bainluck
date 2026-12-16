@@ -40,15 +40,44 @@ struct LabelSetRow: View {
     }
 }
 
-struct LabelInboxRows<SearchRow: View>: View {
+// The mark and the primary action always use the same waiting row.
+@MainActor
+enum LabelInboxStart {
+    case batch(UnifiedBatchSummaryOption14562)
+    case searches
+    case discover(String)
+
+    var id: String {
+        switch self {
+        case .batch(let batch): batch.id
+        case .searches: "searches"
+        case .discover: "discover"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .batch(let batch): DailyLabelingView14562.formattedHeadingTitle(batch.title)
+        case .searches: "Searches"
+        case .discover(let title): title
+        }
+    }
+
+    func open(batch: (String) -> Void, searches: () -> Void, discover: () -> Void) {
+        switch self {
+        case .batch(let set): batch(set.batchId)
+        case .searches: searches()
+        case .discover: discover()
+        }
+    }
+}
+
+@MainActor
+struct LabelInboxOrder {
     let batches: [UnifiedBatchSummaryOption14562]
-    let selectedId: String?
     let searchesLeft: Int?
-    var searchesHeld = 0
-    var searchSlot: LabelInboxSlot? = nil
-    var countsReady = true
-    let open: (String) -> Void
-    @ViewBuilder let searches: () -> SearchRow
+    let searchSlot: LabelInboxSlot?
+    let discoverSlot: LabelInboxSlot?
 
     var waiting: [UnifiedBatchSummaryOption14562] {
         batches.filter { $0.recordOnly != true && $0.remainingCount > 0 }
@@ -57,52 +86,111 @@ struct LabelInboxRows<SearchRow: View>: View {
         batches.filter { $0.recordOnly != true && $0.remainingCount == 0 }
     }
     var recordOnly: [UnifiedBatchSummaryOption14562] { batches.filter { $0.recordOnly == true } }
-    var hasWaiting: Bool { !waiting.isEmpty || (searchesLeft ?? 0) > 0 }
-    var showsEmptyMessage: Bool { countsReady && !hasWaiting }
-    var onlyHeldSearches: Bool { searchesLeft == 0 && searchesHeld > 0 }
 
     // A completed set moves immediately. Keep the relative order the server sent.
     private var searchWaiting: Bool { (searchesLeft ?? 0) > 0 }
-    private var searchFinished: Bool { searchesLeft == 0 && !onlyHeldSearches }
 
-    private func precedesSearch(_ batch: UnifiedBatchSummaryOption14562) -> Bool {
-        guard let place = batch.place, let searchSlot else { return searchWaiting }
+    private func orderedIDs(_ sets: [UnifiedBatchSummaryOption14562], done: Bool) -> [String] {
+        var ids = sets.map(\.id)
+        if let slot = discoverSlot, slot.finished == done {
+            let index = sets.firstIndex { ($0.place ?? Int.max) > slot.place } ?? ids.count
+            ids.insert(slot.id, at: index)
+        }
+        return ids
+    }
+
+    var waitingIDs: [String] { orderedIDs(waiting, done: false) }
+    var finishedIDs: [String] { orderedIDs(finished, done: true) }
+
+    func precedesSearch(_ id: String) -> Bool {
+        let place = id == "discover" ? discoverSlot?.place : batches.first { $0.id == id }?.place
+        guard let place, let searchSlot else { return searchWaiting }
         return place < searchSlot.place
     }
 
-    var beforeSearch: [UnifiedBatchSummaryOption14562] {
-        searchWaiting ? waiting.filter(precedesSearch) : waiting
+    var beforeSearch: [String] {
+        searchWaiting ? waitingIDs.filter(precedesSearch) : waitingIDs
     }
 
-    var startId: String? {
-        guard batches.contains(where: { $0.startHere == true }) || searchSlot?.startHere == true else { return nil }
-        return beforeSearch.first?.id ?? (searchWaiting ? "searches" : nil)
+    var start: LabelInboxStart? {
+        guard batches.contains(where: { $0.startHere == true }) || searchSlot?.startHere == true ||
+                discoverSlot?.startHere == true else { return nil }
+        guard let id = beforeSearch.first else { return searchWaiting ? .searches : nil }
+        if id == "discover", let title = discoverSlot?.title { return .discover(title) }
+        return waiting.first { $0.id == id }.map { .batch($0) }
+    }
+}
+
+struct LabelInboxRows<SearchRow: View>: View {
+    let batches: [UnifiedBatchSummaryOption14562]
+    let selectedId: String?
+    let searchesLeft: Int?
+    var searchesHeld = 0
+    var searchSlot: LabelInboxSlot? = nil
+    var discoverSlot: LabelInboxSlot? = nil
+    var countsReady = true
+    var openDiscover: (() -> Void)? = nil
+    let open: (String) -> Void
+    @ViewBuilder let searches: () -> SearchRow
+
+    private var order: LabelInboxOrder {
+        LabelInboxOrder(batches: batches, searchesLeft: searchesLeft, searchSlot: searchSlot,
+                        discoverSlot: openDiscover == nil ? nil : discoverSlot)
+    }
+    var waiting: [UnifiedBatchSummaryOption14562] { order.waiting }
+    var finished: [UnifiedBatchSummaryOption14562] { order.finished }
+    var recordOnly: [UnifiedBatchSummaryOption14562] { order.recordOnly }
+    var waitingIDs: [String] { order.waitingIDs }
+    var finishedIDs: [String] { order.finishedIDs }
+    var beforeSearch: [String] { order.beforeSearch }
+    var startId: String? { order.start?.id }
+    var hasWaiting: Bool { !waitingIDs.isEmpty || searchWaiting }
+    var showsEmptyMessage: Bool { countsReady && !hasWaiting }
+    var onlyHeldSearches: Bool { searchesLeft == 0 && searchesHeld > 0 }
+    private var searchWaiting: Bool { (searchesLeft ?? 0) > 0 }
+    private var searchFinished: Bool { searchesLeft == 0 && !onlyHeldSearches }
+    private func precedesSearch(_ id: String) -> Bool { order.precedesSearch(id) }
+
+    @ViewBuilder private func slotRow(_ id: String) -> some View {
+        if id == "discover", let openDiscover, let title = discoverSlot?.title {
+            Button(action: openDiscover) {
+                VStack(alignment: .leading, spacing: 4) {
+                    if startId == id { startMark }
+                    LabelSetRow(title: title, purpose: "Grade the cards readers see in Discover.",
+                                count: "Up to 20", selected: false)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("label-owner-discover")
+        } else if let batch = batches.first(where: { $0.id == id }) {
+            row(batch)
+        }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Waiting for you").font(.headline).accessibilityAddTraits(.isHeader)
             if showsEmptyMessage { Text("Nothing waiting right now.").foregroundStyle(DS.textSecondaryReadable) }
-            ForEach(beforeSearch) { batch in row(batch) }
+            ForEach(beforeSearch, id: \.self) { slotRow($0) }
             // Keep the Search sheet at one stable position in the view tree,
             // even as the last answer moves its row into Finished.
             if searchFinished {
                 recordSection
                 finishedHeading
-                ForEach(finished.filter(precedesSearch)) { batch in row(batch) }
+                ForEach(finishedIDs.filter(precedesSearch), id: \.self) { slotRow($0) }
             } else if onlyHeldSearches {
                 Text("On hold").font(.headline).accessibilityAddTraits(.isHeader)
             }
             if startId == "searches" { startMark }
             searches()
             if searchWaiting {
-                ForEach(waiting.filter { !precedesSearch($0) }) { batch in row(batch) }
+                ForEach(waitingIDs.filter { !precedesSearch($0) }, id: \.self) { slotRow($0) }
             }
             if !searchFinished {
                 recordSection
-                if !finished.isEmpty { finishedHeading }
+                if !finishedIDs.isEmpty { finishedHeading }
             }
-            ForEach(finished.filter { !searchFinished || !precedesSearch($0) }) { batch in row(batch) }
+            ForEach(finishedIDs.filter { !searchFinished || !precedesSearch($0) }, id: \.self) { slotRow($0) }
         }
     }
 
@@ -196,9 +284,9 @@ final class OwnerSearchReview: ObservableObject {
     }
 
     // Capture the key at tap time. A double tap must never answer the next search.
-    func answer(_ answer: OwnerSearchGrade.Answer, key: String, cardId: String? = nil, owner: Bool) async {
+    func answer(_ answer: OwnerSearchGrade.Answer, key: String, cardId: String? = nil, note: String? = nil, owner: Bool) async {
         guard owner, !busy, !needsRefresh, let item = current, item.itemKey == key,
-              let grade = OwnerSearchGrade(item: item, answer: answer, cardId: cardId) else { return }
+              let grade = OwnerSearchGrade(item: item, answer: answer, cardId: cardId, note: note) else { return }
         busy = true
         defer { busy = false }
         do {
@@ -223,6 +311,7 @@ struct OwnerSearchInboxRow: View {
     let nextSet: String?
     let openNext: () -> Void
     @State private var trackedPresentation = false
+    @State private var continueAfterDismiss = false
 
     static func trackAppearance(owner: Bool, tracked: inout Bool) {
         guard owner, !tracked else { return }
@@ -245,7 +334,13 @@ struct OwnerSearchInboxRow: View {
                 Button("Reload searches") { Task { await review.load(owner: owner) } }
             }
         }
-        .sheet(isPresented: $presented, onDismiss: { trackedPresentation = false }) {
+        .sheet(isPresented: $presented, onDismiss: {
+            trackedPresentation = false
+            if continueAfterDismiss {
+                continueAfterDismiss = false
+                if owner { openNext() }
+            }
+        }) {
             NavigationStack {
                 ScrollView {
                     if owner, phase == .active {
@@ -265,14 +360,14 @@ struct OwnerSearchInboxRow: View {
                                         Label("How to answer", systemImage: "questionmark.circle")
                                             .frame(minHeight: 44)
                                     }
-                                    OwnerSearchCard(item: item, countLine: review.countLine, day: review.batch?.displayDay) { answer, cardId in
-                                        Task { await review.answer(answer, key: item.itemKey, cardId: cardId, owner: owner) }
+                                    OwnerSearchCard(item: item, countLine: review.countLine, day: review.batch?.displayDay) { answer, cardId, note in
+                                        Task { await review.answer(answer, key: item.itemKey, cardId: cardId, note: note, owner: owner) }
                                     }
                                 }
                             } else if let answered = review.answeredAtEnd {
                                 OwnerSearchFinish(answered: answered, held: review.held, nextSet: nextSet) {
+                                    continueAfterDismiss = nextSet != nil
                                     presented = false
-                                    if nextSet != nil { openNext() }
                                 }
                             }
                         }
@@ -310,6 +405,7 @@ struct OwnerSearchGuide: View {
         VStack(alignment: .leading, spacing: 16) {
             meaning("Tap a result", "Choose the one that best matches the search.")
             meaning("Nothing here fits", "You understand the search, but the right result is missing.")
+            meaning("No results", "Say whether the empty list was right or a result was missing.")
             meaning("Can’t tell what they wanted", "The search could mean several things.")
         }
         .padding(16)
@@ -337,6 +433,7 @@ struct OwnerSearchFinish: View {
     let held: Int
     let nextSet: String?
     let finish: () -> Void
+    var purpose: String { "This set checks which result Search should show first and when it should show nothing." }
 
     var body: some View {
         Label(answered == 1 ? "1 search answered" : "\(answered) searches answered",
@@ -345,10 +442,8 @@ struct OwnerSearchFinish: View {
         if held > 0 {
             Text("\(held) on hold. The search or a result is missing text.")
         }
-        if answered > 0 {
-            Text("Your choices help us check which result Search should show first.")
-        }
-        if held == 0 { Text("Saved.").foregroundStyle(DS.textSecondaryReadable) }
+        Text(purpose)
+        if held == 0 && answered > 0 { Text("Saved.").foregroundStyle(DS.textSecondaryReadable) }
         Button(action: finish) {
             Text(nextSet.map { "Next set: \($0)" } ?? "Back to inbox")
                 .frame(maxWidth: .infinity, minHeight: 44)
@@ -363,7 +458,9 @@ struct OwnerSearchCard: View {
     let item: OwnerSearchSet.Item
     let countLine: String
     let day: String?
-    let answer: (OwnerSearchGrade.Answer, String?) -> Void
+    let answer: (OwnerSearchGrade.Answer, String?, String?) -> Void
+    @State private var reportingMiss = false
+    @State private var note = ""
 
     var body: some View {
         Text(countLine).font(.caption.weight(.semibold))
@@ -377,7 +474,7 @@ struct OwnerSearchCard: View {
             Text("Which result should come first?").font(.headline)
             ForEach(item.cards, id: \.cardId) { candidate in
                 Button {
-                    answer(.pick, candidate.cardId)
+                    answer(.pick, candidate.cardId, nil)
                 } label: {
                     VStack(alignment: .leading, spacing: 5) {
                         Text(candidate.context).font(.caption).foregroundStyle(DS.textSecondaryReadable)
@@ -391,9 +488,30 @@ struct OwnerSearchCard: View {
                 .buttonStyle(.plain)
             }
         }
-        Button("Nothing here fits") { answer(.nothingFits, nil) }
-            .buttonStyle(.bordered).frame(minHeight: 44)
-        Button("Can’t tell what they wanted") { answer(.unclear, nil) }
-            .buttonStyle(.bordered).frame(minHeight: 44)
+        if item.cards.isEmpty && reportingMiss {
+            Text("What should have come up?").font(.headline)
+            TextField("Optional note", text: $note, axis: .vertical)
+                .textFieldStyle(.roundedBorder)
+            Text("\(note.unicodeScalars.count) of 160").font(.caption)
+            Button("Save missing result") { answer(.missed, nil, note) }
+                .buttonStyle(.borderedProminent).frame(minHeight: 44)
+                .disabled(note.unicodeScalars.count > 160)
+            Button("Back") {
+                note = ""
+                reportingMiss = false
+            }.frame(minHeight: 44)
+        } else {
+            if item.cards.isEmpty {
+                Button("Right, nothing should come up") { answer(.nothingFits, nil, nil) }
+                    .buttonStyle(.bordered).frame(minHeight: 44)
+                Button("Something should have come up") { reportingMiss = true }
+                    .buttonStyle(.bordered).frame(minHeight: 44)
+            } else {
+                Button("Nothing here fits") { answer(.nothingFits, nil, nil) }
+                    .buttonStyle(.bordered).frame(minHeight: 44)
+            }
+            Button("Can’t tell what they wanted") { answer(.unclear, nil, nil) }
+                .buttonStyle(.bordered).frame(minHeight: 44)
+        }
     }
 }

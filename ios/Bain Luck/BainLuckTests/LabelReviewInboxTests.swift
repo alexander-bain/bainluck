@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import XCTest
 @testable import Bain_Luck
 
@@ -404,6 +405,62 @@ final class LabelReviewInboxTests: XCTestCase {
         XCTAssertNotNil(vm.message)
     }
 
+    func testOrdinarySetTimesOnlyActiveAnswersAcrossBackgroundAndReturn() async throws {
+        let batch = try detail("label-triage-v1")
+        var now: TimeInterval = 0
+        var elapsed: [Int?] = []
+        let vm = DailyLabelingViewModel14562(
+            uptime: { now },
+            fetchBatchDetailHandler: { _ in batch },
+            submitAnswerHandler: { request in
+                elapsed.append(request.elapsedMs)
+                now += 10 // Waiting for a save never counts toward either prompt.
+                return self.saved(request)
+            }
+        )
+        func display(_ phase: ScenePhase, intro: Bool = false, progress: Bool = false,
+                     searches: Bool = false, discover: Bool = false) {
+            let active = DailyLabelingViewModel14562.timesAnswer(
+                phase: phase, intro: intro, progress: progress, searches: searches, discover: discover
+            )
+            // Master checked each of these four inputs in separate change handlers.
+            let previous = phase == .active && !intro && !progress && !searches
+            XCTAssertEqual(active, discover ? false : previous)
+            vm.setActive(active)
+        }
+        func answer() async throws {
+            let choice = try XCTUnwrap(vm.activeChoices.first)
+            await vm.submit(choice: choice)
+        }
+
+        display(.active, intro: true)
+        try await vm.selectBatch(batch.batchId)
+        now += 8
+        display(.active)
+        now += 2
+        try await answer()
+        now += 3
+        display(.inactive)
+        display(.background)
+        now += 100
+        display(.active)
+        now += 4
+        try await answer()
+        now += 1
+        display(.active, progress: true)
+        now += 10
+        display(.active, searches: true)
+        now += 10
+        display(.active, discover: true)
+        now += 10
+        display(.active)
+        now += 2
+        try await answer()
+        XCTAssertNil(vm.currentItem)
+        XCTAssertEqual(vm.savedAnswers, 3)
+        XCTAssertEqual(elapsed, [2_000, 7_000, 3_000])
+    }
+
     func testClockPausesAndCapsPerCard() {
         var timer = LabelAnswerClock()
         timer.setActive(true, at: 1)
@@ -622,6 +679,8 @@ final class LabelReviewInboxTests: XCTestCase {
         XCTAssertEqual(queries.count, 1)
         XCTAssertEqual(model.searchText, "snow tomorrow")
         XCTAssertEqual(model.activeChoices.map(\.value), ["fits", "nothing", "miss", "skip"])
+        XCTAssertEqual(model.activeChoices[1].label, "I expected no results")
+        XCTAssertEqual(model.activeChoices[2].label, "I expected another result")
         model.noteText = "No note here"
         await model.submit(choice: model.activeChoices[0])
         let encoder = JSONEncoder()

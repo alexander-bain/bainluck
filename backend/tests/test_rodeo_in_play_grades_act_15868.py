@@ -366,8 +366,8 @@ async def test_rodeo_in_play_batch_contract_spacing_and_permissions(rodeo_in_pla
         payload = r_batch.json()
         assert payload["examples"] == []
         assert payload["used_for"] == RODEO_IN_PLAY_USED_FOR
-        assert [c["value"] for c in payload["choices"]] == ["keep", "fix", "dull", "drop"]
-        assert [c["label"] for c in payload["choices"]] == ["Keep", "Fix", "Dull", "Drop"]
+        assert [c["value"] for c in payload["choices"]] == ["great", "keep", "fix", "dull", "drop"]
+        assert [c["label"] for c in payload["choices"]] == ["Great", "Keep", "Fix", "Dull", "Drop"]
 
         items = payload["items"]
         assert len(items) == 64

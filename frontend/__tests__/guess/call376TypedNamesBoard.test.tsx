@@ -304,11 +304,26 @@ describe("Call 376 (#15642) — typed_names marker on GET /api/guess/board and n
       }
 
       const errorSection = host.querySelector('[data-testid="save-error"]');
-      const conflictInput = host.querySelector('[data-testid="conflict-name-input"]');
+      const conflictInput = host.querySelector('[data-testid="conflict-name-input"]') as HTMLInputElement | null;
+      const conflictSaveBtn = host.querySelector('[data-testid="conflict-save-button"]') as HTMLButtonElement | null;
       const noticeEl = host.querySelector('[data-testid="conflict-board-notice"]');
 
       expect(errorSection).not.toBeNull();
       expect(conflictInput).not.toBeNull();
+      expect(conflictSaveBtn).not.toBeNull();
+      expect(conflictSaveBtn?.disabled).toBe(true);
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+        setter?.call(conflictInput, "Devon#");
+        conflictInput?.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      expect(conflictSaveBtn?.disabled).toBe(true);
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+        setter?.call(conflictInput, "Devon");
+        conflictInput?.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      expect(conflictSaveBtn?.disabled).toBe(false);
       expect(errorSection?.textContent).toContain(body.detail);
       if (expected) {
         expect(noticeEl?.textContent?.trim()).toBe(expected);
@@ -320,4 +335,174 @@ describe("Call 376 (#15642) — typed_names marker on GET /api/guess/board and n
       }
     },
   );
+
+  it("Checker #15642: pre-play board exposes Block alongside Report, and board-save-button stays disabled on # names", async () => {
+    const todayPack: GamePack = { ...GUESS_PACK, id: "2026-12-04", code: "p145" };
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.includes("/api/guess/groups") && !url.includes("/entries") && method === "POST") {
+        return {
+          ok: true,
+          status: 201,
+          json: async () => ({ code: "newgrp1564", day: "2026-12-04", edition_code: "p145", entries: [] }),
+        } as Response;
+      }
+      if (url.includes("/entries") && method === "POST") {
+        return {
+          ok: true,
+          status: 201,
+          json: async () => ({
+            code: "newgrp1564",
+            day: "2026-12-04",
+            edition_code: "p145",
+            entry_id: 703,
+            entry_key: "key-703",
+            entries: [],
+          }),
+        } as Response;
+      }
+      if (url.includes("/api/guess/board")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            day: "2026-12-04",
+            edition_code: "p145",
+            steps: todayPack.steps.map((st) => ({ name: st.name })),
+            total_count: 2,
+            page: 1,
+            page_size: 20,
+            total_pages: 1,
+            entries: [
+              { entry_id: 701, rank: 1, nickname: "Maya", points: 760, step_points: [250, 260, 250], step_labels: ["5 of 5", "5 of 5", "75"], total_time_seconds: 36 },
+              { entry_id: 702, rank: 2, nickname: "Devon", points: 710, step_points: [230, 240, 240], step_labels: ["4 of 5", "5 of 5", "70"], total_time_seconds: 40 },
+            ],
+          }),
+        } as Response;
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ code: "abcdefghij", day: "2026-12-04", entries: [] }),
+      } as Response;
+    }) as unknown as typeof fetch;
+
+    await act(async () => {
+      root?.render(<ChanceGame pack={todayPack} isToday={true} initialGroupCode="abcdefghij" />);
+    });
+    await flushUi(10);
+
+    const toggleBtn = host.querySelector('[data-testid="start-board-toggle"]') as HTMLButtonElement | null;
+    expect(toggleBtn).not.toBeNull();
+    await act(async () => {
+      toggleBtn?.click();
+    });
+    await flushUi(10);
+
+    const menuTrigger = host.querySelector('[data-testid="public-row-menu-701"]') as HTMLButtonElement | null;
+    expect(menuTrigger).not.toBeNull();
+    await act(async () => {
+      menuTrigger?.click();
+    });
+    await flushUi(4);
+
+    const blockBtn = host.querySelector('[data-testid="public-block-701"]') as HTMLButtonElement | null;
+    expect(blockBtn).not.toBeNull();
+    expect(host.querySelector('[data-testid="public-report-701"]')).not.toBeNull();
+    await act(async () => {
+      blockBtn?.click();
+    });
+    await flushUi(4);
+    expect(host.textContent).not.toContain("Maya");
+    const unblockBtn = host.querySelector('[data-testid="public-unblock"]') as HTMLButtonElement | null;
+    expect(unblockBtn).not.toBeNull();
+    await act(async () => {
+      unblockBtn?.click();
+    });
+    await flushUi(4);
+    expect(host.textContent).toContain("Maya");
+
+    // Also verify board-name-input disables board-save-button on "#" characters.
+    const entry = {
+      ...emptyEntry(todayPack, "You", "here"),
+      guesses: todayPack.cards.map((c) => fullGuess(c)),
+    };
+    saveGame({
+      packId: todayPack.id,
+      phase: "results",
+      index: todayPack.cards.length - 1,
+      turn: 0,
+      here: [entry],
+      link: [],
+    });
+    await act(async () => {
+      root?.render(<ChanceGame key="results" pack={todayPack} isToday={true} initialGroupCode={null} />);
+    });
+    await flushUi(10);
+    const boardInput = host.querySelector('[data-testid="board-name-input"]') as HTMLInputElement | null;
+    const boardSaveBtn = host.querySelector('[data-testid="board-save-button"]') as HTMLButtonElement | null;
+    expect(boardInput).not.toBeNull();
+    expect(boardSaveBtn).not.toBeNull();
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(boardInput, "Devon#");
+      boardInput?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(boardSaveBtn?.disabled).toBe(true);
+  });
+
+  test("#15973 follow-up: keeps add-name-button disabled and blocks Enter for names with disallowed characters", async () => {
+    localStorage.clear();
+    const pack: GamePack = { ...GUESS_PACK, id: "2024-11-15", code: "p145" };
+    globalThis.fetch = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        day: pack.id,
+        edition_code: "p145",
+        steps: pack.steps.map((st) => ({ name: st.name })),
+        total_count: 0,
+        page: 1,
+        page_size: 20,
+        total_pages: 1,
+        entries: [],
+        me: null,
+        pure_luck: null,
+      }),
+    })) as unknown as typeof fetch;
+
+    await act(async () => {
+      root?.render(<ChanceGame pack={pack} isToday={true} initialGroupCode={null} />);
+    });
+    await flushUi(10);
+
+    const nameInput = host.querySelector('[data-testid="name-input"]') as HTMLInputElement | null;
+    const addNameBtn = host.querySelector('[data-testid="add-name-button"]') as HTMLButtonElement | null;
+    expect(nameInput).not.toBeNull();
+    expect(addNameBtn).not.toBeNull();
+    expect(addNameBtn?.disabled).toBe(true);
+
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(nameInput, "Maya#");
+      nameInput?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(addNameBtn?.disabled).toBe(true);
+    expect(host.querySelector('[data-testid="name-char-hint"]')?.textContent).toContain("Letters, numbers");
+
+    await act(async () => {
+      nameInput?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    await flushUi(4);
+    expect(host.textContent).not.toContain("Maya#");
+    expect(addNameBtn?.disabled).toBe(true);
+
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(nameInput, "Maya");
+      nameInput?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(addNameBtn?.disabled).toBe(false);
+  });
 });

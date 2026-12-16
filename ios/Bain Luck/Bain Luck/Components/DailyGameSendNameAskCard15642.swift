@@ -17,7 +17,7 @@ struct DailyGameSendNameAskCard15642: View {
 
     private var hasDisallowedChars: Bool {
         !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !DailyGameChallengeLink639A.isAllowedNicknameChars(draft)
+            && (!DailyGameChallengeLink639A.isAllowedNicknameChars(draft) || cleanedName?.lowercased() == "you")
     }
 
     private var isSaveDisabled: Bool {

@@ -503,6 +503,7 @@ final class ShowdownViewModel14973: ObservableObject {
         let dealtIndices = ShowdownRules14919.dealRound(
             cards: bank,
             seenIds: seenIds,
+            priorRoundCards: cards,
             random: randomSource
         )
         let dealtCards = dealtIndices.compactMap { idx in

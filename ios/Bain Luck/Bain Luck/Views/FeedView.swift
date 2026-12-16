@@ -276,12 +276,19 @@ struct FeedView: View {
         )
     }
 
-    private func pinnedItems(for categoryID: String) -> [FeedItem] {
+    private func livePinnedItems(for categoryID: String) -> [FeedItem] {
         let activeSnapshot = pinnedSnapshot ?? SportsPinnedSnapshot13669(
             eventIDs: pinManager.pinnedEventIDs,
             futuresIDs: pinManager.pinnedFuturesIDs
         )
         return activeSnapshot.pinnedItems(in: vm.filteredItems(for: categoryID))
+    }
+
+    private func pinnedItems(for categoryID: String) -> [FeedItem] {
+        if tabStability14338.hasLockedBands {
+            return vm.filteredItems(tabStability14338.lockedPinnedItems, for: categoryID)
+        }
+        return livePinnedItems(for: categoryID)
     }
 
     /// #11288 — see `FeedViewModel.tabState`.
@@ -444,13 +451,22 @@ struct FeedView: View {
                 // #15300: never draw an incomplete/short list as the whole list.
                 if case .content = state {
                     let loadedCount = liveCount + upCount + happenedCount
-                    let isShortList = vm.siblingsPending || !vm.isGamesListComplete
+                    let holdReturnFooter = tabStability14338.hasLockedBands && vm.siblingsPending
+                    let isShortList = holdReturnFooter
+                        ? tabStability14338.lockedIsShortList
+                        : (vm.siblingsPending || !vm.isGamesListComplete)
+                    let shortListTotal = holdReturnFooter
+                        ? (selectedCategory == "all" ? tabStability14338.lockedServerGamesTotal : nil)
+                        : ((selectedCategory == "all") ? vm.serverGamesTotal : nil)
+                    let showShortListNotice = holdReturnFooter
+                        ? tabStability14338.lockedShowShortListNotice
+                        : (!vm.siblingsPending && isShortList)
                     dayFooterSection14515(
                         pill: selectedDayPill14515,
                         count: loadedCount,
                         truncated: isShortList,
-                        shortListTotal: (selectedCategory == "all") ? vm.serverGamesTotal : nil,
-                        showShortListNotice: !vm.siblingsPending && isShortList
+                        shortListTotal: shortListTotal,
+                        showShortListNotice: showShortListNotice
                     )
                 }
             }
@@ -651,6 +667,9 @@ struct FeedView: View {
             now: dayRowNow14515,
             calendar: dayRowCalendar14515
         )
+        let freshPinnedItems = livePinnedItems(for: "all")
+        let freshIsShortList = vm.siblingsPending || !vm.isGamesListComplete
+        let freshShowShortListNotice = !vm.siblingsPending && freshIsShortList
         let overrides = expansionStore14338.loadOverrides()
         if afterReturn {
             tabStability14338.reconcileAfterReturn(
@@ -664,6 +683,10 @@ struct FeedView: View {
                 freshShelfCards: freshCards,
                 freshShelfLeads: freshLeads,
                 freshCategories: freshCategories,
+                freshPinnedItems: freshPinnedItems,
+                freshIsShortList: freshIsShortList,
+                freshServerGamesTotal: vm.serverGamesTotal,
+                freshShowShortListNotice: freshShowShortListNotice,
                 siblingsPending: vm.siblingsPending,
                 mainAnswered: vm.mainAnswered
             )
@@ -679,6 +702,10 @@ struct FeedView: View {
                 freshShelfCards: freshCards,
                 freshShelfLeads: freshLeads,
                 freshCategories: freshCategories,
+                freshPinnedItems: freshPinnedItems,
+                freshIsShortList: freshIsShortList,
+                freshServerGamesTotal: vm.serverGamesTotal,
+                freshShowShortListNotice: freshShowShortListNotice,
                 siblingsPending: vm.siblingsPending,
                 mainAnswered: vm.mainAnswered
             )

@@ -65,6 +65,8 @@ def test_allowlist_starts_with_exactly_ranking_grades_and_slates():
         "bug_report_detail",
         "ranking_label_answers_export",
         "guess_showdown_finished_rounds",
+        "guess_why_not_card",
+        "ranking_label_batch",
     ]
     assert paths == [
         "/api/admin/ranking/grades",
@@ -82,6 +84,8 @@ def test_allowlist_starts_with_exactly_ranking_grades_and_slates():
         None,
         "/api/admin/ranking/label/answers-export",
         "/api/guess/showdown/admin/finished-rounds",
+        "/api/guess/admin/why-not-card",
+        None,
     ]
     assert entries[1]["templates"] == ["/api/admin/ranking/slates/{ref}"]
     assert entries[7]["templates"] == ["/api/admin/celery/task-metrics/{task_name}"]

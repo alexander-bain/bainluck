@@ -864,9 +864,13 @@ final class FeedViewModel: ObservableObject {
     // MARK: - Filtered accessors
 
     func filteredItems(for categoryID: String) -> [FeedItem] {
-        guard categoryID != "all" else { return items }
-        guard let category = sportCategories.first(where: { $0.id == categoryID }) else { return items }
-        return items.filter { category.matches($0) }
+        filteredItems(items, for: categoryID)
+    }
+
+    func filteredItems(_ source: [FeedItem], for categoryID: String) -> [FeedItem] {
+        guard categoryID != "all" else { return source }
+        guard let category = sportCategories.first(where: { $0.id == categoryID }) else { return source }
+        return source.filter { category.matches($0) }
     }
 
     /// Same ladder as the unfiltered buckets above (live/048). These are the

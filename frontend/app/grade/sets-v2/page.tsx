@@ -120,6 +120,7 @@ function SetsV2DeckSession({ deck = SETS_V2_DECK }: { deck?: BlindSetsV2Deck }) 
   const [copiedSha, setCopiedSha] = useState(false);
 
   useEffect(() => {
+    if (!draftStorageKey) return;
     try {
       const raw = localStorage.getItem(draftStorageKey);
       if (raw) {
@@ -179,10 +180,12 @@ function SetsV2DeckSession({ deck = SETS_V2_DECK }: { deck?: BlindSetsV2Deck }) 
   }, [currentCard, grades]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(draftStorageKey, JSON.stringify(grades));
-    } catch {
-      // ignore
+    if (draftStorageKey) {
+      try {
+        localStorage.setItem(draftStorageKey, JSON.stringify(grades));
+      } catch {
+        // ignore
+      }
     }
     const gradedCountNow = cards.filter((c) => Boolean(grades[c.card_id])).length;
     if (gradedCountNow === cards.length && cards.length > 0) {

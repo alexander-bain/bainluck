@@ -491,6 +491,10 @@ nonisolated struct SportsTabSessionStability14338 {
     private(set) var hasLockedShelf: Bool = false
     private(set) var hasLockedCategories: Bool = false
     private(set) var lockedCategories: [SportCategory] = []
+    private(set) var lockedPinnedItems: [FeedItem] = []
+    private(set) var lockedIsShortList: Bool = false
+    private(set) var lockedServerGamesTotal: Int? = nil
+    private(set) var lockedShowShortListNotice: Bool = false
 
     mutating func reconcile(
         liveGroups freshLiveGroups: [SportsLeagueGroup401B],
@@ -503,6 +507,10 @@ nonisolated struct SportsTabSessionStability14338 {
         freshShelfCards: [SportsFuturesShelf13013.ShelfCard],
         freshShelfLeads: Bool,
         freshCategories: [SportCategory] = [],
+        freshPinnedItems: [FeedItem] = [],
+        freshIsShortList: Bool = false,
+        freshServerGamesTotal: Int? = nil,
+        freshShowShortListNotice: Bool = false,
         siblingsPending: Bool,
         mainAnswered: Bool = true
     ) {
@@ -543,7 +551,11 @@ nonisolated struct SportsTabSessionStability14338 {
             lockedLiveGroups = freshLiveGroups
             lockedUpcomingGroups = freshUpcomingGroups
             lockedJustHappenedGroups = freshJustHappenedGroups
-            if !siblingsPending && (!allFreshGroups.isEmpty || !freshShelfCards.isEmpty) {
+            lockedPinnedItems = freshPinnedItems
+            lockedIsShortList = freshIsShortList
+            lockedServerGamesTotal = freshServerGamesTotal
+            lockedShowShortListNotice = freshShowShortListNotice
+            if !siblingsPending && (!allFreshGroups.isEmpty || !freshShelfCards.isEmpty || !freshPinnedItems.isEmpty) {
                 hasLockedBands = true
             }
         } else {
@@ -552,6 +564,12 @@ nonisolated struct SportsTabSessionStability14338 {
                 upcomingGroups: freshUpcomingGroups,
                 justHappenedGroups: freshJustHappenedGroups
             )
+            reconcileLockedPinnedItemsInPlace(freshPinnedItems)
+            if !siblingsPending {
+                lockedIsShortList = freshIsShortList
+                lockedServerGamesTotal = freshServerGamesTotal
+                lockedShowShortListNotice = freshShowShortListNotice
+            }
         }
 
         // Lock the pill strip on first paint once main content (or an empty settled state)
@@ -622,6 +640,10 @@ nonisolated struct SportsTabSessionStability14338 {
         freshShelfCards: [SportsFuturesShelf13013.ShelfCard],
         freshShelfLeads: Bool,
         freshCategories: [SportCategory] = [],
+        freshPinnedItems: [FeedItem] = [],
+        freshIsShortList: Bool = false,
+        freshServerGamesTotal: Int? = nil,
+        freshShowShortListNotice: Bool = false,
         siblingsPending: Bool,
         mainAnswered: Bool = true
     ) {
@@ -639,6 +661,10 @@ nonisolated struct SportsTabSessionStability14338 {
                 freshShelfCards: freshShelfCards,
                 freshShelfLeads: freshShelfLeads,
                 freshCategories: freshCategories,
+                freshPinnedItems: freshPinnedItems,
+                freshIsShortList: freshIsShortList,
+                freshServerGamesTotal: freshServerGamesTotal,
+                freshShowShortListNotice: freshShowShortListNotice,
                 siblingsPending: siblingsPending,
                 mainAnswered: mainAnswered
             )
@@ -655,6 +681,7 @@ nonisolated struct SportsTabSessionStability14338 {
             bandIDs(lockedLiveGroups) == bandIDs(freshLiveGroups)
             && bandIDs(lockedUpcomingGroups) == bandIDs(freshUpcomingGroups)
             && bandIDs(lockedJustHappenedGroups) == bandIDs(freshJustHappenedGroups)
+            && Set(lockedPinnedItems.map(\.id)) == Set(freshPinnedItems.map(\.id))
 
         if sameBandMembership {
             reconcileLockedBandsInPlace(
@@ -663,12 +690,22 @@ nonisolated struct SportsTabSessionStability14338 {
                 justHappenedGroups: freshJustHappenedGroups
             )
             reconcileLockedShelfInPlace(freshShelfCards)
+            reconcileLockedPinnedItemsInPlace(freshPinnedItems)
+            if !siblingsPending {
+                lockedIsShortList = freshIsShortList
+                lockedServerGamesTotal = freshServerGamesTotal
+                lockedShowShortListNotice = freshShowShortListNotice
+            }
             return
         }
 
         lockedLiveGroups = freshLiveGroups
         lockedUpcomingGroups = freshUpcomingGroups
         lockedJustHappenedGroups = freshJustHappenedGroups
+        lockedPinnedItems = freshPinnedItems
+        lockedIsShortList = freshIsShortList
+        lockedServerGamesTotal = freshServerGamesTotal
+        lockedShowShortListNotice = freshShowShortListNotice
 
         let resolvedNew = SportsLeagueVisibility14338.resolvedOpenState(
             allGroupsAcrossBands: allFreshGroups,
@@ -748,6 +785,15 @@ nonisolated struct SportsTabSessionStability14338 {
         lockedShelfCards = lockedShelfCards.map { freshByID[$0.id] ?? $0 }
     }
 
+    private mutating func reconcileLockedPinnedItemsInPlace(_ freshPinnedItems: [FeedItem]) {
+        guard !lockedPinnedItems.isEmpty, !freshPinnedItems.isEmpty else { return }
+        let freshByID = Dictionary(
+            freshPinnedItems.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        lockedPinnedItems = lockedPinnedItems.map { freshByID[$0.id] ?? $0 }
+    }
+
     mutating func resetForExplicitReload(preserveCategories: Bool = false) {
         hasLockedSession = false
         hasLockedBands = false
@@ -755,6 +801,10 @@ nonisolated struct SportsTabSessionStability14338 {
         lockedLiveGroups = []
         lockedUpcomingGroups = []
         lockedJustHappenedGroups = []
+        lockedPinnedItems = []
+        lockedIsShortList = false
+        lockedServerGamesTotal = nil
+        lockedShowShortListNotice = false
         hasLockedShelf = false
         lockedShelfCards = []
         lockedShelfLeads = false

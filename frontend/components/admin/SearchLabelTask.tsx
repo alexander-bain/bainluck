@@ -93,7 +93,7 @@ export default function SearchLabelTask({ batchId, item, saving, post, submit, w
             </button>
           )}
           <button type="button" className={buttonStyle} disabled={saving} onClick={() => void decide("nothing")}>
-            Nothing fits
+            I expected no results
           </button>
           <button type="button" className={buttonStyle} disabled={saving} onClick={() => void decide("miss")}>
             {preview.first_title ? "I expected another result" : "I expected a result"}

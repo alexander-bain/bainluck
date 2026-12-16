@@ -718,6 +718,109 @@ final class ProjectedFinalPendingDash815ATests: XCTestCase {
         XCTAssertTrue(pageOCR.contains("usually the day before."), pageOCR)
     }
 
+    /// Checker #15829 Call 386 follow-up:
+    /// 1) A game with status `"suspended"` and a future start time shows neither the Proj. dash nor the waiting sentence.
+    /// 2) A college game with an empty `betting: {}` entry (no numeric probability and `betting_book_count: 0`) shows neither.
+    func testCall386FutureSuspendedAndEmptyBettingObjectShowNeitherDashNorNotice() throws {
+        // Case 1: Suspended game with future start time
+        let suspendedFutureJSON = projectedGameJSON(
+            id: 98153861,
+            sport: "basketball_nba",
+            sportName: "NBA",
+            commenceTime: "2026-11-15T19:00:00Z",
+            status: "suspended"
+        )
+        let suspendedFeed = try decodeSnake(FeedEventData.self, suspendedFutureJSON)
+        let suspendedDetail = try decodeSnake(EventDetail.self, suspendedFutureJSON)
+        let suspendedCard = DiscoverSingleGameCard190C.build(event: suspendedFeed, prematch: nil, now: fixedNow)
+        XCTAssertNil(suspendedCard.headers.pregame, "Future suspended game must not show Proj. column")
+        XCTAssertNil(suspendedCard.rows.first(where: { $0.kind == .away })?.pregameText)
+        let suspendedHeadline = EventSportHeadlines12472.resolve(
+            event: suspendedDetail,
+            awayFullName: suspendedDetail.awayTeam,
+            homeFullName: suspendedDetail.homeTeam,
+            liveStatusText: nil,
+            hasScore: false,
+            numberStreams: false,
+            now: fixedNow
+        )
+        XCTAssertNil(suspendedHeadline.projectedFinalUnavailableNotice, "Future suspended game must not show waiting sentence")
+        XCTAssertFalse(
+            ScheduledCardProjectedFinal12616.isPendingBeforeKickoff(
+                status: suspendedFeed.status,
+                commenceTime: suspendedFeed.commenceTime?.asDate,
+                sportKey: suspendedFeed.sport,
+                odds: suspendedFeed.currentOdds,
+                winProbabilitySources: suspendedFeed.winProbabilitySources,
+                hasAdmittedProjection: false,
+                now: fixedNow
+            )
+        )
+
+        // Case 2: College game with empty betting: {} object and no positive book count
+        let emptyBettingJSON = projectedGameJSON(
+            id: 98153862,
+            sport: "basketball_ncaab",
+            sportName: "Men's College Basketball",
+            commenceTime: "2026-11-15T19:00:00Z",
+            status: "scheduled",
+            winProbabilitySourcesJSON: #"{"betting":{},"kalshi":{"value":0.54,"display_name":"Kalshi"},"betting_book_count":{"value":0,"display_name":"betting_book_count"}}"#
+        )
+        let emptyBettingFeed = try decodeSnake(FeedEventData.self, emptyBettingJSON)
+        let emptyBettingDetail = try decodeSnake(EventDetail.self, emptyBettingJSON)
+        let emptyBettingCard = DiscoverSingleGameCard190C.build(event: emptyBettingFeed, prematch: nil, now: fixedNow)
+        XCTAssertNil(emptyBettingCard.headers.pregame, "College game with empty betting: {} must not show Proj. column")
+        XCTAssertNil(emptyBettingCard.rows.first(where: { $0.kind == .away })?.pregameText)
+        let emptyBettingHeadline = EventSportHeadlines12472.resolve(
+            event: emptyBettingDetail,
+            awayFullName: emptyBettingDetail.awayTeam,
+            homeFullName: emptyBettingDetail.homeTeam,
+            liveStatusText: nil,
+            hasScore: false,
+            numberStreams: false,
+            now: fixedNow
+        )
+        XCTAssertNil(emptyBettingHeadline.projectedFinalUnavailableNotice, "College game with empty betting: {} must not show waiting sentence")
+
+        // Case 3: Future NFL game with empty or whitespace-only status treats non-empty/present non-"scheduled" string as not scheduled (matching web showsMissingPreGameProjDash).
+        for (offset, blankStatus) in ["", "   "].enumerated() {
+            let blankStatusJSON = projectedGameJSON(
+                id: 98153863 + offset,
+                sport: "basketball_nba",
+                sportName: "NBA",
+                commenceTime: "2026-11-15T19:00:00Z",
+                status: blankStatus,
+                winProbabilitySourcesJSON: #"{"betting":{"value":0.58,"display_name":"Betting"},"betting_book_count":{"value":2,"display_name":"betting_book_count"}}"#
+            )
+            let blankFeed = try decodeSnake(FeedEventData.self, blankStatusJSON)
+            let blankDetail = try decodeSnake(EventDetail.self, blankStatusJSON)
+            let blankCard = DiscoverSingleGameCard190C.build(event: blankFeed, prematch: nil, now: fixedNow)
+            XCTAssertNil(blankCard.headers.pregame, "Blank status '\(blankStatus)' must not show Proj. column")
+            XCTAssertNil(blankCard.rows.first(where: { $0.kind == .away })?.pregameText)
+            let blankHeadline = EventSportHeadlines12472.resolve(
+                event: blankDetail,
+                awayFullName: blankDetail.awayTeam,
+                homeFullName: blankDetail.homeTeam,
+                liveStatusText: nil,
+                hasScore: false,
+                numberStreams: false,
+                now: fixedNow
+            )
+            XCTAssertNil(blankHeadline.projectedFinalUnavailableNotice, "Blank status '\(blankStatus)' must not show waiting sentence")
+            XCTAssertFalse(
+                ScheduledCardProjectedFinal12616.isPendingBeforeKickoff(
+                    status: blankStatus,
+                    commenceTime: blankFeed.commenceTime?.asDate,
+                    sportKey: blankFeed.sport,
+                    odds: blankFeed.currentOdds,
+                    winProbabilitySources: blankFeed.winProbabilitySources,
+                    hasAdmittedProjection: false,
+                    now: fixedNow
+                )
+            )
+        }
+    }
+
     private func decodeSnake<T: Decodable>(_ type: T.Type, fromJSON json: String) throws -> T {
         try decodeSnake(type, json)
     }

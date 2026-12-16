@@ -36,21 +36,27 @@ RODEO_IN_PLAY_BATCH_TITLE = "Rodeo cards in play"
 RODEO_IN_PLAY_BATCH_SHORT_LABEL = "Rodeo in play"
 RODEO_IN_PLAY_USED_FOR = (
     "Your answers change what stays in Rodeo: Drop takes a card out of play, Dull and Fix "
-    "take a card out of play once Rodeo has enough cards without it, and Keep leaves it in. "
+    "take a card out of play once Rodeo has enough cards without it, and Great and Keep leave it in. "
     "Fix notes go to the card writer review."
 )
 RODEO_IN_PLAY_INTRO = (
     "Cards players can be dealt in Rodeo right now. Judge each card on its own: "
-    "Keep leaves it in play, Drop takes it out of play, and Fix or Dull takes it out of "
+    "Great and Keep leave it in play, Drop takes it out of play, and Fix or Dull takes it out of "
     "play once Rodeo has enough cards without it (Fix notes go to the card writer review)."
 )
 RODEO_IN_PLAY_INSTRUCTIONS: tuple[str, ...] = (
+    "Great: One of the best. A card you would show a friend; leaves it in play.",
     "Keep: Good as it is; leaves the card in play.",
     "Fix: Good subject, wrong words. Takes it out of play once Rodeo has enough cards without it; say what to change in the note for the card writer.",
     "Dull: Accurate, not fun or surprising enough to play; takes it out of play once Rodeo has enough cards without it.",
     "Drop: Wrong, broken, or not worth fixing; takes it out of play.",
 )
 RODEO_IN_PLAY_CHOICES: tuple[dict[str, str], ...] = (
+    {
+        "value": "great",
+        "label": "Great",
+        "hint": "One of the best. A card you would show a friend; leaves it in play.",
+    },
     {"value": "keep", "label": "Keep", "hint": "Good as it is; leaves it in play."},
     {
         "value": "fix",
@@ -151,7 +157,7 @@ def _item_from_served_rodeo_card(
         issue_context=f"rodeo_id={card_slug}",
         market_ids=[int(market_id)] if market_id is not None else (),
     )
-    item["prompt"] = "Keep, fix, dull, or drop this game card?"
+    item["prompt"] = "Great, keep, fix, dull, or drop this game card?"
     if item_lacks_card_words(item):
         return None
     return item
