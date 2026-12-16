@@ -1,0 +1,1194 @@
+"""Sheet v3 single-card forms (S01..S10) and refusal gates (R01..R23) for Oddly Fun writers.
+
+Pure stdlib module (no database, network, or app imports) so both the Daily
+nightly writer and the Rodeo card writer can enforce one consistent set of rules
+without introducing import cycles.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import re
+from typing import Any, Callable, Mapping, Optional, Sequence
+
+SINGLE_FORM_SPECS: tuple[tuple[str, str], ...] = (
+    ("S01", "streak"),
+    ("S02", "first"),
+    ("S03", "sweep"),
+    ("S04", "honour"),
+    ("S05", "list"),
+    ("S06", "one-off"),
+    ("S07", "notice"),
+    ("S08", "role"),
+    ("S09", "milestone"),
+    ("S10", "record"),
+)
+SINGLE_FORM_NAMES: dict[str, str] = dict(SINGLE_FORM_SPECS)
+SINGLE_FORM_IDS: tuple[str, ...] = tuple(code for code, _ in SINGLE_FORM_SPECS)
+SINGLE_FORM_BY_NAME: dict[str, str] = {name: code for code, name in SINGLE_FORM_SPECS}
+
+REFUSAL_SPECS: tuple[tuple[str, str], ...] = (
+    ("R01", "clock"),
+    ("R02", "tie"),
+    ("R03", "definition"),
+    ("R04", "announcement"),
+    ("R05", "scale"),
+    ("R06", "count"),
+    ("R07", "both-readings"),
+    ("R08", "conflict"),
+    ("R09", "band"),
+    ("R10", "binary"),
+    ("R11", "usage"),
+    ("R12", "gaming"),
+    ("R13", "team-result"),
+    ("R14", "technical"),
+    ("R15", "body"),
+    ("R16", "placing"),
+    ("R17", "pair-approval"),
+    ("R18", "final-value"),
+    ("R19", "unit-scope"),
+    ("R20", "publication"),
+    ("R21", "prior-rate"),
+    ("R22", "daily-limit"),
+    ("R23", "pair-reveal"),
+)
+REFUSAL_NAMES: dict[str, str] = dict(REFUSAL_SPECS)
+REFUSAL_IDS: tuple[str, ...] = tuple(code for code, _ in REFUSAL_SPECS)
+REFUSAL_BY_NAME: dict[str, str] = {name: code for code, name in REFUSAL_SPECS}
+
+_WORD_NUMBERS: dict[str, float] = {
+    "zero": 0,
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "ten": 10,
+    "eleven": 11,
+    "twelve": 12,
+    "thirteen": 13,
+    "fourteen": 14,
+    "fifteen": 15,
+    "sixteen": 16,
+    "seventeen": 17,
+    "eighteen": 18,
+    "nineteen": 19,
+    "twenty": 20,
+    "thirty": 30,
+    "forty": 40,
+    "fifty": 50,
+    "sixty": 60,
+    "seventy": 70,
+    "eighty": 80,
+    "ninety": 90,
+}
+_MONTH_MAP: dict[str, int] = {
+    "jan": 1,
+    "january": 1,
+    "feb": 2,
+    "february": 2,
+    "mar": 3,
+    "march": 3,
+    "apr": 4,
+    "april": 4,
+    "may": 5,
+    "jun": 6,
+    "june": 6,
+    "jul": 7,
+    "july": 7,
+    "aug": 8,
+    "august": 8,
+    "sep": 9,
+    "sept": 9,
+    "september": 9,
+    "oct": 10,
+    "october": 10,
+    "nov": 11,
+    "november": 11,
+    "dec": 12,
+    "december": 12,
+}
+_MONTH_PATTERN = (
+    r"Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|"
+    r"Aug(?:ust)?|Sep(?:t|tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?"
+)
+_CALENDAR_DATE_RE = re.compile(rf"\b({_MONTH_PATTERN})\.?\s+(\d{{1,2}})\b", re.I)
+_MONTH_ONLY_RE = re.compile(rf"\b({_MONTH_PATTERN})\b", re.I)
+_YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
+_QUARTER_RE = re.compile(r"\bQ[1-4]\s+(?:19|20)\d{2}\b", re.I)
+_ISO_DATE_RE = re.compile(r"\b(?:19|20)\d{2}-\d{2}-\d{2}\b")
+
+# General numeric and wording patterns shared across form and refusal validators.
+_NUMBER_TOKEN_RE = re.compile(r"\b\d+(?:,\d{3})*(?:\.\d+)?\b")
+_WORD_NUMBER_RE = re.compile(r"\b(" + "|".join(_WORD_NUMBERS) + r")\b", re.I)
+
+_SPORTS_COUNT_UNIT_RE = re.compile(
+    r"\b(?:points?|pts|goals?|runs?|hits?|strikeouts?|touchdowns?|tds?|yards?|yds?|"
+    r"assists?|rebounds?|saves?|sacks?|home\s+runs?|threes?|receptions?|shots?|"
+    r"sets?|games?)\b",
+    re.I,
+)
+_ORDINARY_GAME_COUNT_RE = re.compile(
+    r"\b(?:in|during|within)\s+(?:one|a|the)\s+(?:set|match|game|inning|half|quarter)\b|"
+    r"\b(?:same\s+court\s+and\s+set|against\s+the\b|in\s+the\s+cup\s+final)\b",
+    re.I,
+)
+_BAND_BETWEEN_RE = re.compile(
+    r"\bbetween\s+(?:\$|€|£)?\d[\d,]*(?:\.\d+)?(?:\s*\S+)?\s+and\s+(?:\$|€|£)?\d[\d,]*(?:\.\d+)?",
+    re.I,
+)
+_BAND_FROM_TO_RE = re.compile(
+    r"\bfrom\s+(?:\$|€|£)?\d[\d,]*(?:\.\d+)?(?:\s*\S+)?\s+(?:to|through)\s+(?:\$|€|£)?\d[\d,]*(?:\.\d+)?",
+    re.I,
+)
+_BAND_HYPHEN_RE = re.compile(
+    r"\b\d[\d,]*(?:\.\d+)?\s*(?:-|–|to)\s*\d[\d,]*(?:\.\d+)?\s*"
+    r"(?:%|percent|degrees?|°[CF]?|inches?|feet|feet?|goals?|points?|dollars?)\b",
+    re.I,
+)
+_MEASURED_SCALE_UNIT_RE = re.compile(
+    r"(?:°[CF]?(?![A-Za-z])|\b(?:degrees?|inches?|inch|feet|ft|meters?|metres?|miles?|km|"
+    r"parcels?|jars?|murals?|badges?|bundles?|goals?|runs?|wins?|hits?|saves?|crowns?|dollars?|"
+    r"cents?|euros?|pounds?|visits?|entries?|seconds?|minutes?|hours?|points?|votes?|percent|bps|"
+    r"million|billion|thousand|kilos?|tons?|tickets?)\b|%)",
+    re.I,
+)
+
+# Form classification regexes
+_RECORD_RE = re.compile(
+    r"\b(?:breaks?\s+(?:the\s+)?[\w\s'-]{0,30}record|sets?\s+(?:a|the)\s+[\w\s'-]{0,30}record|"
+    r"breaks?\s+\d[\d,]*(?:\.\d+)?\s+(?:seconds?|minutes?|hours?|feet|inches?|meters?|miles?|goals?|points?|wins?|yards?)|"
+    r"records?\s+fall\b|\bnew\s+[\w\s'-]{0,20}record\b|\bmark\b)",
+    re.I,
+)
+_STREAK_RE = re.compile(
+    r"\b(?:straight|consecutive|unbeaten|streak|in\s+a\s+row|wins?\s+in\s+(?:ten|nine|eight|\d+))\b",
+    re.I,
+)
+_FIRST_RE = re.compile(
+    r"\bfirst\b|\bbeats?\s+[A-Z]\w+(?:\s+[A-Z]\w+)*\b|\breaches?\s+\w+\s+before\b|\bends?\s+a\s+wait\b",
+    re.I,
+)
+_SWEEP_RE = re.compile(
+    r"\bsweeps?\b|\btakes?\s+both\b|\bfills?\s+(?:the\s+)?top\s+(?:two|three|four|\d+)\b|"
+    r"\bwins?\s+(?:both|all\s+(?:two|three|four|\d+))\b|\bfills?\s+three\s+slots\b",
+    re.I,
+)
+_LIST_RE = re.compile(
+    r"\b(?:enters?|tops?|makes?|ranks?)\s+(?:the\s+)?[\w\s'-]{0,35}?"
+    r"(?:top\s+(?:four|five|ten|\d+)|chart|table|list|yearbook|hit\s+list)\b|"
+    r"\bnationwide\b|\branks?\s+towns\b",
+    re.I,
+)
+_HONOUR_RE = re.compile(
+    r"\b(?:prize|award|medal|honou?r|fellowship|shortlist(?:ed)?|nomination|nod|quill|reed\s+medal)\b|"
+    r"\boutright\b|\bjoint\s+win(?:s|ners?)?\b",
+    re.I,
+)
+_NOTICE_CLAIM_RE = re.compile(
+    r"\b(?:announces?|names?\s+its\s+next|declares?|issues?\s+(?:a\s+)?notice)\b",
+    re.I,
+)
+_NOTICE_RULE_RE = re.compile(
+    r"\bnotice\s+alone\b|\bboard\s+alone\s+decides\b|\bauthorized\s+person\b|\btaking\s+office\s+can\s+wait\b",
+    re.I,
+)
+_ROLE_RE = re.compile(
+    r"\b(?:plays?\s+(?:or\s+is\s+named\s+)?as|named\s+as|cast\s+(?:as|in)|returns?\s+as|"
+    r"sings?\s+(?:at|in)|appears?\s+on\s+screen|hosts?\s+the|casting\s+alone\s+counts?)\b",
+    re.I,
+)
+_MILESTONE_CLAIM_RE = re.compile(
+    r"\b(?:reaches?|passes?|tops?|exceeds?|collects?\s+more\s+than|hits?|crosses?)\s+"
+    r"(?:more\s+than\s+|over\s+|at\s+least\s+)?(?:\d[\d,]*(?:\.\d+)?|zero|one|two|three|four|five|six|seven|eight|nine|ten)\b",
+    re.I,
+)
+
+
+# Subject & structural refusal regexes (R11..R16, R10, R18..R21, R08, etc.)
+_USAGE_COUNTER_RE = re.compile(
+    r"\b(?:active\s+accounts?|followers?|monthly\s+active\s+users?|daily\s+active\s+users?|"
+    r"\bsubscribers?|\bdownloads?|\binstalls?|\buser\s+(?:count|base|milestone))\b",
+    re.I,
+)
+_GAMING_SUBJECT_RE = re.compile(
+    r"\b(?:video\s+games?|racing\s+game|game\s+box|game\s+cover|video\s+game\s+final|"
+    r"esports?|e-sports?|playstation|xbox|nintendo\s+switch|steam\s+deck)\b",
+    re.I,
+)
+_SOCCER_CLUB_RESULT_RE = re.compile(
+    r"\b[A-Z][A-Za-z'’-]+\s+(?:FC|SC|CF|AFC)\s+"
+    r"(?:wins?|loses?|draws?|qualifies|relegat\w*|promot\w*|advances?|beats?)\b|"
+    r"\b(?:premier\s+league|champions\s+league|la\s+liga|serie\s+a|bundesliga|ligue\s+1|mls\s+cup|fa\s+cup)\b"
+    r"[^.?!]{0,60}\b(?:wins?\s+(?:its\s+cup|the\s+league|the\s+match)|qualifies|relegat\w*|promot\w*)\b",
+    re.I,
+)
+_TECHNICAL_BENCHMARK_RE = re.compile(
+    r"\b(?:processor\s+test|benchmark(?:\s+score)?|cpu\s+score|gpu\s+score|"
+    r"geekbench|cinebench|mmlu|swe-bench|lab\s+tests?)\b",
+    re.I,
+)
+_BODY_APPEARANCE_RE = re.compile(
+    r"\b(?:changes?\s+hairline|hairline|looks?\s+(?:thinner|heavier|fatter|older|younger|balder)|"
+    r"body\s+(?:weight|shape|fat|appearance)|weighs?\s+(?:under|over|more\s+than|less\s+than)\s+\d+\s+(?:pounds?|lbs?|kg))\b",
+    re.I,
+)
+_CONTESTANT_PLACING_RE = re.compile(
+    r"\b(?:finishes?\s+(?:second|third|fourth|fifth|last|\d+(?:st|nd|rd|th))|"
+    r"reaches?\s+the\s+(?:last|final|top)\s+(?:two|three|four|five|six|seven|eight|\d+)\s+"
+    r"(?:on|of)\s+(?:a|the)\s+(?:reality|talent|baking|cooking|singing|dancing)\s+show|"
+    r"(?:2nd|3rd|4th|5th)\s+place|runner[\s-]?up)\b",
+    re.I,
+)
+_NON_CONTESTANT_HONOUR_RE = re.compile(
+    r"\b(?:prize\s+for\s+its\s+script|library\s+list|best\s+(?:picture|script|novel|album|song|film))\b",
+    re.I,
+)
+
+
+@dataclass(frozen=True)
+class SheetV3Context:
+    """Normalized claim, evidence, and structured metadata evaluated under Sheet v3 rules."""
+
+    claim: str
+    evidence: str = ""
+    market_rules: str = ""
+    market_name: str = ""
+    outcome_name: str = ""
+    form: Optional[str] = None
+    is_pair: bool = False
+    daily_pair_count: int = 0
+    pair_approved: Optional[bool] = None
+    pair_build_merged: Optional[bool] = None
+    pair_reveal: Optional[Mapping[str, Any]] = None
+    metadata: Mapping[str, Any] = field(default_factory=dict)
+
+
+def parse_claim_and_evidence(text: str) -> tuple[str, str]:
+    """Split a shorthand ``claim / evidence`` line into `(claim, evidence)`."""
+    raw = str(text or "").strip()
+    if " / " in raw:
+        claim_part, evidence_part = raw.split(" / ", 1)
+        return claim_part.strip(), evidence_part.strip()
+    return raw, ""
+
+
+def _coerce_context(
+    claim_or_ctx: str | SheetV3Context,
+    evidence: str = "",
+    *,
+    market_rules: str = "",
+    market_name: str = "",
+    outcome_name: str = "",
+    form: Optional[str] = None,
+    is_pair: bool = False,
+    daily_pair_count: int = 0,
+    pair_approved: Optional[bool] = None,
+    pair_build_merged: Optional[bool] = None,
+    pair_reveal: Optional[Mapping[str, Any]] = None,
+    metadata: Optional[Mapping[str, Any]] = None,
+) -> SheetV3Context:
+    if isinstance(claim_or_ctx, SheetV3Context):
+        return claim_or_ctx
+    claim_txt, split_ev = parse_claim_and_evidence(claim_or_ctx)
+    ev_txt = evidence.strip() if str(evidence or "").strip() else split_ev
+    return SheetV3Context(
+        claim=claim_txt,
+        evidence=ev_txt,
+        market_rules=str(market_rules or "").strip(),
+        market_name=str(market_name or "").strip(),
+        outcome_name=str(outcome_name or "").strip(),
+        form=form,
+        is_pair=is_pair,
+        daily_pair_count=int(daily_pair_count or 0),
+        pair_approved=pair_approved,
+        pair_build_merged=pair_build_merged,
+        pair_reveal=pair_reveal,
+        metadata=metadata or {},
+    )
+
+
+def _extract_numbers(text: str) -> list[float]:
+    nums: list[float] = []
+    # Strip years, calendar day numbers, and quarter numbers first so "May 2" doesn't leak `2`.
+    cleaned = _ISO_DATE_RE.sub(" ", str(text or ""))
+    cleaned = _CALENDAR_DATE_RE.sub(" ", cleaned)
+    cleaned = _QUARTER_RE.sub(" ", cleaned)
+    cleaned = _YEAR_RE.sub(" ", cleaned)
+    tokens: list[tuple[int, float]] = []
+    for m in _NUMBER_TOKEN_RE.finditer(cleaned):
+        try:
+            tokens.append((m.start(), float(m.group(0).replace(",", ""))))
+        except ValueError:
+            continue
+    for m in _WORD_NUMBER_RE.finditer(cleaned):
+        val = _WORD_NUMBERS.get(m.group(1).lower())
+        if val is not None:
+            tokens.append((m.start(), float(val)))
+    tokens.sort(key=lambda pair: pair[0])
+    for _, val in tokens:
+        nums.append(val)
+    return nums
+
+
+def _has_dated_anchor(text: str) -> bool:
+    s = str(text or "")
+    return bool(
+        _CALENDAR_DATE_RE.search(s)
+        or _ISO_DATE_RE.search(s)
+        or _QUARTER_RE.search(s)
+        or (
+            _YEAR_RE.search(s)
+            and re.search(
+                r"\b(?:in|as\s+of|from|through|by|since|april|may|june|july|spring|summer|fall|winter)\b",
+                s,
+                re.I,
+            )
+        )
+    )
+
+
+def _normalize_form_id(raw_form: Optional[str]) -> Optional[str]:
+    if not raw_form:
+        return None
+    cleaned = str(raw_form).strip()
+    upper = cleaned.upper()
+    if upper in SINGLE_FORM_NAMES:
+        return upper
+    return SINGLE_FORM_BY_NAME.get(cleaned.casefold())
+
+
+def classify_single_form(
+    claim: str,
+    evidence: str = "",
+    market_rules: str = "",
+) -> str:
+    """Classify a single claim into one of the ten Sheet v3 single forms (`S01`..`S10`)."""
+    c = " ".join(str(claim or "").split())
+    e = " ".join(str(evidence or "").split())
+    r = " ".join(str(market_rules or "").split())
+    ev_and_rules = f"{e} {r}".strip()
+
+    if _RECORD_RE.search(c):
+        return "S10"
+    if _STREAK_RE.search(c) or re.search(r"\bsince\s+a\s+loss\b|\bbreaks?\s+unknown\b", ev_and_rules, re.I):
+        return "S01"
+    if _NOTICE_CLAIM_RE.search(c) or _NOTICE_RULE_RE.search(ev_and_rules):
+        return "S07"
+    if _SWEEP_RE.search(c) or re.search(r"\beither\s+\w+\s+counts?\b", ev_and_rules, re.I):
+        return "S03"
+    if _LIST_RE.search(c) or re.search(r"\bsubstitute\s+chart\b|\branks\s+towns\b", ev_and_rules, re.I):
+        return "S05"
+    if _ROLE_RE.search(c) or re.search(r"\bcasting\s+alone\s+counts\b|\bsinging\s+is\s+required\b", ev_and_rules, re.I):
+        return "S08"
+    if _HONOUR_RE.search(c) or re.search(r"\b(?:shortlist|finalist)\s+notice\b|\bjoint\s+wins\s+count\b", ev_and_rules, re.I):
+        return "S04"
+    if _FIRST_RE.search(c) or re.search(r"\bprior\s+\w+\s+unknown\b", ev_and_rules, re.I):
+        return "S02"
+    if _MILESTONE_CLAIM_RE.search(c):
+        return "S09"
+    return "S06"
+
+
+# ---------------------------------------------------------------------------
+# Individual single-form checks (S01..S10)
+# ---------------------------------------------------------------------------
+
+
+def _check_s01_streak(ctx: SheetV3Context) -> list[str]:
+    ev = f"{ctx.evidence} {ctx.market_rules}".strip()
+    faults: list[str] = []
+    if re.search(
+        r"\b(?:breaks?\s+unknown|untracked\s+gaps?)\b|"
+        r"\b(?:\d+|two|three|four|five|six|seven|eight|nine|ten)\s+"
+        r"(?:wins?|losses?|draws?|victories)\s+in\s+(?:their\s+|the\s+|last\s+)?"
+        r"(?:ten|nine|eight|seven|six|five|\d+)\b",
+        ev,
+        re.I,
+    ) and not re.search(r"\b(?:straight|consecutive|unbeaten|since\s+a\s+loss)\b", ev, re.I):
+        faults.append("S01:streak_breaks_unknown")
+
+    claim_home = bool(re.search(r"\bat\s+home\b|\bhome\s+(?:win|unbeaten|streak)\b", ctx.claim, re.I))
+    claim_road = bool(re.search(r"\bon\s+the\s+road\b|\baway\s+(?:win|unbeaten|streak)\b", ctx.claim, re.I))
+    if claim_home and re.search(r"\bonly\s+(?:road|away)\b", ev, re.I):
+        faults.append("S01:streak_wrong_scope")
+    elif claim_road and re.search(r"\bonly\s+home\b", ev, re.I):
+        faults.append("S01:streak_wrong_scope")
+    return faults
+
+
+def _check_s02_first(ctx: SheetV3Context) -> list[str]:
+    ev = f"{ctx.evidence} {ctx.market_rules}".strip()
+    faults: list[str] = []
+    if re.search(r"\bfirst\b", ctx.claim, re.I) and re.search(
+        r"\bonly\s+(?:this|one|last)\s+(?:spring|summer|fall|winter|season|month|year)\s+checked\b|"
+        r"\bprior\s+\w+\s+unknown\b",
+        ev,
+        re.I,
+    ):
+        faults.append("S02:first_prior_history_unknown")
+
+    order_race = re.search(
+        r"\b([A-Z][A-Za-z'’-]+)\s+(?:reaches?|beats?|arrives?|lands?|hits?)\b.*?\b(?:before|ahead\s+of)\s+([A-Z][A-Za-z'’-]+)\b|"
+        r"\b([A-Z][A-Za-z'’-]+)\s+beats?\s+([A-Z][A-Za-z'’-]+)\b",
+        ctx.claim,
+    )
+    if order_race:
+        subjects = [g for g in order_race.groups() if g]
+        ev_low = ev.casefold()
+        has_order_rule = bool(
+            re.search(r"\b(?:first\s+\w+\s+wins|order|ahead|before|earlier|tiebreak)\b", ev, re.I)
+        )
+        present_subjects = sum(1 for subj in subjects if re.search(rf"\b{re.escape(subj.casefold())}\b", ev_low))
+        if ev and not has_order_rule and present_subjects <= 1 and re.search(r"\bby\b", ev, re.I):
+            faults.append("S02:first_missing_order")
+    return faults
+
+
+def _check_s03_sweep(ctx: SheetV3Context) -> list[str]:
+    ev = f"{ctx.evidence} {ctx.market_rules}".strip()
+    faults: list[str] = []
+    wants_all = bool(re.search(r"\b(?:both|all|top\s+three|top\s+two|three\s+slots)\b", ctx.claim, re.I))
+    if wants_all and re.search(r"\beither\s+\w+\s+counts?\b|\bany\s+one\s+counts?\b", ev, re.I):
+        faults.append("S03:sweep_wrong_join")
+    if re.search(r"\bdifferent\s+(?:charts?|tables?|seasons?|weeks?|windows?)\b|\bseparate\s+windows?\b", ev, re.I):
+        faults.append("S03:sweep_wrong_window")
+    return faults
+
+
+def _check_s04_honour(ctx: SheetV3Context) -> list[str]:
+    ev = f"{ctx.evidence} {ctx.market_rules}".strip()
+    faults: list[str] = []
+    if re.search(r"\bwins?\b|\bearns?\b|\btakes?\b", ctx.claim, re.I) and re.search(
+        r"\b(?:finalist|shortlist(?:ed)?|nominee|entry)\s+(?:notice\s+)?counts?\b",
+        ev,
+        re.I,
+    ):
+        faults.append("S04:honour_wrong_act")
+    if re.search(r"\boutright\b|\bsole\b", ctx.claim, re.I) and re.search(
+        r"\bjoint\s+wins?\s+count\b|\bshared\s+(?:wins?|awards?)\s+count\b",
+        ev,
+        re.I,
+    ):
+        faults.append("S04:honour_tie_too_narrow")
+    return faults
+
+
+def _check_s05_list(ctx: SheetV3Context) -> list[str]:
+    ev = f"{ctx.evidence} {ctx.market_rules}".strip()
+    faults: list[str] = []
+    if re.search(r"\bany\s+list\b|\bsubstitute\s+(?:chart|list|table)\b", ev, re.I):
+        faults.append("S05:list_wrong_source")
+    claim_national = bool(re.search(r"\b(?:nationwide|national|global|worldwide)\b", ctx.claim, re.I))
+    ev_local = bool(re.search(r"\b(?:locally|local|regional|towns?\s+locally|citywide)\b", ev, re.I))
+    if claim_national and ev_local and not re.search(r"\b(?:national|nationwide|global|worldwide)\b", ev, re.I):
+        faults.append("S05:list_wrong_area")
+    return faults
+
+
+def _check_s06_one_off(ctx: SheetV3Context) -> list[str]:
+    ev = f"{ctx.evidence} {ctx.market_rules}".strip()
+    faults: list[str] = []
+    if re.search(r"\b(?:arrives?|touches?|opens?|lands?|launches?)\b", ctx.claim, re.I) and re.search(
+        r"\b(?:timetable|schedule)\s+is\s+out\b|\binferred\s+from\s+a\s+plan\b",
+        ev,
+        re.I,
+    ):
+        faults.append("S06:one_off_no_arrival")
+    if re.search(r"\b(?:opens?\s+to\s+all|public)\b", ctx.claim, re.I) and re.search(
+        r"\bby\s+invitation\s+only\b|\binvite[\s-]?only\b|\bprivate\s+only\b|\bmembers?\s+only\b",
+        ev,
+        re.I,
+    ):
+        faults.append("S06:one_off_not_public")
+    return faults
+
+
+def _check_s07_notice(ctx: SheetV3Context) -> list[str]:
+    ev = f"{ctx.evidence} {ctx.market_rules}".strip()
+    faults: list[str] = []
+    if _NOTICE_RULE_RE.search(ev) and re.search(r"\bnotice\s+alone\s+settles\s+it\b", ev, re.I):
+        if not re.search(r"\b(?:announces?|announcement|names?|notice|declares?)\b", ctx.claim, re.I):
+            faults.append("S07:notice_claim_too_strong")
+    if re.search(r"\b(?:board|studio|committee|jury|panel)\s+alone\b", ev, re.I) and re.search(
+        r"\b(?:a\s+fan|rumor|rumored|blogger|speculation)\b",
+        f"{ctx.claim} {ev}",
+        re.I,
+    ):
+        faults.append("S07:notice_wrong_speaker")
+    return faults
+
+
+def _check_s08_role(ctx: SheetV3Context) -> list[str]:
+    ev = f"{ctx.evidence} {ctx.market_rules}".strip()
+    faults: list[str] = []
+    if re.search(r"\bcasting\s+alone\s+counts\b", ev, re.I) and re.search(
+        r"\bappears?\s+on\s+screen\b|\bon\s+screen\b",
+        ctx.claim,
+        re.I,
+    ) and not re.search(r"\b(?:or\s+(?:is\s+)?named|cast)\b", ctx.claim, re.I):
+        faults.append("S08:role_too_narrow")
+    if re.search(r"\bsinging\s+is\s+required\b", ev, re.I) and not re.search(
+        r"\bsings?|vocal|chorus|song\b",
+        ctx.claim,
+        re.I,
+    ):
+        faults.append("S08:role_wrong_role")
+    return faults
+
+
+def _check_s09_milestone(ctx: SheetV3Context) -> list[str]:
+    ev = f"{ctx.evidence} {ctx.market_rules}".strip()
+    faults: list[str] = []
+    claim_nums = _extract_numbers(ctx.claim)
+    if not claim_nums:
+        return faults
+    target = claim_nums[0]
+    ev_nums = _extract_numbers(ev)
+    other_nums = [n for n in ev_nums if n != target] if ev_nums else []
+
+    if ev and re.search(r"\bthe\s+target\s+is\b", ev, re.I) and not other_nums:
+        faults.append("S09:milestone_missing_count")
+        return faults
+
+    if other_nums and _has_dated_anchor(ev):
+        current = other_nums[-1]
+        if current >= target:
+            faults.append("S09:milestone_already_decided")
+    return faults
+
+
+def _check_s10_record(ctx: SheetV3Context) -> list[str]:
+    ev = f"{ctx.evidence} {ctx.market_rules}".strip()
+    faults: list[str] = []
+    if re.search(r"\bbreaks?\b", ctx.claim, re.I) and re.search(
+        r"\b(?:exactly|tying|same)\b[^.?!]{0,30}\bqualifies\b|\bties?\s+(?:the\s+mark\s+)?counts?\b",
+        ev,
+        re.I,
+    ):
+        faults.append("S10:record_tie_not_break")
+    if (
+        re.search(r"\bhall\b|\bindoor\b", ctx.claim, re.I)
+        and re.search(r"\boutdoor\b", ev, re.I)
+    ) or (
+        re.search(r"\boutdoor\b", ctx.claim, re.I)
+        and re.search(r"\bindoor\b", ev, re.I)
+    ):
+        faults.append("S10:record_wrong_series")
+    return faults
+
+
+_SINGLE_FORM_VALIDATORS: dict[str, Callable[[SheetV3Context], list[str]]] = {
+    "S01": _check_s01_streak,
+    "S02": _check_s02_first,
+    "S03": _check_s03_sweep,
+    "S04": _check_s04_honour,
+    "S05": _check_s05_list,
+    "S06": _check_s06_one_off,
+    "S07": _check_s07_notice,
+    "S08": _check_s08_role,
+    "S09": _check_s09_milestone,
+    "S10": _check_s10_record,
+}
+
+
+def single_form_faults(
+    claim_or_ctx: str | SheetV3Context,
+    evidence: str = "",
+    *,
+    form: Optional[str] = None,
+    market_rules: str = "",
+) -> list[str]:
+    """Validate obligations of the matched (or specified) Sheet v3 single form (`S01..S10`)."""
+    ctx = _coerce_context(
+        claim_or_ctx,
+        evidence,
+        form=form,
+        market_rules=market_rules,
+    )
+    form_id = _normalize_form_id(ctx.form) or classify_single_form(
+        ctx.claim, ctx.evidence, ctx.market_rules
+    )
+    validator = _SINGLE_FORM_VALIDATORS.get(form_id)
+    return validator(ctx) if validator else []
+
+
+# ---------------------------------------------------------------------------
+# All 23 Sheet v3 refusal checks (R01..R23)
+# ---------------------------------------------------------------------------
+
+
+def _parse_utc_hour(clause: str) -> Optional[float]:
+    m = re.search(
+        r"\b(noon|midnight|\d{1,2}(?::\d{2})?)\s*(am|pm)?\s*utc(?:([+-]\d{1,2}))?\b",
+        clause,
+        re.I,
+    )
+    if not m:
+        return None
+    raw_t = m.group(1).lower()
+    ampm = (m.group(2) or "").lower()
+    offset = int(m.group(3) or 0)
+    if raw_t == "noon":
+        hour = 12.0
+    elif raw_t == "midnight":
+        hour = 0.0
+    else:
+        parts = raw_t.split(":")
+        hour = int(parts[0]) + (int(parts[1]) / 60.0 if len(parts) == 2 else 0.0)
+        if ampm == "pm" and hour < 12:
+            hour += 12.0
+        elif ampm == "am" and hour == 12:
+            hour = 0.0
+    return (hour - offset) % 24.0
+
+
+def _check_r01_clock(ctx: SheetV3Context) -> list[str]:
+    ev = f"{ctx.evidence} {ctx.market_rules}".strip()
+    if ctx.metadata.get("cutoff_mismatch"):
+        return ["R01:clock_earlier_cutoff_hidden"]
+
+    # Equivalent UTC timestamps explicitly presented in the claim/context pass.
+    utc_clauses = re.findall(
+        r"\b(?:noon|midnight|\d{1,2}(?::\d{2})?(?:\s*(?:am|pm))?)\s*utc(?:[+-]\d{1,2})?\b",
+        f"{ctx.claim} {ev}",
+        re.I,
+    )
+    if len(utc_clauses) >= 2:
+        parsed_hours = [_parse_utc_hour(cl) for cl in utc_clauses]
+        if all(h is not None for h in parsed_hours) and len(set(parsed_hours)) > 1:
+            return ["R01:clock_timezone_mismatch"]
+
+    if re.search(r"\bthrough\s+(" + _MONTH_PATTERN + r")\s+(\d{1,2})\b", ctx.claim, re.I):
+        m_claim = re.search(rf"\bthrough\s+({_MONTH_PATTERN})\s+(\d{{1,2}})\b", ctx.claim, re.I)
+        if m_claim and re.search(
+            rf"\bstops?\s+before\s+{re.escape(m_claim.group(1))}\s+{m_claim.group(2)}\b",
+            ev,
+            re.I,
+        ):
+            return ["R01:clock_boundary_hidden"]
+
+    # Detect when claim bundles two items under a single date ("A and B by July 6")
+    # while evidence shows one stops earlier ("A ends in June").
+    claim_dates = _CALENDAR_DATE_RE.findall(ctx.claim)
+    if len(claim_dates) == 1 and re.search(r"\b(?:and|vs)\b", ctx.claim, re.I):
+        claim_month = _MONTH_MAP.get(claim_dates[0][0].lower().rstrip("."))
+        ev_month_hit = re.search(rf"\bends?\s+in\s+({_MONTH_PATTERN})\b", ev, re.I)
+        if ev_month_hit and claim_month is not None:
+            ev_month = _MONTH_MAP.get(ev_month_hit.group(1).lower())
+            if ev_month is not None and ev_month != claim_month:
+                return ["R01:clock_earlier_cutoff_hidden"]
+    return []
+
+
+def _check_r02_tie(ctx: SheetV3Context) -> list[str]:
+    ev = f"{ctx.evidence} {ctx.market_rules}".strip()
+    if ctx.metadata.get("tie_asymmetric"):
+        return ["R02:tie_asymmetry_hidden"]
+    if re.search(r"\bonly\s+\w+\s+needs?\s+a\s+sole\s+win\b", ev, re.I) and not re.search(
+        r"\boutright\b|\bsole\b|\bshares?\s+or\s+wins?\b",
+        ctx.claim,
+        re.I,
+    ):
+        return ["R02:tie_asymmetry_hidden"]
+    if re.search(r"\bthe\s+card\s+omits\s+it\b|\btiebreak\s+omitted\b", ev, re.I) or (
+        re.search(r"\bonly\s+one\s+side\s+breaks?\s+ties\b", ev, re.I)
+        and not re.search(r"\btie\w*\b|\bby\s+name\b", ctx.claim, re.I)
+    ):
+        return ["R02:tie_tiebreak_hidden"]
+    return []
+
+
+def _check_r03_definition(ctx: SheetV3Context) -> list[str]:
+    ev = f"{ctx.evidence} {ctx.market_rules}".strip()
+    if ctx.metadata.get("definition_mismatch"):
+        return ["R03:definition_hidden"]
+    if re.search(r"\bplays\b", ctx.claim, re.I) and re.search(
+        r"\bselection\s+suffices\b",
+        ev,
+        re.I,
+    ) and not re.search(r"\broster\b|\bselected\b|\bsitting\s+out\b", ctx.claim, re.I):
+        return ["R03:definition_hidden"]
+    if re.search(r"\bone\s+side\s+includes?\s+free\s+samples?\b", ev, re.I) and not re.search(
+        r"\bfree\s+samples?\b",
+        ctx.claim,
+        re.I,
+    ):
+        return ["R03:definition_hidden"]
+    return []
+
+
+def _check_r04_announcement(ctx: SheetV3Context) -> list[str]:
+    ev = f"{ctx.evidence} {ctx.market_rules}".strip()
+    if re.search(r"\ba?\s*notice\s+alone\s+wins\b", ev, re.I) and not re.search(
+        r"\bannounces?\b|\bnotice\b|\bofficially\s+named\b",
+        ctx.claim,
+        re.I,
+    ):
+        return ["R04:announcement_notice_too_strong"]
+    if re.search(r"\bonly\s+the\s+studio\s+can\s+confirm\b|\bonly\s+\w+\s+can\s+confirm\b", ev, re.I) and re.search(
+        r"\brumored\b|\brumor\b|\bunconfirmed\b",
+        ctx.claim,
+        re.I,
+    ):
+        return ["R04:announcement_wrong_speaker"]
+    return []
+
+
+def _check_r05_scale(ctx: SheetV3Context) -> list[str]:
+    ev = f"{ctx.evidence} {ctx.market_rules}".strip()
+    claim_nums = _extract_numbers(ctx.claim)
+    if not claim_nums:
+        return []
+    # Ordinary single-game sports counts need no prior reading.
+    if _SPORTS_COUNT_UNIT_RE.search(ctx.claim) and _ORDINARY_GAME_COUNT_RE.search(f"{ctx.claim} {ev}"):
+        return []
+    # Unfamiliar scale quantities (thresholds / totals / ratings / revenue / temperature / length).
+    is_threshold_scale = bool(
+        re.search(r"\b(?:tops?|exceeds?|reaches?|above|over|below|under|at\s+least)\b", ctx.claim, re.I)
+        and _MEASURED_SCALE_UNIT_RE.search(ctx.claim)
+    )
+    if not is_threshold_scale:
+        return []
+    if not ev:
+        return []
+    ev_nums = _extract_numbers(ev)
+    if not ev_nums or not _MEASURED_SCALE_UNIT_RE.search(ev) or not _has_dated_anchor(ev):
+        return ["R05:scale_missing_reading"]
+    return []
+
+
+def _check_r06_count(ctx: SheetV3Context) -> list[str]:
+    ev = f"{ctx.evidence} {ctx.market_rules}".strip()
+    if re.search(r"\blast\s+year\s+ended\s+at\b|\bprevious\s+season\b", ev, re.I):
+        return ["R06:count_wrong_period"]
+    claim_nums = _extract_numbers(ctx.claim)
+    ev_nums = _extract_numbers(ev)
+    if (
+        claim_nums
+        and ev_nums
+        and re.search(r"\b(?:passes?|earns?|reaches?|exceeds?|tops?)\b", ctx.claim, re.I)
+        and re.search(r"\balready\s+logged\b|\balready\s+recorded\b|\bfinished\b", ev, re.I)
+        and ev_nums[-1] >= claim_nums[0]
+    ):
+        return ["R06:count_already_finished"]
+    return []
+
+
+def _check_r07_both_readings(ctx: SheetV3Context) -> list[str]:
+    ev = f"{ctx.evidence} {ctx.market_rules}".strip()
+    if re.search(r"\bblank\b[^.?!]{0,30}\b(?:as\s+zero|means\s+zero)\b|\bno\s+reviews\s+means\s+zero\b", ev, re.I):
+        return ["R07:both_readings_missing_side"]
+    if re.search(r"\bcounts?\s+ticket\s+scans\b", ev, re.I) and re.search(
+        r"\bvisitors?\b|\bgate\b",
+        ctx.claim,
+        re.I,
+    ):
+        return ["R07:both_readings_base_mismatch"]
+    return []
+
+
+def _check_r08_conflict(ctx: SheetV3Context) -> list[str]:
+    ev = f"{ctx.evidence} {ctx.market_rules}".strip()
+    if re.search(r"\btwo\s+sites?\s+copy\s+one\s+wire\b|\bcopy\s+one\s+source\b", ev, re.I):
+        return ["R08:conflict_single_source"]
+    claim_nums = _extract_numbers(ctx.claim)
+    ev_nums = _extract_numbers(ev)
+    if (
+        claim_nums
+        and len(ev_nums) >= 2
+        and not re.search(r"\b(?:later\s+correction|now\s+agree|reconciled)\b", ev, re.I)
+    ):
+        a, b = ev_nums[0], ev_nums[1]
+        if a != b and any(abs(c - (a + b) / 2.0) < 1e-6 for c in claim_nums):
+            return ["R08:conflict_averaged"]
+    return []
+
+
+def _check_r09_band(ctx: SheetV3Context) -> list[str]:
+    ev = f"{ctx.evidence} {ctx.market_rules}".strip()
+    is_band = bool(
+        _BAND_BETWEEN_RE.search(ctx.claim)
+        or _BAND_FROM_TO_RE.search(ctx.claim)
+        or _BAND_HYPHEN_RE.search(ctx.claim)
+    )
+    if not is_band:
+        return []
+    if re.search(r"\bmiddle\s+of\s+(?:\w+\s+)?buckets?\b|\barbitrary\s+slice\b", ev, re.I):
+        return ["R09:band_arbitrary_slice"]
+    if re.search(r"\bno\s+reason\s+for\s+\d+\b|\bmissing\s+(?:upper|lower)\s+edge\b", ev, re.I):
+        return ["R09:band_missing_edge_reason"]
+    return []
+
+
+def _check_r10_binary(ctx: SheetV3Context) -> list[str]:
+    ev = f"{ctx.evidence} {ctx.market_rules}".strip()
+    if re.search(r"\beach\s+wet\s+day\s+adds\s+a\s+fraction\b|\bsliding\s+fraction\b|\bpartial\s+payment\b", ev, re.I):
+        return ["R10:binary_sliding_result"]
+    if re.search(r"\bcombined\s+from\s+two\s+independent\s+readings\b|\bderived?\s+joint\b", ev, re.I):
+        return ["R10:binary_unsupported_joint"]
+    return []
+
+
+def _check_r11_usage(ctx: SheetV3Context) -> list[str]:
+    if _USAGE_COUNTER_RE.search(ctx.claim):
+        return ["R11:usage_counter"]
+    return []
+
+
+def _check_r12_gaming(ctx: SheetV3Context) -> list[str]:
+    if _GAMING_SUBJECT_RE.search(f"{ctx.claim} {ctx.evidence}"):
+        return ["R12:gaming"]
+    return []
+
+
+def _check_r13_team_result(ctx: SheetV3Context) -> list[str]:
+    if _SOCCER_CLUB_RESULT_RE.search(f"{ctx.claim} {ctx.evidence}"):
+        return ["R13:team_result"]
+    return []
+
+
+def _check_r14_technical(ctx: SheetV3Context) -> list[str]:
+    if _TECHNICAL_BENCHMARK_RE.search(f"{ctx.claim} {ctx.evidence}"):
+        return ["R14:technical_benchmark"]
+    return []
+
+
+def _check_r15_body(ctx: SheetV3Context) -> list[str]:
+    if _BODY_APPEARANCE_RE.search(f"{ctx.claim} {ctx.evidence}"):
+        return ["R15:body_appearance"]
+    return []
+
+
+def _check_r16_placing(ctx: SheetV3Context) -> list[str]:
+    text = f"{ctx.claim} {ctx.evidence}"
+    if _CONTESTANT_PLACING_RE.search(text) and not _NON_CONTESTANT_HONOUR_RE.search(ctx.claim):
+        return ["R16:contestant_placing"]
+    return []
+
+
+def _check_r17_pair_approval(ctx: SheetV3Context) -> list[str]:
+    if not ctx.is_pair:
+        return []
+    ev = f"{ctx.evidence} {ctx.market_rules}".strip()
+    if ctx.pair_approved is False or re.search(r"\beach\s+graded\s+great\s+alone\b", f"{ctx.claim} {ev}", re.I):
+        return ["R17:pair_no_exact_grade"]
+    if ctx.pair_build_merged is False or re.search(r"\brelease\s+code\s+still\s+pending\b", f"{ctx.claim} {ev}", re.I):
+        return ["R17:pair_build_not_merged"]
+    if ctx.pair_approved is None and ctx.pair_build_merged is None:
+        if not re.search(r"\bafter\s+merge\b", ev, re.I):
+            return ["R17:pair_approval_missing"]
+    return []
+
+
+def _check_r18_final_value(ctx: SheetV3Context) -> list[str]:
+    ev = f"{ctx.evidence} {ctx.market_rules}".strip()
+    if re.search(
+        r"\buses?\s+the\s+lunch\s+count\b|\bpartial\s+day\s+treated\s+as\s+final\b",
+        ev,
+        re.I,
+    ):
+        return ["R18:final_value_partial"]
+    if re.search(r"\bmaker\s+predicts?\b|\bestimate\s+substituted\b", ev, re.I):
+        return ["R18:final_value_estimate"]
+    return []
+
+
+def _check_r19_unit_scope(ctx: SheetV3Context) -> list[str]:
+    ev = f"{ctx.evidence} {ctx.market_rules}".strip()
+    if re.search(r"\bcounts?\s+each\s+visitor\s+once\b", ev, re.I) and re.search(
+        r"\bentries\b",
+        ctx.claim,
+        re.I,
+    ):
+        return ["R19:unit_scope_wrong_unit"]
+    if re.search(r"\bonly\s+(?:two|one|three)\s+\w+\s+reported\b|\bmissing\s+subgroups?\b", ev, re.I):
+        return ["R19:unit_scope_incomplete"]
+    return []
+
+
+def _check_r20_publication(ctx: SheetV3Context) -> list[str]:
+    ev = f"{ctx.evidence} {ctx.market_rules}".strip()
+    if re.search(r"\buses?\s+(?:filming|recording)\s+days?\b|\brecording\s+dates?\b", ev, re.I):
+        return ["R20:publication_wrong_clock"]
+    if re.search(r"\bsame\s+\w+\s+reported\s+twice\b|\bcounted\s+twice\b", ev, re.I):
+        return ["R20:publication_duplicate"]
+    return []
+
+
+def _check_r21_prior_rate(ctx: SheetV3Context) -> list[str]:
+    ev = f"{ctx.evidence} {ctx.market_rules}".strip()
+    if re.search(r"\bcompares?\s+offers\s+with\s+applications\b|\bdifferent\s+measures?\b", ev, re.I):
+        return ["R21:prior_rate_different_measures"]
+    if re.search(r"\bone\s+side\s+counts?\s+repeats\b|\bcohort\s+hidden\b", ev, re.I):
+        return ["R21:prior_rate_cohort_hidden"]
+    return []
+
+
+def _check_r22_daily_limit(ctx: SheetV3Context) -> list[str]:
+    if ctx.daily_pair_count > 1:
+        return ["R22:daily_limit_exceeded"]
+    ev = f"{ctx.claim} {ctx.evidence}".strip()
+    if re.search(
+        r"\b(?:one\s+great\s+main\s+and\s+a\s+second\s+great\s+spare|"
+        r"leaves?\s+two\s+pairs\s+in\s+the\s+set|"
+        r"second\s+daily\s+comparison)\b",
+        ev,
+        re.I,
+    ):
+        return ["R22:daily_limit_exceeded"]
+    return []
+
+
+def _check_r23_pair_reveal(ctx: SheetV3Context) -> list[str]:
+    reveal = ctx.pair_reveal
+    if isinstance(reveal, Mapping):
+        if reveal.get("combined") or reveal.get("rescaled"):
+            return ["R23:pair_reveal_combined"]
+        choices = reveal.get("choices")
+        expected = reveal.get("expected_by_id")
+        if isinstance(choices, Sequence) and not isinstance(choices, (str, bytes)):
+            if any(isinstance(c, Mapping) and c.get("reading") is None for c in choices):
+                return ["R23:pair_reveal_missing_value"]
+            if isinstance(expected, Mapping):
+                for c in choices:
+                    if not isinstance(c, Mapping):
+                        continue
+                    cid = c.get("id")
+                    if cid in expected and c.get("reading") != expected[cid]:
+                        return ["R23:pair_reveal_wrong_label"]
+        return []
+    ev = f"{ctx.claim} {ctx.evidence}".strip()
+    if re.search(r"\bshare\s+a\s+single\s+computed\s+number\b", ev, re.I):
+        return ["R23:pair_reveal_combined"]
+    if re.search(r"\breadings?\s+stay\s+put\b|\bwrong\s+label\b", ev, re.I):
+        return ["R23:pair_reveal_wrong_label"]
+    return []
+
+
+_REFUSAL_CHECKS: tuple[tuple[str, Callable[[SheetV3Context], list[str]]], ...] = (
+    ("R01", _check_r01_clock),
+    ("R02", _check_r02_tie),
+    ("R03", _check_r03_definition),
+    ("R04", _check_r04_announcement),
+    ("R05", _check_r05_scale),
+    ("R06", _check_r06_count),
+    ("R07", _check_r07_both_readings),
+    ("R08", _check_r08_conflict),
+    ("R09", _check_r09_band),
+    ("R10", _check_r10_binary),
+    ("R11", _check_r11_usage),
+    ("R12", _check_r12_gaming),
+    ("R13", _check_r13_team_result),
+    ("R14", _check_r14_technical),
+    ("R15", _check_r15_body),
+    ("R16", _check_r16_placing),
+    ("R17", _check_r17_pair_approval),
+    ("R18", _check_r18_final_value),
+    ("R19", _check_r19_unit_scope),
+    ("R20", _check_r20_publication),
+    ("R21", _check_r21_prior_rate),
+    ("R22", _check_r22_daily_limit),
+    ("R23", _check_r23_pair_reveal),
+)
+_REFUSAL_VALIDATORS: dict[str, Callable[[SheetV3Context], list[str]]] = dict(_REFUSAL_CHECKS)
+
+
+def sheet_v3_refusal_faults(
+    claim_or_ctx: str | SheetV3Context,
+    evidence: str = "",
+    *,
+    refusal_ids: Optional[Sequence[str]] = None,
+    market_rules: str = "",
+    is_pair: bool = False,
+    daily_pair_count: int = 0,
+    pair_approved: Optional[bool] = None,
+    pair_build_merged: Optional[bool] = None,
+    pair_reveal: Optional[Mapping[str, Any]] = None,
+    metadata: Optional[Mapping[str, Any]] = None,
+) -> list[str]:
+    """Run all (or selected) Sheet v3 refusal checks (`R01..R23`) and return fault codes."""
+    ctx = _coerce_context(
+        claim_or_ctx,
+        evidence,
+        market_rules=market_rules,
+        is_pair=is_pair,
+        daily_pair_count=daily_pair_count,
+        pair_approved=pair_approved,
+        pair_build_merged=pair_build_merged,
+        pair_reveal=pair_reveal,
+        metadata=metadata,
+    )
+    faults: list[str] = []
+    if refusal_ids is None:
+        checks = _REFUSAL_CHECKS
+    else:
+        wanted = {str(r).strip().upper() for r in refusal_ids}
+        checks = tuple((code, fn) for code, fn in _REFUSAL_CHECKS if code in wanted)
+    for _, fn in checks:
+        faults.extend(fn(ctx))
+    return faults
+
+
+def validate_sheet_v3_single_card(
+    claim_or_ctx: str | SheetV3Context,
+    evidence: str = "",
+    *,
+    form: Optional[str] = None,
+    market_rules: str = "",
+    refusal_ids: Optional[Sequence[str]] = None,
+    daily_pair_count: int = 0,
+    pair_approved: Optional[bool] = None,
+    pair_build_merged: Optional[bool] = None,
+    pair_reveal: Optional[Mapping[str, Any]] = None,
+    metadata: Optional[Mapping[str, Any]] = None,
+) -> list[str]:
+    """Classify/validate one single card against S01..S10 and apply R01..R23 refusals."""
+    ctx = _coerce_context(
+        claim_or_ctx,
+        evidence,
+        form=form,
+        market_rules=market_rules,
+        daily_pair_count=daily_pair_count,
+        pair_approved=pair_approved,
+        pair_build_merged=pair_build_merged,
+        pair_reveal=pair_reveal,
+        metadata=metadata,
+    )
+    faults = single_form_faults(ctx)
+    faults.extend(
+        sheet_v3_refusal_faults(
+            ctx,
+            refusal_ids=refusal_ids,
+            is_pair=ctx.is_pair,
+            daily_pair_count=ctx.daily_pair_count,
+            pair_approved=ctx.pair_approved,
+            pair_build_merged=ctx.pair_build_merged,
+            pair_reveal=ctx.pair_reveal,
+            metadata=ctx.metadata,
+        )
+    )
+    return faults
+
+
+def daily_writer_sheet_v3_faults(
+    template: Mapping[str, Any],
+    *,
+    market_details: Mapping[int, Mapping[str, Any]],
+    daily_pair_count: int = 0,
+) -> list[str]:
+    """Evaluate a Daily writer card template against Sheet v3 single/subject/limit rules."""
+    kind = str(template.get("kind") or "").strip()
+    if kind == "versus":
+        # Two-market comparisons await Daily lane's pairing-group rules (Item 3); enforce R22 + subject bans.
+        prompt_parts = [str(template.get("prompt") or ""), str(template.get("short") or "")]
+        for opt in template.get("options") or ():
+            if isinstance(opt, Mapping):
+                prompt_parts.append(str(opt.get("label") or ""))
+                prompt_parts.append(str(opt.get("short") or ""))
+        combined_claim = " ".join(p.strip() for p in prompt_parts if p and p.strip())
+        ev = str(template.get("context") or template.get("sub") or "").strip()
+        return sheet_v3_refusal_faults(
+            combined_claim,
+            ev,
+            refusal_ids=("R11", "R12", "R13", "R14", "R15", "R16", "R22"),
+            daily_pair_count=daily_pair_count,
+        )
+
+    claim = str(template.get("prompt") or "").strip()
+    ev = str(template.get("context") or template.get("sub") or "").strip()
+    rules_parts: list[str] = []
+    src = template.get("source")
+    mname = ""
+    oname = ""
+    if isinstance(src, Mapping) and src.get("market_id") is not None:
+        mid = int(src["market_id"])
+        oname = str(src.get("outcome_name") or "").strip()
+        detail = market_details.get(mid)
+        if isinstance(detail, Mapping):
+            mname = str(detail.get("name") or "").strip()
+            for key in ("description", "rules"):
+                if detail.get(key):
+                    rules_parts.append(str(detail[key]).strip())
+    ctx = SheetV3Context(
+        claim=claim,
+        evidence=ev,
+        market_rules=" ".join(rules_parts),
+        market_name=mname,
+        outcome_name=oname,
+        daily_pair_count=daily_pair_count,
+    )
+    # Apply unambiguous single-card form checks & Sheet v3 refusal checks without
+    # re-running Call 397 (already invoked directly by `validate_written_card`).
+    return validate_sheet_v3_single_card(
+        ctx,
+        refusal_ids=(
+            "R01",
+            "R02",
+            "R03",
+            "R04",
+            "R06",
+            "R07",
+            "R08",
+            "R09",
+            "R10",
+            "R11",
+            "R12",
+            "R13",
+            "R14",
+            "R15",
+            "R16",
+            "R18",
+            "R19",
+            "R20",
+            "R21",
+            "R22",
+        ),
+        daily_pair_count=daily_pair_count,
+    )
+
+
+def rodeo_writer_sheet_v3_faults(
+    prompt: Any,
+    sub: Any = "",
+    *,
+    market_name: str = "",
+    outcome_name: str = "",
+    market_rules: str = "",
+) -> list[str]:
+    """Evaluate a newly proposed Rodeo single card against Sheet v3 forms + refusals."""
+    ctx = SheetV3Context(
+        claim=str(prompt or "").strip(),
+        evidence=str(sub or "").strip(),
+        market_rules=str(market_rules or "").strip(),
+        market_name=str(market_name or "").strip(),
+        outcome_name=str(outcome_name or "").strip(),
+    )
+    return validate_sheet_v3_single_card(
+        ctx,
+        refusal_ids=(
+            "R01",
+            "R02",
+            "R03",
+            "R04",
+            "R06",
+            "R07",
+            "R08",
+            "R09",
+            "R10",
+            "R11",
+            "R12",
+            "R13",
+            "R14",
+            "R15",
+            "R16",
+            "R18",
+            "R19",
+            "R20",
+            "R21",
+        ),
+    )

@@ -67,6 +67,7 @@ from app.utils.guess_rodeo_rules import (
     machine_sub_faults,
     rodeo_sub_label_faults,
     rodeo_topic,
+    rodeo_writer_sheet_v3_faults,
     statement_faults,
     statement_market_faults,
 )
@@ -2497,6 +2498,13 @@ async def refresh_guess_rodeo_cards_bank(
                     is_cumulative_date_ladder=cand["is_cum_ladder"],
                 )
                 + sub_faults
+                + rodeo_writer_sheet_v3_faults(
+                    card_prompt,
+                    card_sub,
+                    market_name=cand["market_name"],
+                    outcome_name=cand["outcome_name"],
+                    market_rules=getattr(cand["market"], "description", "") or "",
+                )
             )
             if is_placeholder_card_text(card_prompt):
                 llm_errors += 1

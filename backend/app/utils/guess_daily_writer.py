@@ -58,6 +58,7 @@ from app.utils.guess_daily import (
     versus_prompt_is_valid,
 )
 from app.utils.guess_rodeo_rules import has_context_lean_language
+from app.utils.guess_sheet_v3_rules import daily_writer_sheet_v3_faults
 
 logger = logging.getLogger(__name__)
 
@@ -2144,6 +2145,13 @@ def validate_written_card(
     )
     if exact_err:
         return _reject(exact_err)
+
+    sheet_v3_errs = daily_writer_sheet_v3_faults(
+        template,
+        market_details=market_details,
+    )
+    if sheet_v3_errs:
+        return _reject(sheet_v3_errs[0])
 
     live_reasons: list[str] = []
     template_with_id = (

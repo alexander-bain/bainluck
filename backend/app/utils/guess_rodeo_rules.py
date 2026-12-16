@@ -13,6 +13,8 @@ import math
 import re
 from typing import Any, Mapping, Optional, Sequence, TypeVar
 
+from app.utils.guess_sheet_v3_rules import rodeo_writer_sheet_v3_faults  # noqa: F401
+
 _T = TypeVar("_T")
 
 SPREAD_DEAL_BLOCK = 10
