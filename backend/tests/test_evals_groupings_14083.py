@@ -64,34 +64,34 @@ async def test_evals_groupings_counts_latest_per_grouping_and_totals_only(monkey
             1,
             "secret-slug-alpha",
             "kill",
-            datetime(2026, 12, 10, 10, 0, tzinfo=timezone.utc),
+            datetime(2024, 6, 10, 10, 0, tzinfo=timezone.utc),
             extra_meta={"why": "secret rationale alpha", "title": "Secret Alpha Title"},
         ),
         _make_judgment(
             2,
             "secret-slug-alpha",
             "keep",
-            datetime(2026, 12, 11, 10, 0, tzinfo=timezone.utc),
+            datetime(2024, 6, 11, 10, 0, tzinfo=timezone.utc),
             extra_meta={"why": "secret rationale alpha revised"},
         ),
         _make_judgment(
             3,
             "secret-slug-beta",
             "kill",
-            datetime(2026, 12, 12, 12, 30, tzinfo=timezone.utc),
+            datetime(2024, 6, 12, 12, 30, tzinfo=timezone.utc),
             via_market_name=True,
         ),
         _make_judgment(
             4,
             "secret-slug-gamma",
             "keep",
-            datetime(2026, 12, 13, 15, 45, tzinfo=timezone.utc),
+            datetime(2024, 6, 13, 15, 45, tzinfo=timezone.utc),
         ),
         _make_judgment(
             5,
             "secret-slug-delta",
             "unknown_label",
-            datetime(2026, 12, 14, 9, 0, tzinfo=timezone.utc),
+            datetime(2024, 6, 14, 9, 0, tzinfo=timezone.utc),
         ),
     ]
 
@@ -109,7 +109,7 @@ async def test_evals_groupings_counts_latest_per_grouping_and_totals_only(monkey
             "keep": 2,
             "kill": 1,
             "keep_rate": 2 / 3,
-            "as_of": "2026-12-13T15:45:00+00:00",
+            "as_of": "2024-06-13T15:45:00+00:00",
         }
 
         raw = json.dumps(body)
