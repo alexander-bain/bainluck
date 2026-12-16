@@ -362,3 +362,24 @@ async def test_searches_set_reopen_respects_12_card_window_after_1_or_2_answers(
         assert resumed_pos >= min_resumed_idx
     finally:
         app.dependency_overrides.pop(get_db, None)
+
+
+@pytest.mark.parametrize("shared_count", [20, 25, 30])
+def test_dense_shared_card_deck_never_produces_back_to_back_pair(shared_count: int) -> None:
+    """Reviewer ask (#16004): 200 searches with 20, 25, or 30 sharing one card never sit back-to-back."""
+    raw = [
+        {
+            "item_key": str(idx),
+            "cards": [
+                {"card_id": "future:shared-dense" if idx <= shared_count else f"future:uniq-{idx}"}
+            ],
+        }
+        for idx in range(1, 201)
+    ]
+    out = space_search_eval_items(raw, min_distance=13, keep_first_fixed=True)
+    assert len(out) == 200
+    assert {it["item_key"] for it in out} == {str(i) for i in range(1, 201)}
+    for i in range(len(out) - 1):
+        keys_a = {c["card_id"] for c in out[i]["cards"]}
+        keys_b = {c["card_id"] for c in out[i + 1]["cards"]}
+        assert not (keys_a & keys_b), f"back-to-back repeat at {i} and {i + 1}"

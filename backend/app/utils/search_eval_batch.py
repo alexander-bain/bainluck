@@ -1015,6 +1015,35 @@ def _count_close_repeats(
     return count
 
 
+def _repeat_score(
+    seq: Sequence[Mapping[str, Any]],
+    *,
+    min_distance: int,
+    initial_last_pos: Mapping[str, int] | None = None,
+) -> tuple[int, int, int, int]:
+    """Score ordering: fewer adjacent (gap=1) first, then lower under-min penalty, fewer close repeats, larger min gap."""
+    last_pos: dict[str, int] = dict(initial_last_pos or {})
+    adjacent = 0
+    penalty = 0
+    close = 0
+    min_gap = min_distance
+    saw_pair = False
+    for pos, it in enumerate(seq):
+        for k in _search_item_card_keys(it):
+            if k in last_pos:
+                gap = pos - last_pos[k]
+                saw_pair = True
+                if gap < min_gap:
+                    min_gap = gap
+                if gap <= 1:
+                    adjacent += 1
+                if gap < min_distance:
+                    close += 1
+                    penalty += min_distance - gap
+            last_pos[k] = pos
+    return (-adjacent, -penalty, -close, min_gap if saw_pair else min_distance)
+
+
 def _repair_close_repeats(
     seq: list[dict[str, Any]],
     *,
@@ -1022,22 +1051,28 @@ def _repair_close_repeats(
     min_index: int,
     initial_last_pos: Mapping[str, int] | None = None,
 ) -> list[dict[str, Any]]:
-    """Move an item from any pair closer than `min_distance` (including end & reopen) to widen the gap."""
+    """Move an item from any pair closer than `min_distance` (back-to-back pairs first) to widen the gap."""
     cur = list(seq)
     init_pos = dict(initial_last_pos or {})
     for _ in range(len(cur)):
         violation = _first_close_repeat(
             cur,
-            min_distance=min_distance,
+            min_distance=2,
             initial_last_pos=init_pos,
         )
         if violation is None:
+            violation = _first_close_repeat(
+                cur,
+                min_distance=min_distance,
+                initial_last_pos=init_pos,
+            )
+        if violation is None:
             break
         prev_idx, cur_idx, _ = violation
-        cur_gap = _min_shared_gap(cur, initial_last_pos=init_pos) or 0
-        cur_viols = _count_close_repeats(cur, min_distance=min_distance, initial_last_pos=init_pos)
+        cur_score = _repeat_score(cur, min_distance=min_distance, initial_last_pos=init_pos)
+        cur_adj = -cur_score[0]
         best_candidate: list[dict[str, Any]] | None = None
-        best_score: tuple[int, int] | None = None
+        best_score: tuple[int, int, int, int] | None = None
         move_indices = [idx for idx in (cur_idx, prev_idx) if idx is not None and idx >= min_index]
         for move_idx in move_indices:
             item = cur[move_idx]
@@ -1051,17 +1086,13 @@ def _repair_close_repeats(
                 if ins < len(rest) and (_search_item_card_keys(rest[ins]) & keys):
                     continue
                 cand = rest[:ins] + [item] + rest[ins:]
-                cand_gap = _min_shared_gap(cand, initial_last_pos=init_pos) or 0
-                if cand_gap < cur_gap:
+                cand_score = _repeat_score(cand, min_distance=min_distance, initial_last_pos=init_pos)
+                if -cand_score[0] > cur_adj:
                     continue
-                cand_viols = _count_close_repeats(
-                    cand, min_distance=min_distance, initial_last_pos=init_pos
-                )
-                if cand_viols >= cur_viols and cand_gap <= cur_gap:
+                if cand_score <= cur_score:
                     continue
-                score = (-cand_viols, cand_gap)
-                if best_score is None or score > best_score:
-                    best_score = score
+                if best_score is None or cand_score > best_score:
+                    best_score = cand_score
                     best_candidate = cand
         if best_candidate is None:
             break
