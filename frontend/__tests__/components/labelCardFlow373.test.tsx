@@ -87,7 +87,7 @@ describe("Call 371 items 3-4 & Call 373 items 1, 3: guide, 2x2 server choices, o
     expect(src).not.toContain("Saved in the separate helper pool (never mixed into owner gold).");
     expect(src).not.toContain("Nothing wrong with it, but not interesting.");
     expect(src).not.toContain("Wrong or broken. Not worth fixing.");
-    expect(src).toContain('CHOICE_KEY_HINTS = ["1", "2", "3", "4"]');
+    expect(src).toContain('CHOICE_KEY_HINTS = ["1", "2", "3", "4", "5"]');
     expect(src).toContain("grid grid-cols-2 gap-2");
   });
 
@@ -506,5 +506,180 @@ describe("Call 371 items 3-4 & Call 373 items 1, 3: guide, 2x2 server choices, o
       root2.unmount();
     });
     container2.remove();
+  });
+
+  test("Call 387 Rule 7 (#14562): renders five choices cleanly, accepts shortcut 5, and displays stored great as Great", async () => {
+    const jsonResponse = (data: unknown) =>
+      ({ ok: true, status: 200, json: async () => data }) as Response;
+    mockAuthState = {
+      secret: "tok-maya",
+      mode: "account",
+      email: "maya@example.com",
+      displayName: "Maya",
+      accessLevel: "labeler",
+      clearSecret: jest.fn(),
+    };
+    const submitted: Array<{ answer: string }> = [];
+    const fiveChoices = [
+      { value: "great", label: "Great", hint: "One of the best. A card you would show a friend." },
+      { value: "keep", label: "Keep", hint: "Good as it is." },
+      { value: "fix", label: "Fix", hint: "Needs a wording or detail fix." },
+      { value: "dull", label: "Dull", hint: "Nothing wrong with it, but not interesting." },
+      { value: "drop", label: "Drop", hint: "Wrong or broken. Not worth fixing." },
+    ];
+    localStorage.setItem(
+      "bainluck_unified_label_guide_seen",
+      JSON.stringify({ "label-rodeo-v1::maya": true }),
+    );
+
+    global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/admin/ranking/label/batches")) {
+        return jsonResponse({
+          grader: "Maya",
+          batches: [
+            {
+              batch_id: "label-rodeo-v1",
+              surface: "label_rodeo",
+              question_kind: "keep_fix_drop",
+              title: "Rodeo Card Quality",
+              short_label: "Rate today's deck",
+              intro: "Pick one of the five.",
+              example_count: 0,
+              total_items: 1,
+              completed_count: 0,
+            },
+          ],
+        });
+      }
+      if (url.includes("/api/admin/ranking/label/batch/label-rodeo-v1")) {
+        return jsonResponse({
+          batch_id: "label-rodeo-v1",
+          surface: "label_rodeo",
+          question_kind: "keep_fix_drop",
+          title: "Rodeo Card Quality",
+          short_label: "Rate today's deck",
+          intro: "Pick one of the five.",
+          instructions: [],
+          choices: fiveChoices,
+          examples: [],
+          total_items: 1,
+          already_completed: 0,
+          items: [
+            {
+              item_key: "rodeo:sample-1",
+              position: 1,
+              kind: "keep_fix_drop",
+              prompt: "Great, keep, fix, dull, or drop this card?",
+              prior_answer: "great",
+              card: {
+                title: "Owls win Spring Conference Championship",
+                headline: "Owls clinch conference crown",
+                category: "Basketball",
+                date_line: "As it looked Mar 1, 2025",
+                layout: "binary",
+                preview_rows: [
+                  { label: "Yes", percent: 64 },
+                  { label: "No", percent: 36 },
+                ],
+                outcomes: ["Yes", "No"],
+                what_to_check: ["Check whether players would want to guess on this card."],
+              },
+            },
+          ],
+        });
+      }
+      if (url.includes("/api/admin/ranking/label/answers")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { answer: string };
+        submitted.push({ answer: body.answer });
+        return jsonResponse({
+          status: "ok",
+          batch_id: "label-rodeo-v1",
+          surface: "label_rodeo",
+          item_key: "rodeo:sample-1",
+          position: 1,
+          answer: body.answer,
+          grader: "Maya",
+          expert: false,
+        });
+      }
+      if (url.includes("/api/admin/ranking/label/summary")) {
+        return jsonResponse({
+          batch_id: "label-rodeo-v1",
+          surface: "label_rodeo",
+          question_kind: "keep_fix_drop",
+          title: "Rodeo Card Quality",
+          total_items: 1,
+          grader: "Maya",
+          grader_expert: false,
+          grader_pool: "helper_separate",
+          done_count: 1,
+          peer_overlap_items: 0,
+          peer_matched_items: 0,
+          peer_agreement_rate: null,
+          other_labeler_count: 0,
+          check_performance: {
+            planted_seen: 0,
+            planted_caught: 0,
+            catch_rate: null,
+            known_clean_seen: 0,
+            false_alarms: 0,
+            false_alarm_rate: null,
+            known_total: 0,
+            known_exact_matches: 0,
+            known_accuracy: null,
+          },
+          helper_rows_kept_apart: true,
+          expert_labeler_count: 0,
+          helper_labeler_count: 1,
+        });
+      }
+      return jsonResponse({});
+    }) as jest.Mock;
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(React.createElement(UnifiedLabelPage));
+    });
+    await flushEffects();
+
+    const startBtn = Array.from(host.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Start cards"),
+    );
+    await act(async () => {
+      startBtn?.click();
+    });
+    await flushEffects();
+
+    const priorBadge = host.querySelector('[data-testid="label-prior-answer"]');
+    expect(priorBadge?.textContent).toContain("Saved answer:");
+    expect(priorBadge?.textContent).toContain("Great");
+
+    const grid = host.querySelector('[data-testid="label-choices-container"]');
+    expect(grid).not.toBeNull();
+    const choiceButtons = Array.from(grid!.querySelectorAll("button"));
+    expect(choiceButtons).toHaveLength(5);
+    expect(choiceButtons.map((b) => b.textContent)).toEqual([
+      expect.stringContaining("Great"),
+      expect.stringContaining("Keep"),
+      expect.stringContaining("Fix"),
+      expect.stringContaining("Dull"),
+      expect.stringContaining("Drop"),
+    ]);
+    expect(choiceButtons[4].className).toContain("col-span-2");
+
+    // Keyboard shortcut "5" triggers the 5th choice ("drop")
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "5" }));
+    });
+    await flushEffects();
+    expect(submitted).toEqual([{ answer: "drop" }]);
+
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
   });
 });

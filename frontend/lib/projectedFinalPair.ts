@@ -233,9 +233,26 @@ export function hasSportsbookPricingForMissingProj(
 }
 
 /**
+ * True only when the fixture carries a valid future start time (`startMs > nowMs`).
+ * Matches iOS `EventState.hasStarted(commenceTime:now:)`: a missing, empty, or
+ * unparseable start time, or `startMs <= nowMs`, counts as started so pending
+ * pregame placeholders ("—" / "No projected final yet...") never linger past start.
+ */
+export function isPregameBeforeStart(
+  commenceTime: string | null | undefined,
+  nowMs: number = Date.now(),
+): boolean {
+  if (!commenceTime) return false;
+  const startMs = Date.parse(commenceTime);
+  if (!Number.isFinite(startMs)) return false;
+  return startMs > nowMs;
+}
+
+/**
  * Call 386 (#15829) — narrows Ruling 815: A so the pregame missing-Proj. dash
- * and game-page sentence only appear when the sport projects a final AND either
- * a sportsbook prices the game (`betting` entry or `betting_book_count > 0`)
+ * and game-page sentence only appear when the fixture is still scheduled and
+ * has not reached its start time, the sport projects a final, AND either a
+ * sportsbook prices the game (`betting` entry or `betting_book_count > 0`)
  * or the league is in `SCHEDULED_FULL_MARKET_SPORTS`.
  */
 export function showsMissingPreGameProjDash(
@@ -243,8 +260,15 @@ export function showsMissingPreGameProjDash(
   opts?: {
     winProbabilitySources?: WinProbabilitySources;
     hasSportsbookPricing?: boolean;
+    commenceTime?: string | null;
+    status?: string | null;
+    nowMs?: number;
   },
 ): boolean {
+  if (opts?.status !== undefined && opts.status !== null) {
+    if (opts.status.trim().toLowerCase() !== "scheduled") return false;
+  }
+  if (!isPregameBeforeStart(opts?.commenceTime, opts?.nowMs)) return false;
   if (!projectsPreGameFinalScore(sportKey)) return false;
   const normalized = (sportKey ?? "").trim().toLowerCase();
   if (SCHEDULED_FULL_MARKET_SPORTS_CALL386.has(normalized)) return true;

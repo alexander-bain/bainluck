@@ -29,6 +29,11 @@ import {
   type ScoutMorningDeckResponse,
 } from "@/lib/ranking/scoutMorningDeck13102";
 import {
+  matchesGradingReviewerRow,
+  resolveGradingPostReviewer,
+  scopedDraftStorageKey,
+} from "@/lib/ranking/reviewerIdentity";
+import {
   filterUsableDeckItems,
   formatHeldBackNoWordsNotice,
   isPlaceholderCardText,
@@ -36,6 +41,7 @@ import {
 
 interface SavedScoutJudgmentRow {
   market_name?: string;
+  reviewer?: string | null;
   label?: string;
   notes?: string | null;
   created_at?: string;
@@ -78,7 +84,12 @@ export default function GradeScoutMorningDeckPage() {
 }
 
 function ScoutDeckSession() {
-  const { secret, clearSecret } = useAdminAuth();
+  const { secret, mode, email, accessLevel, clearSecret } = useAdminAuth();
+  const reviewerCtx = useMemo(
+    () => ({ mode, accessLevel, email }),
+    [mode, accessLevel, email],
+  );
+  const postReviewer = resolveGradingPostReviewer(reviewerCtx);
   const [paramsInfo, setParamsInfo] = useState<{
     deckDate: string | null;
     activeSurface: string;
@@ -134,8 +145,11 @@ function ScoutDeckSession() {
 
   const draftStorageKey = useMemo(() => {
     if (!deck || !paramsInfo) return null;
-    return `bainluck_385a_scout_${paramsInfo.activeSurface}_${deck.deck_date}`;
-  }, [deck, paramsInfo]);
+    return scopedDraftStorageKey(
+      `bainluck_385a_scout_${paramsInfo.activeSurface}_${deck.deck_date}`,
+      reviewerCtx,
+    );
+  }, [deck, paramsInfo, reviewerCtx]);
 
   useEffect(() => {
     if (!draftStorageKey) return;
@@ -164,6 +178,7 @@ function ScoutDeckSession() {
         if (cancelled) return;
         const restored: Record<string, ContainerGradeEntry> = {};
         for (const row of res.judgments || []) {
+          if (!matchesGradingReviewerRow(row.reviewer, reviewerCtx)) continue;
           const rowDate = row.label_metadata?.deck_date;
           if (rowDate && rowDate !== deck.deck_date) continue;
           const itemId = row.label_metadata?.item_id || row.market_name;
@@ -187,7 +202,7 @@ function ScoutDeckSession() {
     return () => {
       cancelled = true;
     };
-  }, [secret, deck, paramsInfo]);
+  }, [secret, deck, paramsInfo, reviewerCtx]);
 
   useEffect(() => {
     if (!draftStorageKey) return;
@@ -260,7 +275,7 @@ function ScoutDeckSession() {
           market_name: currentCard.item_id,
           label: grade,
           notes: trimmedNote || null,
-          reviewer: "admin",
+          ...(postReviewer ? { reviewer: postReviewer } : {}),
           category_at_review: currentCard.category,
           headline_at_review: currentCard.title,
           label_metadata: {
