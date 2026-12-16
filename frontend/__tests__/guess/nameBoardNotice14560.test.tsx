@@ -71,7 +71,7 @@ describe("#14560 start screen name-board-notice copy (613: A)", () => {
 
     const noticeEl = host.querySelector('[data-testid="name-board-notice"]');
     const notice = noticeEl?.textContent?.trim();
-    expect(notice).toBe("A nickname is fine. Add more names to pass one phone around.");
+    expect(notice).toBe("Your name and score show on today's board. Up to 12 characters. Add more names to pass one phone around.");
     expect(noticeEl?.className).toContain("text-text-primary");
     expect(noticeEl?.className).not.toContain("text-text-secondary");
     expect(notice).not.toContain("No name needed.");
@@ -112,7 +112,7 @@ describe("#14560 start screen name-board-notice copy (613: A)", () => {
       await flushUi();
 
       const notice = host.querySelector('[data-testid="name-board-notice"]')?.textContent?.trim() ?? "";
-      expect(notice).toBe("A nickname is fine. Add more names to take turns.");
+      expect(notice).toBe("Your name and score show on today's board. Up to 12 characters. Add more names to take turns.");
       expect(notice).not.toContain("No name needed.");
       expect(notice).not.toContain("Add one to be on");
     } finally {
@@ -131,6 +131,6 @@ describe("#14560 start screen name-board-notice copy (613: A)", () => {
     const label = host.querySelector('label[for="guess-name"]')?.textContent?.trim() ?? "";
     const notice = host.querySelector('[data-testid="name-board-notice"]')?.textContent?.trim() ?? "";
     expect(label).toBe("Your name on this group's board (optional)");
-    expect(notice).toBe("Finishing adds your score to this group's board. A nickname is fine. Add more names to pass one phone around.");
+    expect(notice).toBe("Finishing adds your score to this group's board. Your name and score show on today's board. Up to 12 characters. Add more names to pass one phone around.");
   });
 });

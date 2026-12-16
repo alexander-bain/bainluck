@@ -295,7 +295,8 @@ describe("Decision 613: A — Start without name, deferred consent banner, saved
     expect(shareEl.textContent).not.toContain("You set the bar. Send it.");
     expect(shareEl.textContent).not.toContain("Send it on.");
     expect(unnamedRenameEl.textContent).toContain(`You are on this group's board as ${autoNick}`);
-    expect(unnamedRenameEl.textContent).toContain("Today's public board assigns a separate name.");
+    expect(unnamedRenameEl.textContent).toContain("Your name and score show on today's board. Up to 12 characters.");
+    expect(unnamedRenameEl.textContent).not.toContain("assigns a separate name");
     expect(Boolean(winnerEl.compareDocumentPosition(shareEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
     expect(Boolean(shareEl.compareDocumentPosition(stepTableEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
     expect(Boolean(stepTableEl.compareDocumentPosition(unnamedRenameEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
