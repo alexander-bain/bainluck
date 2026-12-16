@@ -47,6 +47,28 @@ describe("Futures detail failed vs empty states (#15847)", () => {
     }
   });
 
+  it("drops synthetic absence wording returned on 429 or 500 and wraps long unspaced errors", () => {
+    for (const [status, detail] of [
+      [429, "Market not found"],
+      [500, "This market does not exist"],
+    ] as const) {
+      const view = resolveFuturesLoadError(true, apiError(status, detail));
+      expect(view.retryable).toBe(true);
+      expect(view.message).not.toMatch(/not found|does not exist/i);
+    }
+
+    const html = renderToStaticMarkup(
+      <ErrorMessage
+        title="Couldn't load this market"
+        message={"x".repeat(100)}
+        tone="error"
+        onRetry={() => {}}
+      />,
+    );
+    expect(html).toContain("min-w-0");
+    expect(html).toContain("overflow-wrap:anywhere");
+  });
+
   it("renders a single non-duplicate neutral not-found answer without retry on 404 or invalid id", () => {
     const missing = resolveFuturesLoadError(true, apiError(404, "Market not found"));
     expect(missing).toEqual({
