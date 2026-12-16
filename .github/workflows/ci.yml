@@ -4003,6 +4003,10 @@ jobs:
         # strawman proves the cases measure the fix.
         if: ${{ !cancelled() && (matrix.group == 'shared-tail-3' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_search_city_rank_ties_pg_9940.py \\\n  -v -rs 2>&1 | tee /tmp/cityrankties.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/cityrankties.txt; then\n  echo \"::error::#9940 city rank-ties contract SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
+      - name: "#15675 Search practice verifies the split before reading grades (real Postgres)"
+        id: db_15675_search_practice
+        if: ${{ !cancelled() && (matrix.group == 'shared-tail-3' && needs.change-scope.outputs.reuse != 'true') }}
+        run: bash ../.github/scripts/run-pg-junit-gate.sh --label practice15675 --junit /tmp/practice15675-junit.xml --log /tmp/practice15675.txt --expected 1 -- tests/integration/test_search_practice_pg_15675.py
       - name: "#10024 'dodgers world series' reaches the World Series board, not No results (real Postgres)"
         id: db_219_10024_dodgers_world_series_reaches_the_w
         # PILLAR: DISCOVER. SHIP: searching a team plus its competition answers
