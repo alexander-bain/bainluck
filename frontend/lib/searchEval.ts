@@ -413,7 +413,7 @@ export function buildGradePayload(
     };
   }
   if (answer === EMPTY_SEARCH_SOMETHING_FIT_ANSWER) {
-    const cleanNote = (note || "").trim().slice(0, 200);
+    const cleanNote = (note || "").trim().slice(0, 160);
     return cleanNote
       ? {
           item_key: itemKey,

@@ -484,7 +484,7 @@ export default function SearchEvalWorkspace({
                           type="text"
                           value={missingNote}
                           readOnly={submitting}
-                          maxLength={200}
+                          maxLength={160}
                           placeholder={EMPTY_SEARCH_SOMETHING_FIT_NOTE_PROMPT}
                           onChange={(e) => {
                             if (!submitting) setMissingNote(e.target.value);

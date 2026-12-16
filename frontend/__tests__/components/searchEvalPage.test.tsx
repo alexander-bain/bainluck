@@ -471,7 +471,7 @@ describe("SearchEvalWorkspace & /grade/search page (#15675 Calls 363 & 368)", ()
       chosen_card_id: null,
       note: "Owls game",
     });
-    expect(buildGradePayload("7", "something_should_have_come_up", null, "x".repeat(250)).note).toHaveLength(200);
+    expect(buildGradePayload("7", "something_should_have_come_up", null, "x".repeat(200)).note).toHaveLength(160);
     if (typeof document === "undefined") {
       return;
     }
@@ -541,6 +541,7 @@ describe("SearchEvalWorkspace & /grade/search page (#15675 Calls 363 & 368)", ()
     expect(notePanel?.textContent).toContain(EMPTY_SEARCH_SOMETHING_FIT_NOTE_PROMPT);
     const input = host.querySelector("#search-eval-missing-note") as HTMLInputElement;
     expect(input.placeholder).toBe(EMPTY_SEARCH_SOMETHING_FIT_NOTE_PROMPT);
+    expect(input.maxLength).toBe(160);
 
     act(() => {
       const saveBtn = host.querySelector('[data-testid="search-eval-something-fit-save"]') as HTMLButtonElement;
