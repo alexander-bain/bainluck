@@ -625,6 +625,46 @@ final class LabelAssignedSetTests: XCTestCase {
         XCTAssertEqual(rows(0).finished.map(\.id), [main.id, daily.id])
     }
 
+    func testMainButtonOpensMarkedDiscoverWithOrdinarySetWaiting() async throws {
+        defer { DailyLabelingStore14562.shared.reset() }
+        var ordinary = sample
+        ordinary["example_count"] = 0
+        ordinary["completed_count"] = 0
+        ordinary["place"] = 3
+        let list: UnifiedBatchListResponse14562 = try decode([
+            "batches": [ordinary], "inbox_order": [
+                ["id": "discover", "place": 1, "start_here": true, "record_only": false,
+                 "title": "Discover cards", "finished": false],
+                ["id": "searches", "place": 2, "start_here": false, "record_only": false]
+            ]
+        ])
+        var fetched: [String] = []
+        let model = DailyLabelingViewModel14562(fetchBatchesHandler: { list }, fetchBatchDetailHandler: { id in
+            fetched.append(id)
+            throw URLError(.unsupportedURL)
+        })
+        await model.load(searchesLeft: 1, owner: true)
+        XCTAssertTrue(fetched.isEmpty)
+        XCTAssertNil(model.detail)
+        let rows = LabelInboxRows(batches: model.batches, selectedId: nil, searchesLeft: 1,
+                                  searchSlot: model.searchSlot, discoverSlot: model.discoverSlot,
+                                  openDiscover: {}, open: { _ in }) { EmptyView() }
+        XCTAssertEqual(rows.waiting.count, 1)
+        let target = try XCTUnwrap(model.recommendation(owner: true, searchesLeft: 1))
+        XCTAssertEqual(target.id, rows.startId)
+        XCTAssertEqual(target.title, "Discover cards")
+        var opened: [String] = []
+        target.open(batch: { opened.append($0) }, searches: { opened.append("searches") },
+                    discover: { opened.append("discover") })
+        XCTAssertEqual(opened, ["discover"])
+        XCTAssertNil(model.recommendation(owner: false, searchesLeft: 1))
+
+        // A manual choice must still reach the ordinary set.
+        let id = try XCTUnwrap(list.batches.first?.batchId)
+        await model.load(preferredBatchId: id, searchesLeft: 1, owner: true)
+        XCTAssertEqual(fetched, [id])
+    }
+
     func testDiscoverFollowsServedSlotsAndRefreshesWithoutLosingDraft() async throws {
         defer { DailyLabelingStore14562.shared.reset() }
         func response(_ done: Bool) throws -> UnifiedBatchListResponse14562 {
@@ -652,6 +692,11 @@ final class LabelAssignedSetTests: XCTestCase {
                                     discoverSlot: model.discoverSlot, openDiscover: {}, open: { _ in }) { EmptyView() }
         XCTAssertTrue(linked.beforeSearch.isEmpty)
         XCTAssertEqual(linked.startId, "searches")
+        let target = try XCTUnwrap(model.recommendation(owner: true, searchesLeft: 1))
+        var opened: [String] = []
+        target.open(batch: { opened.append($0) }, searches: { opened.append("searches") },
+                    discover: { opened.append("discover") })
+        XCTAssertEqual(opened, ["searches"])
         XCTAssertEqual(linked.waitingIDs, ["discover", later.id])
         model.noteText = "Draft"
         current = try response(true)

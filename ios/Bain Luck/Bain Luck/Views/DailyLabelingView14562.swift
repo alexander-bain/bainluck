@@ -62,7 +62,12 @@ final class DailyLabelingViewModel14562: ObservableObject {
         hasLocalSearch ? searchHandlers?.progress : nil
     }
     private var answerClock = LabelAnswerClock()
+    private let uptime: () -> TimeInterval
     private var isActive = false
+
+    static func timesAnswer(phase: ScenePhase, intro: Bool, progress: Bool, searches: Bool, discover: Bool) -> Bool {
+        phase == .active && !intro && !progress && !searches && !discover
+    }
 
     var isInbox: Bool { detail?.batchId.hasPrefix("label-cu-") == true }
 
@@ -167,11 +172,11 @@ final class DailyLabelingViewModel14562: ObservableObject {
         let token = previewGeneration
         isPreviewing = true
         errorMessage = nil
-        answerClock.setActive(false)
+        answerClock.setActive(false, at: uptime())
         defer {
             if token == previewGeneration {
                 isPreviewing = false
-                answerClock.setActive(isActive && currentItem != nil && !isSubmitting)
+                answerClock.setActive(isActive && currentItem != nil && !isSubmitting, at: uptime())
                 if !hasLocalSearch { clearSearch() }
             }
         }
@@ -204,16 +209,17 @@ final class DailyLabelingViewModel14562: ObservableObject {
 
     func setActive(_ active: Bool) {
         isActive = active
-        answerClock.setActive(active && currentItem != nil && !isSubmitting && !isPreviewing)
+        answerClock.setActive(active && currentItem != nil && !isSubmitting && !isPreviewing, at: uptime())
     }
 
     private func restartClock() {
         answerClock = LabelAnswerClock()
-        answerClock.setActive(isActive && currentItem != nil && !isSubmitting)
+        answerClock.setActive(isActive && currentItem != nil && !isSubmitting, at: uptime())
     }
 
     init(
         searchHandlers: SearchHandlers? = nil,
+        uptime: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         fetchBatchesHandler: (() async throws -> UnifiedBatchListResponse14562)? = nil,
         fetchBatchDetailHandler: @escaping (String) async throws -> UnifiedBatchDetailResponse14562 = { batchId in
             try await APIClient.shared.fetchUnifiedLabelBatch14562(batchId: batchId, grader: nil)
@@ -225,6 +231,7 @@ final class DailyLabelingViewModel14562: ObservableObject {
         pacificDayProvider: @escaping () -> String = { DailyGameBadge625A.pacificDayString() }
     ) {
         self.fetchSummaryHandler = fetchSummaryHandler
+        self.uptime = uptime
         self.searchHandlers = searchHandlers
         self.fetchBatchesHandler = fetchBatchesHandler
         self.fetchBatchDetailHandler = fetchBatchDetailHandler
@@ -237,6 +244,7 @@ final class DailyLabelingViewModel14562: ObservableObject {
         batches: [UnifiedBatchSummaryOption14562] = [],
         pacificDayProvider: @escaping () -> String = { DailyGameBadge625A.pacificDayString() }
     ) {
+        self.uptime = { ProcessInfo.processInfo.systemUptime }
         self.searchHandlers = nil
         self.fetchSummaryHandler = nil
         self.fetchBatchesHandler = {
@@ -307,7 +315,13 @@ final class DailyLabelingViewModel14562: ObservableObject {
         return remaining
     }
 
-    func load(preferredBatchId: String? = nil, searchesLeft: Int? = nil) async {
+    func recommendation(owner: Bool, searchesLeft: Int?) -> LabelInboxStart? {
+        let linked = owner && !isLocalInbox
+        return LabelInboxOrder(batches: batches, searchesLeft: linked ? searchesLeft : nil,
+                               searchSlot: linked ? searchSlot : nil, discoverSlot: linked ? discoverSlot : nil).start
+    }
+
+    func load(preferredBatchId: String? = nil, searchesLeft: Int? = nil, owner: Bool = false) async {
         guard !isLoading, !isSubmitting else { return }
         isLoading = true
         errorMessage = nil
@@ -341,9 +355,16 @@ final class DailyLabelingViewModel14562: ObservableObject {
             let preferred = preferredBatchId.flatMap { id in
                 !isLocalInbox || available.contains(where: { $0.batchId == id }) ? id : nil
             }
-            let targetId = preferred
-                ?? selectedBatchId.flatMap { id in available.contains { $0.batchId == id } ? id : nil }
-                ?? DailyLabelingStore14562.nextOpenBatch(from: available)?.batchId
+            let picked = preferred ?? selectedBatchId.flatMap { id in available.contains { $0.batchId == id } ? id : nil }
+            let targetId: String?
+            if let picked {
+                targetId = picked
+            } else if let start = recommendation(owner: owner, searchesLeft: searchesLeft) {
+                // A linked set opens its own sheet. Do not fetch or time an unrelated card.
+                if case .batch(let batch) = start { targetId = batch.batchId } else { targetId = nil }
+            } else {
+                targetId = DailyLabelingStore14562.nextOpenBatch(from: available)?.batchId
+            }
 
             guard let targetId else {
                 detail = nil
@@ -368,7 +389,7 @@ final class DailyLabelingViewModel14562: ObservableObject {
         }
     }
 
-    // Refresh the links after a save, skip or Undo without reopening the selected
+    // Refresh the links after a save or skip without reopening the selected
     // set or discarding a draft note on the card underneath the sheet.
     func refreshSlots(searchesLeft: Int?) async {
         guard !isLocalInbox, !isLoading, !isSubmitting else { return }
@@ -391,12 +412,12 @@ final class DailyLabelingViewModel14562: ObservableObject {
         }
     }
 
-    func reloadIfPacificDayChanged(searchesLeft: Int? = nil) async {
+    func reloadIfPacificDayChanged(searchesLeft: Int? = nil, owner: Bool = false) async {
         guard !isLoading, !isSubmitting else { return }
         let todayPT = pacificDayProvider()
         guard loadedDayPT != todayPT else { return }
         selectedBatchId = nil
-        await load(preferredBatchId: nil, searchesLeft: searchesLeft)
+        await load(preferredBatchId: nil, searchesLeft: searchesLeft, owner: owner)
     }
 
     func selectBatch(_ batchId: String) async throws {
@@ -498,11 +519,11 @@ final class DailyLabelingViewModel14562: ObservableObject {
         let isSearch = isSearchTask
         if isSearch && choice.value == "skip" { clearSearch() }
         isSubmitting = true
-        answerClock.setActive(false)
+        answerClock.setActive(false, at: uptime())
         errorMessage = nil
         defer {
             isSubmitting = false
-            answerClock.setActive(isActive && currentItem != nil)
+            answerClock.setActive(isActive && currentItem != nil, at: uptime())
         }
 
         let submittedBatchId = detail.batchId
@@ -528,7 +549,7 @@ final class DailyLabelingViewModel14562: ObservableObject {
             itemKey: submittedItemKey,
             answer: choice.value,
             note: isInbox || choice.value == "skip" || outgoingNote.isEmpty ? nil : outgoingNote,
-            elapsedMs: answerClock.milliseconds(),
+            elapsedMs: answerClock.milliseconds(at: uptime()),
             previewReceipt: isSearch && choice.value != "skip" ? searchPreview?.receipt : nil,
             playedReason: playedReason
         )
@@ -800,7 +821,10 @@ private struct DailyLabelingSession: View {
     }
 
     private var timingAnswer: Bool {
-        scenePhase == .active && !showingProgress && !showingSearches && !showingDiscover && !showingIntro
+        DailyLabelingViewModel14562.timesAnswer(
+            phase: scenePhase, intro: showingIntro, progress: showingProgress,
+            searches: showingSearches, discover: showingDiscover
+        )
     }
 
     private func dismissNoteKeyboard() {
@@ -921,12 +945,12 @@ private struct DailyLabelingSession: View {
             if vm.detail == nil {
                 await loadInbox(preferredBatchId: initialBatchId)
             } else {
-                await vm.reloadIfPacificDayChanged(searchesLeft: linkedSearchCount)
+                await vm.reloadIfPacificDayChanged(searchesLeft: linkedSearchCount, owner: showsOwnerSets)
             }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active, authManager.isListedLabeler {
-                Task { await vm.reloadIfPacificDayChanged(searchesLeft: linkedSearchCount) }
+                Task { await vm.reloadIfPacificDayChanged(searchesLeft: linkedSearchCount, owner: showsOwnerSets) }
                 if reminderPermissionNotGranted || awaitingReminderSettingsReturn {
                     let userId = authManager.user?.id
                     let remaining = labelingStore.remainingDailyCount
@@ -1030,7 +1054,27 @@ private struct DailyLabelingSession: View {
     private func loadInbox(preferredBatchId: String? = nil) async {
         if showsOwnerSets { await ownerSearch.load(owner: true) }
         guard !Task.isCancelled, authManager.isListedLabeler else { return }
-        await vm.load(preferredBatchId: preferredBatchId, searchesLeft: linkedSearchCount)
+        await vm.load(preferredBatchId: preferredBatchId, searchesLeft: linkedSearchCount, owner: showsOwnerSets)
+    }
+
+    private var recommendation: LabelInboxStart? {
+        vm.recommendation(owner: showsOwnerSets, searchesLeft: linkedSearchCount)
+    }
+
+    private func openRecommendation(_ target: LabelInboxStart) {
+        guard !vm.isSubmitting, !vm.isLoading, recommendation?.id == target.id else { return }
+        target.open(batch: openSet, searches: openSearches, discover: openDiscover)
+    }
+
+    private func startButton(_ target: LabelInboxStart) -> some View {
+        Button { openRecommendation(target) } label: {
+            Text("Start \(target.title)")
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(vm.isLoading || vm.isSubmitting || ownerSearch.busy)
+        .accessibilityIdentifier("label-inbox-start")
     }
 
     private var nextSearchCount: Int? {
@@ -1067,21 +1111,21 @@ private struct DailyLabelingSession: View {
     private var reviewRows: some View {
         let start: (() -> Void)? = showsOwnerSets ? { openDiscover() } : nil
         return LabelInboxRows(batches: vm.batches, selectedId: vm.selectedBatchId,
-                       searchesLeft: showsOwnerSets ? ownerSearch.inboxCount : nil,
+                       searchesLeft: linkedSearchCount,
                        searchesHeld: showsOwnerSets ? ownerSearch.held : 0,
                        searchSlot: vm.searchSlot, discoverSlot: showsOwnerSets ? vm.discoverSlot : nil,
                        countsReady: inboxCountsReady, openDiscover: start, open: openSet) {
             if showsOwnerSets {
-                let next = vm.batches.first { $0.batchId == vm.selectedBatchId && $0.remainingCount > 0 }
-                    ?? vm.batches.first { $0.remainingCount > 0 }
+                let next = vm.recommendation(owner: true, searchesLeft: 0)
+                    ?? vm.batches.first { $0.recordOnly != true && $0.remainingCount > 0 }.map { .batch($0) }
                 OwnerSearchInboxRow(
                     review: ownerSearch,
                     presented: $showingSearches,
                     showingGuide: $showingSearchGuide,
                     openSearches: openSearches,
-                    nextSet: next.map { DailyLabelingView14562.formattedHeadingTitle($0.title) }
+                    nextSet: next?.title
                 ) {
-                    if let next { openSet(next.batchId) }
+                    next?.open(batch: openSet, searches: openSearches, discover: openDiscover)
                 }
                 .disabled(vm.isLoading)
             }
@@ -1115,6 +1159,8 @@ private struct DailyLabelingSession: View {
             } else {
                 reviewContent(detail: detail)
             }
+        } else if let recommendation {
+            startButton(recommendation)
         } else if inboxCountsReady && (linkedSearchCount ?? 0) == 0 && !(showsOwnerSets && vm.discoverSlot != nil) {
             VStack(alignment: .leading, spacing: 8) {
                 Text("No labeling set ready right now")
@@ -1546,7 +1592,9 @@ private struct DailyLabelingSession: View {
         let usedForText = LabelDisplay.finishPurpose(rawUsedFor, title: detail.title, answered: answers)
         let flaggedText = (detail.flaggedResolvedMessage ?? vm.flaggedResolvedMessage)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let nextWaiting = vm.batches.first { $0.batchId != detail.batchId && $0.remainingCount > 0 }
+        let nextWaiting = vm.batches.first {
+            $0.batchId != detail.batchId && $0.recordOnly != true && $0.remainingCount > 0
+        }
 
         return VStack(alignment: .leading, spacing: 12) {
             Label("All caught up on \(detail.shortLabel)", systemImage: "checkmark.circle.fill")
@@ -1598,7 +1646,9 @@ private struct DailyLabelingSession: View {
                 .foregroundStyle(DS.textSecondaryReadable)
                 .accessibilityIdentifier("daily-labeling-done-saved-371")
 
-            if let nextWaiting {
+            if let recommendation {
+                startButton(recommendation)
+            } else if let nextWaiting {
                 Button {
                     Task { try? await vm.selectBatch(nextWaiting.batchId) }
                 } label: {
@@ -1780,7 +1830,7 @@ private struct DailyLabelingSession: View {
             .id(item.id)
         } else {
             completedView(detail: detail).id("finished")
-            if let count = nextSearchCount {
+            if recommendation == nil, let count = nextSearchCount {
                 Button {
                     guard nextSearchCount != nil else { return }
                     openSearches()
