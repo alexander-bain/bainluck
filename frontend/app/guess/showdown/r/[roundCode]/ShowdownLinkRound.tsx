@@ -43,6 +43,64 @@ import {
 
 type LinkPhase = "loading" | "error" | "setup" | "play" | "final";
 
+interface ShowdownLinkErrorView {
+  title: string;
+  message: string;
+  canRetry: boolean;
+}
+
+function sameHeadlineText(a: string, b: string): boolean {
+  return a.trim().toLowerCase().replace(/[.!?]+$/, "") === b.trim().toLowerCase().replace(/[.!?]+$/, "");
+}
+
+function isRawTransportMessage(msg: string): boolean {
+  return /^(failed to fetch|load failed|networkerror|fetch failed|the internet connection appears to be offline|request timeout|abort)/i.test(
+    msg.trim(),
+  );
+}
+
+function describeShowdownLinkError(status: number | null, detail: string | null): ShowdownLinkErrorView {
+  const rawDetail = detail?.trim() || null;
+  const cleanDetail = rawDetail && !isRawTransportMessage(rawDetail) ? rawDetail : null;
+  if (status === 410) {
+    return {
+      title: "Round expired",
+      message:
+        cleanDetail && !sameHeadlineText(cleanDetail, "Round expired")
+          ? cleanDetail
+          : "That Showdown link has expired. Start a fresh Showdown to play ten cards.",
+      canRetry: false,
+    };
+  }
+  if (status === 404) {
+    return {
+      title: "Round not found",
+      message:
+        cleanDetail &&
+        !sameHeadlineText(cleanDetail, "Round not found") &&
+        !sameHeadlineText(cleanDetail, "Showdown round not found")
+          ? cleanDetail
+          : "That Showdown link could not be found or is no longer open. Start a fresh Showdown to play ten cards.",
+      canRetry: false,
+    };
+  }
+  if (status === 429) {
+    return {
+      title: "Too many requests",
+      message: "Too many requests from here right now. Wait a moment and try again, or start a fresh Showdown.",
+      canRetry: true,
+    };
+  }
+  return {
+    title: "Could not open round",
+    message:
+      cleanDetail && !sameHeadlineText(cleanDetail, "Could not open round")
+        ? cleanDetail
+        : "Could not open this Showdown round right now.",
+    canRetry: true,
+  };
+}
+
 export default function ShowdownLinkRound({
   initialRoundCode,
   onBackToFresh,
@@ -107,6 +165,12 @@ export default function ShowdownLinkRound({
         setSubmittedRound(view);
         setOpenRound(null);
         setPhase("final");
+      } else if (!Array.isArray(view.cards) || view.cards.length === 0) {
+        setOpenRound(null);
+        setSubmittedRound(null);
+        setErrorStatus(null);
+        setErrorDetail("This Showdown round has no cards ready right now.");
+        setPhase("error");
       } else {
         setOpenRound(view);
         setSubmittedRound(null);
@@ -297,33 +361,36 @@ export default function ShowdownLinkRound({
         </div>
       )}
 
-      {phase === "error" && (
-        <div className={`${SHOWDOWN_PANEL} space-y-3`} data-testid="showdown-link-error">
-          <h2 className="text-xl font-black text-text-primary">
-            {errorStatus === 410 ? "Round expired" : errorStatus === 404 ? "Round not found" : "Could not open round"}
-          </h2>
-          <p className="text-base text-text-secondary">
-            {errorDetail ?? "Could not open this Showdown round right now."}
-          </p>
-          {errorStatus !== 404 && errorStatus !== 410 && (
-            <button
-              type="button"
-              className={SHOWDOWN_QUIET}
-              onClick={() => void loadRound(activeCode)}
-              data-testid="showdown-link-retry"
+      {phase === "error" && (() => {
+        const errorView = describeShowdownLinkError(errorStatus, errorDetail);
+        return (
+          <div className={`${SHOWDOWN_PANEL} space-y-3`} data-testid="showdown-link-error" role="alert">
+            <h2 className="text-xl font-black text-text-primary">
+              {errorView.title}
+            </h2>
+            <p className="text-base text-text-secondary" data-testid="showdown-link-error-detail">
+              {errorView.message}
+            </p>
+            {errorView.canRetry && (
+              <button
+                type="button"
+                className={SHOWDOWN_QUIET}
+                onClick={() => void loadRound(activeCode)}
+                data-testid="showdown-link-retry"
+              >
+                Try again
+              </button>
+            )}
+            <Link
+              href="/guess/showdown"
+              className={`${SHOWDOWN_PRIMARY} flex items-center justify-center`}
+              data-testid="showdown-link-new"
             >
-              Try again
-            </button>
-          )}
-          <Link
-            href="/guess/showdown"
-            className={`${SHOWDOWN_PRIMARY} flex items-center justify-center`}
-            data-testid="showdown-link-new"
-          >
-            Start a fresh Showdown
-          </Link>
-        </div>
-      )}
+              Start a fresh Showdown
+            </Link>
+          </div>
+        );
+      })()}
 
       {phase === "setup" && openRound && (
         <div className={`${SHOWDOWN_PANEL} space-y-3`} data-testid="showdown-link-setup">
