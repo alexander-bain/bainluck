@@ -538,6 +538,8 @@ describe("SearchEvalWorkspace & /grade/search page (#15675 Calls 363 & 368)", ()
     });
     const notePanel = host.querySelector('[data-testid="search-eval-something-fit-panel"]');
     expect(notePanel).not.toBeNull();
+    expect(EMPTY_SEARCH_SOMETHING_FIT_NOTE_PROMPT).toMatch(/optional/i);
+    expect(notePanel?.textContent).toContain("What should have come up? (optional)");
     expect(notePanel?.textContent).toContain(EMPTY_SEARCH_SOMETHING_FIT_NOTE_PROMPT);
     const input = host.querySelector("#search-eval-missing-note") as HTMLInputElement;
     expect(input.placeholder).toBe(EMPTY_SEARCH_SOMETHING_FIT_NOTE_PROMPT);
