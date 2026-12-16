@@ -136,6 +136,30 @@ def test_measured_number_requires_reading_unit_and_date():
         "Critics score films by the share of positive reviews.",
     ) == ["missing_measured_context"]
 
+    # Temperature units attached directly to the number ("100°F", "100°", "38°C")
+    # must require a dated reading just like "100 °F" and "100 degrees".
+    for claim in (
+        "Does Cedar Bay reach 100°F on July 4, 2025?",
+        "Does Cedar Bay reach 100° on July 4, 2025?",
+        "Does Silverwood reach 38°C on July 4, 2025?",
+        "Does Cedar Bay reach 100 °F on July 4, 2025?",
+        "Does Cedar Bay reach 100 degrees on July 4, 2025?",
+    ):
+        assert (
+            writer_context_requirement_faults(
+                claim,
+                "The holiday falls on a Friday in 2025.",
+            )
+            == ["missing_measured_context"]
+        ), claim
+    assert (
+        writer_context_requirement_faults(
+            "Does Cedar Bay reach 100°F on July 4, 2025?",
+            "Cedar Bay hit 94°F in July 2024.",
+        )
+        == []
+    )
+
     # Passes with reading + unit + date.
     assert (
         writer_context_requirement_faults(
@@ -181,6 +205,22 @@ def test_band_card_requires_endpoint_significance():
         "Does Pine Ridge get between 2 and 4 inches of snow on Dec 20?",
         "Totals above 2 and below 4 inches count for Yes.",
     ) == ["missing_band_context"]
+
+    # Restatements phrased via market terms ("criteria", "standard", "rule", "definition")
+    # give no reason why either endpoint matters and must still fail.
+    for restatement in (
+        "Totals from 2 to 4 inches meet the criteria for Yes.",
+        "The standard for Yes is a total from 2 to 4 inches.",
+        "By the market's rule, 2 to 4 inches is a Yes.",
+        "Under this definition, 2 to 4 inches counts for Yes.",
+    ):
+        assert (
+            writer_context_requirement_faults(
+                "Does Pine Ridge get between 2 and 4 inches of snow on Dec 20?",
+                restatement,
+            )
+            == ["missing_band_context"]
+        ), restatement
 
     # Explaining why the lower/upper bounds matter passes.
     assert (

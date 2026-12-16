@@ -1109,7 +1109,7 @@ _BAND_HYPHEN_UNIT_RE = re.compile(
 _BAND_EXPLANATION_RE = re.compile(
     r"\b(?:targets?|ceiling|floor|threshold|cutoffs?|fresh|rotten|recession|"
     r"benchmarks?|consensus|average|typical|records?|median|normal|"
-    r"advisory|warning|watch|alert|criteria|standard|rule|definition|"
+    r"advisory|warning|watch|alert|"
     r"caps?|tiers?|brackets?|qualif\w*|playoffs?|championship|medal|podium|"
     r"forecast\w*|estimate\w*|projection\w*|prior|previous|currently|stood|peaked|historical\w*|"
     r"signals?|triggers?|separates?)\b",
@@ -1154,16 +1154,23 @@ _MEASURED_UNIT_GROUPS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("hours", re.compile(r"\bhours?\b", re.I)),
     ("people", re.compile(r"\b(?:people|astronauts?)\b", re.I)),
 )
+_MEASURED_QTY_PREFIX = (
+    r"\b(?:\d[\d,]*(?:\.\d+)?|zero|one|two|three|four|five|six|seven|eight|nine|ten|"
+    r"eleven|twelve|fifteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)\b"
+    r"(?:\s*(?:\+|or\s+(?:more|fewer|less|higher|lower)))?"
+    r"(?:\s+(?:hundred|thousand|million|billion|trillion))?"
+    r"(?:\s+(?:reported|daily|monthly|annual|total))*"
+)
 _MEASURED_QTY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
     (
         group_name,
         re.compile(
-            r"\b(?:\d[\d,]*(?:\.\d+)?|zero|one|two|three|four|five|six|seven|eight|nine|ten|"
-            r"eleven|twelve|fifteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)\b"
-            r"(?:\s*(?:\+|or\s+(?:more|fewer|less|higher|lower)))?"
-            r"(?:\s+(?:hundred|thousand|million|billion|trillion))?"
-            r"(?:\s+(?:reported|daily|monthly|annual|total))*\s+"
-            + unit_pat.pattern,
+            _MEASURED_QTY_PREFIX
+            + (
+                r"(?:\s*°[CF]?(?![A-Za-z])|\s+\bdegrees?\b)"
+                if group_name == "temp"
+                else r"\s+" + unit_pat.pattern
+            ),
             re.I,
         ),
     )
