@@ -601,7 +601,11 @@ async def submit_showdown_entry(
     nickname, refusal_msg = validate_nickname(payload.nickname or "")
     if refusal_msg or not nickname:
         return _no_store_json(
-            422, {"detail": refusal_msg or "Please pick another nickname."}
+            422,
+            {
+                "detail": refusal_msg or "Please pick another nickname.",
+                "reason": "nickname_refused",
+            },
         )
 
     raw_token = (
@@ -610,7 +614,11 @@ async def submit_showdown_entry(
     )
     if not raw_token or len(raw_token) < 16:
         return _no_store_json(
-            422, {"detail": "A valid seat_token is required to submit guesses."}
+            422,
+            {
+                "detail": "A valid seat_token is required to submit guesses.",
+                "reason": "seat_token_required",
+            },
         )
     token_hash = _sha256_hex(raw_token)
 
@@ -645,7 +653,11 @@ async def submit_showdown_entry(
                 ),
             )
         return _no_store_json(
-            409, {"detail": "This seat has already submitted guesses for this round."}
+            409,
+            {
+                "detail": "This seat has already submitted guesses for this round.",
+                "reason": "seat_already_submitted",
+            },
         )
 
     if not _round_play_open(round_row, now):
@@ -661,7 +673,11 @@ async def submit_showdown_entry(
     )
     if current_count >= SHOWDOWN_MAX_SEATS:
         return _no_store_json(
-            409, {"detail": "This Showdown round already has 6 players."}
+            409,
+            {
+                "detail": "This Showdown round already has 6 players.",
+                "reason": "round_full",
+            },
         )
 
     seat = GuessShowdownSeat(
@@ -679,7 +695,11 @@ async def submit_showdown_entry(
     except IntegrityError:
         await db.rollback()
         return _no_store_json(
-            409, {"detail": "Seat could not be claimed; please retry."}
+            409,
+            {
+                "detail": "Seat could not be claimed; please retry.",
+                "reason": "seat_not_claimed",
+            },
         )
 
     seats = await _load_round_seats(db, int(round_row.id))
