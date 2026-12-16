@@ -161,6 +161,11 @@ const LIVE_GRADE_AREA_KEYS: Record<string, "daily_cards" | "rodeo_cards" | "grou
   groupings: "groupings",
 };
 
+const EARLIER_GRADES_NOTE: Partial<Record<string, string>> = {
+  daily: "60 earlier grades are kept in an older record (Dec 7, 2026) and are not counted here.",
+  rodeo: "100 earlier grades are kept in an older record (Dec 7, 2026) and are not counted here.",
+};
+
 function LiveHumanGradesCell({
   areaKey,
   stepOrderLabel,
@@ -261,6 +266,11 @@ function LiveHumanGradesCell({
           `${entry.graded.toLocaleString("en-US")} of 200 graded.`
         )}
       </p>
+      {EARLIER_GRADES_NOTE[areaKey] && (
+        <p className="text-micro text-text-muted leading-snug">
+          {EARLIER_GRADES_NOTE[areaKey]}
+        </p>
+      )}
 
       {truth && (
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
