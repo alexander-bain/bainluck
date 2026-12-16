@@ -3131,13 +3131,7 @@ async def post_game_nugget_grade(
     from app.routes.events import build_event_nuggets
 
     served_nugget: Mapping[str, Any] | None = None
-    try:
-        payload = await build_event_nuggets(int(body.event_id), db, now=now)
-    except HTTPException as exc:
-        raise HTTPException(
-            status_code=422,
-            detail="that nugget is not on this game's card list",
-        ) from exc
+    payload = await build_event_nuggets(int(body.event_id), db, now=now)
     if isinstance(payload, Mapping):
         for candidate in payload.get("nuggets") or ():
             if str(candidate.get("id")) == str(body.nugget_id):

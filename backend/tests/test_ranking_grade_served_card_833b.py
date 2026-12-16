@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pathlib
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -265,6 +266,26 @@ async def test_game_nugget_grade_rejects_missing_nugget_with_no_row(
                 },
             )
             assert res.status_code == 422
+            assert added_rows == []
+
+            async def _raise_503(*_a, **_kw):
+                from fastapi import HTTPException
+
+                raise HTTPException(status_code=503, detail="nugget builder timed out")
+
+            monkeypatch.setattr(events_route, "build_event_nuggets", _raise_503)
+            res_503 = await client.post(
+                "/api/admin/ranking/game-nuggets/grades",
+                json={
+                    "slate_id": "game-nuggets-2024-01-15",
+                    "event_id": 15353569,
+                    "nugget_id": "nug-real",
+                    "position": 1,
+                    "grade": "yes",
+                    "grader": "owner",
+                },
+            )
+            assert res_503.status_code == 503
             assert added_rows == []
     finally:
         app.dependency_overrides = prior_overrides
