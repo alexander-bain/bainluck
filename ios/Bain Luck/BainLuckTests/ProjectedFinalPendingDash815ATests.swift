@@ -781,6 +781,44 @@ final class ProjectedFinalPendingDash815ATests: XCTestCase {
             now: fixedNow
         )
         XCTAssertNil(emptyBettingHeadline.projectedFinalUnavailableNotice, "College game with empty betting: {} must not show waiting sentence")
+
+        // Case 3: Future NFL game with empty or whitespace-only status treats non-empty/present non-"scheduled" string as not scheduled (matching web showsMissingPreGameProjDash).
+        for (offset, blankStatus) in ["", "   "].enumerated() {
+            let blankStatusJSON = projectedGameJSON(
+                id: 98153863 + offset,
+                sport: "basketball_nba",
+                sportName: "NBA",
+                commenceTime: "2026-11-15T19:00:00Z",
+                status: blankStatus,
+                winProbabilitySourcesJSON: #"{"betting":{"value":0.58,"display_name":"Betting"},"betting_book_count":{"value":2,"display_name":"betting_book_count"}}"#
+            )
+            let blankFeed = try decodeSnake(FeedEventData.self, blankStatusJSON)
+            let blankDetail = try decodeSnake(EventDetail.self, blankStatusJSON)
+            let blankCard = DiscoverSingleGameCard190C.build(event: blankFeed, prematch: nil, now: fixedNow)
+            XCTAssertNil(blankCard.headers.pregame, "Blank status '\(blankStatus)' must not show Proj. column")
+            XCTAssertNil(blankCard.rows.first(where: { $0.kind == .away })?.pregameText)
+            let blankHeadline = EventSportHeadlines12472.resolve(
+                event: blankDetail,
+                awayFullName: blankDetail.awayTeam,
+                homeFullName: blankDetail.homeTeam,
+                liveStatusText: nil,
+                hasScore: false,
+                numberStreams: false,
+                now: fixedNow
+            )
+            XCTAssertNil(blankHeadline.projectedFinalUnavailableNotice, "Blank status '\(blankStatus)' must not show waiting sentence")
+            XCTAssertFalse(
+                ScheduledCardProjectedFinal12616.isPendingBeforeKickoff(
+                    status: blankStatus,
+                    commenceTime: blankFeed.commenceTime?.asDate,
+                    sportKey: blankFeed.sport,
+                    odds: blankFeed.currentOdds,
+                    winProbabilitySources: blankFeed.winProbabilitySources,
+                    hasAdmittedProjection: false,
+                    now: fixedNow
+                )
+            )
+        }
     }
 
     private func decodeSnake<T: Decodable>(_ type: T.Type, fromJSON json: String) throws -> T {

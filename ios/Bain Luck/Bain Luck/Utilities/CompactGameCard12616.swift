@@ -591,7 +591,7 @@ enum ScheduledCardProjectedFinal12616 {
         guard !hasAdmittedProjection else { return false }
         if let status {
             let trimmed = status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if !trimmed.isEmpty, trimmed != "scheduled" {
+            if trimmed != "scheduled" {
                 return false
             }
         }
