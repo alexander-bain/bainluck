@@ -58,6 +58,9 @@ from app.utils.guess_daily import (
     versus_prompt_is_valid,
 )
 from app.utils.guess_rodeo_rules import has_context_lean_language
+from app.utils.guess_sheet_v3_pairings import (
+    validate_sheet_v3_pair_card,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -2000,6 +2003,26 @@ def ground_ancillary_copy(
     return updated
 
 
+def _cross_market_pair_ids(template: Mapping[str, Any]) -> Optional[tuple[int, int]]:
+    """Return `(mid_a, mid_b)` when `template` is a cross-market `versus` card, else None."""
+    if str(template.get("kind") or "").strip() != "versus":
+        return None
+    opts = template.get("options") or ()
+    if not isinstance(opts, Sequence) or isinstance(opts, (str, bytes)) or len(opts) != 2:
+        return None
+    mids: list[int] = []
+    for opt in opts:
+        if not isinstance(opt, Mapping) or opt.get("market_id") is None:
+            return None
+        try:
+            mids.append(int(opt["market_id"]))
+        except (TypeError, ValueError):
+            return None
+    if len(set(mids)) != 2:
+        return None
+    return mids[0], mids[1]
+
+
 def validate_written_card(
     template: Mapping[str, Any],
     *,
@@ -2013,6 +2036,8 @@ def validate_written_card(
     used_subject_keys: Optional[set[str]] = None,
     reasons_out: Optional[list[str]] = None,
     reserved_stories: Optional[Any] = None,
+    approved_pairs: Optional[frozenset[tuple[int, int]] | set[tuple[int, int]]] = None,
+    enforce_pairing_groups: bool = False,
 ) -> bool:
     """Return True iff `template` passes zero-repeat, truth-grounding, copy, lean, subject, and live market checks."""
 
@@ -2050,6 +2075,22 @@ def validate_written_card(
         return _reject("leader_prompt_wrong_form")
     if kind == "versus" and not versus_prompt_is_valid(prompt):
         return _reject("versus_prompt_wrong_form")
+    if (enforce_pairing_groups or approved_pairs is not None) and _cross_market_pair_ids(template) is not None:
+        _, pair_faults = validate_sheet_v3_pair_card(
+            template,
+            market_details=market_details,
+            approved_pairs=approved_pairs,
+            enforce_relation_classification=enforce_pairing_groups,
+        )
+        if pair_faults:
+            first_fault = pair_faults[0]
+            if first_fault == "R17:pair_no_exact_grade":
+                return _reject("pair_not_owner_approved")
+            if first_fault.startswith("R01:"):
+                return _reject("pair_deadline_difference_hidden")
+            if first_fault.startswith("R02:"):
+                return _reject("pair_tie_asymmetry_hidden")
+            return _reject(first_fault)
 
     for txt in _all_card_strings(template):
         if has_banned_reader_language(txt):
@@ -2200,6 +2241,7 @@ def _assemble_day_entry(
     reference_time: datetime,
     failure_out: Optional[dict[str, str]] = None,
     avoid_main_market_ids: Optional[set[int]] = None,
+    max_daily_pairs: Optional[int] = None,
 ) -> Optional[dict[str, Any]]:
     """Select 15 primaries + spares from `validated_by_step` satisfying pack invariants."""
     day_str = day_pt.isoformat()
@@ -2226,6 +2268,7 @@ def _assemble_day_entry(
     used_claim_fps: set[str] = set()
     used_market_ids: set[int] = set()
     used_subject_keys: set[str] = set()
+    selected_cross_market_pairs = 0
     topic_counts = {t: 0 for t in ALLOWED_TOPICS}
 
     def _cand_is_fresh(cand: Mapping[str, Any], allowed_kinds: set[str], target_kind: Optional[str] = None) -> bool:
@@ -2235,6 +2278,9 @@ def _assemble_day_entry(
             return False
         if target_kind is None and cand.get("kind") not in allowed_kinds:
             return False
+        if max_daily_pairs is not None and _cross_market_pair_ids(cand) is not None:
+            if selected_cross_market_pairs >= max_daily_pairs:
+                return False
         mids = _referenced_market_ids(cand)
         if avoid_main_set and any(mid in avoid_main_set for mid in mids):
             return False
@@ -2269,6 +2315,8 @@ def _assemble_day_entry(
             used_claim_fps.add(card_claim_fingerprint(pick))
             used_market_ids.update(_referenced_market_ids(pick))
             used_subject_keys.update(_card_subject_keys(pick, market_details))
+            if _cross_market_pair_ids(pick) is not None:
+                selected_cross_market_pairs += 1
             chosen_primaries[step_key].append(pick)
             t = str(pick.get("topic") or "")
             if t in topic_counts:
@@ -3910,6 +3958,9 @@ async def write_guess_daily_day(
     advisor_config: Optional[Mapping[str, Any]] = None,
     reserved_stories: Optional[Any] = None,
     avoid_main_market_ids: Optional[Sequence[int] | set[int]] = None,
+    approved_pairs: Optional[frozenset[tuple[int, int]] | set[tuple[int, int]]] = None,
+    max_daily_pairs: Optional[int] = None,
+    enforce_pairing_groups: bool = False,
 ) -> tuple[Optional[dict[str, Any]], dict[str, Any]]:
     """Two-stage daily writer: choose planned markets once, then write step cards on those markets."""
     call_day_early = today or reference_time.date()
@@ -4246,6 +4297,7 @@ async def write_guess_daily_day(
                 market_details=market_details,
                 reference_time=reference_time,
                 avoid_main_market_ids=avoid_main_set,
+                max_daily_pairs=max_daily_pairs,
             )
             if day_entry is not None:
                 built_day_entry = day_entry
@@ -4262,6 +4314,7 @@ async def write_guess_daily_day(
                 market_details=market_details,
                 reference_time=reference_time,
                 avoid_main_market_ids=avoid_main_set,
+                max_daily_pairs=max_daily_pairs,
             )
             if day_entry is not None:
                 built_day_entry = day_entry
@@ -4593,6 +4646,8 @@ async def write_guess_daily_day(
                     used_subject_keys=batch_seen_subjects,
                     reasons_out=reasons,
                     reserved_stories=reserved_stories,
+                    approved_pairs=approved_pairs,
+                    enforce_pairing_groups=enforce_pairing_groups,
                 )
             if not passed and reasons and set(reasons).issubset(
                 {"context_ungrounded_fact", "roast_ungrounded_fact"}
@@ -4640,6 +4695,8 @@ async def write_guess_daily_day(
                         used_subject_keys=batch_seen_subjects,
                         reasons_out=reasons,
                         reserved_stories=reserved_stories,
+                        approved_pairs=approved_pairs,
+                        enforce_pairing_groups=enforce_pairing_groups,
                     )
                     if passed:
                         card = sanitized_card
@@ -4810,6 +4867,7 @@ async def write_guess_daily_day(
                 reference_time=reference_time,
                 failure_out=failure_info,
                 avoid_main_market_ids=avoid_main_set,
+                max_daily_pairs=max_daily_pairs,
             )
             if candidate_day is not None and second_look_enabled and second_look_client is not None and not day_subject_overlap_checked:
                 day_subject_overlap_checked = True
@@ -4891,6 +4949,7 @@ async def write_guess_daily_day(
         market_details=market_details,
         reference_time=reference_time,
         avoid_main_market_ids=avoid_main_set,
+        max_daily_pairs=max_daily_pairs,
     )
     if day_entry is None and built_day_entry is not None:
         day_entry = built_day_entry

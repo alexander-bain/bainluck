@@ -41,6 +41,7 @@ from app.models.models import (
     GuessUserGame,
 )
 from app.utils.graded_card import rendered_percent as site_rendered_percent
+from app.utils.guess_sheet_v3_pairings import validate_daily_versus_reveal
 from app.utils.market_staleness import is_title_implied_stale
 
 PT_TZ = ZoneInfo("America/Los_Angeles")
@@ -1166,6 +1167,10 @@ def resolve_card_from_markets(
                 seed_str=f"{day_seed}:{card['id']}:versus",
             )
         card["options"] = built_opts
+        reveal_faults = validate_daily_versus_reveal(card)
+        if reveal_faults:
+            _reject_card(f"{reveal_faults[0]}:{card['id']}")
+            return None
         return card, provenance
 
     if kind == "four":
