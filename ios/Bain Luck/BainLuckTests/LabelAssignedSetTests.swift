@@ -654,7 +654,7 @@ final class LabelAssignedSetTests: XCTestCase {
         assigned.skippedCount = 1
         assigned.checkScore = .init(checksCorrect: 2, checksTotal: 2, accuracyPct: nil)
         try Self.capture("inbox-after") {
-            LabelInboxRows(batches: [assigned, daily], selectedId: daily.id, searchesLeft: 2, open: { _ in }) {
+            LabelInboxRows(batches: [assigned, daily], selectedId: daily.id, searchesLeft: 2, openDiscover: {}, open: { _ in }) {
                 LabelSetRow(title: "Searches", purpose: "Choose the best first result for each search.",
                             count: "2 left", selected: false)
             }

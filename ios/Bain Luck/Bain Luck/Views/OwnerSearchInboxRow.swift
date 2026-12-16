@@ -47,6 +47,7 @@ struct LabelInboxRows<SearchRow: View>: View {
     var searchesHeld = 0
     var searchSlot: LabelInboxSlot? = nil
     var countsReady = true
+    var openDiscover: (() -> Void)? = nil
     let open: (String) -> Void
     @ViewBuilder let searches: () -> SearchRow
 
@@ -57,7 +58,7 @@ struct LabelInboxRows<SearchRow: View>: View {
         batches.filter { $0.recordOnly != true && $0.remainingCount == 0 }
     }
     var recordOnly: [UnifiedBatchSummaryOption14562] { batches.filter { $0.recordOnly == true } }
-    var hasWaiting: Bool { !waiting.isEmpty || (searchesLeft ?? 0) > 0 }
+    var hasWaiting: Bool { openDiscover != nil || !waiting.isEmpty || (searchesLeft ?? 0) > 0 }
     var showsEmptyMessage: Bool { countsReady && !hasWaiting }
     var onlyHeldSearches: Bool { searchesLeft == 0 && searchesHeld > 0 }
 
@@ -84,6 +85,14 @@ struct LabelInboxRows<SearchRow: View>: View {
             Text("Waiting for you").font(.headline).accessibilityAddTraits(.isHeader)
             if showsEmptyMessage { Text("Nothing waiting right now.").foregroundStyle(DS.textSecondaryReadable) }
             ForEach(beforeSearch) { batch in row(batch) }
+            if let openDiscover {
+                Button(action: openDiscover) {
+                    LabelSetRow(title: "Discover cards", purpose: "Grade the cards readers see in Discover.",
+                                count: "Up to 20", selected: false)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("label-owner-discover")
+            }
             // Keep the Search sheet at one stable position in the view tree,
             // even as the last answer moves its row into Finished.
             if searchFinished {

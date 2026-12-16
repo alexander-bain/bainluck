@@ -61,7 +61,12 @@ final class DailyLabelingViewModel14562: ObservableObject {
         hasLocalSearch ? searchHandlers?.progress : nil
     }
     private var answerClock = LabelAnswerClock()
+    private let uptime: () -> TimeInterval
     private var isActive = false
+
+    static func timesAnswer(phase: ScenePhase, intro: Bool, progress: Bool, searches: Bool, discover: Bool) -> Bool {
+        phase == .active && !intro && !progress && !searches && !discover
+    }
 
     var isInbox: Bool { detail?.batchId.hasPrefix("label-cu-") == true }
 
@@ -166,11 +171,11 @@ final class DailyLabelingViewModel14562: ObservableObject {
         let token = previewGeneration
         isPreviewing = true
         errorMessage = nil
-        answerClock.setActive(false)
+        answerClock.setActive(false, at: uptime())
         defer {
             if token == previewGeneration {
                 isPreviewing = false
-                answerClock.setActive(isActive && currentItem != nil && !isSubmitting)
+                answerClock.setActive(isActive && currentItem != nil && !isSubmitting, at: uptime())
                 if !hasLocalSearch { clearSearch() }
             }
         }
@@ -203,16 +208,17 @@ final class DailyLabelingViewModel14562: ObservableObject {
 
     func setActive(_ active: Bool) {
         isActive = active
-        answerClock.setActive(active && currentItem != nil && !isSubmitting && !isPreviewing)
+        answerClock.setActive(active && currentItem != nil && !isSubmitting && !isPreviewing, at: uptime())
     }
 
     private func restartClock() {
         answerClock = LabelAnswerClock()
-        answerClock.setActive(isActive && currentItem != nil && !isSubmitting)
+        answerClock.setActive(isActive && currentItem != nil && !isSubmitting, at: uptime())
     }
 
     init(
         searchHandlers: SearchHandlers? = nil,
+        uptime: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         fetchBatchesHandler: (() async throws -> UnifiedBatchListResponse14562)? = nil,
         fetchBatchDetailHandler: @escaping (String) async throws -> UnifiedBatchDetailResponse14562 = { batchId in
             try await APIClient.shared.fetchUnifiedLabelBatch14562(batchId: batchId, grader: nil)
@@ -224,6 +230,7 @@ final class DailyLabelingViewModel14562: ObservableObject {
         pacificDayProvider: @escaping () -> String = { DailyGameBadge625A.pacificDayString() }
     ) {
         self.fetchSummaryHandler = fetchSummaryHandler
+        self.uptime = uptime
         self.searchHandlers = searchHandlers
         self.fetchBatchesHandler = fetchBatchesHandler
         self.fetchBatchDetailHandler = fetchBatchDetailHandler
@@ -236,6 +243,7 @@ final class DailyLabelingViewModel14562: ObservableObject {
         batches: [UnifiedBatchSummaryOption14562] = [],
         pacificDayProvider: @escaping () -> String = { DailyGameBadge625A.pacificDayString() }
     ) {
+        self.uptime = { ProcessInfo.processInfo.systemUptime }
         self.searchHandlers = nil
         self.fetchSummaryHandler = nil
         self.fetchBatchesHandler = {
@@ -467,11 +475,11 @@ final class DailyLabelingViewModel14562: ObservableObject {
         let isSearch = isSearchTask
         if isSearch && choice.value == "skip" { clearSearch() }
         isSubmitting = true
-        answerClock.setActive(false)
+        answerClock.setActive(false, at: uptime())
         errorMessage = nil
         defer {
             isSubmitting = false
-            answerClock.setActive(isActive && currentItem != nil)
+            answerClock.setActive(isActive && currentItem != nil, at: uptime())
         }
 
         let submittedBatchId = detail.batchId
@@ -503,7 +511,7 @@ final class DailyLabelingViewModel14562: ObservableObject {
             itemKey: submittedItemKey,
             answer: choice.value,
             note: isInbox || choice.value == "skip" || outgoingNote.isEmpty ? nil : outgoingNote,
-            elapsedMs: answerClock.milliseconds(),
+            elapsedMs: answerClock.milliseconds(at: uptime()),
             previewReceipt: isSearch && choice.value != "skip" ? searchPreview?.receipt : nil,
             playedReason: playedReason
         )
@@ -772,6 +780,7 @@ private struct DailyLabelingSession: View {
     @State private var showingProgress = false
     @StateObject private var ownerSearch = OwnerSearchReview()
     @State private var showingSearches = false
+    @State private var showingDiscover = false
     @State private var showingSearchGuide = false
     @State private var openedSet = 0
     @State private var reminderTime: LabelerDailyReminder14562.ReminderTimeOfDay = .defaultTime
@@ -787,6 +796,13 @@ private struct DailyLabelingSession: View {
         guard !vm.isLocalInbox, let detail = vm.detail, vm.currentItem?.hasCardWords == true else { return false }
         return manualIntroOverride ?? DailyLabelingIntroGate371.shouldShowAutomatically(
             detail: detail, userId: authManager.user?.id, defaults: introDefaults
+        )
+    }
+
+    private var timingAnswer: Bool {
+        DailyLabelingViewModel14562.timesAnswer(
+            phase: scenePhase, intro: showingIntro, progress: showingProgress,
+            searches: showingSearches, discover: showingDiscover
         )
     }
 
@@ -827,8 +843,7 @@ private struct DailyLabelingSession: View {
             .onChange(of: openedSet) { _, _ in
                 reader.scrollTo(vm.currentItem?.id ?? "finished", anchor: .top)
             }
-            .onChange(of: showingIntro) { _, shown in
-                vm.setActive(!shown && scenePhase == .active && !showingProgress && !showingSearches)
+            .onChange(of: showingIntro) { _, _ in
                 if let id = vm.currentItem?.id { reader.scrollTo(id, anchor: .top) }
             }
             .onChange(of: vm.savedAnswers) { _, _ in
@@ -869,19 +884,17 @@ private struct DailyLabelingSession: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .onAppear {
-            vm.setActive(scenePhase == .active && !showingProgress && !showingSearches && !showingIntro)
+            vm.setActive(timingAnswer)
             if !vm.isLocalInbox {
                 AnalyticsService.trackScreen(name: "daily_labeling", type: "labeling")
             }
             refreshReminderState()
         }
+        .sheet(isPresented: $showingDiscover) {
+            if showsOwnerSets { OwnerDiscoverSheet() }
+        }
         .onDisappear { vm.setActive(false) }
-        .onChange(of: showingProgress) { _, expanded in
-            vm.setActive(!expanded && !showingSearches && scenePhase == .active && !showingIntro)
-        }
-        .onChange(of: showingSearches) { _, expanded in
-            vm.setActive(!expanded && !showingProgress && scenePhase == .active && !showingIntro)
-        }
+        .onChange(of: timingAnswer) { _, active in vm.setActive(active) }
         .onChange(of: authManager.user?.id) { _, _ in
             refreshReminderState()
         }
@@ -912,7 +925,6 @@ private struct DailyLabelingSession: View {
             }
         }
         .onChange(of: scenePhase) { _, phase in
-            vm.setActive(phase == .active && !showingProgress && !showingSearches && !showingIntro)
             if phase == .active, authManager.isListedLabeler {
                 Task { await vm.reloadIfPacificDayChanged(searchesLeft: linkedSearchCount) }
                 if reminderPermissionNotGranted || awaitingReminderSettingsReturn {
@@ -985,7 +997,7 @@ private struct DailyLabelingSession: View {
         }
 
         if !vm.isLocalInbox && reminderPermissionNotGranted { reminderOptInCard }
-        if !vm.batches.isEmpty || inboxCountsReady || (showsSearches && (ownerSearch.batch != nil || ownerSearch.needsRefresh)) {
+        if !vm.batches.isEmpty || inboxCountsReady || (showsOwnerSets && (ownerSearch.batch != nil || ownerSearch.needsRefresh)) {
             reviewRows
         }
 
@@ -1002,31 +1014,31 @@ private struct DailyLabelingSession: View {
         if !vm.isLocalInbox && !reminderPermissionNotGranted { reminderOptInCard }
     }
 
-    private var showsSearches: Bool {
+    private var showsOwnerSets: Bool {
         allowsProgress && !vm.isLocalInbox && authManager.accessLevel == "owner" && authManager.user?.id != nil
     }
 
     private var inboxCountsReady: Bool {
-        vm.hasInboxCounts(searches: showsSearches ? ownerSearch : nil)
+        vm.hasInboxCounts(searches: showsOwnerSets ? ownerSearch : nil)
     }
 
     private var linkedSearchCount: Int? {
-        guard showsSearches, !ownerSearch.needsRefresh else { return nil }
+        guard showsOwnerSets, !ownerSearch.needsRefresh else { return nil }
         return ownerSearch.inboxCount
     }
 
     private func loadInbox(preferredBatchId: String? = nil) async {
-        if showsSearches { await ownerSearch.load(owner: true) }
+        if showsOwnerSets { await ownerSearch.load(owner: true) }
         guard !Task.isCancelled, authManager.isListedLabeler else { return }
         await vm.load(preferredBatchId: preferredBatchId, searchesLeft: linkedSearchCount)
     }
 
     private var nextSearchCount: Int? {
-        vm.nextSearchCount(owner: showsSearches, remaining: ownerSearch.needsRefresh ? nil : ownerSearch.inboxCount)
+        vm.nextSearchCount(owner: showsOwnerSets, remaining: ownerSearch.needsRefresh ? nil : ownerSearch.inboxCount)
     }
 
     private func openSearches() {
-        guard showsSearches, scenePhase == .active, !showingProgress,
+        guard showsOwnerSets, scenePhase == .active, !showingProgress,
               !vm.isLoading, !vm.isSubmitting, !ownerSearch.busy,
               let account = authManager.user?.id, let set = ownerSearch.batch,
               ownerSearch.inboxCount != nil else { return }
@@ -1045,12 +1057,20 @@ private struct DailyLabelingSession: View {
         }
     }
 
+    private func openDiscover() {
+        guard showsOwnerSets, scenePhase == .active, !showingProgress, !showingSearches,
+              !vm.isLoading, !vm.isSubmitting else { return }
+        dismissNoteKeyboard()
+        showingDiscover = true
+    }
+
     private var reviewRows: some View {
-        LabelInboxRows(batches: vm.batches, selectedId: vm.selectedBatchId,
-                       searchesLeft: showsSearches ? ownerSearch.inboxCount : nil,
-                       searchesHeld: showsSearches ? ownerSearch.held : 0,
-                       searchSlot: vm.searchSlot, countsReady: inboxCountsReady, open: openSet) {
-            if showsSearches {
+        let start: (() -> Void)? = showsOwnerSets ? { openDiscover() } : nil
+        return LabelInboxRows(batches: vm.batches, selectedId: vm.selectedBatchId,
+                       searchesLeft: showsOwnerSets ? ownerSearch.inboxCount : nil,
+                       searchesHeld: showsOwnerSets ? ownerSearch.held : 0,
+                       searchSlot: vm.searchSlot, countsReady: inboxCountsReady, openDiscover: start, open: openSet) {
+            if showsOwnerSets {
                 let next = vm.batches.first { $0.batchId == vm.selectedBatchId && $0.remainingCount > 0 }
                     ?? vm.batches.first { $0.remainingCount > 0 }
                 OwnerSearchInboxRow(
