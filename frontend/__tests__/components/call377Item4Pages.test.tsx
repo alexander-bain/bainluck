@@ -288,4 +288,59 @@ describe("Call 377 item 4 (#14562): grading pages stop sending fixed owner/admin
     expect(postedBodies).toHaveLength(1);
     expect(postedBodies[0].reviewer).toBeUndefined();
   });
+
+  test("Containers v2 shows 0/5 for non-owner account with email=null instead of leaking other graders' rows", async () => {
+    mockAuth = {
+      secret: "tok-no-email",
+      mode: "account",
+      email: null,
+      displayName: "Devon",
+      accessLevel: "admin",
+      clearSecret: jest.fn(),
+    };
+    const pages = Array.from({ length: 5 }, (_, i) => ({
+      kit_page_version: 1,
+      state: "preview",
+      slug: `meadowlark-${i + 1}`,
+      family_fingerprint: `ffp-${i + 1}`,
+      page_fingerprint: `pfp-${i + 1}`,
+      title: `Meadowlark Page ${i + 1}`,
+      subtitle: "League leaders",
+      kicker: "CHAMPIONSHIP",
+      variants: ["hero"],
+      sections: [],
+    }));
+    const mayaRows = pages.map((p) => ({
+      market_name: p.slug,
+      reviewer: "maya@example.com",
+      label: "Keep",
+      label_metadata: { deck_id: "kit-v2-null-email", slug: p.slug, grade: "Keep", timestamp: "2026-06-15T05:00:00Z" },
+    }));
+    const jsonRes = (body: unknown) =>
+      ({ ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) }) as unknown as Response;
+
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/containers/preview/kit-pages")) {
+        return jsonRes({ status: "ready", deck_id: "kit-v2-null-email", coverage_partial: false, pages });
+      }
+      if (url.includes("/api/admin/ranking-judgments")) {
+        return jsonRes({ judgments: mayaRows, count: mayaRows.length });
+      }
+      return jsonRes({});
+    }) as unknown as typeof fetch;
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(React.createElement(GradeContainersV2Page));
+    });
+    await flushEffects();
+
+    expect(host.textContent).toContain("0/5");
+    expect(host.textContent).not.toContain("5/5");
+    act(() => root.unmount());
+    host.remove();
+  });
 });

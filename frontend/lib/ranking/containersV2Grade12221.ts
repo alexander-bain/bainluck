@@ -1,5 +1,6 @@
 import type { KitContainerPageSpec } from "@/components/collections/KitContainerPageView";
 import type { ContainerGrade, ContainerGradeEntry } from "@/lib/ranking/blindDeckGrade363a";
+import { matchesGradingReviewerRow, type ReviewerContext } from "@/lib/ranking/reviewerIdentity";
 
 export const CONTAINERS_V2_SURFACE = "grade_containers_v2";
 export const CONTAINERS_V2_ITEM_TYPE = "kit_container_v2";
@@ -87,10 +88,16 @@ export function buildContainerV2JudgmentPayload(
 
 export function restoreContainerV2Grades(
   rows: readonly SavedContainerV2JudgmentRow[],
-  options?: { deckId?: string | null; pages?: readonly KitContainerPageSpec[]; reviewer?: string | null },
+  options?: {
+    deckId?: string | null;
+    pages?: readonly KitContainerPageSpec[];
+    reviewer?: string | null;
+    reviewerContext?: ReviewerContext;
+  },
 ): Record<string, ContainerGradeEntry> {
   const activeDeckId = options?.deckId ?? null;
   const activeReviewer = (options?.reviewer || "").trim() || null;
+  const reviewerCtx = options?.reviewerContext;
   const pageFpBySlug = new Map<string, string>();
   for (const p of options?.pages || []) {
     const fp = p.page_fingerprint ?? p.family_fingerprint ?? null;
@@ -106,7 +113,11 @@ export function restoreContainerV2Grades(
     if (!slug || !grade || !["Keep", "Fix", "Drop"].includes(grade) || restored[slug]) {
       continue;
     }
-    if (activeReviewer) {
+    if (reviewerCtx) {
+      if (!matchesGradingReviewerRow(row.reviewer, reviewerCtx)) {
+        continue;
+      }
+    } else if (activeReviewer) {
       const rowReviewer = (row.reviewer || "").trim().toLowerCase();
       if (!rowReviewer || rowReviewer !== activeReviewer.toLowerCase()) {
         continue;
