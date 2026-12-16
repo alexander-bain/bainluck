@@ -556,13 +556,15 @@ enum ScheduledCardProjectedFinal12616 {
         sportKey: String?,
         winProbabilitySources: [String: WinProbSource]?
     ) -> Bool {
-        let lower = (sportKey ?? "").lowercased()
+        let lower = (sportKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if lower == "americanfootball_nfl" || lower == "basketball_nba" {
             return true
         }
         guard let sources = winProbabilitySources else { return false }
-        if sources["betting"] != nil { return true }
-        if let count = sources["betting_book_count"]?.value?.doubleValue, count > 0 {
+        if let betting = sources["betting"]?.value?.doubleValue, betting.isFinite {
+            return true
+        }
+        if let count = sources["betting_book_count"]?.value?.doubleValue, count.isFinite, count > 0 {
             return true
         }
         return false
@@ -587,10 +589,13 @@ enum ScheduledCardProjectedFinal12616 {
         now: Date = Date()
     ) -> Bool {
         guard !hasAdmittedProjection else { return false }
-        let lower = (status ?? "").lowercased()
-        guard lower != "postponed", lower != "canceled", lower != "cancelled" else { return false }
-        guard lower != "live",
-              EventState.canStillBeGraded(status, commenceTime: commenceTime, now: now),
+        if let status {
+            let trimmed = status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if trimmed != "scheduled" {
+                return false
+            }
+        }
+        guard EventState.canStillBeGraded(status, commenceTime: commenceTime, now: now),
               !EventState.hasStarted(commenceTime: commenceTime, now: now) else {
             return false
         }
