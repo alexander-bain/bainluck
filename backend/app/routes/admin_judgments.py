@@ -1070,17 +1070,7 @@ class DiscoverVote(BaseModel):
     market_id: int = Field(gt=0)
     card_fingerprint: str = Field(min_length=1, max_length=128)
     rank_seen: int = Field(gt=0)
-    label: Literal["love", "fine", "bad", "kill"]
-    reason_tags: list[
-        Literal[
-            "stale",
-            "wrong_probability",
-            "unclear",
-            "duplicate",
-            "bad_image",
-            "low_stakes",
-        ]
-    ] = Field(default_factory=list, max_length=6)
+    label: Literal["great", "keep", "fix", "dull", "drop"]
 
 
 def _discover_owner(request: Request, response: Response) -> rounds.Owner:
@@ -1127,18 +1117,7 @@ async def save_discover_vote(
     owner: rounds.Owner = Depends(_discover_owner),
     db: AsyncSession = Depends(get_db_rw),
 ):
-    if vote.label != "bad" and vote.reason_tags:
-        raise HTTPException(422, "Only Bad takes reasons.")
     return await rounds.save(db, owner, _serialize_labeling_candidate, **vote.model_dump())
-
-
-@router.delete("/discover-round/{judgment_id}")
-async def undo_discover_vote(
-    judgment_id: int,
-    owner: rounds.Owner = Depends(_discover_owner),
-    db: AsyncSession = Depends(get_db_rw),
-):
-    return await rounds.undo(db, owner, judgment_id)
 
 
 @router.post("")
@@ -1201,13 +1180,6 @@ async def create_judgment(
     label_value = _merged_value(body, "label", label)
     if not label_value:
         raise HTTPException(status_code=400, detail="label is required")
-    if not isinstance(label_value, str):
-        raise HTTPException(422, "Invalid label.")
-    surface_value = _merged_value(body, "surface", surface, "discover")
-    if label_value.strip().casefold() == "kill" and surface_value in rounds.SURFACES:
-        from app.routes.admin_utils import require_owner_account
-
-        require_owner_account(request)
 
     # Presence, not truthiness. `_merged_value` cannot express this: it collapses
     # "absent" and "null" onto one default, and telling those apart is the whole
@@ -1295,6 +1267,7 @@ async def create_judgment(
         if admin_email:
             reviewer_value = admin_email
 
+    surface_value = _merged_value(body, "surface", surface, "discover")
     reason_tags_value = _normalize_reason_tags(
         _merged_value(body, "reason_tags", reason_tags)
     )
@@ -1493,11 +1466,6 @@ async def delete_judgment(
 
     if judgment is None:
         raise HTTPException(status_code=404, detail="Judgment not found")
-
-    metadata = getattr(judgment, "label_metadata", None)
-    gate = metadata.get("drift_gate") if isinstance(metadata, dict) else None
-    if isinstance(gate, dict) and gate.get("surface") == rounds.GATE:
-        raise HTTPException(409, "Use Undo in the Discover round.")
 
     deleted_label = judgment.label
     await db.delete(judgment)
