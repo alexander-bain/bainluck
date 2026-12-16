@@ -149,6 +149,9 @@ final class LiveCardColumns15961Tests: XCTestCase {
                 .padding(.horizontal, 14).padding(.vertical, 10)
                 .background(Color.white).clipShape(RoundedRectangle(cornerRadius: 16))
             EventCardView(event: nflLive, reason: nil, showsTeamFollowBar: false)
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                .background(Color.white).clipShape(RoundedRectangle(cornerRadius: 16))
+            EventCardView(event: nflLive, reason: nil, showsTeamFollowBar: false)
                 .environment(\.liveOddsRefreshActive, true)
                 .padding(.horizontal, 14).padding(.vertical, 10)
                 .background(Color.white).clipShape(RoundedRectangle(cornerRadius: 16))
@@ -174,7 +177,7 @@ final class LiveCardColumns15961Tests: XCTestCase {
         }
 
         // Measure exact rendered ink-span column gaps on single live 3-column card
-        func measureSingleCard(_ event: FeedEventData, tenths: Bool, size: DynamicTypeSize) throws -> (headerGapRatio: CGFloat, valueGapRatio: CGFloat, headerGaps: (CGFloat, CGFloat), valueGaps: (CGFloat, CGFloat), texts: [String]) {
+        func measureSingleCard(_ event: FeedEventData, tenths: Bool, size: DynamicTypeSize) throws -> (headerGapRatio: CGFloat, valueGapRatio: CGFloat, headerGaps: (CGFloat, CGFloat), valueGaps: (CGFloat, CGFloat), valRightEdges: [CGFloat], texts: [String]) {
             let single = EventCardView(event: event, reason: nil, showsTeamFollowBar: false)
                 .environment(\.liveOddsRefreshActive, tenths)
                 .padding(.horizontal, 14).padding(.vertical, 10)
@@ -206,7 +209,8 @@ final class LiveCardColumns15961Tests: XCTestCase {
             let v1Box = try boxFor("\(event.awayScore!)")
             let projAway = event.currentOdds?.liveProjection?.projectedAwayScore.map { "\(Int($0.rounded()))" } ?? ""
             _ = try boxFor(projAway)
-            let nowStr = tenths ? "36.0%" : "36%"
+            let pAwayInt = Int(((event.currentOdds?.awayProbability ?? 0) * 100).rounded())
+            let nowStr = tenths ? String(format: "%.1f%%", (event.currentOdds?.awayProbability ?? 0) * 100) : "\(pAwayInt)%"
             _ = try boxFor(nowStr)
 
             let scale = img.scale
@@ -266,25 +270,29 @@ final class LiveCardColumns15961Tests: XCTestCase {
             XCTAssertEqual(hdrRuns.count, 3, "Expected 3 separated header columns at \(size), got \(hdrRuns)")
             XCTAssertEqual(valRuns.count, 3, "Expected 3 separated value columns at \(size), got \(valRuns)")
             guard hdrRuns.count == 3, valRuns.count == 3 else {
-                return (99, 99, (0, 0), (0, 0), obs.map(\.text))
+                return (99, 99, (0, 0), (0, 0), [], obs.map(\.text))
             }
             let hg1 = hdrRuns[1].0 - hdrRuns[0].1
             let hg2 = hdrRuns[2].0 - hdrRuns[1].1
             let vg1 = valRuns[1].0 - valRuns[0].1
             let vg2 = valRuns[2].0 - valRuns[1].1
-            return (max(hg1, hg2) / max(min(hg1, hg2), 1), max(vg1, vg2) / max(min(vg1, vg2), 1), (hg1, hg2), (vg1, vg2), obs.map(\.text))
+            return (max(hg1, hg2) / max(min(hg1, hg2), 1), max(vg1, vg2) / max(min(vg1, vg2), 1), (hg1, hg2), (vg1, vg2), valRuns.map(\.1), obs.map(\.text))
         }
 
         let mWholeLarge = try measureSingleCard(nbaLiveWhole, tenths: false, size: .large)
         let mTenthsLarge = try measureSingleCard(nbaLiveWhole, tenths: true, size: .large)
+        let mTwoDigitWhole = try measureSingleCard(nflLive, tenths: false, size: .large)
+        let mTwoDigitTenths = try measureSingleCard(nflLive, tenths: true, size: .large)
         let mXXLarge = try measureSingleCard(nbaLiveWhole, tenths: false, size: .xxLarge)
         let mAX2 = try measureSingleCard(nbaLiveWhole, tenths: false, size: .accessibility2)
 
         let mAX5 = try measureSingleCard(nbaLiveWhole, tenths: false, size: .accessibility5)
 
-        let cases: [(String, (headerGapRatio: CGFloat, valueGapRatio: CGFloat, headerGaps: (CGFloat, CGFloat), valueGaps: (CGFloat, CGFloat), texts: [String]), CGFloat)] = [
-            ("wholeLarge", mWholeLarge, 1.55),
-            ("tenthsLarge", mTenthsLarge, 1.85),
+        let cases: [(String, (headerGapRatio: CGFloat, valueGapRatio: CGFloat, headerGaps: (CGFloat, CGFloat), valueGaps: (CGFloat, CGFloat), valRightEdges: [CGFloat], texts: [String]), CGFloat)] = [
+            ("wholeLarge", mWholeLarge, 1.30),
+            ("tenthsLarge", mTenthsLarge, 1.30),
+            ("twoDigitWholeLarge", mTwoDigitWhole, 1.30),
+            ("twoDigitTenthsLarge", mTwoDigitTenths, 1.30),
             ("xxLarge", mXXLarge, 1.55),
             ("ax2", mAX2, 1.55),
             ("ax5", mAX5, 1.55)
@@ -299,6 +307,58 @@ final class LiveCardColumns15961Tests: XCTestCase {
             XCTAssertGreaterThanOrEqual(m.valueGaps.1, 12.0, "\(label) Proj.->Now value gap collapsed: \(m.valueGaps)")
             XCTAssertLessThanOrEqual(m.headerGapRatio, maxHeaderRatio, "\(label) header gaps uneven (Score->Proj=\(m.headerGaps.0) vs Proj->Now=\(m.headerGaps.1))")
             XCTAssertLessThanOrEqual(m.valueGapRatio, 1.40, "\(label) value gaps uneven (Score->Proj=\(m.valueGaps.0) vs Proj->Now=\(m.valueGaps.1))")
+        }
+
+        func makeTransitionCard(scoreAway: Int, scoreHome: Int, projAway: Double, projHome: Double, awayProb: Double, homeProb: Double) throws -> FeedEventData {
+            try decodeFeedEvent("""
+            {
+              "id": 996109,
+              "sport": "basketball_nba",
+              "sport_name": "NBA",
+              "away_team": "River Bears",
+              "home_team": "Summit Foxes",
+              "commence_time": "2026-12-15T23:00:00Z",
+              "status": "live",
+              "away_score": \(scoreAway),
+              "home_score": \(scoreHome),
+              "current_odds": {
+                "away_probability": \(awayProb),
+                "home_probability": \(homeProb),
+                "away_rendered_percent": \(Int((awayProb * 100).rounded())),
+                "home_rendered_percent": \(Int((homeProb * 100).rounded())),
+                "live_projection": {
+                  "projected_away_score": \(projAway),
+                  "projected_home_score": \(projHome),
+                  "kind": "in_play",
+                  "boundary": "commence_time",
+                  "boundary_at": "2026-12-15T23:00:00Z",
+                  "earliest_confirmed_at": "2026-12-15T23:45:00Z",
+                  "latest_captured_at": "2026-12-15T23:46:00Z",
+                  "source": "sportsbooks",
+                  "basis": "consensus_spread_total",
+                  "bookmaker_count": 5,
+                  "unit": "points",
+                  "period": "full_game"
+                }
+              },
+              "espn": {"period": "Q3", "game_clock": "7:05"}
+            }
+            """)
+        }
+        let wholeBefore = try measureSingleCard(try makeTransitionCard(scoreAway: 99, scoreHome: 99, projAway: 109.0, projHome: 118.0, awayProb: 0.09, homeProb: 0.91), tenths: false, size: .large)
+        let wholeAfter = try measureSingleCard(try makeTransitionCard(scoreAway: 100, scoreHome: 99, projAway: 109.0, projHome: 118.0, awayProb: 0.10, homeProb: 0.90), tenths: false, size: .large)
+        for i in 0..<3 {
+            XCTAssertLessThanOrEqual(abs(wholeBefore.valRightEdges[i] - wholeAfter.valRightEdges[i]), 1.0, "Whole column \(i) right edge shifted on 99->100 / 9%->10%")
+        }
+        let tenthsBefore = try measureSingleCard(try makeTransitionCard(scoreAway: 99, scoreHome: 99, projAway: 109.0, projHome: 118.0, awayProb: 0.094, homeProb: 0.906), tenths: true, size: .large)
+        let tenthsAfter = try measureSingleCard(try makeTransitionCard(scoreAway: 100, scoreHome: 99, projAway: 109.0, projHome: 118.0, awayProb: 0.102, homeProb: 0.898), tenths: true, size: .large)
+        for i in 0..<3 {
+            XCTAssertLessThanOrEqual(abs(tenthsBefore.valRightEdges[i] - tenthsAfter.valRightEdges[i]), 1.0, "Tenths column \(i) right edge shifted on 99->100 / 9.4%->10.2%")
+        }
+        let twoDigitWholeBefore = try measureSingleCard(try makeTransitionCard(scoreAway: 17, scoreHome: 21, projAway: 24.0, projHome: 28.0, awayProb: 0.09, homeProb: 0.91), tenths: false, size: .large)
+        let twoDigitWholeAfter = try measureSingleCard(try makeTransitionCard(scoreAway: 17, scoreHome: 21, projAway: 24.0, projHome: 28.0, awayProb: 0.10, homeProb: 0.90), tenths: false, size: .large)
+        for i in 0..<3 {
+            XCTAssertLessThanOrEqual(abs(twoDigitWholeBefore.valRightEdges[i] - twoDigitWholeAfter.valRightEdges[i]), 1.0, "Two-digit whole column \(i) right edge shifted on 9%->10%")
         }
     }
 }
