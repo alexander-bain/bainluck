@@ -458,10 +458,35 @@ def test_reviewer2_s09_level_reads_r01_open_close_first_case_and_r05_enforcement
         )
         == []
     )
+    assert (
+        single_form_faults(
+            "Coinz exceeds 100,000 dollars in 2025",
+            "Coinz traded at 104,000 dollars on Dec 15, 2025.",
+        )
+        == []
+    )
+    assert (
+        single_form_faults(
+            "Pine River exceeds 20 feet in winter",
+            "Pine River stood at 22 ft on Dec 15, 2025.",
+        )
+        == []
+    )
+    assert (
+        single_form_faults(
+            "Ridge gust exceeds 60 mph in winter",
+            "Peak gust reached 64 mph on Dec 15, 2025.",
+        )
+        == []
+    )
     # Genuine same-series cumulative running count past target still refuses:
     assert "S09:milestone_already_decided" in single_form_faults(
         "Lenn collects more than 920 shells by June 2025",
         "May 2, 2025 count reached 930 shells.",
+    )
+    assert "S09:milestone_already_decided" in single_form_faults(
+        "Will Tarn top 30 goals this season?",
+        "Tarn has 31 goals this season.",
     )
 
     # 2. _FIRST_RE is case-sensitive on "beats <ProperName>": lowercase "beat the" does NOT classify as S02:
@@ -520,36 +545,44 @@ def test_reviewer2_s09_level_reads_r01_open_close_first_case_and_r05_enforcement
 @pytest.mark.parametrize(
     "refusal_id,claim,evidence,should_pass",
     [
-        # R07: paraphrased fails (imputed zero / wrong proxy base) & near-miss pass
+        # R07: fresh paraphrased fails & near-miss pass
+        ("R07", "Oak Hall vs Pine Hall gate attendance", "The tally records zero when a log is missing.", False),
         ("R07", "Oak Hall vs Pine Hall gate attendance", "Unreported evenings are counted as zero in Pine Hall.", False),
         ("R07", "Elo vs Ivi visitors in May 2025", "One side tracks badge swipes only while the other uses turnstile visitors.", False),
         ("R07", "Oak Hall vs Pine Hall gate attendance", "May 7, 2025 turnstiles recorded 410 visitors at Oak and 390 at Pine.", True),
-        # R08: paraphrased fails (same-cutoff source conflict / single upstream reprint) & near-miss passes
+        # R08: fresh paraphrased fails & near-miss passes
+        ("R08", "City turnout tops 40 thousand", "Sources logged 38 and 42, so we used 40.", False),
         ("R08", "City turnout tops 40 thousand", "Registry reports 39 while observers count 41 on the same roll.", False),
         ("R08", "Two bulletins agree on 17 wins", "Both outlets reprint the exact same wire release.", False),
         ("R08", "Inflation above 3% in December 2025", "October print was 2% and November print was 4%.", True),
         ("R08", "Milo scores more than 20 points", "Posted 18 points in game 1 and 22 points in game 2.", True),
-        # R09: paraphrased fails & near-miss pass (both edges reasoned)
+        # R09: fresh paraphrased fails & near-miss pass (both edges reasoned)
+        ("R09", "Channel open between 7 and 12 feet", "Forecasters give a range for spring levels.", False),
         ("R09", "Channel open between 7 and 12 feet", "Span splits an interval down the middle of prior tiers.", False),
         ("R09", "Channel open from 7 to 12 feet", "Lower limit chosen at random with no operational cutoff.", False),
         ("R09", "Channel open from 7 to 12 feet", "Below 7 feet grounds hulls and above 12 feet blocks the bridge; May 2, 2025 level was 9 feet.", True),
-        # R10: paraphrased fails & near-miss pass
+        # R10: fresh paraphrased fails & near-miss pass
+        ("R10", "May rain clears threshold", "Policy pays a share for every inch recorded.", False),
         ("R10", "May rain clears threshold", "Every wet day earns partial payout toward the win.", False),
         ("R10", "Joint winter award passes", "Result is a weighted average of two independent tallies.", False),
         ("R10", "Noll rain gauge hits 2 inches in May 2025", "Settles Yes if the single official gauge logs 2 inches by May 31, 2025.", True),
-        # R13: "United" club results refused, non-match club hiring passes
+        # R13: "United" and "Harbor Rovers" club results refused, non-match club hiring passes
+        ("R13", "Harbor Rovers wins its spring fixture", "", False),
         ("R13", "Riverton United wins the summer derby", "", False),
         ("R13", "Northbridge United avoids relegation", "", False),
         ("R13", "Ari accepts a coaching job with Valen United in July 2025", "", True),
-        # R18: paraphrased fails & near-miss pass
+        # R18: fresh paraphrased fails & near-miss pass
+        ("R18", "Toll fair tops 417 flags", "Summary projects roughly 47,000 before official tally.", False),
         ("R18", "Toll fair tops 417 flags", "Settles using the preliminary midday count before closing.", False),
         ("R18", "Koro tops 63 jars", "Payout relies on a projected forecast of jars.", False),
         ("R18", "Koro tops 63 jars", "May 2, 2025 noon count was 41 jars so far; settles on the official closing ledger.", True),
-        # R19: paraphrased fails & near-miss pass
+        # R19: fresh paraphrased fails & near-miss pass
+        ("R19", "Zera passes 386 entries", "Clerks count each household once at the gate.", False),
         ("R19", "Zera passes 386 entries", "Ledger deduplicates to unique individuals only.", False),
         ("R19", "Pelo reaches 83 bundles", "Only 2 of 3 depots reported this season.", False),
         ("R19", "Zera passes 386 unique visitors", "May 2, 2025 ledger counts 341 distinct guests across all 3 gates.", True),
-        # R20: paraphrased fails & near-miss pass
+        # R20: fresh paraphrased fails & near-miss pass
+        ("R20", "Venn posts six films in spring", "Entries are dated by when they were recorded.", False),
         ("R20", "Venn posts six films in spring", "Rule is graded by the shooting schedule rather than release date.", False),
         ("R20", "Liro publishes five columns in May 2025", "Syndicated copies are not deduplicated and count as new.", False),
         ("R20", "Venn films three scenes in spring", "Studio log tracks filming days for those scenes.", True),
