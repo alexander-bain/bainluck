@@ -5211,7 +5211,25 @@ class SearchEvalGradeRequest(BaseModel):
     item_key: str = Field(..., min_length=1, max_length=32)
     answer: str = Field(..., pattern="^(pick|nothing_fits|unclear|something_should_have_come_up)$")
     chosen_card_id: str | None = Field(None, max_length=120)
-    note: str | None = Field(None, max_length=200)
+    note: str | None = Field(None, max_length=160)
+
+
+def _serialize_search_eval_note(
+    payload_dict: dict[str, Any],
+    clean_note: str,
+    *,
+    max_len: int = 300,
+) -> str:
+    """Serialize SearchEval note JSON within `max_len` by shortening `note`, never JSON."""
+    note_text = clean_note[:160]
+    while True:
+        candidate = dict(payload_dict)
+        if note_text:
+            candidate["note"] = note_text
+        serialized = json.dumps(candidate, sort_keys=True, ensure_ascii=False)
+        if len(serialized) <= max_len or not note_text:
+            return serialized
+        note_text = note_text[:-1]
 
 
 def _decode_search_eval_grade_row(
@@ -5366,9 +5384,7 @@ async def submit_owner_search_eval_grade(
     if not item_entry.get("cards"):
         payload_dict["empty_search_v2"] = True
     clean_note = " ".join(str(body.note or "").split())[:160]
-    if clean_note:
-        payload_dict["note"] = clean_note
-    note_payload = json.dumps(payload_dict, sort_keys=True)[:300]
+    note_payload = _serialize_search_eval_note(payload_dict, clean_note)
     row = RankingGrade(
         slate_id=SEARCH_EVAL_SLATE_ID,
         surface=SEARCH_EVAL_SURFACE,

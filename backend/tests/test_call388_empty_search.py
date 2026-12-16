@@ -198,6 +198,18 @@ async def test_call388_route_roundtrip_without_migration(monkeypatch: pytest.Mon
             assert r_post.status_code == 200
             assert stored_rows[-1].grade == "dull"
 
+            # Reject note longer than 160 characters.
+            r_too_long = await client.post(
+                "/api/admin/ranking/search-eval/grade",
+                headers={"Authorization": "Bearer owner-secret-388"},
+                json={
+                    "item_key": "1",
+                    "answer": "something_should_have_come_up",
+                    "note": "x" * 161,
+                },
+            )
+            assert r_too_long.status_code == 422
+
             # Reject something_should_have_come_up on non-empty item 4.
             r_bad = await client.post(
                 "/api/admin/ranking/search-eval/grade",
@@ -208,5 +220,94 @@ async def test_call388_route_roundtrip_without_migration(monkeypatch: pytest.Mon
                 },
             )
             assert r_bad.status_code == 400
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "label,made_up_note",
+    [
+        ("curly_apostrophes", ("a" * 120) + ("\u2019" * 40)),
+        ("accented_letters", "\u00e9" * 160),
+        ("emoji", "\U0001f600" * 30),
+    ],
+)
+async def test_call388_long_unicode_notes_always_read_back_and_score(
+    monkeypatch,
+    label: str,
+    made_up_note: str,
+) -> None:
+    """Pin Fable's three notes: stored <=300 chars, decode cleanly, score, and are not re-asked."""
+    items = _made_up_items()
+    snap = SimpleNamespace(slate_id=SEARCH_EVAL_SLATE_ID, candidates=items, summary={})
+    stored_rows: list[SimpleNamespace] = []
+
+    class _FakeResult:
+        def __init__(self, scalar_val=None, scalars_list=None):
+            self._scalar = scalar_val
+            self._scalars = scalars_list or []
+
+        def scalar_one_or_none(self):
+            return self._scalar
+
+        def scalars(self):
+            return self
+
+        def all(self):
+            return list(self._scalars)
+
+    class _FakeSession:
+        async def execute(self, stmt, *_a, **_kw):
+            sql = str(stmt)
+            if "ranking_slate_snapshots" in sql:
+                return _FakeResult(scalar_val=snap)
+            return _FakeResult(scalars_list=stored_rows)
+
+        def add(self, obj):
+            obj.id = len(stored_rows) + 1
+            obj.graded_at = datetime(2026, 12, 15, 18, 0, tzinfo=timezone.utc)
+            stored_rows.append(obj)
+
+        async def commit(self):
+            return None
+
+    async def _fake_db():
+        yield _FakeSession()
+
+    from app.routes import admin_utils
+    monkeypatch.setattr(admin_utils, "account_access_level", lambda req: "owner")
+    app.dependency_overrides[get_db] = _fake_db
+    app.dependency_overrides[get_db_rw] = _fake_db
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            r_post = await client.post(
+                "/api/admin/ranking/search-eval/grade",
+                headers={"Authorization": "Bearer owner-secret-388"},
+                json={
+                    "item_key": "2",
+                    "answer": "something_should_have_come_up",
+                    "note": made_up_note,
+                },
+            )
+            assert r_post.status_code == 200, f"{label}: {r_post.text}"
+            assert len(stored_rows) == 1
+            assert len(stored_rows[0].note) <= 300
+
+            cand_map = {str(c["item_key"]): c for c in items}
+            decoded = _decode_search_eval_grade_row(stored_rows[0], cand_map)
+            assert decoded["answer"] == "something_should_have_come_up", label
+            assert decoded["pre_call388_empty"] is False, label
+
+            scored = score_search_eval_grades(items, [decoded])
+            assert scored["weighted_headline"]["nothing_shown_something_fit"] == 2, label
+
+            r_get = await client.get(
+                "/api/admin/ranking/search-eval",
+                headers={"Authorization": "Bearer owner-secret-388"},
+            )
+            assert r_get.status_code == 200
+            assert r_get.json()["graded"] == 1
+            assert "2" not in [it["item_key"] for it in r_get.json()["items"]]
     finally:
         app.dependency_overrides.clear()
