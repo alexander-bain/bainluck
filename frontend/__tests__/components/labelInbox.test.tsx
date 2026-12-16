@@ -446,7 +446,9 @@ test.each([
     const searches = "/api/admin/ranking/search-eval";
     read.mockImplementation(async (path: string) => {
       if (path === searches) return { total: 3, graded };
-      if (path === batchesPath(true)) return { batches: waiting ? [current, extra] : [current] };
+      const suffix = access !== "owner" || graded === null || !Number.isInteger(graded) || graded < 0
+        ? "" : graded === 3 ? "&finished_links=searches" : "&waiting_links=searches";
+      if (path === batchesPath(true) + suffix) return { batches: waiting ? [current, extra] : [current] };
       if (path.includes("/batch/")) return { ...batch, ...current, items: batch.items.slice(0, 1) };
       if (path.includes("/summary")) return {
         ...current, done_count: 1, answered_count: 0, skipped_count: 1,
@@ -1102,7 +1104,7 @@ test.each([
   ];
   read.mockImplementation(async (path: string) => {
     if (path === "/api/admin/ranking/search-eval") return { total: 3, graded: 1, items };
-    if (path === batchesPath(true)) return { batches: [current] };
+    if (path === batchesPath(true) + (held ? "" : "&waiting_links=searches")) return { batches: [current] };
     if (path.includes("/batch/")) return { ...batch, ...current, items: batch.items.slice(0, 1) };
     if (path.includes("/summary")) return { ...current, done_count: 1, answered_count: 0, skipped_count: 1 };
     if (path.endsWith("/progress")) return { personal: review, helpers: [] };
@@ -1144,4 +1146,52 @@ test("an inbox with only withheld searches has no empty set to start", async () 
   expect(host.querySelector('a[href="/grade/search"]')).toBeNull();
   expect(host.textContent).not.toContain("Start cards");
   expect(write).not.toHaveBeenCalled();
+});
+
+
+test("the first marked set leads even when an assignment is waiting", async () => {
+  const batches = ["label-game-cards-v1", "label-cu-sample"].map((batch_id, i) => ({
+    ...meta, batch_id, title: i ? "Assigned set" : "Game cards", used_for: "Which cards to keep.",
+    total_items: 4, completed_count: 0, place: i + 1, record_only: false, start_here: !i,
+  }));
+  read.mockImplementation(async (path: string) => path === batchesPath(true)
+    ? { batches, inbox_order: batches.map(({ batch_id, ...marks }) => ({ ...marks, id: batch_id })) }
+    : progress);
+  await act(async () => root.render(<LabelPage />));
+  const rows = host.querySelectorAll('[data-testid="label-inbox-waiting"] button');
+  expect(rows).toHaveLength(2);
+  expect(rows[0].textContent).toContain("Start here");
+  expect(rows[0].textContent).toContain("Game cards");
+  expect(rows[0].textContent).toContain("Which cards to keep.");
+  expect(rows[1].textContent).toContain("Assigned set");
+  expect(host.textContent?.match(/Start here/g)).toHaveLength(1);
+  expect(host.textContent).not.toContain("Searches");
+  expect(host.textContent).not.toContain("Rodeo cards in play");
+});
+
+test("a linked Search set stays between ordinary sets in the order the server sent", async () => {
+  mockAccess = "owner";
+  mockSession = "signed-in-fixture";
+  const batches = ["first", "second"].map(id => ({
+    ...meta, batch_id: id, title: id, completed_count: 0, total_items: 2,
+  }));
+  read.mockImplementation(async (path: string) => {
+    if (path === "/api/admin/ranking/search-eval") return { total: 3, graded: 2, items: [] };
+    if (path === batchesPath(true) + "&waiting_links=searches") return {
+      batches,
+      inbox_order: ["second", "searches", "first"].map((id, i) => ({
+        id, place: i + 1, start_here: i === 0, record_only: false,
+      })),
+    };
+    return path.endsWith("/progress") ? progress : {};
+  });
+  await act(async () => root.render(<LabelPage />));
+  const group = host.querySelector('[data-testid="label-inbox-waiting"]')!;
+  const rows = group.querySelectorAll("button,a");
+  expect(rows).toHaveLength(3);
+  expect(rows[0].textContent).toContain("second");
+  expect(rows[0].textContent).toContain("Start here");
+  expect(rows[1].getAttribute("href")).toBe("/grade/search");
+  expect(rows[2].textContent).toContain("first");
+  expect(group.textContent?.match(/Start here/g)).toHaveLength(1);
 });

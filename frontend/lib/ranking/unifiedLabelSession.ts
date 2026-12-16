@@ -112,7 +112,17 @@ export interface UnifiedLabelExample {
   explanation: string;
 }
 
+export interface InboxSlot {
+  id: string;
+  place: number;
+  start_here: boolean;
+  record_only: boolean;
+}
+
 export interface UnifiedBatchSummaryOption {
+  place?: number;
+  start_here?: boolean;
+  record_only?: boolean;
   answered_count?: number;
   skipped_count?: number;
   check_score?: CheckScoreSummary;
@@ -199,6 +209,7 @@ export interface FlaggedChange {
 }
 
 export interface UnifiedBatchListResponse {
+  inbox_order?: InboxSlot[];
   flagged_changes?: FlaggedChange[];
   grader: string | null;
   daily_status_message?: string | null;

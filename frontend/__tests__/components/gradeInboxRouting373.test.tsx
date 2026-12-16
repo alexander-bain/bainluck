@@ -214,7 +214,15 @@ describe("Call 371 item 2 & Call 373 item 2 (#14562) — one inbox at /grade", (
             text: async () => JSON.stringify(body),
           }) as unknown as Response;
         if (url.includes("/api/admin/ranking/label/batches")) {
-          return jsonRes({ grader: "Devon", batches: [] });
+          const linked = ["morning", "pair", "groupings", "scout", "sets-v2", "size-pairs"];
+          if (mockAuthState.accessLevel === "owner") linked.unshift("searches");
+          const ids = [...linked, "containers", "containers-v2", "forms", "game-nuggets", "screens"];
+          return jsonRes({
+            batches: [],
+            inbox_order: ids.map((id, i) => ({
+              id, place: i + 1, start_here: i === 0, record_only: !linked.includes(id),
+            })),
+          });
         }
         if (url.includes("/api/admin/ranking/search-eval")) {
           return jsonRes({ total: 100, graded: 20 });
