@@ -1,0 +1,130 @@
+"""Public /evals ladder human-grade counts — totals + newest date only (#14083)."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+import logging
+import time
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.models import RankingGrade
+from app.services import get_db
+from app.utils import request_cache as _rc
+from app.utils.daily_label_set import DAILY_TRIAGE_PREFIX
+from app.utils.unified_labeling import SURFACE_LABEL_TRIAGE
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter()
+
+_CACHE_TTL_S = 300.0
+_REDIS_KEY = "evals:ladder_grades:v1"
+_cache: dict[str, Any] = {"data": None, "timestamp": 0.0}
+
+SURFACE_GROUPING = "grouping"
+
+
+def _clear_evals_ladder_cache() -> None:
+    _cache["data"] = None
+    _cache["timestamp"] = 0.0
+
+
+def _to_utc_iso(dt: datetime | None) -> str | None:
+    if dt is None:
+        return None
+    aware = dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+    return aware.isoformat()
+
+
+def _summarize_rows(rows: list[Any]) -> dict[str, Any]:
+    keys: set[tuple[str, str]] = set()
+    latest: datetime | None = None
+    for row in rows:
+        sid = str(getattr(row, "slate_id", "") or "")
+        ikey = str(getattr(row, "item_key", "") or "")
+        if sid and ikey:
+            keys.add((sid, ikey))
+        dt = getattr(row, "graded_at", None)
+        if dt is not None:
+            aware = dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+            if latest is None or aware > latest:
+                latest = aware
+    return {
+        "graded": len(keys),
+        "latest_at": _to_utc_iso(latest),
+    }
+
+
+@router.get("/evals/ladder-grades")
+async def get_public_evals_ladder_grades(
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Return distinct graded count + newest grade date for Daily cards, Rodeo cards, and Groupings."""
+    now_mono = time.monotonic()
+    if _cache["data"] is not None and (now_mono - float(_cache["timestamp"] or 0.0)) < _CACHE_TTL_S:
+        return _cache["data"]
+
+    try:
+        redis = await _rc.get_shared_async_redis()
+        if redis is not None:
+            cached_raw = await _rc.bounded_redis_call(lambda: redis.get(_REDIS_KEY))
+            if cached_raw:
+                payload = json.loads(cached_raw)
+                _cache["data"] = payload
+                _cache["timestamp"] = now_mono
+                return payload
+    except Exception:
+        logger.debug("evals ladder redis read skipped", exc_info=True)
+
+    try:
+        daily_rows = (
+            await db.execute(
+                select(RankingGrade.slate_id, RankingGrade.item_key, RankingGrade.graded_at).where(
+                    RankingGrade.surface == SURFACE_LABEL_TRIAGE,
+                    RankingGrade.slate_id.like(f"{DAILY_TRIAGE_PREFIX}%"),
+                    RankingGrade.expert.is_(True),
+                )
+            )
+        ).all()
+        rodeo_rows = (
+            await db.execute(
+                select(RankingGrade.slate_id, RankingGrade.item_key, RankingGrade.graded_at).where(
+                    RankingGrade.surface == SURFACE_LABEL_TRIAGE,
+                    RankingGrade.slate_id.ilike("%rodeo%"),
+                    RankingGrade.expert.is_(True),
+                )
+            )
+        ).all()
+        grouping_rows = (
+            await db.execute(
+                select(RankingGrade.slate_id, RankingGrade.item_key, RankingGrade.graded_at).where(
+                    RankingGrade.surface == SURFACE_GROUPING,
+                    RankingGrade.expert.is_(True),
+                )
+            )
+        ).all()
+    except Exception as exc:
+        logger.warning("evals ladder grades DB read failed: %s", exc)
+        raise HTTPException(status_code=503, detail="Ladder grades unavailable") from exc
+
+    payload = {
+        "daily_cards": _summarize_rows(list(daily_rows)),
+        "rodeo_cards": _summarize_rows(list(rodeo_rows)),
+        "groupings": _summarize_rows(list(grouping_rows)),
+    }
+
+    _cache["data"] = payload
+    _cache["timestamp"] = now_mono
+    try:
+        redis = await _rc.get_shared_async_redis()
+        if redis is not None:
+            await _rc.bounded_redis_call(lambda: redis.set(_REDIS_KEY, json.dumps(payload), ex=int(_CACHE_TTL_S)))
+    except Exception:
+        logger.debug("evals ladder redis write skipped", exc_info=True)
+
+    return payload
