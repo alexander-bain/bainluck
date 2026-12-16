@@ -99,18 +99,35 @@ enum GameOrMarketCatalog10873 {
     /// reading a whole results page aloud.
     static let perKindLimit = 10
 
-    static func search(_ text: String) async throws -> [GameOrMarketEntity10873] {
+    static func search(_ text: String, now: Date = Date()) async throws -> [GameOrMarketEntity10873] {
         let query = spokenQuery(text)
         guard !query.isEmpty else { return [] }
         let response = try await APIClient.shared.fetchSearch(query: query)
+        let facets = response.sports ?? []
+        if WeekendWindow11664.requestsWeekend(text) {
+            let window = WeekendWindow11664.window(at: now)
+            let named = TeamGameResolver208B.namedTeams(response)
+            if !named.isEmpty {
+                let pinnedTeams = TeamGameResolver208B.pinnedGameTeams(in: response.results, pinned: PinManager.storedEventIDs())
+                if let team = TeamGameResolver208B.chooseTeam(named, pinnedGameTeams: pinnedTeams) {
+                    let teamGames = await TeamGameResolver208B.games(for: team, searched: response.results)
+                    let matches = WeekendGamePick11664.weekendCandidates(team: team.name, games: teamGames, window: window)
+                    return matches.prefix(perKindLimit).map { entity(from: $0, facets: facets) }
+                }
+            }
+            let matchingRows = WeekendGamePick11664.sortWeekend(
+                response.results.filter { WeekendGamePick11664.isActiveWeekendEvent($0, window: window) }
+            )
+            return matchingRows.prefix(perKindLimit).map { entity(from: $0, facets: facets) }
+        }
         // Ruling 208-A (second pass): words that name a team answer with that
         // team's one live or next game, pro team first, so Siri asks nothing
         // more. Alex's "the next Patriots game" listed George Mason before
         // New England because their game was sooner.
-        if let game = await TeamGameResolver208B.game(forSaid: query, response: response) {
-            return [entity(from: game, facets: response.sports ?? [])]
+        if let game = await TeamGameResolver208B.game(forSaid: query, response: response, now: now) {
+            return [entity(from: game, facets: facets)]
         }
-        return entities(from: response)
+        return entities(from: response, now: now)
     }
 
     static func entity(from event: SearchEvent, facets: [SportFacet]) -> GameOrMarketEntity10873 {
