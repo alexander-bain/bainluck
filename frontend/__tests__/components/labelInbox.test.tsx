@@ -1191,8 +1191,9 @@ test("a linked Search set stays between ordinary sets in the order the server se
     if (path === "/api/admin/ranking/search-eval") return { total: 3, graded: 2, items: [] };
     if (path === batchesPath(true) + "&waiting_links=searches") return {
       batches,
-      inbox_order: ["second", "searches", "first"].map((id, i) => ({
+      inbox_order: ["second", "searches", "discover", "first"].map((id, i) => ({
         id, place: i + 1, start_here: i === 0, record_only: false,
+        ...(id === "discover" ? { title: "Discover cards", finished: false } : {}),
       })),
     };
     return path.endsWith("/progress") ? progress : {};
@@ -1201,10 +1202,10 @@ test("a linked Search set stays between ordinary sets in the order the server se
   const group = host.querySelector('[data-testid="label-inbox-waiting"]')!;
   const rows = group.querySelectorAll("button,a");
   expect(rows).toHaveLength(4);
-  expect(rows[3].textContent).toContain("Discover cards");
+  expect(rows[2].textContent).toContain("Discover cards");
   expect(rows[0].textContent).toContain("second");
   expect(rows[0].textContent).toContain("Start here");
   expect(rows[1].getAttribute("href")).toBe("/grade/search");
-  expect(rows[2].textContent).toContain("first");
+  expect(rows[3].textContent).toContain("first");
   expect(group.textContent?.match(/Start here/g)).toHaveLength(1);
 });

@@ -25,6 +25,7 @@ jest.mock("@/lib/adminFetch", () => ({
   adminFetchJSON: (url: string) => mockGet(url),
 }));
 
+let discoverFinished: boolean | undefined;
 const mockGet = async (url: string) => {
   if (url.includes("search-eval")) return { total: 6, graded: 2, items: [] };
   if (url.includes("/progress")) return {
@@ -33,7 +34,13 @@ const mockGet = async (url: string) => {
       pending: 0, held: 0, effects: [], earnings: null, settlement_id: null,
     }, helpers: [],
   };
-  return { batches: [] };
+  return { batches: [], inbox_order: [
+    ...(discoverFinished === undefined ? [] : [{
+      id: "discover", title: "Discover cards", place: 1, start_here: !discoverFinished,
+      record_only: false, finished: discoverFinished,
+    }]),
+    { id: "searches", place: 2, start_here: discoverFinished, record_only: false },
+  ] };
 };
 
 const endpoint = "/api/admin/ranking-judgments/discover-round";
@@ -90,6 +97,7 @@ beforeAll(() => {
 });
 beforeEach(() => {
   request.mockReset();
+  discoverFinished = false;
   Object.assign(mockSession, { mode: "account", accessLevel: "owner", secret: "fixture" });
   host = document.createElement("div");
   document.body.appendChild(host);
@@ -286,4 +294,36 @@ test("a roundup hide names the wider effect before and after the answer", async 
   request.mockResolvedValueOnce(response({ ...receipt("kill"), in_roundup: true }));
   await click("Yes, hide from everyone");
   expect(text()).toContain("Hidden from everyone, with the roundup it sits in.");
+});
+
+
+test("a missing Discover slot does not create a local row", async () => {
+  discoverFinished = undefined;
+  await mount();
+  expect(row()).toBeNull();
+});
+
+test("the server moves the row after a save and keeps it openable until the next day", async () => {
+  await start();
+  expect(row()?.textContent).toContain("Start here");
+  request.mockResolvedValueOnce(response(receipt("love")));
+  await click("Love");
+  await click("Finish now");
+  discoverFinished = true;
+  await click("Back to inbox");
+  expect(row()?.closest('[data-testid="label-inbox-finished"]')).not.toBeNull();
+  expect(row()?.textContent).not.toContain("Start here");
+  await act(async () => row()!.click());
+  expect(text()).toContain("Start round");
+  discoverFinished = false;
+  await click("Back to inbox");
+  expect(row()?.closest('[data-testid="label-inbox-waiting"]')).not.toBeNull();
+});
+
+test("skipping alone leaves the row waiting", async () => {
+  await start();
+  await click("Skip");
+  await click("Finish now");
+  await click("Back to inbox");
+  expect(row()?.textContent).toContain("Start here");
 });

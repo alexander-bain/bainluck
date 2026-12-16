@@ -707,13 +707,38 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
 
   const batchHasPractice = Boolean(selectedBatchMeta && selectedBatchMeta.example_count > 0);
 
+  // A resumed inbox may have crossed midnight or been answered on another device.
+  // The clock only prompts a refresh. The server decides which section to show.
+  useEffect(() => {
+    if (stage !== "intro" || !linksReady || discoverOpen || local ||
+        !isAccountLabeler || accessLevel !== "owner" || !secret) return;
+    const clock = new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles" });
+    let day = clock.format();
+    function refresh() {
+      if (document.visibilityState !== "visible") return;
+      day = clock.format();
+      void loadBatches(listGrader);
+    }
+    const timer = window.setInterval(() => {
+      if (day !== clock.format()) refresh();
+    }, 60_000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [stage, linksReady, discoverOpen, local, isAccountLabeler, accessLevel, secret, loadBatches, listGrader]);
+
   // Keep progress in the same position when the set list reloads mid-edit.
   const progress = local ? <LocalLabelProgress local={local} /> : isAccountLabeler &&
     <LabelProgress onEarnings={showEarnings ? setEarnings : undefined} />;
   // Background set probes can temporarily replace the list on token renewal.
   // Keep the active round outside the list, scoped to this owner session.
   const canReviewDiscover = !local && isAccountLabeler && accessLevel === "owner" && Boolean(secret);
-  const discover = canReviewDiscover && discoverOpen && <DiscoverRound close={() => setDiscoverOpen(false)} />;
+  const discover = canReviewDiscover && discoverOpen && <DiscoverRound close={() => {
+    setDiscoverOpen(false);
+    void loadBatches(listGrader);
+  }} />;
   if (
     stage === "intro" &&
     (!initialBatchesLoaded || !otherGradingSettled || !searchEvalSettled)
@@ -732,6 +757,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     const otherById = new Map(otherGradingRows.map(row => [row.id, row]));
     const remaining = new Map(links.map(row => [row.id, row.remaining]));
     for (const b of batches) remaining.set(b.batch_id, Math.max(0, b.total_items - b.completed_count));
+
+    const discoverSlot = canReviewDiscover ? inboxOrder?.find(slot => slot.id === "discover") : undefined;
+    if (discoverSlot?.title && typeof discoverSlot.finished === "boolean") {
+      remaining.set("discover", discoverSlot.finished ? 0 : 1);
+    }
 
     // Keep the server's order across ordinary sets and independently loaded links.
     // An older server has no marks. Keep its existing rows usable during rollout.
@@ -819,6 +849,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     );
 
     const renderSlot = (slot: { id: string; record_only?: boolean }) => {
+      if (slot.id === "discover") return discoverSlot?.title ? (
+        <DiscoverRow key={slot.id} title={discoverSlot.title} start={startId === slot.id && startMark}
+          open={() => setDiscoverOpen(true)} />
+      ) : null;
       const batch = byId.get(slot.id);
       if (batch) return renderBatchButton(batch);
       if (slot.id === "searches") return renderSearchesRow();
@@ -914,7 +948,6 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           </p>
           <div className="mt-2 space-y-2" data-testid="label-inbox-waiting">
             {waitingRows.map(renderSlot)}
-            {canReviewDiscover && <DiscoverRow open={() => setDiscoverOpen(true)} />}
             {(() => {
               const totalProbeFailures = otherGradingFailedCount + (searchEvalFailed ? 1 : 0);
               return (
@@ -929,7 +962,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                       {totalProbeFailures === 1 ? "screen" : "screens"} right now.
                     </p>
                   )}
-                  {!canReviewDiscover && !waitingRows.length && !error && totalProbeFailures === 0 && (
+                  {!waitingRows.length && !error && totalProbeFailures === 0 && (
                     <p className="rounded-lg border border-surface-border bg-surface-deep p-3 text-xs text-text-secondary-strong">
                       Nothing waiting right now.
                     </p>

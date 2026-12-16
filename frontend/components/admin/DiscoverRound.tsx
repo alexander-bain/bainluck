@@ -17,13 +17,16 @@ const actions = [
 const secondary = "min-h-11 rounded-xl border border-surface-border bg-surface-card px-3 text-sm font-semibold text-text-primary disabled:opacity-50";
 const primary = "min-h-12 w-full rounded-xl bg-kit-accent px-4 text-base font-semibold text-text-inverse disabled:opacity-50";
 
-export function DiscoverRow({ open }: { open: () => void }) {
+export function DiscoverRow({ open, title, start }: {
+  open: () => void; title: string; start: React.ReactNode;
+}) {
   return (
     <button type="button" data-testid="label-inbox-discover" aria-haspopup="dialog"
       onClick={open}
       className="block w-full rounded-lg border border-surface-border bg-surface-deep p-3 text-left hover:bg-surface-elevated">
+      {start}
       <span className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-sm font-semibold text-text-primary">Discover cards</span>
+        <span className="text-sm font-semibold text-text-primary">{title}</span>
         <span className="rounded border border-surface-border bg-surface-card px-2 py-0.5 text-xs font-medium text-text-secondary-strong">Up to 20</span>
       </span>
       <span className="mt-1 block text-xs text-text-secondary-strong">Help decide what appears first in Discover.</span>
