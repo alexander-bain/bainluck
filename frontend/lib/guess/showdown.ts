@@ -106,6 +106,9 @@ export function winners(seats: Seat[]): string[] {
 /**
  * The cards for one round: the ones this table has not been dealt come first,
  * so "ten new cards" is true for as long as the bank has ten it has not shown.
+ * `seenIds` carries played cards in order; the tail up to `SPREAD_DEAL_NEAR`
+ * seeds `spreadDeal`'s recent cluster history so a new round never opens on
+ * or immediately repeats the previous round's closing clusters (#15868).
  * `random` is injected so a test can fix it.
  */
 export function dealRound(
@@ -113,7 +116,7 @@ export function dealRound(
   seenIds: string[],
   random: () => number = Math.random,
 ): number[] {
-  return dealUnplayedFirst(bank, seenIds, random).slice(0, SHOWDOWN_CARDS);
+  return dealUnplayedFirst(bank, seenIds, random, undefined, seenIds).slice(0, SHOWDOWN_CARDS);
 }
 
 /** How many cards of the bank this table has not been dealt yet. */
