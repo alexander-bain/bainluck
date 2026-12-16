@@ -1477,6 +1477,10 @@ jobs:
       id: db_676_daily_schedule_override_pg
       if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
       run: bash ../.github/scripts/run-pg-junit-gate.sh --label daily676 --junit /tmp/daily676-junit.xml --log /tmp/daily676.txt --expected 5 -- tests/integration/test_guess_daily_schedule_override_pg_676.py -v -rs -p no:cacheprovider
+    - name: "#15676 Call 389 why-not-card parity with Daily/Rodeo writers (real Postgres)"
+      id: db_15676_call389_why_not_card_pg
+      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      run: bash ../.github/scripts/run-pg-junit-gate.sh --label call389_15676 --junit /tmp/call389_15676-junit.xml --log /tmp/call389_15676.txt --expected 1 -- tests/integration/test_guess_why_not_card_pg_call389.py -v -rs -p no:cacheprovider
     - id: db_004a_55a_shared_tail_retry_once_plugin_3
       name: "#55-A shared tail 3 \u2014 provision the pinned retry-once plugin"
       if: ${{ !cancelled() && (matrix.group == 'shared-tail-3' && needs.change-scope.outputs.reuse != 'true') }}
