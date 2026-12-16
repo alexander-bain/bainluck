@@ -5,6 +5,7 @@ import RepoRefLink from "@/components/evals/RepoRefLink";
 import TruthChip from "@/components/evals/TruthChip";
 import { CHIP_SHAPE, RESULT_TONE } from "@/components/evals/chipStyles";
 import { type EvalsLadderGradesState } from "@/components/evals/useEvalsLadderGrades";
+import { type EvalsSearchState } from "@/components/evals/useEvalsSearch";
 import { LADDER_COPY as COPY } from "@/lib/evals/copy";
 import {
   LADDER_AREAS,
@@ -275,13 +276,159 @@ function LiveHumanGradesCell({
   );
 }
 
+const SEARCH_EVALS_SOURCE = {
+  label: "Live Search grades",
+  href: "https://api.bainluck.com/api/evals/search",
+};
+
+function SearchHumanGradesCell({
+  stepOrderLabel,
+  stepTitle,
+  state,
+}: {
+  stepOrderLabel: string;
+  stepTitle: string;
+  state: EvalsSearchState;
+}) {
+  if (state.status === "unavailable") {
+    return (
+      <div
+        data-testid="evals-ladder-cell-search-humanGrades"
+        className="rounded-lg border border-surface-border bg-surface-deep/60 p-3 flex flex-col gap-1.5"
+      >
+        <div className="md:hidden text-micro font-semibold text-text-muted">
+          {stepOrderLabel} · {stepTitle}
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className={`${CHIP_SHAPE} ${RESULT_TONE.unknown}`}>not available</span>
+        </div>
+        <p className="text-caption text-text-secondary leading-snug">
+          Owner grades of what Search served are not available right now.
+        </p>
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <RepoRefLink repoRef={issueRef(15675)} />
+        </div>
+      </div>
+    );
+  }
+
+  if (state.status === "loading") {
+    return (
+      <div
+        data-testid="evals-ladder-cell-search-humanGrades"
+        className="rounded-lg border border-surface-border bg-surface-deep/60 p-3 flex flex-col gap-1.5"
+      >
+        <div className="md:hidden text-micro font-semibold text-text-muted">
+          {stepOrderLabel} · {stepTitle}
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className={`${CHIP_SHAPE} ${STATUS_TONE.under_way}`}>
+            {COPY.stepBadgeLabel.under_way}
+          </span>
+        </div>
+        <p className="text-caption text-text-secondary leading-snug">
+          Loading owner grades of what Search served…
+        </p>
+      </div>
+    );
+  }
+
+  const { data } = state;
+  const truth: FigureTruth = {
+    kind: "live",
+    asOf: data.as_of,
+    source: SEARCH_EVALS_SOURCE,
+  };
+  const dated = pacificDayLabel(data.as_of) ?? data.as_of;
+  const status: LadderStatus =
+    data.practice.graded >= data.practice.searches &&
+    data.held_back.graded >= data.held_back.searches
+      ? "met"
+      : "under_way";
+
+  return (
+    <div
+      data-testid="evals-ladder-cell-search-humanGrades"
+      data-truth-scope={truth.kind}
+      className="rounded-lg border border-surface-border bg-surface-deep/60 p-3 flex flex-col gap-1.5"
+    >
+      <div className="md:hidden text-micro font-semibold text-text-muted">
+        {stepOrderLabel} · {stepTitle}
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className={`${CHIP_SHAPE} ${STATUS_TONE[status]}`}>
+          {COPY.stepBadgeLabel[status]}
+        </span>
+        <time dateTime={data.as_of} className="text-micro text-text-secondary">
+          {dated}
+        </time>
+      </div>
+
+      <p className="text-caption text-text-secondary leading-snug">
+        Owner grades of what Search served, as of {dated} (
+        <Figure truth={truth} value={String(data.practice.graded)} className="font-semibold text-text-primary">
+          {data.practice.graded.toLocaleString("en-US")}
+        </Figure>{" "}
+        of{" "}
+        <Figure truth={truth} value={String(data.practice.searches)} className="font-semibold text-text-primary">
+          {data.practice.searches.toLocaleString("en-US")}
+        </Figure>{" "}
+        practice searches, weighted by how often each is searched
+        {(data.practice.excluded ?? 0) > 0 && (
+          <>
+            ;{" "}
+            <Figure truth={truth} value={String(data.practice.excluded)} className="font-semibold text-text-primary">
+              {(data.practice.excluded ?? 0).toLocaleString("en-US")}
+            </Figure>{" "}
+            left out as incomplete or not judged
+          </>
+        )}
+        ;{" "}
+        <Figure truth={truth} value={String(data.held_back.graded)} className="font-semibold text-text-primary">
+          {data.held_back.graded.toLocaleString("en-US")}
+        </Figure>{" "}
+        of{" "}
+        <Figure truth={truth} value={String(data.held_back.searches)} className="font-semibold text-text-primary">
+          {data.held_back.searches.toLocaleString("en-US")}
+        </Figure>{" "}
+        held-back searches kept apart):{" "}
+        Right result first{" "}
+        <Figure truth={truth} value={String(data.practice.right_first)} className="font-semibold text-text-primary">
+          {data.practice.right_first.toLocaleString("en-US")}
+        </Figure>
+        , wrong result first{" "}
+        <Figure truth={truth} value={String(data.practice.wrong_first)} className="font-semibold text-text-primary">
+          {data.practice.wrong_first.toLocaleString("en-US")}
+        </Figure>
+        , could not tell what they wanted{" "}
+        <Figure truth={truth} value={String(data.practice.unclear)} className="font-semibold text-text-primary">
+          {data.practice.unclear.toLocaleString("en-US")}
+        </Figure>
+        , nothing shown{" "}
+        <Figure truth={truth} value={String(data.practice.nothing_shown)} className="font-semibold text-text-primary">
+          {data.practice.nothing_shown.toLocaleString("en-US")}
+        </Figure>
+        .
+      </p>
+
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <TruthChip truth={truth} />
+        <RepoRefLink repoRef={issueRef(15675)} />
+      </div>
+    </div>
+  );
+}
+
 export interface LadderSectionProps {
   ladderGradesState?: EvalsLadderGradesState;
+  searchEvalState?: EvalsSearchState;
 }
 
 export default function LadderSection({
   ladderGradesState = { status: "unavailable" },
+  searchEvalState = { status: "unavailable" },
 }: LadderSectionProps) {
+  const resolvedSearchState = searchEvalState;
   return (
     <section
       id="ladder"
@@ -322,6 +469,16 @@ export default function LadderSection({
             <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
               {LADDER_STEP_ORDER.map((stepKey) => {
                 const step = COPY.steps[stepKey];
+                if (area.key === "search" && stepKey === "humanGrades") {
+                  return (
+                    <SearchHumanGradesCell
+                      key={stepKey}
+                      stepOrderLabel={step.orderLabel}
+                      stepTitle={step.title}
+                      state={resolvedSearchState}
+                    />
+                  );
+                }
                 if (stepKey === "humanGrades" && area.key in LIVE_GRADE_AREA_KEYS) {
                   return (
                     <LiveHumanGradesCell

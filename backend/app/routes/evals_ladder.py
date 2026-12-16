@@ -9,13 +9,13 @@ import time
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import RankingGrade
 from app.services import get_db
 from app.utils import request_cache as _rc
-from app.utils.daily_label_set import DAILY_TRIAGE_PREFIX
+from app.utils.game_cards_label_batch import BATCH_GAME_CARDS_TRIAGE
 from app.utils.unified_labeling import SURFACE_LABEL_TRIAGE
 
 logger = logging.getLogger(__name__)
@@ -86,7 +86,11 @@ async def get_public_evals_ladder_grades(
             await db.execute(
                 select(RankingGrade.slate_id, RankingGrade.item_key, RankingGrade.graded_at).where(
                     RankingGrade.surface == SURFACE_LABEL_TRIAGE,
-                    RankingGrade.slate_id.like(f"{DAILY_TRIAGE_PREFIX}%"),
+                    RankingGrade.slate_id == BATCH_GAME_CARDS_TRIAGE,
+                    or_(
+                        RankingGrade.item_key.like("daily:%"),
+                        RankingGrade.item_key.like("daily-draft:%"),
+                    ),
                     RankingGrade.expert.is_(True),
                 )
             )
@@ -95,7 +99,19 @@ async def get_public_evals_ladder_grades(
             await db.execute(
                 select(RankingGrade.slate_id, RankingGrade.item_key, RankingGrade.graded_at).where(
                     RankingGrade.surface == SURFACE_LABEL_TRIAGE,
-                    RankingGrade.slate_id.ilike("%rodeo%"),
+                    or_(
+                        RankingGrade.slate_id.in_(
+                            (
+                                "label-rodeo-in-play-v1",
+                                "label-rodeo-pair-v1",
+                                "label-rodeo-pair-v2",
+                            )
+                        ),
+                        and_(
+                            RankingGrade.slate_id == BATCH_GAME_CARDS_TRIAGE,
+                            RankingGrade.item_key.like("rodeo:%"),
+                        ),
+                    ),
                     RankingGrade.expert.is_(True),
                 )
             )
