@@ -1192,5 +1192,180 @@ final class MyStuffPinnedStability14337Tests: XCTestCase {
         XCTAssertGreaterThanOrEqual(wcagRatio(DS.textSecondaryReadable, against: dsDarkCard, isDark: true), 4.5)
     }
 
+    private nonisolated final class LateFuturesFeedClient14341: MyStuffFeedProviding, @unchecked Sendable {
+        let feed: FeedResponse
+        let futures: TeamFuturesResponse
+        let futuresGate: AsyncGate14337?
+
+        init(feed: FeedResponse, futures: TeamFuturesResponse, futuresGate: AsyncGate14337?) {
+            self.feed = feed
+            self.futures = futures
+            self.futuresGate = futuresGate
+        }
+
+        nonisolated func fetchMyTeamsFeed() async throws -> FeedResponse {
+            try await fetchMyTeamsFeed(bypassCache: false)
+        }
+
+        nonisolated func fetchMyTeamsFeed(bypassCache: Bool) async throws -> FeedResponse {
+            feed
+        }
+
+        nonisolated func fetchMyTeamFuturesSection(limit: Int) async throws -> TeamFuturesResponse {
+            if let futuresGate { await futuresGate.wait() }
+            return futures
+        }
+
+        nonisolated func currentMyStuffPrincipal() async -> String {
+            "user:14341-teamfeed"
+        }
+    }
+
+    func testTeamFeedViewHoldsAboutRowStationaryWhenTeamFuturesArrivesLate14341() async throws {
+        await seedDeterministicLogos14337()
+        let feedJSON = """
+        {
+          "total": 1,
+          "limit": 50,
+          "offset": 0,
+          "has_more": false,
+          "items": [
+            {
+              "type": "event",
+              "score": 88,
+              "data": {
+                "id": 9202,
+                "sport": "basketball_nba",
+                "home_team": "Harbor Hawks",
+                "away_team": "Metro Owls",
+                "commence_time": "2026-12-20T01:00:00Z",
+                "status": "scheduled",
+                "current_odds": { "home_probability": 0.58, "away_probability": 0.42 }
+              }
+            }
+          ]
+        }
+        """
+        let futuresJSON = """
+        {
+          "team_ids": [2],
+          "items": [
+            {
+              "outcome_id": 1,
+              "outcome_name": "Yes",
+              "market_id": 92099,
+              "market_name": "Harbor Hawks championship futures",
+              "probability": 0.25
+            }
+          ],
+          "total_count": 1
+        }
+        """
+        let feedResp = try decodeJSON(FeedResponse.self, feedJSON)
+        let futuresResp = try decodeJSON(TeamFuturesResponse.self, futuresJSON)
+        let gate = AsyncGate14337()
+        let client = LateFuturesFeedClient14341(feed: feedResp, futures: futuresResp, futuresGate: gate)
+        let vm = MyStuffViewModel(client: client, telemetry: nil, autoRefreshEnabled: false)
+
+        let defaults = makeIsolatedDefaults()
+        let follow = FollowManager295A(defaults: defaults)
+        _ = follow.toggle(.team(slug: "harbor-hawks", teamId: 2, name: "Harbor Hawks", sportKey: "basketball_nba"))
+        let pins = PinManager(defaults: defaults, allowLegacyGuestPins: false)
+        let auth = AuthManager(restoreOnInit: false)
+        auth.user = AuthUser(
+            id: 999002,
+            email: nil,
+            displayName: "Maya",
+            photoUrl: nil,
+            onboardingCompleted: true,
+            createdAt: nil
+        )
+        auth.isLoading = false
+        let nav = NavigationCoordinator()
+
+        let harness = mountHarness(
+            MyStuffView(viewModelForTest: vm)
+                .environment(\.followManager295A, follow)
+                .environmentObject(pins)
+                .environmentObject(nav)
+                .environmentObject(auth),
+            width: 390,
+            height: 1000
+        )
+        defer { harness.tearDown() }
+
+        let loadTask = Task { await vm.startLoad() }
+        var beforeImg = harness.pumpAndSnapshot()
+        for _ in 0..<40 where vm.loading {
+            try? await Task.sleep(for: .milliseconds(20))
+            beforeImg = harness.pumpAndSnapshot(loops: 4)
+        }
+        try? await Task.sleep(for: .milliseconds(150))
+        beforeImg = harness.pumpAndSnapshot(loops: 10)
+        let beforeBoxes = try ocrBoxes(beforeImg, canvasHeight: 1000)
+        let aboutBefore = try XCTUnwrap(
+            beforeBoxes.first { $0.text.contains("About Bain Luck") },
+            "Expected About Bain Luck visible before late teamFutures; saw \(beforeBoxes.map(\.text))"
+        )
+
+        gate.open()
+        await loadTask.value
+        for _ in 0..<30 where vm.teamFutures == nil {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        let afterImg = harness.pumpAndSnapshot(loops: 10)
+        let afterBoxes = try ocrBoxes(afterImg, canvasHeight: 1000)
+        let aboutAfter = try XCTUnwrap(
+            afterBoxes.first { $0.text.contains("About Bain Luck") },
+            "About Bain Luck missing after late teamFutures; saw \(afterBoxes.map(\.text))"
+        )
+        XCTAssertLessThanOrEqual(
+            abs(aboutAfter.minYPoints - aboutBefore.minYPoints),
+            1.0,
+            "Late teamFutures pushed About Bain Luck by \(aboutAfter.minYPoints - aboutBefore.minYPoints) pt"
+        )
+        try assertBandPixelsStationary(
+            beforeImg,
+            afterImg,
+            topPoints: max(0, aboutBefore.minYPoints - 4),
+            bandHeightPoints: 28
+        )
+
+        // Explicit refresh clears the late-futures hold and reveals TeamFuturesSection.
+        vm.prepareForExplicitRefresh()
+        await vm.startLoad()
+        let refreshedImg = harness.pumpAndSnapshot(loops: 10)
+        let refreshedBoxes = try ocrBoxes(refreshedImg, canvasHeight: 1000)
+        XCTAssertTrue(
+            refreshedBoxes.contains { $0.text.contains("Team Futures") || $0.text.contains("Harbor Hawks championship futures") },
+            "Explicit refresh must reveal TeamFuturesSection; saw \(refreshedBoxes.map(\.text))"
+        )
+
+        // When futures are already settled before initial mount, TeamFuturesSection still renders.
+        let fastClient = LateFuturesFeedClient14341(feed: feedResp, futures: futuresResp, futuresGate: nil)
+        let preloadedVM = MyStuffViewModel(client: fastClient, telemetry: nil, autoRefreshEnabled: false)
+        await preloadedVM.startLoad()
+        for _ in 0..<30 where preloadedVM.teamFutures == nil {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertNotNil(preloadedVM.teamFutures)
+        let settledHarness = mountHarness(
+            MyStuffView(viewModelForTest: preloadedVM)
+                .environment(\.followManager295A, follow)
+                .environmentObject(pins)
+                .environmentObject(nav)
+                .environmentObject(auth),
+            width: 390,
+            height: 1000
+        )
+        defer { settledHarness.tearDown() }
+        let settledImg = settledHarness.pumpAndSnapshot(loops: 10)
+        let settledBoxes = try ocrBoxes(settledImg, canvasHeight: 1000)
+        XCTAssertTrue(
+            settledBoxes.contains { $0.text.contains("Team Futures") || $0.text.contains("Harbor Hawks championship futures") },
+            "Pre-settled TeamFuturesSection must still render; saw \(settledBoxes.map(\.text))"
+        )
+    }
+
     #endif
 }

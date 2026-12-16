@@ -46,6 +46,7 @@ final class MyStuffViewModel: ObservableObject {
     @Published private(set) var teamFutures: TeamFuturesResponse?
     @Published private(set) var teamFuturesFailed = false
     @Published private(set) var teamFuturesLoading = false
+    @Published private(set) var suppressLateTeamFutures = false
     @Published private(set) var loading = true
     @Published private(set) var error: String?
     /// True when the most recent refresh failed after cards were already on screen (#13634).
@@ -274,6 +275,7 @@ final class MyStuffViewModel: ObservableObject {
         optionalTask?.cancel()
         optionalTask = nil
         teamFuturesLoading = false
+        suppressLateTeamFutures = false
         stopRefresh()
     }
 
@@ -293,10 +295,44 @@ final class MyStuffViewModel: ObservableObject {
         teamFutures = nil
         teamFuturesFailed = false
         teamFuturesLoading = false
+        suppressLateTeamFutures = false
         error = nil
         lastRefreshFailed = false
         firstRenderGeneration = nil
         loading = true
+    }
+
+    private var explicitRefreshGeneration14341 = 0
+
+    /// Called once the team feed list has painted without team-futures data:
+    /// if the optional futures request does not resolve before the screen settles,
+    /// late insertion above `About Bain Luck` is held until explicit refresh (#14341).
+    func noteTeamFeedListAppeared() {
+        guard !loading,
+              !items.isEmpty,
+              (teamFutures?.items.isEmpty ?? true),
+              !teamFuturesFailed,
+              !suppressLateTeamFutures else {
+            return
+        }
+        let capturedRefreshGen = explicitRefreshGeneration14341
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(80))
+            guard let self,
+                  self.explicitRefreshGeneration14341 == capturedRefreshGen,
+                  !self.loading,
+                  !self.items.isEmpty,
+                  (self.teamFutures?.items.isEmpty ?? true),
+                  !self.teamFuturesFailed else {
+                return
+            }
+            self.suppressLateTeamFutures = true
+        }
+    }
+
+    func prepareForExplicitRefresh() {
+        explicitRefreshGeneration14341 &+= 1
+        suppressLateTeamFutures = false
     }
 
     // MARK: - Load
