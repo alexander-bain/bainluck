@@ -27,7 +27,10 @@ import { admitSearchCollection } from "@/lib/discover/collectionFeed";
 import { familyShownIds } from "@/components/searchFamilyDisplay";
 import CategoryBrowser from "@/components/CategoryBrowser";
 import LoadingState from "@/components/LoadingState";
-import SearchErrorFallback, { type MaybeSearchApiError } from "@/components/SearchErrorFallback";
+import SearchErrorFallback, {
+  SearchRefreshErrorBanner,
+  type MaybeSearchApiError,
+} from "@/components/SearchErrorFallback";
 import SearchDegradedState from "@/components/SearchDegradedState";
 import SearchTypeChoices from "@/components/SearchTypeChoices";
 import { classifySearchTypeChoices, type SearchResultKind } from "@/lib/searchTypeChoices";
@@ -327,10 +330,14 @@ function SearchContent() {
   }, [query, track]);
 
   const [results, setResults] = useState<SearchResponse | null>(null);
+  const resultsRef = useRef<SearchResponse | null>(null);
+  resultsRef.current = results;
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<MaybeSearchApiError>(null);
+  const [refreshError, setRefreshError] = useState<MaybeSearchApiError>(null);
   const [refreshTick, setRefreshTick] = useState(0);
   const prevRefreshTickRef = useRef(0);
+  const prevSearchKeyRef = useRef<string | null>(null);
   const [isRefreshingNumbers, setIsRefreshingNumbers] = useState(false);
   const [suggestions, setSuggestions] = useState<SearchSuggestion[]>([]);
   const [suggestionsSettled, setSuggestionsSettled] = useState(false);
@@ -380,18 +387,25 @@ function SearchContent() {
 
   useEffect(() => {
     if (!query || query.length < 2) {
+      prevSearchKeyRef.current = null;
       setResults(null);
+      setError(null);
+      setRefreshError(null);
       setIsLoading(false);
       setIsRefreshingNumbers(false);
       return;
     }
 
-    const isRefresh = refreshTick > prevRefreshTickRef.current;
+    const searchKey = `${query}\0${sportFilter ?? ""}\0${currentPage}`;
+    const isRefresh = refreshTick > prevRefreshTickRef.current && prevSearchKeyRef.current === searchKey;
     prevRefreshTickRef.current = refreshTick;
+    prevSearchKeyRef.current = searchKey;
     if (!isRefresh) {
+      setResults(null);
       setIsLoading(true);
     }
     setError(null);
+    setRefreshError(null);
 
     // Ignore-flag guard (L2-198): the results query is driven by the URL `q`
     // param, which changes rapidly as the user re-searches. Without this, a slow
@@ -414,6 +428,7 @@ function SearchContent() {
       .then((data) => {
         if (ignore) return;
         setResults(data);
+        setRefreshError(null);
         setIsLoading(false);
         setIsRefreshingNumbers(false);
         const eventCount = data.results?.length ?? 0;
@@ -442,11 +457,15 @@ function SearchContent() {
       })
       .catch((err) => {
         if (ignore) return;
-        setError(
+        const nextErr =
           err && typeof err === "object"
             ? (err as MaybeSearchApiError)
-            : { message: String(err) },
-        );
+            : { message: String(err) };
+        if (isRefresh && resultsRef.current !== null) {
+          setRefreshError(nextErr);
+        } else {
+          setError(nextErr);
+        }
         setIsLoading(false);
         setIsRefreshingNumbers(false);
       });
@@ -614,6 +633,12 @@ function SearchContent() {
               {isRefreshingNumbers ? "Refreshing..." : "Refresh numbers"}
             </button>
           </div>
+
+          <SearchRefreshErrorBanner
+            error={refreshError}
+            onRetry={triggerNumberSearchRefresh}
+            isRetrying={isRefreshingNumbers}
+          />
 
           <div
             className="rounded-card border border-surface-border bg-surface-card p-5 text-sm text-text-secondary"
@@ -883,6 +908,12 @@ function SearchContent() {
           </button>
         </div>
       )}
+
+      <SearchRefreshErrorBanner
+        error={refreshError}
+        onRetry={triggerNumberSearchRefresh}
+        isRetrying={isRefreshingNumbers}
+      />
 
       {/* Fuzzy correction banner */}
       {results.did_you_mean && (
