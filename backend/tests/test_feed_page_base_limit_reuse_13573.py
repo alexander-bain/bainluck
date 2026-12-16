@@ -38,6 +38,7 @@ from app.main import app
 from app.routes import feed as feed_route
 from app.routes.feed import PersonalizationContext, apply_discover_display_chain
 from app.services.database import get_db
+from app.services.discover_round import HIDES_KEY
 from app.utils import feed_collections as feed_collections_mod
 from app.utils import request_cache as _rc
 from app.utils import roundup_containers as roundup_mod
@@ -308,17 +309,28 @@ def _install_common_route_fakes(
     redis_client: _MemoryAsyncRedis,
     *,
     opening_seating: bool = False,
+    cold_hides: bool = False,
+    hide_timeout: bool = False,
 ):
+    # Zero calls while the hide list is warm. A cold list needs one read.
+    if not cold_hides:
+        redis_client.store[HIDES_KEY] = "[]"
     db_exec_calls: list[object] = []
 
     async def _fail_if_executed(*_a, **_kw):
         db_exec_calls.append(True)
         raise AssertionError("DB query should not run on fallback page-base hit")
 
+    async def _read_hides(statement):
+        db_exec_calls.append(statement)
+        if hide_timeout:
+            raise TimeoutError
+        return []
+
     async def _dummy_db():
         yield SimpleNamespace(
             execute=_fail_if_executed,
-            scalars=_fail_if_executed,
+            scalars=_read_hides if cold_hides else _fail_if_executed,
             scalar=_fail_if_executed,
             commit=AsyncMock(),
         )
@@ -339,7 +351,7 @@ def _install_common_route_fakes(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("opening_seating", [False, True])
-async def test_get_feed_limit_5_reuses_warm_limit_50_page_base_without_db_build(
+async def test_get_feed_reuses_warm_limit_50_with_zero_calls_while_hide_list_is_warm(
     monkeypatch, opening_seating
 ):
     _reset_rc()
@@ -377,6 +389,38 @@ async def test_get_feed_limit_5_reuses_warm_limit_50_page_base_without_db_build(
         _reset_rc()
 
     assert db_calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("timeout", [False, True])
+async def test_warm_page_with_cold_hide_list_reads_only_the_judgments_once(
+    monkeypatch, caplog, timeout
+):
+    from app.services import discover_round
+
+    _reset_rc()
+    rc = _MemoryAsyncRedis()
+    key = feed_page_base_cache_key(limit=50, event_pct=0.15, opening_seating=False)
+    rc.store[key] = json.dumps(_sample_base())
+    dummy_db, calls = _install_common_route_fakes(
+        monkeypatch, rc, cold_hides=True, hide_timeout=timeout
+    )
+    monkeypatch.setitem(app.dependency_overrides, get_db, dummy_db)
+    monkeypatch.setattr(discover_round, "_hides", discover_round._HideState())
+    try:
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            resp = await client.get("/api/feed?limit=5")
+        assert resp.status_code == 200
+        assert resp.headers["x-feed-cache"] == "page_base_hit"
+        assert len(resp.json()["items"]) == 5
+        assert len(calls) == 1
+        assert "ranking_judgments" in str(calls[0])
+        if timeout:
+            assert "Discover hide list unavailable" in caplog.text
+    finally:
+        _reset_rc()
 
 
 @pytest.mark.asyncio
