@@ -1067,7 +1067,7 @@ struct EventCardView: View {
             valueWeight: .semibold
         )
         if isLive && !isFinished && !isSuspended {
-            return max(36, measured)
+            return max(42, measured)
         }
         return max(baseW, measured)
     }
@@ -1394,7 +1394,7 @@ struct EventCardView: View {
                         .foregroundStyle(DS.textSecondaryReadable)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
-                        .frame(width: effectiveLargeColWidth, alignment: .trailing)
+                        .frame(width: effectiveLargeColWidth, alignment: (isLive && !isFinished && !isSuspended) ? .center : .trailing)
                         .padding(.leading, largeColumnLeadingGap12616)
                 }
             }

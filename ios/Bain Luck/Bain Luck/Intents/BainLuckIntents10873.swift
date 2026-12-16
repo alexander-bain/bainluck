@@ -315,6 +315,15 @@ nonisolated struct BainLuckShortcuts10873: AppShortcutsProvider {
             systemImageName: "sportscourt"
         )
         AppShortcut(
+            intent: TeamWeekendChanceIntent11664(),
+            phrases: [
+                "Ask \(.applicationName) about the \(\.$team) this weekend",
+                "Ask \(.applicationName) if the \(\.$team) win this weekend",
+            ],
+            shortTitle: "Weekend Team Chance",
+            systemImageName: "calendar"
+        )
+        AppShortcut(
             intent: ShowNumberSearchIntent15578(),
             phrases: [
                 "Show \(\.$kind) in \(.applicationName)",

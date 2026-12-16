@@ -14,7 +14,7 @@ from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.main import app
-from app.models.models import RankingGrade, User
+from app.models.models import FuturesMarket, RankingGrade, User
 from app.services import get_db, get_db_rw
 from app.utils.card_lines_writer import (
     BATCH_CARD_LINES_PAIR,
@@ -281,6 +281,7 @@ async def test_card_lines_pair_batch_route_is_owner_only(monkeypatch) -> None:
     engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
     User.__table__.create(engine, checkfirst=True)
     RankingGrade.__table__.create(engine, checkfirst=True)
+    FuturesMarket.__table__.create(engine, checkfirst=True)
     SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
 
     with SessionLocal() as seed:

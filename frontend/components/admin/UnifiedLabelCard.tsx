@@ -76,7 +76,7 @@ export default function UnifiedLabelCard({ kind, prompt, card }: UnifiedLabelCar
     <div className="rounded-xl border border-surface-border bg-surface-card p-4 shadow-sm">
       <div className="mb-2 flex items-center gap-2">
         <span className="inline-block rounded-full border border-surface-border bg-surface-elevated px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-text-secondary-strong">
-          {kindBadgeText(kind)}
+          {"layout" in card && card.layout === "fun_pair" ? "Fun pairings" : kindBadgeText(kind)}
         </span>
       </div>
       <h2 className="text-xl font-bold leading-snug text-text-primary">{prompt}</h2>
@@ -165,6 +165,23 @@ function isGameCardLabelFace({
 
 function ComparePairBody({ prompt, card }: { prompt: string; card: ComparePairCardData }) {
   const sides: ComparePairSide[] = [card.card_a, card.card_b];
+  if (card.layout === "fun_pair") {
+    return (
+      <div className="mt-3 space-y-2">
+        <p className="text-sm font-semibold text-text-secondary-strong">{card.context_line}</p>
+        <div className="grid grid-cols-2 gap-2">
+          {sides.map((side) => (
+            <div
+              key={side.label}
+              className="min-w-0 rounded-xl border border-surface-border bg-surface-deep p-3 text-base font-semibold leading-snug text-text-primary [overflow-wrap:anywhere]"
+            >
+              {side.title}
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="mt-3 space-y-3">
       {sides.map((side) => (

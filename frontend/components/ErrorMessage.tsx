@@ -30,17 +30,19 @@ export default function ErrorMessage({
   tone = "error",
 }: ErrorMessageProps) {
   return (
-    <div className="bg-surface-card border border-surface-border rounded-card p-4">
-      <p className="text-sm font-semibold text-text-primary mb-1">{title}</p>
-      <p
-        className={
-          tone === "info"
-            ? "text-caption text-text-secondary mb-3"
-            : "text-caption text-accent-danger mb-3"
-        }
-      >
-        {message}
-      </p>
+    <div className="min-w-0 bg-surface-card border border-surface-border rounded-card p-4">
+      <p className={`text-sm font-semibold text-text-primary break-words [overflow-wrap:anywhere] ${message ? "mb-1" : "mb-3"}`}>{title}</p>
+      {message && (
+        <p
+          className={
+            tone === "info"
+              ? "text-caption text-text-secondary mb-3 break-words [overflow-wrap:anywhere]"
+              : "text-caption text-accent-danger mb-3 break-words [overflow-wrap:anywhere]"
+          }
+        >
+          {message}
+        </p>
+      )}
       {onRetry && (
         <button
           onClick={onRetry}

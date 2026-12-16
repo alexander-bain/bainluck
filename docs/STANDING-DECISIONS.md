@@ -1,6 +1,6 @@
 # Standing decisions, by subject
 
-*A finder, not the record. The record is the decision log, issue #12538 (decisions 1 to 88: #12537). Brought up to date Sat Dec 12, 2026, through decision 779. If a line here disagrees with the log, the log is right and this line is the bug.*
+*A finder, not the record. The record is the decision log, issue #12538 (decisions 1 to 88: #12537). Brought up to date Wed Dec 16, 2026, through decision 837 and Call 397. If a line here disagrees with the log, the log is right and this line is the bug.*
 
 **How to read a number.** "590: A" is the owner's choice A on decision 590. A number with no letter was ruled in his own words. "Call N" is the coordinator's call, which the owner can reverse with "undo N". Rulings from before November 2026 are in [`PRODUCT-BRAIN.md`](PRODUCT-BRAIN.md) and `docs/rulings/`; the eight standing rulings at the top of the product brain still hold.
 
@@ -14,6 +14,11 @@
 | 594: C | Market to strangers first and repair stability alongside. Marketing is not held for a clean day |
 | Nov 4, his words | The app never goes more than two weeks without an update sent to Apple |
 | 759: A, then 776: A | Content Understanding, containers, groupings and evals ran beside 1.1 by measurement only. Since Dec 12 the burst includes server work, as draft pull requests |
+| 803: A, 804: A | Four-step evals ladder for every area where a model writes or judges: strong model → person grades → judge 8-in-10 agreement → cheaper model. Public `/evals` shows totals only, never a card, single grade or grader name |
+| 802: A | Owner's own grades are the yardstick for Daily machine-written nights (replaces 793). Judge taste rules advise until it agrees on 8 of 10 unseen cards |
+| 795 | A Search change ships when, on a sealed round, it puts more right results first than what readers are served, and no more wrong ones first |
+| 799: A, 805: A | The retired small OpenAI model stops Jan 14, 2027; task groups move to its replacement on their own evidence by Thu Jan 7, 2027. The config switch is the owner's own line |
+| 834: A | Content Understanding with a low-cost decision model starts as a narrow Search trial (five dimensions, two models × two runs on 200 markets); wide rollout waits on results; spending and key are the owner's own lines |
 
 ## What we say Bain Luck is
 
@@ -43,7 +48,16 @@
 | 740 | The privacy page is short and general. It names kinds of information, not features, and makes no promise about what is never done. It is finished |
 | 760: A | The words a person types in a support report stay in the private record |
 | 749: A | Deleting an account from inside the app also ends its Apple sign-in link |
-| 744: A, 446: B | The day's public board lists every finished game under an assigned name. A typed name is shown only on a group's own board |
+| 744: A, 446: B, 785: B, 825: A | The day's public board shows players' typed names for everyone (785: B replaces 744: A there), with Report and Hide on every row; 825: A governs whose typed names appear |
+| 806: A | Blocking a typed name on the day's board stays on the device only; nothing is stored on the server and there is no migration |
+| 807: A | One report on a typed name on the day's board hides it for everyone at once and puts it on the owner's list to restore or leave down |
+| 808: A, 809: B | Deleting an account hides its typed names on past boards and marks them non-restorable |
+| 816: A | Paid helper labeling earnings figures live in owner-entered app settings only; none are in code, tests or GitHub (extends 774) |
+| 818: A | The labeling inbox keeps one private record per labeling account (#15671) |
+| 820: A | Lanes may open a report filed from the app |
+| 830: A, Call 389 | Read-only "why isn't this a card?" check allowed once on `readonly_allowlist.json` (`247: A`) on `#15676` |
+| 833: B | Labeling batch detail read (`/api/admin/ranking/label/batch/{batch_id}`) allowed once (`247: A`); every saved grade keeps the server's own copy of the served card (`#14083`) |
+| 835: A | No change to the repository's GitHub Actions settings |
 | 470: A | Finished games are kept; they are not deleted after 30 days |
 | 247: A, 142-A | Read-only admin reads on the named list need no ask. A new address needs the owner's yes once. Anything that writes goes to him every time |
 | 232: A | The server tells the app whether an account is an admin. No list of addresses lives in the app's source |
@@ -76,7 +90,18 @@
 | 568: A | "Personalized" on day one means things to follow from the cards just played and the player's own numbers by topic. Discover's order does not change from game answers |
 | 747: A, 762: A | Showdown by link and Showdown on SharePlay come after 1.1 and are not forgotten |
 | 775: A | Four number searches are built now: close races, around a number, big leads, long shots (#15578) |
+| 782 | Machine-written Rodeo and Showdown cards are not rated by hand first; they go in and players' thumbs judge them |
+| 784: A, 821: A | The Daily result screen follows the drawn order (784: A); the bottom of the iPhone game page follows 821: A |
+| 794: A | The nightly Daily writer runs on the heavy worker, which main-app releases do not restart |
+| 800: A, 801: B | First head-to-head comparison is Rodeo card writing (current writer vs Astra, ~40 blind cards each, owner-set spending cap) |
+| 810: B, 811: A, 826: A | Keep/fix/drop labeling sets include **Dull** (`810: B`, `811: A`) and **Great** (`826: A`); Great stays in Rodeo and is counted apart |
+| 828: C, 829: parked | Movement cards rule (`828: C`); a decision model inside the product is parked (`829`) |
+| Dec 15, his words / Call 397 | Review-score cards need context (compare two films, low-end compare, or sequel vs last film's score); Call 397 adds the context rule to the Rodeo and Daily writers (`#15676`) |
+| Call 378, Call 379 | No-words cards are never served (`#15868`, `#14562`) |
 | Call 301 | A scheduled Daily day must survive the loss of any one card |
+| 832: A | Markets graded Great by the owner in "Fun or not" skip the Daily and Rodeo volume cut (`volume_rank`) and are queued for card write-ups (`#15847`) |
+| 839: A | Cards that compare two markets are allowed in the Daily (at most one per set, from owner Great grades in "Fun pairings") and the Rodeo; each side shows its own chance at the reveal (never a combined chance), and if deadline, tie rule, or definition differ, the card says so or is refused (`#15959`, `#15676`) |
+| Call 398 | Never refuse a grade or pair pick because a served-card snapshot could not be built or serialized; save the row with a missing/rebuilt marker (`#14083`) |
 
 ## Discover, groupings and collections
 
@@ -88,6 +113,13 @@
 | 528: A, 531: A | For someone with no picks and no follows, the first three seats never hold the "Odd" kind of card |
 | Dec 9, his words | A container is dynamically generated, visually diverse and inclusive of related content. Ten event cards in a row is not one |
 | 752 | The game page stays as it is until something beats it: not a box score and not a rival to a score app, but the props and futures that put the win chance in context |
+| 783: B | Ruling 048 stands for finished-game duplicates: two rows merge only when they share a provider id through the anchor channel (`#15604`) |
+| 788: A | Search learns everyday wording ahead of time: Content Understanding writes per-market phrasings and other names, and Search matches against those |
+| 812, 813, 814, 831: B | Discover labeling runs inside the unified labeling inbox (812); under 831: B / Call 391 it is grading-only for now and the Kill button is parked (`#15944`) |
+| 819 | Rodeo and Showdown doors sit directly on the Start page (`#15868`) |
+| 822: A, 824: A | Market card second-line rule (822: A, correcting 822: B) and small marks beside numbers (824: A, `#15861`) |
+| Call 390, Call 395 | Searches and set spacing stay within the labeling finish line (Call 390, `#14562`); public Search row on `/evals` shows weighted practice totals and held-back counts only (Call 395, `#14083`) |
+| Call 396 | Search rounds change what is found, not the order, until targets appear inside the first six (`#15675`) |
 | Dec 3, his standing word | Decisions that concern only cricket, rugby or soccer are the coordinator's to make |
 
 ## First run, follows and notifications
@@ -115,7 +147,9 @@
 | # | What stands |
 |---|---|
 | 42-A | Fable coordinates the lanes: assignment, restocking, goals and release follow-through. The owner keeps priority, taste and rulings |
-| 119-A, 235: A | Fable reviews a change that is reader-visible, destructive or touches an eval or a gate. Tests, CI tooling, documents, switched-off work and undrawn server fields merge on green checks and the installed review |
+| 119-A, 235: A, 827: B, 837: A | Under 837: A, layout, wording, hold-still, labeling fixes and iPhone/website view fixes merge on the installed review's approval at head plus green checks (Checker walks live). Coordinator ACCEPT stays for data, migrations and new stored fields; anything computing or showing a number, probability, score or eval; Daily/Rodeo writer rules; and review gates and workflow files |
+| 838: A | An ACCEPT from the Reviewer window at a head counts as Fable's for merges that still need one under 837: A (`#15847`) |
+| Lesson 578 | When a spec says "same as X", read the second route it will run against and quote its replies in the spec before handing it to a lane (`#15642`) |
 | 120-A, 122-A, 445: A | Fable may open tests-only pull requests and pull requests that change only the game's pages. Fable never merges; a named lane does |
 | 554: A | The owner's own line is needed only for what cannot be undone: a migration or anything new the server stores, a deletion, money, keys and settings, the App Store |
 | 523: B | A workflow change needs his line when it loosens a check, changes how a release goes out, touches keys or permissions, or changes what can start a workflow |

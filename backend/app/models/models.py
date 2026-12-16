@@ -2285,6 +2285,7 @@ class RankingGrade(Base):
     item_key: Mapped[str] = mapped_column(String(120), nullable=False)
     grade: Mapped[str] = mapped_column(String(16), nullable=False)
     note: Mapped[Optional[str]] = mapped_column(String(300))
+    served_card_json: Mapped[Optional[dict]] = mapped_column(JSONB)
     graded_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

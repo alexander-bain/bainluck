@@ -838,6 +838,9 @@ struct MyStuffView: View {
             await vm.startLoad()
         }
         .onChange(of: vm.loading) { _, loading in
+            if !loading {
+                vm.noteTeamFeedListAppeared()
+            }
             guard !loading, vm.items.isEmpty else { return }
             ScreenTimingSession.reportOutcome(
                 surface: ScreenTimingSurface.myStuff,
@@ -1079,6 +1082,15 @@ struct MyStuffView: View {
         }
     }
 
+    @ViewBuilder
+    private func teamFuturesOrErrorSection(twoColumns: Bool) -> some View {
+        if let futures = vm.teamFutures, !futures.items.isEmpty {
+            TeamFuturesSection(futures: futures, path: $path, twoColumns: twoColumns)
+        } else if vm.teamFuturesFailed {
+            teamFuturesErrorSection
+        }
+    }
+
 
     private var teamFeedList: some View {
         GeometryReader { geo in
@@ -1158,10 +1170,8 @@ struct MyStuffView: View {
                 if !vm.topMarkets.isEmpty {
                     feedSection(title: "Your Markets", systemImage: "chart.bar.fill", imageColor: .purple, items: vm.topMarkets, twoColumns: twoColumns)
                 }
-                if let futures = vm.teamFutures, !futures.items.isEmpty {
-                    TeamFuturesSection(futures: futures, path: $path, twoColumns: twoColumns)
-                } else if vm.teamFuturesFailed {
-                    teamFuturesErrorSection
+                if !vm.suppressLateTeamFutures {
+                    teamFuturesOrErrorSection(twoColumns: twoColumns)
                 }
 
                 Section {
@@ -1179,12 +1189,20 @@ struct MyStuffView: View {
                         Label("About Bain Luck", systemImage: "info.circle")
                     }
                 }
+
+                if vm.suppressLateTeamFutures {
+                    teamFuturesOrErrorSection(twoColumns: twoColumns)
+                }
+            }
+            .onAppear {
+                vm.noteTeamFeedListAppeared()
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             #if os(iOS)
             .listStyle(.insetGrouped)
             #endif
             .refreshable {
+                vm.prepareForExplicitRefresh()
                 async let pins: Void = pinContent.load(pinManager.savedPins, refresh: true)
                 await vm.startLoad()
                 await pins

@@ -1185,6 +1185,24 @@ async def enrich_discover_llm_metadata(limit: int = 100):
             "soccer",
             "golf",
         ]
+        from sqlalchemy import text as _text
+        from app.utils.guess_rodeo_rules import RODEO_MARKET_SCAN_LIMIT
+
+        open_status = "open"
+        non_crypto_filter = or_(
+            FuturesMarket.llm_sport_category.is_(None),
+            FuturesMarket.llm_sport_category != "crypto",
+        )
+        rodeo_pool_ids_subq = (
+            select(FuturesMarket.id)
+            .where(FuturesMarket.status == open_status, non_crypto_filter)
+            .order_by(
+                FuturesMarket.volume_24h.desc().nullslast(),
+                FuturesMarket.market_tier.asc().nullslast(),
+                FuturesMarket.id.asc(),
+            )
+            .limit(RODEO_MARKET_SCAN_LIMIT)
+        )
         feed_category_priority = case(
             (FuturesMarket.llm_sport_category.in_(feed_categories), 0),
             else_=1,
@@ -1193,16 +1211,12 @@ async def enrich_discover_llm_metadata(limit: int = 100):
             FuturesMarket.llm_sport_category.in_(feed_categories),
             FuturesMarket.volume_24h >= 5_000,
             FuturesMarket.market_tier <= 3,
-        )
-        non_crypto_filter = or_(
-            FuturesMarket.llm_sport_category.is_(None),
-            FuturesMarket.llm_sport_category != "crypto",
+            FuturesMarket.id.in_(rodeo_pool_ids_subq),
         )
 
         # #14875: prioritize futures Discover is actually serving right now
         # ahead of the general volume-sorted backlog, so unprofiled first-page
         # markets are enriched before unserved higher-volume rows.
-        open_status = "open"
         served_ids = await _discover_served_market_ids(session, now)
         served_candidates: list[FuturesMarket] = []
         if served_ids:
@@ -1226,6 +1240,34 @@ async def enrich_discover_llm_metadata(limit: int = 100):
         ]
         if served_ids:
             backlog_filters.append(FuturesMarket.id.notin_(served_ids))
+        bind = getattr(session, "bind", None)
+        if bind is None and hasattr(session, "get_bind"):
+            try:
+                bind = session.get_bind()
+            except Exception:
+                bind = None
+        _ISO_TS_RE = (
+            r"^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])"
+            r"T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?$"
+        )
+        if getattr(getattr(bind, "dialect", None), "name", "") == "postgresql":
+            # Exclude already-fresh discover_llm rows in Postgres BEFORE `.limit(limit * 4)` so
+            # ranks 501..1500 in Rodeo's open-market scan are not starved behind top-500 fresh rows.
+            backlog_filters.append(
+                _text(
+                    """
+                    NOT (
+                        COALESCE(market_metadata->'discover_llm'->>'schema_version', '') IN ('2', :v1_schema)
+                        AND COALESCE(market_metadata->'discover_llm'->>'generated_at', '') ~ :iso_ts_re
+                        AND (market_metadata->'discover_llm'->>'generated_at')::timestamptz >= :fresh_cutoff
+                    )
+                    """
+                ).bindparams(
+                    v1_schema=str(DISCOVER_LLM_SCHEMA_VERSION),
+                    iso_ts_re=_ISO_TS_RE,
+                    fresh_cutoff=now - timedelta(days=30),
+                )
+            )
 
         result = await session.execute(
             select(FuturesMarket)
@@ -1697,6 +1739,12 @@ async def enrich_cu_v2_profiles(limit: int = 125):
             "football", "hockey", "soccer", "golf", "culture", "mma",
         ]
         from sqlalchemy import text as _text
+        from app.utils.guess_rodeo_rules import RODEO_MARKET_SCAN_LIMIT
+
+        _CU_ISO_TS_RE = (
+            r"^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])"
+            r"T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?$"
+        )
         rows = await read_session.execute(_text("""
             SELECT fm.id, fm.name, fm.source, fm.status,
                    COALESCE(fm.llm_sport_category, fm.category, 'other') AS category,
@@ -1722,10 +1770,36 @@ async def enrich_cu_v2_profiles(limit: int = 125):
             LEFT JOIN sports away_league ON away_league.id = away_team.sport_id
             WHERE fm.status = 'open'
               AND fm.llm_sport_category IS DISTINCT FROM 'crypto'
-              AND (fm.llm_sport_category = ANY(:cats) OR fm.volume_24h >= 5000 OR fm.market_tier <= 3)
+              AND (
+                  fm.llm_sport_category = ANY(:cats)
+                  OR fm.volume_24h >= 5000
+                  OR fm.market_tier <= 3
+                  OR fm.id IN (
+                      SELECT id
+                      FROM futures_markets
+                      WHERE status = 'open'
+                        AND llm_sport_category IS DISTINCT FROM 'crypto'
+                      ORDER BY volume_24h DESC NULLS LAST, market_tier ASC NULLS LAST, id ASC
+                      LIMIT :rodeo_scan_limit
+                  )
+              )
+              AND NOT (
+                  COALESCE(fm.market_metadata->'discover_llm'->>'schema_version', '') = :cu_schema_v2
+                  AND COALESCE(fm.market_metadata->'discover_llm'->>'writer_rev', '') = :cu_writer_rev
+                  AND COALESCE(fm.market_metadata->'discover_llm'->>'generated_at', '') ~ :iso_ts_re
+                  AND (fm.market_metadata->'discover_llm'->>'generated_at')::timestamptz >= :fresh_cutoff
+              )
             ORDER BY fm.volume_24h DESC NULLS LAST, fm.updated_at DESC NULLS LAST
             LIMIT :lim
-        """), {"cats": feed_categories, "lim": limit * 4})
+        """), {
+            "cats": feed_categories,
+            "lim": limit * 4,
+            "rodeo_scan_limit": RODEO_MARKET_SCAN_LIMIT,
+            "cu_schema_v2": str(CU_V2_SCHEMA_VERSION),
+            "cu_writer_rev": str(CU_WRITER_REV),
+            "iso_ts_re": _CU_ISO_TS_RE,
+            "fresh_cutoff": now - timedelta(seconds=86400),
+        })
 
         for r in rows.mappings().all():
             meta = r["market_metadata"] or {}
