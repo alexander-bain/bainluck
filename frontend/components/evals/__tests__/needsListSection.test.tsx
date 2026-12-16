@@ -61,7 +61,7 @@ describe("/evals eight needs list (#14083)", () => {
     fetchCalibrationMock.mockResolvedValue(calibrationFixture());
     fetchEvalsGroupingsMock.mockReset();
     fetchEvalsGroupingsMock.mockResolvedValue({
-      as_of: "2026-12-16T08:00:00Z",
+      as_of: "2024-06-16T08:00:00Z",
       total: 42,
       keep: 18,
       kill: 24,
@@ -194,7 +194,7 @@ describe("/evals eight needs list (#14083)", () => {
         groupingsState={{
           status: "ready",
           data: {
-            as_of: "2026-12-16T08:00:00Z",
+            as_of: "2024-06-16T08:00:00Z",
             total: 42,
             keep: 18,
             kill: 24,
