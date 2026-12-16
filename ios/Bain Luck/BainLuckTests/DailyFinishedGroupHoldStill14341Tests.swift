@@ -4,13 +4,21 @@ import XCTest
 @testable import Bain_Luck
 
 /// `#14341` ("Screens hold still"): Finished Daily result screen holds still when
-/// delayed group & public boards resolve (winner, non-winner, and 1-player group).
+/// delayed group & public boards resolve (winner, non-winner, 1-player solo,
+/// 6-player board, 10-player board, `.accessibility5`, failed read, and delayed
+/// saved-Daily score submission) while preserving `784: A` section ordering.
 ///
 /// Covers:
-/// - `pureLuckBeatSentence` & `nextCardsHoursLine` above `totalsSummaryRow` hold fixed Y (`0pt`).
+/// - `finishedTotalsLine` -> `pureLuckBeatSentence` -> `nextCardsHoursLine` (`784: A` order)
+///   and `totalsSummaryRow.hidden()` holding the top slot on transition to multi-player (`0pt`).
+/// - Hero footer note (`keptOnPhoneNote` / `boardSentReadFailedNote`) holds height so failed
+///   board reads and late score posts never move `challengeHero` (`0pt`).
 /// - Reserved `postResultBoardContextLine` slot holds `Your group` at fixed Y (`0pt`).
-/// - `DailyGameGroupBoardCard12619` reserves subtitle & `minStateContentHeight` across loading/loaded (`0pt`).
-/// - `DailyGameCrownOfferCard640A` sits at the bottom after `moreDetails` so winning a group shifts nothing above (`0pt`).
+/// - `DailyGameGroupBoardCard12619` bounds `stateContent` inside a fixed-height `ScrollView`
+///   (`minStateContentHeight` / `axStateContentHeight`) so 1/3/6/10-row, failed-read, and AX5
+///   loads keep `dayRankSlot` and everything beneath it at fixed Y (`0pt`).
+/// - `DailyGameCrownOfferCard640A` remains in its `784: A` slot between `dayRankSlot` and
+///   `yourCardsPanel`.
 @MainActor
 final class DailyFinishedGroupHoldStill14341Tests: XCTestCase {
 
@@ -191,10 +199,37 @@ final class DailyFinishedGroupHoldStill14341Tests: XCTestCase {
         return try JSONDecoder().decode(DailyGameEdition12619.self, from: Data(json.utf8))
     }
 
+    private func makeEntries(count: Int, mayaPoints: Int = 190, rivalTopPoints: Int = 215) -> [DailyGameGroupBoardEntry12619] {
+        var out: [DailyGameGroupBoardEntry12619] = [
+            DailyGameGroupBoardEntry12619(entryId: 101, nickname: "Maya", points: mayaPoints, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 30)
+        ]
+        let names = ["Devon", "Quinn", "Rowan", "Avery", "Blake", "Casey", "Ellis", "Frankie", "Harper"]
+        for i in 0..<max(0, count - 1) {
+            let pts = i == 0 ? rivalTopPoints : max(80, mayaPoints - 10 - i * 8)
+            let p1 = pts / 4
+            let p2 = pts / 3
+            let p3 = pts - p1 - p2
+            out.append(
+                DailyGameGroupBoardEntry12619(
+                    entryId: 102 + i,
+                    nickname: names[i % names.count],
+                    points: pts,
+                    stepPoints: [p1, p2, p3],
+                    stepLabels: ["\(p1)", "\(p2)", "\(p3)"],
+                    totalTimeSeconds: 28 + i * 3
+                )
+            )
+        }
+        return out
+    }
+
     private func verifyFinishedGroupHoldsStill(
-        entries: [DailyGameGroupBoardEntry12619],
+        entries: [DailyGameGroupBoardEntry12619]?,
+        shouldFailBoardRead: Bool = false,
+        expectsCrownOfferBetweenRankAndCards: Bool = false,
         scenario: String,
-        size: DynamicTypeSize = .large
+        size: DynamicTypeSize = .large,
+        capturePrefix: String? = nil
     ) async throws {
         let edition = try makeEdition()
         let defaults = makeDefaults()
@@ -207,15 +242,21 @@ final class DailyFinishedGroupHoldStill14341Tests: XCTestCase {
         let gate = Gate()
         let groupVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in
             await gate.wait()
+            if shouldFailBoardRead {
+                throw APIError.httpError(statusCode: 503, body: "unavailable")
+            }
             return DailyGameGroupBoardResponse12619(
                 day: edition.day,
                 editionCode: edition.editionCode,
                 groupCode: "crew14341",
-                entries: entries
+                entries: entries ?? []
             )
         })
         let pubVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in
             await gate.wait()
+            if shouldFailBoardRead {
+                throw APIError.httpError(statusCode: 503, body: "unavailable")
+            }
             return DailyGamePublicBoardResponse12619(
                 day: edition.day,
                 editionCode: edition.editionCode,
@@ -224,7 +265,7 @@ final class DailyFinishedGroupHoldStill14341Tests: XCTestCase {
                     DailyGamePublicBoardStep12619(name: "Medium"),
                     DailyGamePublicBoardStep12619(name: "Hard"),
                 ],
-                totalCount: max(entries.count, 1),
+                totalCount: max(entries?.count ?? 0, 1),
                 page: 1,
                 pageSize: 20,
                 totalPages: 1,
@@ -250,27 +291,38 @@ final class DailyFinishedGroupHoldStill14341Tests: XCTestCase {
                 )
             },
             width: 390,
-            height: size.isAccessibilitySize ? 4200 : 2400,
+            height: size.isAccessibilitySize ? 4200 : 2600,
             size: size
         )
         defer { hosted.tearDown() }
 
         await hosted.layout()
 
-        let trackedIds = [
+        var trackedIds = [
             "dailyGame12619.pureLuckBeatSentence",
             "dailyGame12619.nextCardsHoursLine",
             "dailyGame12619.challengeHero",
             "dailyGame12619.groupBoard",
             "dailyGame12619.dayRankSlot",
-            "dailyGame12619.yourCardsPanel",
-            "dailyGame15642.statsSlot.signInAsk",
-            "dailyGame15642.comeBackAskCard",
-            "dailyGame15642.whatBainLuckIsCard",
-            "dailyGame12619.moreDetails",
         ]
+        if !expectsCrownOfferBetweenRankAndCards {
+            trackedIds += [
+                "dailyGame12619.yourCardsPanel",
+                "dailyGame15642.statsSlot.signInAsk",
+                "dailyGame15642.comeBackAskCard",
+                "dailyGame15642.whatBainLuckIsCard",
+                "dailyGame12619.moreDetails",
+            ]
+        }
 
         let beforeMap = rectsById(in: hosted.host.view)
+        // Assert 784: A initial top hero order (`finishedTotalsLine` -> `pureLuckBeatSentence` -> `nextCardsHoursLine`).
+        let totalsBefore = try XCTUnwrap(beforeMap["dailyGame12619.finishedTotalsLine"], "[\(scenario)] Missing finishedTotalsLine before load")
+        let beatBefore = try XCTUnwrap(beforeMap["dailyGame12619.pureLuckBeatSentence"], "[\(scenario)] Missing pureLuckBeatSentence before load")
+        let hoursBefore = try XCTUnwrap(beforeMap["dailyGame12619.nextCardsHoursLine"], "[\(scenario)] Missing nextCardsHoursLine before load")
+        XCTAssertLessThan(totalsBefore.minY, beatBefore.minY, "[\(scenario)] 784: A totals line must come before Pure Luck beat sentence")
+        XCTAssertLessThan(beatBefore.minY, hoursBefore.minY, "[\(scenario)] 784: A Pure Luck beat sentence must come before next-cards line")
+
         var beforeRects: [String: CGRect] = [:]
         for id in trackedIds {
             beforeRects[id] = try XCTUnwrap(
@@ -307,32 +359,191 @@ final class DailyFinishedGroupHoldStill14341Tests: XCTestCase {
                 )
             }
         }
+
+        if expectsCrownOfferBetweenRankAndCards {
+            let rankAfter = try XCTUnwrap(afterMap["dailyGame12619.dayRankSlot"])
+            let crownAfter = try XCTUnwrap(afterMap["dailyGame.crownOfferCard"], "[\(scenario)] Expected DailyGameCrownOfferCard640A")
+            let cardsAfter = try XCTUnwrap(afterMap["dailyGame12619.yourCardsPanel"])
+            XCTAssertLessThan(rankAfter.maxY, crownAfter.minY, "[\(scenario)] Crown card must sit below dayRankSlot (784: A)")
+            XCTAssertLessThan(crownAfter.maxY, cardsAfter.minY, "[\(scenario)] Crown card must sit above Your cards (784: A)")
+        }
+
+        if shouldFailBoardRead {
+            XCTAssertNotNil(
+                afterMap["dailyGame12619.boardSentReadFailedNote"],
+                "[\(scenario)] Expected boardSentReadFailedNote on failed group board read"
+            )
+        }
+
+        if let capturePrefix, ProcessInfo.processInfo.environment["CAPTURE_15959_RENDERS"] == "1" {
+            let fmt = UIGraphicsImageRendererFormat()
+            fmt.scale = 2.0
+            fmt.opaque = true
+            let renderH: CGFloat = 1400
+            let img = UIGraphicsImageRenderer(size: CGSize(width: 390, height: renderH), format: fmt).image { _ in
+                _ = hosted.host.view.drawHierarchy(in: CGRect(x: 0, y: 0, width: 390, height: renderH), afterScreenUpdates: true)
+            }
+            let dir = URL(fileURLWithPath: "/tmp/renders-15959", isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try XCTUnwrap(img.pngData()).write(to: dir.appendingPathComponent("\(capturePrefix).png"))
+        }
     }
 
     func testFinishedGroupBoardWinnerNonWinnerAndSoloHoldStillAcrossLoad() async throws {
         try await verifyFinishedGroupHoldsStill(
-            entries: [
-                DailyGameGroupBoardEntry12619(entryId: 101, nickname: "Maya", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 30),
-                DailyGameGroupBoardEntry12619(entryId: 102, nickname: "Devon", points: 165, stepPoints: [30, 50, 85], stepLabels: ["30", "50", "85"], totalTimeSeconds: 40),
-                DailyGameGroupBoardEntry12619(entryId: 103, nickname: "Quinn", points: 150, stepPoints: [30, 45, 75], stepLabels: ["30", "45", "75"], totalTimeSeconds: 45),
-            ],
+            entries: makeEntries(count: 3, mayaPoints: 190, rivalTopPoints: 165),
+            expectsCrownOfferBetweenRankAndCards: true,
             scenario: "3-player winner"
         )
 
         try await verifyFinishedGroupHoldsStill(
-            entries: [
-                DailyGameGroupBoardEntry12619(entryId: 101, nickname: "Maya", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 30),
-                DailyGameGroupBoardEntry12619(entryId: 102, nickname: "Devon", points: 215, stepPoints: [45, 70, 100], stepLabels: ["45", "70", "100"], totalTimeSeconds: 28),
-                DailyGameGroupBoardEntry12619(entryId: 103, nickname: "Quinn", points: 150, stepPoints: [30, 45, 75], stepLabels: ["30", "45", "75"], totalTimeSeconds: 45),
-            ],
-            scenario: "3-player non-winner"
+            entries: makeEntries(count: 3, mayaPoints: 190, rivalTopPoints: 215),
+            scenario: "3-player non-winner",
+            capturePrefix: "pr15959-after-390"
         )
 
         try await verifyFinishedGroupHoldsStill(
-            entries: [
-                DailyGameGroupBoardEntry12619(entryId: 101, nickname: "Maya", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 30),
-            ],
+            entries: makeEntries(count: 1, mayaPoints: 190),
             scenario: "1-player solo in group"
         )
+
+        try await verifyFinishedGroupHoldsStill(
+            entries: makeEntries(count: 6, mayaPoints: 190, rivalTopPoints: 215),
+            scenario: "6-player board",
+            capturePrefix: "pr15959-after-board6-390"
+        )
+
+        try await verifyFinishedGroupHoldsStill(
+            entries: makeEntries(count: 10, mayaPoints: 190, rivalTopPoints: 215),
+            scenario: "10-player board"
+        )
+
+        try await verifyFinishedGroupHoldsStill(
+            entries: makeEntries(count: 3, mayaPoints: 190, rivalTopPoints: 215),
+            scenario: "3-player AX5",
+            size: .accessibility5
+        )
+
+        try await verifyFinishedGroupHoldsStill(
+            entries: nil,
+            shouldFailBoardRead: true,
+            scenario: "failed board read"
+        )
+    }
+
+    func testSavedSoloFinishWithDelayedScoreSubmissionHoldsStillAndHidesPrematureEmptyState() async throws {
+        let edition = try makeEdition()
+        let defaults = makeDefaults()
+        let store = DailyGameGroupStore12619(defaults: defaults)
+        store.saveBoardName("Maya")
+        store.saveKeptGroupCode("solo14341")
+        let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+
+        let submitGate = Gate()
+        var submitted = false
+        let autoSender = DailyGameBoardAutoSenderCall211(
+            store: store,
+            tracker: tracker,
+            submitter: { _, _ in
+                await submitGate.wait()
+                submitted = true
+                return DailyGameGroupBoardResponse12619(
+                    day: edition.day,
+                    editionCode: edition.editionCode,
+                    groupCode: "solo14341",
+                    entries: [
+                        DailyGameGroupBoardEntry12619(entryId: 201, nickname: "Maya", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 30)
+                    ]
+                )
+            }
+        )
+        let groupVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in
+            DailyGameGroupBoardResponse12619(
+                day: edition.day,
+                editionCode: edition.editionCode,
+                groupCode: "solo14341",
+                entries: submitted
+                    ? [DailyGameGroupBoardEntry12619(entryId: 201, nickname: "Maya", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 30)]
+                    : []
+            )
+        })
+        let pubVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in
+            DailyGamePublicBoardResponse12619(
+                day: edition.day,
+                editionCode: edition.editionCode,
+                steps: [
+                    DailyGamePublicBoardStep12619(name: "Easy"),
+                    DailyGamePublicBoardStep12619(name: "Medium"),
+                    DailyGamePublicBoardStep12619(name: "Hard"),
+                ],
+                totalCount: 1,
+                page: 1,
+                pageSize: 20,
+                totalPages: 1,
+                entries: [],
+                me: DailyGamePublicBoardEntry12619(entryId: 201, rank: 1, nickname: "Maya", points: 190),
+                pureLuck: DailyGamePublicBoardPureLuck12619(rank: 2, points: 120, stepPoints: [30, 30, 60], stepLabels: ["30", "30", "60"])
+            )
+        })
+
+        let gameVM = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
+        gameVM.seedForTesting(edition, startAtIndex: 2, answers: [0, 1, 64], phase: .finished)
+
+        let hosted = mount(
+            NavigationStack {
+                DailyGameView12619(
+                    vm: gameVM,
+                    isSignedIn: false,
+                    playerName: "Maya",
+                    groupBoardVM: groupVM,
+                    groupStore: store,
+                    publicBoardVM: pubVM,
+                    boardAutoSender: autoSender
+                )
+            },
+            width: 390,
+            height: 2600,
+            size: .large
+        )
+        defer { hosted.tearDown() }
+
+        await hosted.layout(loops: 8)
+
+        let beforeStrings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: hosted.host).joined(separator: " ")
+        XCTAssertFalse(beforeStrings.contains(DailyGameCopy12619.boardAddMyScoreCTA), "Should not flash Add my score while initial submission is in flight")
+
+        let trackedIds = [
+            "dailyGame12619.finishedTotalsLine",
+            "dailyGame12619.pureLuckBeatSentence",
+            "dailyGame12619.nextCardsHoursLine",
+            "dailyGame12619.challengeHero",
+            "dailyGame12619.groupBoard",
+            "dailyGame12619.dayRankSlot",
+            "dailyGame12619.yourCardsPanel",
+            "dailyGame15642.statsSlot.signInAsk",
+            "dailyGame15642.comeBackAskCard",
+            "dailyGame15642.whatBainLuckIsCard",
+            "dailyGame12619.moreDetails",
+        ]
+        let beforeMap = rectsById(in: hosted.host.view)
+        var beforeRects: [String: CGRect] = [:]
+        for id in trackedIds {
+            beforeRects[id] = try XCTUnwrap(beforeMap[id], "[delayed-score] Missing \(id) before submit finishes")
+        }
+
+        submitGate.open()
+        try? await Task.sleep(for: .milliseconds(300))
+        await hosted.layout()
+
+        let afterMap = rectsById(in: hosted.host.view)
+        for id in trackedIds {
+            let afterRect = try XCTUnwrap(afterMap[id], "[delayed-score] Missing \(id) after submit finishes")
+            let before = try XCTUnwrap(beforeRects[id])
+            if id == "dailyGame12619.dayRankSlot" {
+                XCTAssertEqual(afterRect.midY, before.midY, accuracy: 1.0, "[delayed-score] \(id) shifted")
+            } else {
+                XCTAssertEqual(afterRect.minY, before.minY, accuracy: 1.0, "[delayed-score] \(id) shifted from \(before.minY) to \(afterRect.minY)")
+            }
+        }
     }
 }
