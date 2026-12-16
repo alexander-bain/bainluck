@@ -565,5 +565,129 @@ final class DailyGameBoardBlock15642Tests: XCTestCase {
         )
         XCTAssertFalse(twoPlayerTexts.contains(where: { $0.localizedCaseInsensitiveContains("Taylor") }), "Blocked name Taylor leaked in two-player group board: \(twoPlayerTexts)")
     }
+
+    func testHidingSoleHumanWithoutPureLuckDoesNotClaimNoSavedGames() async throws {
+        let day = "2026-12-07"
+        let steps = [
+            DailyGamePublicBoardStep12619(name: "Easy"),
+            DailyGamePublicBoardStep12619(name: "Medium"),
+            DailyGamePublicBoardStep12619(name: "Hard"),
+        ]
+        let taylorPub = DailyGamePublicBoardEntry12619(entryId: 201, rank: 1, nickname: "Taylor", points: 145)
+        let soloBoard = DailyGamePublicBoardResponse12619(
+            day: day,
+            editionCode: "ED-376",
+            steps: steps,
+            totalCount: 1,
+            page: 1,
+            pageSize: 20,
+            totalPages: 1,
+            entries: [taylorPub],
+            me: nil,
+            pureLuck: nil
+        )
+        let emptyBoard = DailyGamePublicBoardResponse12619(
+            day: day,
+            editionCode: "ED-376",
+            steps: steps,
+            totalCount: 0,
+            page: 1,
+            pageSize: 20,
+            totalPages: 1,
+            entries: [],
+            me: nil,
+            pureLuck: nil
+        )
+        let pubVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in soloBoard })
+        await pubVM.load(day: day, page: 1)
+
+        let suite = "bainluck.block15642.sole.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        let reportController = DailyGameBoardReportController15010(
+            store: DailyGameBoardReportedStore15010(defaults: defaults),
+            blockedStore: DailyGameBoardBlockedNamesStore15642(defaults: defaults)
+        )
+        reportController.blockName("Taylor")
+
+        let card = DailyGamePublicBoardCard12619(
+            vm: pubVM,
+            currentPlayerEntryId: nil,
+            onPageChange: { _ in },
+            onRetry: {},
+            reportController: reportController,
+            isToday: true,
+            groupEntryIds: []
+        )
+        .frame(width: 390)
+
+        let hiddenTexts = collectRenderedStrings(from: card)
+        XCTAssertFalse(
+            hiddenTexts.contains(where: { $0.contains(DailyGameCopy12619.publicBoardEmpty) }),
+            "Hiding sole human without Pure Luck must not falsely say no finished games were saved: \(hiddenTexts)"
+        )
+        XCTAssertTrue(
+            hiddenTexts.contains(where: { $0.contains("hidden on this device") }),
+            "Hidden board must state rows are hidden on this device: \(hiddenTexts)"
+        )
+
+        // Undo restores Taylor.
+        reportController.undoLastBlocked()
+        let restoredTexts = collectRenderedStrings(from: card)
+        XCTAssertTrue(
+            restoredTexts.contains(where: { $0.contains("Taylor") }),
+            "Undo must restore Taylor row: \(restoredTexts)"
+        )
+
+        // Truly empty board still shows `publicBoardEmpty`.
+        let emptyVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in emptyBoard })
+        await emptyVM.load(day: day, page: 1)
+        let emptyCard = DailyGamePublicBoardCard12619(
+            vm: emptyVM,
+            currentPlayerEntryId: nil,
+            onPageChange: { _ in },
+            onRetry: {},
+            reportController: reportController,
+            isToday: true,
+            groupEntryIds: []
+        )
+        .frame(width: 390)
+        let emptyTexts = collectRenderedStrings(from: emptyCard)
+        XCTAssertTrue(
+            emptyTexts.contains(where: { $0.contains(DailyGameCopy12619.publicBoardEmpty) }),
+            "Truly empty public board must keep empty message: \(emptyTexts)"
+        )
+
+        // Group board with sole human row hidden also does not claim "No scores on this group board yet."
+        let soloGroup = DailyGameGroupBoardResponse12619(
+            day: day,
+            editionCode: "ED-376",
+            groupCode: "grp376solo",
+            entries: [
+                DailyGameGroupBoardEntry12619(entryId: 201, nickname: "Taylor", points: 145, stepPoints: [40, 50, 55], stepLabels: ["40", "50", "55"], totalTimeSeconds: 20)
+            ]
+        )
+        let soloGroupVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in soloGroup }, submitter: { _, _ in soloGroup })
+        await soloGroupVM.load(groupCode: "grp376solo", day: day)
+        reportController.blockName("Taylor")
+        let hiddenGroupCard = DailyGameGroupBoardCard12619(
+            vm: soloGroupVM,
+            groupCode: "grp376solo",
+            day: day,
+            currentPlayerEntryId: nil,
+            currentPlayerNickname: "Sam",
+            reportController: reportController
+        )
+        .frame(width: 390)
+        let hiddenGroupTexts = collectRenderedStrings(from: hiddenGroupCard)
+        XCTAssertFalse(
+            hiddenGroupTexts.contains(where: { $0.contains("No scores on this group board yet.") }),
+            "Hiding sole human on group board must not falsely claim no scores: \(hiddenGroupTexts)"
+        )
+        XCTAssertTrue(
+            hiddenGroupTexts.contains(where: { $0.contains(DailyGameCopy12619.boardAllRowsHidden) }),
+            "Hidden group board must state rows are hidden: \(hiddenGroupTexts)"
+        )
+    }
     #endif
 }

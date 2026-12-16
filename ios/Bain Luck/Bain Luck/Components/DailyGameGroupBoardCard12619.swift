@@ -308,7 +308,7 @@ struct DailyGameGroupBoardCard12619: View {
             }
             DailyGameBoardBlockedBar15642(controller: reportController, board: .group)
             if rows.isEmpty {
-                Text("No scores on this group board yet.")
+                Text(response.entries.isEmpty ? "No scores on this group board yet." : DailyGameCopy12619.boardAllRowsHidden)
                     .font(.subheadline)
                     .foregroundStyle(DS.textSecondaryReadable)
                     .fixedSize(horizontal: false, vertical: true)
