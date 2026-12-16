@@ -744,6 +744,50 @@ describe("Call 377 item 5 + Call 379 v2 (#14562) — shared no-words rule across
     });
     gnPageHost.remove();
 
+    // 1d. Two-game deck: first game has 0/0 usable items and second is 1/1 graded -> shows completion banner & purpose
+    const twoGameAllHeldFirst = { ...allBadGame, event_id: 77, nugget_count: 1, graded_count: 0 };
+    const twoGameSecondGraded = {
+      ...mixedGame,
+      event_id: 78,
+      home_team: "Hawks",
+      away_team: "Bears",
+      nugget_count: 1,
+      graded_count: 1,
+      nuggets: [{ ...goodNugget, id: "n-good-2", position: 1, saved_grade: "yes" as const }],
+    };
+    await act(async () => {
+      gnRoot.render(
+        React.createElement(GameNuggetsDeckView, {
+          deck: {
+            slate_id: "s1",
+            surface: "game_nuggets",
+            built_at: "2026-06-15T12:00:00Z",
+            games_count: 2,
+            games: [twoGameAllHeldFirst, twoGameSecondGraded],
+            summary: { graded_count: 1, yes_count: 1, no_count: 0, repeat_rate: 1, target_rate: 0.75, meets_target: true },
+          },
+          grader: "Devon",
+          gamesById: { 77: twoGameAllHeldFirst, 78: twoGameSecondGraded },
+          selectedGameIdx: 1,
+          loadingEventId: null,
+          notice: null,
+          error: null,
+          gameError: null,
+          notesByKey: {},
+          savingKey: null,
+          onSelectGame: jest.fn(),
+          onChangeNote: jest.fn(),
+          onSubmitGrade: jest.fn(),
+        }),
+      );
+    });
+    expect(gnHost.textContent).toContain("0/0 graded");
+    expect(gnHost.textContent).toContain("1/1 graded");
+    expect(gnHost.querySelector('[data-testid="game-nuggets-complete"]')?.textContent).toContain(
+      "All 1 nuggets graded across 2 games.",
+    );
+    expect(gnHost.querySelector('[data-testid="game-nuggets-complete"] [data-testid="grade-used-for-game_nuggets"]')).not.toBeNull();
+
     // 2. Scout: U+115F filler title disables Keep/Fix/Drop buttons and blocks submit
     let scoutPostCalls = 0;
     global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {

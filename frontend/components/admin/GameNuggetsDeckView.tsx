@@ -76,17 +76,23 @@ export default function GameNuggetsDeckView({
     !currentGame || currentUsableInfo.heldBackCount === 0
       ? (currentGame?.first_eight_kinds ?? 0)
       : usableKindCounts.size;
+  const gameProgress = deck.games.map((g) => {
+    const loaded = gamesById[g.event_id];
+    const usableLoaded = loaded ? usableNuggetsForGame(loaded).usable : null;
+    const gDone = usableLoaded
+      ? usableLoaded.filter((n) => n.saved_grade).length
+      : (g.graded_count ?? 0);
+    const gTotal = usableLoaded ? usableLoaded.length : (g.nugget_count ?? 8);
+    return {
+      gDone,
+      gTotal,
+      isLoadedAllHeld: usableLoaded !== null && usableLoaded.length === 0,
+    };
+  });
   const allGamesGraded =
     deck.games.length > 0 &&
-    deck.games.every((g) => {
-      const loaded = gamesById[g.event_id];
-      const usableLoaded = loaded ? usableNuggetsForGame(loaded).usable : null;
-      const gDone = usableLoaded
-        ? usableLoaded.filter((n) => n.saved_grade).length
-        : (g.graded_count ?? 0);
-      const gTotal = usableLoaded ? usableLoaded.length : (g.nugget_count ?? 8);
-      return gTotal > 0 && gDone >= gTotal;
-    });
+    gameProgress.some((p) => p.gTotal > 0) &&
+    gameProgress.every((p) => (p.isLoadedAllHeld ? true : p.gTotal > 0 && p.gDone >= p.gTotal));
 
   return (
     <main className="mx-auto max-w-5xl px-4 py-6">
@@ -134,12 +140,7 @@ export default function GameNuggetsDeckView({
       ) : (
         <div className="mb-5 flex gap-2 overflow-x-auto pb-2">
           {deck.games.map((g, idx) => {
-            const loaded = gamesById[g.event_id];
-            const usableLoaded = loaded ? usableNuggetsForGame(loaded).usable : null;
-            const gDone = usableLoaded
-              ? usableLoaded.filter((n) => n.saved_grade).length
-              : (g.graded_count ?? 0);
-            const gTotal = usableLoaded ? usableLoaded.length : (g.nugget_count ?? 8);
+            const { gDone, gTotal } = gameProgress[idx];
             const active = idx === selectedGameIdx;
             return (
               <button
