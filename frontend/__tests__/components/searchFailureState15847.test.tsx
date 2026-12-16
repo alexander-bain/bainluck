@@ -52,6 +52,17 @@ describe("Search failure state (#15847)", () => {
     expect(html).not.toContain(longQuery);
   });
 
+  it("hides raw browser transport errors behind plain retryable copy", () => {
+    for (const raw of ["Failed to fetch", "Load failed", "NetworkError when attempting to fetch resource."]) {
+      const html = renderToStaticMarkup(
+        <SearchErrorFallback error={apiError(undefined, raw)} onRetry={() => {}} />,
+      );
+      expect(html).toContain("Couldn&#x27;t reach the server");
+      expect(html).toContain("We could not load this search. Check your connection and try again.");
+      expect(html).not.toContain(raw);
+    }
+  });
+
   it("wires SearchErrorFallback in app/search/page.tsx and removes bare window.location.reload ErrorState", () => {
     expect(PAGE_CODE).toContain("SearchErrorFallback");
     expect(PAGE_CODE).not.toContain('message={error}');

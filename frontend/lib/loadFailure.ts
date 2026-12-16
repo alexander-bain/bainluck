@@ -147,7 +147,9 @@ export function describeLoadFailure(
       ? "The request timed out. Wait a moment and try again."
       : /^Request failed after \d+ attempts:/i.test(served)
         ? "We could not reach the server. Check your connection and try again."
-        : served;
+        : isRawTransportErrorMessage(served)
+          ? ""
+          : served;
   return {
     title: `Couldn't reach the server`,
     message:
@@ -155,6 +157,12 @@ export function describeLoadFailure(
     retryable: true,
     tone: "error",
   };
+}
+
+function isRawTransportErrorMessage(message: string): boolean {
+  return /^(failed to fetch|load failed|fetch failed|network\s?error\b.*|network request failed|the internet connection appears to be offline\.?)$/i.test(
+    message,
+  );
 }
 
 function capitalize(s: string): string {
