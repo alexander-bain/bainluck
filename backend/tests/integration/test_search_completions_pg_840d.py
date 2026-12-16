@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 from uuid import uuid4
@@ -132,6 +133,50 @@ async def test_team_stage_timeout_rolls_back_savepoint_and_returns_later_stages_
                 texts = [row["text"] for row in resp.json()["completions"]]
                 assert "Tavora Cup winner" in texts
                 assert "Tavora FC at Harbor Rovers" in texts
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        app.dependency_overrides.pop(get_optional_user, None)
+
+
+async def test_slow_stages_cap_to_remaining_deadline_and_shed_pg(pg_maker):
+    from app.dependencies.auth import get_optional_user
+    from app.main import app
+    from app.services.database import get_db
+
+    real_timeout_helper = events_route._apply_search_statement_timeout
+    applied_bounds: list[int] = []
+
+    async def recording_timeout(db, deadline=None, bound_ms=None):
+        applied_bounds.append(int(bound_ms))
+        return await real_timeout_helper(db, deadline, bound_ms=bound_ms)
+
+    async def override_get_db():
+        async with pg_maker() as session:
+            real_execute = session.execute
+
+            async def wrapped_execute(stmt, *args, **kwargs):
+                sql_str = str(stmt)
+                if "SET LOCAL" not in sql_str and ("FROM teams" in sql_str or "FROM futures_markets" in sql_str or "FROM events" in sql_str):
+                    await real_execute(text("SELECT pg_sleep(1.3)"))
+                return await real_execute(stmt, *args, **kwargs)
+
+            session.execute = wrapped_execute  # type: ignore[method-assign]
+            yield session
+
+    app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_optional_user] = lambda: None
+    try:
+        t0 = time.monotonic()
+        with patch.object(events_route, "_apply_search_statement_timeout", side_effect=recording_timeout):
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                resp = await client.get("/api/events/search/completions", params={"q": "Ta"})
+        elapsed = time.monotonic() - t0
+        assert resp.status_code == 200, resp.text
+        assert resp.json() == {"query": "Ta", "completions": []}
+        assert elapsed < 2.0, f"expected request near 1.5s deadline, took {elapsed:.2f}s"
+        assert len(applied_bounds) == 2, f"expected 3rd stage shed, got bounds {applied_bounds}"
+        assert applied_bounds[0] == 1200
+        assert 50 <= applied_bounds[1] <= 400
     finally:
         app.dependency_overrides.pop(get_db, None)
         app.dependency_overrides.pop(get_optional_user, None)

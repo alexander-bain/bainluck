@@ -19586,6 +19586,10 @@ async def get_trending_searches(db: AsyncSession = Depends(get_db)):
         return {"trending": []}
 
 
+_SEARCH_COMPLETIONS_STAGE_BUDGET_MS = 1200
+_SEARCH_COMPLETIONS_MIN_STAGE_TIMEOUT_MS = 50
+
+
 async def _run_completion_stage(
     db: AsyncSession,
     stage_name: str,
@@ -19593,8 +19597,25 @@ async def _run_completion_stage(
     query_len: int,
     stmt,
 ) -> list:
-    """Run one completions stage inside a savepoint so a timeout only drops that stage."""
-    await _apply_search_statement_timeout(db, deadline, bound_ms=1200)
+    """Run one completions stage inside a savepoint so a timeout only drops that stage.
+
+    Uses ``min(1200, ms_left)`` so all stages fit within the 1.5 s request deadline,
+    and sheds without querying when less than 50 ms remains. ``_SEARCH_MIN_STAGE_TIMEOUT_MS``
+    (2,000 ms) is deliberately not applied here because this route's per-stage budget
+    is 1,200 ms, same principle as :func:`_search_outcome_arm_bound_ms`.
+    """
+    remaining_ms = int((deadline - time.monotonic()) * 1000)
+    bound_ms = min(_SEARCH_COMPLETIONS_STAGE_BUDGET_MS, remaining_ms)
+    if bound_ms < _SEARCH_COMPLETIONS_MIN_STAGE_TIMEOUT_MS:
+        _log_search_partial_part(
+            part=f"completions_{stage_name}",
+            reason="shed",
+            elapsed_ms=0,
+            endpoint="search_completions",
+        )
+        return []
+
+    await _apply_search_statement_timeout(db, deadline, bound_ms=bound_ms)
     nested = await db.begin_nested()
     try:
         rows = list((await db.execute(stmt)).all())
