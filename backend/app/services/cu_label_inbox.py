@@ -20,6 +20,7 @@ from app.services import cu_label_search_local as practice
 from app.services import cu_label_terms as terms
 from app.services.durable_snapshots import publish_cas_snapshot_in_txn, read_snapshot
 from app.utils import cu_label_inbox as inbox
+from app.utils.ranking_grade_card import build_ranking_grade
 from app.utils import label_ledger as ledger
 from app.utils.durable_state import DurableEnvelope, generation_for
 from app.utils.label_batch_mixing import score_labeler_checks
@@ -299,20 +300,30 @@ async def submit(
             )["earning_detail"]
     if new_grade is not None:
         surface, grade = new_grade
-        await save(db, uid, book, version, now, helper_only=not expert)
-        db.add(
-            RankingGrade(
-                slate_id=body.batch_id,
-                surface=surface,
-                grader=grader,
-                expert=expert,
-                position=body.position,
-                item_key=body.item_key,
-                grade=grade,
-                note=note,
-                graded_at=now,
+        row_item = book["active"]["items"][body.position - 1]
+        try:
+            served_card = inbox.Exercise.model_validate(row_item["task"]).item(
+                row_item["key"], body.position, row_item["flip"]
             )
+            missing_reason = "card_unavailable"
+        except Exception:
+            served_card = None
+            missing_reason = "inbox_task_invalid"
+        grade_row = build_ranking_grade(
+            slate_id=body.batch_id,
+            surface=surface,
+            grader=grader,
+            expert=expert,
+            position=body.position,
+            item_key=body.item_key,
+            grade=grade,
+            note=note,
+            graded_at=now,
+            served_card=served_card,
+            missing_reason=missing_reason,
         )
+        await save(db, uid, book, version, now, helper_only=not expert)
+        db.add(grade_row)
         try:
             await db.commit()
         except Exception:

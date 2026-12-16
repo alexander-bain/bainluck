@@ -95,7 +95,7 @@ def test_clue_check_tests_all_five_claim_classes_bidirectionally():
         description="National Weather Panel log at Station K9 using the midday gauge.",
         rules="Maximum reading must exceed 95°F in the July 4, 2025 bulletin.",
         facts=[
-            "June 1, 2025 gauge bulletin logged 34% humidity.",
+            "June 1, 2025 gauge bulletin logged 89°F and 34% humidity.",
             "Harbor Bureau confirms two consecutive calm summers never altered the gauge rule.",
         ],
     )
@@ -103,11 +103,11 @@ def test_clue_check_tests_all_five_claim_classes_bidirectionally():
 
     supported_clues = (
         # Numbers & units equivalence (95°F -> 95 degrees Fahrenheit; 34% -> 34 percent; 2 -> two)
-        "Readings must pass 95 degrees Fahrenheit in the July 4, 2025 bulletin.",
-        "Harbor Bureau logged 34 percent humidity on June 1, 2025 under the gauge rule.",
-        "Harbor Bureau notes two summers used this gauge setup.",
+        "Station K9 logged 89 degrees Fahrenheit on June 1, 2025 ahead of the July 4, 2025 bulletin.",
+        "Harbor Bureau logged 89°F and 34 percent humidity on June 1, 2025 under the gauge rule.",
+        "Station K9 logged 89°F on June 1, 2025. Harbor Bureau notes two summers used this gauge setup.",
         # Ordinary sentence-start noun & verbs not present verbatim in corpus
-        "Forecasters check midday logs before Harbor Bureau publishes the figure.",
+        "Station K9 logged 89°F on June 1, 2025. Forecasters check midday logs before Harbor Bureau publishes the figure.",
     )
     for line in supported_clues:
         ok, reasons = _validate_context(detail, line, market_id=991002, prompt=prompt)

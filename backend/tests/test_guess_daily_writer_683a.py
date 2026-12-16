@@ -913,13 +913,16 @@ def test_date_rule_allows_market_word_month_over_jan1_resolution_684a():
         name="Chicago gets more than four inches of snow",
         resolution_date="2026-01-01T06:00:00+00:00",
     )
-    details[900001]["rules"] = "Measures official O'Hare Airport snowfall during December 2025."
+    details[900001]["rules"] = (
+        "Measures official O'Hare Airport snowfall during December 2025; "
+        "snowfall stood at 2 inches on December 10, 2025."
+    )
     card = {
         "kind": "side",
         "topic": "Odd stuff",
         "prompt": "Chicago gets over four inches of snow in December",
         "short": "Chicago December snow",
-        "context": "O'Hare Airport records official winter totals for the city.",
+        "context": "O'Hare Airport snowfall stood at 2 inches on December 10, 2025.",
         "emoji": "❄️",
         "extras": ["🌨️", "❄️"],
         "source": {"market_id": 900001, "outcome_name": "Yes"},

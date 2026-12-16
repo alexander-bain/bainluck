@@ -636,13 +636,15 @@ def propose_top_containers(
     covered_ids: frozenset[int] | set[int] = frozenset(),
     covered_public_set_names: Iterable[str] = (),
     now: datetime | None = None,
-    max_proposals: int = 5,
+    max_proposals: int = 22,
     audit_top_n: int = 15,
     min_markets: int = 5,
     dismissed_keys: Iterable[str] = (),
+    excluded_slugs: Iterable[str] = (),
 ) -> dict[str, Any]:
     """Rank uncovered families by interest and compose top ``preview`` Kit pages + full audit."""
     ref_now = _parse_iso_dt(now) or datetime.now(timezone.utc)
+    excluded_slug_set = {str(s).strip().lower() for s in excluded_slugs if str(s).strip()}
     overlap_refusals: list[tuple[Family, dict[str, Any]]] = []
     families, by_id = discover_candidate_families(
         markets,
@@ -668,7 +670,10 @@ def propose_top_containers(
     used_subject_tokens: list[set[str]] = []
     _subj_noise = frozenset({"outlook", "timeline", "updates", "the", "part", "and", "for", "of", "in", "by", "on", "to"})
 
-    for rank_idx, (interest, fam) in enumerate(scored[:max(audit_top_n, max_proposals * 3)], 1):
+    audit_limit = max(audit_top_n, max_proposals * 3)
+    for rank_idx, (interest, fam) in enumerate(scored, 1):
+        if len(pages) >= max_proposals and rank_idx > audit_limit:
+            break
         members = [by_id[mid] for mid in fam.member_ids if mid in by_id]
         kicker = resolve_kicker(members)
         if not _passes_scout_taste_and_harm(fam.label):
@@ -725,9 +730,16 @@ def propose_top_containers(
                 subj_toks <= prev or prev <= subj_toks
                 for prev in used_subject_tokens
             )
+            page_slug_low = str(page.get("slug") or "").strip().lower()
             if page["slug"] in used_slugs:
                 entry["accepted"] = False
                 entry["refusal_reason"] = "refused_duplicate_page_slug"
+            elif (
+                page_slug_low in excluded_slug_set
+                or f"roundup:machinery-{page_slug_low}" in excluded_slug_set
+            ):
+                entry["accepted"] = False
+                entry["refusal_reason"] = "refused_already_answered"
             elif dup_subj:
                 entry["accepted"] = False
                 entry["refusal_reason"] = "refused_duplicate_page_subject"
