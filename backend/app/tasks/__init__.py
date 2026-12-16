@@ -1726,6 +1726,7 @@ def refresh_shown_futures_prices(self):
             polymarket_budget=0,
             **_shown_refresh_windows(),
             threshold_label_per_run=0,
+            game_market_limit=0,
         ),
     )
 
