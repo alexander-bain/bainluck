@@ -7,10 +7,13 @@ import type { LoadFailure } from "@/lib/loadFailure";
 const DEFAULT_MISSING_EVENT_MESSAGE =
   "This event does not exist, or it has been removed.";
 
-export function nonDuplicateEventMessage(failure: Pick<LoadFailure, "title" | "message">): string {
-  return failure.message.trim().toLowerCase() === failure.title.trim().toLowerCase()
-    ? DEFAULT_MISSING_EVENT_MESSAGE
-    : failure.message;
+export function nonDuplicateEventMessage(
+  failure: Pick<LoadFailure, "title" | "message"> & { retryable?: boolean },
+): string {
+  if (failure.message.trim().toLowerCase() === failure.title.trim().toLowerCase()) {
+    return failure.retryable === false ? DEFAULT_MISSING_EVENT_MESSAGE : "";
+  }
+  return failure.message;
 }
 
 /**
