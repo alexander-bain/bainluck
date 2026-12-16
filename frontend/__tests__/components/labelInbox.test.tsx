@@ -1209,3 +1209,22 @@ test("a linked Search set stays between ordinary sets in the order the server se
   expect(rows[3].textContent).toContain("first");
   expect(group.textContent?.match(/Start here/g)).toHaveLength(1);
 });
+
+
+test("a linked recommendation takes precedence over default cards until the reviewer selects a set", async () => {
+  mockAccess = "owner";
+  mockSession = "signed-in-fixture";
+  read.mockImplementation(async (path: string) => {
+    if (path === "/api/admin/ranking/search-eval") return { total: 1, graded: 0, items: [] };
+    if (path.includes("/batches")) return { batches: [meta], inbox_order: [
+      { id: "searches", place: 1, record_only: false, start_here: true },
+      { id: meta.batch_id, place: 2, record_only: false, start_here: false },
+    ] };
+    return path.endsWith("/progress") ? progress : {};
+  });
+  await act(async () => root.render(<LabelPage />));
+  expect(host.querySelector('[data-testid="label-linked-start"]')?.getAttribute("href")).toBe("/grade/search");
+  await click(meta.title);
+  expect(host.querySelector('[data-testid="label-linked-start"]')).toBeNull();
+  expect(button("Start labeling")).toBeTruthy();
+});
