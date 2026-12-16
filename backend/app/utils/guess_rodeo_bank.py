@@ -2211,6 +2211,10 @@ async def refresh_guess_rodeo_cards_bank(
         new_by_topic[fb_topic].append(cand)
         feedback_taken_back_by_topic[fb_topic] += 1
         feedback_passed_over_count = max(0, feedback_passed_over_count - 1)
+        if scan_drops_by_reason.get("feedback_passed_over", 0) > 0:
+            scan_drops_by_reason["feedback_passed_over"] -= 1
+            if scan_drops_by_reason["feedback_passed_over"] <= 0:
+                scan_drops_by_reason.pop("feedback_passed_over", None)
         logger.warning(
             "Rodeo picker feedback floor top-up (%s) for topic=%s market_id=%s down_share=%s",
             floor_reason,

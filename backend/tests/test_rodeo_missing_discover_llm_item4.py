@@ -3,14 +3,20 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import inspect
+import json
+from types import SimpleNamespace
 
 import pytest
 
+from app.models.models import GuessCardRating, GuessRodeoCard
 from app.tasks import enrich_markets
 from app.utils import guess_rodeo_bank as bank_mod
-from app.utils.guess_rodeo_bank import refresh_guess_rodeo_cards_bank
+from app.utils.guess_rodeo_bank import (
+    RODEO_MARKET_SCAN_LIMIT,
+    refresh_guess_rodeo_cards_bank,
+)
 from tests.test_guess_rodeo_proposer_14919 import _make_session, _seed_market
 
 
@@ -20,6 +26,7 @@ async def test_refresh_guess_rodeo_cards_bank_records_scan_drops_by_reason(
 ):
     now = datetime(2025, 1, 15, 18, 0, tzinfo=timezone.utc)
     db, db_sync = _make_session()
+    GuessCardRating.__table__.create(db_sync.get_bind(), checkfirst=True)
 
     # 1. Missing discover_llm profile -> missing_discover_llm
     m_missing_llm = _seed_market(
@@ -130,13 +137,119 @@ async def test_enrich_cu_v2_profiles_filters_fresh_rows_in_sql_and_covers_rodeo_
     assert "generated_at')::timestamptz >= :fresh_cutoff" in sql_text
     assert "writer_rev" in sql_text
     assert "LIMIT :rodeo_scan_limit" in sql_text
-    assert params["rodeo_scan_limit"] == 1500
+    assert params["rodeo_scan_limit"] == RODEO_MARKET_SCAN_LIMIT == 1500
     assert params["lim"] == 500
 
 
 def test_enrich_discover_llm_metadata_excludes_fresh_on_postgres_and_covers_rodeo_pool():
     src = inspect.getsource(enrich_markets.enrich_discover_llm_metadata)
     assert "rodeo_pool_ids_subq" in src
-    assert ".limit(1500)" in src
+    assert ".limit(RODEO_MARKET_SCAN_LIMIT)" in src
     assert 'dialect", None), "name", "") == "postgresql"' in src
     assert "generated_at')::timestamptz >= :fresh_cutoff" in src
+
+
+@pytest.mark.asyncio
+async def test_refresh_guess_rodeo_cards_bank_take_back_clears_feedback_drop_counter(
+    monkeypatch, tmp_path
+):
+    now = datetime(2025, 1, 15, 18, 0, tzinfo=timezone.utc)
+    db, db_sync = _make_session()
+    GuessCardRating.__table__.create(db_sync.get_bind(), checkfirst=True)
+
+    # Historical card that triggers the (Sports, curling/niche_prop) feedback skip bucket.
+    db_sync.add_all(
+        [
+            GuessRodeoCard(
+                id=901,
+                market_id=830101,
+                outcome_id=8301011,
+                prompt="Mapleton Seed wins title",
+                sub="Concludes in March 2025.",
+                topic="Sports",
+                tags={
+                    "source": "machine",
+                    "archetype": "niche_prop",
+                    "subtopic": "curling",
+                    "proposer_version": 1,
+                    "rejected_faults": ["bad"],
+                },
+                active=False,
+                version=1,
+                created_at=now,
+                updated_at=now,
+            ),
+            GuessCardRating(
+                day_pt=date(2025, 1, 14),
+                card_id="srv-901",
+                card_up=0,
+                card_down=4,
+                down_not_interesting=4,
+            ),
+        ]
+    )
+
+    m_fb = _seed_market(
+        db_sync,
+        market_id=830102,
+        name="Mapleton Club wins winter curling cup",
+        description="Official winter curling championship.",
+        topic="curling",
+        last_updated=now - timedelta(minutes=10),
+        resolution_date=datetime(2025, 2, 15, 12, 0, tzinfo=timezone.utc),
+    )
+    m_fb.llm_sport_category = "hockey"
+    m_fb.market_metadata = {
+        "discover_llm": {
+            "schema_version": 1,
+            "generated_at": now.isoformat(),
+            "topic": "sports",
+            "subtopic": "curling",
+            "archetype": "niche_prop",
+            "audience_scope": "broad",
+            "salience_score": 4,
+            "entities": [],
+            "junk_flags": [],
+        }
+    }
+    db_sync.commit()
+
+    monkeypatch.setattr(bank_mod, "load_owner_card_ratings_rows", lambda *_a, **_kw: {})
+    monkeypatch.setattr(
+        bank_mod,
+        "complete_chat_detailed",
+        lambda *_a, **_kw: SimpleNamespace(
+            response=SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content=json.dumps(
+                                {
+                                    "prompt": "Mapleton Club wins the curling cup",
+                                    "sub": "Settles on February 15, 2025.",
+                                    "sub_sources": [{"sentence": 1, "input": "resolution_date"}],
+                                }
+                            )
+                        )
+                    )
+                ]
+            )
+        ),
+    )
+
+    # Sports has 0 kept cards and min_per_topic=1, so the 1 passed-over candidate is taken back.
+    res = await refresh_guess_rodeo_cards_bank(
+        db,
+        client=object(),
+        now_utc=now,
+        max_new_cards=4,
+        max_per_topic=50,
+        min_per_topic=1,
+        min_live_cards=1,
+        schedule_path=tmp_path / "missing_schedule.json",
+        owner_ratings_path=tmp_path / "missing_ratings.json",
+    )
+
+    assert res["feedback_taken_back_by_topic"]["Sports"] == 1
+    assert res["feedback_passed_over_count"] == 0
+    assert res["scan_drops_by_reason"].get("feedback_passed_over", 0) == res["feedback_passed_over_count"] == 0

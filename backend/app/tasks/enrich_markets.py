@@ -1186,6 +1186,7 @@ async def enrich_discover_llm_metadata(limit: int = 100):
             "golf",
         ]
         from sqlalchemy import text as _text
+        from app.utils.guess_rodeo_bank import RODEO_MARKET_SCAN_LIMIT
 
         open_status = "open"
         non_crypto_filter = or_(
@@ -1200,7 +1201,7 @@ async def enrich_discover_llm_metadata(limit: int = 100):
                 FuturesMarket.market_tier.asc().nullslast(),
                 FuturesMarket.id.asc(),
             )
-            .limit(1500)
+            .limit(RODEO_MARKET_SCAN_LIMIT)
         )
         feed_category_priority = case(
             (FuturesMarket.llm_sport_category.in_(feed_categories), 0),
@@ -1253,7 +1254,7 @@ async def enrich_discover_llm_metadata(limit: int = 100):
                     """
                     NOT (
                         COALESCE(market_metadata->'discover_llm'->>'schema_version', '') IN ('2', :v1_schema)
-                        AND COALESCE(market_metadata->'discover_llm'->>'generated_at', '') ~ '^\\d{4}-\\d{2}-\\d{2}T'
+                        AND COALESCE(market_metadata->'discover_llm'->>'generated_at', '') ~ '^\\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\\d|3[01])T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})?$'
                         AND (market_metadata->'discover_llm'->>'generated_at')::timestamptz >= :fresh_cutoff
                     )
                     """
@@ -1733,6 +1734,8 @@ async def enrich_cu_v2_profiles(limit: int = 125):
             "football", "hockey", "soccer", "golf", "culture", "mma",
         ]
         from sqlalchemy import text as _text
+        from app.utils.guess_rodeo_bank import RODEO_MARKET_SCAN_LIMIT
+
         rows = await read_session.execute(_text("""
             SELECT fm.id, fm.name, fm.source, fm.status,
                    COALESCE(fm.llm_sport_category, fm.category, 'other') AS category,
@@ -1774,7 +1777,7 @@ async def enrich_cu_v2_profiles(limit: int = 125):
               AND NOT (
                   COALESCE(fm.market_metadata->'discover_llm'->>'schema_version', '') = :cu_schema_v2
                   AND COALESCE(fm.market_metadata->'discover_llm'->>'writer_rev', '') = :cu_writer_rev
-                  AND COALESCE(fm.market_metadata->'discover_llm'->>'generated_at', '') ~ '^\\d{4}-\\d{2}-\\d{2}T'
+                  AND COALESCE(fm.market_metadata->'discover_llm'->>'generated_at', '') ~ '^\\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\\d|3[01])T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})?$'
                   AND (fm.market_metadata->'discover_llm'->>'generated_at')::timestamptz >= :fresh_cutoff
               )
             ORDER BY fm.volume_24h DESC NULLS LAST, fm.updated_at DESC NULLS LAST
@@ -1782,7 +1785,7 @@ async def enrich_cu_v2_profiles(limit: int = 125):
         """), {
             "cats": feed_categories,
             "lim": limit * 4,
-            "rodeo_scan_limit": 1500,
+            "rodeo_scan_limit": RODEO_MARKET_SCAN_LIMIT,
             "cu_schema_v2": str(CU_V2_SCHEMA_VERSION),
             "cu_writer_rev": str(CU_WRITER_REV),
             "fresh_cutoff": now - timedelta(seconds=86400),
