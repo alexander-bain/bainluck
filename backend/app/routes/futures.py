@@ -8694,11 +8694,21 @@ async def _consider_generic_history_fill(
         outcome_refs = [
             SimpleNamespace(id=o.id, external_id=o.external_id) for o in charted_outcomes
         ]
-        venue.fill = await asyncio.to_thread(
-            _plan_and_dispatch_generic_history_fill,
+        dispatch_args = (
             market_ref, outcome_refs, venue.payload, chart_is_thin,
-            chart_is_coarse, headline_moved, hole_only,
+            chart_is_coarse, headline_moved,
         )
+        if hole_only:
+            venue.fill = await asyncio.to_thread(
+                _plan_and_dispatch_generic_history_fill,
+                *dispatch_args,
+                hole_only=True,
+            )
+        else:
+            venue.fill = await asyncio.to_thread(
+                _plan_and_dispatch_generic_history_fill,
+                *dispatch_args,
+            )
     # (Load bearing for `scan_mutation_residue.py` Pass B — without a line here
     # the closing paren above plus the bare `noqa` below reproduce
     # `typeahead_outcome_arm_mutations:M2-NO-LIMIT`'s replacement literal
