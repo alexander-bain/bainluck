@@ -352,12 +352,12 @@ describe("#14353 Proposed machinery grouping controls", () => {
     ]);
   });
 
-  it("extracts preview-only Kit container proposals and wires /api/containers/kit-pages/preview on /admin/groupings-preview", () => {
+  it("extracts preview-only Kit container proposals and wires /api/containers/preview/kit-pages on /admin/groupings-preview", () => {
     const pageSrc = fs.readFileSync(
       path.join(__dirname, "..", "..", "app", "admin", "groupings-preview", "page.tsx"),
       "utf-8"
     );
-    expect(pageSrc).toContain("/api/containers/kit-pages/preview");
+    expect(pageSrc).toContain("/api/containers/preview/kit-pages");
     expect(pageSrc).toContain("extractKitPreviewProposals");
 
     const extracted = extractKitPreviewProposals([
