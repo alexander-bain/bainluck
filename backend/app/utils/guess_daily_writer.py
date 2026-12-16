@@ -1668,6 +1668,7 @@ _FACTUAL_CLAIM_PREDICATE_RE = re.compile(
 _NUMBER_WORD_TO_DIGIT: dict[str, str] = {
     "zero": "0",
     "one": "1",
+    "single": "1",
     "two": "2",
     "three": "3",
     "four": "4",
@@ -1852,7 +1853,6 @@ _CLAIM_UNIT_TOKENS: frozenset[str] = frozenset(
         "hours",
         "minute",
         "minutes",
-        "second",
         "seconds",
         "decade",
         "decades",
@@ -1866,6 +1866,10 @@ _QUANTITY_PAIRED_UNIT_WORDS = (
     "appearance|appearances|nomination|nominations|film|films|album|albums|"
     "vote|votes|point|points|goal|goals|seat|seats|week|weeks|hour|hours|minute|minutes|second|seconds|"
     "degree|degrees|percent|dollar|dollars|mile|miles"
+)
+_SECOND_TIME_UNIT_RE = re.compile(
+    r"\b(?:\d[\d,]*(?:\.\d+)?|a|one|single|half|per|each|every)\s+second\b",
+    re.IGNORECASE,
 )
 _ONE_WITH_UNIT_RE = re.compile(
     rf"\bone\s+(?:[a-z]+\s+)?({_QUANTITY_PAIRED_UNIT_WORDS})\b",
@@ -1881,7 +1885,6 @@ _QUANTIFIER_WITH_PERIOD_UNIT_RE = re.compile(
 _CLAIM_RANKING_AND_QUALIFIER_WORDS: frozenset[str] = frozenset(
     {
         "first",
-        "second",
         "third",
         "fourth",
         "fifth",
@@ -1924,8 +1927,6 @@ _CLAIM_RANKING_AND_QUALIFIER_WORDS: frozenset[str] = frozenset(
         "tied",
         "solo",
         "sole",
-        "only",
-        "every",
         "never",
         "none",
         "ever",
@@ -1935,19 +1936,56 @@ _CLAIM_RANKING_AND_QUALIFIER_WORDS: frozenset[str] = frozenset(
         "historically",
         "yesterday",
         "ago",
-        "not",
         "neither",
         "nor",
         "without",
-        "cannot",
+    }
+)
+_QUALIFIED_LIMITER_RE = re.compile(
+    r"\b(?:"
+    r"(?:not|cannot|can't|won't|didn't|doesn't|isn't|aren't|wasn't|weren't|hasn't|haven't|hadn't)\s+"
+    r"(?:at\s+least\s+|more\s+than\s+|less\s+than\s+|under\s+|over\s+|above\s+|below\s+|the\s+)?"
+    r"(?:[a-z]+\s+)?"
+    r"(?:\d[\d,]*|first|second|third|fourth|fifth|last|record|most|least|best|highest|lowest|single|once|twice|"
+    r"title|titles|final|finals|cup|award|medal|prize|trophy)"
+    r"|(?:not|cannot|can't|won't|didn't|doesn't|isn't|aren't|wasn't|weren't|hasn't|haven't|hadn't)\s+"
+    r"(?:ever\s+)?(?:win|won|lose|lost|beat|beats|defeat|defeated|qualify|qualified|finish|finished|break|broken|sweep|swept)"
+    r"|(?:only|every)\s+(?:at\s+least\s+|the\s+)?"
+    r"(?:\d[\d,]*|two|three|four|five|six|seven|eight|nine|ten|first|second|third|fourth|fifth|last|record|"
+    r"title|titles|game|games|match|matches|season|seasons|year|years|race|races|round|rounds|vote|votes|medal|medals|trophy|trophies|award|awards|meeting|time|contest|championship)"
+    r"|second\s+(?:in|on|place|seed|overall|most|highest|lowest|largest|biggest|longest|fastest|best|worst|time|round|half|consecutive|straight|title|crown|medal|trophy)"
+    r")\b",
+    re.IGNORECASE,
+)
+_RESULT_CLAIM_VERBS: frozenset[str] = frozenset(
+    {"won", "lost", "beat", "beats", "defeated", "clinched", "swept", "eliminated"}
+)
+_SENTENCE_LEAD_ENTITY_PREDICATE_RE = re.compile(
+    r"^\s*([A-Z][A-Za-z'’-]{2,})(?:'s|’s)?(?:\s+(?:(?:leads?|wins?|won|loses?|lost|beats?|defeated|"
+    r"clinched|swept|scores?|scored|plays?|played|coaches?|coached|manages?|managed|directs?|directed|"
+    r"stars?|starred|signed|joins?|joined|left|retired|holds?|held|sets?|broke|runs?|ran|backs?|backed|"
+    r"cleared|took|takes|earns?|earned|hosts?|hosted|faces?|faced|meets?|met|enters?|entered|claims?|"
+    r"claimed|announced?|confirmed|ruled|voted)\b)|(?:'s|’s)\s)",
+)
+_COMMON_NON_NAME_STARTERS: frozenset[str] = frozenset(
+    {
+        "selling",
+        "not",
+        "only",
+        "every",
+        "second",
+        "no",
+        "some",
+        "many",
+        "several",
+        "other",
+        "another",
+        "both",
+        "neither",
     }
 )
 _HYPHEN_RANKING_RE = re.compile(r"\b(all-time|back-to-back)\b", re.IGNORECASE)
 _ORDINAL_DIGIT_RE = re.compile(r"\b(\d+)(st|nd|rd|th)\b", re.IGNORECASE)
-_NEGATED_CONTRACTION_RE = re.compile(
-    r"\b(?:can't|won't|didn't|doesn't|isn't|aren't|wasn't|weren't|hasn't|haven't|hadn't|wouldn't|couldn't|shouldn't)\b",
-    re.IGNORECASE,
-)
 _WEEKDAY_NAMES: frozenset[str] = frozenset(d.lower() for d in calendar.day_name if d)
 _BIOGRAPHICAL_CLAIM_RE = re.compile(
     r"\b(?:was|were)\s+(built|founded|created|invented|born|drafted|traded|inducted)\b"
@@ -2273,6 +2311,8 @@ def _clause_grounding_gaps(
         unit_w = m.group(1).casefold()
         if not _token_in_corpus(unit_w, corpus_tokens, entity_tokens):
             _add_gap(unit_w)
+    if _SECOND_TIME_UNIT_RE.search(src) and not _token_in_corpus("second", corpus_tokens, entity_tokens):
+        _add_gap("second")
 
     # 4. Ranking, extreme, exclusivity, historical-order & negation claim words.
     for m in _HYPHEN_RANKING_RE.finditer(src):
@@ -2282,8 +2322,15 @@ def _clause_grounding_gaps(
     for w in lower_words:
         if w in _CLAIM_RANKING_AND_QUALIFIER_WORDS and not _token_in_corpus(w, corpus_tokens, entity_tokens):
             _add_gap(w)
-    if _NEGATED_CONTRACTION_RE.search(src) and "not" not in corpus_tokens:
-        _add_gap("not")
+        if w in _RESULT_CLAIM_VERBS and not _token_in_corpus(w, corpus_tokens, entity_tokens):
+            _add_gap(w)
+    for lim_m in _QUALIFIED_LIMITER_RE.finditer(src):
+        phrase_toks = [t.casefold() for t in re.findall(r"[A-Za-z]+", lim_m.group(0))]
+        lead_tok = phrase_toks[0] if phrase_toks else ""
+        if lead_tok in ("only", "every", "second", "not", "cannot") or lead_tok.endswith("nt"):
+            norm_lead = "not" if lead_tok.endswith("nt") or lead_tok == "cannot" else lead_tok
+            if not _token_in_corpus(norm_lead, corpus_tokens, entity_tokens):
+                _add_gap(norm_lead)
 
     # 5. Names (proper nouns, multi-word capitalized phrases, acronyms, camel-case brands).
     masked = _ABBREV_DOT_MASK_RE.sub(lambda m: m.group(0).replace(".", "\x00"), src)
@@ -2310,20 +2357,23 @@ def _clause_grounding_gaps(
         cap_words = [w_m for w_m in phrase_words if w_m.group(0)[0].isupper()]
         if len(cap_words) < 2:
             continue
-        # If the phrase starts at index 0 of the clause and the remaining capitalized
-        # token(s) are already known entities (e.g., "Selling Portland short"), avoid
-        # treating the clause-initial verb/participle as part of a proper-noun phrase.
+        # Drop clause-initial capitalization ONLY when the word is an ordinary English
+        # starter (e.g. "Selling Portland short"), never an invented first name ("Milo Rovers").
         if phrase_m.start() == 0:
+            first_clean = re.sub(r"(?:'s|’s)$", "", cap_words[0].group(0)).strip(".").casefold()
             rest_all_known = all(
                 _token_in_corpus(
                     re.sub(r"(?:'s|’s)$", "", cw.group(0)), corpus_tokens, entity_tokens
                 )
                 for cw in cap_words[1:]
             )
-            if rest_all_known:
+            if rest_all_known and first_clean in _COMMON_NON_NAME_STARTERS:
                 cap_words = cap_words[1:]
         for w_m in cap_words:
             multi_cap_indices.add(phrase_m.start() + w_m.start())
+
+    lead_pred_m = _SENTENCE_LEAD_ENTITY_PREDICATE_RE.match(masked)
+    lead_entity_word = lead_pred_m.group(1).casefold() if lead_pred_m else ""
 
     first_word_seen = False
     for w_m in re.finditer(r"\b([A-Za-z][A-Za-z'’.-]*)", masked):
@@ -2363,7 +2413,13 @@ def _clause_grounding_gaps(
         )
         in_multi_cap = w_m.start() in multi_cap_indices
         is_mid_cap = (not is_first) and clean[0].isupper()
-        if is_all_caps or has_internal_cap or in_multi_cap or is_mid_cap:
+        is_sentence_lead_name = (
+            is_first
+            and clean[0].isupper()
+            and low == lead_entity_word
+            and low not in _COMMON_NON_NAME_STARTERS
+        )
+        if is_all_caps or has_internal_cap or in_multi_cap or is_mid_cap or is_sentence_lead_name:
             if not _token_in_corpus(low, corpus_tokens, entity_tokens):
                 _add_gap(clean)
 
@@ -2416,6 +2472,37 @@ def _check_ancillary_fact_grounding(
 ) -> Optional[str]:
     """Ensure factual claims in context/sub and roasts are grounded in supplied facts."""
     corpus = _card_supplied_fact_corpus(template, market_details)
+    # Refuse context that asserts a completed result on the market's own subject/target
+    # (e.g., "The Rovers won the Tavora Cup on December 20, 2025." for an open win market).
+    for mid in _referenced_market_ids(template):
+        detail = market_details.get(mid)
+        if not isinstance(detail, Mapping):
+            continue
+        m_name = str(detail.get("name") or "")
+        m_year_m = _HISTORICAL_YEAR_RE.search(m_name)
+        m_entities = {
+            t.casefold()
+            for t in re.findall(r"[A-Za-z]{4,}", m_name)
+            if t.casefold() not in _NON_ENTITY_TITLE_WORDS
+        }
+        for line in _context_lines(template):
+            for clause_str in _split_grounding_clauses(line):
+                if re.search(
+                    r"\blast\s+(?:won|lost|beat|beats|defeated|clinched|swept|eliminated)\b",
+                    clause_str,
+                    re.I,
+                ):
+                    continue
+                clause_tokens = {t.casefold() for t in re.findall(r"[A-Za-z]+", clause_str)}
+                if clause_tokens & _RESULT_CLAIM_VERBS:
+                    c_years = set(_HISTORICAL_YEAR_RE.findall(clause_str))
+                    same_target = len(clause_tokens & m_entities) >= 2
+                    target_year_claim = (not c_years) or (
+                        m_year_m is not None and m_year_m.group(0) in c_years
+                    )
+                    if same_target and target_year_claim:
+                        return "context_ungrounded_fact"
+
     for line in _context_lines(template):
         for clause_str in _split_grounding_clauses(line):
             if not _is_factual_clause_grounded(

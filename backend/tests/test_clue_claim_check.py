@@ -175,3 +175,65 @@ def test_roast_placeholders_and_supported_paraphrase_keep_passing():
         reasons_out=reasons,
     )
     assert ok is True, reasons
+
+
+def test_reviewer2_team_name_contradiction_result_and_ordinary_limiters():
+    detail_team = _invented_market(
+        991004,
+        name="Will the Tavora Rovers win the 2026 Harbor Shield?",
+        description=(
+            "The Tavora Rovers lost the 2024 final. "
+            "Single game decides the trophy with no replay. "
+            "Some bids clear committee review under the format rules."
+        ),
+    )
+
+    # 1. Named non-market player/venue entity without evidence must refuse.
+    for bad_context in (
+        "Milo Rovers fans expect a full Pinecrest Field.",
+        "Kestrel leads the Rovers ahead of finals.",
+        # 2. Contradictory result against market facts must refuse.
+        "The Rovers won the 2024 final.",
+        # 3. Completed outcome assertion on open target must refuse.
+        "The Rovers won the 2026 Harbor Shield on December 20, 2025.",
+    ):
+        reasons: list[str] = []
+        ok, reasons = _validate_context(
+            detail_team,
+            bad_context,
+            market_id=991004,
+            prompt="Tavora Rovers win the 2026 Harbor Shield",
+        )
+        assert ok is False, bad_context
+        assert reasons, bad_context
+
+    # 4. Ordinary prose words ("only", "every", "second", "not", "one") must pass
+    # when they do not state an unsupported quantity, rank, record, or negation.
+    for ok_context in (
+        "It can't go to a replay: one game decides it.",
+        "Not every bid clears committee review.",
+        "Second chances carry this format forward.",
+        "Only one team emerges each fall.",
+    ):
+        ok, reasons = _validate_context(
+            detail_team,
+            ok_context,
+            market_id=991004,
+            prompt="Tavora Rovers win the 2026 Harbor Shield",
+        )
+        assert ok is True, (ok_context, reasons)
+
+    # Still refuse genuine unsupported limiters / negations / ranks.
+    for bad_limiter in (
+        "The Rovers did not lose the 2024 final.",
+        "Not 3 games decide the trophy.",
+        "The Rovers finished in second place last year.",
+    ):
+        ok, reasons = _validate_context(
+            detail_team,
+            bad_limiter,
+            market_id=991004,
+            prompt="Tavora Rovers win the 2026 Harbor Shield",
+        )
+        assert ok is False, bad_limiter
+
