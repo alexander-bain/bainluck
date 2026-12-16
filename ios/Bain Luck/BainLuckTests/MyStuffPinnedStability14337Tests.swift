@@ -1193,14 +1193,17 @@ final class MyStuffPinnedStability14337Tests: XCTestCase {
     }
 
     private nonisolated final class LateFuturesFeedClient14341: MyStuffFeedProviding, @unchecked Sendable {
+        struct UnavailableError: Error {}
         let feed: FeedResponse
         let futures: TeamFuturesResponse
         let futuresGate: AsyncGate14337?
+        let shouldFailFutures: Bool
 
-        init(feed: FeedResponse, futures: TeamFuturesResponse, futuresGate: AsyncGate14337?) {
+        init(feed: FeedResponse, futures: TeamFuturesResponse, futuresGate: AsyncGate14337?, shouldFailFutures: Bool = false) {
             self.feed = feed
             self.futures = futures
             self.futuresGate = futuresGate
+            self.shouldFailFutures = shouldFailFutures
         }
 
         nonisolated func fetchMyTeamsFeed() async throws -> FeedResponse {
@@ -1213,6 +1216,7 @@ final class MyStuffPinnedStability14337Tests: XCTestCase {
 
         nonisolated func fetchMyTeamFuturesSection(limit: Int) async throws -> TeamFuturesResponse {
             if let futuresGate { await futuresGate.wait() }
+            if shouldFailFutures { throw UnavailableError() }
             return futures
         }
 
@@ -1265,7 +1269,12 @@ final class MyStuffPinnedStability14337Tests: XCTestCase {
         let futuresResp = try decodeJSON(TeamFuturesResponse.self, futuresJSON)
         let gate = AsyncGate14337()
         let client = LateFuturesFeedClient14341(feed: feedResp, futures: futuresResp, futuresGate: gate)
-        let vm = MyStuffViewModel(client: client, telemetry: nil, autoRefreshEnabled: false)
+        let vm = MyStuffViewModel(
+            client: client,
+            telemetry: nil,
+            autoRefreshEnabled: false,
+            lateFuturesHoldDelay: .zero
+        )
 
         let defaults = makeIsolatedDefaults()
         let follow = FollowManager295A(defaults: defaults)
@@ -1300,12 +1309,21 @@ final class MyStuffPinnedStability14337Tests: XCTestCase {
             try? await Task.sleep(for: .milliseconds(20))
             beforeImg = harness.pumpAndSnapshot(loops: 4)
         }
-        try? await Task.sleep(for: .milliseconds(150))
+        beforeImg = harness.pumpAndSnapshot(loops: 10)
+        for _ in 0..<40 where !vm.suppressLateTeamFutures {
+            await Task.yield()
+        }
+        XCTAssertTrue(vm.suppressLateTeamFutures, "Deterministic .zero delay must arm late-futures hold once list has appeared")
         beforeImg = harness.pumpAndSnapshot(loops: 10)
         let beforeBoxes = try ocrBoxes(beforeImg, canvasHeight: 1000)
         let aboutBefore = try XCTUnwrap(
             beforeBoxes.first { $0.text.contains("About Bain Luck") },
             "Expected About Bain Luck visible before late teamFutures; saw \(beforeBoxes.map(\.text))"
+        )
+
+        let gameCardBefore = try XCTUnwrap(
+            beforeBoxes.first { $0.text.contains("Harbor") || $0.text.contains("Metro") || $0.text.contains("Hawks") || $0.text.contains("Owls") },
+            "Expected game card visible before late teamFutures; saw \(beforeBoxes.map(\.text))"
         )
 
         gate.open()
@@ -1327,18 +1345,92 @@ final class MyStuffPinnedStability14337Tests: XCTestCase {
         try assertBandPixelsStationary(
             beforeImg,
             afterImg,
-            topPoints: max(0, aboutBefore.minYPoints - 4),
-            bandHeightPoints: 28
+            topPoints: max(0, gameCardBefore.minYPoints),
+            bandHeightPoints: 24
+        )
+        let lateFuturesBox = try XCTUnwrap(
+            afterBoxes.first { $0.text.contains("Team Futures") || $0.text.contains("Harbor Hawks championship futures") },
+            "Late teamFutures must still appear below About Bain Luck instead of vanishing; saw \(afterBoxes.map(\.text))"
+        )
+        XCTAssertGreaterThan(
+            lateFuturesBox.minYPoints,
+            aboutAfter.maxYPoints,
+            "Late teamFutures must sit below About Bain Luck while screen is open"
         )
 
-        // Explicit refresh clears the late-futures hold and reveals TeamFuturesSection.
+        // Explicit refresh clears the late-futures hold and restores TeamFuturesSection above About Bain Luck.
         vm.prepareForExplicitRefresh()
         await vm.startLoad()
         let refreshedImg = harness.pumpAndSnapshot(loops: 10)
         let refreshedBoxes = try ocrBoxes(refreshedImg, canvasHeight: 1000)
-        XCTAssertTrue(
-            refreshedBoxes.contains { $0.text.contains("Team Futures") || $0.text.contains("Harbor Hawks championship futures") },
+        let refreshedFutures = try XCTUnwrap(
+            refreshedBoxes.first { $0.text.contains("Team Futures") || $0.text.contains("Harbor Hawks championship futures") },
             "Explicit refresh must reveal TeamFuturesSection; saw \(refreshedBoxes.map(\.text))"
+        )
+        let refreshedAbout = try XCTUnwrap(
+            refreshedBoxes.first { $0.text.contains("About Bain Luck") },
+            "Explicit refresh missing About Bain Luck"
+        )
+        XCTAssertLessThan(
+            refreshedFutures.maxYPoints,
+            refreshedAbout.minYPoints,
+            "Explicit refresh must restore TeamFuturesSection above About Bain Luck"
+        )
+
+        // Failed optional teamFutures under the hold still surfaces the error banner below About Bain Luck without shifting it.
+        let failGate = AsyncGate14337()
+        let failingClient = LateFuturesFeedClient14341(feed: feedResp, futures: futuresResp, futuresGate: failGate, shouldFailFutures: true)
+        let failingVM = MyStuffViewModel(
+            client: failingClient,
+            telemetry: nil,
+            autoRefreshEnabled: false,
+            lateFuturesHoldDelay: .zero
+        )
+        let failHarness = mountHarness(
+            MyStuffView(viewModelForTest: failingVM)
+                .environment(\.followManager295A, follow)
+                .environmentObject(pins)
+                .environmentObject(nav)
+                .environmentObject(auth),
+            width: 390,
+            height: 1000
+        )
+        defer { failHarness.tearDown() }
+        let failLoadTask = Task { await failingVM.startLoad() }
+        for _ in 0..<40 where failingVM.loading {
+            try? await Task.sleep(for: .milliseconds(20))
+            _ = failHarness.pumpAndSnapshot(loops: 4)
+        }
+        _ = failHarness.pumpAndSnapshot(loops: 8)
+        for _ in 0..<40 where !failingVM.suppressLateTeamFutures {
+            await Task.yield()
+        }
+        XCTAssertTrue(failingVM.suppressLateTeamFutures)
+        let failBeforeImg = failHarness.pumpAndSnapshot(loops: 8)
+        let failBeforeBoxes = try ocrBoxes(failBeforeImg, canvasHeight: 1000)
+        let failAboutBefore = try XCTUnwrap(failBeforeBoxes.first { $0.text.contains("About Bain Luck") })
+
+        failGate.open()
+        await failLoadTask.value
+        for _ in 0..<30 where !failingVM.teamFuturesFailed {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        let failAfterImg = failHarness.pumpAndSnapshot(loops: 10)
+        let failAfterBoxes = try ocrBoxes(failAfterImg, canvasHeight: 1000)
+        let failAboutAfter = try XCTUnwrap(failAfterBoxes.first { $0.text.contains("About Bain Luck") })
+        XCTAssertLessThanOrEqual(
+            abs(failAboutAfter.minYPoints - failAboutBefore.minYPoints),
+            1.0,
+            "Failed teamFutures under hold pushed About Bain Luck by \(failAboutAfter.minYPoints - failAboutBefore.minYPoints) pt"
+        )
+        let failBannerBox = try XCTUnwrap(
+            failAfterBoxes.first { $0.text.contains("Couldn't load your teams") || $0.text.contains("Try again") },
+            "Failed teamFutures error banner must still render under hold; saw \(failAfterBoxes.map(\.text))"
+        )
+        XCTAssertGreaterThan(
+            failBannerBox.minYPoints,
+            failAboutAfter.maxYPoints,
+            "Failed teamFutures error banner must render below About Bain Luck under hold"
         )
 
         // When futures are already settled before initial mount, TeamFuturesSection still renders.

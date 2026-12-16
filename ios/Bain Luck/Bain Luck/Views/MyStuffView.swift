@@ -1082,6 +1082,15 @@ struct MyStuffView: View {
         }
     }
 
+    @ViewBuilder
+    private func teamFuturesOrErrorSection(twoColumns: Bool) -> some View {
+        if let futures = vm.teamFutures, !futures.items.isEmpty {
+            TeamFuturesSection(futures: futures, path: $path, twoColumns: twoColumns)
+        } else if vm.teamFuturesFailed {
+            teamFuturesErrorSection
+        }
+    }
+
 
     private var teamFeedList: some View {
         GeometryReader { geo in
@@ -1162,11 +1171,7 @@ struct MyStuffView: View {
                     feedSection(title: "Your Markets", systemImage: "chart.bar.fill", imageColor: .purple, items: vm.topMarkets, twoColumns: twoColumns)
                 }
                 if !vm.suppressLateTeamFutures {
-                    if let futures = vm.teamFutures, !futures.items.isEmpty {
-                        TeamFuturesSection(futures: futures, path: $path, twoColumns: twoColumns)
-                    } else if vm.teamFuturesFailed {
-                        teamFuturesErrorSection
-                    }
+                    teamFuturesOrErrorSection(twoColumns: twoColumns)
                 }
 
                 Section {
@@ -1183,6 +1188,10 @@ struct MyStuffView: View {
                     NavigationLink(value: Route.about) {
                         Label("About Bain Luck", systemImage: "info.circle")
                     }
+                }
+
+                if vm.suppressLateTeamFutures {
+                    teamFuturesOrErrorSection(twoColumns: twoColumns)
                 }
             }
             .onAppear {
