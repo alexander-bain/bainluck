@@ -392,4 +392,15 @@ describe("#14353 Proposed machinery grouping controls", () => {
     expect(pageSrc).toContain("All-time distinct:");
     expect(pageSrc).toContain("summary.by_day.map");
   });
+
+  it("shows a warning on failed /api/containers/preview/kit-pages, preserves prior previews, and suppresses completion message", () => {
+    const pageSrc = fs.readFileSync(
+      path.join(__dirname, "..", "..", "app", "admin", "groupings-preview", "page.tsx"),
+      "utf-8"
+    );
+    expect(pageSrc).toContain("kitPreviewError");
+    expect(pageSrc).toContain("prev.filter((p) => Boolean(p.kit_preview))");
+    expect(pageSrc).toContain("proposalsError || kitPreviewError");
+    expect(pageSrc).not.toContain('.catch(() => ({ pages: [] }))');
+  });
 });

@@ -113,6 +113,7 @@ function GroupingsPreviewBody() {
   const [summary, setSummary] = useState<ProposalSummaryResponse | null>(null);
   const [loadingProposals, setLoadingProposals] = useState(true);
   const [proposalsError, setProposalsError] = useState<string | null>(null);
+  const [kitPreviewError, setKitPreviewError] = useState<string | null>(null);
 
   const [publicSwitchEnabled, setPublicSwitchEnabled] = useState(false);
   const [itemsBySlug, setItemsBySlug] = useState<Record<string, MachineryPreviewEntry>>({});
@@ -121,30 +122,51 @@ function GroupingsPreviewBody() {
   const loadProposals = useCallback(async () => {
     setLoadingProposals(true);
     setProposalsError(null);
+    setKitPreviewError(null);
     try {
+      let kitFetchError: string | null = null;
+      const kitPromise = adminFetchJSON<{ pages?: KitPreviewPage[] }>(
+        "/api/containers/preview/kit-pages",
+        secret
+      ).catch((err) => {
+        if (isAdminAuthError(err)) {
+          throw err;
+        }
+        kitFetchError =
+          err instanceof Error && err.message
+            ? err.message
+            : "Kit preview request failed.";
+        return null;
+      });
       const [feedRes, feedbackRes, kitRes] = await Promise.all([
         fetch(`${API_URL}/api/feed?limit=80&machinery=1`, { cache: "no-store" }),
         adminFetchJSON<ProposalSummaryResponse>(
           "/api/admin/ranking-judgments/machinery-proposals",
           secret
         ),
-        adminFetchJSON<{ pages?: KitPreviewPage[] }>(
-          "/api/containers/preview/kit-pages",
-          secret
-        ).catch(() => ({ pages: [] })),
+        kitPromise,
       ]);
       if (!feedRes.ok) {
         throw new Error(`Feed returned ${feedRes.status}`);
       }
       const feedJson = (await feedRes.json()) as { items?: FeedItem[] };
       const feedProposals = extractProposedGroupingsFromFeed(feedJson.items);
-      const kitProposals = extractKitPreviewProposals(kitRes?.pages);
       const seenIds = new Set(feedProposals.map((p) => p.grouping_id));
-      const mergedProposals = [
-        ...feedProposals,
-        ...kitProposals.filter((p) => !seenIds.has(p.grouping_id)),
-      ];
-      setProposals(mergedProposals);
+      if (kitFetchError) {
+        setKitPreviewError(
+          `Kit preview proposals could not load (${kitFetchError}).`
+        );
+      }
+      setProposals((prev) => {
+        const kitProposals =
+          kitRes !== null
+            ? extractKitPreviewProposals(kitRes?.pages)
+            : prev.filter((p) => Boolean(p.kit_preview));
+        return [
+          ...feedProposals,
+          ...kitProposals.filter((p) => !seenIds.has(p.grouping_id)),
+        ];
+      });
       setSummary(feedbackRes);
       setVerdicts(feedbackRes.latest_verdicts ?? feedbackRes.today_verdicts ?? {});
     } catch (err) {
@@ -413,15 +435,26 @@ function GroupingsPreviewBody() {
               </div>
             )}
 
+            {kitPreviewError && (
+              <div
+                data-testid="kit-preview-error"
+                className="rounded-xl border border-accent-danger/40 bg-surface-card p-4 text-sm text-accent-danger"
+              >
+                {kitPreviewError} Previously loaded previews are kept below; refresh to retry.
+              </div>
+            )}
+
             {loadingProposals && proposals.length === 0 ? (
               <div className="rounded-xl border border-surface-border bg-surface-card p-6 text-sm text-text-secondary">
                 Loading today&apos;s proposed groupings…
               </div>
             ) : visibleProposals.length === 0 ? (
               <div className="rounded-xl border border-surface-border bg-surface-card p-6 text-sm text-text-secondary">
-                {filterMode === "unanswered"
-                  ? "Every proposal for today has an answer."
-                  : "No proposed groupings returned in today's feed."}
+                {proposalsError || kitPreviewError
+                  ? "Proposed groupings could not be fully loaded. Refresh to retry."
+                  : filterMode === "unanswered"
+                    ? "Every proposal for today has an answer."
+                    : "No proposed groupings returned."}
               </div>
             ) : (
               <div
