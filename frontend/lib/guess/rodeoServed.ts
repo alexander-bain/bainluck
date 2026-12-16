@@ -47,7 +47,7 @@ function readCard(raw: unknown): RodeoCard | null {
   if (!id || !hasRodeoCardWords({ prompt })) return null;
   if (!(RODEO_TOPICS as string[]).includes(topic)) return null;
   if (typeof answer !== "number" || !Number.isInteger(answer) || answer < 1 || answer > 99) return null;
-  const cluster = typeof c.cluster === "string" && c.cluster.trim() ? c.cluster.trim() : undefined;
+  const cluster = typeof c.cluster === "string" && c.cluster.trim() ? c.cluster : undefined;
   const marketId =
     typeof c.market_id === "number" || typeof c.market_id === "string"
       ? String(c.market_id).trim() || undefined

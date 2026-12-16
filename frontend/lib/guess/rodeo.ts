@@ -283,13 +283,19 @@ export interface SpreadDealCard {
   topic?: string | null;
 }
 
-/** Opaque cluster key for Call 384 dealing: `cluster`, else market id, else card id. */
+/** Opaque cluster key for Call 384 dealing: `cluster`, else market id, else card id (preserved untrimmed to match server & app). */
 export function cardClusterKey(card: SpreadDealCard): string {
-  const explicit = typeof card.cluster === "string" ? card.cluster.trim() : "";
+  const explicit = typeof card.cluster === "string" && card.cluster.trim() ? card.cluster : "";
   if (explicit) return explicit;
-  const camelMid = card.marketId !== undefined && card.marketId !== null ? String(card.marketId).trim() : "";
+  const camelMid =
+    card.marketId !== undefined && card.marketId !== null && String(card.marketId).trim()
+      ? String(card.marketId)
+      : "";
   if (camelMid) return camelMid;
-  const snakeMid = card.market_id !== undefined && card.market_id !== null ? String(card.market_id).trim() : "";
+  const snakeMid =
+    card.market_id !== undefined && card.market_id !== null && String(card.market_id).trim()
+      ? String(card.market_id)
+      : "";
   if (snakeMid) return snakeMid;
   return card.id;
 }

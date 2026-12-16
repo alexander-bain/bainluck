@@ -34,6 +34,7 @@ describe("Call 384 (#15868): website spreadDeal parity with shared/guess/deal_ca
 
   it("falls back to market id then card id when cluster is absent", () => {
     expect(cardClusterKey({ id: "srv-1", cluster: "event:10", marketId: 99 })).toBe("event:10");
+    expect(cardClusterKey({ id: "srv-1b", cluster: " event:10 ", marketId: 99 })).toBe(" event:10 ");
     expect(cardClusterKey({ id: "srv-2", cluster: "  ", marketId: 99 })).toBe("99");
     expect(cardClusterKey({ id: "srv-3", market_id: "105" })).toBe("105");
     expect(cardClusterKey({ id: "srv-4" })).toBe("srv-4");
@@ -44,14 +45,15 @@ describe("Call 384 (#15868): website spreadDeal parity with shared/guess/deal_ca
       id: `srv-${i + 1}`,
       market_id: 200 + i,
       topic: ["Sports", "Screen and music", "Space and tech", "World and money"][i % 4],
-      cluster: i < 2 ? "event:500" : `market:${200 + i}`,
+      cluster: i === 0 ? " event:500 " : i === 1 ? "event:500" : `market:${200 + i}`,
       prompt: `Owls finish ahead of Stags in fixture ${i + 1}.`,
       sub: "Conference standings",
       answer: 52,
     }));
     const deck = decodeServedDeck({ read_at: "2025-12-10T12:00:00Z", cards: rawCards });
     expect(deck).not.toBeNull();
-    expect(deck!.cards[0].cluster).toBe("event:500");
+    expect(deck!.cards[0].cluster).toBe(" event:500 ");
+    expect(deck!.cards[1].cluster).toBe("event:500");
     expect(deck!.cards[0].marketId).toBe("200");
   });
 
