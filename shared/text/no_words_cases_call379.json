@@ -47,5 +47,9 @@
   { "subject": "Untitled Goose Game sequel announced", "no_words": false },
   { "subject": "\uff2f\uff57\uff4c\uff53 win", "no_words": false },
   { "subject": "Na'vi takes the title", "no_words": false },
-  { "subject": "Todo Mexico votes", "no_words": false }
+  { "subject": "Todo Mexico votes", "no_words": false },
+  { "subject": "\uff1cempty\uff1e", "no_words": true },
+  { "subject": "&lt;title&gt;", "no_words": true },
+  { "subject": "<outer <inner>>", "no_words": true },
+  { "subject": "TBD/None", "no_words": true }
 ]

@@ -693,3 +693,116 @@ def test_daily_checks_recheck_market_key_union_for_standalone_and_roundup():
     ]
     assert len(seen_donor_5021) == 1
     assert find_market_repeat_conflicts(daily_label_set.mix_spec_items(spec_donor)) == []
+
+
+def test_roundup_with_missing_or_nonnumeric_member_id_survives_and_blocks_repeat():
+    """Checker 3:01 PM (#14562): empty/non-numeric member ids must not crash set; key ids merge."""
+    from app.utils.label_batch_mixing import (
+        extract_bundle_key_market_ids,
+        extract_item_market_keys,
+        find_market_repeat_conflicts,
+    )
+
+    cands = [_make_rich_cand(i, cat="sports") for i in range(1, 21)]
+    # Member 1 has numeric id 5021; member 2 has unusable id ("" / "bad" / bool / None) while
+    # the structured roundup key carries both 5021 and 5022.
+    for bad_id in ("", "   ", "not-an-id", True, None):
+        partial_roundup = {
+            "item_key": "bundle:theme:sports:5021-5022",
+            "type": "bundle",
+            "title": "Harbor League Doubleheader",
+            "category": "sports",
+            "score": 88.0,
+            "card": {
+                "type": "bundle",
+                "title": "Harbor League Doubleheader",
+                "headline": "Harbor Owls up 12 points",
+                "data": {
+                    "title": "Harbor League Doubleheader",
+                    "items": [
+                        {
+                            "type": "futures",
+                            "data": {
+                                "id": 5021,
+                                "name": "Harbor Owls win division",
+                                "llm_sport_category": "sports",
+                                "top_outcomes": [{"name": "Yes", "probability": 0.62, "rendered_percent": 62}],
+                            },
+                        },
+                        {
+                            "type": "futures",
+                            "data": {
+                                **({"id": bad_id} if bad_id is not None else {}),
+                                "name": "Metro Falcons make playoffs",
+                                "llm_sport_category": "sports",
+                                "top_outcomes": [{"name": "Yes", "probability": 0.44, "rendered_percent": 44}],
+                            },
+                        },
+                    ],
+                },
+            },
+        }
+        card = daily_label_set.feed_candidate_to_triage_card(partial_roundup)
+        assert card is not None
+        assert extract_item_market_keys(card) >= {"mid:5021", "mid:5022"}
+
+    # An incomplete roundup key with an empty slot skips the empty piece and keeps valid IDs;
+    # ordinary prose slugs containing years never fabricate market IDs.
+    assert extract_bundle_key_market_ids("bundle:theme:sports:5021--5022") == {"mid:5021", "mid:5022"}
+    assert extract_bundle_key_market_ids("bundle:roundup:machinery-2026-summed-up") == set()
+
+    # Healthy cards survive even with an unusable member ID inside the roundup, and standalone
+    # market 5022 cannot repeat beside that roundup.
+    standalone_22 = _make_rich_cand(22, cat="sports")
+    broken_roundup = {
+        "item_key": "bundle:theme:sports:5021-5022",
+        "type": "bundle",
+        "title": "Harbor League Doubleheader",
+        "category": "sports",
+        "score": 88.0,
+        "card": {
+            "type": "bundle",
+            "title": "Harbor League Doubleheader",
+            "headline": "Harbor Owls up 12 points",
+            "data": {
+                "title": "Harbor League Doubleheader",
+                "items": [
+                    {
+                        "type": "futures",
+                        "data": {
+                            "id": 5021,
+                            "name": "Harbor Owls win division",
+                            "llm_sport_category": "sports",
+                            "top_outcomes": [{"name": "Yes", "probability": 0.62, "rendered_percent": 62}],
+                        },
+                    },
+                    {
+                        "type": "futures",
+                        "data": {
+                            "id": "invalid-member",
+                            "name": "Metro Falcons make playoffs",
+                            "llm_sport_category": "sports",
+                            "top_outcomes": [{"name": "Yes", "probability": 0.44, "rendered_percent": 44}],
+                        },
+                    },
+                ],
+            },
+        },
+    }
+    all_cands = [broken_roundup, standalone_22, *cands]
+    spec = daily_label_set.build_daily_triage_spec(
+        {"candidates": all_cands, "served_order": [c["item_key"] for c in all_cands]},
+        day_str="2025-03-13",
+        today_str="2025-03-13",
+        grader="user:77",
+        allowed_categories=["sports"],
+        owner_kept_cards=[],
+        real_limit=15,
+    )
+    mixed = daily_label_set.mix_spec_items(spec)
+    assert len(spec["real_items"]) == 15
+    assert find_market_repeat_conflicts(mixed) == []
+    assert [it["item_key"] for it in mixed if "mid:5022" in extract_item_market_keys(it)] in (
+        ["bundle:theme:sports:5021-5022"],
+        ["futures:5022"],
+    )

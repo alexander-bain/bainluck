@@ -103,15 +103,23 @@ describe("Call 377 item 5 + Call 379 v2 (#14562) — shared no-words rule across
     jest.restoreAllMocks();
   });
 
-  test("49 Call 379 subjects: 31 no-words refused, 18 real kept in isPlaceholderCardText and Search Eval", () => {
-    expect(SHARED_CASES).toHaveLength(49);
-    expect(SHARED_CASES.filter((c) => c.no_words)).toHaveLength(31);
+  test("53 Call 379 + 63/65/66/69 subjects: 35 no-words refused, 18 real kept in isPlaceholderCardText and Search Eval", () => {
+    expect(SHARED_CASES).toHaveLength(53);
+    expect(SHARED_CASES.filter((c) => c.no_words)).toHaveLength(35);
     expect(SHARED_CASES.filter((c) => !c.no_words)).toHaveLength(18);
 
     for (const c of SHARED_CASES) {
       expect(isPlaceholderCardText(c.subject)).toBe(c.no_words);
       expect(isBlankOrPlaceholderSearchText(c.subject)).toBe(c.no_words);
     }
+    expect(isPlaceholderCardText("TBD/N/A")).toBe(true);
+    expect(isPlaceholderCardText("＜headline＞")).toBe(true);
+    expect(isPlaceholderCardText("<<title>>")).toBe(true);
+    expect(isPlaceholderCardText("&lt;empty&gt;")).toBe(true);
+    expect(isPlaceholderCardText("<2.5 goals")).toBe(false);
+    expect(isPlaceholderCardText("<3.5>")).toBe(false);
+    expect(isPlaceholderCardText("&lt;3.5 goals")).toBe(false);
+    expect(isPlaceholderCardText("7/10")).toBe(false);
     expect(isBlankOrPlaceholderSearchText("TBD vs Riverton")).toBe(false);
     expect(isBlankOrPlaceholderSearchText("서울 마라톤 우승")).toBe(false);
     expect(isBlankOrPlaceholderSearchText("Untitled Harbor Cup")).toBe(false);

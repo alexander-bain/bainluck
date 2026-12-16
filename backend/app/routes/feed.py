@@ -239,11 +239,13 @@ from app.utils.feed_reasons import (
     field_is_a_race,
     generate_futures_context_summary,
     generate_futures_headline,
+    generate_futures_ranking_headline,
     generate_futures_reason,
     humanize_binary_outcome_name,
     humanize_outcome_names_for_feed,
     pregame_records_caption,
     PREGAME_CLOSE_MATCHUP_LABEL,
+    select_served_futures_headline,
     # The one formatter for "a probability delta, said out loud" — imported
     # rather than re-derived so the golf card and the futures cards cannot
     # drift into calling the same number by two different units again.
@@ -12269,8 +12271,31 @@ def _score_market_trace(
     # humanization; a yes/no question has no field and takes no "leads" copy.
     affirmative_probability = binary_affirmative_probability(outcomes_data)
 
-    headline = (
+    headline = select_served_futures_headline(
         generate_futures_headline(
+            highlight_reasons=highlight_result.reasons,
+            top_mover_name=top_mover_name,
+            top_mover_change=top_mover_change,
+            top_surprise_name=top_surprise_name,
+            top_surprise_change=top_surprise_change,
+            top_surprise_is_printed=top_surprise_is_printed,
+            top_mover_is_printed=top_mover_is_printed,
+            leader_name=leader_name,
+            leader_is_team=_leader_outcome_is_team(outcomes_data),
+            leader_team_name=_leader_outcome_team_name(outcomes_data),
+            leader_is_ladder_rung=_leader_is_ladder_rung(outcomes_data, market.name),
+            leader_deadline_preposition=deadline_preposition,
+            leader_probability=leader_prob,
+            source_count=source_count,
+            market_name=display_name,
+            affirmative_probability=affirmative_probability,
+            top_surprise_opened_at=top_surprise_opened_at,
+            now=now,
+        ),
+        highlight_result.primary_reason,
+    )
+    ranking_headline = (
+        generate_futures_ranking_headline(
             highlight_reasons=highlight_result.reasons,
             top_mover_name=top_mover_name,
             top_mover_change=top_mover_change,
@@ -12334,7 +12359,7 @@ def _score_market_trace(
     explanation_score = apply_explanation_quality_score(
         quality_score,
         hook_description=market.hook_description,
-        headline=headline,
+        headline=ranking_headline,
         quality=quality,
     )
     _awards_gravity_deferred = (
@@ -12373,7 +12398,7 @@ def _score_market_trace(
     rank_after_explanation = explanation_score_rank(
         rank_after_quality,
         hook_description=market.hook_description,
-        headline=headline,
+        headline=ranking_headline,
         quality=quality,
     )
     rank_after_curator = rank_after_explanation + curator_bonus
@@ -16605,8 +16630,36 @@ async def _score_sports_mode_futures(
             top_surprise_name, display_names, market.name
         )
 
-        headline = (
+        headline = select_served_futures_headline(
             generate_futures_headline(
+                highlight_reasons=highlight_result.reasons,
+                top_mover_name=_h_mover,
+                top_mover_change=top_mover_change,
+                top_surprise_name=_h_surprise,
+                top_surprise_change=top_surprise_change,
+                top_surprise_is_printed=top_surprise_is_printed,
+                top_mover_is_printed=top_mover_is_printed,
+                leader_name=_h_leader,
+                leader_is_team=_leader_outcome_is_team(outcomes_data),
+                leader_team_name=_leader_outcome_team_name(outcomes_data),
+                leader_is_ladder_rung=_leader_is_ladder_rung(outcomes_data, market.name),
+                leader_deadline_preposition=deadline_preposition,
+                leader_probability=display_leader_prob,
+                rendered_leader_percent=_printed_leader,
+                rendered_runner_up_percent=_printed_runner_up,
+                card_field_is_a_race=_field_is_a_race,
+                source_count=source_count,
+                market_name=display_name,
+                affirmative_probability=affirmative_probability,
+                rendered_affirmative_percent=_printed_affirmative,
+                top_surprise_opened_at=top_surprise_opened_at,
+                now=now,
+                even_two_way_tie=_even_two_way,
+            ),
+            highlight_result.primary_reason,
+        )
+        ranking_headline = (
+            generate_futures_ranking_headline(
                 highlight_reasons=highlight_result.reasons,
                 top_mover_name=_h_mover,
                 top_mover_change=top_mover_change,
@@ -16682,7 +16735,7 @@ async def _score_sports_mode_futures(
         base_score = apply_explanation_quality_score(
             base_score,
             hook_description=effective_hook,
-            headline=headline,
+            headline=ranking_headline,
             quality=quality,
         )
         # Uncapped ORDERING score (de-saturated), same scale as the Discover
@@ -16692,7 +16745,7 @@ async def _score_sports_mode_futures(
         rank_score = explanation_score_rank(
             rank_score,
             hook_description=effective_hook,
-            headline=headline,
+            headline=ranking_headline,
             quality=quality,
         )
 
@@ -18710,8 +18763,36 @@ async def _score_futures(
                 top_surprise_name, display_names, market.name
             )
 
-            headline = (
+            headline = select_served_futures_headline(
                 generate_futures_headline(
+                    highlight_reasons=highlight_result.reasons,
+                    top_mover_name=_h_mover,
+                    top_mover_change=top_mover_change,
+                    top_surprise_name=_h_surprise,
+                    top_surprise_change=top_surprise_change,
+                    top_surprise_is_printed=top_surprise_is_printed,
+                    top_mover_is_printed=top_mover_is_printed,
+                    leader_name=_h_leader,
+                    leader_is_team=_leader_outcome_is_team(outcomes_data),
+                    leader_team_name=_leader_outcome_team_name(outcomes_data),
+                    leader_is_ladder_rung=_leader_is_ladder_rung(outcomes_data, market.name),
+                    leader_deadline_preposition=deadline_preposition,
+                    leader_probability=display_leader_prob,
+                    rendered_leader_percent=_printed_leader,
+                    rendered_runner_up_percent=_printed_runner_up,
+                    card_field_is_a_race=_field_is_a_race,
+                    source_count=source_count,
+                    market_name=display_name,
+                    affirmative_probability=affirmative_probability,
+                    rendered_affirmative_percent=_printed_affirmative,
+                    top_surprise_opened_at=top_surprise_opened_at,
+                    now=now,
+                    even_two_way_tie=_even_two_way,
+                ),
+                highlight_result.primary_reason,
+            )
+            ranking_headline = (
+                generate_futures_ranking_headline(
                     highlight_reasons=highlight_result.reasons,
                     top_mover_name=_h_mover,
                     top_mover_change=top_mover_change,
@@ -18796,7 +18877,7 @@ async def _score_futures(
             base_score = apply_explanation_quality_score(
                 base_score,
                 hook_description=effective_hook,
-                headline=headline,
+                headline=ranking_headline,
                 quality=quality,
             )
             _awards_gravity_deferred = (
@@ -18854,7 +18935,7 @@ async def _score_futures(
             rank_score = explanation_score_rank(
                 rank_score,
                 hook_description=effective_hook,
-                headline=headline,
+                headline=ranking_headline,
                 quality=quality,
             )
             if _effective_curator_recall:

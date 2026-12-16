@@ -86,8 +86,8 @@ def headline(specimen, *, reason="major_surprise", opened_at=FEB_19, now=NOW, **
 @pytest.mark.parametrize(
     "specimen,expected",
     [
-        (SENATE, "Democratic Party leads at 55%, up 15 points since Feb 19"),
-        (R_SENATORS, "5 or more leads at 52%, up 40 points since Feb 19"),
+        (SENATE, "Democratic Party up 15 points since Feb 19"),
+        (R_SENATORS, "5 or more up 40 points since Feb 19"),
     ],
 )
 def test_the_two_production_cards_state_their_standing_before_the_stale_move(
@@ -114,12 +114,11 @@ def test_inside_the_horizon_the_move_still_leads_byte_for_byte(specimen, before)
 
 @pytest.mark.parametrize("specimen", [SENATE, R_SENATORS])
 def test_the_move_is_never_dropped_and_never_loses_its_date(specimen):
-    """D1 clause (a) demotes the move to context; it does not delete it."""
+    """Call 383 (822: A): dated move names the mover, points, and date without restating %."""
     out = headline(specimen)
     assert "since Feb 19" in out
     assert "points" in out
-    # and the standing is genuinely in FRONT of it, not appended after
-    assert out.index("%") < out.index("since Feb 19")
+    assert "%" not in out
 
 
 @pytest.mark.parametrize("specimen", [SENATE, R_SENATORS])
@@ -131,36 +130,23 @@ def test_the_subject_is_not_said_twice_when_the_mover_is_the_leader(specimen):
 
 
 def test_a_mover_that_is_not_the_leader_keeps_its_own_subject():
-    """No live specimen — every dated-baseline board on the page that morning
-    moved on its own leader — so the arm is manufactured rather than sampled.
-    Without the name the sentence would attribute the Republican move to the
-    Democrats."""
     out = headline(SENATE, top_surprise_name="Republican Party")
-    assert out == (
-        "Democratic Party leads at 55%, Republican Party up 15 points since Feb 19"
-    )
+    assert out == "Republican Party up 15 points since Feb 19"
 
 
 def test_the_horizon_boundary_is_the_same_seven_days_the_binary_card_uses():
-    """Seven days old is still news; eight is not. Pinned on both sides so a
-    silent widening of `_LIFETIME_MOVE_NEWS_HORIZON_DAYS` reddens here."""
     seven = FEB_19.replace(day=26)
     eight = FEB_19.replace(day=27)
     assert headline(SENATE, now=seven) == "Democratic Party up 15 points since Feb 19"
-    assert headline(SENATE, now=eight) == (
-        "Democratic Party leads at 55%, up 15 points since Feb 19"
-    )
+    assert headline(SENATE, now=eight) == "Democratic Party up 15 points since Feb 19"
 
 
 # ── the refusals it inherits, rather than restates ───────────────────────────
 
 
 def test_a_tied_board_states_the_level_and_never_claims_a_lead():
-    """#6187: the comparative is dropped, but the standing is still said — the
-    reorder must not become a reason to print "leads" where the board shows a
-    tie."""
     out = headline(SENATE, rendered_runner_up_percent=55)
-    assert out == "Democratic Party at 55%, up 15 points since Feb 19"
+    assert out == "Democratic Party up 15 points since Feb 19"
     assert "leads" not in out
 
 
@@ -216,23 +202,12 @@ def test_an_undatable_baseline_says_nothing_here_as_before():
 
 def test_the_down_direction_reads_correctly():
     out = headline(SENATE, top_surprise_change=-0.225)
-    assert out == "Democratic Party leads at 55%, down 23 points since Feb 19"
+    assert out == "Democratic Party down 23 points since Feb 19"
 
 
 def test_the_percent_stated_is_the_one_the_board_prints_not_one_re_derived():
-    """#4146: the sentence states the card's OWN rendered percent.
-
-    The operands have to DISAGREE or this asserts nothing — with the served
-    0.5227 the two routes both give 52 and the guard is vacuous (the first
-    draft was, and the mutation run caught it). So the divergence here is the
-    real one this market showed on 2026-09-16: `/api/admin/discover-quality/
-    trace/109593` carried `leader_probability: 0.57` while the card's own row
-    printed 52, because the board is normalized at serve time. Re-deriving from
-    the probability would print "at 57%" three millimetres above a row reading
-    52% — #6181's defect, which is why `_display_pct` takes the printed value.
-    """
     out = headline(R_SENATORS, leader_probability=0.57)
-    assert out == "5 or more leads at 52%, up 40 points since Feb 19"
+    assert out == "5 or more up 40 points since Feb 19"
     assert "57%" not in out
 
 

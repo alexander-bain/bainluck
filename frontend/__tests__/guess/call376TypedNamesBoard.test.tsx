@@ -193,4 +193,131 @@ describe("Call 376 (#15642) — typed_names marker on GET /api/guess/board and n
     const serverDay = `${match![1]}-${match![2].padStart(2, "0")}-${match![3].padStart(2, "0")}`;
     expect(serverDay).toBe(TYPED_NAMES_SWITCH_DAY);
   });
+
+  it.each([
+    {
+      label: "today · 409",
+      packId: "2026-12-16",
+      isToday: true,
+      expected: "Your name and score show on today's board. Up to 12 characters.",
+      status: 409,
+      body: { detail: "Your group board already has a Maya." },
+    },
+    {
+      label: "today · 422 nickname_refused",
+      packId: "2026-12-16",
+      isToday: true,
+      expected: "Your name and score show on today's board. Up to 12 characters.",
+      status: 422,
+      body: { detail: "Please choose another name for the group board.", reason: "nickname_refused" },
+    },
+    {
+      label: "that_day · 409",
+      packId: "2026-12-15",
+      isToday: false,
+      expected: "Your name and score show on that day's board. Up to 12 characters.",
+      status: 409,
+      body: { detail: "Your group board already has a Maya." },
+    },
+    {
+      label: "that_day · 422 nickname_refused",
+      packId: "2026-12-15",
+      isToday: false,
+      expected: "Your name and score show on that day's board. Up to 12 characters.",
+      status: 422,
+      body: { detail: "Please choose another name for the group board.", reason: "nickname_refused" },
+    },
+    {
+      label: "pre_switch · 409",
+      packId: "2026-12-14",
+      isToday: false,
+      expected: null,
+      status: 409,
+      body: { detail: "Your group board already has a Maya." },
+    },
+    {
+      label: "pre_switch · 422 nickname_refused",
+      packId: "2026-12-14",
+      isToday: false,
+      expected: null,
+      status: 422,
+      body: { detail: "Please choose another name for the group board.", reason: "nickname_refused" },
+    },
+  ])(
+    "shows day-specific public-board notice in replacement conflict box ($label)",
+    async ({ packId, isToday, expected, status, body }) => {
+      localStorage.clear();
+      const pack: GamePack = { ...GUESS_PACK, id: packId, code: "p150" };
+      const entry = {
+        ...emptyEntry(pack, "Maya", "here"),
+        guesses: pack.cards.map((c) => fullGuess(c)),
+      };
+      saveGame({
+        packId: pack.id,
+        phase: "results",
+        index: pack.cards.length - 1,
+        turn: 0,
+        here: [entry],
+        link: [],
+      });
+
+      globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (init?.method === "POST" && url.includes("/api/guess/groups/abcdefghij/entries")) {
+          return {
+            ok: false,
+            status,
+            json: async () => body,
+          } as Response;
+        }
+        if (url.includes("/api/guess/groups/abcdefghij")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              code: "abcdefghij",
+              day: pack.id,
+              entries: [
+                { entry_id: 1, nickname: "Devon", total_points: 720, avg_miss: 9, perfects: 2, best_streak: 2 },
+              ],
+            }),
+          } as Response;
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ day: pack.id, total: 0, page: 1, page_size: 20, has_more: false, entries: [] }),
+        } as Response;
+      }) as unknown as typeof fetch;
+
+      await act(async () => {
+        root?.render(<ChanceGame pack={pack} isToday={isToday} initialGroupCode="abcdefghij" />);
+      });
+      await flushUi(12);
+
+      const addBtn = host.querySelector('[data-testid="add-my-game-btn"]') as HTMLButtonElement | null;
+      if (addBtn) {
+        await act(async () => {
+          addBtn.click();
+        });
+        await flushUi(12);
+      }
+
+      const errorSection = host.querySelector('[data-testid="save-error"]');
+      const conflictInput = host.querySelector('[data-testid="conflict-name-input"]');
+      const noticeEl = host.querySelector('[data-testid="conflict-board-notice"]');
+
+      expect(errorSection).not.toBeNull();
+      expect(conflictInput).not.toBeNull();
+      expect(errorSection?.textContent).toContain(body.detail);
+      if (expected) {
+        expect(noticeEl?.textContent?.trim()).toBe(expected);
+      } else {
+        expect(noticeEl).toBeNull();
+        expect(errorSection?.textContent).not.toContain("public board");
+        expect(errorSection?.textContent).not.toContain("show on today's board");
+        expect(errorSection?.textContent).not.toContain("show on that day's board");
+      }
+    },
+  );
 });

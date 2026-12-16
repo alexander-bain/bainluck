@@ -337,8 +337,8 @@ class TestBinaryResolvingMonthVsLifetimeMove:
             top_surprise_opened_at=FEB_19_2025,
             now=NOW,
         )
-        assert copy_113658.context_summary == "7% chance, down 19 points since Feb 19"
-        assert copy_113658.headline == "Down 19 points since Feb 19"
+        assert copy_113658.context_summary == "Yes is down 19 points since Feb 19"
+        assert copy_113658.headline == "Yes is down 19 points since Feb 19"
 
         card_113658 = _resolving_binary_card(
             name="Katy Perry and Justin Trudeau engaged by end of 2026?",
@@ -357,8 +357,8 @@ class TestBinaryResolvingMonthVsLifetimeMove:
             top_surprise_opened_at=FEB_19_2025,
             now=NOW,
         )
-        assert copy_113504.context_summary == "1% chance, down 3 points since Feb 19"
-        assert copy_113504.headline == "Down 3 points since Feb 19"
+        assert copy_113504.context_summary == "Yes is down 3 points since Feb 19"
+        assert copy_113504.headline == "Yes is down 3 points since Feb 19"
 
     def test_30d_binary_without_dated_baseline_falls_back_to_month_and_yields_if_stripped(self):
         copy = compose_binary_card_copy(
@@ -370,7 +370,7 @@ class TestBinaryResolvingMonthVsLifetimeMove:
             now=NOW,
         )
         assert copy.headline == "Resolving within a month"
-        assert copy.context_summary == "7% chance, resolves within a month"
+        assert copy.context_summary == "Resolves within a month"
 
         card = _resolving_binary_card(
             name="Katy Perry and Justin Trudeau engaged by end of 2026?",
@@ -390,7 +390,7 @@ class TestBinaryResolvingMonthVsLifetimeMove:
             top_surprise_opened_at=FEB_19_2025,
             now=NOW,
         )
-        assert copy_7d.context_summary == "7% chance, resolving within a week"
+        assert copy_7d.context_summary == "Resolves within a week"
 
         copy_24h = compose_binary_card_copy(
             market_name="Katy Perry and Justin Trudeau engaged by end of 2026?",

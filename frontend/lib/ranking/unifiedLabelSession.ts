@@ -80,6 +80,9 @@ export interface UnifiedLabelItem {
   kind: QuestionKind;
   prompt: string;
   choices?: LabelChoiceSpec[];
+  prior_answer?: string | null;
+  saved_answer?: string | null;
+  owner_answer?: string | null;
   card: ClaimTruthCardData | ComparePairCardData | KeepFixDropCardData;
 }
 
@@ -532,10 +535,14 @@ export function markGuideSeen(batchId: string, graderName: string): void {
 
 export function formatAnswerLabel(raw: string): string {
   switch (raw.toLowerCase()) {
+    case "great":
+      return "Great";
     case "keep":
       return "Keep";
     case "fix":
       return "Fix";
+    case "dull":
+      return "Dull";
     case "drop":
       return "Drop";
     case "shareable":
@@ -575,8 +582,11 @@ export function answerBadgeClass(raw: string): string {
   if (norm === "fix" || norm === "cant_tell" || norm === "interesting" || norm === "fine") {
     return "border-accent-warning/40 bg-accent-warning/10 text-accent-warning";
   }
-  if (norm === "keep" || norm === "true" || norm === "shareable" || norm === "amazing") {
+  if (norm === "great" || norm === "keep" || norm === "true" || norm === "shareable" || norm === "amazing") {
     return "border-accent-success/40 bg-accent-success/10 text-accent-success";
+  }
+  if (norm === "dull") {
+    return "border-surface-border bg-surface-elevated text-text-secondary-strong";
   }
   return "border-surface-border bg-surface-elevated text-text-primary";
 }

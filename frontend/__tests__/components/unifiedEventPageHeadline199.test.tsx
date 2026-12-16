@@ -818,5 +818,33 @@ describe("Unified Website Game Page Headline (Direction 199 & Rulings 200-B, 197
     expect(soccerPmOnly.model.columns.map((c) => c.header)).toEqual(["", "Chance"]);
     expect(soccerPmOnly.model.projectedMissingNotice ?? null).toBeNull();
     expect(soccerPmOnly.html).not.toContain(">Proj.<");
+
+    // 7. Call 386 follow-up (#15916) — still marked scheduled at or after start time (or with missing time) drops dash + sentence
+    for (const [label, patch] of [
+      ["two-way past start", { sport: "basketball_nba", sport_key: "basketball_nba", sport_name: "NBA", commence_time: LIVE_START }],
+      ["two-way exact start", { sport: "basketball_nba", sport_key: "basketball_nba", sport_name: "NBA", commence_time: "2026-11-16T19:15:00Z" }],
+      ["two-way missing start", { sport: "basketball_nba", sport_key: "basketball_nba", sport_name: "NBA", commence_time: "" }],
+      ["soccer past start", { sport: "soccer_epl", sport_key: "soccer_epl", sport_name: "Premier League", commence_time: PAST_START }],
+    ] as const) {
+      const startedScheduled = resolveSpecimen(
+        {
+          ...noProjBase,
+          ...patch,
+          status: "scheduled",
+          win_probability_sources: {
+            betting: { value: 0.58, display_name: "Sportsbooks", type: "betting", color: "#000" },
+            betting_book_count: { value: 6, display_name: "betting_book_count", type: "model", color: "#000" },
+          } as unknown as EventDetailResponse["win_probability_sources"],
+        },
+        noProjInput,
+      );
+      expect({ label, headers: startedScheduled.model.columns.map((c) => c.header) }).toEqual({
+        label,
+        headers: ["", "Chance"],
+      });
+      expect(startedScheduled.model.projectedMissingNotice ?? null).toBeNull();
+      expect(startedScheduled.html).not.toContain('data-testid="headline-815a-no-projection-notice"');
+      expect(startedScheduled.html).not.toContain(">Proj.<");
+    }
   });
 });

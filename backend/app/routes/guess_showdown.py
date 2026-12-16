@@ -26,12 +26,14 @@ from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import GuessShowdownRound, GuessShowdownSeat
+from app.routes.admin_utils import admin_account_identity
 from app.services.database import get_db, get_db_rw
 from app.utils.guess_daily import validate_nickname
 from app.utils.guess_rodeo_bank import (
     RodeoBankUnavailableError,
     load_served_rodeo_cards,
 )
+from app.utils.guess_rodeo_rules import resolve_card_cluster, spread_deal
 
 logger = logging.getLogger(__name__)
 
@@ -184,12 +186,14 @@ def _snapshot_card(card: Mapping[str, Any]) -> dict[str, Any]:
         emoji = str(tags.get("emoji") or "").strip()
     if not emoji:
         emoji = _TOPIC_EMOJIS.get(str(card.get("topic") or ""), "🎯")
+    cluster = str(card.get("cluster") or resolve_card_cluster(card, card_id=int(card["card_id"]))).strip()
     return {
         "id": str(card["id"]),
         "card_id": int(card["card_id"]),
         "prompt": str(card["prompt"]),
         "sub": str(card.get("sub") or ""),
         "topic": str(card["topic"]),
+        "cluster": cluster,
         "emoji": emoji,
         "answer": int(card["answer"]),
     }
@@ -212,14 +216,10 @@ def _select_round_cards(
 
     excluded = exclude_card_ids or set()
     fresh = [c for c in eligible if int(c["card_id"]) not in excluded]
-    if len(fresh) >= SHOWDOWN_CARDS_PER_ROUND:
-        chosen = _SYSTEM_RNG.sample(fresh, SHOWDOWN_CARDS_PER_ROUND)
-    else:
-        chosen = list(fresh)
-        needed = SHOWDOWN_CARDS_PER_ROUND - len(chosen)
-        chosen_ids = {int(c["card_id"]) for c in chosen}
-        fallback_pool = [c for c in eligible if int(c["card_id"]) not in chosen_ids]
-        chosen.extend(_SYSTEM_RNG.sample(fallback_pool, needed))
+    fallback = [c for c in eligible if int(c["card_id"]) in excluded]
+    _SYSTEM_RNG.shuffle(fresh)
+    _SYSTEM_RNG.shuffle(fallback)
+    chosen = spread_deal(fresh, fallback)[:SHOWDOWN_CARDS_PER_ROUND]
 
     return [_snapshot_card(c) for c in chosen]
 
@@ -869,3 +869,93 @@ async def sweep_expired_showdown_rounds(
     )
     await db.commit()
     return {"deleted_showdown_rounds": int(deleted.rowcount or len(id_list))}
+
+
+@router.get("/admin/finished-rounds", dependencies=[Depends(admin_account_identity)])
+async def get_finished_showdown_rounds_stats(
+    request: Request,
+    limit: int = 500,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Read-only summary of finished Showdown link rounds for chance-model checks (Call 378 #8, 823: A).
+
+    Returns ONLY per-round seat count, Pure Luck seat label, cards won per seat,
+    and miss per card — never nicknames, round codes, or card words.
+    """
+    from app.routes.admin_utils import _check_admin_secret
+
+    _check_admin_secret(None, request=request, allow_readonly=True)
+    safe_limit = max(1, min(1000, int(limit)))
+    rounds = (
+        await db.execute(
+            select(GuessShowdownRound)
+            .where(GuessShowdownRound.last_submitted_at.is_not(None))
+            .order_by(GuessShowdownRound.id.desc())
+            .limit(safe_limit)
+        )
+    ).scalars().all()
+    if not rounds:
+        return {"count": 0, "rounds": []}
+
+    round_ids = [int(r.id) for r in rounds]
+    seats_rows = (
+        await db.execute(
+            select(GuessShowdownSeat)
+            .where(GuessShowdownSeat.round_id.in_(round_ids))
+            .order_by(GuessShowdownSeat.round_id.asc(), GuessShowdownSeat.seat_number.asc())
+        )
+    ).scalars().all()
+    seats_by_round: dict[int, list[GuessShowdownSeat]] = {}
+    for s in seats_rows:
+        seats_by_round.setdefault(int(s.round_id), []).append(s)
+
+    rounds_out: list[dict[str, Any]] = []
+    for rnd in rounds:
+        seats = seats_by_round.get(int(rnd.id), [])
+        if not seats:
+            continue
+        cards = rnd.cards_json or []
+        luck_guesses = rnd.luck_guesses or []
+        if not cards or len(cards) != len(luck_guesses):
+            continue
+        answers = [int(c["answer"]) for c in cards]
+        num_cards = len(answers)
+
+        finished_seats = [s for s in seats if len(s.guesses_json or ()) == num_cards]
+
+        competitors: dict[str, Sequence[int]] = {"pure_luck": luck_guesses}
+        for s in finished_seats:
+            competitors[str(int(s.seat_number))] = s.guesses_json
+
+        wins: dict[str, int] = {k: 0 for k in competitors}
+        for idx, ans in enumerate(answers):
+            errs = {k: abs(int(g[idx]) - ans) for k, g in competitors.items()}
+            best = min(errs.values())
+            for k, err in errs.items():
+                if err == best:
+                    wins[k] += 1
+
+        misses: dict[str, list[int]] = {}
+        miss_per_card: dict[str, float] = {}
+        for k, g in competitors.items():
+            card_misses = [abs(int(val) - ans) for val, ans in zip(g, answers, strict=True)]
+            misses[k] = card_misses
+            miss_per_card[k] = round(sum(card_misses) / num_cards, 2)
+
+        human_misses = [v for k, v in miss_per_card.items() if k != "pure_luck"]
+        rounds_out.append(
+            {
+                "seats_joined": len(seats),
+                "seats_count": len(finished_seats),
+                "pure_luck_seat": "pure_luck",
+                "cards_won_per_seat": wins,
+                "misses": misses,
+                "miss_per_card": miss_per_card,
+                "pure_luck_miss_per_card": miss_per_card["pure_luck"],
+                "human_miss_per_card": round(sum(human_misses) / len(human_misses), 2)
+                if human_misses
+                else None,
+            }
+        )
+
+    return {"count": len(rounds_out), "rounds": rounds_out}

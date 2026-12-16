@@ -952,7 +952,7 @@ final class Rodeo14973Tests: XCTestCase {
             .appendingPathComponent("shared/text/no_words_cases_call379.json")
         let fixtureData = try Data(contentsOf: fixtureURL)
         let sharedCases = try JSONDecoder().decode([Call379Case].self, from: fixtureData)
-        XCTAssertEqual(sharedCases.count, 49, "Expected all 49 Call 379 shared no-words cases")
+        XCTAssertEqual(sharedCases.count, 53, "Expected all 53 Call 379 + 63/65/66/69 shared no-words cases")
         for item in sharedCases {
             XCTAssertEqual(
                 RodeoRules14919.hasReadableWords(item.subject),
@@ -960,6 +960,12 @@ final class Rodeo14973Tests: XCTestCase {
                 "Call 379 parity mismatch for \(item.subject.debugDescription)"
             )
         }
+        XCTAssertFalse(RodeoRules14919.hasReadableWords("<<title>>"))
+        XCTAssertFalse(RodeoRules14919.hasReadableWords("TBD/N/A"))
+        XCTAssertTrue(RodeoRules14919.hasReadableWords("<2.5 goals"))
+        XCTAssertTrue(RodeoRules14919.hasReadableWords("&lt;3.5 goals"))
+        XCTAssertTrue(RodeoRules14919.hasReadableWords("<3.5>"))
+        XCTAssertTrue(RodeoRules14919.hasReadableWords("7/10"))
         XCTAssertFalse(RodeoRules14919.hasReadableWords(nil))
 
         // 2. loadBank filters unreadable cards + clears unreadable saved reveal/draft and deals a valid card

@@ -35,11 +35,13 @@ import {
 } from "@/lib/ranking/otherGradingInbox373";
 import {
   GRADER_NAME_STORAGE_KEY,
+  answerBadgeClass,
   assignedBreakdown,
   batchDetailPath,
   batchFromSearch,
   batchSummaryPath,
   batchesPath,
+  formatAnswerLabel,
   formatPeerMatchLine,
   formatPlainCheckResultLines,
   guideSeenStorageKey,
@@ -69,9 +71,13 @@ import { resolveWhoIsGrading } from "@/lib/ranking/whoIsGrading";
 
 type Stage = "intro" | "guide" | "examples" | "batch" | "summary";
 
-const CHOICE_KEY_HINTS = ["1", "2", "3", "4"];
+const CHOICE_KEY_HINTS = ["1", "2", "3", "4", "5"];
 
 export default function UnifiedLabelPage() {
+  usePageTracking({ pageType: "admin_grade" });
+  useScrollDepth({ pageType: "admin_grade" });
+  useEngagementTime({ pageType: "admin_grade" });
+
   const account = useOptionalAuthContext();
   const local = useLocalInbox(account?.user?.uid);
 
@@ -80,17 +86,13 @@ export default function UnifiedLabelPage() {
     return () => setDiscoverLearningGate(null);
   }, []);
 
-  if (local === "invalid") return <Shell><p role="alert">Local inbox unavailable.</p></Shell>;
+  if (local === "invalid") return <Shell><p role="alert">Practice isn&apos;t available on this device right now.</p></Shell>;
   if (local) return <UnifiedLabelSession key={local.id} local={local} auth={LOCAL_HELPER} />;
 
   return <RegularInbox uid={account?.user?.uid} />;
 }
 
 function RegularInbox({ uid }: { uid?: string }) {
-  usePageTracking({ pageType: "admin_grade" });
-  useScrollDepth({ pageType: "admin_grade" });
-  useEngagementTime({ pageType: "admin_grade" });
-
   // Drop the old account immediately while the provider checks the new session.
   return (
     <Fragment key={uid ?? "signed-out"}>
@@ -1245,6 +1247,13 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     const activeChoices = choices;
     const activeItemNoWords = itemLacksCardWords(item);
     const useTwoByTwo = activeChoices.length >= 4;
+    const skipIndex = inInbox ? activeChoices.findIndex((opt) => opt.value === "skip") : -1;
+    const nonSkipCount = skipIndex >= 0 ? activeChoices.length - 1 : activeChoices.length;
+    const oddAnswerFullWidthIdx =
+      nonSkipCount % 2 === 1
+        ? (skipIndex >= 0 ? skipIndex - 1 : activeChoices.length - 1)
+        : -1;
+    const priorAnswer = item.prior_answer ?? item.saved_answer ?? item.owner_answer ?? null;
 
     return (
       <Shell balance={balance}>
@@ -1345,6 +1354,18 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               </div>
             )}
 
+            {priorAnswer && (
+              <p
+                data-testid="label-prior-answer"
+                className="mt-2.5 flex flex-wrap items-center gap-2 text-xs text-text-secondary-strong"
+              >
+                <span>Saved answer:</span>
+                <span className={`rounded border px-2 py-0.5 font-semibold ${answerBadgeClass(priorAnswer)}`}>
+                  {formatAnswerLabel(priorAnswer)}
+                </span>
+              </p>
+            )}
+
             <div
               data-testid="label-choices-container"
               className={`sticky bottom-16 md:bottom-0 z-10 mt-4 -mx-1 border-t border-surface-border bg-surface-card/95 px-1 pt-3 pb-2 ${
@@ -1432,7 +1453,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                       choice={c}
                       shortcut={CHOICE_KEY_HINTS[idx]}
                       compact={useTwoByTwo}
-                      fullWidth={inInbox && c.value === "skip" && activeChoices.length === 5}
+                      fullWidth={useTwoByTwo && ((inInbox && c.value === "skip") || idx === oddAnswerFullWidthIdx)}
                       disabled={saving || activeItemNoWords || (c.value === "typed" && !note.trim())}
                       onClick={() => handleChoiceTrigger(c.value)}
                     />
@@ -1670,17 +1691,17 @@ function ChoiceButton({
           : "min-h-[56px] items-center gap-3 px-4 py-3"
       } ${fullWidth ? "col-span-2" : ""}`}
     >
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
         <div
-          className={`font-semibold text-text-primary ${
-            compact ? "text-sm leading-tight" : "text-base"
+          className={`whitespace-normal font-semibold text-text-primary [overflow-wrap:anywhere] ${
+            compact ? "text-sm leading-tight" : "text-base leading-snug"
           }`}
         >
           {choice.label}
         </div>
         <div
-          className={`text-xs text-text-secondary-strong ${
-            compact ? "mt-0.5 leading-snug" : ""
+          className={`whitespace-normal text-xs text-text-secondary-strong [overflow-wrap:anywhere] ${
+            compact ? "mt-0.5 leading-snug" : "mt-0.5 leading-snug"
           }`}
         >
           {choice.hint}

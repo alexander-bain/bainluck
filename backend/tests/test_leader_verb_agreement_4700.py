@@ -175,38 +175,63 @@ def _has_word(text: str, word: str) -> bool:
 
 
 def test_the_reported_page_one_lines_are_repaired():
-    """The two lines from the issue title, composed as production composes them."""
-    dodgers = generate_futures_headline(
-        highlight_reasons=[],
+    """Call 383 (822: A): stationary cards are silent; leader_change preserves plural agreement."""
+    assert (
+        generate_futures_headline(
+            highlight_reasons=[],
+            leader_name="Los Angeles Dodgers",
+            leader_probability=0.297506,
+            rendered_leader_percent=30,
+            leader_is_team=True,
+            market_name="MLB World Series Winner",
+        )
+        == ""
+    )
+    dodgers = generate_futures_reason(
+        highlight_reasons=["leader_change"],
         leader_name="Los Angeles Dodgers",
         leader_probability=0.297506,
         rendered_leader_percent=30,
         leader_is_team=True,
         market_name="MLB World Series Winner",
     )
-    assert dodgers == "Los Angeles Dodgers lead at 30%"
+    assert dodgers == "New favorite: Los Angeles Dodgers (30%) now lead MLB World Series Winner"
 
-    rams = generate_futures_headline(
-        highlight_reasons=[],
+    rams = generate_futures_reason(
+        highlight_reasons=["leader_change"],
         leader_name="Los Angeles Rams",
         leader_probability=0.139929,
         rendered_leader_percent=14,
         leader_is_team=True,
         market_name="NFL Super Bowl Winner",
     )
-    assert rams == "Los Angeles Rams lead at 14%"
+    assert rams == "New favorite: Los Angeles Rams (14%) now lead NFL Super Bowl Winner"
 
 
 def test_the_correct_line_between_them_is_untouched():
-    """`J.D. Vance leads at 23%` sat between the two defects and read right."""
-    assert generate_futures_headline(
-        highlight_reasons=[],
-        leader_name="J.D. Vance",
-        leader_probability=0.23,
-        rendered_leader_percent=23,
-        leader_is_team=False,
-        market_name="Republican 2028 nominee",
-    ) == "J.D. Vance leads at 23%"
+    """Singular person takes `leads` on leader_change; stationary card stays silent."""
+    assert (
+        generate_futures_reason(
+            highlight_reasons=["leader_change"],
+            leader_name="J.D. Vance",
+            leader_probability=0.23,
+            rendered_leader_percent=23,
+            leader_is_team=False,
+            market_name="Republican 2028 nominee",
+        )
+        == "New favorite: J.D. Vance (23%) now leads Republican 2028 nominee"
+    )
+    assert (
+        generate_futures_headline(
+            highlight_reasons=[],
+            leader_name="J.D. Vance",
+            leader_probability=0.23,
+            rendered_leader_percent=23,
+            leader_is_team=False,
+            market_name="Republican 2028 nominee",
+        )
+        == ""
+    )
 
 
 # ── The route wiring: the signal has to REACH the templates ──────────────────
@@ -300,7 +325,8 @@ def test_the_reason_keys_this_file_drives_are_the_ones_production_emits():
 
 
 def test_the_thirty_day_headline_agrees():
-    """The exact sentence CERT-2482 named: it returned "Dodgers leads; ...".""" 
+    """Call 383 (822: A): 30d without leader_change returns RESOLVING_WITHIN_MONTH_HEADLINE;
+    leader_change still applies team vs person verb agreement."""
     assert generate_futures_headline(
         highlight_reasons=["resolving_soon_30d"],
         leader_name="Los Angeles Dodgers",
@@ -308,7 +334,7 @@ def test_the_thirty_day_headline_agrees():
         rendered_leader_percent=30,
         leader_is_team=True,
         market_name="MLB World Series Winner",
-    ) == "Los Angeles Dodgers lead; resolves within a month"
+    ) == "Resolving within a month"
 
     assert generate_futures_headline(
         highlight_reasons=["resolving_soon_30d"],
@@ -317,4 +343,4 @@ def test_the_thirty_day_headline_agrees():
         rendered_leader_percent=29,
         leader_is_team=False,
         market_name="NASCAR Truck Series Champion",
-    ) == "Layne Riggs leads; resolves within a month"
+    ) == "Resolving within a month"

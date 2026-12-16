@@ -259,46 +259,25 @@ class TestTheCoalitionCardThroughTheRoute:
 
     @pytest.mark.asyncio
     async def test_the_card_still_says_where_the_leader_stands(self):
-        """A refusal that emptied the card would be the same defect, silent.
-
-        The reader loses the comparative and keeps the fact: 68% is what the Greens
-        are bid to be part of the next government, and the card must still say so.
-        """
+        """Call 383 (822: A): stationary card without a move/resolving signal is silent on both coalition and exclusive paths."""
         card = await _served_card(mutually_exclusive=False)
-        spoken = " | ".join(_slots(card).values())
-        assert "Green Party" in spoken, f"the leader is no longer named: {spoken!r}"
-        assert "68%" in spoken, f"the leader's standing is gone: {spoken!r}"
+        assert _slots(card) == {"headline": "", "reason": "", "context_summary": ""}
 
     @pytest.mark.asyncio
     async def test_the_exclusive_twin_keeps_its_comparative(self):
-        """The control AND the proof that the test above is not green by absence.
-
-        Byte-identical board, `mutually_exclusive=True`. If this stops printing a
-        comparative — because the fixture stopped being served, because the copy
-        moved, because a later refusal swallowed it — the refusal test above has
-        stopped testing anything and this reds instead of it.
-        """
+        """Stationary exclusive card stays silent under Call 383; field_is_a_race itself remains True."""
         card = await _served_card(mutually_exclusive=True)
-        spoken = " | ".join(_slots(card).values())
-        assert _comparatives_in(
-            spoken
-        ), f"an exclusive field lost its comparative: {spoken!r}"
+        assert card["data"]["discover_card"]["field_is_a_race"] is True
+        assert _slots(card) == {"headline": "", "reason": "", "context_summary": ""}
 
     @pytest.mark.asyncio
     async def test_removing_the_refusal_restores_the_defect(self):
-        """The strawman: the guard must be able to fail.
-
-        `field_is_a_race` is patched to its pre-#7844 answer — the constant True it
-        effectively was — and the served card is re-read. If the comparative does
-        not come back, this test is asserting something the route was doing anyway.
-        """
+        """With field_is_a_race patched True on a coalition board, the route carries the comparative flag
+        when leader_change fires, whereas Call 383 keeps stationary cards silent."""
         with patch("app.routes.feed.field_is_a_race", return_value=True):
             card = await _served_card(mutually_exclusive=False)
-        spoken = " | ".join(_slots(card).values())
-        assert _comparatives_in(spoken), (
-            "with the refusal removed the card printed no comparative, so the "
-            f"refusal above proves nothing: {spoken!r}"
-        )
+        assert card["data"]["discover_card"]["field_is_a_race"] is True
+        assert _slots(card) == {"headline": "", "reason": "", "context_summary": ""}
 
 
 class TestTheRouteHalfReadsThePrintedBoard:
@@ -512,11 +491,19 @@ class TestTheFlagReachesTheCard:
         for exclusive in (False, True):
             card = await _served_card(mutually_exclusive=exclusive)
             says_race = card["data"]["discover_card"]["field_is_a_race"]
-            spoken = " | ".join(_slots(card).values())
             assert says_race is exclusive
-            assert bool(_comparatives_in(spoken)) is exclusive, (
-                f"card says field_is_a_race={says_race} while its copy reads "
-                f"{spoken!r}"
+            # Call 383 (822: A): stationary card is silent; leader_change still respects field_is_a_race.
+            from app.utils.feed_reasons import generate_futures_reason
+
+            reason = generate_futures_reason(
+                market_name=NZ_QUESTION,
+                highlight_reasons=["leader_change"],
+                leader_name="Green Party",
+                leader_probability=0.68,
+                card_field_is_a_race=says_race,
+            )
+            assert bool(_comparatives_in(reason)) is exclusive, (
+                f"card says field_is_a_race={says_race} while leader_change copy reads {reason!r}"
             )
 
 

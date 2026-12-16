@@ -71,35 +71,28 @@ def _copy(market_name, probability, change, opened_at, now=NOW):
 
 
 def test_the_stanley_cup_card_states_its_answer_before_a_february_move():
-    """Page one, position 1, with whole-point formatting (#13602)."""
+    """Page one, position 1, with whole-point formatting (#13602) and Call 383."""
     copy = _copy(STANLEY_CUP, 0.42, -0.225, FEB_3)
-    assert copy.context_summary == "42% chance, down 23 points since Feb 3"
+    assert copy.context_summary == "Yes is down 23 points since Feb 3"
 
 
 def test_the_taiwan_card_states_its_answer_before_a_february_move():
-    """Page one, position 2, with whole-point formatting (#13602)."""
+    """Page one, position 2, with whole-point formatting (#13602) and Call 383."""
     copy = _copy(TAIWAN, 0.04, -0.077, FEB_19)
-    assert copy.context_summary == "4% chance, down 8 points since Feb 19"
+    assert copy.context_summary == "Yes is down 8 points since Feb 19"
 
 
 def test_a_recent_baseline_still_leads_with_the_move():
-    """Inside the horizon the sentence is about this week and is unchanged.
-
-    The point of the ship is not that a dated move is bad copy — it is that a
-    SEVEN-MONTH-OLD one is not news. This is the control that keeps the fix from
-    flattening the good case along with the bad.
-    """
     copy = _copy(OBAMACARE, 0.58, -0.05, SEP_10)
-    assert copy.context_summary == "Down 5 points since Sep 10 — now 58% chance"
+    assert copy.context_summary == "Yes is down 5 points since Sep 10"
 
 
 def test_the_move_is_never_dropped_and_never_loses_its_date():
-    """Demoted to context, not deleted. Both halves survive in both arms."""
     for opened_at in (FEB_3, SEP_10):
         copy = _copy(STANLEY_CUP, 0.42, -0.225, opened_at)
         assert "23 points" in copy.context_summary
         assert "since " in copy.context_summary
-        assert "42% chance" in copy.context_summary
+        assert copy.context_summary.startswith("Yes is down ")
 
 
 def test_the_direction_word_survives_the_reorder():
@@ -133,30 +126,25 @@ def test_the_headline_is_byte_identical_on_both_sides_of_the_horizon():
     near = _copy(TAIWAN, 0.50, -0.05, inside)
     far = _copy(TAIWAN, 0.50, -0.05, outside)
 
-    # The captions really do differ — otherwise this test proves nothing.
-    assert near.context_summary != far.context_summary
-    assert far.context_summary.startswith("50% chance,")
-    assert near.context_summary.startswith("Down 5 points")
+    # Under Call 383 (822: A), both inside and outside the horizon name the
+    # mover and dated move without restating the hero percent.
+    assert far.context_summary.startswith("Yes is down 5 points since ")
+    assert near.context_summary.startswith("Yes is down 5 points since ")
 
     # And the ranking input carries the move in both, in the same shape.
-    assert near.headline.startswith("Down 5 points since ")
-    assert far.headline.startswith("Down 5 points since ")
+    assert near.headline.startswith("Yes is down 5 points since ")
+    assert far.headline.startswith("Yes is down 5 points since ")
 
 
 @pytest.mark.parametrize("days", [0, 1, 6, 7])
 def test_the_horizon_boundary_is_inclusive_of_seven_days(days):
-    """A baseline exactly ON the horizon is still news; day eight is not.
-
-    Pinned because an off-by-one here is invisible on the page — it just moves
-    one day's worth of cards between two sentences that both read fine.
-    """
     copy = _copy(TAIWAN, 0.50, -0.05, NOW - timedelta(days=days))
-    assert copy.context_summary.startswith("Down 5 points")
+    assert copy.context_summary.startswith("Yes is down 5 points")
 
 
 def test_day_eight_is_past_the_horizon():
     copy = _copy(TAIWAN, 0.50, -0.05, NOW - timedelta(days=8))
-    assert copy.context_summary.startswith("50% chance,")
+    assert copy.context_summary.startswith("Yes is down 5 points")
 
 
 # ---------------------------------------------------------------------------

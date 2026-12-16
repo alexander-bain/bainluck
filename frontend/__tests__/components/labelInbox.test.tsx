@@ -2,6 +2,7 @@
 
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import LabelPage from "@/app/grade/label/page";
 import LabelProgress from "@/components/admin/LabelProgress";
 import { adminFetchJSON, adminFetch } from "@/lib/adminFetch";
@@ -22,7 +23,7 @@ jest.mock("@/components/admin/AdminAuthProvider", () => ({
   useAdminAuth: () => ({ mode: "account", accessLevel: mockAccess, secret: mockSession, email: null }),
 }));
 jest.mock("@/hooks", () => ({
-  usePageTracking: () => {}, useScrollDepth: () => {}, useEngagementTime: () => {},
+  usePageTracking: jest.fn(), useScrollDepth: jest.fn(), useEngagementTime: jest.fn(),
 }));
 jest.mock("@/lib/discoverInteractions", () => ({ setDiscoverLearningGate: () => {} }));
 jest.mock("@/lib/adminFetch", () => ({
@@ -493,6 +494,17 @@ const local = { uid: "first", origin: "http://127.0.0.1:8000", bearer: "local-fi
 const localPage = (session: typeof local | null) => (
   <LocalSearchSession.Provider value={session}><LabelPage /></LocalSearchSession.Provider>
 );
+test("practice uses the same page analytics as the signed-in inbox", async () => {
+  const hooks = [usePageTracking, useScrollDepth, useEngagementTime];
+  for (const hook of hooks) jest.mocked(hook).mockClear();
+  read.mockResolvedValue({ batches: [] });
+  await act(async () => root.render(localPage(local)));
+  for (const hook of hooks) {
+    expect(hook).toHaveBeenCalledTimes(1);
+    expect(hook).toHaveBeenCalledWith({ pageType: "admin_grade" });
+  }
+});
+
 async function startSearch(session: typeof local | null = local) {
   read.mockImplementation(async (path: string) => {
     if (path.endsWith(batchesPath(true))) return { batches: [meta, { ...meta, title: "Other batch", batch_id: "label-claim-v1" }] };
@@ -519,7 +531,7 @@ test.each([
 ])("invalid rehearsal blocks all reads and writes %#", async (session) => {
   mockSession = "regular-session";
   await act(async () => root.render(localPage(session)));
-  expect(host.textContent).toContain("Local inbox unavailable");
+  expect(host.querySelector('[role="alert"]')?.textContent).toBe("Practice isn't available on this device right now.");
   expect(read).not.toHaveBeenCalled();
   expect(write).not.toHaveBeenCalled();
 });

@@ -264,24 +264,43 @@ nonisolated enum RodeoRules14919 {
         }))
     }
 
-    /// Call 379 item 1 / #15868 item 7 shared no-words rule (v2, matching `frontend/lib/text/noWordsRule.ts`):
-    /// 1. Drop anything inside `<...>`.
+    private static func stripBracketTokens(_ text: String) -> String {
+        var current = text
+        let pattern = "<(?:\\s*/?\\s*[A-Za-z!]|\\s*>)[^<>]*>"
+        for _ in 0..<16 {
+            let next = current.replacingOccurrences(of: pattern, with: " ", options: .regularExpression)
+            if next == current { return next }
+            current = next
+        }
+        return current
+    }
+
+    /// Call 379 shared no-words rule (matching `daily_label_set.py` and `noWordsRule.ts`, incl. cases 63/65/66/69):
+    /// 1. Drop tag/bracket placeholders `<...>` repeatedly without hiding numeric thresholds.
     /// 2. Drop Unicode `Cf` scalars and the four filler scalars (`0x115F/1160/3164/FFA0`).
-    /// 3. Fold compatibility forms (`NFKC`) and drop `Cf` / fillers again.
+    /// 3. Fold compatibility forms (`NFKC`), decode escaped bracket entities (`&lt;`/`&gt;`), drop `Cf`/fillers, and strip bracket tokens again.
     /// 4. If no letter or digit remains, it has no readable words.
-    /// 5. Split on whitespace, lower-case, keep only letters and digits in each word.
+    /// 5. Collapse `N/A`, split on whitespace and slashes, lower-case, keep only letters and digits in each word.
     /// 6. No words if every word is in `placeholderWords15868`.
     /// 7. No words if the words joined together are in `placeholderWords15868`.
     static func hasReadableWords(_ raw: String?) -> Bool {
         guard let raw else { return false }
-        let noTags = raw.replacingOccurrences(of: "<[^<>]*>", with: " ", options: .regularExpression)
+        let noTags = stripBracketTokens(raw)
         let cleanedOnce = stripFormatAndFillers(noTags)
-        let folded = stripFormatAndFillers(cleanedOnce.precomposedStringWithCompatibilityMapping)
+        let decoded = cleanedOnce.precomposedStringWithCompatibilityMapping
+            .replacingOccurrences(of: "&lt;|&#0*60;|&#[xX]0*3[cC];", with: "<", options: [.regularExpression, .caseInsensitive])
+            .replacingOccurrences(of: "&gt;|&#0*62;|&#[xX]0*3[eE];", with: ">", options: [.regularExpression, .caseInsensitive])
+        let folded = stripBracketTokens(stripFormatAndFillers(decoded))
         guard folded.unicodeScalars.contains(where: isLetterOrNumberScalar) else {
             return false
         }
-        let words: [String] = folded.unicodeScalars
-            .split(whereSeparator: { $0.properties.isWhitespace })
+        let slashFolded = folded.replacingOccurrences(
+            of: "(^|[^A-Za-z0-9])n\\s*/\\s*a(?=$|[^A-Za-z0-9])",
+            with: "$1na",
+            options: [.regularExpression, .caseInsensitive]
+        )
+        let words: [String] = slashFolded.unicodeScalars
+            .split(whereSeparator: { $0.properties.isWhitespace || $0 == "/" })
             .compactMap { slice in
                 let token = String(String.UnicodeScalarView(slice)).lowercased()
                 let kept = String(String.UnicodeScalarView(token.unicodeScalars.filter(isLetterOrNumberScalar)))

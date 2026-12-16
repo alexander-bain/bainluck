@@ -241,10 +241,19 @@ class TestAFittingEchoIsStillAnEcho:
             leader_probability=0.04,
             headline="",
         )
-        assert summary == "Yes leads at 4%"
-        # The served defect, verbatim, must not be reachable.
-        assert "China invade Taiwan by end of 2026 leads at 4%" != summary
-        assert summary.lower().count("taiwan") == 0
+        # Call 383 (822: A): stationary card is silent; signal path still uses short side label.
+        assert summary == ""
+        moved_summary = generate_futures_context_summary(
+            highlight_reasons=["major_movement_24h"],
+            market_name=market,
+            leader_name=humanize_binary_outcome_name("Yes", market),
+            leader_probability=0.04,
+            affirmative_probability=0.04,
+            top_mover_change=-0.05,
+            headline="",
+        )
+        assert moved_summary == "Yes is down 5 points today"
+        assert moved_summary.lower().count("taiwan") == 0
 
     def test_the_philippines_card_stops_saying_the_question_twice(self):
         """The other served card, down its own template.

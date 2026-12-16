@@ -5622,25 +5622,32 @@ export default function ChanceGame({
             <div className="text-sm font-black text-text-primary">Could not save to the group board.</div>
             <p className="mt-1 text-sm text-text-secondary">{saveError}</p>
             {saveStatus === "conflict" ? (
-              <div className="mt-3 flex gap-2">
-                <input
-                  value={conflictName}
-                  onChange={(e) => setConflictName(e.target.value)}
-                  maxLength={12}
-                  placeholder="Pick another nickname"
-                  data-testid="conflict-name-input"
-                  className="min-h-[44px] min-w-0 flex-1 rounded-2xl border-2 border-surface-border bg-surface-card px-3 text-sm font-bold text-text-primary placeholder:text-text-muted"
-                />
-                <button
-                  type="button"
-                  onClick={renameConflictAndSave}
-                  disabled={!cleanDraftName(conflictName)}
-                  data-testid="conflict-save-button"
-                  className={QUIET}
-                >
-                  Save name
-                </button>
-              </div>
+              <>
+                {boardVisibilityNotice && (
+                  <p className="mt-1 text-xs text-text-secondary" data-testid="conflict-board-notice">
+                    {boardVisibilityNotice} Up to 12 characters.
+                  </p>
+                )}
+                <div className="mt-3 flex gap-2">
+                  <input
+                    value={conflictName}
+                    onChange={(e) => setConflictName(e.target.value)}
+                    maxLength={12}
+                    placeholder="Pick another nickname"
+                    data-testid="conflict-name-input"
+                    className="min-h-[44px] min-w-0 flex-1 rounded-2xl border-2 border-surface-border bg-surface-card px-3 text-sm font-bold text-text-primary placeholder:text-text-muted"
+                  />
+                  <button
+                    type="button"
+                    onClick={renameConflictAndSave}
+                    disabled={!cleanDraftName(conflictName)}
+                    data-testid="conflict-save-button"
+                    className={QUIET}
+                  >
+                    Save name
+                  </button>
+                </div>
+              </>
             ) : (
               <button
                 type="button"

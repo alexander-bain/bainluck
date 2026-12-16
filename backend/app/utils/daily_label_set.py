@@ -18,8 +18,10 @@ import unicodedata
 from zoneinfo import ZoneInfo
 
 from app.utils.label_batch_mixing import (
+    extract_bundle_key_market_ids,
     extract_item_market_keys,
     mix_batch_items,
+    parse_positive_int_id,
     separate_market_repeats,
 )
 
@@ -53,7 +55,11 @@ DEFAULT_DAILY_CLEAN_LIMIT = 2
 
 _DAILY_TZ = ZoneInfo("America/Los_Angeles")
 _DATE_BATCH_RE = re.compile(r"^label-triage-daily-(\d{4}-\d{2}-\d{2})$")
-_PLACEHOLDER_TOKEN_RE = re.compile(r"<[^<>]*>")
+_PLACEHOLDER_TOKEN_RE = re.compile(r"<(?:\s*/?\s*[A-Za-z!]|\s*>)[^<>]*>")
+_HTML_LT_RE = re.compile(r"&lt;|&#0*60;|&#x0*3c;", re.IGNORECASE)
+_HTML_GT_RE = re.compile(r"&gt;|&#0*62;|&#x0*3e;", re.IGNORECASE)
+_NA_SLASH_RE = re.compile(r"(^|[^A-Za-z0-9])n\s*/\s*a(?=$|[^A-Za-z0-9])", re.IGNORECASE)
+_SLASH_SEP_RE = re.compile(r"[\s/]+")
 _FILLER_LO_CHARS: frozenset[str] = frozenset("\u115f\u1160\u3164\uffa0")
 _PLACEHOLDER_WORDS: frozenset[str] = frozenset(
     {
@@ -84,16 +90,29 @@ def _strip_format_and_fillers(text: str) -> str:
     )
 
 
+def _strip_bracket_tokens(text: str) -> str:
+    current = text
+    for _ in range(16):
+        updated = _PLACEHOLDER_TOKEN_RE.sub(" ", current)
+        if updated == current:
+            return updated
+        current = updated
+    return current
+
+
 def is_placeholder_card_text(value: Any) -> bool:
-    """Return True when card text has no usable words by the Call 379 7-step rule."""
+    """Return True when card text has no usable words by the Call 379 shared rule."""
     raw = str(value or "")
-    step1 = _PLACEHOLDER_TOKEN_RE.sub(" ", raw)
+    step1 = _strip_bracket_tokens(raw)
     step2 = _strip_format_and_fillers(step1)
-    step3 = _strip_format_and_fillers(unicodedata.normalize("NFKC", step2))
+    normalized = unicodedata.normalize("NFKC", step2)
+    decoded = _HTML_GT_RE.sub(">", _HTML_LT_RE.sub("<", normalized))
+    step3 = _strip_bracket_tokens(_strip_format_and_fillers(decoded))
     if not any(unicodedata.category(ch)[0] in ("L", "N") for ch in step3):
         return True
+    folded_slashes = _NA_SLASH_RE.sub(r"\1na", step3)
     words: list[str] = []
-    for token in step3.split():
+    for token in _SLASH_SEP_RE.split(folded_slashes):
         cleaned_word = "".join(
             ch for ch in token.lower() if unicodedata.category(ch)[0] in ("L", "N")
         )
@@ -960,15 +979,23 @@ def feed_candidate_to_triage_card(candidate: Mapping[str, Any]) -> dict[str, Any
                 preview_rows.append(_row(m_title[:48], m_pct))
         if not preview_rows:
             return None
-        member_market_keys = sorted(
-            {
-                f"mid:{int(m_data['id'])}"
-                for member in members
-                if isinstance((m_data := member.get("data")), Mapping)
-                and m_data.get("id") is not None
-                and str(member.get("type") or "futures") != "event"
-            }
-        )
+        member_market_key_set: set[str] = set(extract_bundle_key_market_ids(item_key))
+        for member in members:
+            m_data = member.get("data")
+            if not isinstance(m_data, Mapping):
+                continue
+            if str(member.get("type") or "futures").strip().lower() == "event":
+                continue
+            parsed_id = parse_positive_int_id(m_data.get("id"))
+            if parsed_id is not None:
+                member_market_key_set.add(f"mid:{parsed_id}")
+        raw_member_ids = data.get("member_ids")
+        if isinstance(raw_member_ids, (list, tuple)):
+            for raw_mid in raw_member_ids:
+                parsed_id = parse_positive_int_id(raw_mid)
+                if parsed_id is not None:
+                    member_market_key_set.add(f"mid:{parsed_id}")
+        member_market_keys = sorted(member_market_key_set)
         return _make_daily_triage_item(
             item_key=item_key,
             title=title,
