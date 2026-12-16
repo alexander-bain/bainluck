@@ -99,7 +99,7 @@ struct DailyGameView12619: View {
     @State private var heldGroupSlotKey: String? = nil
     @State private var heldSoloContextSlotKey: String? = nil
     @State private var heldKeptNoteSlotKey: String? = nil
-    @State private var heldCrownOfferSlotKey: String? = nil
+    @State private var deferredLateCrownOfferSlotKey: String? = nil
 
     private enum SendNameAskOrigin15642: Equatable {
         case hero
@@ -1910,8 +1910,8 @@ struct DailyGameView12619: View {
                     if !hasSentFinishedScoreToBoard && !isSignedIn && postResultBoardContextLine == nil {
                         heldKeptNoteSlotKey = summaryDayHoldSlotKey
                     }
-                    if activeGroupBoardCode != nil && crownSwitch.canApplyCrown && !crownSwitch.isWearingCrown {
-                        heldCrownOfferSlotKey = summaryDayHoldSlotKey
+                    if activeGroupBoardCode != nil && !crownSwitch.shouldOfferCrown(isCurrentDayGroupWinner: isCurrentBoardWinner) && !crownOfferAppliedInSession {
+                        deferredLateCrownOfferSlotKey = summaryDayHoldSlotKey
                     }
                 }
                 .onChange(of: isPostingFinishedScore) { _, posting in
@@ -2090,45 +2090,8 @@ struct DailyGameView12619: View {
             let showCrownOffer = activeGroupBoardCode != nil
                 && (crownSwitch.shouldOfferCrown(isCurrentDayGroupWinner: isCurrentBoardWinner)
                     || crownOfferAppliedInSession)
-            let shouldHoldCrownSlot: Bool = {
-                guard activeGroupBoardCode != nil,
-                      crownSwitch.canApplyCrown && !crownSwitch.isWearingCrown else {
-                    return false
-                }
-                if heldCrownOfferSlotKey == summaryDayHoldSlotKey {
-                    return true
-                }
-                guard !isPostingFinishedScore else { return false }
-                switch groupBoardVM.state {
-                case .idle, .loading:
-                    return true
-                case .loaded, .failed:
-                    return false
-                }
-            }()
-            if showCrownOffer || shouldHoldCrownSlot {
-                ZStack(alignment: .topLeading) {
-                    if shouldHoldCrownSlot {
-                        DailyGameCrownOfferCard640A(
-                            isApplying: false,
-                            hasApplied: false,
-                            errorMessage: nil,
-                            onWearCrown: {}
-                        )
-                        .hidden()
-                        .accessibilityHidden(true)
-                    }
-                    if showCrownOffer {
-                        DailyGameCrownOfferCard640A(
-                            isApplying: crownOfferApplying,
-                            hasApplied: crownOfferAppliedInSession,
-                            errorMessage: crownOfferError,
-                            onWearCrown: {
-                                applyWinnerCrownFromOffer()
-                            }
-                        )
-                    }
-                }
+            if showCrownOffer && deferredLateCrownOfferSlotKey != summaryDayHoldSlotKey {
+                winnerCrownOfferCard640A
             }
 
             // 4. Your 15 cards (`#15642` Slice 2: 3 visible + Show all 15 + thumbs + market tap-through).
@@ -2357,7 +2320,22 @@ struct DailyGameView12619: View {
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(DS.border, lineWidth: 1))
             .accessibilityIdentifier("dailyGame12619.moreDetails")
+
+            if showCrownOffer && deferredLateCrownOfferSlotKey == summaryDayHoldSlotKey {
+                winnerCrownOfferCard640A
+            }
         }
+    }
+
+    private var winnerCrownOfferCard640A: some View {
+        DailyGameCrownOfferCard640A(
+            isApplying: crownOfferApplying,
+            hasApplied: crownOfferAppliedInSession,
+            errorMessage: crownOfferError,
+            onWearCrown: {
+                applyWinnerCrownFromOffer()
+            }
+        )
     }
 
     private var sendChallengeHeroCard: some View {
