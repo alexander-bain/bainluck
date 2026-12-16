@@ -41,8 +41,8 @@ describe("Call 362 /evals four-step ladder record", () => {
 
   it("dates and sources only cells that hold a figure, marks ungraded work under_way, and never marks a step met", () => {
     const byKey = Object.fromEntries(LADDER_AREAS.map((a) => [a.key, a]));
-    expect(byKey["daily-cards"].steps.strongModel.status).toBe("under_way");
-    expect(byKey["rodeo-cards"].steps.strongModel.status).toBe("under_way");
+    expect(byKey["daily-cards"].steps.strongModel.status).toBe("tested_not_yet");
+    expect(byKey["rodeo-cards"].steps.strongModel.status).toBe("tested_not_yet");
     expect(byKey["daily-cards"].steps.humanGrades.status).toBe("under_way");
     expect(byKey["rodeo-cards"].steps.humanGrades.status).toBe("under_way");
     expect(byKey["groupings"].steps.humanGrades.status).toBe("under_way");
@@ -72,11 +72,24 @@ describe("Call 362 /evals four-step ladder record", () => {
       denominator: 60,
     });
     expect(byKey["rodeo-cards"].steps.humanGrades.count).toBeUndefined();
+    expect(byKey["daily-cards"].steps.strongModel.count).toMatchObject({
+      kind: "ratio",
+      numerator: 25,
+      denominator: 47,
+    });
+    expect(byKey["daily-cards"].steps.strongModel.truth?.source.href).toContain("7774459345");
+    expect(byKey["rodeo-cards"].steps.strongModel.count).toMatchObject({
+      kind: "ratio",
+      numerator: 14,
+      denominator: 21,
+    });
+    expect(byKey["rodeo-cards"].steps.strongModel.truth?.source.href).toContain("7773471008");
     expect(byKey["search"].steps.strongModel.count).toMatchObject({
       kind: "ratio",
-      numerator: 16,
-      denominator: 84,
+      numerator: 57,
+      denominator: 72,
     });
+    expect(byKey["search"].steps.strongModel.truth?.source.href).toContain("7774134197");
     expect(byKey["search"].steps.cheaperModel.status).toBe("not_applicable");
     expect(byKey["content-understanding"].steps.strongModel.count).toMatchObject({
       kind: "pair",
