@@ -49,7 +49,7 @@ def _parse_fun_item_key(item_key: str) -> tuple[int | None, tuple[str, str] | No
 
 async def load_fun_flagged_market_ids(db: AsyncSession | None) -> set[int]:
     """Return ``FuturesMarket.id`` values whose latest owner 'Fun or not' grade is ``great``."""
-    if db is None:
+    if db is None or not hasattr(db, "get_bind"):
         return set()
     try:
         rows = (
@@ -71,6 +71,11 @@ async def load_fun_flagged_market_ids(db: AsyncSession | None) -> set[int]:
         ).all()
     except (OperationalError, DBAPIError) as exc:
         if _is_missing_table_error(exc):
+            if hasattr(db, "rollback"):
+                try:
+                    await db.rollback()
+                except Exception:
+                    pass
             return set()
         raise
 
@@ -108,5 +113,10 @@ async def load_fun_flagged_market_ids(db: AsyncSession | None) -> set[int]:
         except (OperationalError, DBAPIError) as exc:
             if not _is_missing_table_error(exc):
                 raise
+            if hasattr(db, "rollback"):
+                try:
+                    await db.rollback()
+                except Exception:
+                    pass
 
     return direct_ids
