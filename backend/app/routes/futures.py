@@ -8589,6 +8589,7 @@ def _headline_moved_past_history(
 def _plan_and_dispatch_generic_history_fill(
     market, charted_outcomes: list, payload: Optional[dict], chart_is_thin: bool,
     chart_is_coarse: bool = False, headline_moved: bool = False,
+    hole_only: bool = False,
 ) -> str:
     """Win the claim, spend it, hand it back if the broker refuses. Sync; run off-loop.
 
@@ -8601,7 +8602,8 @@ def _plan_and_dispatch_generic_history_fill(
     plan = plan_on_demand_fill(
         market, charted_outcomes, payload,
         chart_is_thin=chart_is_thin, chart_is_coarse=chart_is_coarse,
-        headline_moved=headline_moved, rc=_request_path_redis(),
+        headline_moved=headline_moved, hole_only=hole_only,
+        rc=_request_path_redis(),
     )
     if not plan.get("enqueue"):
         return str(plan.get("reason"))
@@ -8669,6 +8671,7 @@ def request_served_trade_refreshes(
 async def _consider_generic_history_fill(
     venue: _GenericVenueHistory, market: FuturesMarket, charted_outcomes: list,
     *, chart_is_thin: bool, chart_is_coarse: bool = False, headline_moved: bool = False,
+    hole_only: bool = False,
 ) -> None:
     """Ask the background lane for this market's venue history, at most once."""
     if not venue.applicable or venue.state == "unavailable":
@@ -8694,7 +8697,7 @@ async def _consider_generic_history_fill(
         venue.fill = await asyncio.to_thread(
             _plan_and_dispatch_generic_history_fill,
             market_ref, outcome_refs, venue.payload, chart_is_thin,
-            chart_is_coarse, headline_moved,
+            chart_is_coarse, headline_moved, hole_only,
         )
     # (Load bearing for `scan_mutation_residue.py` Pass B — without a line here
     # the closing paren above plus the bare `noqa` below reproduce
@@ -9726,8 +9729,9 @@ async def get_probability_timeline(
         lambda: _consider_generic_history_fill(
             venue, market, charted_outcomes,
             chart_is_thin=_thin or bool(thin_windows),
-            chart_is_coarse=_coarse or _leg_absent or _moved or _hole,
+            chart_is_coarse=_coarse or _leg_absent or _moved,
             headline_moved=_moved or bool(thin_windows - marked_trade_outcome_ids(market)),
+            hole_only=_hole and not (_thin or bool(thin_windows) or _coarse or _leg_absent or _moved),
         )
     )
 
@@ -11725,8 +11729,9 @@ async def get_futures_history(
         lambda: _consider_generic_history_fill(
             venue, market, charted_outcomes,
             chart_is_thin=_hist_thin,
-            chart_is_coarse=_hist_coarse or _leg_absent or _moved or _hole,
+            chart_is_coarse=_hist_coarse or _leg_absent or _moved,
             headline_moved=_moved or bool(thin_windows - marked_trade_outcome_ids(market)),
+            hole_only=_hole and not (_hist_thin or _hist_coarse or _leg_absent or _moved),
         )
     )
 

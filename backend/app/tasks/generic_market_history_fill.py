@@ -87,6 +87,7 @@ from app.utils.generic_market_history import (
     cache_key,
     claim_key,
     coarse_budget_key,
+    hole_budget_key,
     durable_identity,
     durable_trade_identity,
     kalshi_contract,
@@ -147,6 +148,9 @@ HOURLY_FILL_CAP = 60
 #: easier code and would have raised outbound traffic to 100/hour, which is the
 #: thing the hourly cap exists to refuse.
 COARSE_FILL_CAP = HOURLY_FILL_CAP * 2 // 3
+#: #15871 / Call 392 — separate, smaller hourly cap for hole-only fills so old
+#: multi-day holes never exhaust the 40/hr coarse / moved-headline lane.
+HOLE_FILL_CAP = 15
 
 #: #10955 — how old the last attempt must be before a STORED PRICE THAT MOVED
 #: AFTER IT may ask again inside `REFRESH_AFTER_SECONDS`
@@ -604,6 +608,7 @@ def plan_on_demand_fill(
     chart_is_thin: bool,
     chart_is_coarse: bool = False,
     headline_moved: bool = False,
+    hole_only: bool = False,
     now: datetime | None = None,
     rc: Any = None,
 ) -> dict:
@@ -637,7 +642,7 @@ def plan_on_demand_fill(
         return {"enqueue": False, "reason": "source_has_no_venue_history"}
     age = payload_age_seconds(payload, now=stamp)
     if age is None:
-        if not chart_is_thin and not chart_is_coarse:
+        if not chart_is_thin and not chart_is_coarse and not hole_only:
             # A chart our own polls already draw densely does not spend a venue
             # request to get denser. It is the thin chart this ship is for.
             #
@@ -666,6 +671,7 @@ def plan_on_demand_fill(
         if (
             not chart_is_thin
             and not chart_is_coarse
+            and not hole_only
             and not (payload or {}).get("outcomes")
         ):
             return {"enqueue": False, "reason": "chart_not_thin"}
@@ -676,7 +682,12 @@ def plan_on_demand_fill(
         if not client.set(key, stamp.isoformat(), nx=True, ex=CLAIM_TTL_SECONDS):
             return {"enqueue": False, "reason": "already_claimed"}
         hour = stamp.strftime("%Y%m%d%H")
-        bkey, ckey = budget_key(hour), coarse_budget_key(hour)
+        bkey, ckey, hkey = budget_key(hour), coarse_budget_key(hour), hole_budget_key(hour)
+        if hole_only and not chart_is_thin and not chart_is_coarse:
+            if _take_one(client, hkey, HOLE_FILL_CAP) is None:
+                client.delete(key)
+                return {"enqueue": False, "reason": "hole_hourly_cap"}
+            return {"enqueue": True, "reason": "claimed"}
         # A chart that is thin spends against the full hour; one that is only
         # coarse must ALSO fit inside coarseness's own share, so an empty chart
         # is never queued behind a merely-improvable one.

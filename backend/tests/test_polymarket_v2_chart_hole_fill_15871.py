@@ -583,3 +583,126 @@ async def test_rule4b_busy_chart_with_no_hole_is_left_alone(monkeypatch, reader)
         rows,
         check_attempt=False,
     )
+
+
+@pytest.mark.asyncio
+async def test_v2_measured_sample_payload_shape():
+    """Fable Ask 3: test built from the live measured v2/prices-history response shape."""
+    measured_body = {
+        "data": [
+            {"timestamp": 1777939200, "price": 0.525, "resolution_seconds": 43200},
+            {"timestamp": 1777982400, "price": 0.525, "resolution_seconds": 43200},
+            {"timestamp": 1797292800, "price": 0.3905, "resolution_seconds": 43200},
+            {"timestamp": 1797393850, "price": 0.4205, "resolution_seconds": 0},
+        ],
+        "pagination": {
+            "limit": 10000,
+            "offset": 0,
+            "has_more": False,
+            "next_cursor": None,
+        },
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "data-api.polymarket.com"
+        assert request.url.path == "/v2/prices-history"
+        return httpx.Response(200, json=measured_body)
+
+    service = PolymarketAPIService()
+    await service.data_client.aclose()
+    service.data_client = httpx.AsyncClient(
+        base_url=service.data_client.base_url,
+        transport=httpx.MockTransport(handler),
+    )
+    try:
+        points = await service.get_prices_history(TOKEN_YES, interval="max", fidelity=720)
+    finally:
+        await service.close()
+
+    assert points == [
+        {"t": 1777939200, "p": 0.525},
+        {"t": 1777982400, "p": 0.525},
+        {"t": 1797292800, "p": 0.3905},
+        {"t": 1797393850, "p": 0.4205},
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reader", ["history", "timeline"])
+async def test_hole_only_fill_uses_separate_smaller_hourly_cap_both_ways(monkeypatch, reader):
+    """Fable Ask 2 (#15871 / hot list 34): hole-only fills have their own smaller hourly cap.
+
+    1) With the hole cap spent, a moved-headline fill still goes.
+    2) With the other lane (coarse 40/hr + total 60/hr) spent, a hole fill still goes.
+    """
+    assert gfill.HOLE_FILL_CAP < gfill.COARSE_FILL_CAP < gfill.HOURLY_FILL_CAP
+
+    hour = NOW.strftime("%Y%m%d%H")
+    bkey = gmh.budget_key(hour)
+    ckey = gmh.coarse_budget_key(hour)
+    hkey = gmh.hole_budget_key(hour)
+
+    # Direction 1: hole cap spent -> hole fill refused, moved-headline fill still goes.
+    rc1 = _FakeRedis()
+    rc1.kv[hkey] = gfill.HOLE_FILL_CAP
+    hole_market = _market()
+    moved_market = SimpleNamespace(
+        id=MARKET_ID + 1,
+        source="polymarket",
+        external_id=EVENT_EXT,
+        status="open",
+        market_metadata={OUTCOME_TOKEN_METADATA_KEY: {"Yes": TOKEN_YES, "No": TOKEN_NO}},
+        outcomes=hole_market.outcomes,
+    )
+    moved_outcomes = hole_market.outcomes
+
+    refused_hole = gfill.plan_on_demand_fill(
+        hole_market, moved_outcomes, None,
+        chart_is_thin=False, chart_is_coarse=False, hole_only=True, now=NOW, rc=rc1,
+    )
+    assert refused_hole == {"enqueue": False, "reason": "hole_hourly_cap"}
+    assert ckey not in rc1.kv and bkey not in rc1.kv
+
+    warm_moved = _warm_payload_covering_all_ranges(moved_market, NOW - timedelta(days=20), NOW - timedelta(days=19))
+    warm_moved["attempted_at"] = (NOW - timedelta(minutes=45)).isoformat()
+    warm_moved["fetched_at"] = (NOW - timedelta(minutes=45)).isoformat()
+    allowed_moved = gfill.plan_on_demand_fill(
+        moved_market, moved_outcomes, warm_moved,
+        chart_is_thin=False, chart_is_coarse=True, headline_moved=True, hole_only=False, now=NOW, rc=rc1,
+    )
+    assert allowed_moved == {"enqueue": True, "reason": "claimed"}
+    assert int(rc1.kv[ckey]) == 1
+
+    # Direction 2: other lane spent (both 40/hr coarse and 60/hr total) ->
+    # moved-headline fill refused, while a hole-only fill STILL goes end-to-end.
+    rc2 = _FakeRedis()
+    rc2.kv[ckey] = gfill.COARSE_FILL_CAP
+    rc2.kv[bkey] = gfill.HOURLY_FILL_CAP
+    refused_moved = gfill.plan_on_demand_fill(
+        moved_market, moved_outcomes, warm_moved,
+        chart_is_thin=False, chart_is_coarse=True, headline_moved=True, hole_only=False, now=NOW, rc=rc2,
+    )
+    assert refused_moved == {"enqueue": False, "reason": "coarse_hourly_cap"}
+    assert hkey not in rc2.kv
+
+    _stamps, _hole_start, _hole_end, rows = _busy_chart_with_49d_hole()
+    _mkt, route_state = _install_route_rig(monkeypatch, payload=None)
+    cur_hour = datetime.now(timezone.utc).strftime("%Y%m%d%H")
+    route_state.redis.kv[gmh.coarse_budget_key(cur_hour)] = gfill.COARSE_FILL_CAP
+    route_state.redis.kv[gmh.budget_key(cur_hour)] = gfill.HOURLY_FILL_CAP
+
+    if reader == "history":
+        res = await futures_route.get_futures_history(
+            MARKET_ID, outcome_id=None, hours=168, top_n=10, champion=None,
+            db=_Session(_market(), rows), history_range="full",
+        )
+    else:
+        res = await futures_route.get_probability_timeline(
+            market_id=MARKET_ID, top=10, hours=168,
+            db=_Session(_market(), rows),
+            representation=futures_route.REPRESENTATION_SOURCE, history_range="full",
+        )
+    assert res["venue_history"]["fill"] == "requested", res["venue_history"]
+    assert len(route_state.dispatch.calls) == 1
+    assert int(route_state.redis.kv[gmh.hole_budget_key(cur_hour)]) == 1
+    assert int(route_state.redis.kv[gmh.coarse_budget_key(cur_hour)]) == gfill.COARSE_FILL_CAP

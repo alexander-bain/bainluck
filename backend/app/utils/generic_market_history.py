@@ -160,6 +160,13 @@ def coarse_budget_key(hour_stamp: str) -> str:
     return f"futures:generic-history-budget-coarse:{CACHE_VERSION}:{hour_stamp}"
 
 
+def hole_budget_key(hour_stamp: str) -> str:
+    """Separate hourly cap key for hole-only fills (#15871 / Call 392) so multi-day
+    capture holes never spend down the coarse / moved-headline lane.
+    """
+    return f"futures:generic-history-budget-hole:{CACHE_VERSION}:{hour_stamp}"
+
+
 # ---------------------------------------------------------------------------
 # Points
 # ---------------------------------------------------------------------------
