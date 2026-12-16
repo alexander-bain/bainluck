@@ -350,4 +350,17 @@ describe("#14353 Proposed machinery grouping controls", () => {
       "roundup:machinery-old",
     ]);
   });
+
+  it("keeps /admin/groupings-preview header counts honest and renders all day chips without 5-day truncation", () => {
+    const pageSrc = fs.readFileSync(
+      path.join(__dirname, "..", "..", "app", "admin", "groupings-preview", "page.tsx"),
+      "utf-8"
+    );
+    expect(pageSrc).not.toContain("proposed today");
+    expect(pageSrc).not.toContain("summary.by_day.slice(");
+    expect(pageSrc).toContain("in feed");
+    expect(pageSrc).toContain("answered (any day)");
+    expect(pageSrc).toContain("All-time distinct:");
+    expect(pageSrc).toContain("summary.by_day.map");
+  });
 });
