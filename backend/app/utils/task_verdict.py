@@ -801,6 +801,19 @@ def verdict_for(task_name: str, result: Any) -> TaskVerdict:
                     f"sports_day_partial:warmed={sd_warmed},failed={sd_failed}",
                     authoritative=True,
                 )
+    if (
+        task_name == "futures_price_refresh"
+        and verdict.verdict == COMPLETE
+        and isinstance(result, dict)
+    ):
+        gm_candidates = _as_int(result.get("game_market_candidates")) or 0
+        gm_priced = _as_int(result.get("game_market_priced")) or 0
+        if gm_candidates > 0 and gm_priced == 0:
+            return TaskVerdict(
+                PARTIAL,
+                f"game_market_zero_priced:candidates={gm_candidates}",
+                authoritative=True,
+            )
     if task_name in ENFORCED_TASKS:
         return verdict
     return TaskVerdict(

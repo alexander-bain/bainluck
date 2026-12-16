@@ -216,8 +216,10 @@ import asyncio
 import logging
 import re
 import time
-from datetime import datetime, timedelta, timezone
+from collections.abc import Mapping, Sequence
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
@@ -500,6 +502,20 @@ SERVED_REFRESH_MINUTES = 45
 #: few hours. A producer interval, not the renderer's idea of stale, like the
 #: other identity windows.
 CATEGORY_PAGE_REFRESH_MINUTES = 120
+
+#: Call 393 (#15843) — every market in today's and the next two days' Daily
+#: sets and every active Rodeo card, refreshed on a dedicated priority arm at
+#: any tier and volume so low-volume game cards never drift >6h behind their
+#: venue or fail tomorrow's Daily build on ``stale_last_updated``. 180 minutes
+#: gives two hourly `:50` passes inside the 6h ceiling and keeps the arm well
+#: below the 12h Rule 6 threshold.
+GAME_MARKET_REFRESH_MINUTES = 180
+# Sub-interval (< 60m) so a failed game-market attempt is retried on the very
+# next hourly beat instead of waiting past the 6-hour ceiling.
+GAME_MARKET_RETRY_MINUTES = 45
+GAME_MARKET_LIMIT = 200
+GAME_MARKET_STALE_REPORT_HOURS = 12
+_PT_TZ = ZoneInfo("America/Los_Angeles")
 
 #: #8718 — how stale a tier-1 outright may get IN ITS LAST DAYS before the sweep
 #: re-prices it. An outright is a season-long market for most of its life and an
@@ -996,6 +1012,81 @@ _SERVED_CANDIDATE_SQL = text(_BY_ID_CANDIDATE_SQL)
 #: signal STATE (CERT-1970) and this list has none; it gets its own clock too.
 _CATEGORY_PAGE_CANDIDATE_SQL = text(_BY_ID_CANDIDATE_SQL)
 
+#: Call 393 (#15843) — same live & staleness bounds as the other by-id
+#: arms, restricted to Kalshi/Polymarket markets with at least one non-winner
+#: outcome so winner-only settled fields cannot take queue slots, ordered
+#: stalest-first so when ``game_market_limit`` binds, the oldest-updated active
+#: leg is refreshed before fresher game markets.
+_GAME_MARKET_CANDIDATE_SQL = text(
+    f"""
+    SELECT fm.id, fm.source, fm.external_id, fm.volume,
+           {_POLY_EVENT_ID_SQL},
+           fm.market_metadata->>'{VENUE_SETTLED_KEY}' AS venue_settled_since
+      FROM futures_markets fm
+     WHERE fm.id = ANY(:market_ids)
+       AND fm.source IN ('kalshi', 'polymarket')
+       AND {LIVE_MARKET_SQL}
+       AND EXISTS (
+           SELECT 1
+             FROM futures_outcomes fo_nw
+            WHERE fo_nw.market_id = fm.id
+              AND fo_nw.is_winner IS NOT TRUE
+              AND fo_nw.resolution_source IS DISTINCT FROM 'api_settlement'
+       )
+       AND {price_refresh_due_sql("NOW() - make_interval(mins => :stale_minutes)")}
+     ORDER BY (
+         SELECT MIN(COALESCE(fo_age.last_updated, TIMESTAMP '1970-01-01 00:00:00'))
+           FROM futures_outcomes fo_age
+          WHERE fo_age.market_id = fm.id
+            AND fo_age.is_winner IS NOT TRUE
+            AND fo_age.resolution_source IS DISTINCT FROM 'api_settlement'
+            AND (
+                  fo_age.last_updated IS NULL
+               OR (fo_age.current_probability > 0 AND fo_age.current_probability < 1)
+               OR NOT EXISTS (
+                      SELECT 1 FROM futures_outcomes fo_p
+                       WHERE fo_p.market_id = fm.id
+                         AND fo_p.is_winner IS NOT TRUE
+                         AND fo_p.resolution_source IS DISTINCT FROM 'api_settlement'
+                         AND fo_p.current_probability > 0
+                         AND fo_p.current_probability < 1
+                  )
+            )
+     ) ASC NULLS FIRST,
+     fm.id ASC
+"""
+)
+
+#: Call 393 (#15843) Rule 6 — count live Kalshi/Polymarket game markets whose
+#: newest non-winner price is stale past 12h.
+_GAME_MARKET_STALE_CENSUS_SQL = text(
+    f"""
+    SELECT COUNT(*)
+      FROM futures_markets fm
+     WHERE fm.id = ANY(:market_ids)
+       AND fm.source IN ('kalshi', 'polymarket')
+       AND {LIVE_MARKET_SQL}
+       AND EXISTS (
+           SELECT 1
+             FROM futures_outcomes fo_p
+            WHERE fo_p.market_id = fm.id
+              AND fo_p.is_winner IS NOT TRUE
+              AND fo_p.resolution_source IS DISTINCT FROM 'api_settlement'
+              AND fo_p.current_probability > 0
+              AND fo_p.current_probability < 1
+       )
+       AND (
+           SELECT MAX(COALESCE(fo_p.last_updated, TIMESTAMP '1970-01-01 00:00:00'))
+             FROM futures_outcomes fo_p
+            WHERE fo_p.market_id = fm.id
+              AND fo_p.is_winner IS NOT TRUE
+              AND fo_p.resolution_source IS DISTINCT FROM 'api_settlement'
+              AND fo_p.current_probability > 0
+              AND fo_p.current_probability < 1
+       ) <= NOW() - make_interval(hours => :stale_hours)
+    """
+)
+
 #: #8718 — tier-1 outrights in their last :data:`IN_PLAY_HORIZON_HOURS`, stale for
 #: longer than :data:`IN_PLAY_REFRESH_MINUTES`. Selected by the market's own
 #: clock rather than by a list, because what makes it urgent is WHEN it is, not
@@ -1101,6 +1192,7 @@ _ARM_IN_PLAY = "in_play"
 _ARM_SERIES_CARD = "series_card"
 _ARM_THRESHOLD_LABEL = "threshold_label"  # #9543
 _ARM_CATEGORY_PAGE = "category_page"  # #10320
+_ARM_GAME_MARKET = "game_market"  # Call 393 (#15843)
 
 
 def _rows_to_markets(rows, *, arm: str) -> list[dict]:
@@ -1372,6 +1464,140 @@ async def _scan_category_page_candidates(
         )
     ).fetchall()
     return _rows_to_markets(rows, arm=_ARM_CATEGORY_PAGE)
+
+
+def _extract_int_market_ids(node, out: set[int]) -> None:
+    """Collect positive integer ``market_id`` values from nested Daily/Rodeo structures."""
+    if isinstance(node, Mapping):
+        if node.get("_writer_meta"):
+            return
+        raw_mid = node.get("market_id")
+        if isinstance(raw_mid, int) and not isinstance(raw_mid, bool) and raw_mid > 0:
+            out.add(int(raw_mid))
+        for val in node.values():
+            _extract_int_market_ids(val, out)
+    elif isinstance(node, Sequence) and not isinstance(node, (str, bytes)):
+        for item in node:
+            _extract_int_market_ids(item, out)
+
+
+async def _collect_game_market_ids(
+    session,
+    *,
+    today_pt: Optional[date] = None,
+    stats: Optional[dict] = None,
+) -> tuple[list[int], int, int]:
+    """Collect market IDs from today..+2 Daily sets and active Rodeo cards (Call 393)."""
+    import json
+    from app.utils.guess_daily import load_daily_schedule
+
+    today = today_pt or datetime.now(_PT_TZ).date()
+    end_day = today + timedelta(days=2)
+
+    daily_ids: set[int] = set()
+    try:
+        sched = load_daily_schedule()
+    except Exception as exc:
+        if stats is not None:
+            stats["errors"].append(f"game daily schedule read: {exc}")
+        sched = {}
+    days_map = sched.get("days") if isinstance(sched, Mapping) else None
+    if isinstance(days_map, Mapping):
+        for offset in (0, 1, 2):
+            day_key = (today + timedelta(days=offset)).isoformat()
+            day_entry = days_map.get(day_key)
+            if isinstance(day_entry, Mapping):
+                _extract_int_market_ids(day_entry, daily_ids)
+
+    try:
+        edition_rows = (
+            await session.execute(
+                text(
+                    """
+                    SELECT pack_json, source_snapshot
+                      FROM guess_daily_editions
+                     WHERE day_pt >= :start_day
+                       AND day_pt <= :end_day
+                    """
+                ),
+                {"start_day": today, "end_day": end_day},
+            )
+        ).fetchall()
+    except DBAPIError as exc:
+        await session.rollback()
+        if stats is not None:
+            stats["errors"].append(f"game daily editions scan: {str(exc).splitlines()[0][:300]}")
+        edition_rows = ()
+    for pack_raw, snap_raw in edition_rows:
+        for blob in (pack_raw, snap_raw):
+            if isinstance(blob, str):
+                try:
+                    blob = json.loads(blob)
+                except (ValueError, TypeError):
+                    continue
+            _extract_int_market_ids(blob, daily_ids)
+
+    rodeo_ids: set[int] = set()
+    try:
+        rodeo_rows = (
+            await session.execute(
+                text(
+                    """
+                    SELECT market_id, formula
+                      FROM guess_rodeo_cards
+                     WHERE active IS TRUE
+                    """
+                )
+            )
+        ).fetchall()
+    except DBAPIError as exc:
+        await session.rollback()
+        if stats is not None:
+            stats["errors"].append(f"game rodeo scan: {str(exc).splitlines()[0][:300]}")
+        rodeo_rows = ()
+    for market_id, formula_raw in rodeo_rows:
+        if isinstance(market_id, int) and not isinstance(market_id, bool) and market_id > 0:
+            rodeo_ids.add(int(market_id))
+        if isinstance(formula_raw, str):
+            try:
+                formula_raw = json.loads(formula_raw)
+            except (ValueError, TypeError):
+                formula_raw = None
+        if formula_raw is not None:
+            _extract_int_market_ids(formula_raw, rodeo_ids)
+
+    all_ids = sorted(daily_ids | rodeo_ids)
+    return all_ids, len(daily_ids), len(rodeo_ids)
+
+
+async def _scan_game_market_candidates(
+    session, *, market_ids: list[int], stale_minutes: int
+) -> list[dict]:
+    """Stale Daily (today..+2) and active Rodeo game markets, stalest first (Call 393)."""
+    if not market_ids:
+        return []
+    rows = (
+        await session.execute(
+            _GAME_MARKET_CANDIDATE_SQL,
+            {"market_ids": market_ids, "stale_minutes": stale_minutes},
+        )
+    ).fetchall()
+    return _rows_to_markets(rows, arm=_ARM_GAME_MARKET)
+
+
+async def _count_game_markets_stale_over(
+    session, *, market_ids: list[int], stale_hours: int = GAME_MARKET_STALE_REPORT_HOURS
+) -> int:
+    """Count live game markets still stale past ``stale_hours`` (Call 393 Rule 6)."""
+    if not market_ids:
+        return 0
+    stale_count = (
+        await session.execute(
+            _GAME_MARKET_STALE_CENSUS_SQL,
+            {"market_ids": market_ids, "stale_hours": stale_hours},
+        )
+    ).scalar()
+    return int(stale_count or 0)
 
 
 async def _scan_in_play_candidates(
@@ -3472,156 +3698,166 @@ async def _fetch_polymarket_prices(
     out: dict = {}
     unpriced_out: dict = {}
     for raw in raw_events:
-        event = service._parse_event(raw)
-        if not event or not event.markets:
-            continue
-        # The venue's own statement, taken before any price is looked at.
-        # `event.markets` is known non-empty here, so `all()` cannot be
-        # vacuously true — an empty parse must never read as a settlement.
-        if event.closed or all(m.closed for m in event.markets):
-            out[str(event.id)] = VENUE_SETTLED
-            continue
-        priced: list[dict] = []
-        for market in event.markets:
-            if polymarket_field_leg_resolved_no(event, market):
+        try:
+            event = service._parse_event(raw)
+            if not event or not event.markets:
                 continue
-            prob = _resolve_market_probability(market)
-            if prob is None or prob <= 0:
-                if (
-                    empty_live_books is not None
-                    and market.condition_id
-                    and submarket_is_open(event, market)
-                    and market.accepting_orders
-                    and market.best_ask == 1
-                    and not _venue_quotes_this_leg(market)
-                    and market.volume == 0
-                ):
-                    empty_live_books.setdefault(str(event.id), []).append(market.condition_id)
-                # #5869. The refusal is a fact about this pass and it used to
-                # leave no trace at all: the row keeps its old number, the market
-                # still counts as `markets_priced`, and the run reports
-                # `terminal: "complete"`. Counted here rather than inferred later
-                # because the payload that justified the refusal is gone by the
-                # time anyone asks — the two frozen rungs on 57792790 were
-                # declined against a Gamma response we no longer hold, and
-                # re-reading the venue today answers a different question.
-                #
-                # The two keys move TOGETHER, the second by zero when the venue
-                # is quiet, so a reader never has to tell "no quoted leg was
-                # declined" from "this build does not count them" — the same rule
-                # every other refusal counter in this task is reported under.
-                if stats is not None:
-                    stats["polymarket_legs_declined"] = (
-                        stats.get("polymarket_legs_declined", 0) + 1
-                    )
-                    stats["polymarket_legs_declined_quoted"] = stats.get(
-                        "polymarket_legs_declined_quoted", 0
-                    ) + (1 if _venue_quotes_this_leg(market) else 0)
+            # The venue's own statement, taken before any price is looked at.
+            # `event.markets` is known non-empty here, so `all()` cannot be
+            # vacuously true — an empty parse must never read as a settlement.
+            if event.closed or all(m.closed for m in event.markets):
+                out[str(event.id)] = VENUE_SETTLED
                 continue
-            item = {
-                "external_id": market.condition_id,
-                "probability": prob,
-                "yes_bid": market.best_bid,
-                "yes_ask": market.best_ask,
-                "last_price": market.last_trade_price,
-            }
-
-            # THE NO LEG. A decomposed binary stores two rows and the card is
-            # only presented as live when BOTH are fresh, so refreshing Yes alone
-            # leaves the prop exactly as dark as before — the write lands and the
-            # user still sees nothing.
-            #
-            # It is the complement of the Yes price we ACCEPTED, never
-            # ``outcome_prices[1]``, and the difference is not academic. Measured
-            # against live Gamma 2026-08-27 on the four curated US Open prop
-            # events: 92 priced markets, ``outcome_prices`` summed to exactly 1
-            # in every single one — so whenever Yes came from ``outcome_prices``
-            # the two rules agree exactly. They diverge only when Yes did NOT:
-            # ``alcaraz-semifinals`` quoted ``[0.32, 0.68]`` over an untradeable
-            # 0.11/0.53 book, so 0.32 was refused as a fabricated midpoint
-            # (#1578) and Yes resolved to the 0.53 last trade. Writing 0.68
-            # beside it would print a card whose two sides sum to 1.21 — and 0.68
-            # is the complement of the very number we just refused.
-            #
-            # ``1 - accepted`` is coherent with what we publish by construction,
-            # which is the same reasoning ``complementary_book`` applies to the
-            # book: one binary CLOB addressed from the other token, an identity
-            # rather than an estimate.
-            no_bid, no_ask, no_last = complementary_book(
-                market.best_bid, market.best_ask, market.last_trade_price
-            )
-            item["no"] = {
-                "probability": 1.0 - prob,
-                "yes_bid": no_bid,
-                "yes_ask": no_ask,
-                "last_price": no_last,
-            }
-
-            priced.append(item)
-        if not priced:
-            # #1826: a field nobody quotes retires nothing (see the #4000 note
-            # below) — except the legs the venue CLOSED. `closed: true` on a leg
-            # is the venue speaking about that leg in this pass's payload, so it
-            # cannot be the dark-venue reading the priced-sibling gate exists to
-            # rule out. /futures/63490287 (World Series Exact Matchup): 16 legs
-            # Gamma closed and resolved No at 07:03Z kept printing 9.5% — the
-            # midpoint of a no-bid 0.19 ask from before they closed — because
-            # the 21 open legs are empty books, so nothing priced, and the hourly
-            # poll's newest-first window had already stopped reaching the event.
-            closed = _venue_closed_unpriced_legs(event)
-            if closed:
-                unpriced_out[str(event.id)] = closed
-            # 198-B: the venue is quoting this field (a real bid or a trade on
-            # an open leg) and we refused every leg. `_venue_quotes_this_leg` is
-            # the reporting fact the declined counter above already uses, not a
-            # pricing rule; this only decides featuring. It covers single-market
-            # events, which `_refused_leg_books` does not.
-            if book_refused_out is not None and any(
-                not m.closed and _venue_quotes_this_leg(m) for m in event.markets
-            ):
-                book_refused_out.add(str(event.id))
-            continue
-        if field_is_incoherent(
-            (p["probability"] for p in priced),
-            mutually_exclusive=bool(event.neg_risk),
-        ):
-            logger.warning(
-                "futures_price_refresh: polymarket event %s — incoherent negRisk "
-                "field, refusing capture (#1527)",
-                event.id,
-            )
-            continue
-        out[str(event.id)] = priced
-        # #4000: keyed to an event we DID price, on purpose. One live quote is
-        # the venue answering for this event, which makes "no quote on this leg"
-        # a statement about the leg rather than about the venue — the one
-        # distinction a by-id refresh cannot otherwise make, since a dark venue
-        # and a dead leg arrive down the same wire. A field nobody quotes at all
-        # never reaches this line (`if not priced: continue` above) and so
-        # retires nothing, which is stricter than the discovery poll's placement
-        # and deliberately so.
-        unpriced_out[str(event.id)] = _unpriced_leg_external_ids(event)
-        refused_books = _refused_leg_books(event)
-        if not event.neg_risk and len(event.markets) > 1:
-            # #12658: the parent and child now refuse the same unsupported
-            # quote. Keep the refusal in this event's condition set so a parent
-            # reached only as a twin still gets #10298's guarded withdrawal.
-            # This runs only after a healthy sibling priced and the whole-field
-            # guard passed. No synthetic price or observation accompanies it.
-            priced_ids = {item["external_id"] for item in priced}
-            for item in priced:
-                if item["external_id"] in refused_books:
-                    item["parent_book_refused"] = True
-            priced.extend(
-                {
-                    "external_id": cid,
-                    "probability": None,
-                    "parent_book_refused": True,
+            priced: list[dict] = []
+            for market in event.markets:
+                if polymarket_field_leg_resolved_no(event, market):
+                    continue
+                prob = _resolve_market_probability(market)
+                if prob is None or prob <= 0:
+                    if (
+                        empty_live_books is not None
+                        and market.condition_id
+                        and submarket_is_open(event, market)
+                        and market.accepting_orders
+                        and market.best_ask == 1
+                        and not _venue_quotes_this_leg(market)
+                        and market.volume == 0
+                    ):
+                        empty_live_books.setdefault(str(event.id), []).append(market.condition_id)
+                    # #5869. The refusal is a fact about this pass and it used to
+                    # leave no trace at all: the row keeps its old number, the market
+                    # still counts as `markets_priced`, and the run reports
+                    # `terminal: "complete"`. Counted here rather than inferred later
+                    # because the payload that justified the refusal is gone by the
+                    # time anyone asks — the two frozen rungs on 57792790 were
+                    # declined against a Gamma response we no longer hold, and
+                    # re-reading the venue today answers a different question.
+                    #
+                    # The two keys move TOGETHER, the second by zero when the venue
+                    # is quiet, so a reader never has to tell "no quoted leg was
+                    # declined" from "this build does not count them" — the same rule
+                    # every other refusal counter in this task is reported under.
+                    if stats is not None:
+                        stats["polymarket_legs_declined"] = (
+                            stats.get("polymarket_legs_declined", 0) + 1
+                        )
+                        stats["polymarket_legs_declined_quoted"] = stats.get(
+                            "polymarket_legs_declined_quoted", 0
+                        ) + (1 if _venue_quotes_this_leg(market) else 0)
+                    continue
+                item = {
+                    "external_id": market.condition_id,
+                    "probability": prob,
+                    "yes_bid": market.best_bid,
+                    "yes_ask": market.best_ask,
+                    "last_price": market.last_trade_price,
                 }
-                for cid in refused_books if cid not in priced_ids
+
+                # THE NO LEG. A decomposed binary stores two rows and the card is
+                # only presented as live when BOTH are fresh, so refreshing Yes alone
+                # leaves the prop exactly as dark as before — the write lands and the
+                # user still sees nothing.
+                #
+                # It is the complement of the Yes price we ACCEPTED, never
+                # ``outcome_prices[1]``, and the difference is not academic. Measured
+                # against live Gamma 2026-08-27 on the four curated US Open prop
+                # events: 92 priced markets, ``outcome_prices`` summed to exactly 1
+                # in every single one — so whenever Yes came from ``outcome_prices``
+                # the two rules agree exactly. They diverge only when Yes did NOT:
+                # ``alcaraz-semifinals`` quoted ``[0.32, 0.68]`` over an untradeable
+                # 0.11/0.53 book, so 0.32 was refused as a fabricated midpoint
+                # (#1578) and Yes resolved to the 0.53 last trade. Writing 0.68
+                # beside it would print a card whose two sides sum to 1.21 — and 0.68
+                # is the complement of the very number we just refused.
+                #
+                # ``1 - accepted`` is coherent with what we publish by construction,
+                # which is the same reasoning ``complementary_book`` applies to the
+                # book: one binary CLOB addressed from the other token, an identity
+                # rather than an estimate.
+                no_bid, no_ask, no_last = complementary_book(
+                    market.best_bid, market.best_ask, market.last_trade_price
+                )
+                item["no"] = {
+                    "probability": 1.0 - prob,
+                    "yes_bid": no_bid,
+                    "yes_ask": no_ask,
+                    "last_price": no_last,
+                }
+
+                priced.append(item)
+            if not priced:
+                # #1826: a field nobody quotes retires nothing (see the #4000 note
+                # below) — except the legs the venue CLOSED. `closed: true` on a leg
+                # is the venue speaking about that leg in this pass's payload, so it
+                # cannot be the dark-venue reading the priced-sibling gate exists to
+                # rule out. /futures/63490287 (World Series Exact Matchup): 16 legs
+                # Gamma closed and resolved No at 07:03Z kept printing 9.5% — the
+                # midpoint of a no-bid 0.19 ask from before they closed — because
+                # the 21 open legs are empty books, so nothing priced, and the hourly
+                # poll's newest-first window had already stopped reaching the event.
+                closed = _venue_closed_unpriced_legs(event)
+                if closed:
+                    unpriced_out[str(event.id)] = closed
+                # 198-B: the venue is quoting this field (a real bid or a trade on
+                # an open leg) and we refused every leg. `_venue_quotes_this_leg` is
+                # the reporting fact the declined counter above already uses, not a
+                # pricing rule; this only decides featuring. It covers single-market
+                # events, which `_refused_leg_books` does not.
+                if book_refused_out is not None and any(
+                    not m.closed and _venue_quotes_this_leg(m) for m in event.markets
+                ):
+                    book_refused_out.add(str(event.id))
+                continue
+            if field_is_incoherent(
+                (p["probability"] for p in priced),
+                mutually_exclusive=bool(event.neg_risk),
+            ):
+                logger.warning(
+                    "futures_price_refresh: polymarket event %s — incoherent negRisk "
+                    "field, refusing capture (#1527)",
+                    event.id,
+                )
+                continue
+            out[str(event.id)] = priced
+            # #4000: keyed to an event we DID price, on purpose. One live quote is
+            # the venue answering for this event, which makes "no quote on this leg"
+            # a statement about the leg rather than about the venue — the one
+            # distinction a by-id refresh cannot otherwise make, since a dark venue
+            # and a dead leg arrive down the same wire. A field nobody quotes at all
+            # never reaches this line (`if not priced: continue` above) and so
+            # retires nothing, which is stricter than the discovery poll's placement
+            # and deliberately so.
+            unpriced_out[str(event.id)] = _unpriced_leg_external_ids(event)
+            refused_books = _refused_leg_books(event)
+            if not event.neg_risk and len(event.markets) > 1:
+                # #12658: the parent and child now refuse the same unsupported
+                # quote. Keep the refusal in this event's condition set so a parent
+                # reached only as a twin still gets #10298's guarded withdrawal.
+                # This runs only after a healthy sibling priced and the whole-field
+                # guard passed. No synthetic price or observation accompanies it.
+                priced_ids = {item["external_id"] for item in priced}
+                for item in priced:
+                    if item["external_id"] in refused_books:
+                        item["parent_book_refused"] = True
+                priced.extend(
+                    {
+                        "external_id": cid,
+                        "probability": None,
+                        "parent_book_refused": True,
+                    }
+                    for cid in refused_books if cid not in priced_ids
+                )
+            if refuted_out is not None:
+                refuted_out[str(event.id)] = refused_books
+        except Exception as exc:
+            raw_eid = raw.get("id") if isinstance(raw, Mapping) else None
+            logger.warning(
+                "futures_price_refresh: polymarket event %s parse/price raised (gotcha #42): %s",
+                raw_eid,
+                exc,
             )
-        if refuted_out is not None:
-            refuted_out[str(event.id)] = refused_books
+            if stats is not None:
+                stats["errors"].append(f"polymarket event {raw_eid}: {exc}")
     return out, unpriced_out
 
 
@@ -3639,6 +3875,8 @@ async def _refresh_stale_futures_prices(
     in_play_refresh_minutes: int = IN_PLAY_REFRESH_MINUTES,
     threshold_label_per_run: int = THRESHOLD_LABEL_PER_RUN,
     category_page_refresh_minutes: int = CATEGORY_PAGE_REFRESH_MINUTES,
+    game_market_refresh_minutes: int = GAME_MARKET_REFRESH_MINUTES,
+    game_market_limit: int = GAME_MARKET_LIMIT,
 ) -> dict:
     """Refresh prices for stale high-value open futures markets. See module docstring."""
     from app.tasks.base import get_task_session
@@ -3872,6 +4110,20 @@ async def _refresh_stale_futures_prices(
         "category_page_candidates": 0,
         "category_page_attempted": 0,
         "category_page_priced": 0,
+        # Call 393 (#15843): dedicated arm for today..+2 Daily & active Rodeo.
+        "game_market_known": 0,
+        "game_market_daily_known": 0,
+        "game_market_rodeo_known": 0,
+        "game_market_pool": 0,
+        "game_market_pool_capped": False,
+        "game_market_overflow": 0,
+        "game_market_candidates": 0,
+        "game_market_attempted": 0,
+        "game_market_priced": 0,
+        "game_market_not_served": 0,
+        "game_market_not_served_ids": [],
+        "game_market_errors": 0,
+        "game_market_stale_over_12h": 0,
         # #9543 / CERT-3817: the threshold-label arm. `pool` is every live
         # one-`Yes` Kalshi row with no label (capped at the scan ceiling, and
         # `pool_capped` says when that bound bit); `candidates` is the slice this
@@ -3971,6 +4223,22 @@ async def _refresh_stale_futures_prices(
             market_ids=category.ids,
             stale_minutes=category_page_refresh_minutes,
         )
+        if game_market_limit > 0:
+            game_market_ids, daily_known, rodeo_known = await _collect_game_market_ids(
+                session, stats=stats
+            )
+            stats["game_market_known"] = len(game_market_ids)
+            stats["game_market_daily_known"] = daily_known
+            stats["game_market_rodeo_known"] = rodeo_known
+            game_market_raw = await _scan_game_market_candidates(
+                session,
+                market_ids=game_market_ids,
+                stale_minutes=game_market_refresh_minutes,
+            )
+        else:
+            game_market_ids = []
+            game_market_raw = []
+        all_game_market_id_set = set(game_market_ids)
         # #1845: the class scan is the one statement here that can run into the
         # 60s bound (the pool CTEs over every open market), and its failure used
         # to throw the run AFTER the identity arms had already selected their
@@ -4033,6 +4301,36 @@ async def _refresh_stale_futures_prices(
             m for m in category_page_scan if m["id"] not in priority_ids
         ]
         priority_ids |= {m["id"] for m in category_page_scan}
+        # Call 393 (#15843): Daily (today..+2) and active Rodeo game markets rank
+        # after the page-one / category / curated identity arms, keep priority
+        # attribution so class budgets cannot truncate them, and carry their own
+        # bounded cap (GAME_MARKET_LIMIT) stalest-first.
+        game_market_pool = [m for m in game_market_raw if m["id"] not in priority_ids]
+        stats["game_market_pool"] = len(game_market_pool)
+        if game_market_pool:
+            game_skips = _load_attempt_skips([m["id"] for m in game_market_pool])
+            game_unskipped = [m for m in game_market_pool if m["id"] not in game_skips]
+        else:
+            game_unskipped = []
+        max_game_markets = max(0, game_market_limit)
+        if len(game_unskipped) > max_game_markets:
+            overflow = len(game_unskipped) - max_game_markets
+            stats["game_market_pool_capped"] = True
+            stats["game_market_overflow"] = overflow
+            logger.warning(
+                "futures_price_refresh: game_market arm exceeded bound %d "
+                "(%d stale game markets; taking stalest %d, deferring %d)",
+                max_game_markets,
+                len(game_unskipped),
+                max_game_markets,
+                overflow,
+            )
+            game_market_scan = game_unskipped[:max_game_markets]
+        else:
+            stats["game_market_pool_capped"] = False
+            stats["game_market_overflow"] = 0
+            game_market_scan = game_unskipped
+        priority_ids |= {m["id"] for m in game_market_scan}
         # #9543 / CERT-3817: the threshold-label arm ranks LAST among the
         # identity arms, and it also yields to a stale class row — that row is
         # fetched by the class pass, which writes the label off the same read,
@@ -4078,6 +4376,7 @@ async def _refresh_stale_futures_prices(
             + in_play_scan
             + series_card_scan
             + category_page_scan
+            + game_market_scan
             + threshold_label_scan
             + [m for m in class_scan if m["id"] not in priority_ids]
         )
@@ -4091,6 +4390,7 @@ async def _refresh_stale_futures_prices(
             1 for m in series_card_scan if re.match(TITLE_TICKER_RE, m["external_id"] or "")
         )
         stats["category_page_candidates"] = len(category_page_scan)
+        stats["game_market_candidates"] = len(game_market_scan)
         stats["threshold_label_candidates"] = len(threshold_label_scan)
 
         skip_ids = _load_attempt_skips([m["id"] for m in scan])
@@ -4159,13 +4459,43 @@ async def _refresh_stale_futures_prices(
                 stats["remaining_stale_skipped_zero_budget"] = True
             else:
                 stats["remaining_stale"] = len(scan)
+            if game_market_limit > 0:
+                try:
+                    stats["game_market_stale_over_12h"] = (
+                        await _count_game_markets_stale_over(
+                            session, market_ids=game_market_ids
+                        )
+                    )
+                except Exception as exc:
+                    await session.rollback()
+                    stats["game_market_stale_over_12h"] = None
+                    stats["errors"].append(f"game_market stale census: {exc}")
             return stats
 
         attempted_ids: list[int] = []
         priority_attempted_ids: list[int] = []
+        game_market_attempted_ids: list[int] = []
+        game_market_succeeded_ids: set[int] = set()
         # #9543: the label arm's attempts take the arm's own 20h marker, never
         # the 45-minute identity one — see `_mark_label_attempted`.
         label_attempted_ids: list[int] = []
+        game_not_served_ids: set[int] = set()
+
+        def _note_game_not_served(market: dict) -> None:
+            mid = market["id"]
+            if mid not in all_game_market_id_set or mid in game_not_served_ids:
+                return
+            game_not_served_ids.add(mid)
+            logger.warning(
+                "futures_price_refresh: game market %s (%s, %s) no longer served by venue (Call 393)",
+                mid,
+                market["source"],
+                market["external_id"],
+            )
+
+        def _note_game_error(market: dict) -> None:
+            if market["id"] in all_game_market_id_set:
+                stats["game_market_errors"] += 1
 
         def _note_attempt(market: dict) -> None:
             stats["markets_attempted"] += 1
@@ -4179,7 +4509,10 @@ async def _refresh_stale_futures_prices(
                 stats["series_card_attempted"] += 1
             if market["arm"] == _ARM_CATEGORY_PAGE:
                 stats["category_page_attempted"] += 1
-            if market["arm"] == _ARM_THRESHOLD_LABEL:
+            if market["arm"] == _ARM_GAME_MARKET:
+                stats["game_market_attempted"] += 1
+                game_market_attempted_ids.append(market["id"])
+            elif market["arm"] == _ARM_THRESHOLD_LABEL:
                 stats["threshold_label_attempted"] += 1
                 label_attempted_ids.append(market["id"])
             elif market["priority"]:
@@ -4211,6 +4544,7 @@ async def _refresh_stale_futures_prices(
                         # into a 422 loop against `/events?id=0x…`.
                         _note_attempt(market)
                         stats["no_event_id"] = stats.get("no_event_id", 0) + 1
+                        _note_game_not_served(market)
                         continue
                     by_event.setdefault(str(event_id), []).append(market)
 
@@ -4234,6 +4568,7 @@ async def _refresh_stale_futures_prices(
                     chunk = ids[i : i + POLYMARKET_ID_BATCH]
                     refuted_by_event: dict = {}
                     book_refused_events: set = set()
+                    errored_eids: set[str] = set()
                     try:
                         priced_by_event, unpriced_by_event = (
                             await _fetch_polymarket_prices(
@@ -4244,26 +4579,59 @@ async def _refresh_stale_futures_prices(
                                 book_refused_out=book_refused_events,
                             )
                         )
-                    except Exception as exc:  # one bad batch must not wipe the run
-                        stats["errors"].append(f"polymarket batch {i}: {exc}")
-                        continue
+                    except Exception as exc:  # one bad batch must not wipe healthy siblings (gotcha #42)
+                        if len(chunk) <= 1:
+                            stats["errors"].append(f"polymarket batch {i}: {exc}")
+                            errored_eids.update(chunk)
+                            priced_by_event = {}
+                            unpriced_by_event = {}
+                        else:
+                            priced_by_event = {}
+                            unpriced_by_event = {}
+                            for single_eid in chunk:
+                                single_refuted: dict = {}
+                                single_book_refused: set = set()
+                                try:
+                                    p_one, u_one = await _fetch_polymarket_prices(
+                                        poly_service,
+                                        [single_eid],
+                                        stats,
+                                        refuted_out=single_refuted,
+                                        book_refused_out=single_book_refused,
+                                    )
+                                except Exception as single_exc:
+                                    stats["errors"].append(
+                                        f"polymarket event {single_eid}: {single_exc}"
+                                    )
+                                    errored_eids.add(single_eid)
+                                    continue
+                                priced_by_event.update(p_one)
+                                unpriced_by_event.update(u_one)
+                                refuted_by_event.update(single_refuted)
+                                book_refused_events.update(single_book_refused)
                     for event_id in chunk:
                         priced = priced_by_event.get(event_id)
                         for market in by_event[event_id]:
                             _note_attempt(market)
+                            if event_id in errored_eids:
+                                _note_game_error(market)
+                                continue
                             if priced is VENUE_SETTLED:
                                 stats["venue_settled"] += 1
+                                _note_game_not_served(market)
                                 try:
                                     await _stamp_venue_settled(session, market["id"])
                                     await session.commit()
                                 except Exception as exc:
                                     await session.rollback()
+                                    _note_game_error(market)
                                     stats["errors"].append(
                                         f"polymarket stamp {market['external_id']}: {exc}"
                                     )
                                 continue
                             if priced is None:
                                 stats["not_found"] += 1
+                                _note_game_not_served(market)
                                 if event_id in book_refused_events:
                                     await _note_book_refused(
                                         session, market, stats, refusal_run_started
@@ -4286,6 +4654,7 @@ async def _refresh_stale_futures_prices(
                                     await session.commit()
                                 except Exception as exc:
                                     await session.rollback()
+                                    _note_game_error(market)
                                     stats["errors"].append(
                                         f"polymarket closed legs {market['external_id']}: {exc}"
                                     )
@@ -4339,6 +4708,7 @@ async def _refresh_stale_futures_prices(
                                 await session.commit()
                             except Exception as exc:
                                 await session.rollback()
+                                _note_game_error(market)
                                 stats["errors"].append(
                                     f"polymarket {market['external_id']}: {exc}"
                                 )
@@ -4382,19 +4752,26 @@ async def _refresh_stale_futures_prices(
                                     stats["in_play_priced"] += 1
                                 if market["arm"] == _ARM_CATEGORY_PAGE:
                                     stats["category_page_priced"] += 1
+                                if market["arm"] == _ARM_GAME_MARKET:
+                                    stats["game_market_priced"] += 1
+                                    game_market_succeeded_ids.add(market["id"])
                                 await _clear_if_stamped(session, market, stats)
                                 if market["id"] in book_refused_stamped:
                                     await _clear_book_refused(session, market, stats)
                             else:
                                 stats["unpriceable"] += 1
                         if isinstance(priced, list):
-                            await _write_condition_twins(
-                                session,
-                                priced,
-                                [m["id"] for m in by_event[event_id]],
-                                stats,
-                                refuted_books=refuted_by_event.get(event_id) or {},
-                            )
+                            try:
+                                await _write_condition_twins(
+                                    session,
+                                    priced,
+                                    [m["id"] for m in by_event[event_id]],
+                                    stats,
+                                    refuted_books=refuted_by_event.get(event_id) or {},
+                                )
+                            except Exception as exc:
+                                await session.rollback()
+                                stats["errors"].append(f"polymarket twins {event_id}: {exc}")
                     await asyncio.sleep(0.3)
             finally:
                 await poly_service.close()
@@ -4452,10 +4829,12 @@ async def _refresh_stale_futures_prices(
                         labels=labels,
                     )
                 except Exception as exc:
+                    _note_game_error(market)
                     stats["errors"].append(f"kalshi {market['external_id']}: {exc}")
                     continue
                 if priced is VENUE_SETTLED:
                     stats["venue_settled"] += 1
+                    _note_game_not_served(market)
                     try:
                         await _stamp_venue_settled(session, market["id"])
                         # #5771's second half — see
@@ -4520,6 +4899,7 @@ async def _refresh_stale_futures_prices(
                     continue
                 if priced is None:
                     stats["not_found"] += 1
+                    _note_game_not_served(market)
                     continue
                 try:
                     written = await _write_prices(
@@ -4546,6 +4926,7 @@ async def _refresh_stale_futures_prices(
                     await session.commit()
                 except Exception as exc:
                     await session.rollback()
+                    _note_game_error(market)
                     stats["errors"].append(f"kalshi {market['external_id']}: {exc}")
                     continue
                 if _reranked:
@@ -4568,6 +4949,9 @@ async def _refresh_stale_futures_prices(
                         stats["series_card_priced"] += 1
                     if market["arm"] == _ARM_CATEGORY_PAGE:
                         stats["category_page_priced"] += 1
+                    if market["arm"] == _ARM_GAME_MARKET:
+                        stats["game_market_priced"] += 1
+                        game_market_succeeded_ids.add(market["id"])
                     await _clear_if_stamped(session, market, stats)
                 else:
                     stats["unpriceable"] += 1
@@ -4681,7 +5065,38 @@ async def _refresh_stale_futures_prices(
             )
             * 60,
         )
+        if game_market_attempted_ids:
+            game_market_ok_ids = [
+                mid for mid in game_market_attempted_ids if mid in game_market_succeeded_ids
+            ]
+            game_market_retry_ids = [
+                mid for mid in game_market_attempted_ids if mid not in game_market_succeeded_ids
+            ]
+            if game_market_ok_ids:
+                _mark_attempted(
+                    game_market_ok_ids,
+                    ttl_seconds=max(1, game_market_refresh_minutes) * 60,
+                )
+            if game_market_retry_ids:
+                _mark_attempted(
+                    game_market_retry_ids,
+                    ttl_seconds=max(1, GAME_MARKET_RETRY_MINUTES) * 60,
+                )
         _mark_label_attempted(label_attempted_ids)
+
+        stats["game_market_not_served_ids"] = sorted(game_not_served_ids)
+        stats["game_market_not_served"] = len(game_not_served_ids)
+        if game_market_limit > 0:
+            try:
+                stats["game_market_stale_over_12h"] = (
+                    await _count_game_markets_stale_over(
+                        session, market_ids=game_market_ids
+                    )
+                )
+            except Exception as exc:
+                await session.rollback()
+                stats["game_market_stale_over_12h"] = None
+                stats["errors"].append(f"game_market stale census: {exc}")
 
         # Measure what is LEFT, so the run reports the invariant's state and not
         # just its own throughput. This is the number the guard reads, so it
@@ -4745,5 +5160,9 @@ def _terminal(stats: dict) -> str:
     # its old meaning. The states that DO permit green are enumerated in
     # `feed_served_markets.SERVED_GREEN_STATES`, not re-listed here.
     if not stats.get("served_signal_ok", True):
+        return "partial"
+    if (stats.get("game_market_candidates") or 0) > 0 and (
+        stats.get("game_market_priced") or 0
+    ) == 0:
         return "partial"
     return "complete"

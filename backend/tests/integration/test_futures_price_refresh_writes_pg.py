@@ -3504,3 +3504,402 @@ async def test_mixed_field_keeps_settlement_and_capture_boundaries_12633(
         poll_db, market_ids=[mid], stale_minutes=45,
     )
     assert (mid in {row["id"] for row in selected}) is due
+
+
+# --- Call 393 (#15843): game markets 6h arm on real Postgres -------------------
+
+
+@pytest.fixture
+async def game_markets_pg_db(monkeypatch):
+    from contextlib import asynccontextmanager
+
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    import app.models.models  # noqa: F401
+    from app.services.database import Base
+
+    wanted = {
+        "sports",
+        "events",
+        "futures_markets",
+        "futures_outcomes",
+        "futures_odds_snapshots",
+        "guess_daily_editions",
+        "guess_rodeo_cards",
+    }
+    tables, frontier = set(), set(wanted)
+    while frontier:
+        name = frontier.pop()
+        tables.add(name)
+        for fk in Base.metadata.tables[name].foreign_keys:
+            if fk.column.table.name not in tables:
+                frontier.add(fk.column.table.name)
+    subset = [t for t in Base.metadata.sorted_tables if t.name in tables]
+
+    engine = create_async_engine(DB_URL)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.drop_all)
+        await conn.run_sync(lambda c: Base.metadata.create_all(c, tables=subset))
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+
+    @asynccontextmanager
+    async def task_session(**_kw):
+        async with maker() as extra:
+            yield extra
+
+    from app.tasks import base as tasks_base
+
+    monkeypatch.setattr(tasks_base, "get_task_session", task_session)
+    async with maker() as session:
+        yield session
+    await engine.dispose()
+
+
+async def _seed_tierless_market_pg(
+    session,
+    *,
+    external_id: str,
+    outcome_ext_id: str,
+    age_hours: float,
+    source: str = "kalshi",
+) -> tuple[int, int]:
+    from app.models.models import FuturesMarket, FuturesOddsSnapshot, FuturesOutcome
+
+    now = datetime.now(timezone.utc)
+    stale_ts = now - timedelta(hours=age_hours)
+    market = FuturesMarket(
+        source=source,
+        external_id=external_id,
+        name=f"Call 393 {external_id}",
+        category="championship",
+        status="open",
+        market_tier=None,
+        volume=None,
+        liquidity=None,
+        resolution_date=now + timedelta(days=30),
+    )
+    session.add(market)
+    await session.flush()
+
+    outcome = FuturesOutcome(
+        market_id=market.id,
+        name="Yes",
+        external_id=outcome_ext_id,
+        current_probability=0.45,
+        last_updated=stale_ts,
+        is_winner=False,
+    )
+    session.add(outcome)
+    await session.flush()
+
+    session.add(
+        FuturesOddsSnapshot(
+            outcome_id=outcome.id,
+            bookmaker=source,
+            probability=0.45,
+            captured_at=stale_ts,
+        )
+    )
+    await session.commit()
+    return market.id, outcome.id
+
+
+async def test_call393_tomorrow_tierless_market_refreshed_and_non_game_left_alone_pg(
+    game_markets_pg_db, monkeypatch
+):
+    from sqlalchemy import select
+    from app.models.models import FuturesOddsSnapshot, GuessDailyEdition
+    from app.tasks import futures_price_refresh as fpr
+    from app.utils import guess_daily
+    from app.utils.feed_served_markets import ServedSignal
+
+    now = datetime.now(timezone.utc)
+    today_pt = now.astimezone(fpr._PT_TZ).date()
+    tomorrow_pt = today_pt + timedelta(days=1)
+
+    game_mid, game_oid = await _seed_tierless_market_pg(
+        game_markets_pg_db,
+        external_id="KXGMTOM-1",
+        outcome_ext_id="KXGMTOM-1-YES",
+        age_hours=13.0,
+    )
+    non_game_mid, non_game_oid = await _seed_tierless_market_pg(
+        game_markets_pg_db,
+        external_id="KXNOGM-2",
+        outcome_ext_id="KXNOGM-2-YES",
+        age_hours=13.0,
+    )
+
+    game_markets_pg_db.add(
+        GuessDailyEdition(
+            day_pt=tomorrow_pt,
+            edition_code="393TMP",
+            frozen_at=now,
+            pack_json={
+                "status": "draft",
+                "day_pt": tomorrow_pt.isoformat(),
+                "draft_day_entry": {
+                    "step_cards": {"easy": [{"id": "e1", "source": {"market_id": game_mid}}]},
+                    "spares": {},
+                },
+            },
+            source_snapshot=[],
+        )
+    )
+    await game_markets_pg_db.commit()
+
+    monkeypatch.setattr(guess_daily, "load_daily_schedule", lambda path=None: {"days": {}})
+    monkeypatch.setattr("app.utils.tournament_register.registered_market_ids", lambda: set())
+    monkeypatch.setattr(
+        "app.utils.feed_served_markets.served_signal",
+        lambda: ServedSignal(state="empty", ids=[]),
+    )
+    monkeypatch.setattr(fpr, "_load_attempt_skips", lambda ids: set())
+    monkeypatch.setattr(fpr, "_mark_attempted", lambda ids, ttl_seconds: None)
+    monkeypatch.setenv("KALSHI_API_KEY", "test-key")
+    import app.services.kalshi_api as kapi
+
+    monkeypatch.setattr(kapi, "KalshiAPIService", lambda: object())
+
+    async def _fake_kalshi(service, external_id, *, windows=None, labels=None):
+        if external_id == "KXGMTOM-1":
+            return [
+                {
+                    "external_id": "KXGMTOM-1-YES",
+                    "probability": 0.52,
+                    "yes_bid": 0.51,
+                    "yes_ask": 0.53,
+                    "last_price": 0.52,
+                    "volume": 25.0,
+                }
+            ]
+        raise AssertionError(f"non-game market unexpectedly fetched: {external_id}")
+
+    monkeypatch.setattr(fpr, "_fetch_kalshi_prices", _fake_kalshi)
+    async def _no_frozen(*_a, **_kw):
+        return {}
+    monkeypatch.setattr(fpr, "_scan_kalshi_frozen_certain", _no_frozen)
+
+    stats = await fpr._refresh_stale_futures_prices(
+        kalshi_budget=0,
+        polymarket_budget=0,
+        threshold_label_per_run=0,
+    )
+    assert stats["game_market_known"] == 1
+    assert stats["game_market_candidates"] == 1
+    assert stats["game_market_priced"] == 1
+    assert stats["game_market_stale_over_12h"] == 0
+    assert stats["terminal"] == "complete"
+
+    game_snaps = (
+        await game_markets_pg_db.scalars(
+            select(FuturesOddsSnapshot).where(FuturesOddsSnapshot.outcome_id == game_oid)
+        )
+    ).all()
+    non_game_snaps = (
+        await game_markets_pg_db.scalars(
+            select(FuturesOddsSnapshot).where(FuturesOddsSnapshot.outcome_id == non_game_oid)
+        )
+    ).all()
+    assert len(game_snaps) == 2
+    assert len(non_game_snaps) == 1
+
+
+async def test_call393_rodeo_stalest_first_bound_and_error_isolation_pg(
+    game_markets_pg_db, monkeypatch
+):
+    from app.models.models import GuessRodeoCard
+    from app.tasks import futures_price_refresh as fpr
+    from app.utils import guess_daily
+    from app.utils.feed_served_markets import ServedSignal
+
+    ages = [("KXRD-20", 20.0), ("KXRD-15", 15.0), ("KXRD-08", 8.0), ("KXRD-01", 1.0)]
+    mids: dict[str, int] = {}
+    for ext, age in ages:
+        mid, oid = await _seed_tierless_market_pg(
+            game_markets_pg_db,
+            external_id=ext,
+            outcome_ext_id=f"{ext}-YES",
+            age_hours=age,
+        )
+        mids[ext] = mid
+        game_markets_pg_db.add(
+            GuessRodeoCard(
+                market_id=mid,
+                outcome_id=oid,
+                card_kind="single_outcome",
+                formula={},
+                prompt=f"Will {ext} happen?",
+                topic="Sports",
+                tags={},
+                active=True,
+            )
+        )
+    await game_markets_pg_db.commit()
+
+    monkeypatch.setattr(guess_daily, "load_daily_schedule", lambda path=None: {"days": {}})
+    monkeypatch.setattr("app.utils.tournament_register.registered_market_ids", lambda: set())
+    monkeypatch.setattr(
+        "app.utils.feed_served_markets.served_signal",
+        lambda: ServedSignal(state="empty", ids=[]),
+    )
+    monkeypatch.setattr(fpr, "_load_attempt_skips", lambda ids: set())
+    monkeypatch.setattr(fpr, "_mark_attempted", lambda ids, ttl_seconds: None)
+    monkeypatch.setenv("KALSHI_API_KEY", "test-key")
+    import app.services.kalshi_api as kapi
+
+    monkeypatch.setattr(kapi, "KalshiAPIService", lambda: object())
+
+    fetched: list[str] = []
+
+    async def _fake_kalshi(service, external_id, *, windows=None, labels=None):
+        fetched.append(external_id)
+        if external_id == "KXRD-20":
+            raise RuntimeError("transient venue error")
+        return [
+            {
+                "external_id": f"{external_id}-YES",
+                "probability": 0.41,
+                "yes_bid": 0.40,
+                "yes_ask": 0.42,
+                "last_price": 0.41,
+                "volume": 10.0,
+            }
+        ]
+
+    monkeypatch.setattr(fpr, "_fetch_kalshi_prices", _fake_kalshi)
+    async def _no_frozen(*_a, **_kw):
+        return {}
+    monkeypatch.setattr(fpr, "_scan_kalshi_frozen_certain", _no_frozen)
+
+    stats = await fpr._refresh_stale_futures_prices(
+        kalshi_budget=0,
+        polymarket_budget=0,
+        threshold_label_per_run=0,
+        game_market_limit=2,
+    )
+    # Only the 2 stalest (20h, 15h) were selected; 1h was fresh and 8h was deferred.
+    assert fetched == ["KXRD-20", "KXRD-15"]
+    assert stats["game_market_pool"] == 3
+    assert stats["game_market_pool_capped"] is True
+    assert stats["game_market_overflow"] == 1
+    assert stats["game_market_errors"] == 1
+    assert stats["game_market_priced"] == 1  # KXRD-15 succeeded even though KXRD-20 raised
+    assert stats["game_market_stale_over_12h"] == 1  # only raising KXRD-20 remains >12h
+    assert stats["terminal"] == "partial"
+
+
+async def test_call393_census_and_pool_exclude_snapshotless_fresh_winner_only_and_other_sources_pg(
+    game_markets_pg_db,
+):
+    from app.models.models import FuturesMarket, FuturesOutcome, GuessRodeoCard
+    from app.tasks import futures_price_refresh as fpr
+
+    now = datetime.now(timezone.utc)
+
+    async def _seed_no_snapshot(
+        *,
+        source: str,
+        external_id: str,
+        outcomes: list[tuple[str, float, timedelta, bool]],
+    ) -> int:
+        market = FuturesMarket(
+            source=source,
+            external_id=external_id,
+            name=f"Call 393 {external_id}",
+            category="championship",
+            status="open",
+            market_tier=None,
+            volume=None,
+            liquidity=None,
+            resolution_date=now + timedelta(days=30),
+        )
+        game_markets_pg_db.add(market)
+        await game_markets_pg_db.flush()
+        first_oid = None
+        for idx, (label, prob, age, is_winner) in enumerate(outcomes):
+            row = FuturesOutcome(
+                market_id=market.id,
+                name=label,
+                external_id=f"{external_id}-{idx}",
+                current_probability=prob,
+                last_updated=now - age,
+                is_winner=is_winner,
+            )
+            game_markets_pg_db.add(row)
+            await game_markets_pg_db.flush()
+            if first_oid is None:
+                first_oid = row.id
+        game_markets_pg_db.add(
+            GuessRodeoCard(
+                market_id=market.id,
+                outcome_id=first_oid,
+                card_kind="single_outcome",
+                formula={},
+                prompt=f"Will {external_id} happen?",
+                topic="Sports",
+                tags={},
+                active=True,
+            )
+        )
+        return market.id
+
+    # (a) Fresh non-winner outcome (30m ago) with NO snapshot rows -> NOT stale > 12h.
+    fresh_no_snap_mid = await _seed_no_snapshot(
+        source="kalshi",
+        external_id="KXFRESHNOSNAP-1",
+        outcomes=[("Yes", 0.55, timedelta(minutes=30), False)],
+    )
+    # (b) Winner-only outcomes on an open parent -> NOT in pool and NOT stale > 12h.
+    winner_only_mid = await _seed_no_snapshot(
+        source="kalshi",
+        external_id="KXWINNERONLY-2",
+        outcomes=[("Winner", 0.99, timedelta(hours=20), True)],
+    )
+    # (c) Unsupported source ('odds_api') -> NOT in pool and NOT stale > 12h.
+    odds_api_mid = await _seed_no_snapshot(
+        source="odds_api",
+        external_id="ODDSAPI-3",
+        outcomes=[("Yes", 0.50, timedelta(hours=20), False)],
+    )
+    # (d) Mixed: winner 10m ago + non-winner priced leg 13h ago -> counts as stale > 12h.
+    stale_non_winner_mid = await _seed_no_snapshot(
+        source="kalshi",
+        external_id="KXMIZEDSTALE-4",
+        outcomes=[
+            ("Settled Winner", 0.99, timedelta(minutes=10), True),
+            ("Live Contender", 0.45, timedelta(hours=13), False),
+        ],
+    )
+    # (e) Polymarket mixed ages: newest non-winner price 30m ago -> NOT stale > 12h.
+    poly_newest_fresh_mid = await _seed_no_snapshot(
+        source="polymarket",
+        external_id="0xpolyfresh",
+        outcomes=[
+            ("Old Leg", 0.25, timedelta(hours=15), False),
+            ("Fresh Leg", 0.65, timedelta(minutes=30), False),
+        ],
+    )
+    await game_markets_pg_db.commit()
+
+    all_ids = [
+        fresh_no_snap_mid,
+        winner_only_mid,
+        odds_api_mid,
+        stale_non_winner_mid,
+        poly_newest_fresh_mid,
+    ]
+    pool_rows = await fpr._scan_game_market_candidates(
+        game_markets_pg_db,
+        market_ids=all_ids,
+        stale_minutes=fpr.GAME_MARKET_REFRESH_MINUTES,
+    )
+    pool_ids = {r["id"] for r in pool_rows}
+    assert winner_only_mid not in pool_ids
+    assert odds_api_mid not in pool_ids
+    assert stale_non_winner_mid in pool_ids
+
+    stale_over_12h = await fpr._count_game_markets_stale_over(
+        game_markets_pg_db, market_ids=all_ids, stale_hours=12
+    )
+    assert stale_over_12h == 1
