@@ -6,8 +6,14 @@ Uses made-up film titles only.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
 from types import SimpleNamespace
 
+import pytest
+from sqlalchemy import select
+
+from app.models.models import GuessRodeoCard
+from app.utils import guess_rodeo_bank as bank_mod
 from app.utils.guess_daily import resolve_card_from_markets, versus_prompt_is_valid
 from app.utils.guess_daily_writer import _build_writer_messages, validate_written_card
 from app.utils.guess_review_score_cards import (
@@ -16,7 +22,12 @@ from app.utils.guess_review_score_cards import (
     parse_review_threshold_from_market,
     validate_review_score_card,
 )
-from app.utils.guess_rodeo_bank import _build_writer_prompt, _handed_inputs_for_market
+from app.utils.guess_rodeo_bank import (
+    _build_writer_prompt,
+    _handed_inputs_for_market,
+    refresh_guess_rodeo_cards_bank,
+)
+from tests.test_guess_rodeo_proposer_14919 import _make_session, _seed_market
 from app.utils.guess_rodeo_rules import (
     ground_rodeo_sub,
     statement_faults,
@@ -510,6 +521,105 @@ def test_form3_sequel_requires_verified_prior_score_and_matches_daily_and_rodeo(
     )
     assert "sequel_prior_score_unverified" in unfacted_reasons
 
+    # Reviewer Ask (#16011): sequel card's number must belong to the exact film named (numbers kept),
+    # and Rodeo's generic "The first film scored N" must not credit Part 2's score to Film 1.
+    trilogy_details = {
+        9307: _detail(
+            9307,
+            '"Velvet Tide 2" Rotten Tomatoes Tomatometer score Above 88',
+            [("Yes", 0.44), ("No", 0.56)],
+            review_score_facts=[
+                {
+                    "prior_title": "Velvet Tide",
+                    "prior_year": 2022,
+                    "prior_score": 88,
+                    "scale": "Rotten Tomatoes Tomatometer",
+                }
+            ],
+        ),
+        9308: _detail(
+            9308,
+            '"Velvet Tide 3" Rotten Tomatoes Tomatometer score Above 88',
+            [("Yes", 0.44), ("No", 0.56)],
+            review_score_facts=[
+                {
+                    "prior_title": "Velvet Tide",
+                    "prior_year": 2022,
+                    "prior_score": 75,
+                    "scale": "Rotten Tomatoes Tomatometer",
+                },
+                {
+                    "prior_title": "Velvet Tide 2",
+                    "prior_year": 2024,
+                    "prior_score": 88,
+                    "scale": "Rotten Tomatoes Tomatometer",
+                },
+            ],
+        ),
+    }
+    wrong_film_daily = {
+        **sequel_card,
+        "prompt": "Harbor Lantern scored 88. What are the chances Velvet Tide 2 scores higher?",
+        "short": "Velvet Tide 2 beats 88",
+        "context": "Velvet Tide (2022) scored 88 on Rotten Tomatoes Tomatometer.",
+        "source": {"market_id": 9307, "outcome_name": "Yes"},
+        "roastHigh": "{n} said {g}% for Velvet Tide 2 on Tomatometer.",
+        "roastLow": "{n} said {g}% on Velvet Tide 2 Tomatometer score.",
+    }
+    trilogy_part2_daily = {
+        **wrong_film_daily,
+        "prompt": "Velvet Tide scored 88. What are the chances Velvet Tide 3 scores higher?",
+        "short": "Velvet Tide 3 beats 88",
+        "context": "Velvet Tide 2 (2024) scored 88 on Rotten Tomatoes Tomatometer.",
+        "source": {"market_id": 9308, "outcome_name": "Yes"},
+    }
+    for bad_daily in (wrong_film_daily, trilogy_part2_daily):
+        assert validate_review_score_card(bad_daily, market_details=trilogy_details) == "sequel_prior_score_unverified"
+        bad_reasons: list[str] = []
+        assert not validate_written_card(
+            bad_daily,
+            expected_step="hard",
+            market_details=trilogy_details,
+            reference_time=REF_NOW,
+            day_seed="2025-01-16",
+            played_fps=set(),
+            reasons_out=bad_reasons,
+        )
+        assert "sequel_prior_score_unverified" in bad_reasons
+
+    # Generic Rodeo phrasing must reject wrong-film and trilogy part-2 attribution too,
+    # while named part 1 ("Velvet Tide scored 88...") on Velvet Tide 2 passes.
+    rodeo_wrong_film = {
+        **wrong_film_daily,
+        "prompt": "Harbor Lantern scored 88. What are the chances Velvet Tide 2 scores higher?",
+    }
+    rodeo_trilogy_generic = {
+        **trilogy_part2_daily,
+        "prompt": "The first film scored 88. What are the chances the sequel scores higher?",
+    }
+    assert validate_review_score_card(rodeo_wrong_film, market_details=trilogy_details) == "sequel_prior_score_unverified"
+    assert validate_review_score_card(rodeo_trilogy_generic, market_details=trilogy_details) == "sequel_prior_score_unverified"
+    assert (
+        validate_review_score_card(
+            {
+                **wrong_film_daily,
+                "prompt": "Velvet Tide scored 88. What are the chances Velvet Tide 2 scores higher?",
+            },
+            market_details=trilogy_details,
+        )
+        is None
+    )
+    assert (
+        validate_review_score_card(
+            {
+                **trilogy_part2_daily,
+                "prompt": "Velvet Tide 2 scored 88. What are the chances Velvet Tide 3 scores higher?",
+            },
+            market_details=trilogy_details,
+        )
+        is None
+    )
+
     # Wrong threshold rung (Above 70 instead of Above 78) must reject
     wrong_rung = {
         **sequel_card,
@@ -603,3 +713,97 @@ def test_pair_hints_and_writer_messages_surface_shared_review_score_candidates()
         candidates=cands,
     )
     assert "Which has the higher chance of beating 65?" in msgs[1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_rodeo_bank_sequel_rejects_wrong_film_and_trilogy_part2_16011(
+    monkeypatch, tmp_path
+):
+    db, db_sync = _make_session()
+    m1 = _seed_market(
+        db_sync,
+        market_id=9317,
+        name='"Velvet Tide 2" Rotten Tomatoes Tomatometer score Above 88',
+        description="Rotten Tomatoes Tomatometer score threshold market.",
+        topic="culture",
+        last_updated=REF_NOW,
+        resolution_date=REF_NOW.replace(month=12, day=31),
+    )
+    m1.market_metadata = {
+        **(m1.market_metadata or {}),
+        "review_score_facts": [
+            {
+                "prior_title": "Velvet Tide",
+                "prior_year": 2022,
+                "prior_score": 88,
+                "scale": "Rotten Tomatoes Tomatometer",
+            }
+        ],
+    }
+    m2 = _seed_market(
+        db_sync,
+        market_id=9318,
+        name='"Velvet Tide 3" Rotten Tomatoes Tomatometer score Above 88',
+        description="Rotten Tomatoes Tomatometer score threshold market.",
+        topic="culture",
+        last_updated=REF_NOW,
+        resolution_date=REF_NOW.replace(month=12, day=31),
+    )
+    m2.market_metadata = {
+        **(m2.market_metadata or {}),
+        "review_score_facts": [
+            {
+                "prior_title": "Velvet Tide",
+                "prior_year": 2022,
+                "prior_score": 75,
+                "scale": "Rotten Tomatoes Tomatometer",
+            },
+            {
+                "prior_title": "Velvet Tide 2",
+                "prior_year": 2024,
+                "prior_score": 88,
+                "scale": "Rotten Tomatoes Tomatometer",
+            },
+        ],
+    }
+    db_sync.commit()
+
+    def _fake_complete(_task, _client, *, messages, **_kw):
+        body = messages[0]["content"]
+        if "Velvet Tide 3" in body:
+            payload = {
+                "prompt": "The first film scored 88. What are the chances the sequel scores higher?",
+                "sub": "Velvet Tide 2 scored 88 on Rotten Tomatoes Tomatometer.",
+                "sub_sources": [{"sentence": 1, "input": "facts"}],
+            }
+        else:
+            payload = {
+                "prompt": "Harbor Lantern scored 88. What are the chances Velvet Tide 2 scores higher?",
+                "sub": "Velvet Tide scored 88 on Rotten Tomatoes Tomatometer.",
+                "sub_sources": [{"sentence": 1, "input": "facts"}],
+            }
+        return SimpleNamespace(
+            response=SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload)))]
+            )
+        )
+
+    monkeypatch.setattr(bank_mod, "load_owner_card_ratings_rows", lambda *_a, **_kw: {})
+    monkeypatch.setattr(bank_mod, "complete_chat_detailed", _fake_complete)
+
+    res = await refresh_guess_rodeo_cards_bank(
+        db,
+        client=object(),
+        now_utc=REF_NOW,
+        max_new_cards=4,
+        max_per_topic=50,
+        min_live_cards=1,
+        schedule_path=tmp_path / "missing_schedule.json",
+        owner_ratings_path=tmp_path / "missing_ratings.json",
+    )
+    assert res["cards_written_new"] == 0
+    rows = db_sync.execute(select(GuessRodeoCard).order_by(GuessRodeoCard.market_id)).scalars().all()
+    assert len(rows) == 2
+    for row in rows:
+        assert row.active is False
+        assert "sequel_prior_score_unverified" in (row.tags or {}).get("rejected_faults", [])

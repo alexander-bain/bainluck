@@ -61,9 +61,19 @@ _COMPARISON_LOW_LEADER_RE = re.compile(
     re.IGNORECASE,
 )
 _SEQUEL_PROMPT_RE = re.compile(
-    r"^[A-Za-z0-9\"'“”][^?.!]{3,90}?\bscored\s+(\d{1,3})(?:\s*(?:%|points?|on\s+[^?.!]{2,40}))?\.\s+"
-    r"What\s+are\s+the\s+chances\s+[^?.!]{2,65}?\bscores?\s+higher\?$",
+    r"^([A-Za-z0-9\"'“”][^?.!]{1,90}?)\s+scored\s+(\d{1,3})(?:\s*(?:%|points?|on\s+[^?.!]{2,40}))?\.\s+"
+    r"What\s+are\s+the\s+chances\s+([^?.!]{2,65}?)\s+scores?\s+higher\?$",
     re.IGNORECASE,
+)
+_SEQUEL_SUFFIX_RE = re.compile(
+    r"\s+(?:part\s+(?:\d+|ii|iii|iv|v|vi|vii|viii|ix|x)|(?:\d+|ii|iii|iv|v|vi|vii|viii|ix|x))\s*$",
+    re.IGNORECASE,
+)
+_GENERIC_FIRST_FILM_TITLES: frozenset[str] = frozenset(
+    {"the first film", "first film", "the original film", "original film"}
+)
+_GENERIC_SEQUEL_PHRASES: frozenset[str] = frozenset(
+    {"the sequel", "sequel", "the new film", "the follow up"}
 )
 
 _SCALE_MENTION_RE = re.compile(
@@ -181,18 +191,28 @@ def is_review_score_versus_prompt(prompt: str) -> bool:
     return bool(parsed and parsed.get("kind") == "versus")
 
 
-def parse_review_sequel_prompt(prompt: str) -> Optional[int]:
-    """Return integer prior film score when `prompt` uses the grounded sequel question form."""
+def parse_review_sequel_prompt_detail(prompt: str) -> Optional[dict[str, Any]]:
+    """Return prior title, sequel phrase, and prior score for a grounded sequel prompt."""
     cleaned = " ".join(str(prompt or "").split())
     if not cleaned:
         return None
     m = _SEQUEL_PROMPT_RE.fullmatch(cleaned)
     if not m:
         return None
-    n = int(m.group(1))
-    if 0 <= n <= 100:
-        return n
-    return None
+    n = int(m.group(2))
+    if not (0 <= n <= 100):
+        return None
+    return {
+        "prior_title": m.group(1).strip(),
+        "prior_score": n,
+        "sequel_phrase": m.group(3).strip(),
+    }
+
+
+def parse_review_sequel_prompt(prompt: str) -> Optional[int]:
+    """Return integer prior film score when `prompt` uses the grounded sequel question form."""
+    detail = parse_review_sequel_prompt_detail(prompt)
+    return int(detail["prior_score"]) if detail is not None else None
 
 
 def effective_above_threshold(comparator: str, boundary: int, target_score: int) -> bool:
@@ -235,6 +255,35 @@ _TITLE_STOP_WORDS = frozenset(
         "metascore", "audience", "score", "above", "below", "over", "under",
     }
 )
+
+
+def _normalize_film_title(text: str) -> str:
+    """Normalize a film title while preserving sequel numbers and roman numerals."""
+    s = str(text or "").strip().strip("\"'“”‘’")
+    return re.sub(r"[^a-z0-9]+", " ", s.casefold()).strip()
+
+
+def _strip_sequel_suffix(norm_title: str) -> tuple[str, Optional[str]]:
+    m = _SEQUEL_SUFFIX_RE.search(norm_title)
+    if not m:
+        return norm_title, None
+    return norm_title[: m.start()].strip(), m.group(0).strip()
+
+
+def _extract_market_film_title(market_name: str) -> str:
+    cleaned = " ".join(str(market_name or "").split())
+    q_m = re.search(r'"([^"]+)"|“([^”]+)”', cleaned)
+    if q_m:
+        return (q_m.group(1) or q_m.group(2) or "").strip()
+    cut_m = re.split(
+        r"\b(?:rotten\s+tomatoes|tomatometer|popcornmeter|metacritic|metascore|"
+        r"audience\s+score|critics?\s+score|score|above|over|below|under)\b|[><]",
+        cleaned,
+        maxsplit=1,
+        flags=re.IGNORECASE,
+    )
+    head = cut_m[0].strip() if cut_m else cleaned
+    return re.sub(r"\(\s*\d{4}\s*\)$", "", head).strip()
 
 
 def _title_content_tokens(text: str) -> set[str]:
@@ -375,31 +424,58 @@ def validate_review_score_card(
             return "review_context_missing"
         return None
 
-    prior_score = parse_review_sequel_prompt(prompt)
-    if prior_score is not None:
+    sequel_spec = parse_review_sequel_prompt_detail(prompt)
+    if sequel_spec is not None:
+        prior_score = int(sequel_spec["prior_score"])
+        named_prior_norm = _normalize_film_title(sequel_spec["prior_title"])
+        sequel_phrase_norm = _normalize_film_title(sequel_spec["sequel_phrase"])
         src = template.get("source")
         if not isinstance(src, Mapping) or src.get("market_id") is None:
             return "review_missing_market"
         mid = int(src["market_id"])
         oname = str(src.get("outcome_name") or "")
         detail = market_details.get(mid) or {}
-        parsed = parse_review_threshold_from_market(str(detail.get("name") or ""), oname)
+        market_name_raw = str(detail.get("name") or "")
+        parsed = parse_review_threshold_from_market(market_name_raw, oname)
         if parsed is None:
             return "sequel_threshold_mismatch"
         market_scale, comp, bound = parsed
         if not effective_exceeds_threshold(comp, bound, prior_score):
             return "sequel_threshold_mismatch"
 
-        market_name_tokens = _title_content_tokens(str(detail.get("name") or ""))
+        market_film_norm = _normalize_film_title(_extract_market_film_title(market_name_raw))
+        market_base_norm, _ = _strip_sequel_suffix(market_film_norm) if market_film_norm else ("", None)
+        if (
+            market_film_norm
+            and sequel_phrase_norm
+            and sequel_phrase_norm not in _GENERIC_SEQUEL_PHRASES
+            and sequel_phrase_norm != market_film_norm
+        ):
+            return "sequel_prior_score_unverified"
+
         matched_entry = None
+        is_generic_first = named_prior_norm in _GENERIC_FIRST_FILM_TITLES
         for entry in extract_review_score_fact_entries(detail):
             if entry["prior_score"] != prior_score:
                 continue
             if entry["scale_id"] != market_scale:
                 continue
-            title_tokens = _title_content_tokens(entry["prior_title"])
-            if title_tokens and not (title_tokens <= market_name_tokens):
+            entry_title_norm = _normalize_film_title(entry["prior_title"])
+            if not entry_title_norm:
                 continue
+            if is_generic_first:
+                # Generic Rodeo wording ("The first film scored N") applies only to the original
+                # franchise film itself, never to an intermediate sequel like Part 2 in a trilogy.
+                entry_base_norm, entry_seq_suffix = _strip_sequel_suffix(entry_title_norm)
+                if entry_seq_suffix is not None:
+                    continue
+                if market_base_norm and entry_base_norm != market_base_norm:
+                    continue
+            else:
+                if entry_title_norm != named_prior_norm:
+                    continue
+                if market_film_norm and entry_title_norm == market_film_norm:
+                    continue
             matched_entry = entry
             break
         if matched_entry is None:
