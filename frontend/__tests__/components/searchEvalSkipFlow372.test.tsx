@@ -299,7 +299,7 @@ describe("Call 372: /grade/search end-to-end skip-to-end with withheld items", (
           json: async () => ({
             total: 200,
             graded: 0,
-            pass_day_pt: "2026-12-16",
+            pass_day_pt: "2025-06-15",
             items: [
               {
                 item_key: "911",
