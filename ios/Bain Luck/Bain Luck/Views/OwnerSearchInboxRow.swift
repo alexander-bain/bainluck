@@ -40,6 +40,87 @@ struct LabelSetRow: View {
     }
 }
 
+// The mark and the primary action always use the same waiting row.
+@MainActor
+enum LabelInboxStart {
+    case batch(UnifiedBatchSummaryOption14562)
+    case searches
+    case discover(String)
+
+    var id: String {
+        switch self {
+        case .batch(let batch): batch.id
+        case .searches: "searches"
+        case .discover: "discover"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .batch(let batch): DailyLabelingView14562.formattedHeadingTitle(batch.title)
+        case .searches: "Searches"
+        case .discover(let title): title
+        }
+    }
+
+    func open(batch: (String) -> Void, searches: () -> Void, discover: () -> Void) {
+        switch self {
+        case .batch(let set): batch(set.batchId)
+        case .searches: searches()
+        case .discover: discover()
+        }
+    }
+}
+
+@MainActor
+struct LabelInboxOrder {
+    let batches: [UnifiedBatchSummaryOption14562]
+    let searchesLeft: Int?
+    let searchSlot: LabelInboxSlot?
+    let discoverSlot: LabelInboxSlot?
+
+    var waiting: [UnifiedBatchSummaryOption14562] {
+        batches.filter { $0.recordOnly != true && $0.remainingCount > 0 }
+    }
+    var finished: [UnifiedBatchSummaryOption14562] {
+        batches.filter { $0.recordOnly != true && $0.remainingCount == 0 }
+    }
+    var recordOnly: [UnifiedBatchSummaryOption14562] { batches.filter { $0.recordOnly == true } }
+
+    // A completed set moves immediately. Keep the relative order the server sent.
+    private var searchWaiting: Bool { (searchesLeft ?? 0) > 0 }
+
+    private func orderedIDs(_ sets: [UnifiedBatchSummaryOption14562], done: Bool) -> [String] {
+        var ids = sets.map(\.id)
+        if let slot = discoverSlot, slot.finished == done {
+            let index = sets.firstIndex { ($0.place ?? Int.max) > slot.place } ?? ids.count
+            ids.insert(slot.id, at: index)
+        }
+        return ids
+    }
+
+    var waitingIDs: [String] { orderedIDs(waiting, done: false) }
+    var finishedIDs: [String] { orderedIDs(finished, done: true) }
+
+    func precedesSearch(_ id: String) -> Bool {
+        let place = id == "discover" ? discoverSlot?.place : batches.first { $0.id == id }?.place
+        guard let place, let searchSlot else { return searchWaiting }
+        return place < searchSlot.place
+    }
+
+    var beforeSearch: [String] {
+        searchWaiting ? waitingIDs.filter(precedesSearch) : waitingIDs
+    }
+
+    var start: LabelInboxStart? {
+        guard batches.contains(where: { $0.startHere == true }) || searchSlot?.startHere == true ||
+                discoverSlot?.startHere == true else { return nil }
+        guard let id = beforeSearch.first else { return searchWaiting ? .searches : nil }
+        if id == "discover", let title = discoverSlot?.title { return .discover(title) }
+        return waiting.first { $0.id == id }.map { .batch($0) }
+    }
+}
+
 struct LabelInboxRows<SearchRow: View>: View {
     let batches: [UnifiedBatchSummaryOption14562]
     let selectedId: String?
@@ -52,48 +133,23 @@ struct LabelInboxRows<SearchRow: View>: View {
     let open: (String) -> Void
     @ViewBuilder let searches: () -> SearchRow
 
-    var waiting: [UnifiedBatchSummaryOption14562] {
-        batches.filter { $0.recordOnly != true && $0.remainingCount > 0 }
+    private var order: LabelInboxOrder {
+        LabelInboxOrder(batches: batches, searchesLeft: searchesLeft, searchSlot: searchSlot,
+                        discoverSlot: openDiscover == nil ? nil : discoverSlot)
     }
-    var finished: [UnifiedBatchSummaryOption14562] {
-        batches.filter { $0.recordOnly != true && $0.remainingCount == 0 }
-    }
-    var recordOnly: [UnifiedBatchSummaryOption14562] { batches.filter { $0.recordOnly == true } }
+    var waiting: [UnifiedBatchSummaryOption14562] { order.waiting }
+    var finished: [UnifiedBatchSummaryOption14562] { order.finished }
+    var recordOnly: [UnifiedBatchSummaryOption14562] { order.recordOnly }
+    var waitingIDs: [String] { order.waitingIDs }
+    var finishedIDs: [String] { order.finishedIDs }
+    var beforeSearch: [String] { order.beforeSearch }
+    var startId: String? { order.start?.id }
     var hasWaiting: Bool { !waitingIDs.isEmpty || searchWaiting }
     var showsEmptyMessage: Bool { countsReady && !hasWaiting }
     var onlyHeldSearches: Bool { searchesLeft == 0 && searchesHeld > 0 }
-
-    // A completed set moves immediately. Keep the relative order the server sent.
     private var searchWaiting: Bool { (searchesLeft ?? 0) > 0 }
     private var searchFinished: Bool { searchesLeft == 0 && !onlyHeldSearches }
-
-    private func orderedIDs(_ sets: [UnifiedBatchSummaryOption14562], done: Bool) -> [String] {
-        var ids = sets.map(\.id)
-        if openDiscover != nil, let slot = discoverSlot, slot.finished == done {
-            let index = sets.firstIndex { ($0.place ?? Int.max) > slot.place } ?? ids.count
-            ids.insert(slot.id, at: index)
-        }
-        return ids
-    }
-
-    var waitingIDs: [String] { orderedIDs(waiting, done: false) }
-    var finishedIDs: [String] { orderedIDs(finished, done: true) }
-
-    private func precedesSearch(_ id: String) -> Bool {
-        let place = id == "discover" ? discoverSlot?.place : batches.first { $0.id == id }?.place
-        guard let place, let searchSlot else { return searchWaiting }
-        return place < searchSlot.place
-    }
-
-    var beforeSearch: [String] {
-        searchWaiting ? waitingIDs.filter(precedesSearch) : waitingIDs
-    }
-
-    var startId: String? {
-        guard batches.contains(where: { $0.startHere == true }) || searchSlot?.startHere == true ||
-                discoverSlot?.startHere == true else { return nil }
-        return beforeSearch.first ?? (searchWaiting ? "searches" : nil)
-    }
+    private func precedesSearch(_ id: String) -> Bool { order.precedesSearch(id) }
 
     @ViewBuilder private func slotRow(_ id: String) -> some View {
         if id == "discover", let openDiscover, let title = discoverSlot?.title {
@@ -255,6 +311,7 @@ struct OwnerSearchInboxRow: View {
     let nextSet: String?
     let openNext: () -> Void
     @State private var trackedPresentation = false
+    @State private var continueAfterDismiss = false
 
     static func trackAppearance(owner: Bool, tracked: inout Bool) {
         guard owner, !tracked else { return }
@@ -277,7 +334,13 @@ struct OwnerSearchInboxRow: View {
                 Button("Reload searches") { Task { await review.load(owner: owner) } }
             }
         }
-        .sheet(isPresented: $presented, onDismiss: { trackedPresentation = false }) {
+        .sheet(isPresented: $presented, onDismiss: {
+            trackedPresentation = false
+            if continueAfterDismiss {
+                continueAfterDismiss = false
+                if owner { openNext() }
+            }
+        }) {
             NavigationStack {
                 ScrollView {
                     if owner, phase == .active {
@@ -303,8 +366,8 @@ struct OwnerSearchInboxRow: View {
                                 }
                             } else if let answered = review.answeredAtEnd {
                                 OwnerSearchFinish(answered: answered, held: review.held, nextSet: nextSet) {
+                                    continueAfterDismiss = nextSet != nil
                                     presented = false
-                                    if nextSet != nil { openNext() }
                                 }
                             }
                         }
