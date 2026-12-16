@@ -183,8 +183,6 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const [loading, setLoading] = useState(true);
   const [initialBatchesLoaded, setInitialBatchesLoaded] = useState(false);
   const [discoverOpen, setDiscoverOpen] = useState(false);
-  // This component is keyed to the signed-in inbox. Closing its dialog keeps skips local.
-  const discoverSkips = useRef(new Set<number>());
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [searchEvalCounts, setSearchEvalCounts] = useState<{
@@ -749,7 +747,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   // Background set probes can temporarily replace the list on token renewal.
   // Keep the active round outside the list, scoped to this owner session.
   const canReviewDiscover = !local && isAccountLabeler && accessLevel === "owner" && Boolean(secret);
-  const discover = canReviewDiscover && discoverOpen && <DiscoverRound skips={discoverSkips} close={() => {
+  const discover = canReviewDiscover && discoverOpen && <DiscoverRound close={() => {
     setDiscoverOpen(false);
     void loadBatches(listGrader);
   }} />;

@@ -28,17 +28,46 @@ describe("LadderSection (Call 362)", () => {
       }
     }
 
-    // Key totals are rendered inside data-evals-figure elements
+    // Key totals are rendered inside data-evals-figure elements (no hand-typed humanGrades counts)
     expect(html).toContain('data-evals-figure=""');
     expect(html).toContain('data-value="22"');
     expect(html).toContain('data-value="60"');
-    expect(html).toContain('data-value="100"');
     expect(html).toContain('data-value="16"');
     expect(html).toContain('data-value="84"');
     expect(html).toContain('data-value="70"');
     expect(html).toContain('data-value="200"');
-    expect(html).toContain('data-value="47"');
+    expect(html).not.toContain('data-value="100"');
+    expect(html).not.toContain('data-value="47"');
     expect(html).toContain("#13897");
     expect(html).toContain("#15675");
+  });
+
+  it("renders live humanGrades counts and newest dates for Daily cards, Rodeo cards, and Groupings, and 'not available' on error", () => {
+    const readyHtml = renderToStaticMarkup(
+      React.createElement(LadderSection, {
+        ladderGradesState: {
+          status: "ready",
+          data: {
+            daily_cards: { graded: 116, latest_at: "2026-12-15T20:00:00Z" },
+            rodeo_cards: { graded: 128, latest_at: "2026-12-15T19:00:00Z" },
+            groupings: { graded: 52, latest_at: "2026-12-14T18:00:00Z" },
+          },
+        },
+      }),
+    );
+
+    expect(readyHtml).toContain('data-value="116"');
+    expect(readyHtml).toContain('dateTime="2026-12-15T20:00:00Z"');
+    expect(readyHtml).toContain('data-value="128"');
+    expect(readyHtml).toContain('dateTime="2026-12-15T19:00:00Z"');
+    expect(readyHtml).toContain('data-value="52"');
+    expect(readyHtml).toContain('dateTime="2026-12-14T18:00:00Z"');
+
+    const unavailableHtml = renderToStaticMarkup(
+      React.createElement(LadderSection, {
+        ladderGradesState: { status: "unavailable" },
+      }),
+    );
+    expect(unavailableHtml).toContain("not available");
   });
 });

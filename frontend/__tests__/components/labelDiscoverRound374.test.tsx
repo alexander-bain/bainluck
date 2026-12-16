@@ -163,40 +163,6 @@ test("a short draw stays short, echoes the served rank and fingerprint, then sto
   expect(text()).toContain("Answered this round0");
 });
 
-test("skip the opener, finish early and start again without that market for this inbox visit", async () => {
-  await start();
-  await click("Skip");
-  await click("Finish now");
-  expect(text()).toContain("Skipped this round1");
-  const changed = { ...cards[0], card_fingerprint: "changed", rank: 5 };
-  request.mockResolvedValueOnce(response({ ...deck, items: [changed, cards[1], cards[2]] }));
-  await click("Start a fresh round");
-  expect(text()).toContain("1 of 2");
-  expect(text()).toContain(cards[1].name);
-  expect(text()).not.toContain(cards[0].name);
-  await click("Skip");
-  await click("Finish now");
-  await click("Back to inbox");
-  await start();
-  expect(text()).toContain("1 of 1");
-  expect(text()).toContain(cards[2].name);
-  await click("Skip");
-  request.mockResolvedValueOnce(response(deck));
-  await click("Start a fresh round");
-  expect(text()).toContain("No new cards");
-  expect(text()).toContain("Skipped this round0");
-  expect(text()).toContain("Answered this round0");
-  expect(request).toHaveBeenCalledTimes(4);
-  expect(request.mock.calls.every(([, , options]) => !options?.method || options.method === "GET")).toBe(true);
-
-  mockSession.accessLevel = "reader";
-  await mount();
-  mockSession.accessLevel = "owner";
-  await start();
-  expect(text()).toContain("1 of 3");
-  expect(text()).toContain(cards[0].name);
-});
-
 test.each(choices)("the served $label is only a grade", async ({ label, value }) => {
   await start();
   expect(text()).not.toMatch(/Kill|Undo|Hide from everyone/);
