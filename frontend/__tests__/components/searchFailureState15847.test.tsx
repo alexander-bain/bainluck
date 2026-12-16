@@ -38,6 +38,20 @@ describe("Search failure state (#15847)", () => {
     expect(html429).toContain("Try again");
   });
 
+  it("shows plain timeout wording without printing the raw request URL", () => {
+    const longQuery = "a".repeat(54);
+    const html = renderToStaticMarkup(
+      <SearchErrorFallback
+        error={apiError(undefined, `Request timeout: /api/events/search?q=${longQuery}`)}
+        onRetry={() => {}}
+      />,
+    );
+    expect(html).toContain("Couldn&#x27;t reach the server");
+    expect(html).toContain("The request timed out. Wait a moment and try again.");
+    expect(html).not.toContain("/api/events/search");
+    expect(html).not.toContain(longQuery);
+  });
+
   it("wires SearchErrorFallback in app/search/page.tsx and removes bare window.location.reload ErrorState", () => {
     expect(PAGE_CODE).toContain("SearchErrorFallback");
     expect(PAGE_CODE).not.toContain('message={error}');
