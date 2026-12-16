@@ -2990,4 +2990,169 @@ final class DailyLabeling14562Tests: XCTestCase {
             DailyLabelFixReasons14562.options.count
         )
     }
+
+    @MainActor
+    func test14562Call387FiveChoicesGreatRendersUnclippedAt390PtDefaultAndAX5AndShowsSavedGreat() throws {
+        // 1. Decode stored great answer across prior_answer / saved_answer / owner_answer and map cleanly.
+        let greatItemJSON = """
+        {
+          "item_key": "mkt-901",
+          "position": 1,
+          "kind": "keep_fix_drop",
+          "prompt": "Should a casual fan see this card on Discover today?",
+          "prior_answer": "great",
+          "card": {
+            "market_id": 901,
+            "title": "Harbor Falcons vs. Bay Pelicans - Winner",
+            "headline": "Falcons 62% favorite on the road",
+            "category": "Sports",
+            "date_line": "NBA · TONIGHT · 7:00 PM PT",
+            "layout": "bars",
+            "preview_rows": [
+              {"label": "Harbor Falcons", "percent": 62},
+              {"label": "Bay Pelicans", "percent": 38}
+            ],
+            "footer_note": "Blended from sportsbooks and prediction markets",
+            "outcomes": [],
+            "what_to_check": ["Check whether headline and odds match."]
+          }
+        }
+        """
+        let dec = JSONDecoder()
+        dec.keyDecodingStrategy = .convertFromSnakeCase
+        let decodedPrior = try dec.decode(UnifiedLabelItem14562.self, from: Data(greatItemJSON.utf8))
+        XCTAssertEqual(decodedPrior.effectiveSavedAnswer, "great")
+        XCTAssertEqual(UnifiedLabelItem14562.formatSavedAnswerLabel("great"), "Great")
+        XCTAssertEqual(UnifiedLabelItem14562.formatSavedAnswerLabel("keep"), "Keep")
+        XCTAssertNotEqual(
+            DailyLabelingView14562.choiceColor(for: "great"),
+            DailyLabelingView14562.choiceColor(for: "keep")
+        )
+
+        let savedOnlyJSON = greatItemJSON.replacingOccurrences(of: #""prior_answer": "great""#, with: #""saved_answer": "great""#)
+        XCTAssertEqual(try dec.decode(UnifiedLabelItem14562.self, from: Data(savedOnlyJSON.utf8)).effectiveSavedAnswer, "great")
+        let ownerOnlyJSON = greatItemJSON.replacingOccurrences(of: #""prior_answer": "great""#, with: #""owner_answer": "great""#)
+        XCTAssertEqual(try dec.decode(UnifiedLabelItem14562.self, from: Data(ownerOnlyJSON.utf8)).effectiveSavedAnswer, "great")
+
+        let fiveChoices = [
+            LabelChoiceSpec14562(value: "great", label: "Great", hint: "One of the best. A card you would show a friend."),
+            LabelChoiceSpec14562(value: "keep", label: "Keep", hint: "Looks right and ready for readers."),
+            LabelChoiceSpec14562(value: "fix", label: "Fix", hint: "Good event, needs a wording fix."),
+            LabelChoiceSpec14562(value: "dull", label: "Dull", hint: "Too niche or low stakes for Discover."),
+            LabelChoiceSpec14562(value: "drop", label: "Drop", hint: "Off-brand, confusing, or broken."),
+        ]
+        let detail = UnifiedBatchDetailResponse14562(
+            batchId: "call387-great",
+            surface: "daily_triage",
+            questionKind: "keep_fix_drop",
+            title: "Discover cards",
+            shortLabel: "Discover",
+            intro: "Mark the best cards Great and test all five choices.",
+            instructions: [],
+            choices: fiveChoices,
+            examples: [],
+            totalItems: 5,
+            alreadyCompleted: 1,
+            checkScore: nil,
+            dailyStreak: 3,
+            flaggedResolvedCount: 0,
+            flaggedResolvedMessage: nil,
+            items: [decodedPrior]
+        )
+        let summary = UnifiedBatchSummaryOption14562(
+            batchId: detail.batchId,
+            surface: detail.surface,
+            questionKind: detail.questionKind,
+            title: detail.title,
+            shortLabel: detail.shortLabel,
+            intro: detail.intro,
+            exampleCount: 0,
+            totalItems: detail.totalItems,
+            completedCount: detail.alreadyCompleted
+        )
+        let renderVM = DailyLabelingViewModel14562(preloadedDetail: detail, batches: [summary])
+        let auth = AuthManager(restoreOnInit: false)
+        auth.setAuthenticatedUserForTest14562(
+            AuthUser(
+                id: 915,
+                email: "helper@example.com",
+                displayName: "Listed Helper",
+                photoUrl: nil,
+                onboardingCompleted: true,
+                createdAt: nil
+            ),
+            accessLevel: "labeler"
+        )
+        let view = NavigationStack {
+            DailyLabelingView14562(viewModelForTest: renderVM, showIntroForTest: false)
+                .environmentObject(auth)
+        }
+
+        let defaultImg = renderAt390(root: view, style: .light, dynamicTypeSize: .large, height: 1080)
+        // Compact card/no batch list for AX5 render so the full buttons section stays within UIKit 2x drawHierarchy backing limits while still rendering the real DailyLabelingView14562 + card + Saved answer + all 5 choice buttons at 390pt AX5.
+        let ax5ItemJSON = """
+        {
+          "item_key": "mkt-901",
+          "position": 1,
+          "kind": "keep_fix_drop",
+          "prompt": "Keep on Discover?",
+          "prior_answer": "great",
+          "card": {
+            "market_id": 901,
+            "title": "Harbor Falcons",
+            "category": "Sports",
+            "layout": "bars",
+            "preview_rows": [
+              {"label": "Yes", "percent": 62}
+            ]
+          }
+        }
+        """
+        let ax5Item = try dec.decode(UnifiedLabelItem14562.self, from: Data(ax5ItemJSON.utf8))
+        let ax5Detail = UnifiedBatchDetailResponse14562(
+            batchId: "call387-great",
+            surface: "daily_triage",
+            questionKind: "keep_fix_drop",
+            title: "Discover",
+            shortLabel: "Discover",
+            intro: "Five choices.",
+            instructions: [],
+            choices: fiveChoices,
+            examples: [],
+            totalItems: 5,
+            alreadyCompleted: 1,
+            checkScore: nil,
+            dailyStreak: nil,
+            flaggedResolvedCount: 0,
+            flaggedResolvedMessage: nil,
+            items: [ax5Item]
+        )
+        let ax5VM = DailyLabelingViewModel14562(preloadedDetail: ax5Detail, batches: [])
+        let ax5View = NavigationStack {
+            DailyLabelingView14562(viewModelForTest: ax5VM, showIntroForTest: false)
+                .environmentObject(auth)
+        }
+        let ax5Img = renderAt390(root: ax5View, style: .light, dynamicTypeSize: .accessibility5, height: 2450)
+        if FileManager.default.fileExists(atPath: "/tmp/bf-call387-renders/.capture") {
+            if let png = defaultImg.pngData() {
+                try png.write(to: URL(fileURLWithPath: "/tmp/bf-call387-renders/great-five-buttons-390-default.png"))
+            }
+            if let png = ax5Img.pngData() {
+                try png.write(to: URL(fileURLWithPath: "/tmp/bf-call387-renders/great-five-buttons-390-ax5.png"))
+            }
+        }
+
+        for (label, img) in [("default", defaultImg), ("ax5", ax5Img)] {
+            let cg = try XCTUnwrap(img.cgImage)
+            let req = VNRecognizeTextRequest()
+            req.recognitionLevel = .accurate
+            req.usesLanguageCorrection = false
+            try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
+            let joined = (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+            for expected in ["Saved answer:", "Great", "Keep", "Fix", "Dull", "Drop"] {
+                XCTAssertTrue(joined.contains(expected), "\(label) missing '\(expected)' in OCR: \(joined)")
+            }
+            XCTAssertFalse(joined.contains("…"), "\(label) truncated text in OCR: \(joined)")
+        }
+    }
 }

@@ -740,6 +740,23 @@ struct DailyLabelingView14562: View {
         }
         return result
     }
+
+    nonisolated static func choiceColor(for value: String) -> Color {
+        switch value.lowercased() {
+        case "great":
+            return Color(red: 0.04, green: 0.56, blue: 0.50)
+        case "keep", "true", "card_a", "shareable", "amazing", "a":
+            return .green
+        case "fix", "unclear", "tie", "interesting", "fine":
+            return .orange
+        case "dull":
+            return Color(red: 0.44, green: 0.47, blue: 0.54)
+        case "drop", "false", "card_b", "neither", "no", "b":
+            return .red
+        default:
+            return Color.accentColor
+        }
+    }
 }
 
 private struct DailyLabelingSession: View {
@@ -1277,6 +1294,8 @@ private struct DailyLabelingSession: View {
             VStack(spacing: 2) {
                 Text(choice.label)
                     .font(.subheadline.weight(.bold))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .multilineTextAlignment(.center)
                 if !choice.hint.isEmpty {
                     Text(choice.hint)
                         .font(.caption2)
@@ -1465,17 +1484,47 @@ private struct DailyLabelingSession: View {
     }
 
     private func choiceColor(for value: String) -> Color {
-        switch value.lowercased() {
-        case "keep", "true", "card_a", "shareable", "amazing", "a":
-            return .green
-        case "fix", "unclear", "tie", "interesting", "fine":
-            return .orange
-        case "dull":
-            return Color(red: 0.44, green: 0.47, blue: 0.54)
-        case "drop", "false", "card_b", "neither", "no", "b":
-            return .red
-        default:
-            return Color.accentColor
+        DailyLabelingView14562.choiceColor(for: value)
+    }
+
+    @ViewBuilder
+    private func savedAnswerBadge(for item: UnifiedLabelItem14562, choices: [LabelChoiceSpec14562]) -> some View {
+        if let savedRaw = item.effectiveSavedAnswer {
+            let label = UnifiedLabelItem14562.formatSavedAnswerLabel(savedRaw, choices: choices)
+            let tint = choiceColor(for: savedRaw)
+            let pill = Text(label)
+                .font(.caption.weight(.bold))
+                .foregroundStyle(DS.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(tint.opacity(colorScheme == .dark ? 0.24 : 0.14))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .stroke(tint.opacity(colorScheme == .dark ? 0.65 : 0.45), lineWidth: 1)
+                )
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    Text("Saved answer:")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .fixedSize(horizontal: true, vertical: false)
+                    pill
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Saved answer:")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .fixedSize(horizontal: false, vertical: true)
+                    pill
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("daily-labeling-saved-answer-14562")
         }
     }
 
@@ -1736,6 +1785,10 @@ private struct DailyLabelingSession: View {
                             .accessibilityIdentifier("daily-labeling-note-field-14562")
                             .disabled(vm.isSubmitting || vm.isLoading || vm.selectedBatchId != detail.batchId)
                     }
+                }
+
+                if !vm.isInbox {
+                    savedAnswerBadge(for: item, choices: vm.activeChoices)
                 }
 
                 if vm.availablePlay, let pick = vm.pendingRating {
