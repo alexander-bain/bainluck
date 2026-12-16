@@ -54,8 +54,14 @@ function sameHeadlineText(a: string, b: string): boolean {
 }
 
 function isRawTransportMessage(msg: string): boolean {
-  return /^(failed to fetch|load failed|networkerror|fetch failed|the internet connection appears to be offline|request timeout|abort)/i.test(
-    msg.trim(),
+  const trimmed = msg.trim();
+  return (
+    /^(failed to fetch|load failed|networkerror|fetch failed|the internet connection appears to be offline|request timeout|request failed after \d+ attempts|abort|syntaxerror)/i.test(
+      trimmed,
+    ) ||
+    /\/api\/|https?:\/\/|unexpected token|not valid json|unexpected end of json|json\.parse/i.test(
+      trimmed,
+    )
   );
 }
 
@@ -166,6 +172,9 @@ export default function ShowdownLinkRound({
         setOpenRound(null);
         setPhase("final");
       } else if (!Array.isArray(view.cards) || view.cards.length === 0) {
+        if (quiet) {
+          throw new Error("Could not refresh these Showdown results right now. Try again.");
+        }
         setOpenRound(null);
         setSubmittedRound(null);
         setErrorStatus(null);
@@ -179,17 +188,15 @@ export default function ShowdownLinkRound({
     } catch (err) {
       if (seq !== loadSeqRef.current || ownerKey !== currentAuthKeyRef.current) return;
       if (err instanceof Error && err.name === "AbortError") return;
+      const status = err instanceof GuessApiError ? err.status : null;
+      const rawMessage = err instanceof Error && err.message ? err.message : null;
       if (!quiet) {
-        const status = err instanceof GuessApiError ? err.status : null;
         setErrorStatus(status);
-        setErrorDetail(
-          err instanceof Error && err.message
-            ? err.message
-            : "Could not open this Showdown round right now.",
-        );
+        setErrorDetail(rawMessage ?? "Could not open this Showdown round right now.");
         setPhase("error");
       } else {
-        throw err;
+        const cleanRefresh = describeShowdownLinkError(status, rawMessage).message;
+        throw new Error(cleanRefresh);
       }
     } finally {
       if (seq === loadSeqRef.current && ownerKey === currentAuthKeyRef.current) {
@@ -364,11 +371,11 @@ export default function ShowdownLinkRound({
       {phase === "error" && (() => {
         const errorView = describeShowdownLinkError(errorStatus, errorDetail);
         return (
-          <div className={`${SHOWDOWN_PANEL} space-y-3`} data-testid="showdown-link-error" role="alert">
-            <h2 className="text-xl font-black text-text-primary">
+          <div className={`${SHOWDOWN_PANEL} min-w-0 space-y-3`} data-testid="showdown-link-error" role="alert">
+            <h2 className="text-xl font-black text-text-primary break-words [overflow-wrap:anywhere]">
               {errorView.title}
             </h2>
-            <p className="text-base text-text-secondary" data-testid="showdown-link-error-detail">
+            <p className="text-base text-text-secondary break-words [overflow-wrap:anywhere]" data-testid="showdown-link-error-detail">
               {errorView.message}
             </p>
             {errorView.canRetry && (
