@@ -325,8 +325,17 @@ nonisolated struct CheckScoreSummary14562: Codable, Sendable, Equatable {
 nonisolated enum LabelDisplay {
     /// Placeholder-only text can be a sequence of redacted tokens. Keep real thresholds like "<1%".
     static func hasText(_ value: String) -> Bool {
-        let words = value.replacingOccurrences(of: #"<[^<>]*>"#, with: "", options: .regularExpression)
-        return words.contains { $0.isLetter || $0.isNumber }
+        RodeoRules14919.hasReadableWords(value)
+    }
+
+    static func finishPurpose(_ supplied: String?, title: String, answered: Int?) -> String {
+        if title == "Search wording", answered == nil { return "This set tests how people ask for a market." }
+        if title == "Search wording", answered == 0 {
+            return "This set tests how people ask for a market. No wording was submitted."
+        }
+        guard let line = supplied?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !line.isEmpty else { return "This set does not yet list what it is used for." }
+        return line
     }
 
     static func useSentence(_ supplied: String?, surface: String, kind: String) -> String {

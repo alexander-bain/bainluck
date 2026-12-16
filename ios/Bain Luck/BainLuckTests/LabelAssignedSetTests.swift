@@ -289,6 +289,52 @@ final class LabelAssignedSetTests: XCTestCase {
         XCTAssertTrue(LabelDisplay.hasText("<1%"))
     }
 
+    func testAllSharedWordingCasesReachSearchAndAssignmentChecks() throws {
+        struct Example: Decodable { let subject: String; let no_words: Bool }
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("shared/text/no_words_cases_call379.json")
+        let examples = try JSONDecoder().decode([Example].self, from: Data(contentsOf: url))
+        XCTAssertGreaterThanOrEqual(examples.count, 53)
+        for example in examples {
+            let card = OwnerSearchSet.Card(cardId: "one", kind: "market", title: example.subject,
+                                           subtitle: nil, category: nil, outcomes: nil)
+            let item = OwnerSearchSet.Item(itemKey: "key", query: "Harbor", cards: [card])
+            XCTAssertEqual(item.valid, !example.no_words)
+            XCTAssertEqual(LabelDisplay.hasText(example.subject), !example.no_words)
+            XCTAssertEqual(OwnerSearchGrade(item: item, answer: .pick, cardId: "one") == nil, example.no_words)
+        }
+    }
+
+    func testEmptySearchMissAndExpectedEmptyAreSeparateGrades() throws {
+        let deck = try makeDeck()
+        let empty = deck.items[1]
+        let shown = deck.items[0]
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        for choice in [OwnerSearchGrade.Answer.nothingFits, .missed, .unclear] {
+            let grade = try XCTUnwrap(OwnerSearchGrade(item: empty, answer: choice))
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: encoder.encode(grade)) as? [String: String])
+            XCTAssertEqual(body, ["item_key": "b", "answer": choice.rawValue])
+        }
+        let miss = try XCTUnwrap(OwnerSearchGrade(item: empty, answer: .missed, note: " Harbor "))
+        XCTAssertEqual(miss.answer.rawValue, "something_should_have_come_up")
+        XCTAssertEqual(miss.note, "Harbor")
+        XCTAssertNil(OwnerSearchGrade(item: shown, answer: .missed))
+        XCTAssertNil(OwnerSearchGrade(item: empty, answer: .nothingFits, note: "Harbor"))
+        XCTAssertNil(OwnerSearchGrade(item: empty, answer: .missed, note: String(repeating: "x", count: 161)))
+        XCTAssertNotNil(OwnerSearchGrade(item: shown, answer: .nothingFits))
+        let held = OwnerSearchFinish(answered: 0, held: 3, nextSet: nil) {}
+        XCTAssertTrue(held.purpose.contains("Search"))
+        XCTAssertEqual(held.purpose, OwnerSearchFinish(answered: 3, held: 0, nextSet: nil) {}.purpose)
+        XCTAssertTrue(LabelDisplay.finishPurpose("Used", title: "Search wording", answered: 0)
+            .contains("No wording was submitted"))
+        try Self.capture("search-empty") {
+            OwnerSearchCard(item: empty, countLine: "1 left", day: nil) { _, _, _ in }
+        }
+    }
+
     func testOwnerSearchGuideStaysWithAccountAndSet() throws {
         let suite = "OwnerSearchGuide.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -707,7 +753,7 @@ final class LabelAssignedSetTests: XCTestCase {
             OwnerSearchFinish(answered: 3, held: 0, nextSet: "Assigned reviews") {}
         }
         try Self.capture("search-after") {
-            OwnerSearchCard(item: Self.exampleItem, countLine: "2 left", day: LabelDisplay.calendarDay("2000-02-29")) { _, _ in }
+            OwnerSearchCard(item: Self.exampleItem, countLine: "2 left", day: LabelDisplay.calendarDay("2000-02-29")) { _, _, _ in }
         }
     }
 

@@ -126,7 +126,7 @@ final class DailyLabelingViewModel14562: ObservableObject {
         if preview.firstTitle != nil {
             choices.append(.init(value: "fits", label: "First result fits", hint: ""))
         }
-        choices.append(.init(value: "nothing", label: "Nothing fits", hint: ""))
+        choices.append(.init(value: "nothing", label: "I expected no results", hint: ""))
         let miss = preview.firstTitle == nil ? "I expected a result" : "I expected another result"
         choices.append(.init(value: "miss", label: miss, hint: ""))
         return choices + [skip]
@@ -1542,10 +1542,8 @@ private struct DailyLabelingSession: View {
         let cardWord = detail.totalItems == 1 ? "card" : "cards"
         let rawUsedFor = detail.usedFor
             ?? vm.batches.first(where: { $0.batchId == detail.batchId })?.usedFor
-        let trimmedUsedFor = rawUsedFor?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let usedForText = (trimmedUsedFor?.isEmpty == false)
-            ? trimmedUsedFor!
-            : "This set does not yet list what it is used for."
+        let answers = vm.batches.first(where: { $0.batchId == detail.batchId })?.answeredCount
+        let usedForText = LabelDisplay.finishPurpose(rawUsedFor, title: detail.title, answered: answers)
         let flaggedText = (detail.flaggedResolvedMessage ?? vm.flaggedResolvedMessage)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let nextWaiting = vm.batches.first { $0.batchId != detail.batchId && $0.remainingCount > 0 }
