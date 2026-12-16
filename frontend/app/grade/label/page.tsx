@@ -129,7 +129,13 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   });
   const [batches, setBatches] = useState<UnifiedBatchSummaryOption[]>([]);
   const [inboxOrder, setInboxOrder] = useState<InboxSlot[]>();
-  const pickedBatch = useRef("");
+  const [pickedBatch, setPickedBatch] = useState("");
+  const explicitSelection = useRef("");
+  function pickBatch(id: string) {
+    explicitSelection.current = id;
+    setPickedBatch(id);
+    setSelectedBatchId(id);
+  }
   const [selectedBatchId, setSelectedBatchId] = useState<string>("");
   const [batchDetail, setBatchDetail] = useState<UnifiedBatchDetailResponse | null>(null);
   const [summary, setSummary] = useState<UnifiedLabelSummaryResponse | null>(null);
@@ -205,7 +211,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       // storage unavailable
     }
     const fromUrl = batchFromSearch(window.location.search);
-    if (fromUrl) { pickedBatch.current = fromUrl; setSelectedBatchId(fromUrl); }
+    if (fromUrl) pickBatch(fromUrl);
   }, [local]);
 
   useEffect(() => {
@@ -253,7 +259,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         }
         setSelectedBatchId((selected) => {
           if (available.some((b) => b.batch_id === selected) &&
-              (!res.inbox_order || selected === pickedBatch.current)) return selected;
+              (!res.inbox_order || selected === explicitSelection.current)) return selected;
           if (res.inbox_order) {
             return available.find(b => b.start_here)?.batch_id
               ?? available.find(b => !b.record_only && b.completed_count < b.total_items)?.batch_id
@@ -777,7 +783,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     const finishedRows = visible.filter(slot => !slot.record_only && remaining.get(slot.id) === 0);
     const first = waitingRows[0];
     const startId = first?.start_here ? first.id : undefined;
-    const linkedStart = startId && !byId.has(startId) && !byId.has(pickedBatch.current) ? startId : undefined;
+    const linkedStart = startId && !byId.has(startId) && !byId.has(pickedBatch) ? startId : undefined;
     const startMark = (
       <span className="mb-1 block text-xs font-bold text-accent-brand">Start here</span>
     );
@@ -792,7 +798,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         <button
           key={b.batch_id}
           type="button"
-          onClick={() => { pickedBatch.current = b.batch_id; setSelectedBatchId(b.batch_id); }}
+          onClick={() => pickBatch(b.batch_id)}
           className={`w-full rounded-lg border p-3 text-left transition-colors ${
             active
               ? "border-accent-brand bg-accent-brand/5"
