@@ -2,24 +2,28 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from typing import Optional
 
 from sqlalchemy import select, tuple_
-from sqlalchemy.exc import OperationalError, ProgrammingError
+from sqlalchemy.exc import OperationalError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import FuturesMarket, RankingGrade
 from app.utils.fun_label_batch import FUN_PAIRS, fun_item_key, fun_manifest
 from app.utils.guess_sheet_v3_pairings import canonical_pair_key
 
+logger = logging.getLogger(__name__)
 _DIRECT_NUMERIC_PAIR_RE = re.compile(r"^(?:fun|pair):(\d+):(\d+)$")
 
 
 async def load_owner_great_pairings(db: AsyncSession) -> Optional[frozenset[tuple[int, int]]]:
     """Return canonical `(min_id, max_id)` market pairs graded `great` in `label-fun-pairs%`.
 
-    Returns `None` only when `ranking_grades` is absent in minimal test schemas.
+    Fails closed (`frozenset()` with warning) on DB read errors/timeouts so `839: A` gates stay
+    enabled. Returns `None` only for in-memory mock DBs or SQLite test schemas lacking
+    `ranking_grades`.
     """
     if not callable(getattr(db, "execute", None)):
         return None
@@ -34,8 +38,15 @@ async def load_owner_great_pairings(db: AsyncSession) -> Optional[frozenset[tupl
     )
     try:
         res = await db.execute(stmt)
-    except (OperationalError, ProgrammingError):
-        return None
+    except (OperationalError, ProgrammingError, SQLAlchemyError, TimeoutError) as exc:
+        msg = str(exc).lower()
+        if isinstance(exc, OperationalError) and "no such table" in msg and "ranking_grades" in msg:
+            return None
+        logger.warning(
+            "load_owner_great_pairings failed (%s); failing closed with empty approved set",
+            type(exc).__name__,
+        )
+        return frozenset()
     if res is None:
         return None
     rows = res.all()

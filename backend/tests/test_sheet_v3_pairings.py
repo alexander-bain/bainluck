@@ -588,3 +588,141 @@ def test_assemble_day_entry_enforces_at_most_one_daily_pair_839a():
     ]
     assert len(total_pairs) == 1
 
+
+async def test_load_owner_great_pairings_fails_closed_on_timeout_and_missing_table():
+    from sqlalchemy.exc import OperationalError
+    from app.utils import fun_pairs
+
+    class _TimeoutDB:
+        async def execute(self, _stmt):
+            raise OperationalError("SELECT 1", {}, Exception("canceling statement due to statement timeout"))
+
+    class _MissingTableDB:
+        async def execute(self, _stmt):
+            raise OperationalError("SELECT 1", {}, Exception("no such table: ranking_grades"))
+
+    # Timeout/DB error MUST fail closed: empty frozenset (NOT None) so 839:A gates stay ON.
+    assert await fun_pairs.load_owner_great_pairings(_TimeoutDB()) == frozenset()
+    # Only minimal SQLite fixture without ranking_grades returns None.
+    assert await fun_pairs.load_owner_great_pairings(_MissingTableDB()) is None
+
+
+async def test_write_guess_daily_day_never_ships_uncapped_built_day_entry_r22():
+    from datetime import date, datetime, timezone
+    from types import SimpleNamespace
+    import json
+    from app.utils.guess_daily_writer import write_guess_daily_day
+    from tests.test_guess_daily_writer_14482 import _market_details_for_sample, _sample_written_cards
+
+    now = datetime(2024, 6, 1, 12, 0, tzinfo=timezone.utc)
+    cards = [
+        {"id": f"w_sample_{idx}", **c} if not c.get("id") else dict(c)
+        for idx, c in enumerate(_sample_written_cards())
+    ]
+    details = _market_details_for_sample(now)
+    # 2 cross-market versus pairs and only 3 side cards in sample -> under max_daily_pairs=1
+    # only 4 easy primaries can fit (3 side + 1 versus), so capped assembly must return None
+    # and NO earlier uncapped built_day_entry (spare_only_pass or second_look) may ship.
+    by_step = {
+        "easy": [c for c in cards if c["kind"] in ("side", "versus")][:5],
+        "medium": [c for c in cards if c["kind"] in ("four", "leader")],
+        "hard": [c for c in cards if c["kind"] == "chance"],
+    }
+    plan_payload = {
+        step_k: [
+            (
+                {"kind": c["kind"], "market_ids": [o["market_id"] for o in c["options"]], "outcome_names": [o["outcome_name"] for o in c["options"]]}
+                if c["kind"] == "versus"
+                else (
+                    {"kind": "leader", "market_id": c["market_id"], "outcome_names": [o["outcome_name"] for o in c["options"]]}
+                    if c["kind"] == "leader"
+                    else {"kind": c["kind"], "market_id": c["source"]["market_id"], "outcome_name": c["source"]["outcome_name"]}
+                )
+            )
+            for c in step_cards
+        ]
+        for step_k, step_cards in by_step.items()
+    }
+    step_responses = [json.dumps({"cards": by_step["easy"]}), json.dumps({"cards": by_step["medium"]}), json.dumps({"cards": by_step["hard"]})]
+
+    class _MockClient:
+        def __init__(self):
+            self.idx = 0
+
+        class _Completions:
+            def __init__(self, parent):
+                self._p = parent
+
+            def create(self, **kwargs):
+                payload = self._p._next(kwargs)
+                return SimpleNamespace(
+                    choices=[SimpleNamespace(message=SimpleNamespace(content=payload), finish_reason="stop")],
+                    usage=SimpleNamespace(prompt_tokens=10, completion_tokens=10, total_tokens=20),
+                )
+
+        def _next(self, _kwargs):
+            if self.idx == 0:
+                self.idx += 1
+                return json.dumps(plan_payload)
+            val = step_responses[min(self.idx - 1, len(step_responses) - 1)]
+            self.idx += 1
+            return val
+
+        @property
+        def chat(self):
+            return SimpleNamespace(completions=self._Completions(self))
+
+    # Trim easy to exactly 3 sides + 2 cross-market versus pairs so uncapped would pass 5-card minimum
+    # while capped max_daily_pairs=1 has only 4 eligible cards.
+    three_sides_two_pairs = [c for c in by_step["easy"] if c["kind"] == "side"][:3] + [
+        c for c in by_step["easy"] if c["kind"] == "versus"
+    ][:2]
+    step_responses[0] = json.dumps({"cards": three_sides_two_pairs})
+
+    entry, _metrics = await write_guess_daily_day(
+        target_day=date(2024, 6, 1),
+        candidates=[{"market_id": mid} for mid in details],
+        market_details=details,
+        played_fps=set(),
+        reference_time=now,
+        client=_MockClient(),
+        second_look_enabled=False,
+        max_calls=6,
+        today=date(2024, 5, 31),
+        max_daily_pairs=1,
+    )
+    assert entry is None
+
+
+def test_reviewer2_wording_patterns_rivals_series_as_many_and_valid_device_accessory():
+    # 1. Two rivals competing for the same contest/cup/prize without shared 4-letter verb:
+    rivals_ctx = PairingContext(
+        claim_a="Kori wins",
+        claim_b="Pell lifts trophy",
+        evidence="Two rivals battle for the same Oak Cup.",
+    )
+    g_rivals, f_rivals = pairing_group_faults(rivals_ctx)
+    assert g_rivals in ("G2", "G8")
+    assert f_rivals == []
+
+    # 2. "series" and "as many" do NOT misclassify sports/ordinary pairs into G3:
+    series_ctx = PairingContext(
+        claim_a="Nori wins as many games in October",
+        claim_b="Pell takes the postseason series",
+        evidence="Both clubs reach at least five wins in the postseason series.",
+    )
+    g_series, f_series = pairing_group_faults(series_ctx)
+    assert g_series in ("G2", "G4", "G8")
+    assert f_series == []
+
+    # 3. Valid device + official accessory comparison passes G5, while accessory-standing-in still refuses:
+    valid_dev_ctx = PairingContext(
+        claim_a="Kiro One battery lasts 12 hours",
+        claim_b="Kiro One fast charger ships in box",
+        evidence="Test one device and its official accessory at launch.",
+    )
+    g_dev, f_dev = pairing_group_faults(valid_dev_ctx)
+    assert g_dev == "G5"
+    assert f_dev == []
+
+

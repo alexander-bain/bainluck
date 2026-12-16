@@ -153,11 +153,13 @@ _G1_FALSE_CAUSAL_RE = re.compile(
 )
 
 _G3_CREATIVE_SIGNAL_RE = re.compile(
-    r"\b(?:spinoff|side\s+story|parody|mock\s+\w+|shared\s+universe|same\s+cast|"
-    r"guests?\s+on|sings?\s+on|cameo|cast\s+as|credit(?:s|ed)?|as\s+[A-Z][a-z]+|"
-    r"studio\s+notice|original\s+script|adapted|film|series|episodes?|remix|sequel)\b",
+    r"\b(?:spinoff|spin-off|side\s+story|parody|mock\s+\w+|shared\s+universe|same\s+cast|"
+    r"guests?\s+on|sings?\s+on|cameo|cast\s+as|credit(?:s|ed)?|"
+    r"acts?\s+in|directs\b|performers?|starring|screenplay|"
+    r"studio\s+notice|original\s+script|adapted\s+from|remake|sequel|remix)\b",
     re.IGNORECASE,
 )
+_G3_ROLE_CAST_RE = re.compile(r"\bas\s+[A-Z][a-z]{2,}\b")
 _G3_MISSING_LINK_RE = re.compile(
     r"\b(?:no\s+link|no\s+parody|unlinked|unrelated\s+titles?|unproved\s+creative\s+connection|"
     r"any\s+show|any\s+role|any\s+part|role\s+missing|wrong\s+part|wrong\s+film|wrong\s+medium|"
@@ -194,8 +196,9 @@ _G5_REFUSAL_RE = re.compile(
     r"\b(?:flight\s+\w+\s+docks\s+vs\s+flight\s+\w+|wrong\s+attempt|a\s+plan\s+counts|"
     r"no\s+recovery|omits?\s+that\s+only|cue\s+hidden|appears?\s+anywhere|wrong\s+position|"
     r"timed\s+from\s+applause|wrong\s+cue|no\s+prior\s+time|must\s+sing\s+\w+|joined\s+results|"
-    r"instrumental\s+only|its\s+case\s+floats|accessory\b|either\s+but\s+never\s+both|"
-    r"invented\s+exclusion|broad\s+side\s+narrowed|only\s+if\s+\w+|withdrawn\s+vote|invalid\s+proof)\b",
+    r"instrumental\s+only|its\s+case\s+floats|accessory\s+(?:standing\s+in|stands\s+in|substitut\w*)|"
+    r"either\s+but\s+never\s+both|invented\s+exclusion|broad\s+side\s+narrowed|only\s+if\s+\w+|"
+    r"withdrawn\s+vote|invalid\s+proof)\b",
     re.IGNORECASE,
 )
 
@@ -325,7 +328,9 @@ def classify_pairing_group(ctx: PairingContext) -> Optional[str]:
         return "G1"
 
     # G3: Creative work links (checked before G2/G8; unverified G3 returns G3 for explicit refusal)
-    if _G3_CREATIVE_SIGNAL_RE.search(all_text) and not _G8_DISTINCTION_SIGNAL_RE.search(claims_only):
+    if (
+        _G3_CREATIVE_SIGNAL_RE.search(all_text) or _G3_ROLE_CAST_RE.search(all_text)
+    ) and not _G8_DISTINCTION_SIGNAL_RE.search(claims_only):
         # Note: if both claims only describe two actors/creators without a shared work,
         # creative link must still exist; keep G3 classification so caller refuses missing link.
         return "G3"
@@ -360,6 +365,14 @@ def classify_pairing_group(ctx: PairingContext) -> Optional[str]:
     return None
 
 
+_PARALLEL_STOP_WORDS = frozenset({"the", "and", "for", "not", "are", "was", "has", "can", "its", "more", "than"})
+_RIVAL_OR_SAME_CONTEST_RE = re.compile(
+    r"\b(?:both|same|each|parallel|rival(?:s|ry)?|"
+    r"same\s+(?:prize|cup|award|trophy|race|contest|title|seat|crown|medal|series))\b",
+    re.IGNORECASE,
+)
+
+
 def _has_real_parallel_structure(ctx: PairingContext) -> bool:
     """Reject topic-only or completely unrelated two-claim comparisons lacking a common test."""
     claims = ctx.combined_claims
@@ -368,15 +381,22 @@ def _has_real_parallel_structure(ctx: PairingContext) -> bool:
         return False
     # Look for explicit parallel `vs` / `both` / two separate labeled claims sharing an action or contest.
     if ctx.claim_b.strip():
-        a_words = {w.lower() for w in re.findall(r"[A-Za-z]{4,}", ctx.claim_a)}
-        b_words = {w.lower() for w in re.findall(r"[A-Za-z]{4,}", ctx.claim_b)}
-        shared_domain = a_words & b_words
-        if shared_domain:
+        a_words = {
+            w.lower()
+            for w in re.findall(r"[A-Za-z]{3,}", f"{ctx.claim_a} {ctx.label_a}")
+            if w.lower() not in _PARALLEL_STOP_WORDS
+        }
+        b_words = {
+            w.lower()
+            for w in re.findall(r"[A-Za-z]{3,}", f"{ctx.claim_b} {ctx.label_b}")
+            if w.lower() not in _PARALLEL_STOP_WORDS
+        }
+        if a_words & b_words:
             return True
-        if re.search(r"\bboth\b|\bsame\b|\beach\b|\bparallel\b|\brival", f"{claims} {ev}", re.I):
+        if _RIVAL_OR_SAME_CONTEST_RE.search(f"{claims} {ev}"):
             return True
         return False
-    return bool(re.search(r"\bvs\b|\bversus\b", claims, re.I))
+    return bool(re.search(r"\bvs\b|\bversus\b", claims, re.I) or _RIVAL_OR_SAME_CONTEST_RE.search(f"{claims} {ev}"))
 
 
 def pairing_field_differences(ctx: PairingContext) -> list[str]:

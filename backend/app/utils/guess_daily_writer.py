@@ -4454,6 +4454,7 @@ async def write_guess_daily_day(
                         market_details=market_details,
                         reference_time=reference_time,
                         avoid_main_market_ids=avoid_main_set,
+                        max_daily_pairs=max_daily_pairs,
                     )
                     if day_entry is not None:
                         built_day_entry = day_entry
@@ -4936,6 +4937,7 @@ async def write_guess_daily_day(
                             reference_time=reference_time,
                             failure_out=failure_info,
                             avoid_main_market_ids=avoid_main_set,
+                            max_daily_pairs=max_daily_pairs,
                         )
             if candidate_day is not None:
                 built_day_entry = candidate_day
