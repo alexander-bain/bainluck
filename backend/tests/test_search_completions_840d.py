@@ -71,13 +71,16 @@ async def test_search_completions_route_returns_catalog_titles_without_logging_o
     ]
 
     executed_results = [
-        None,  # SET LOCAL statement_timeout
+        None,  # SET LOCAL statement_timeout (team)
         _FakeResult(team_rows),
+        None,  # SET LOCAL statement_timeout (futures)
         _FakeResult(futures_rows),
+        None,  # SET LOCAL statement_timeout (events)
         _FakeResult(event_rows),
     ]
     mock_db = AsyncMock()
     mock_db.execute = AsyncMock(side_effect=executed_results)
+    mock_db.begin_nested = AsyncMock(side_effect=lambda: AsyncMock())
     mock_db.add = MagicMock()
     mock_db.commit = AsyncMock()
 
