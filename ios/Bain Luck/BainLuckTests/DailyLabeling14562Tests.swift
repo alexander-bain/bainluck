@@ -2932,4 +2932,62 @@ final class DailyLabeling14562Tests: XCTestCase {
         XCTAssertTrue(joined.contains("Back"), "Missing Back button: \(joined)")
         XCTAssertTrue(joined.contains("Save Fix"), "Missing Save Fix button: \(joined)")
     }
+
+    func test14562FixNoteScalarCapMatchesServerLimitWithCombiningMarks() {
+        // Decomposed e + U+0301 counts as 1 Swift grapheme cluster but 2 Python Unicode scalars.
+        let decomposedChar = "e\u{0301}"
+        let fixWithCombining = String(repeating: "a", count: 149) + decomposedChar // 150 graphemes, 151 scalars
+        XCTAssertEqual(fixWithCombining.count, 150)
+        XCTAssertEqual(fixWithCombining.unicodeScalars.count, 151)
+
+        let cappedFix = DailyLabelFixReasons14562.truncateToMaxScalars(
+            fixWithCombining,
+            maxScalars: DailyLabelFixReasons14562.maxFixNoteInputLength
+        )
+        XCTAssertEqual(cappedFix.unicodeScalars.count, 150)
+
+        let optionalText = String(repeating: "b", count: 140)
+        let formatted = DailyLabelFixReasons14562.formatFixReasonNote(
+            reasonTag: "[second]",
+            fixText: cappedFix,
+            optionalText: optionalText
+        )
+        XCTAssertLessThanOrEqual(formatted.unicodeScalars.count, DailyLabelFixReasons14562.maxNoteLength)
+        XCTAssertEqual(formatted.unicodeScalars.count, 300)
+
+        let combinedOverflow = String(repeating: "x", count: 155) + String(repeating: decomposedChar, count: 80)
+        let hardCapped = DailyLabelFixReasons14562.formatFixReasonNote(
+            reasonTag: "[second]",
+            fixText: combinedOverflow,
+            optionalText: optionalText
+        )
+        XCTAssertLessThanOrEqual(hardCapped.unicodeScalars.count, DailyLabelFixReasons14562.maxNoteLength)
+    }
+
+    func test14562FixPanelButtonsExposeFiveDistinctAccessibilityIdentifiers() throws {
+        let viewPath = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Bain Luck/Views/DailyLabelingView14562.swift")
+        let source = try String(contentsOf: viewPath, encoding: .utf8)
+
+        XCTAssertFalse(
+            source.contains(#".accessibilityIdentifier("daily-labeling-fix-panel-14562")"#),
+            "Enclosing Fix panel VStack must not carry an accessibilityIdentifier that hides child buttons."
+        )
+        for identifier in [
+            "daily-labeling-fix-back-14562",
+            "daily-labeling-save-fix-14562",
+            "daily-labeling-fix-reason-\\(reason.id)-14562",
+        ] {
+            XCTAssertTrue(
+                source.contains(#".accessibilityIdentifier("\#(identifier)")"#),
+                "Missing distinct button identifier: \(identifier)"
+            )
+        }
+        XCTAssertEqual(
+            Set(DailyLabelFixReasons14562.options.map { "daily-labeling-fix-reason-\($0.id)-14562" }).count,
+            DailyLabelFixReasons14562.options.count
+        )
+    }
 }

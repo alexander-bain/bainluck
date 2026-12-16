@@ -478,7 +478,10 @@ final class DailyLabelingViewModel14562: ObservableObject {
         let submittedItemKey = item.itemKey
         let outgoingNote: String = {
             if let noteOverride {
-                return noteOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+                return DailyLabelFixReasons14562.truncateToMaxScalars(
+                    noteOverride.trimmingCharacters(in: .whitespacesAndNewlines),
+                    maxScalars: DailyLabelFixReasons14562.maxNoteLength
+                )
             }
             if choice.value.lowercased() == "fix" {
                 return DailyLabelFixReasons14562.formatFixReasonNote(
@@ -487,7 +490,10 @@ final class DailyLabelingViewModel14562: ObservableObject {
                     optionalText: noteText
                 )
             }
-            return noteText.trimmingCharacters(in: .whitespacesAndNewlines)
+            return DailyLabelFixReasons14562.truncateToMaxScalars(
+                noteText.trimmingCharacters(in: .whitespacesAndNewlines),
+                maxScalars: DailyLabelFixReasons14562.maxNoteLength
+            )
         }()
         let req = UnifiedLabelAnswerRequest14562(
             batchId: submittedBatchId,
@@ -1340,8 +1346,11 @@ private struct DailyLabelingSession: View {
             .padding(12)
             .disabled(vm.isSubmitting)
             .onChange(of: vm.fixNoteText) { _, newValue in
-                if newValue.count > DailyLabelFixReasons14562.maxFixNoteInputLength {
-                    vm.fixNoteText = String(newValue.prefix(DailyLabelFixReasons14562.maxFixNoteInputLength))
+                if newValue.unicodeScalars.count > DailyLabelFixReasons14562.maxFixNoteInputLength {
+                    vm.fixNoteText = DailyLabelFixReasons14562.truncateToMaxScalars(
+                        newValue,
+                        maxScalars: DailyLabelFixReasons14562.maxFixNoteInputLength
+                    )
                 }
             }
             .onSubmit {
@@ -1418,7 +1427,6 @@ private struct DailyLabelingSession: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .stroke(Color.orange.opacity(colorScheme == .dark ? 0.55 : 0.35), lineWidth: 1)
         )
-        .accessibilityIdentifier("daily-labeling-fix-panel-14562")
     }
 
     private func fixReasonButton(
@@ -1709,8 +1717,11 @@ private struct DailyLabelingSession: View {
                             .font(.subheadline)
                             .padding(12)
                             .onChange(of: vm.noteText) { _, newValue in
-                                if newValue.count > DailyLabelFixReasons14562.maxOptionalNoteInputLength {
-                                    vm.noteText = String(newValue.prefix(DailyLabelFixReasons14562.maxOptionalNoteInputLength))
+                                if newValue.unicodeScalars.count > DailyLabelFixReasons14562.maxOptionalNoteInputLength {
+                                    vm.noteText = DailyLabelFixReasons14562.truncateToMaxScalars(
+                                        newValue,
+                                        maxScalars: DailyLabelFixReasons14562.maxOptionalNoteInputLength
+                                    )
                                 }
                             }
                             .background(
