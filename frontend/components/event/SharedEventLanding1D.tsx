@@ -7,6 +7,7 @@ import EventCard183A, { buildUnifiedCardFromFeed } from "@/components/EventCard1
 import { PinIcon, pinTitle } from "@/components/PinButton";
 import { FirstTapActionNote, useFirstTapNote } from "@/components/FirstTapActionNote";
 import { fetchFeed } from "@/lib/api";
+import { trackEvent } from "@/lib/analytics";
 import { formatProbabilityPercent, movementPoints } from "@/lib/probabilityDisplay";
 import type { FeedEventData, FeedFuturesData, FeedItem } from "@/lib/types";
 
@@ -206,6 +207,13 @@ export function SharedMoreFromDiscoverSection({
         <Link
           href="/guess/start"
           data-testid="shared-landing-guess-bridge"
+          onClick={() =>
+            trackEvent("shared_landing_daily_tap", {
+              event_id: currentEventId,
+              from_page: "shared_event",
+              to_page: "/guess/start",
+            })
+          }
           className="mt-2.5 flex min-h-11 items-center justify-between rounded-lg bg-accent-brand px-3.5 py-2.5 text-[13px] font-semibold text-text-inverse transition-opacity hover:opacity-90"
         >
           <span>Play today&apos;s Daily</span>
