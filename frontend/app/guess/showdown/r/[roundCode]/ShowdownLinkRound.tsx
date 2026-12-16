@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useOptionalAuthContext } from "@/components/AuthProvider";
-import { GuessApiError } from "@/lib/guess/api";
+import { GuessApiError, readerSafeBoardError } from "@/lib/guess/api";
 import { trackGuessShowdownFinish, trackGuessShowdownStart } from "@/lib/guess/analytics";
 import { cleanRodeoCardSub } from "@/lib/guess/rodeo";
 import {
@@ -313,7 +313,6 @@ export default function ShowdownLinkRound({
     const requestAuthKey = authUserKey;
     const token = seatTokenRef.current ?? newShowdownToken("st");
     seatTokenRef.current = token;
-    saveShowdownSeatToken(openRound.round_code, token, requestAuthKey);
     setSubmitting(true);
     setNameNeedsChange(false);
     try {
@@ -323,6 +322,7 @@ export default function ShowdownLinkRound({
         seatToken: token,
       });
       if (requestAuthKey !== currentAuthKeyRef.current) return;
+      saveShowdownSeatToken(openRound.round_code, token, requestAuthKey);
       setSubmittedRound(completed);
       setOpenRound(null);
       setPhase("final");
@@ -335,14 +335,12 @@ export default function ShowdownLinkRound({
       if (typeof window !== "undefined") window.scrollTo(0, 0);
     } catch (err) {
       if (requestAuthKey !== currentAuthKeyRef.current) return;
-      const msg =
-        err instanceof Error && err.message
-          ? err.message
-          : "Could not save your guesses right now. Try again.";
       const isNameRefusal =
-        (err instanceof GuessApiError && err.status === 422) || /name|nickname/i.test(msg);
+        err instanceof GuessApiError && err.reason === "nickname_refused";
       if (isNameRefusal) setNameNeedsChange(true);
-      setSubmitError(msg);
+      setSubmitError(
+        readerSafeBoardError(err, "Could not save your guesses right now. Try again."),
+      );
     } finally {
       if (requestAuthKey === currentAuthKeyRef.current) {
         setSubmitting(false);

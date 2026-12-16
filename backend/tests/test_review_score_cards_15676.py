@@ -171,31 +171,37 @@ def test_form1_two_films_beating_threshold_passes_daily_and_blocks_scale_mismatc
 
 
 def test_form2_low_end_below_30_supports_no_complement_in_versus_and_four_film_leader():
+    facts_line = "Rotten Tomatoes Tomatometer score below 30. Early festival score averaged 42 on January 10, 2025."
     details = {
         9201: _detail(
             9201,
             '"Crimson Lantern" Rotten Tomatoes Tomatometer score >= 30',
             [("Yes", 0.35), ("No", 0.65)],
+            facts=[facts_line],
         ),
         9202: _detail(
             9202,
             '"Paper Rocket" Rotten Tomatoes Tomatometer score >= 30',
             [("Yes", 0.62), ("No", 0.38)],
+            facts=[facts_line],
         ),
         9203: _detail(
             9203,
             '"Velvet Static" Rotten Tomatoes Tomatometer score >= 30',
             [("Yes", 0.48), ("No", 0.52)],
+            facts=[facts_line],
         ),
         9204: _detail(
             9204,
             '"Harbor Echo" Rotten Tomatoes Tomatometer score Above 29',
             [("Yes", 0.74), ("No", 0.26)],
+            facts=[facts_line],
         ),
         9205: _detail(
             9205,
             '"Granite Tide" Rotten Tomatoes Tomatometer score Above 30',
             [("Yes", 0.70), ("No", 0.30)],
+            facts=[facts_line],
         ),
     }
 
@@ -204,7 +210,7 @@ def test_form2_low_end_below_30_supports_no_complement_in_versus_and_four_film_l
         "topic": "Stars",
         "prompt": "Which has the higher chance of scoring below 30?",
         "short": "Crimson Lantern vs Paper Rocket below 30",
-        "context": "Both outcomes settle on Rotten Tomatoes Tomatometer score below 30.",
+        "context": facts_line,
         "emoji": "🍅",
         "options": [
             {
@@ -240,7 +246,7 @@ def test_form2_low_end_below_30_supports_no_complement_in_versus_and_four_film_l
         "topic": "Stars",
         "prompt": "Which film has the highest chance of scoring below 30?",
         "short": "Four films competing below 30 on RT",
-        "context": "Each outcome settles on Rotten Tomatoes Tomatometer score below 30.",
+        "context": facts_line,
         "emoji": "🍅",
         "independent": True,
         "options": [
@@ -939,4 +945,55 @@ def test_reviewer2_unquoted_preposition_over_under_and_same_film_dedupe():
         ]
     )
     assert hints == []
+
+    # 4. Quoted trailing year `(YYYY)` and leading `"The "` count as the same film in options & hints:
+    year_and_the_details = {
+        9407: _detail(9407, 'Will "Copper Harbor (2026)" score below 30 on Metacritic?', [("Yes", 0.30), ("No", 0.70)]),
+        9408: _detail(9408, "Copper Harbor Metacritic score below 30", [("Yes", 0.42), ("No", 0.58)]),
+        9409: _detail(9409, "The Copper Harbor Metacritic score below 30", [("Yes", 0.45), ("No", 0.55)]),
+    }
+    assert (
+        validate_review_score_card(
+            {
+                "kind": "versus",
+                "topic": "Stars",
+                "prompt": "Which has the higher chance of scoring below 30?",
+                "short": "Copper Harbor dup year",
+                "context": "Metacritic below 30 comparison.",
+                "options": [
+                    {"market_id": 9407, "outcome_name": "Yes", "label": "Copper Harbor (2026)", "short": "Harbor 26"},
+                    {"market_id": 9408, "outcome_name": "Yes", "label": "Copper Harbor", "short": "Harbor"},
+                ],
+            },
+            market_details=year_and_the_details,
+        )
+        == "review_duplicate_film"
+    )
+    assert (
+        validate_review_score_card(
+            {
+                "kind": "versus",
+                "topic": "Stars",
+                "prompt": "Which has the higher chance of scoring below 30?",
+                "short": "Copper Harbor dup article",
+                "context": "Metacritic below 30 comparison.",
+                "options": [
+                    {"market_id": 9408, "outcome_name": "Yes", "label": "Copper Harbor", "short": "Harbor A"},
+                    {"market_id": 9409, "outcome_name": "Yes", "label": "The Copper Harbor", "short": "Harbor B"},
+                ],
+            },
+            market_details=year_and_the_details,
+        )
+        == "review_duplicate_film"
+    )
+    assert (
+        find_review_score_pair_hints(
+            [
+                {"id": 9407, "q": 'Will "Copper Harbor (2026)" score below 30 on Metacritic?', "o": [["Yes", 30]]},
+                {"id": 9408, "q": "Copper Harbor Metacritic score below 30", "o": [["Yes", 42]]},
+                {"id": 9409, "q": "The Copper Harbor Metacritic score below 30", "o": [["Yes", 45]]},
+            ]
+        )
+        == []
+    )
 

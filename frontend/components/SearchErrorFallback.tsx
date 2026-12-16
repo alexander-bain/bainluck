@@ -51,3 +51,48 @@ export default function SearchErrorFallback({
     </div>
   );
 }
+
+/**
+ * Inline refresh-failure banner for Search (#15847).
+ * Keeps previously loaded results visible instead of replacing them when a
+ * subsequent refresh (such as "Refresh numbers") fails.
+ */
+export function SearchRefreshErrorBanner({
+  error,
+  onRetry,
+  isRetrying = false,
+}: {
+  error: MaybeSearchApiError;
+  onRetry?: () => void;
+  isRetrying?: boolean;
+}) {
+  if (!error) return null;
+  const failure = describeLoadFailure(error, "search");
+  return (
+    <div
+      role="alert"
+      data-testid="search-refresh-error"
+      className="mb-4 min-w-0 rounded-card border border-status-loss/30 bg-status-loss/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+    >
+      <div className="min-w-0">
+        <div className="text-sm font-semibold text-text-primary break-words [overflow-wrap:anywhere]">
+          {failure.title}
+        </div>
+        <p className="text-xs text-text-secondary mt-0.5 break-words [overflow-wrap:anywhere]">
+          {failure.message}
+        </p>
+      </div>
+      {failure.retryable && onRetry && (
+        <button
+          type="button"
+          onClick={onRetry}
+          disabled={isRetrying}
+          data-testid="search-refresh-retry"
+          className="min-h-[44px] px-3.5 rounded-lg border border-surface-border bg-surface-card text-xs font-semibold text-text-primary hover:border-text-primary transition-colors shrink-0 disabled:opacity-60"
+        >
+          {isRetrying ? "Refreshing..." : "Try again"}
+        </button>
+      )}
+    </div>
+  );
+}

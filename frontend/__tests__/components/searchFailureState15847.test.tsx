@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import SearchErrorFallback from "@/components/SearchErrorFallback";
+import SearchErrorFallback, { SearchRefreshErrorBanner } from "@/components/SearchErrorFallback";
 
 const PAGE_CODE = readFileSync(
   path.join(process.cwd(), "app/search/page.tsx"),
@@ -52,6 +52,28 @@ describe("Search failure state (#15847)", () => {
     expect(html).not.toContain(longQuery);
   });
 
+  it("strips API paths from 504/500 payloads and JSON parser errors behind plain copy", () => {
+    const html504 = renderToStaticMarkup(
+      <SearchErrorFallback
+        error={apiError(504, "Upstream gateway timed out calling /api/events/search?q=close")}
+        onRetry={() => {}}
+      />,
+    );
+    expect(html504).toContain("Couldn&#x27;t load this search");
+    expect(html504).toContain("The server had a problem. Try again in a moment.");
+    expect(html504).not.toContain("/api/events/search");
+
+    const htmlJson = renderToStaticMarkup(
+      <SearchErrorFallback
+        error={apiError(500, "Unexpected token '<', \"<html>\" is not valid JSON")}
+        onRetry={() => {}}
+      />,
+    );
+    expect(htmlJson).toContain("The server had a problem. Try again in a moment.");
+    expect(htmlJson).not.toContain("Unexpected token");
+    expect(htmlJson).not.toContain("not valid JSON");
+  });
+
   it("hides raw browser transport errors behind plain retryable copy", () => {
     for (const raw of ["Failed to fetch", "Load failed", "NetworkError when attempting to fetch resource."]) {
       const html = renderToStaticMarkup(
@@ -61,6 +83,24 @@ describe("Search failure state (#15847)", () => {
       expect(html).toContain("We could not load this search. Check your connection and try again.");
       expect(html).not.toContain(raw);
     }
+  });
+
+  it("renders inline refresh-error banner with 44px retry so prior results stay visible on failed refresh", () => {
+    const html = renderToStaticMarkup(
+      <SearchRefreshErrorBanner
+        error={apiError(503, "Unexpected token '<' is not valid JSON")}
+        onRetry={() => {}}
+      />,
+    );
+    expect(html).toContain('data-testid="search-refresh-error"');
+    expect(html).toContain("Couldn&#x27;t load this search");
+    expect(html).toContain("The server had a problem. Try again in a moment.");
+    expect(html).toContain('data-testid="search-refresh-retry"');
+    expect(html).toContain("min-h-[44px]");
+    expect(html).not.toContain("Unexpected token");
+
+    expect(PAGE_CODE).toContain("SearchRefreshErrorBanner");
+    expect(PAGE_CODE).toContain("setRefreshError(nextErr)");
   });
 
   it("wires SearchErrorFallback in app/search/page.tsx and removes bare window.location.reload ErrorState", () => {

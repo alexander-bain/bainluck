@@ -263,6 +263,14 @@ def _normalize_film_title(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", s.casefold()).strip()
 
 
+def _film_identity_key(text: str) -> str:
+    """Canonical key for duplicate-film comparison (ignores trailing (YYYY) and leading 'the')."""
+    stripped = re.sub(r"\(\s*(?:19|20)\d{2}\s*\)\s*$", "", str(text or "").strip()).strip()
+    norm = _normalize_film_title(stripped)
+    norm = re.sub(r"\s+(?:19|20)\d{2}$", "", norm).strip()
+    return re.sub(r"^the\s+", "", norm).strip()
+
+
 def _strip_sequel_suffix(norm_title: str) -> tuple[str, Optional[str]]:
     m = _SEQUEL_SUFFIX_RE.search(norm_title)
     if not m:
@@ -296,13 +304,14 @@ def _extract_market_film_title(market_name: str) -> str:
     cleaned = " ".join(str(market_name or "").split())
     q_m = re.search(r'"([^"]+)"|“([^”]+)”', cleaned)
     if q_m:
-        return (q_m.group(1) or q_m.group(2) or "").strip()
-    cut_m = _MARKET_TAIL_CUT_RE.split(cleaned, maxsplit=1)
-    head = cut_m[0].strip() if cut_m else ""
-    if not head:
-        prep_m = _FILM_AFTER_PREP_RE.search(cleaned)
-        if prep_m:
-            head = _THRESHOLD_TAIL_RE.sub("", prep_m.group(1)).strip()
+        head = (q_m.group(1) or q_m.group(2) or "").strip()
+    else:
+        cut_m = _MARKET_TAIL_CUT_RE.split(cleaned, maxsplit=1)
+        head = cut_m[0].strip() if cut_m else ""
+        if not head:
+            prep_m = _FILM_AFTER_PREP_RE.search(cleaned)
+            if prep_m:
+                head = _THRESHOLD_TAIL_RE.sub("", prep_m.group(1)).strip()
     return re.sub(r"\(\s*\d{4}\s*\)$", "", head).strip()
 
 
@@ -434,7 +443,7 @@ def validate_review_score_card(
             else:
                 if not effective_below_threshold(comp, bound, target_n):
                     return "review_threshold_mismatch"
-            film_norm = _normalize_film_title(_extract_market_film_title(mname))
+            film_norm = _film_identity_key(_extract_market_film_title(mname))
             if film_norm:
                 if film_norm in opt_films:
                     return "review_duplicate_film"
@@ -534,7 +543,7 @@ def find_review_score_pair_hints(
         mid = cand.get("id")
         if mid is None:
             continue
-        film_key = _normalize_film_title(_extract_market_film_title(q)) or q.lower().split(":")[0].strip()[:36]
+        film_key = _film_identity_key(_extract_market_film_title(q)) or q.lower().split(":")[0].strip()[:36]
         for out in cand.get("o") or ():
             if not isinstance(out, (list, tuple)) or len(out) < 2:
                 continue
