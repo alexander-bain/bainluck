@@ -1,0 +1,172 @@
+"""Public /evals summary endpoints — no auth required, cached like /api/calibration (#14083)."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+import logging
+import time
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.models import RankingGrade, RankingSlateSnapshot
+from app.services import get_db
+from app.utils import request_cache as _rc
+from app.utils.search_eval_batch import (
+    SEARCH_EVAL_SLATE_ID,
+    SEARCH_EVAL_SURFACE,
+    score_search_eval_grades,
+)
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter()
+
+_CACHE_TTL_S = 300.0
+_REDIS_KEY = "evals:search_summary:v1"
+_cache: dict[str, Any] = {"data": None, "timestamp": 0.0}
+
+
+def _utc_sort_key(dt: datetime | None, row_id: int | None) -> tuple[datetime, int]:
+    if dt is None:
+        return (datetime.min.replace(tzinfo=timezone.utc), int(row_id or 0))
+    aware = dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+    return (aware, int(row_id or 0))
+
+
+def _decode_grade_row(row: RankingGrade) -> dict[str, Any]:
+    answer = "unclear"
+    chosen_card_id = None
+    if row.note:
+        try:
+            note_obj = json.loads(row.note)
+            answer = str(note_obj.get("answer") or "unclear")
+            chosen_card_id = note_obj.get("chosen_card_id")
+        except ValueError:
+            answer = "unclear"
+    return {
+        "item_key": str(row.item_key),
+        "answer": answer,
+        "chosen_card_id": chosen_card_id,
+    }
+
+
+def _clear_evals_search_cache() -> None:
+    _cache["data"] = None
+    _cache["timestamp"] = 0.0
+
+
+@router.get("/evals/search")
+async def get_public_evals_search(
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Return owner Search-eval totals for /evals: practice results + held-back counts only."""
+    now_mono = time.monotonic()
+    if _cache["data"] is not None and (now_mono - float(_cache["timestamp"] or 0.0)) < _CACHE_TTL_S:
+        return _cache["data"]
+
+    try:
+        redis = await _rc.get_shared_async_redis()
+        if redis is not None:
+            cached_raw = await _rc.bounded_redis_call(lambda: redis.get(_REDIS_KEY))
+            if cached_raw:
+                payload = json.loads(cached_raw)
+                _cache["data"] = payload
+                _cache["timestamp"] = now_mono
+                return payload
+    except Exception:
+        logger.debug("evals search redis read skipped", exc_info=True)
+
+    try:
+        snap = (
+            await db.execute(
+                select(RankingSlateSnapshot)
+                .where(
+                    RankingSlateSnapshot.surface == SEARCH_EVAL_SURFACE,
+                    RankingSlateSnapshot.slate_id == SEARCH_EVAL_SLATE_ID,
+                )
+                .order_by(RankingSlateSnapshot.captured_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if snap is None or not snap.candidates:
+            raise HTTPException(status_code=503, detail="Search evals unavailable")
+
+        graded_rows = (
+            await db.execute(
+                select(RankingGrade).where(
+                    RankingGrade.surface == SEARCH_EVAL_SURFACE,
+                    RankingGrade.slate_id == SEARCH_EVAL_SLATE_ID,
+                    RankingGrade.expert.is_(True),
+                )
+            )
+        ).scalars().all()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.warning("evals search DB read failed: %s", exc)
+        raise HTTPException(status_code=503, detail="Search evals unavailable") from exc
+
+    candidates = [c for c in (snap.candidates or []) if isinstance(c, dict)]
+    if not candidates:
+        raise HTTPException(status_code=503, detail="Search evals unavailable")
+
+    latest_by_key: dict[str, dict[str, Any]] = {}
+    latest_dt: datetime | None = None
+    for row in sorted(graded_rows, key=lambda r: _utc_sort_key(getattr(r, "graded_at", None), getattr(r, "id", None))):
+        decoded = _decode_grade_row(row)
+        latest_by_key[decoded["item_key"]] = decoded
+        row_dt = _utc_sort_key(getattr(row, "graded_at", None), 0)[0]
+        if getattr(row, "graded_at", None) is not None and (latest_dt is None or row_dt > latest_dt):
+            latest_dt = row_dt
+
+    practice_items = [c for c in candidates if not c.get("holdout")]
+    held_back_items = [c for c in candidates if bool(c.get("holdout"))]
+
+    practice_keys = {str(c.get("item_key") or c.get("draw_index") or "") for c in practice_items}
+    held_back_keys = {str(c.get("item_key") or c.get("draw_index") or "") for c in held_back_items}
+
+    scored = score_search_eval_grades(
+        candidates,
+        list(latest_by_key.values()),
+        include_held_back=False,
+    )
+    weighted = scored["weighted_headline"]
+
+    as_of_dt = latest_dt
+    if as_of_dt is None and getattr(snap, "captured_at", None) is not None:
+        as_of_dt = _utc_sort_key(snap.captured_at, 0)[0]
+    as_of_str = as_of_dt.isoformat() if as_of_dt is not None else datetime.now(timezone.utc).isoformat()
+
+    payload = {
+        "as_of": as_of_str,
+        "weighted_by": "search_count",
+        "practice": {
+            "searches": len(practice_items),
+            "graded": sum(1 for k in practice_keys if k in latest_by_key),
+            "total_weight": int(weighted["total_weight"]),
+            "right_first": int(weighted["right_first"]),
+            "wrong_first": int(weighted["wrong_first"]),
+            "unclear": int(weighted["unclear"]),
+            "nothing_shown": int(weighted["nothing_shown_something_fit"])
+            + int(weighted["nothing_shown_nothing_fit"]),
+        },
+        "held_back": {
+            "searches": len(held_back_items),
+            "graded": sum(1 for k in held_back_keys if k in latest_by_key),
+        },
+    }
+
+    _cache["data"] = payload
+    _cache["timestamp"] = now_mono
+    try:
+        redis = await _rc.get_shared_async_redis()
+        if redis is not None:
+            await _rc.bounded_redis_call(lambda: redis.set(_REDIS_KEY, json.dumps(payload), ex=int(_CACHE_TTL_S)))
+    except Exception:
+        logger.debug("evals search redis write skipped", exc_info=True)
+
+    return payload

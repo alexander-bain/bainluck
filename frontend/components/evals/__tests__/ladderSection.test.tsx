@@ -41,4 +41,56 @@ describe("LadderSection (Call 362)", () => {
     expect(html).toContain("#13897");
     expect(html).toContain("#15675");
   });
+
+  it("renders live Search humanGrades totals, held-back counts only, no 'accuracy', and 'not available' on error", () => {
+    const readyHtml = renderToStaticMarkup(
+      React.createElement(LadderSection, {
+        searchEvalState: {
+          status: "ready",
+          data: {
+            as_of: "2026-12-16T05:00:00Z",
+            weighted_by: "search_count",
+            practice: {
+              searches: 152,
+              graded: 152,
+              total_weight: 410,
+              right_first: 210,
+              wrong_first: 115,
+              unclear: 25,
+              nothing_shown: 60,
+            },
+            held_back: {
+              searches: 48,
+              graded: 48,
+            },
+          },
+        },
+      }),
+    );
+
+    expect(readyHtml).toContain('data-testid="evals-ladder-cell-search-humanGrades"');
+    expect(readyHtml).toContain('dateTime="2026-12-16T05:00:00Z"');
+    expect(readyHtml).toContain('data-value="152"');
+    expect(readyHtml).toContain('data-value="48"');
+    expect(readyHtml).toContain('data-value="210"');
+    expect(readyHtml).toContain('data-value="115"');
+    expect(readyHtml).toContain('data-value="25"');
+    expect(readyHtml).toContain('data-value="60"');
+    expect(readyHtml).toContain("weighted by how often each is searched");
+    expect(readyHtml).toContain("held-back searches kept apart");
+    expect(readyHtml).toContain("Right result first");
+    expect(readyHtml).toContain("wrong result first");
+    expect(readyHtml).toContain("could not tell what they wanted");
+    expect(readyHtml).toContain("nothing shown");
+    expect(readyHtml.toLowerCase()).not.toContain("accuracy");
+
+    const unavailableHtml = renderToStaticMarkup(
+      React.createElement(LadderSection, {
+        searchEvalState: { status: "unavailable" },
+      }),
+    );
+    expect(unavailableHtml).toContain('data-testid="evals-ladder-cell-search-humanGrades"');
+    expect(unavailableHtml).toContain("not available");
+    expect(unavailableHtml).not.toContain('data-value="0"');
+  });
 });
