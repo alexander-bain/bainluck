@@ -122,20 +122,16 @@ function GroupingsPreviewBody() {
   const loadProposals = useCallback(async () => {
     setLoadingProposals(true);
     setProposalsError(null);
-    setKitPreviewError(null);
     try {
-      let kitFetchError: string | null = null;
-      const kitPromise = adminFetchJSON<{ pages?: KitPreviewPage[] }>(
+      let kitFetchError = false;
+      const kitPromise = adminFetchJSON<{ status?: string; error?: string; pages?: KitPreviewPage[] }>(
         "/api/containers/preview/kit-pages",
         secret
       ).catch((err) => {
         if (isAdminAuthError(err)) {
           throw err;
         }
-        kitFetchError =
-          err instanceof Error && err.message
-            ? err.message
-            : "Kit preview request failed.";
+        kitFetchError = true;
         return null;
       });
       const [feedRes, feedbackRes, kitRes] = await Promise.all([
@@ -152,16 +148,16 @@ function GroupingsPreviewBody() {
       const feedJson = (await feedRes.json()) as { items?: FeedItem[] };
       const feedProposals = extractProposedGroupingsFromFeed(feedJson.items);
       const seenIds = new Set(feedProposals.map((p) => p.grouping_id));
-      if (kitFetchError) {
-        setKitPreviewError(
-          `Kit preview proposals could not load (${kitFetchError}).`
-        );
+      const kitPayloadFailed = kitFetchError || kitRes === null || kitRes.status === "error";
+      if (kitPayloadFailed) {
+        setKitPreviewError("Kit preview proposals could not load.");
+      } else {
+        setKitPreviewError(null);
       }
       setProposals((prev) => {
-        const kitProposals =
-          kitRes !== null
-            ? extractKitPreviewProposals(kitRes?.pages)
-            : prev.filter((p) => Boolean(p.kit_preview));
+        const kitProposals = !kitPayloadFailed
+          ? extractKitPreviewProposals(kitRes?.pages)
+          : prev.filter((p) => Boolean(p.kit_preview));
         return [
           ...feedProposals,
           ...kitProposals.filter((p) => !seenIds.has(p.grouping_id)),
@@ -450,11 +446,13 @@ function GroupingsPreviewBody() {
               </div>
             ) : visibleProposals.length === 0 ? (
               <div className="rounded-xl border border-surface-border bg-surface-card p-6 text-sm text-text-secondary">
-                {proposalsError || kitPreviewError
-                  ? "Proposed groupings could not be fully loaded. Refresh to retry."
-                  : filterMode === "unanswered"
-                    ? "Every proposal for today has an answer."
-                    : "No proposed groupings returned."}
+                {loadingProposals
+                  ? "Refreshing proposed groupings…"
+                  : proposalsError || kitPreviewError
+                    ? "Proposed groupings could not be fully loaded. Refresh to retry."
+                    : filterMode === "unanswered"
+                      ? "Every proposal for today has an answer."
+                      : "No proposed groupings returned."}
               </div>
             ) : (
               <div
