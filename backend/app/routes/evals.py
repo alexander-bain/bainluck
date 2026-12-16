@@ -15,6 +15,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.models import RankingGrade, RankingJudgment, RankingSlateSnapshot
 from app.services import get_db
 from app.utils import request_cache as _rc
+from app.utils.machinery_proposal_feedback import (
+    MACHINERY_PROPOSAL_SURFACE,
+    VALID_PROPOSAL_LABELS,
+    compute_keep_rate_by_day,
+)
 from app.utils.search_eval_batch import (
     SEARCH_EVAL_SLATE_ID,
     SEARCH_EVAL_SURFACE,
@@ -224,7 +229,7 @@ async def get_public_evals_groupings(
         rows = (
             await db.execute(
                 select(RankingJudgment).where(
-                    RankingJudgment.surface == "machinery_proposal",
+                    RankingJudgment.surface == MACHINERY_PROPOSAL_SURFACE,
                 )
             )
         ).scalars().all()
@@ -232,7 +237,7 @@ async def get_public_evals_groupings(
         logger.warning("evals groupings DB read failed: %s", exc)
         raise HTTPException(status_code=503, detail="Groupings evals unavailable") from exc
 
-    latest_by_grouping: dict[str, tuple[str, datetime | None]] = {}
+    feedback_rows: list[dict[str, Any]] = []
     latest_dt: datetime | None = None
     for row in sorted(
         rows,
@@ -241,27 +246,33 @@ async def get_public_evals_groupings(
         meta = row.label_metadata if isinstance(getattr(row, "label_metadata", None), dict) else {}
         gid = str(meta.get("grouping_id") or getattr(row, "market_name", "") or "").strip()
         label = str(getattr(row, "label", "") or "").strip().lower()
-        if not gid or label not in ("keep", "kill"):
+        if not gid or label not in VALID_PROPOSAL_LABELS:
             continue
         dt = getattr(row, "created_at", None)
-        latest_by_grouping[gid] = (label, dt)
+        feedback_rows.append(
+            {
+                "grouping_id": gid,
+                "label": label,
+                "review_day": meta.get("review_day"),
+                "created_at": dt,
+            }
+        )
         if dt is not None:
             aware = _utc_sort_key(dt, 0)[0]
             if latest_dt is None or aware > latest_dt:
                 latest_dt = aware
 
-    total = len(latest_by_grouping)
+    overall = compute_keep_rate_by_day(feedback_rows)["overall"]
+    total = int(overall.get("total") or 0)
     if total <= 0 or latest_dt is None:
         raise HTTPException(status_code=503, detail="Groupings evals not graded yet")
 
-    keep = sum(1 for lbl, _ in latest_by_grouping.values() if lbl == "keep")
-    kill = sum(1 for lbl, _ in latest_by_grouping.values() if lbl == "kill")
     payload = {
         "as_of": latest_dt.isoformat(),
         "total": total,
-        "keep": keep,
-        "kill": kill,
-        "keep_rate": keep / total,
+        "keep": int(overall.get("keep") or 0),
+        "kill": int(overall.get("kill") or 0),
+        "keep_rate": float(overall.get("keep_rate") or 0.0),
     }
 
     _groupings_cache["data"] = payload

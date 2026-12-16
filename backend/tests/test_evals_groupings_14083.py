@@ -108,7 +108,7 @@ async def test_evals_groupings_counts_latest_per_grouping_and_totals_only(monkey
             "total": 3,
             "keep": 2,
             "kill": 1,
-            "keep_rate": 2 / 3,
+            "keep_rate": round(2 / 3, 4),
             "as_of": "2024-06-13T15:45:00+00:00",
         }
 
@@ -164,6 +164,59 @@ async def test_evals_groupings_returns_503_on_db_error():
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             res = await client.get("/api/evals/groupings")
         assert res.status_code == 503
+    finally:
+        app.dependency_overrides.clear()
+        evals_route._clear_evals_groupings_cache()
+
+
+@pytest.mark.asyncio
+async def test_evals_groupings_matches_compute_keep_rate_by_day_with_review_day():
+    """Reviewer ask (#16023): reuse compute_keep_rate_by_day so a later verdict with an earlier review_day matches admin."""
+    from app.utils.machinery_proposal_feedback import compute_keep_rate_by_day
+
+    evals_route._clear_evals_groupings_cache()
+
+    rows = [
+        _make_judgment(
+            1,
+            "secret-slug-divergent",
+            "keep",
+            datetime(2024, 6, 11, 10, 0, tzinfo=timezone.utc),
+            extra_meta={"review_day": "2024-06-11"},
+        ),
+        _make_judgment(
+            2,
+            "secret-slug-divergent",
+            "kill",
+            datetime(2024, 6, 12, 10, 0, tzinfo=timezone.utc),
+            extra_meta={"review_day": "2024-06-10"},
+        ),
+    ]
+    admin_overall = compute_keep_rate_by_day(
+        [
+            {
+                "grouping_id": r.label_metadata["grouping_id"],
+                "label": r.label,
+                "review_day": r.label_metadata["review_day"],
+                "created_at": r.created_at,
+            }
+            for r in rows
+        ]
+    )["overall"]
+
+    async def _override_db():
+        yield _FakeDB(rows)
+
+    app.dependency_overrides[get_db] = _override_db
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            res = await client.get("/api/evals/groupings")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["keep"] == admin_overall["keep"] == 1
+        assert body["kill"] == admin_overall["kill"] == 0
+        assert body["total"] == admin_overall["total"] == 1
+        assert body["keep_rate"] == admin_overall["keep_rate"]
     finally:
         app.dependency_overrides.clear()
         evals_route._clear_evals_groupings_cache()
