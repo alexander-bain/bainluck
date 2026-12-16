@@ -2478,3 +2478,28 @@ def test_14353_supply_22_accumulates_unseen_and_excludes_answered():
     assert kept_slug not in remaining_slugs
     assert killed_slug not in remaining_slugs
     assert len(remaining_slugs) == 23
+
+    # 4. Answered families must not use up the scan window: with 90 families and top 66 answered,
+    #    tonight still gets 22 pages; with top 80 answered, tonight gets 10 pages.
+    many_mkts = []
+    for idx in range(90):
+        slug_tok = f"Nova{idx:03d} Corp"
+        series = f"KXN{idx:03d}"
+        base_id = 190000 + idx * 10
+        many_mkts.extend([
+            {**_bin(base_id + 1, f"{slug_tok} ship chip Before Nov 28 2026", 35, category="tech", series=series, vol=95000 - idx * 100, move=0.12, res_days=10, sources_count=2), "event_title": slug_tok},
+            {**_bin(base_id + 2, f"{slug_tok} ship chip Before Dec 15 2026", 68, category="tech", series=series, vol=90000 - idx * 100, move=0.10, res_days=21, sources_count=2), "event_title": slug_tok},
+            {**_bin(base_id + 3, f"{slug_tok} pass audit by Dec 31", 72, category="tech", series=series, vol=85000 - idx * 100, move=0.08, res_days=18, sources_count=2), "event_title": slug_tok},
+            {**_bin(base_id + 4, f"{slug_tok} launch hub by Dec 31", 44, category="tech", series=series, vol=80000 - idx * 100, move=0.07, res_days=12, sources_count=2), "event_title": slug_tok},
+            {**_bin(base_id + 5, f"{slug_tok} acquire lab in 2027", 14, category="tech", series=series, vol=75000 - idx * 100, move=0.05, res_days=80, sources_count=2), "event_title": slug_tok},
+            {**_bin(base_id + 6, f"{slug_tok} open Tokyo site in 2027", 8, category="tech", series=series, vol=70000 - idx * 100, move=0.03, res_days=120, sources_count=2), "event_title": slug_tok},
+            {**_bin(base_id + 7, f"{slug_tok} split stock in 2027", 6, category="tech", series=series, vol=65000 - idx * 100, move=0.02, res_days=130, sources_count=2), "event_title": slug_tok},
+        ])
+    full_90 = propose_top_containers(many_mkts, covered_ids=frozenset(), covered_public_set_names=(), now=t1, max_proposals=90)
+    assert len(full_90["pages"]) == 90
+    top_66_slugs = [p["slug"] for p in full_90["pages"][:66]]
+    top_80_slugs = [p["slug"] for p in full_90["pages"][:80]]
+    after_66 = propose_top_containers(many_mkts, covered_ids=frozenset(), covered_public_set_names=(), now=t1, max_proposals=22, excluded_slugs=top_66_slugs)
+    assert len(after_66["pages"]) == 22
+    after_80 = propose_top_containers(many_mkts, covered_ids=frozenset(), covered_public_set_names=(), now=t1, max_proposals=22, excluded_slugs=top_80_slugs)
+    assert len(after_80["pages"]) == 10

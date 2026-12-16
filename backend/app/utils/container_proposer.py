@@ -670,7 +670,10 @@ def propose_top_containers(
     used_subject_tokens: list[set[str]] = []
     _subj_noise = frozenset({"outlook", "timeline", "updates", "the", "part", "and", "for", "of", "in", "by", "on", "to"})
 
-    for rank_idx, (interest, fam) in enumerate(scored[:max(audit_top_n, max_proposals * 3)], 1):
+    audit_limit = max(audit_top_n, max_proposals * 3)
+    for rank_idx, (interest, fam) in enumerate(scored, 1):
+        if len(pages) >= max_proposals and rank_idx > audit_limit:
+            break
         members = [by_id[mid] for mid in fam.member_ids if mid in by_id]
         kicker = resolve_kicker(members)
         if not _passes_scout_taste_and_harm(fam.label):
