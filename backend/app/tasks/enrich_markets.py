@@ -1246,6 +1246,10 @@ async def enrich_discover_llm_metadata(limit: int = 100):
                 bind = session.get_bind()
             except Exception:
                 bind = None
+        _ISO_TS_RE = (
+            r"^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])"
+            r"T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?$"
+        )
         if getattr(getattr(bind, "dialect", None), "name", "") == "postgresql":
             # Exclude already-fresh discover_llm rows in Postgres BEFORE `.limit(limit * 4)` so
             # ranks 501..1500 in Rodeo's open-market scan are not starved behind top-500 fresh rows.
@@ -1254,12 +1258,13 @@ async def enrich_discover_llm_metadata(limit: int = 100):
                     """
                     NOT (
                         COALESCE(market_metadata->'discover_llm'->>'schema_version', '') IN ('2', :v1_schema)
-                        AND COALESCE(market_metadata->'discover_llm'->>'generated_at', '') ~ '^\\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\\d|3[01])T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})?$'
+                        AND COALESCE(market_metadata->'discover_llm'->>'generated_at', '') ~ :iso_ts_re
                         AND (market_metadata->'discover_llm'->>'generated_at')::timestamptz >= :fresh_cutoff
                     )
                     """
                 ).bindparams(
                     v1_schema=str(DISCOVER_LLM_SCHEMA_VERSION),
+                    iso_ts_re=_ISO_TS_RE,
                     fresh_cutoff=now - timedelta(days=30),
                 )
             )
@@ -1736,6 +1741,10 @@ async def enrich_cu_v2_profiles(limit: int = 125):
         from sqlalchemy import text as _text
         from app.utils.guess_rodeo_bank import RODEO_MARKET_SCAN_LIMIT
 
+        _CU_ISO_TS_RE = (
+            r"^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])"
+            r"T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?$"
+        )
         rows = await read_session.execute(_text("""
             SELECT fm.id, fm.name, fm.source, fm.status,
                    COALESCE(fm.llm_sport_category, fm.category, 'other') AS category,
@@ -1777,7 +1786,7 @@ async def enrich_cu_v2_profiles(limit: int = 125):
               AND NOT (
                   COALESCE(fm.market_metadata->'discover_llm'->>'schema_version', '') = :cu_schema_v2
                   AND COALESCE(fm.market_metadata->'discover_llm'->>'writer_rev', '') = :cu_writer_rev
-                  AND COALESCE(fm.market_metadata->'discover_llm'->>'generated_at', '') ~ '^\\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\\d|3[01])T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})?$'
+                  AND COALESCE(fm.market_metadata->'discover_llm'->>'generated_at', '') ~ :iso_ts_re
                   AND (fm.market_metadata->'discover_llm'->>'generated_at')::timestamptz >= :fresh_cutoff
               )
             ORDER BY fm.volume_24h DESC NULLS LAST, fm.updated_at DESC NULLS LAST
@@ -1788,6 +1797,7 @@ async def enrich_cu_v2_profiles(limit: int = 125):
             "rodeo_scan_limit": RODEO_MARKET_SCAN_LIMIT,
             "cu_schema_v2": str(CU_V2_SCHEMA_VERSION),
             "cu_writer_rev": str(CU_WRITER_REV),
+            "iso_ts_re": _CU_ISO_TS_RE,
             "fresh_cutoff": now - timedelta(seconds=86400),
         })
 

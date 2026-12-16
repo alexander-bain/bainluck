@@ -112,6 +112,11 @@ async def test_enrich_cu_v2_profiles_filters_fresh_rows_in_sql_and_covers_rodeo_
 
     class _FakeReadSession:
         async def execute(self, stmt, params=None):
+            # Compile with real bound params so accidental `:0` regex tokens fail locally too.
+            compiled = stmt.compile()
+            assert set(compiled.params).issubset(set(params or {})), (
+                f"Missing SQL bind params: {set(compiled.params) - set(params or {})}"
+            )
             executed_queries.append((str(stmt), dict(params or {})))
             return _Result()
 
