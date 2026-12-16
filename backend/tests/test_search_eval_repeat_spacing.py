@@ -1,0 +1,96 @@
+"""Guard tests for Searches set repeat spacing (positions 2 and 7)."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from types import SimpleNamespace
+
+from httpx import ASGITransport, AsyncClient
+import pytest
+
+from app.main import app
+from app.routes import admin_utils
+from app.services.database import get_db
+from app.utils.label_batch_mixing import (
+    MIN_MARKET_REPEAT_DISTANCE,
+    find_market_repeat_conflicts,
+)
+from app.utils.search_eval_batch import SEARCH_EVAL_SLATE_ID, SEARCH_EVAL_SURFACE
+
+
+@pytest.mark.asyncio
+async def test_searches_set_spaces_repeat_at_positions_2_and_7(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    candidates = []
+    for idx in range(1, 25):
+        shared_id = "future:999" if idx in (2, 7) else f"future:{100 + idx}"
+        candidates.append(
+            {
+                "draw_index": idx,
+                "item_key": str(idx),
+                "group": "repeated_hit",
+                "holdout": False,
+                "count": 2,
+                "count_band": "2-4",
+                "returned_anything": True,
+                "query": f"made up query {idx}",
+                "cards": [{"card_id": shared_id, "title": f"Made Up Card {idx}"}],
+                "served_first_card_id": shared_id,
+                "served_incomplete": False,
+            }
+        )
+
+    snap = SimpleNamespace(
+        surface=SEARCH_EVAL_SURFACE,
+        slate_id=SEARCH_EVAL_SLATE_ID,
+        captured_at=datetime(2026, 12, 15, 12, 0, tzinfo=timezone.utc),
+        candidates=candidates,
+        summary={"pass_day_pt": "2026-12-15"},
+    )
+
+    class _FakeResult:
+        def __init__(self, scalar_val=None, scalars_list=None):
+            self._scalar = scalar_val
+            self._scalars = scalars_list or []
+
+        def scalar_one_or_none(self):
+            return self._scalar
+
+        def scalars(self):
+            return self
+
+        def all(self):
+            return list(self._scalars)
+
+    class _FakeDB:
+        def __init__(self):
+            self._calls = 0
+
+        async def execute(self, _stmt):
+            self._calls += 1
+            if self._calls == 1:
+                return _FakeResult(scalar_val=snap)
+            return _FakeResult(scalars_list=[])
+
+    async def _fake_db():
+        yield _FakeDB()
+
+    monkeypatch.setattr(admin_utils, "account_access_level", lambda _req: "owner")
+    app.dependency_overrides[get_db] = _fake_db
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            res = await client.get("/api/admin/ranking/search-eval")
+        assert res.status_code == 200
+        items = res.json()["items"]
+        assert len(items) == 24
+        assert find_market_repeat_conflicts(items, min_distance=MIN_MARKET_REPEAT_DISTANCE) == []
+        positions = [
+            pos
+            for pos, it in enumerate(items, start=1)
+            if any(c.get("card_id") == "future:999" for c in (it.get("cards") or []))
+        ]
+        assert len(positions) == 2
+        assert positions[1] - positions[0] >= MIN_MARKET_REPEAT_DISTANCE
+    finally:
+        app.dependency_overrides.clear()
