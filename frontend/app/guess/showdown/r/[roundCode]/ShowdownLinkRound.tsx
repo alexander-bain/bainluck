@@ -49,20 +49,16 @@ interface ShowdownLinkErrorView {
   canRetry: boolean;
 }
 
-function sameHeadlineText(a: string, b: string): boolean {
-  return a.trim().toLowerCase().replace(/[.!?]+$/, "") === b.trim().toLowerCase().replace(/[.!?]+$/, "");
-}
-
 function isRawTransportMessage(msg: string): boolean {
   const trimmed = msg.trim();
   return (
-    /^(failed to fetch|load failed|networkerror|fetch failed|the internet connection appears to be offline|request timeout|request failed after \d+ attempts|abort|syntaxerror)/i.test(
+    /^(failed to fetch|load failed|networkerror|fetch failed|the internet connection appears to be offline|request timeout|request failed after \d+ attempts|abort|syntaxerror|typeerror|referenceerror|rangeerror)/i.test(
       trimmed,
     ) ||
-    /\/api\/|https?:\/\/|unexpected token|not valid json|unexpected end of json|json\.parse/i.test(
+    /\/api\/|https?:\/\/|unexpected token|not valid json|unexpected end of json|json\.parse|cannot read propert|undefined is not|null is not/i.test(
       trimmed,
     ) ||
-    /\S{40,}/.test(trimmed) ||
+    /\S{24,}/.test(trimmed) ||
     /\b(traceback|exception|sql|postgres|stack|errno|internal server|bad gateway|proxy)\b/i.test(
       trimmed,
     )
@@ -93,7 +89,7 @@ function describeShowdownLinkError(status: number | null, detail: string | null)
       canRetry: true,
     };
   }
-  if (status !== null && status >= 500) {
+  if (status !== null) {
     return {
       title: "Could not open round",
       message: "Could not open this Showdown round right now.",
@@ -103,7 +99,7 @@ function describeShowdownLinkError(status: number | null, detail: string | null)
   return {
     title: "Could not open round",
     message:
-      cleanDetail && !sameHeadlineText(cleanDetail, "Could not open round")
+      cleanDetail === "This Showdown round has no cards ready right now."
         ? cleanDetail
         : "Could not open this Showdown round right now.",
     canRetry: true,
