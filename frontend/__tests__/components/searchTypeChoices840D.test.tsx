@@ -168,6 +168,26 @@ describe("840: D search labeled choices by type", () => {
     expect(html).toContain("Markets (1)");
   });
 
+  it("uses total_results for the Games pill when games span multiple pages", () => {
+    const decision = classifySearchTypeChoices({
+      query: "Tavora",
+      teams: [],
+      events: [makeEvent(26, "Tavora Athletic", "Harbor Stags")],
+      eventsTotalCount: 26,
+      futures: [makeFuture(20, "Tavora Championship Winner")],
+    });
+
+    expect(decision.mode).toBe("labeled-choices");
+    const gamesGroup = decision.groups.find((g) => g.kind === "event");
+    expect(gamesGroup?.count).toBe(26);
+  });
+
+  it("resets and ignores selectedResultType when pagination moves to a page without that type", () => {
+    expect(SEARCH_PAGE_CODE).toContain("useEffect(() => {\n    setSelectedResultType(null);\n  }, [query, sportFilter, currentPage]);");
+    expect(SEARCH_PAGE_CODE).toContain("typeChoices.groups.some((group) => group.kind === selectedResultType)");
+    expect(SEARCH_PAGE_CODE).toContain("selectedType={activeTypeFilter}");
+  });
+
   it("wires classifySearchTypeChoices and SearchTypeChoices cleanly in app/search/page.tsx", () => {
     expect(SEARCH_PAGE_CODE).toContain("classifySearchTypeChoices");
     expect(SEARCH_PAGE_CODE).toContain("<SearchTypeChoices");

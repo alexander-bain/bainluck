@@ -338,7 +338,7 @@ function SearchContent() {
 
   useEffect(() => {
     setSelectedResultType(null);
-  }, [query, sportFilter]);
+  }, [query, sportFilter, currentPage]);
 
   const isZeroState = !query || query.length < 2;
   const { isLoading: categoriesLoading } = useSWR(
@@ -659,6 +659,7 @@ function SearchContent() {
     query,
     teams: results.teams ?? [],
     events: liveEvents,
+    eventsTotalCount: results.pagination?.total_results,
     futures: liveFutures,
     families,
     eventConcepts,
@@ -667,7 +668,12 @@ function SearchContent() {
   const typeChoices = numberSearchSummary
     ? { mode: "single-type" as const, groups: rawTypeChoices.groups, uniqueExactHit: null }
     : rawTypeChoices;
-  const activeTypeFilter = typeChoices.mode === "labeled-choices" ? selectedResultType : null;
+  const activeTypeFilter =
+    typeChoices.mode === "labeled-choices" &&
+    selectedResultType &&
+    typeChoices.groups.some((group) => group.kind === selectedResultType)
+      ? selectedResultType
+      : null;
   const showCollectionsSection =
     hasCollections && (!activeTypeFilter || activeTypeFilter === "collection");
   const showEventConceptsSection =
@@ -932,7 +938,7 @@ function SearchContent() {
         decision={typeChoices}
         query={query}
         totalCount={totalCount}
-        selectedType={selectedResultType}
+        selectedType={activeTypeFilter}
         onSelectType={setSelectedResultType}
       />
 

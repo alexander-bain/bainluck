@@ -86,6 +86,7 @@ export function classifySearchTypeChoices(input: {
   query: string;
   teams: readonly SearchTeam[];
   events: readonly Event[];
+  eventsTotalCount?: number;
   futures: readonly FuturesMarket[];
   families?: readonly FuturesFamily[];
   eventConcepts?: readonly SearchEventConcept[];
@@ -106,7 +107,10 @@ export function classifySearchTypeChoices(input: {
     collection: collections.length,
     event_concept: eventConcepts.length,
     team: input.teams.length,
-    event: input.events.length,
+    event:
+      input.events.length > 0
+        ? Math.max(input.events.length, input.eventsTotalCount ?? 0)
+        : 0,
     futures: futuresById.size,
   };
 
