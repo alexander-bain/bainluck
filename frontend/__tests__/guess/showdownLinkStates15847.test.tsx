@@ -224,7 +224,32 @@ describe("ShowdownLinkRound failed and empty states (#15847)", () => {
 
     const detail = host.querySelector('[data-testid="showdown-link-error-detail"]');
     expect(detail?.className).toContain("overflow-wrap:anywhere");
+    expect(detail?.textContent).not.toContain("x".repeat(40));
     await act(async () => root.unmount());
+
+    for (const [status, badDetail] of [
+      [502, "Round not found"],
+      [503, "z".repeat(110)],
+    ] as const) {
+      global.fetch = jest.fn(async () => ({
+        ok: false,
+        status,
+        json: async () => ({ detail: badDetail }),
+      })) as jest.Mock;
+
+      const nextRoot = createRoot(host);
+      await act(async () => {
+        nextRoot.render(<ShowdownLinkRound initialRoundCode="gwerr1234567" />);
+      });
+      await flushMicrotasks();
+
+      const gwBox = host.querySelector('[data-testid="showdown-link-error"]');
+      expect(gwBox?.textContent).toContain("Could not open round");
+      expect(gwBox?.textContent).not.toContain("Round not found");
+      expect(gwBox?.textContent).not.toContain("z".repeat(40));
+      expect(gwBox?.querySelector('[data-testid="showdown-link-retry"]')).not.toBeNull();
+      await act(async () => nextRoot.unmount());
+    }
   });
 
   it("retains submitted results when quiet refresh fails with raw path or empty open-round cards", async () => {

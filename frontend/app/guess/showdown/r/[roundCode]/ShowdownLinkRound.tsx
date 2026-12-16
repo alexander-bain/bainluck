@@ -61,6 +61,10 @@ function isRawTransportMessage(msg: string): boolean {
     ) ||
     /\/api\/|https?:\/\/|unexpected token|not valid json|unexpected end of json|json\.parse/i.test(
       trimmed,
+    ) ||
+    /\S{40,}/.test(trimmed) ||
+    /\b(traceback|exception|sql|postgres|stack|errno|internal server|bad gateway|proxy)\b/i.test(
+      trimmed,
     )
   );
 }
@@ -71,22 +75,14 @@ function describeShowdownLinkError(status: number | null, detail: string | null)
   if (status === 410) {
     return {
       title: "Round expired",
-      message:
-        cleanDetail && !sameHeadlineText(cleanDetail, "Round expired")
-          ? cleanDetail
-          : "That Showdown link has expired. Start a fresh Showdown to play ten cards.",
+      message: "That Showdown link has expired. Start a fresh Showdown to play ten cards.",
       canRetry: false,
     };
   }
   if (status === 404) {
     return {
       title: "Round not found",
-      message:
-        cleanDetail &&
-        !sameHeadlineText(cleanDetail, "Round not found") &&
-        !sameHeadlineText(cleanDetail, "Showdown round not found")
-          ? cleanDetail
-          : "That Showdown link could not be found or is no longer open. Start a fresh Showdown to play ten cards.",
+      message: "That Showdown link could not be found or is no longer open. Start a fresh Showdown to play ten cards.",
       canRetry: false,
     };
   }
@@ -94,6 +90,13 @@ function describeShowdownLinkError(status: number | null, detail: string | null)
     return {
       title: "Too many requests",
       message: "Too many requests from here right now. Wait a moment and try again, or start a fresh Showdown.",
+      canRetry: true,
+    };
+  }
+  if (status !== null && status >= 500) {
+    return {
+      title: "Could not open round",
+      message: "Could not open this Showdown round right now.",
       canRetry: true,
     };
   }
