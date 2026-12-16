@@ -157,15 +157,19 @@ function FormsPileSortSession() {
     try {
       // Clear any pre-fix draft state from Alex's earlier broken session.
       localStorage.removeItem(LEGACY_DRAFT_STORAGE_KEY);
-      const storedReset = localStorage.getItem(resetAfterStorageKey);
-      if (storedReset) setResetAfterIso(storedReset);
+      if (resetAfterStorageKey) {
+        const storedReset = localStorage.getItem(resetAfterStorageKey);
+        if (storedReset) setResetAfterIso(storedReset);
+      }
 
-      const saved = localStorage.getItem(draftStorageKey);
-      if (saved) {
-        const parsed = JSON.parse(saved) as { piles?: PileBucket[]; savedAt?: string };
-        if (Array.isArray(parsed.piles) && parsed.piles.length > 0) {
-          setPiles(parsed.piles);
-          if (parsed.savedAt) setSavedAt(parsed.savedAt);
+      if (draftStorageKey) {
+        const saved = localStorage.getItem(draftStorageKey);
+        if (saved) {
+          const parsed = JSON.parse(saved) as { piles?: PileBucket[]; savedAt?: string };
+          if (Array.isArray(parsed.piles) && parsed.piles.length > 0) {
+            setPiles(parsed.piles);
+            if (parsed.savedAt) setSavedAt(parsed.savedAt);
+          }
         }
       }
     } catch {
@@ -179,10 +183,12 @@ function FormsPileSortSession() {
     (async () => {
       try {
         let activeResetAfter = resetAfterIso;
-        try {
-          activeResetAfter = localStorage.getItem(resetAfterStorageKey) || resetAfterIso;
-        } catch {
-          // ignore
+        if (resetAfterStorageKey) {
+          try {
+            activeResetAfter = localStorage.getItem(resetAfterStorageKey) || resetAfterIso;
+          } catch {
+            // ignore
+          }
         }
         const res = await adminFetchJSON<{ judgments?: SavedJudgmentRow[] }>(
           "/api/admin/ranking-judgments?surface=grade_forms_deck&limit=20",
@@ -220,10 +226,12 @@ function FormsPileSortSession() {
   const allPlaced = sortedCount === orderedForms.length && orderedForms.length > 0;
 
   useEffect(() => {
-    try {
-      localStorage.setItem(draftStorageKey, JSON.stringify({ piles, savedAt }));
-    } catch {
-      // ignore
+    if (draftStorageKey) {
+      try {
+        localStorage.setItem(draftStorageKey, JSON.stringify({ piles, savedAt }));
+      } catch {
+        // ignore
+      }
     }
     const cleanForHash = pruneEmptyPilesForSave(piles);
     const payload = JSON.stringify({
@@ -291,8 +299,8 @@ function FormsPileSortSession() {
     setResetAfterIso(freshTs);
     try {
       localStorage.removeItem(LEGACY_DRAFT_STORAGE_KEY);
-      localStorage.setItem(resetAfterStorageKey, freshTs);
-      localStorage.setItem(draftStorageKey, JSON.stringify({ piles: initial, savedAt: null }));
+      if (resetAfterStorageKey) localStorage.setItem(resetAfterStorageKey, freshTs);
+      if (draftStorageKey) localStorage.setItem(draftStorageKey, JSON.stringify({ piles: initial, savedAt: null }));
     } catch {
       // ignore storage failure
     }
