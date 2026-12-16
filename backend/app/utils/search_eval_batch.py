@@ -1073,11 +1073,17 @@ def _repair_close_repeats(
     min_distance: int,
     min_index: int,
     initial_last_pos: Mapping[str, int] | None = None,
+    max_candidate_orders: int = 4000,
+    _tried_counter: list[int] | None = None,
 ) -> list[dict[str, Any]]:
     """Move an item from any pair closer than `min_distance` (back-to-back pairs first) to widen the gap."""
     cur = list(seq)
     init_pos = dict(initial_last_pos or {})
+    keys_by_obj = {id(it): _search_item_card_keys(it) for it in cur}
+    tried = 0
     for _ in range(len(cur)):
+        if tried >= max_candidate_orders:
+            break
         violations = _collect_close_repeats(
             cur,
             min_distance=min_distance,
@@ -1091,24 +1097,37 @@ def _repair_close_repeats(
         best_score: tuple[int, int, int, int] | None = None
         seen_moves: set[int] = set()
         for prev_idx, cur_idx in violations:
+            if tried >= max_candidate_orders:
+                break
             move_indices = [
                 idx
                 for idx in (cur_idx, prev_idx)
                 if idx is not None and idx >= min_index and idx not in seen_moves
             ]
             for move_idx in move_indices:
+                if tried >= max_candidate_orders:
+                    break
                 seen_moves.add(move_idx)
                 item = cur[move_idx]
-                keys = _search_item_card_keys(item)
+                keys = keys_by_obj.get(id(item)) or _search_item_card_keys(item)
+                prev_k = keys_by_obj.get(id(cur[move_idx - 1])) if move_idx > 0 else set()
+                next_k = keys_by_obj.get(id(cur[move_idx + 1])) if move_idx + 1 < len(cur) else set()
+                adj_removed = (1 if (prev_k and (keys & prev_k)) else 0) + (1 if (next_k and (keys & next_k)) else 0)
+                adj_created = 1 if (prev_k and next_k and (prev_k & next_k)) else 0
+                if cur_adj > 0 and adj_created > adj_removed:
+                    continue
                 rest = cur[:move_idx] + cur[move_idx + 1 :]
                 for ins in range(min_index, len(rest) + 1):
+                    if tried >= max_candidate_orders:
+                        break
                     if ins == move_idx:
                         continue
-                    if ins > 0 and (_search_item_card_keys(rest[ins - 1]) & keys):
+                    if ins > 0 and ((keys_by_obj.get(id(rest[ins - 1])) or _search_item_card_keys(rest[ins - 1])) & keys):
                         continue
-                    if ins < len(rest) and (_search_item_card_keys(rest[ins]) & keys):
+                    if ins < len(rest) and ((keys_by_obj.get(id(rest[ins])) or _search_item_card_keys(rest[ins])) & keys):
                         continue
                     cand = rest[:ins] + [item] + rest[ins:]
+                    tried += 1
                     cand_score = _repeat_score(cand, min_distance=min_distance, initial_last_pos=init_pos)
                     if -cand_score[0] > cur_adj:
                         continue
@@ -1117,11 +1136,17 @@ def _repair_close_repeats(
                     if best_score is None or cand_score > best_score:
                         best_score = cand_score
                         best_candidate = cand
+                        if cur_adj > 0 and -cand_score[0] < cur_adj:
+                            break
+                if cur_adj > 0 and best_candidate is not None and -best_score[0] < cur_adj:
+                    break
             if best_candidate is not None:
                 break
         if best_candidate is None:
             break
         cur = best_candidate
+    if _tried_counter is not None:
+        _tried_counter.append(tried)
     return cur
 
 

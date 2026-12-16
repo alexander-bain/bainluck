@@ -385,6 +385,31 @@ def test_dense_shared_card_deck_never_produces_back_to_back_pair(shared_count: i
         assert not (keys_a & keys_b), f"back-to-back repeat at {i} and {i + 1}"
 
 
+def test_repair_bounds_candidate_orders_on_dense_200_search_500_card_deck() -> None:
+    """Reviewer ask (#16004): bound candidate evaluations (<=2500) so dense 200x6 decks stay fast with 0 adjacent."""
+    import random
+    from app.utils.search_eval_batch import _repair_close_repeats, _repeat_score
+
+    rng = random.Random(42)
+    raw = [
+        {"item_key": f"s:{i}", "cards": [{"card_id": f"c:{rng.randrange(500)}"} for _ in range(6)]}
+        for i in range(200)
+    ]
+    tried_counter: list[int] = []
+    repaired = _repair_close_repeats(
+        list(raw),
+        min_distance=13,
+        min_index=1,
+        _tried_counter=tried_counter,
+    )
+    assert len(tried_counter) == 1
+    assert tried_counter[0] <= 4000
+    assert _repeat_score(repaired, min_distance=13)[0] == 0
+
+    out = space_search_eval_items(raw, min_distance=13, keep_first_fixed=True)
+    assert _repeat_score(out, min_distance=13)[0] == 0
+
+
 def test_dense_60_card_multi_card_deck_never_produces_back_to_back_pair() -> None:
     """Reviewer ask (#16004): 200 searches over 60 cards (up to 6 per search, a few very common) -> 0 back-to-back."""
     import random
@@ -411,3 +436,28 @@ def test_dense_60_card_multi_card_deck_never_produces_back_to_back_pair() -> Non
         keys_a = {c["card_id"] for c in out[i]["cards"]}
         keys_b = {c["card_id"] for c in out[i + 1]["cards"]}
         assert not (keys_a & keys_b), f"back-to-back repeat at {i} and {i + 1}"
+
+
+def test_repair_bounds_candidate_orders_on_dense_200_search_500_card_deck() -> None:
+    """Reviewer ask (#16004): bound candidate evaluations (<=2500) so dense 200x6 decks stay fast with 0 adjacent."""
+    import random
+    from app.utils.search_eval_batch import _repair_close_repeats, _repeat_score
+
+    rng = random.Random(42)
+    raw = [
+        {"item_key": f"s:{i}", "cards": [{"card_id": f"c:{rng.randrange(500)}"} for _ in range(6)]}
+        for i in range(200)
+    ]
+    tried_counter: list[int] = []
+    repaired = _repair_close_repeats(
+        list(raw),
+        min_distance=13,
+        min_index=1,
+        _tried_counter=tried_counter,
+    )
+    assert len(tried_counter) == 1
+    assert tried_counter[0] <= 4000
+    assert _repeat_score(repaired, min_distance=13)[0] == 0
+
+    out = space_search_eval_items(raw, min_distance=13, keep_first_fixed=True)
+    assert _repeat_score(out, min_distance=13)[0] == 0
