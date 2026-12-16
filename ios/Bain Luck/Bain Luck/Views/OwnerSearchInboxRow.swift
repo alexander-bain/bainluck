@@ -87,7 +87,7 @@ struct LabelInboxRows<SearchRow: View>: View {
             ForEach(beforeSearch) { batch in row(batch) }
             if let openDiscover {
                 Button(action: openDiscover) {
-                    LabelSetRow(title: "Discover cards", purpose: "Rank the current feed or hide a card for everyone.",
+                    LabelSetRow(title: "Discover cards", purpose: "Grade the cards readers see in Discover.",
                                 count: "Up to 20", selected: false)
                 }
                 .buttonStyle(.plain)

@@ -2022,10 +2022,6 @@ actor APIClient {
         try await postEncodable(Self.discoverRoundPath, body: grade)
     }
 
-    func undoOwnerDiscoverGrade(_ id: Int) async throws -> OwnerDiscoverReceipt {
-        try await delete(Self.discoverRoundPath + "/\(id)")
-    }
-
     /// The owner's existing Search grading deck. This call never sends a query.
     func fetchOwnerSearchSet() async throws -> OwnerSearchSet {
         try await fetch("/api/admin/ranking/search-eval", cacheTTL: nil, requiresNetwork: true)
