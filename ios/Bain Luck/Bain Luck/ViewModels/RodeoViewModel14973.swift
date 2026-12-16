@@ -369,10 +369,15 @@ final class RodeoViewModel14973: ObservableObject {
         let nextPosition = position + 1
         if !order.isEmpty && nextPosition % order.count == 0 {
             seenIds = seenStore.loadSeenIds()
+            let tailClusters = Set(order.suffix(RodeoRules14919.spreadNear).compactMap {
+                ($0 >= 0 && $0 < bank.count) ? bank[$0].dealCluster14919 : nil
+            })
             order = RodeoRules14919.dealUnplayedFirst(
                 cards: bank,
                 playedIds: plays.map(\.cardId) + seenIds,
                 avoidingFirst: currentCard?.id,
+                initialRecentClusters: tailClusters,
+                lastRecentCluster: currentCard?.dealCluster14919,
                 random: randomSource
             )
         }
@@ -413,10 +418,15 @@ final class RodeoViewModel14973: ObservableObject {
                 let nextPosition = position + 1
                 if nextPosition % order.count == 0 {
                     seenIds = seenStore.loadSeenIds()
+                    let tailClusters = Set(order.suffix(RodeoRules14919.spreadNear).compactMap {
+                        ($0 >= 0 && $0 < bank.count) ? bank[$0].dealCluster14919 : nil
+                    })
                     order = RodeoRules14919.dealUnplayedFirst(
                         cards: bank,
                         playedIds: seenIds,
                         avoidingFirst: currentCard?.id,
+                        initialRecentClusters: tailClusters,
+                        lastRecentCluster: currentCard?.dealCluster14919,
                         random: randomSource
                     )
                 }
