@@ -256,7 +256,7 @@ async def test_game_nugget_grade_rejects_missing_nugget_with_no_row(
             res = await client.post(
                 "/api/admin/ranking/game-nuggets/grades",
                 json={
-                    "slate_id": "game-nuggets-2026-12-16",
+                    "slate_id": "game-nuggets-2024-01-15",
                     "event_id": 15353569,
                     "nugget_id": "nug-missing",
                     "position": 1,
