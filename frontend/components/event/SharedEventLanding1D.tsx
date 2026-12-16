@@ -69,6 +69,10 @@ function futuresCategoryLabel(data: FeedFuturesData): string {
   return cat.replace(/_/g, " ");
 }
 
+const SHARED_LANDING_SUGGESTIONS_COUNT = 4;
+// Four 86px teaser cards + three 10px (space-y-2.5) gaps hold 374px before and after loading.
+const SHARED_LANDING_SUGGESTIONS_SLOT_CLASS = "min-h-[374px] space-y-2.5";
+
 function SharedFuturesTeaserCard({ item }: { item: FeedItem }) {
   const data = item.data as FeedFuturesData;
   const outcomes = Array.isArray(data.top_outcomes) ? data.top_outcomes : [];
@@ -103,10 +107,10 @@ function SharedFuturesTeaserCard({ item }: { item: FeedItem }) {
   return (
     <Link
       href={`/futures/${data.id}`}
-      className="block rounded-xl border border-surface-border bg-surface-card px-3.5 py-3 shadow-card transition-colors hover:border-text-muted/30"
+      className="flex min-h-[86px] items-center rounded-xl border border-surface-border bg-surface-card px-3.5 py-3 shadow-card transition-colors hover:border-text-muted/30"
       data-testid="shared-landing-futures-teaser"
     >
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex w-full items-center justify-between gap-3">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-text-muted">
             <span>{futuresCategoryLabel(data)}</span>
@@ -155,7 +159,7 @@ export function SharedMoreFromDiscoverSection({
   currentEventId,
   seedItems,
 }: SharedMoreFromDiscoverProps) {
-  const { data } = useSWR(
+  const { data, error } = useSWR(
     seedItems ? null : ["shared-landing-discover-teasers", currentEventId],
     () =>
       fetchFeed(
@@ -165,10 +169,11 @@ export function SharedMoreFromDiscoverSection({
     { revalidateOnFocus: false, dedupingInterval: 120_000 },
   );
 
+  const isLoading = !seedItems && data === undefined && !error;
   const rawItems = seedItems ?? data?.items ?? [];
   const selected: FeedItem[] = [];
   for (const item of rawItems) {
-    if (selected.length >= 4) break;
+    if (selected.length >= SHARED_LANDING_SUGGESTIONS_COUNT) break;
     if (item.type === "event") {
       const ev = item.data as FeedEventData;
       if (!ev || ev.id === currentEventId) continue;
@@ -215,9 +220,29 @@ export function SharedMoreFromDiscoverSection({
         </Link>
       </div>
 
-      {selected.length > 0 && (
-        <div className="space-y-2.5">
-          {selected.map((item) => {
+      <div
+        data-testid="shared-landing-suggestions-slot"
+        className={SHARED_LANDING_SUGGESTIONS_SLOT_CLASS}
+      >
+        {isLoading ? (
+          <>
+            {[0, 1, 2, 3].map((slotIndex) => (
+              <div
+                key={`skeleton-${slotIndex}`}
+                aria-hidden="true"
+                data-testid="shared-landing-suggestions-skeleton"
+                className="flex h-[86px] items-center justify-between gap-3 rounded-xl border border-surface-border bg-surface-card px-3.5 py-3 shadow-card"
+              >
+                <div className="min-w-0 flex-1 space-y-2">
+                  <div className="h-3 w-20 animate-pulse rounded bg-surface-elevated" />
+                  <div className="h-4 w-4/5 animate-pulse rounded bg-surface-elevated" />
+                </div>
+                <div className="h-7 w-12 shrink-0 animate-pulse rounded bg-surface-elevated" />
+              </div>
+            ))}
+          </>
+        ) : selected.length > 0 ? (
+          selected.map((item) => {
             if (item.type === "event") {
               const ev = item.data as FeedEventData;
               const unified = buildUnifiedCardFromFeed(item, ev);
@@ -229,9 +254,16 @@ export function SharedMoreFromDiscoverSection({
             }
             const fut = item.data as FeedFuturesData;
             return <SharedFuturesTeaserCard key={`fut-${fut.id}`} item={item} />;
-          })}
-        </div>
-      )}
+          })
+        ) : (
+          <div
+            data-testid="shared-landing-suggestions-empty"
+            className="flex min-h-[374px] items-center justify-center rounded-xl border border-surface-border bg-surface-card px-4 py-6 text-center text-[13px] text-text-secondary shadow-card"
+          >
+            No additional highlights to show right now. Open Discover to browse.
+          </div>
+        )}
+      </div>
 
       <Link
         href="/discover"
