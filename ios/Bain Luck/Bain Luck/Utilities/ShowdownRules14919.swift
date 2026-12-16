@@ -180,6 +180,14 @@ nonisolated enum ShowdownRules14919 {
     }
 
     static func dealRound(
+        cards: [RodeoCard14919],
+        seenIds: [String],
+        random: () -> Double = { Double.random(in: 0..<1) }
+    ) -> [Int] {
+        Array(RodeoRules14919.dealUnplayedFirst(cards: cards, playedIds: seenIds, random: random).prefix(cardsPerRound))
+    }
+
+    static func dealRound(
         bankIds: [String],
         seenIds: [String],
         random: () -> Double = { Double.random(in: 0..<1) }
