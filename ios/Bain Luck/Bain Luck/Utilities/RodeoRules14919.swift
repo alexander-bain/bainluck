@@ -171,6 +171,135 @@ nonisolated enum RodeoRules14919 {
         return order
     }
 
+    static let spreadBlock = 10
+    static let spreadTopicCap = 3
+    static let spreadNear = 5
+
+    static func spreadDeal(first: [RodeoCard14919], rest: [RodeoCard14919] = []) -> [RodeoCard14919] {
+        let combined = first + rest
+        let firstIndices = Array(0..<first.count)
+        let restIndices = Array(first.count..<combined.count)
+        return spreadDealIndices(
+            first: firstIndices,
+            rest: restIndices,
+            cluster: { combined[$0].dealCluster14919 },
+            topic: { combined[$0].topic.rawValue }
+        ).map { combined[$0] }
+    }
+
+    private static func spreadTake(
+        pool: inout [Int],
+        chosen: inout [Int],
+        seenClusters: inout Set<String>,
+        topicCounts: inout [String: Int],
+        recentClusters: Set<String>,
+        size: Int,
+        cluster: (Int) -> String,
+        topic: (Int) -> String
+    ) {
+        for level in 1...4 {
+            var i = 0
+            while chosen.count < size && i < pool.count {
+                let idx = pool[i]
+                let clu = cluster(idx)
+                let top = topic(idx)
+                let ok: Bool
+                switch level {
+                case 1:
+                    ok = !seenClusters.contains(clu)
+                        && !recentClusters.contains(clu)
+                        && (topicCounts[top] ?? 0) < spreadTopicCap
+                case 2:
+                    ok = !seenClusters.contains(clu)
+                        && (topicCounts[top] ?? 0) < spreadTopicCap
+                case 3:
+                    ok = !seenClusters.contains(clu)
+                default:
+                    ok = true
+                }
+                if ok {
+                    chosen.append(pool.remove(at: i))
+                    seenClusters.insert(clu)
+                    topicCounts[top, default: 0] += 1
+                } else {
+                    i += 1
+                }
+            }
+            if chosen.count == size || pool.isEmpty {
+                return
+            }
+        }
+    }
+
+    static func spreadDealIndices(
+        first: [Int],
+        rest: [Int],
+        cluster: (Int) -> String,
+        topic: (Int) -> String
+    ) -> [Int] {
+        var a = first
+        var b = rest
+        var out: [Int] = []
+        out.reserveCapacity(a.count + b.count)
+        while !a.isEmpty || !b.isEmpty {
+            var chosen: [Int] = []
+            var seenClusters: Set<String> = []
+            var topicCounts: [String: Int] = [:]
+            let recentClusters = Set(out.suffix(spreadNear).map(cluster))
+            let size = min(spreadBlock, a.count + b.count)
+            chosen.reserveCapacity(size)
+            spreadTake(
+                pool: &a,
+                chosen: &chosen,
+                seenClusters: &seenClusters,
+                topicCounts: &topicCounts,
+                recentClusters: recentClusters,
+                size: size,
+                cluster: cluster,
+                topic: topic
+            )
+            if chosen.count < size {
+                spreadTake(
+                    pool: &b,
+                    chosen: &chosen,
+                    seenClusters: &seenClusters,
+                    topicCounts: &topicCounts,
+                    recentClusters: recentClusters,
+                    size: size,
+                    cluster: cluster,
+                    topic: topic
+                )
+            }
+            out.append(contentsOf: chosen)
+        }
+        return out
+    }
+
+    static func dealUnplayedFirst(
+        cards: [RodeoCard14919],
+        playedIds: [String],
+        avoidingFirst justPlayed: String? = nil,
+        random: () -> Double = { Double.random(in: 0..<1) }
+    ) -> [Int] {
+        let played = Set(playedIds)
+        let shuffled = dealOrder(count: cards.count, random: random)
+        let unplayedIndices = shuffled.filter { !played.contains(cards[$0].id) }
+        let playedIndices = shuffled.filter { played.contains(cards[$0].id) }
+        var order = spreadDealIndices(
+            first: unplayedIndices,
+            rest: playedIndices,
+            cluster: { cards[$0].dealCluster14919 },
+            topic: { cards[$0].topic.rawValue }
+        )
+        if let justPlayed,
+           let first = order.first,
+           cards[first].id == justPlayed,
+           let next = order.firstIndex(where: { cards[$0].id != justPlayed }) {
+            order.swapAt(0, next)
+        }
+        return order
+    }
+
     static func dealUnplayedFirst(
         bankIds: [String],
         playedIds: [String],
@@ -189,6 +318,26 @@ nonisolated enum RodeoRules14919 {
             order.swapAt(0, next)
         }
         return order
+    }
+
+    static func resumeRodeo(
+        plays: [RodeoPlay14919],
+        savedBest: Int,
+        cards: [RodeoCard14919],
+        random: () -> Double = { Double.random(in: 0..<1) },
+        alsoSeenIds: [String] = []
+    ) -> RodeoResume14919 {
+        let run = currentRun(plays)
+        return RodeoResume14919(
+            run: run,
+            best: max(savedBest, run),
+            order: dealUnplayedFirst(
+                cards: cards,
+                playedIds: plays.map(\.cardId) + alsoSeenIds,
+                avoidingFirst: plays.last?.cardId,
+                random: random
+            )
+        )
     }
 
     static func resumeRodeo(

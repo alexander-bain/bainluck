@@ -202,7 +202,7 @@ final class ShowdownViewModel14973: ObservableObject {
             } else {
                 droppedAny = true
                 let candidateIndices = RodeoRules14919.dealUnplayedFirst(
-                    bankIds: validBank.map(\.id),
+                    cards: validBank,
                     playedIds: seenIds + Array(usedIds),
                     random: randomSource
                 )
@@ -500,9 +500,8 @@ final class ShowdownViewModel14973: ObservableObject {
         }
         freshSeats.append(ShowdownSeat14919(name: ShowdownRules14919.pureLuck, misses: [], isLuck: true))
 
-        let bankIds = bank.map(\.id)
         let dealtIndices = ShowdownRules14919.dealRound(
-            bankIds: bankIds,
+            cards: bank,
             seenIds: seenIds,
             random: randomSource
         )
