@@ -46,6 +46,7 @@ struct LabelInboxRows<SearchRow: View>: View {
     let searchesLeft: Int?
     var searchesHeld = 0
     var searchSlot: LabelInboxSlot? = nil
+    var discoverSlot: LabelInboxSlot? = nil
     var countsReady = true
     var openDiscover: (() -> Void)? = nil
     let open: (String) -> Void
@@ -58,7 +59,7 @@ struct LabelInboxRows<SearchRow: View>: View {
         batches.filter { $0.recordOnly != true && $0.remainingCount == 0 }
     }
     var recordOnly: [UnifiedBatchSummaryOption14562] { batches.filter { $0.recordOnly == true } }
-    var hasWaiting: Bool { openDiscover != nil || !waiting.isEmpty || (searchesLeft ?? 0) > 0 }
+    var hasWaiting: Bool { !waitingIDs.isEmpty || searchWaiting }
     var showsEmptyMessage: Bool { countsReady && !hasWaiting }
     var onlyHeldSearches: Bool { searchesLeft == 0 && searchesHeld > 0 }
 
@@ -66,52 +67,73 @@ struct LabelInboxRows<SearchRow: View>: View {
     private var searchWaiting: Bool { (searchesLeft ?? 0) > 0 }
     private var searchFinished: Bool { searchesLeft == 0 && !onlyHeldSearches }
 
-    private func precedesSearch(_ batch: UnifiedBatchSummaryOption14562) -> Bool {
-        guard let place = batch.place, let searchSlot else { return searchWaiting }
+    private func orderedIDs(_ sets: [UnifiedBatchSummaryOption14562], done: Bool) -> [String] {
+        var rows = sets.map { ($0.id, $0.place ?? Int.max) }
+        if openDiscover != nil, let slot = discoverSlot, slot.finished == done {
+            rows.append((slot.id, slot.place))
+        }
+        return rows.sorted { $0.1 < $1.1 }.map { $0.0 }
+    }
+
+    var waitingIDs: [String] { orderedIDs(waiting, done: false) }
+    var finishedIDs: [String] { orderedIDs(finished, done: true) }
+
+    private func precedesSearch(_ id: String) -> Bool {
+        let place = id == "discover" ? discoverSlot?.place : batches.first { $0.id == id }?.place
+        guard let place, let searchSlot else { return searchWaiting }
         return place < searchSlot.place
     }
 
-    var beforeSearch: [UnifiedBatchSummaryOption14562] {
-        searchWaiting ? waiting.filter(precedesSearch) : waiting
+    var beforeSearch: [String] {
+        searchWaiting ? waitingIDs.filter(precedesSearch) : waitingIDs
     }
 
     var startId: String? {
-        guard batches.contains(where: { $0.startHere == true }) || searchSlot?.startHere == true else { return nil }
-        return beforeSearch.first?.id ?? (searchWaiting ? "searches" : nil)
+        guard batches.contains(where: { $0.startHere == true }) || searchSlot?.startHere == true ||
+                discoverSlot?.startHere == true else { return nil }
+        return beforeSearch.first ?? (searchWaiting ? "searches" : nil)
+    }
+
+    @ViewBuilder private func slotRow(_ id: String) -> some View {
+        if id == "discover", let openDiscover, let title = discoverSlot?.title {
+            Button(action: openDiscover) {
+                VStack(alignment: .leading, spacing: 4) {
+                    if startId == id { startMark }
+                    LabelSetRow(title: title, purpose: "Rank the current feed or hide a card for everyone.",
+                                count: "Up to 20", selected: false)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("label-owner-discover")
+        } else if let batch = batches.first(where: { $0.id == id }) {
+            row(batch)
+        }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Waiting for you").font(.headline).accessibilityAddTraits(.isHeader)
             if showsEmptyMessage { Text("Nothing waiting right now.").foregroundStyle(DS.textSecondaryReadable) }
-            ForEach(beforeSearch) { batch in row(batch) }
-            if let openDiscover {
-                Button(action: openDiscover) {
-                    LabelSetRow(title: "Discover cards", purpose: "Rank the current feed or hide a card for everyone.",
-                                count: "Up to 20", selected: false)
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("label-owner-discover")
-            }
+            ForEach(beforeSearch, id: \.self) { slotRow($0) }
             // Keep the Search sheet at one stable position in the view tree,
             // even as the last answer moves its row into Finished.
             if searchFinished {
                 recordSection
                 finishedHeading
-                ForEach(finished.filter(precedesSearch)) { batch in row(batch) }
+                ForEach(finishedIDs.filter(precedesSearch), id: \.self) { slotRow($0) }
             } else if onlyHeldSearches {
                 Text("On hold").font(.headline).accessibilityAddTraits(.isHeader)
             }
             if startId == "searches" { startMark }
             searches()
             if searchWaiting {
-                ForEach(waiting.filter { !precedesSearch($0) }) { batch in row(batch) }
+                ForEach(waitingIDs.filter { !precedesSearch($0) }, id: \.self) { slotRow($0) }
             }
             if !searchFinished {
                 recordSection
-                if !finished.isEmpty { finishedHeading }
+                if !finishedIDs.isEmpty { finishedHeading }
             }
-            ForEach(finished.filter { !searchFinished || !precedesSearch($0) }) { batch in row(batch) }
+            ForEach(finishedIDs.filter { !searchFinished || !precedesSearch($0) }, id: \.self) { slotRow($0) }
         }
     }
 

@@ -26,6 +26,7 @@ final class DailyLabelingViewModel14562: ObservableObject {
     @Published var errorMessage: String?
 
     @Published private(set) var searchSlot: LabelInboxSlot?
+    @Published private(set) var discoverSlot: LabelInboxSlot?
     private let fetchBatchesHandler: (() async throws -> UnifiedBatchListResponse14562)?
     private let fetchSummaryHandler: ((String) async throws -> LabelAssignmentSummary)?
     private let fetchBatchDetailHandler: (String) async throws -> UnifiedBatchDetailResponse14562
@@ -324,7 +325,7 @@ final class DailyLabelingViewModel14562: ObservableObject {
             guard !Task.isCancelled, session == DailyLabelingStore14562.shared.sessionGeneration else { return }
             if !isLocalInbox { DailyLabelingStore14562.shared.apply(batchList: list) }
             let available = isLocalInbox ? list.batches.filter { $0.batchId.hasPrefix("label-cu-") } : list.batches
-            searchSlot = list.inboxOrder?.first { $0.id == "searches" }
+            applySlots(list)
             batches = available
             dailyStreak = list.dailyStreak ?? 0
             flaggedResolvedMessage = list.flaggedResolvedMessage
@@ -357,6 +358,36 @@ final class DailyLabelingViewModel14562: ObservableObject {
             try await selectBatch(targetId)
         } catch {
             errorMessage = "Could not load today's labeling set."
+        }
+    }
+
+    private func applySlots(_ list: UnifiedBatchListResponse14562) {
+        searchSlot = list.inboxOrder?.first { $0.id == "searches" }
+        discoverSlot = isLocalInbox ? nil : list.inboxOrder?.first {
+            $0.id == "discover" && !$0.recordOnly && $0.finished != nil && LabelDisplay.hasText($0.title ?? "")
+        }
+    }
+
+    // Refresh the links after a save, skip or Undo without reopening the selected
+    // set or discarding a draft note on the card underneath the sheet.
+    func refreshSlots(searchesLeft: Int?) async {
+        guard !isLocalInbox, !isLoading, !isSubmitting else { return }
+        let session = DailyLabelingStore14562.shared.sessionGeneration
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            let list: UnifiedBatchListResponse14562
+            if let fetchBatchesHandler {
+                list = try await fetchBatchesHandler()
+            } else {
+                list = try await APIClient.shared.fetchUnifiedLabelBatches14562(searchesLeft: searchesLeft)
+            }
+            guard !Task.isCancelled, session == DailyLabelingStore14562.shared.sessionGeneration else { return }
+            applySlots(list)
+            batches = list.batches
+        } catch {
+            guard !Task.isCancelled, session == DailyLabelingStore14562.shared.sessionGeneration else { return }
+            errorMessage = "Could not refresh your inbox. Pull to try again."
         }
     }
 
@@ -856,7 +887,10 @@ private struct DailyLabelingSession: View {
             }
             refreshReminderState()
         }
-        .sheet(isPresented: $showingDiscover) {
+        .sheet(isPresented: $showingDiscover, onDismiss: {
+            guard showsOwnerSets else { return }
+            Task { await vm.refreshSlots(searchesLeft: linkedSearchCount) }
+        }) {
             if showsOwnerSets { OwnerDiscoverSheet() }
         }
         .onDisappear { vm.setActive(false) }
@@ -1035,7 +1069,8 @@ private struct DailyLabelingSession: View {
         return LabelInboxRows(batches: vm.batches, selectedId: vm.selectedBatchId,
                        searchesLeft: showsOwnerSets ? ownerSearch.inboxCount : nil,
                        searchesHeld: showsOwnerSets ? ownerSearch.held : 0,
-                       searchSlot: vm.searchSlot, countsReady: inboxCountsReady, openDiscover: start, open: openSet) {
+                       searchSlot: vm.searchSlot, discoverSlot: showsOwnerSets ? vm.discoverSlot : nil,
+                       countsReady: inboxCountsReady, openDiscover: start, open: openSet) {
             if showsOwnerSets {
                 let next = vm.batches.first { $0.batchId == vm.selectedBatchId && $0.remainingCount > 0 }
                     ?? vm.batches.first { $0.remainingCount > 0 }
@@ -1080,7 +1115,7 @@ private struct DailyLabelingSession: View {
             } else {
                 reviewContent(detail: detail)
             }
-        } else if inboxCountsReady && (linkedSearchCount ?? 0) == 0 {
+        } else if inboxCountsReady && (linkedSearchCount ?? 0) == 0 && !(showsOwnerSets && vm.discoverSlot != nil) {
             VStack(alignment: .leading, spacing: 8) {
                 Text("No labeling set ready right now")
                     .font(.headline)

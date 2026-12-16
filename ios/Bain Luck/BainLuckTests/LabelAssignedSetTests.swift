@@ -568,7 +568,7 @@ final class LabelAssignedSetTests: XCTestCase {
         }
         XCTAssertEqual(DailyLabelingStore14562.nextOpenBatch(from: [main, daily])?.id, main.id)
         XCTAssertEqual(rows(1).startId, main.id)
-        XCTAssertEqual(rows(1).beforeSearch.map(\.id), [main.id])
+        XCTAssertEqual(rows(1).beforeSearch, [main.id])
         XCTAssertEqual(rows(1).recordOnly.map(\.id), [unused.id])
         main.completedCount = main.totalItems
         XCTAssertEqual(rows(1).startId, "searches")
@@ -577,6 +577,39 @@ final class LabelAssignedSetTests: XCTestCase {
         XCTAssertFalse(rows(0).hasWaiting)
         XCTAssertNil(rows(0).startId)
         XCTAssertEqual(rows(0).finished.map(\.id), [main.id, daily.id])
+    }
+
+    func testDiscoverFollowsServedSlotsAndRefreshesWithoutLosingDraft() async throws {
+        defer { DailyLabelingStore14562.shared.reset() }
+        func response(_ done: Bool) throws -> UnifiedBatchListResponse14562 {
+            try decode(["batches": [], "inbox_order": [
+                ["id": "searches", "place": 1, "start_here": false, "record_only": false],
+                ["id": "discover", "place": 2, "start_here": !done, "record_only": false,
+                 "title": "Discover cards", "finished": done]
+            ]])
+        }
+        var current = try response(false)
+        let model = DailyLabelingViewModel14562(fetchBatchesHandler: { current })
+        func rows() -> LabelInboxRows<EmptyView> {
+            LabelInboxRows(batches: [], selectedId: nil, searchesLeft: 0,
+                           searchSlot: model.searchSlot, discoverSlot: model.discoverSlot,
+                           openDiscover: {}, open: { _ in }) { EmptyView() }
+        }
+        XCTAssertFalse(rows().hasWaiting)
+        await model.load()
+        XCTAssertEqual(rows().startId, "discover")
+        XCTAssertEqual(rows().beforeSearch, ["discover"])
+        model.noteText = "Draft"
+        current = try response(true)
+        await model.refreshSlots(searchesLeft: 0)
+        XCTAssertEqual(model.noteText, "Draft")
+        XCTAssertNil(rows().startId)
+        XCTAssertFalse(rows().hasWaiting)
+        XCTAssertEqual(rows().finishedIDs, ["discover"])
+        current = try response(false)
+        await model.refreshSlots(searchesLeft: 0)
+        XCTAssertTrue(rows().hasWaiting)
+        XCTAssertTrue(rows().finishedIDs.isEmpty)
     }
 
     func testEmptyMessageNeedsSuccessfulListAndAnyLinkedSearchRead() async throws {
@@ -654,7 +687,11 @@ final class LabelAssignedSetTests: XCTestCase {
         assigned.skippedCount = 1
         assigned.checkScore = .init(checksCorrect: 2, checksTotal: 2, accuracyPct: nil)
         try Self.capture("inbox-after") {
-            LabelInboxRows(batches: [assigned, daily], selectedId: daily.id, searchesLeft: 2, openDiscover: {}, open: { _ in }) {
+            LabelInboxRows(batches: [assigned, daily], selectedId: daily.id, searchesLeft: 2,
+                           searchSlot: .init(id: "searches", place: 1, startHere: true, recordOnly: false),
+                           discoverSlot: .init(id: "discover", place: 2, startHere: false, recordOnly: false,
+                                               title: "Discover cards", finished: false),
+                           openDiscover: {}, open: { _ in }) {
                 LabelSetRow(title: "Searches", purpose: "Choose the best first result for each search.",
                             count: "2 left", selected: false)
             }
