@@ -298,7 +298,9 @@ async def test_evals_ladder_grades_counts_owner_file_rows_once_per_statement(
     from sqlalchemy.orm import sessionmaker
 
     from app.models.models import RankingGrade, RankingSlateSnapshot
+    from app.utils.game_cards_label_batch import _game_card_triage_item
     from app.utils.owner_card_ratings import owner_statement_hash
+    from app.utils.rodeo_in_play_label_batch import _item_from_served_rodeo_card
 
     ladder_route._clear_evals_ladder_cache()
 
@@ -308,8 +310,10 @@ async def test_evals_ladder_grades_counts_owner_file_rows_once_per_statement(
     monkeypatch.setattr(ladder_route._rc, "get_shared_async_redis", _no_redis)
 
     stmt_overlap = "Made up harbor statement graded on both server and file"
+    stmt_in_play_overlap = "Made up harbor in-play statement graded on both server and file"
     stmt_file_only = "Made up harbor statement graded only in older file"
     h_overlap = owner_statement_hash(stmt_overlap)
+    h_in_play_overlap = owner_statement_hash(stmt_in_play_overlap)
     h_file_only = owner_statement_hash(stmt_file_only)
 
     monkeypatch.setattr(
@@ -317,6 +321,7 @@ async def test_evals_ladder_grades_counts_owner_file_rows_once_per_statement(
         "load_owner_card_ratings_rows",
         lambda: (
             {"h": h_overlap, "src": "hand", "topic": "Sports", "v": "good", "why": []},
+            {"h": h_in_play_overlap, "src": "rodeo_machine", "topic": "Tech", "v": "good", "why": []},
             {"h": h_file_only, "src": "daily_machine", "topic": "Tech", "v": "great", "why": []},
         ),
     )
@@ -358,6 +363,29 @@ async def test_evals_ladder_grades_counts_owner_file_rows_once_per_statement(
             )
         )
 
+    game_card_cand = _game_card_triage_item(
+        item_key="daily:2025-01-14:e1",
+        category="Sports",
+        date_line="2025-01-14 · e1",
+        prompt_text=stmt_overlap,
+        sub_text="Harbor sub line",
+        preview_rows=[{"label": "Yes", "percent": 55}],
+    )
+    in_play_cand = _item_from_served_rodeo_card(
+        {
+            "card_id": 771,
+            "card_slug": "harbor-771",
+            "version": 1,
+            "source": "rodeo_machine",
+            "topic": "Tech",
+            "prompt": stmt_in_play_overlap,
+            "sub": "",
+            "market_id": 9901,
+            "pct": 42,
+        }
+    )
+    assert in_play_cand is not None
+
     Session = sessionmaker(bind=engine)
     session = Session()
     session.add(
@@ -368,7 +396,19 @@ async def test_evals_ladder_grades_counts_owner_file_rows_once_per_statement(
             captured_at=datetime(2025, 1, 15, 10, 0, tzinfo=timezone.utc),
             ranker_version="v1",
             served_order=["daily:2025-01-14:e1"],
-            candidates=[{"item_key": "daily:2025-01-14:e1", "prompt": stmt_overlap}],
+            candidates=[game_card_cand],
+            summary={},
+        )
+    )
+    session.add(
+        RankingSlateSnapshot(
+            id="snap-2",
+            surface="label_triage",
+            slate_id="label-rodeo-in-play-v1",
+            captured_at=datetime(2025, 1, 15, 10, 0, tzinfo=timezone.utc),
+            ranker_version="v1",
+            served_order=[in_play_cand["item_key"]],
+            candidates=[in_play_cand],
             summary={},
         )
     )
@@ -382,6 +422,18 @@ async def test_evals_ladder_grades_counts_owner_file_rows_once_per_statement(
             item_key="daily:2025-01-14:e1",
             grade="shareable",
             graded_at=datetime(2025, 1, 15, 12, 0, tzinfo=timezone.utc),
+        )
+    )
+    session.add(
+        RankingGrade(
+            slate_id="label-rodeo-in-play-v1",
+            surface="label_triage",
+            grader="owner",
+            expert=True,
+            position=1,
+            item_key=in_play_cand["item_key"],
+            grade="good",
+            graded_at=datetime(2025, 1, 15, 12, 5, tzinfo=timezone.utc),
         )
     )
     session.commit()
@@ -399,9 +451,10 @@ async def test_evals_ladder_grades_counts_owner_file_rows_once_per_statement(
             res = await client.get("/api/evals/ladder-grades")
         assert res.status_code == 200
         body = res.json()
-        # Overlap statement counts 1 + file-only statement counts 1 = 2.
+        # Daily: overlap statement (in card.headline) counts 1 + file-only counts 1 = 2.
+        # Rodeo: in-play overlap statement (in card.title) counts 1.
         assert body["daily_cards"]["graded"] == 2
-        assert body["rodeo_cards"]["graded"] == 0
+        assert body["rodeo_cards"]["graded"] == 1
     finally:
         app.dependency_overrides.pop(get_db, None)
         session.close()
@@ -629,7 +682,9 @@ async def test_evals_ladder_grades_counts_owner_file_rows_once_per_statement(
     from sqlalchemy.orm import sessionmaker
 
     from app.models.models import RankingGrade, RankingSlateSnapshot
+    from app.utils.game_cards_label_batch import _game_card_triage_item
     from app.utils.owner_card_ratings import owner_statement_hash
+    from app.utils.rodeo_in_play_label_batch import _item_from_served_rodeo_card
 
     ladder_route._clear_evals_ladder_cache()
 
@@ -639,8 +694,10 @@ async def test_evals_ladder_grades_counts_owner_file_rows_once_per_statement(
     monkeypatch.setattr(ladder_route._rc, "get_shared_async_redis", _no_redis)
 
     stmt_overlap = "Made up harbor statement graded on both server and file"
+    stmt_in_play_overlap = "Made up harbor in-play statement graded on both server and file"
     stmt_file_only = "Made up harbor statement graded only in older file"
     h_overlap = owner_statement_hash(stmt_overlap)
+    h_in_play_overlap = owner_statement_hash(stmt_in_play_overlap)
     h_file_only = owner_statement_hash(stmt_file_only)
 
     monkeypatch.setattr(
@@ -648,6 +705,7 @@ async def test_evals_ladder_grades_counts_owner_file_rows_once_per_statement(
         "load_owner_card_ratings_rows",
         lambda: (
             {"h": h_overlap, "src": "hand", "topic": "Sports", "v": "good", "why": []},
+            {"h": h_in_play_overlap, "src": "rodeo_machine", "topic": "Tech", "v": "good", "why": []},
             {"h": h_file_only, "src": "daily_machine", "topic": "Tech", "v": "great", "why": []},
         ),
     )
@@ -689,6 +747,29 @@ async def test_evals_ladder_grades_counts_owner_file_rows_once_per_statement(
             )
         )
 
+    game_card_cand = _game_card_triage_item(
+        item_key="daily:2025-01-14:e1",
+        category="Sports",
+        date_line="2025-01-14 · e1",
+        prompt_text=stmt_overlap,
+        sub_text="Harbor sub line",
+        preview_rows=[{"label": "Yes", "percent": 55}],
+    )
+    in_play_cand = _item_from_served_rodeo_card(
+        {
+            "card_id": 771,
+            "card_slug": "harbor-771",
+            "version": 1,
+            "source": "rodeo_machine",
+            "topic": "Tech",
+            "prompt": stmt_in_play_overlap,
+            "sub": "",
+            "market_id": 9901,
+            "pct": 42,
+        }
+    )
+    assert in_play_cand is not None
+
     Session = sessionmaker(bind=engine)
     session = Session()
     session.add(
@@ -699,7 +780,19 @@ async def test_evals_ladder_grades_counts_owner_file_rows_once_per_statement(
             captured_at=datetime(2025, 1, 15, 10, 0, tzinfo=timezone.utc),
             ranker_version="v1",
             served_order=["daily:2025-01-14:e1"],
-            candidates=[{"item_key": "daily:2025-01-14:e1", "prompt": stmt_overlap}],
+            candidates=[game_card_cand],
+            summary={},
+        )
+    )
+    session.add(
+        RankingSlateSnapshot(
+            id="snap-2",
+            surface="label_triage",
+            slate_id="label-rodeo-in-play-v1",
+            captured_at=datetime(2025, 1, 15, 10, 0, tzinfo=timezone.utc),
+            ranker_version="v1",
+            served_order=[in_play_cand["item_key"]],
+            candidates=[in_play_cand],
             summary={},
         )
     )
@@ -713,6 +806,18 @@ async def test_evals_ladder_grades_counts_owner_file_rows_once_per_statement(
             item_key="daily:2025-01-14:e1",
             grade="shareable",
             graded_at=datetime(2025, 1, 15, 12, 0, tzinfo=timezone.utc),
+        )
+    )
+    session.add(
+        RankingGrade(
+            slate_id="label-rodeo-in-play-v1",
+            surface="label_triage",
+            grader="owner",
+            expert=True,
+            position=1,
+            item_key=in_play_cand["item_key"],
+            grade="good",
+            graded_at=datetime(2025, 1, 15, 12, 5, tzinfo=timezone.utc),
         )
     )
     session.commit()
@@ -730,9 +835,10 @@ async def test_evals_ladder_grades_counts_owner_file_rows_once_per_statement(
             res = await client.get("/api/evals/ladder-grades")
         assert res.status_code == 200
         body = res.json()
-        # Overlap statement counts 1 + file-only statement counts 1 = 2.
+        # Daily: overlap statement (in card.headline) counts 1 + file-only counts 1 = 2.
+        # Rodeo: in-play overlap statement (in card.title) counts 1.
         assert body["daily_cards"]["graded"] == 2
-        assert body["rodeo_cards"]["graded"] == 0
+        assert body["rodeo_cards"]["graded"] == 1
     finally:
         app.dependency_overrides.pop(get_db, None)
         session.close()

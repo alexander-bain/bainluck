@@ -76,6 +76,20 @@ def _summarize_rows(
     }
 
 
+def _extract_candidate_statement(cand: dict[str, Any]) -> str:
+    card = cand.get("card")
+    if isinstance(card, dict):
+        for field in ("headline", "title", "prompt"):
+            val = str(card.get(field) or "").strip()
+            if val:
+                return val
+    for field in ("statement", "title", "question", "prompt"):
+        val = str(cand.get(field) or "").strip()
+        if val:
+            return val
+    return ""
+
+
 def _collect_snapshot_statement_hashes(snapshot_rows: list[Any]) -> dict[tuple[str, str], str]:
     out: dict[tuple[str, str], str] = {}
     for slate_id, candidates in snapshot_rows:
@@ -86,13 +100,7 @@ def _collect_snapshot_statement_hashes(snapshot_rows: list[Any]) -> dict[tuple[s
             if not isinstance(cand, dict):
                 continue
             ikey = str(cand.get("item_key") or "").strip()
-            stmt = str(
-                cand.get("prompt")
-                or cand.get("statement")
-                or cand.get("title")
-                or cand.get("question")
-                or ""
-            ).strip()
+            stmt = _extract_candidate_statement(cand)
             if ikey and stmt:
                 out[(sid, ikey)] = owner_statement_hash(stmt)
     return out
