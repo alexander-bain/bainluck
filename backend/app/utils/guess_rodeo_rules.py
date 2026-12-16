@@ -1119,19 +1119,30 @@ _BAND_EXPLANATION_RE = re.compile(
 _GAME_OR_SPORT_EVENT_RE = re.compile(
     r"\b(?:touchdowns?|tds?|yards?|yds?|assists?|rebounds?|saves?|sacks?|home\s+runs?|"
     r"threes?|receptions?|shots?|innings?|quarters?|halves|overtime|ejected|fouls?|"
+    r"strokes?|birdies?|eagles?|bogeys?|(?:under|over|even)\s+par|make\s+the\s+cut|"
+    r"miss(?:es)?\s+the\s+cut|shoot\s+(?:under|over|below|above)\s+\d+|"
     r"red\s+cards?|yellow\s+cards?|players?\s+(?:score|scored|ejected|foul|rebound)|"
     r"cup\s+final|title\s+game|playoff\s+game|finish\s+\d+(?:\.\d+)?\s*(?:meters?|metres?|yards?)|"
     r"(?:under|over|in)\s+\d+(?:\.\d+)?\s+seconds?)\b",
     re.I,
 )
 _BARE_FINANCIAL_LEVEL_RE = re.compile(
-    r"\b(?:close[ds]?|finish(?:es)?|settle[ds]?|trades?|lands?|reaches?|passes?|tops?|exceeds?|above|over|below|under|at\s+least|at\s+most|cut|cuts|hike|hikes)\s+"
-    r"(?:above|over|below|under|at\s+least|at\s+most|by)?\s*(?:\$|€|£)?\d[\d,]*(?:\.\d+)?\b",
+    r"\b(?:close[ds]?|finish(?:es)?|settle[ds]?|trad(?:e[ds]?|ing)|lands?|reaches?|passes?|tops?|exceeds?|above|over|below|under|at\s+least|at\s+most|cut|cuts|hike|hikes)\s+"
+    r"(?:at\s+or\s+)?(?:above|over|below|under|at\s+least|at\s+most|by)?\s*(?:\$|€|£)?\d[\d,]*(?:\.\d+)?\b",
+    re.I,
+)
+_BARE_LEVEL_CLAIM_SHAPE_RE = re.compile(
+    r"\b(?:close[ds]?|settle[ds]?|trad(?:e[ds]?|ing))\s+"
+    r"(?:at\s+or\s+)?(?:above|over|below|under|at\s+least|at\s+most|higher\s+than|lower\s+than)\s+"
+    r"(?:\$|€|£)?\d[\d,]*(?:\.\d+)?\b",
     re.I,
 )
 _FINANCIAL_SUBJECT_CUE_RE = re.compile(
     r"\b(?:price|index|stock|share|shares|coin|bitcoin|btc|eth|gold|oil|rate|rates|interest|"
-    r"yield|fed|central\s+bank|cut|cuts|hike|hikes|treasury|dow|nasdaq|s&p|sp500|cpi|inflation)\b",
+    r"yield|fed|central\s+bank|treasury|dow|nasdaq|s&p|sp500|cpi|inflation)\b|"
+    r"\b(?:rates?\s+(?:cut|cuts|hike|hikes)|"
+    r"(?:cut|cuts|hike|hikes)\s+(?:interest\s+|policy\s+|federal\s+funds\s+|benchmark\s+)?rates?|"
+    r"(?:cut|cuts|hike|hikes)\s+by\s+\d+(?:\.\d+)?\s*(?:points?|pts|basis\s+points?|bps|%))\b",
     re.I,
 )
 _POINTS_RATE_OR_INDEX_RE = re.compile(
@@ -1148,11 +1159,12 @@ _EQUAL_READING_STATE_VERB_RE = re.compile(
     re.I,
 )
 _SPORTS_COUNT_CLAIM_RE = re.compile(
-    r"\b(?:scores?|gets?|throws?|rushes?\s+for|records?|hits?|strikes?\s+out|passes?\s+for|makes?)?\s*"
+    r"\b(?:scores?|gets?|throws?|rushes?\s+for|records?|hits?|strikes?\s+out|passes?\s+for|makes?|shoots?)?\s*"
     r"(?:(?:at\s+least|at\s+most|over|above|under|below|between)\s+)?"
     r"\d+(?:\.\d+)?(?:\s*(?:\+|or\s+(?:more|fewer|less|higher|lower)))?\s+"
     r"(?:points?|pts|goals?|runs?|hits?|strikeouts?|touchdowns?|tds?|yards?|yds?|"
-    r"assists?|rebounds?|saves?|sacks?|home\s+runs?|threes?|receptions?|shots?)\b",
+    r"assists?|rebounds?|saves?|sacks?|home\s+runs?|threes?|receptions?|shots?|"
+    r"strokes?|birdies?|eagles?|pars?)\b",
     re.I,
 )
 _MEASURED_MONEY_RE = re.compile(
@@ -1177,11 +1189,11 @@ _MEASURED_SCORE_RE = re.compile(
 )
 _MEASURED_UNIT_GROUPS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("length", re.compile(r"\b(?:inches?|inch|feet|ft|meters?|metres?|km|kilometers?|miles?)\b", re.I)),
-    ("temp", re.compile(r"(?:°[CF]?|\bdegrees?\b)", re.I)),
+    ("temp", re.compile(r"(?:°\s*[CF]?(?![A-Za-z])|\d+(?:\.\d+)?\s*[CF]\b|\bdegrees?(?:\s+(?:fahrenheit|celsius|f|c))?\b|\bfahrenheit\b|\bcelsius\b)", re.I)),
     ("speed", re.compile(r"\b(?:mph|km/h)\b", re.I)),
     ("power", re.compile(r"\b(?:gw|gigawatts?|mw|megawatts?)\b", re.I)),
     ("mass_vol", re.compile(r"\b(?:tons?|tonnes?|barrels?)\b", re.I)),
-    ("users", re.compile(r"\b(?:subscribers?|users?|dau|players?|daily\s+players?|viewers?|downloads?)\b", re.I)),
+    ("users", re.compile(r"\b(?:subscribers?|followers?|users?|dau|players?|daily\s+players?|viewers?|downloads?)\b", re.I)),
     ("units", re.compile(r"\b(?:copies|units?)\b", re.I)),
     ("hours", re.compile(r"\bhours?\b", re.I)),
     ("people", re.compile(r"\b(?:people|astronauts?)\b", re.I)),
@@ -1193,18 +1205,19 @@ _MEASURED_QTY_PREFIX = (
     r"(?:\s+(?:hundred|thousand|million|billion|trillion))?"
     r"(?:\s+(?:reported|daily|monthly|annual|total))*"
 )
+_TEMP_QTY_RE = re.compile(
+    r"\b\d[\d,]*(?:\.\d+)?(?:\s*°(?:\s*[CF])?(?![A-Za-z])|\s*[CF]\b|"
+    r"\s+degrees?(?:\s+(?:fahrenheit|celsius|f|c))?\b)|"
+    + _MEASURED_QTY_PREFIX
+    + r"\s+degrees?(?:\s+(?:fahrenheit|celsius|f|c))?\b",
+    re.I,
+)
 _MEASURED_QTY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
     (
         group_name,
-        re.compile(
-            _MEASURED_QTY_PREFIX
-            + (
-                r"(?:\s*°[CF]?(?![A-Za-z])|\s+\bdegrees?\b)"
-                if group_name == "temp"
-                else r"\s+" + unit_pat.pattern
-            ),
-            re.I,
-        ),
+        _TEMP_QTY_RE
+        if group_name == "temp"
+        else re.compile(_MEASURED_QTY_PREFIX + r"\s+" + unit_pat.pattern, re.I),
     )
     for group_name, unit_pat in _MEASURED_UNIT_GROUPS
 )
@@ -1215,7 +1228,8 @@ _MEASURED_UNIT_MATCHERS: dict[str, re.Pattern[str]] = {
     ),
     "rate": re.compile(r"%|basis\s+points?|bps|percent(?:age)?|per\s+cent|points?|pts|rate|rates", re.I),
     "level": re.compile(
-        r"\$|€|£|\b(?:dollars?|euros?|pounds?|points?|pts|%|percent|bps|level|price|index|close|closed|traded|sat|stood|reading)\b",
+        r"\$|€|£|\b(?:dollars?|euros?|pounds?|usd|eur|gbp|yen|points?|pts|%|percent|bps|level|levels|price|prices|index|"
+        r"close|closes|closed|closing|settle|settles|settled|trade|trades|traded|trading|sat|stood|reading)\b",
         re.I,
     ),
     "score": re.compile(
@@ -1242,7 +1256,7 @@ _EXTENDED_NUMBER_WORDS_RE = re.compile(
     re.I,
 )
 _SCALED_NUMBER_RE = re.compile(
-    r"(?<![A-Za-z0-9.])(\d[\d,]*(?:\.\d+)?)\s*(thousand|million|billion|trillion|k|m|b|t)?\b",
+    r"(?<![A-Za-z0-9.])(\d[\d,]*(?:\.\d+)?)(?:\s*(thousand|million|billion|trillion|k|m|b|t)\b)?",
     re.I,
 )
 _SCALE_MULTIPLIERS: dict[str, float] = {
@@ -1306,10 +1320,12 @@ def _required_measurement_families(claim_texts: Sequence[str]) -> list[str]:
         ) and "rate" not in needed:
             needed.append("rate")
         if (
-            is_financial
+            (
+                (is_financial and (_BARE_FINANCIAL_LEVEL_RE.search(scrubbed) or _POINTS_RATE_OR_INDEX_RE.search(scrubbed)))
+                or (not is_game_card and _BARE_LEVEL_CLAIM_SHAPE_RE.search(scrubbed))
+            )
             and "money" not in needed
             and "rate" not in needed
-            and (_BARE_FINANCIAL_LEVEL_RE.search(scrubbed) or _POINTS_RATE_OR_INDEX_RE.search(scrubbed))
         ) and "level" not in needed:
             needed.append("level")
         if _MEASURED_SCORE_RE.search(scrubbed) and "score" not in needed:

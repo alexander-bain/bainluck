@@ -491,3 +491,51 @@ def test_reviewer2_nine_call397_edge_cases():
         )
         == []
     )
+
+    # 6. Golf card with "make the cut" and "shoot under 70" / strokes/par/birdies stays game-scoped:
+    for golf_claim, golf_ctx in (
+        ("Will Tarn make the cut and shoot under 70 on Friday?", "Final round pairings lock Thursday."),
+        ("Will Tarn record 5 or more birdies in round two?", "Course tee times start Friday morning."),
+        ("Will Tarn shoot 68 strokes or fewer under par?", "Opening round begins Friday."),
+    ):
+        assert writer_context_requirement_faults(golf_claim, golf_ctx) == [], golf_claim
+
+    # 7. Unlisted assets with close/settle/trade bare levels require a dated reading by claim shape:
+    for bare_claim, empty_ctx, good_ctx in (
+        (
+            "Will Cobalt Token trade above 250 on July 1, 2025?",
+            "Tracks Cobalt Token through summer.",
+            "Cobalt Token traded at 210 on June 1, 2025.",
+        ),
+        (
+            "Will the Pacific 200 settle above 42,000 on June 30, 2025?",
+            "Closes at month end.",
+            "Pacific 200 closed at 39,500 on May 20, 2025.",
+        ),
+    ):
+        assert writer_context_requirement_faults(bare_claim, empty_ctx) == ["missing_measured_context"]
+        assert writer_context_requirement_faults(bare_claim, good_ctx) == []
+
+    # 8. Compact temperatures (90F) and follower counts require dated readings:
+    assert writer_context_requirement_faults(
+        "Will Gotham top 90F on July 4, 2025?",
+        "Official station reading decides the day.",
+    ) == ["missing_measured_context"]
+    assert (
+        writer_context_requirement_faults(
+            "Will Gotham top 90F on July 4, 2025?",
+            "The high at Gotham station was 84F on June 15, 2025.",
+        )
+        == []
+    )
+    assert writer_context_requirement_faults(
+        "Will Rilo pass 10 million followers before July 1, 2025?",
+        "Counts verified public followers on July 1, 2025.",
+    ) == ["missing_measured_context"]
+    assert (
+        writer_context_requirement_faults(
+            "Will Rilo pass 10 million followers before July 1, 2025?",
+            "Rilo had 8.4 million followers on May 1, 2025.",
+        )
+        == []
+    )
