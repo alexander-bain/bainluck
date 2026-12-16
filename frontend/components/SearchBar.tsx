@@ -121,15 +121,17 @@ export default function SearchBar({
     setLoading(true);
     setSuggestError(false);
     setShowRecent(false);
-    void fetchSearchCompletions(completionQuery, controller.signal)
-      .then((res) => {
-        if (!gate.owns(controller)) return;
-        const items = Array.isArray(res?.completions) ? res.completions : [];
-        hasCompletions = items.length > 0;
-        setCompletions(items);
-        if (hasCompletions) setIsOpen(true);
-      })
-      .catch(() => {});
+    if (typeof fetchSearchCompletions === "function") {
+      void fetchSearchCompletions(completionQuery, controller.signal)
+        .then((res) => {
+          if (!gate.owns(controller)) return;
+          const items = Array.isArray(res?.completions) ? res.completions : [];
+          hasCompletions = items.length > 0;
+          setCompletions(items);
+          if (hasCompletions) setIsOpen(true);
+        })
+        .catch(() => {});
+    }
     // L2-96: curated concept hubs (e.g. "midterms" → the 2026 elections page)
     // whose phrase no market NAME contains, so the backend won't derive them.
     const curated = matchCuratedConcepts(q);

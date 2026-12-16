@@ -103,12 +103,14 @@ export default function MobileSearchOverlay({ isOpen, onClose }: Props) {
     const completionQuery = q.trim();
 
     setLoading(true);
-    void fetchSearchCompletions(completionQuery, controller.signal)
-      .then((res) => {
-        if (!gate.owns(controller)) return;
-        setCompletions(Array.isArray(res?.completions) ? res.completions : []);
-      })
-      .catch(() => {});
+    if (typeof fetchSearchCompletions === "function") {
+      void fetchSearchCompletions(completionQuery, controller.signal)
+        .then((res) => {
+          if (!gate.owns(controller)) return;
+          setCompletions(Array.isArray(res?.completions) ? res.completions : []);
+        })
+        .catch(() => {});
+    }
     // L2-96: curated concept hubs (e.g. "midterms") not derivable from market names.
     const curated = matchCuratedConcepts(q);
     try {
