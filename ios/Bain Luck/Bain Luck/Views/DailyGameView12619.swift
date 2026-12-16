@@ -99,6 +99,7 @@ struct DailyGameView12619: View {
     @State private var heldGroupSlotKey: String? = nil
     @State private var heldSoloContextSlotKey: String? = nil
     @State private var heldKeptNoteSlotKey: String? = nil
+    @State private var heldCrownOfferSlotKey: String? = nil
 
     private enum SendNameAskOrigin15642: Equatable {
         case hero
@@ -1821,6 +1822,7 @@ struct DailyGameView12619: View {
         let startsAsKnownMultiPlayerGroup = isInMultiPlayerGroup
             || hasKnownMultiPlayerToday
             || (!boardAlreadyLoaded && hasStoredSenderForActiveGroup)
+        let summaryDayHoldSlotKey = pack.id
         let summaryHoldSlotKey = "\(pack.id)|\(activeGroupBoardCode ?? "")"
         let keepTopHoldSlot = isInMultiPlayerGroup
             && heldGroupSlotKey == summaryHoldSlotKey
@@ -1903,15 +1905,18 @@ struct DailyGameView12619: View {
                         heldGroupSlotKey = summaryHoldSlotKey
                     }
                     if isPostingFinishedScore || isPublicBoardLoading || (activeGroupBoardCode != nil && isGroupBoardLoading) {
-                        heldSoloContextSlotKey = summaryHoldSlotKey
+                        heldSoloContextSlotKey = summaryDayHoldSlotKey
                     }
                     if !hasSentFinishedScoreToBoard && !isSignedIn && postResultBoardContextLine == nil {
-                        heldKeptNoteSlotKey = summaryHoldSlotKey
+                        heldKeptNoteSlotKey = summaryDayHoldSlotKey
+                    }
+                    if activeGroupBoardCode != nil && crownSwitch.canApplyCrown && !crownSwitch.isWearingCrown {
+                        heldCrownOfferSlotKey = summaryDayHoldSlotKey
                     }
                 }
                 .onChange(of: isPostingFinishedScore) { _, posting in
                     if posting {
-                        heldSoloContextSlotKey = summaryHoldSlotKey
+                        heldSoloContextSlotKey = summaryDayHoldSlotKey
                     }
                 }
                 if !vm.isPracticeReplay {
@@ -1927,7 +1932,7 @@ struct DailyGameView12619: View {
                         && !hasSentFinishedScoreToBoard
                     let holdKeptNoteHeight = !showFailedSync
                         && !isSyncedSignedIn
-                        && heldKeptNoteSlotKey == summaryHoldSlotKey
+                        && heldKeptNoteSlotKey == summaryDayHoldSlotKey
                     if showFailedSync || (postResultBoardContextLine == nil && !isSyncedSignedIn && showSoloReadFailedNote) || showKeptOnPhone || holdKeptNoteHeight {
                         ZStack(alignment: .topLeading) {
                             if holdKeptNoteHeight {
@@ -2082,17 +2087,48 @@ struct DailyGameView12619: View {
                 .disabled(isPostingFinishedScore)
             }
 
-            if activeGroupBoardCode != nil,
-               crownSwitch.shouldOfferCrown(isCurrentDayGroupWinner: isCurrentBoardWinner)
-                || crownOfferAppliedInSession {
-                DailyGameCrownOfferCard640A(
-                    isApplying: crownOfferApplying,
-                    hasApplied: crownOfferAppliedInSession,
-                    errorMessage: crownOfferError,
-                    onWearCrown: {
-                        applyWinnerCrownFromOffer()
+            let showCrownOffer = activeGroupBoardCode != nil
+                && (crownSwitch.shouldOfferCrown(isCurrentDayGroupWinner: isCurrentBoardWinner)
+                    || crownOfferAppliedInSession)
+            let shouldHoldCrownSlot: Bool = {
+                guard activeGroupBoardCode != nil,
+                      crownSwitch.canApplyCrown && !crownSwitch.isWearingCrown else {
+                    return false
+                }
+                if heldCrownOfferSlotKey == summaryDayHoldSlotKey {
+                    return true
+                }
+                guard !isPostingFinishedScore else { return false }
+                switch groupBoardVM.state {
+                case .idle, .loading:
+                    return true
+                case .loaded, .failed:
+                    return false
+                }
+            }()
+            if showCrownOffer || shouldHoldCrownSlot {
+                ZStack(alignment: .topLeading) {
+                    if shouldHoldCrownSlot {
+                        DailyGameCrownOfferCard640A(
+                            isApplying: false,
+                            hasApplied: false,
+                            errorMessage: nil,
+                            onWearCrown: {}
+                        )
+                        .hidden()
+                        .accessibilityHidden(true)
                     }
-                )
+                    if showCrownOffer {
+                        DailyGameCrownOfferCard640A(
+                            isApplying: crownOfferApplying,
+                            hasApplied: crownOfferAppliedInSession,
+                            errorMessage: crownOfferError,
+                            onWearCrown: {
+                                applyWinnerCrownFromOffer()
+                            }
+                        )
+                    }
+                }
             }
 
             // 4. Your 15 cards (`#15642` Slice 2: 3 visible + Show all 15 + thumbs + market tap-through).
@@ -3132,7 +3168,7 @@ struct DailyGameView12619: View {
     }
 
     private var currentSummaryHoldSlotKey: String {
-        "\(vm.pack?.id ?? "")|\(activeGroupBoardCode ?? "")"
+        vm.pack?.id ?? ""
     }
 
     private var reservedPostResultBoardContextLine14341: String? {
