@@ -7,7 +7,7 @@ import { fetchEvalsGroupings, type EvalsGroupingsSummary } from "@/lib/api";
 
 export type EvalsGroupingsState =
   | { status: "loading" }
-  | { status: "unavailable" }
+  | { status: "unavailable"; reason?: "error" | "incomplete"; onRetry?: () => void }
   | { status: "ready"; data: EvalsGroupingsSummary };
 
 /**
@@ -15,11 +15,19 @@ export type EvalsGroupingsState =
  * Fails closed to `"unavailable"` on error or empty payload — never shows zeros.
  */
 export function useEvalsGroupings(): EvalsGroupingsState {
-  const { data, error } = useSWR("evals-groupings", fetchEvalsGroupings, {
+  const { data, error, mutate } = useSWR("evals-groupings", fetchEvalsGroupings, {
     revalidateOnFocus: false,
   });
   return useMemo(() => {
-    if (error) return { status: "unavailable" };
+    if (error) {
+      return {
+        status: "unavailable",
+        reason: "error",
+        onRetry: () => {
+          void mutate();
+        },
+      };
+    }
     if (!data) return { status: "loading" };
     if (
       !data.as_of ||
@@ -28,8 +36,8 @@ export function useEvalsGroupings(): EvalsGroupingsState {
       typeof data.keep !== "number" ||
       typeof data.kill !== "number"
     ) {
-      return { status: "unavailable" };
+      return { status: "unavailable", reason: "incomplete" };
     }
     return { status: "ready", data };
-  }, [data, error]);
+  }, [data, error, mutate]);
 }

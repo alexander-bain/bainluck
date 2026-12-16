@@ -178,6 +178,18 @@ function SearchHumanGradesCell({
         <p className="text-caption text-text-secondary leading-snug">
           Owner grades of what Search served are not available right now.
         </p>
+        {state.reason === "error" && state.onRetry && (
+          <div>
+            <button
+              type="button"
+              onClick={state.onRetry}
+              data-testid="evals-search-retry"
+              className="min-h-[44px] rounded-xl border border-surface-border bg-surface-elevated px-3 text-caption font-semibold text-text-primary hover:bg-surface-border transition-colors"
+            >
+              Try again
+            </button>
+          </div>
+        )}
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <RepoRefLink repoRef={issueRef(15675)} />
         </div>

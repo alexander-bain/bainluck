@@ -74,9 +74,21 @@ export default function ForwardRecordSection({ state }: { state: ForwardRecordSt
           </div>
         )}
         {state.status === "unavailable" && (
-          <p className="text-caption text-text-secondary" data-testid="evals-forward-unavailable">
-            {FORWARD_COPY.unavailable}
-          </p>
+          <div className="space-y-2">
+            <p className="text-caption text-text-secondary" data-testid="evals-forward-unavailable">
+              {FORWARD_COPY.unavailable}
+            </p>
+            {state.reason === "error" && state.onRetry && (
+              <button
+                type="button"
+                onClick={state.onRetry}
+                data-testid="evals-forward-retry"
+                className="min-h-[44px] rounded-xl border border-surface-border bg-surface-elevated px-3 text-caption font-semibold text-text-primary hover:bg-surface-border transition-colors"
+              >
+                Try again
+              </button>
+            )}
+          </div>
         )}
         {ready && (
           <>
