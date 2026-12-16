@@ -1426,6 +1426,38 @@ def _is_owner_good_machine_row(row: GuessRodeoCard) -> bool:
     return is_owner_positive_verdict(owner_card_rating_for_statement(row.prompt))
 
 
+RODEO_MARKET_SCAN_LIMIT = 1500
+
+
+async def scan_rodeo_open_markets(
+    db: AsyncSession,
+    *,
+    market_scan_limit: int = RODEO_MARKET_SCAN_LIMIT,
+) -> list[FuturesMarket]:
+    """Scan open non-crypto markets in Rodeo's exact volume/tier order."""
+    return list(
+        (
+            await db.scalars(
+                select(FuturesMarket)
+                .options(selectinload(FuturesMarket.sport))
+                .where(
+                    FuturesMarket.status.in_(("open",)),
+                    or_(
+                        FuturesMarket.llm_sport_category.is_(None),
+                        FuturesMarket.llm_sport_category != "crypto",
+                    ),
+                )
+                .order_by(
+                    FuturesMarket.volume_24h.desc().nullslast(),
+                    FuturesMarket.market_tier.asc().nullslast(),
+                    FuturesMarket.id.asc(),
+                )
+                .limit(market_scan_limit)
+            )
+        ).all()
+    )
+
+
 async def refresh_guess_rodeo_cards_bank(
     db: AsyncSession,
     *,
@@ -1435,7 +1467,7 @@ async def refresh_guess_rodeo_cards_bank(
     min_per_topic: int = RODEO_MIN_PER_TOPIC,
     min_live_cards: int = RODEO_MIN_LIVE_CARDS,
     max_new_cards: int = RODEO_MAX_NEW_CARDS_PER_RUN,
-    market_scan_limit: int = 1500,
+    market_scan_limit: int = RODEO_MARKET_SCAN_LIMIT,
     wall_budget_s: float = RODEO_REFRESH_WALL_BUDGET_S,
     soft_limit_s: float = RODEO_REFRESH_SOFT_LIMIT_S,
     call_timeout_s: float = RODEO_WRITER_CALL_TIMEOUT_S,
@@ -1449,25 +1481,7 @@ async def refresh_guess_rodeo_cards_bank(
     started_mono = monotonic()
     now = _as_utc(now_utc) or datetime.now(timezone.utc)
 
-    markets = (
-        await db.scalars(
-            select(FuturesMarket)
-            .options(selectinload(FuturesMarket.sport))
-            .where(
-                FuturesMarket.status.in_(("open",)),
-                or_(
-                    FuturesMarket.llm_sport_category.is_(None),
-                    FuturesMarket.llm_sport_category != "crypto",
-                ),
-            )
-            .order_by(
-                FuturesMarket.volume_24h.desc().nullslast(),
-                FuturesMarket.market_tier.asc().nullslast(),
-                FuturesMarket.id.asc(),
-            )
-            .limit(market_scan_limit)
-        )
-    ).all()
+    markets = await scan_rodeo_open_markets(db, market_scan_limit=market_scan_limit)
 
     existing_rows = (
         await db.scalars(select(GuessRodeoCard).order_by(GuessRodeoCard.id.asc()))

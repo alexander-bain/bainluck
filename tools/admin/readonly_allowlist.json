@@ -100,6 +100,12 @@
       "path": "/api/guess/showdown/admin/finished-rounds",
       "templates": [],
       "description": "Read-only finished Showdown link rounds stats without names, round codes, or card words (Call 378 #8, 823: A)."
+    },
+    {
+      "name": "guess_why_not_card",
+      "path": "/api/guess/admin/why-not-card",
+      "templates": [],
+      "description": "Read-only Daily and Rodeo market eligibility trace without card words, outcomes, prices, or future Daily sets (Call 389, #15676, 830: A)."
     }
   ]
 }
