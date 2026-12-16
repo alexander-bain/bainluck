@@ -361,7 +361,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       storedName,
       fallbackName: "Helper",
     });
-    void loadWaitingAdminGradingRows(secret, accessLevel, probeName).then((res) => {
+    void loadWaitingAdminGradingRows(secret, accessLevel, probeName, undefined, {
+      mode,
+      accessLevel,
+      email,
+    }).then((res) => {
       if (cancelled) return;
       setOtherGradingRows(res.rows);
       setOtherGradingFailedCount(res.failedCount);

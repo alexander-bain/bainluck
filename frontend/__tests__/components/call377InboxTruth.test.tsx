@@ -573,4 +573,119 @@ describe("Call 377 (#14562) — inbox readiness, active grader identity, and emp
     pairEl.remove();
     step2El.remove();
   });
+
+  test("Collections v2 inbox count matches the page for no-email and email non-owner accounts", async () => {
+    const pages = Array.from({ length: 5 }, (_, i) => ({
+      kit_page_version: 1,
+      state: "preview",
+      slug: `sparrow-${i + 1}`,
+      family_fingerprint: `sffp-${i + 1}`,
+      page_fingerprint: `spfp-${i + 1}`,
+      title: `Sparrow Page ${i + 1}`,
+      subtitle: "Season standouts",
+      kicker: "AWARDS",
+      variants: ["hero"],
+      sections: [],
+    }));
+    const savedRows = [
+      // Saved under someone whose string happens to match displayName ("Devon"), and under Maya's email.
+      {
+        market_name: "sparrow-1",
+        reviewer: "Devon",
+        label: "Keep",
+        label_metadata: { deck_id: "kit-v2-inbox", slug: "sparrow-1", grade: "Keep", timestamp: "2026-06-15T05:00:00Z" },
+      },
+      {
+        market_name: "sparrow-2",
+        reviewer: "maya@example.com",
+        label: "Fix",
+        label_metadata: { deck_id: "kit-v2-inbox", slug: "sparrow-2", grade: "Fix", timestamp: "2026-06-15T05:01:00Z" },
+      },
+      {
+        market_name: "sparrow-3",
+        reviewer: "devon@example.com",
+        label: "Keep",
+        label_metadata: { deck_id: "kit-v2-inbox", slug: "sparrow-3", grade: "Keep", timestamp: "2026-06-15T05:02:00Z" },
+      },
+      {
+        market_name: "sparrow-4",
+        reviewer: "devon@example.com",
+        label: "Drop",
+        label_metadata: { deck_id: "kit-v2-inbox", slug: "sparrow-4", grade: "Drop", timestamp: "2026-06-15T05:03:00Z" },
+      },
+    ];
+
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/admin/ranking/label/batches")) {
+        return jsonRes({ grader: "Devon", batches: [] });
+      }
+      if (url.includes("/api/containers/preview/kit-pages")) {
+        return jsonRes({ status: "ready", deck_id: "kit-v2-inbox", coverage_partial: false, pages });
+      }
+      if (url.includes("surface=grade_containers_v2")) {
+        return jsonRes({ judgments: savedRows, count: savedRows.length });
+      }
+      return jsonRes({}, false, 404);
+    }) as unknown as typeof fetch;
+
+    // Case 1: non-owner signed-in account with email=null -> 0/5 on page and 5 left on inbox (not matched to "Devon" or others).
+    mockAuthState = {
+      secret: "tok-no-email",
+      mode: "account",
+      email: null,
+      displayName: "Devon",
+      accessLevel: "admin",
+      clearSecret: jest.fn(),
+    };
+    const noEmailInboxEl = document.createElement("div");
+    const noEmailPageEl = document.createElement("div");
+    document.body.append(noEmailInboxEl, noEmailPageEl);
+    const noEmailInboxRoot = createRoot(noEmailInboxEl);
+    const noEmailPageRoot = createRoot(noEmailPageEl);
+    await act(async () => {
+      noEmailInboxRoot.render(React.createElement(UnifiedLabelPage));
+      noEmailPageRoot.render(React.createElement(ContainersV2Page));
+    });
+    await flushEffects();
+
+    const noEmailRow = noEmailInboxEl.querySelector('[data-testid="label-inbox-other-containers-v2"]');
+    expect(noEmailRow?.textContent).toContain("5 left");
+    expect(noEmailPageEl.textContent).toContain("0/5");
+
+    // Case 2: non-owner signed-in account with email="devon@example.com" -> 2/5 on page and 3 left on inbox.
+    mockAuthState = {
+      secret: "tok-devon",
+      mode: "account",
+      email: "devon@example.com",
+      displayName: "Devon",
+      accessLevel: "admin",
+      clearSecret: jest.fn(),
+    };
+    const devonInboxEl = document.createElement("div");
+    const devonPageEl = document.createElement("div");
+    document.body.append(devonInboxEl, devonPageEl);
+    const devonInboxRoot = createRoot(devonInboxEl);
+    const devonPageRoot = createRoot(devonPageEl);
+    await act(async () => {
+      devonInboxRoot.render(React.createElement(UnifiedLabelPage));
+      devonPageRoot.render(React.createElement(ContainersV2Page));
+    });
+    await flushEffects();
+
+    const devonRow = devonInboxEl.querySelector('[data-testid="label-inbox-other-containers-v2"]');
+    expect(devonRow?.textContent).toContain("3 left");
+    expect(devonPageEl.textContent).toContain("2/5");
+
+    await act(async () => {
+      noEmailInboxRoot.unmount();
+      noEmailPageRoot.unmount();
+      devonInboxRoot.unmount();
+      devonPageRoot.unmount();
+    });
+    noEmailInboxEl.remove();
+    noEmailPageEl.remove();
+    devonInboxEl.remove();
+    devonPageEl.remove();
+  });
 });
