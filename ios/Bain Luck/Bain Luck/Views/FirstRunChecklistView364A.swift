@@ -510,7 +510,7 @@ struct FirstRunChecklistView364A: View {
         case .follow:
             return "Boston Celtics tonight 68% \u{00B7} teams & topics"
         case .exploreSets:
-            return "Harbor League Finals 44% to win"
+            return "Harbor Dawn Championship Film 44% for Best Picture"
         case .syncDevices:
             return "Follow something first"
         case .alerts:
