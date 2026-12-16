@@ -12,10 +12,15 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.models import RankingGrade
+from app.models.models import RankingGrade, RankingSlateSnapshot
 from app.services import get_db
 from app.utils import request_cache as _rc
 from app.utils.game_cards_label_batch import BATCH_GAME_CARDS_TRIAGE
+from app.utils.owner_card_ratings import (
+    load_owner_card_ratings_rows,
+    owner_statement_hash,
+    parse_owner_rating_src,
+)
 from app.utils.unified_labeling import SURFACE_LABEL_TRIAGE
 
 logger = logging.getLogger(__name__)
@@ -41,22 +46,56 @@ def _to_utc_iso(dt: datetime | None) -> str | None:
     return aware.isoformat()
 
 
-def _summarize_rows(rows: list[Any]) -> dict[str, Any]:
+def _summarize_rows(
+    rows: list[Any],
+    *,
+    file_hashes: tuple[str, ...] = (),
+    stmt_hashes: dict[tuple[str, str], str] | None = None,
+) -> dict[str, Any]:
     keys: set[str] = set()
+    covered_hashes: set[str] = set()
     latest: datetime | None = None
     for row in rows:
         ikey = str(getattr(row, "item_key", "") or "")
+        sid = str(getattr(row, "slate_id", "") or "")
         if ikey:
             keys.add(ikey)
+            if stmt_hashes and sid:
+                h = stmt_hashes.get((sid, ikey))
+                if h:
+                    covered_hashes.add(h)
         dt = getattr(row, "graded_at", None)
         if dt is not None:
             aware = dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
             if latest is None or aware > latest:
                 latest = aware
+    extra_hashes = {h for h in file_hashes if h and h not in covered_hashes}
     return {
-        "graded": len(keys),
+        "graded": len(keys) + len(extra_hashes),
         "latest_at": _to_utc_iso(latest),
     }
+
+
+def _collect_snapshot_statement_hashes(snapshot_rows: list[Any]) -> dict[tuple[str, str], str]:
+    out: dict[tuple[str, str], str] = {}
+    for slate_id, candidates in snapshot_rows:
+        sid = str(slate_id or "")
+        if not sid or not isinstance(candidates, list):
+            continue
+        for cand in candidates:
+            if not isinstance(cand, dict):
+                continue
+            ikey = str(cand.get("item_key") or "").strip()
+            stmt = str(
+                cand.get("prompt")
+                or cand.get("statement")
+                or cand.get("title")
+                or cand.get("question")
+                or ""
+            ).strip()
+            if ikey and stmt:
+                out[(sid, ikey)] = owner_statement_hash(stmt)
+    return out
 
 
 @router.get("/evals/ladder-grades")
@@ -127,9 +166,49 @@ async def get_public_evals_ladder_grades(
         logger.warning("evals ladder grades DB read failed: %s", exc)
         raise HTTPException(status_code=503, detail="Ladder grades unavailable") from exc
 
+    owner_rows = load_owner_card_ratings_rows()
+    daily_file_hashes = tuple(
+        str(r.get("h") or "").strip().lower()
+        for r in owner_rows
+        if parse_owner_rating_src(str(r.get("src") or ""))[0] == "daily"
+    )
+    rodeo_file_hashes = tuple(
+        str(r.get("h") or "").strip().lower()
+        for r in owner_rows
+        if parse_owner_rating_src(str(r.get("src") or ""))[0] == "rodeo"
+    )
+    stmt_hashes: dict[tuple[str, str], str] = {}
+    if daily_file_hashes or rodeo_file_hashes:
+        try:
+            snap_rows = (
+                await db.execute(
+                    select(RankingSlateSnapshot.slate_id, RankingSlateSnapshot.candidates).where(
+                        RankingSlateSnapshot.slate_id.in_(
+                            (
+                                BATCH_GAME_CARDS_TRIAGE,
+                                "label-rodeo-in-play-v1",
+                                "label-rodeo-pair-v1",
+                                "label-rodeo-pair-v2",
+                            )
+                        )
+                    )
+                )
+            ).all()
+            stmt_hashes = _collect_snapshot_statement_hashes(list(snap_rows))
+        except Exception:
+            logger.debug("evals ladder snapshot lookup skipped", exc_info=True)
+
     payload = {
-        "daily_cards": _summarize_rows(list(daily_rows)),
-        "rodeo_cards": _summarize_rows(list(rodeo_rows)),
+        "daily_cards": _summarize_rows(
+            list(daily_rows),
+            file_hashes=daily_file_hashes,
+            stmt_hashes=stmt_hashes,
+        ),
+        "rodeo_cards": _summarize_rows(
+            list(rodeo_rows),
+            file_hashes=rodeo_file_hashes,
+            stmt_hashes=stmt_hashes,
+        ),
         "groupings": _summarize_rows(list(grouping_rows)),
     }
 

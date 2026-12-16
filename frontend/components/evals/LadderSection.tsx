@@ -161,24 +161,17 @@ const LIVE_GRADE_AREA_KEYS: Record<string, "daily_cards" | "rodeo_cards" | "grou
   groupings: "groupings",
 };
 
-const EARLIER_GRADES_NOTE: Partial<Record<string, string>> = {
-  daily: "60 earlier grades are kept in an older record (Dec 7, 2026) and are not counted here.",
-  rodeo: "100 earlier grades are kept in an older record (Dec 7, 2026) and are not counted here.",
-};
-
 function LiveHumanGradesCell({
   areaKey,
   stepOrderLabel,
   stepTitle,
   waitsOn,
-  recordStatus,
   state,
 }: {
   areaKey: string;
   stepOrderLabel: string;
   stepTitle: string;
   waitsOn?: string;
-  recordStatus: LadderStatus;
   state: EvalsLadderGradesState;
 }) {
   const fieldKey = LIVE_GRADE_AREA_KEYS[areaKey];
@@ -228,7 +221,7 @@ function LiveHumanGradesCell({
   const truth: FigureTruth | undefined = latestAt
     ? { kind: "live", asOf: latestAt, source: LADDER_GRADES_SOURCE }
     : undefined;
-  const status: LadderStatus = recordStatus;
+  const status: LadderStatus = entry.graded >= 200 ? "met" : "under_way";
 
   return (
     <div
@@ -266,11 +259,6 @@ function LiveHumanGradesCell({
           `${entry.graded.toLocaleString("en-US")} of 200 graded.`
         )}
       </p>
-      {EARLIER_GRADES_NOTE[areaKey] && (
-        <p className="text-micro text-text-muted leading-snug">
-          {EARLIER_GRADES_NOTE[areaKey]}
-        </p>
-      )}
 
       {truth && (
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -499,7 +487,6 @@ export default function LadderSection({
                       stepOrderLabel={step.orderLabel}
                       stepTitle={step.title}
                       waitsOn={area.steps[stepKey].waitsOn}
-                      recordStatus={area.steps[stepKey].status}
                       state={ladderGradesState}
                     />
                   );

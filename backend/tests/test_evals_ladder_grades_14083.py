@@ -32,6 +32,7 @@ async def test_public_evals_ladder_grades_returns_counts_and_latest_dates_only(
         return None
 
     monkeypatch.setattr(ladder_route._rc, "get_shared_async_redis", _no_redis)
+    monkeypatch.setattr(ladder_route, "load_owner_card_ratings_rows", lambda: ())
 
     daily_rows = [
         SimpleNamespace(
@@ -130,6 +131,7 @@ async def test_evals_ladder_grades_filters_sets_and_splits_game_cards_by_kind(
         return None
 
     monkeypatch.setattr(ladder_route._rc, "get_shared_async_redis", _no_redis)
+    monkeypatch.setattr(ladder_route, "load_owner_card_ratings_rows", lambda: ())
 
     engine = create_engine("sqlite:///:memory:")
     with engine.begin() as conn:
@@ -286,6 +288,124 @@ async def test_evals_ladder_grades_filters_sets_and_splits_game_cards_by_kind(
         app.dependency_overrides.pop(get_db, None)
         session.close()
 
+
+@pytest.mark.asyncio
+async def test_evals_ladder_grades_counts_owner_file_rows_once_per_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """File rows in owner_card_ratings.json count once per card, deduplicated against server grades by statement hash."""
+    from sqlalchemy import create_engine, text as sa_text
+    from sqlalchemy.orm import sessionmaker
+
+    from app.models.models import RankingGrade, RankingSlateSnapshot
+    from app.utils.owner_card_ratings import owner_statement_hash
+
+    ladder_route._clear_evals_ladder_cache()
+
+    async def _no_redis():
+        return None
+
+    monkeypatch.setattr(ladder_route._rc, "get_shared_async_redis", _no_redis)
+
+    stmt_overlap = "Made up harbor statement graded on both server and file"
+    stmt_file_only = "Made up harbor statement graded only in older file"
+    h_overlap = owner_statement_hash(stmt_overlap)
+    h_file_only = owner_statement_hash(stmt_file_only)
+
+    monkeypatch.setattr(
+        ladder_route,
+        "load_owner_card_ratings_rows",
+        lambda: (
+            {"h": h_overlap, "src": "hand", "topic": "Sports", "v": "good", "why": []},
+            {"h": h_file_only, "src": "daily_machine", "topic": "Tech", "v": "great", "why": []},
+        ),
+    )
+
+    engine = create_engine("sqlite:///:memory:")
+    with engine.begin() as conn:
+        conn.execute(
+            sa_text(
+                """
+                CREATE TABLE ranking_grades (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    slate_id VARCHAR(64) NOT NULL,
+                    surface VARCHAR(32) NOT NULL,
+                    grader VARCHAR(40) NOT NULL,
+                    expert BOOLEAN NOT NULL,
+                    position INTEGER NOT NULL,
+                    item_key VARCHAR(120) NOT NULL,
+                    grade VARCHAR(16) NOT NULL,
+                    note TEXT,
+                    graded_at DATETIME NOT NULL
+                )
+                """
+            )
+        )
+        conn.execute(
+            sa_text(
+                """
+                CREATE TABLE ranking_slate_snapshots (
+                    id VARCHAR(36) PRIMARY KEY,
+                    surface VARCHAR(32) NOT NULL,
+                    slate_id VARCHAR(64) NOT NULL,
+                    captured_at DATETIME NOT NULL,
+                    ranker_version VARCHAR(64) NOT NULL,
+                    served_order JSON NOT NULL,
+                    candidates JSON NOT NULL,
+                    summary JSON NOT NULL
+                )
+                """
+            )
+        )
+
+    Session = sessionmaker(bind=engine)
+    session = Session()
+    session.add(
+        RankingSlateSnapshot(
+            id="snap-1",
+            surface="label_triage",
+            slate_id="label-game-cards-v1",
+            captured_at=datetime(2025, 1, 15, 10, 0, tzinfo=timezone.utc),
+            ranker_version="v1",
+            served_order=["daily:2025-01-14:e1"],
+            candidates=[{"item_key": "daily:2025-01-14:e1", "prompt": stmt_overlap}],
+            summary={},
+        )
+    )
+    session.add(
+        RankingGrade(
+            slate_id="label-game-cards-v1",
+            surface="label_triage",
+            grader="owner",
+            expert=True,
+            position=1,
+            item_key="daily:2025-01-14:e1",
+            grade="shareable",
+            graded_at=datetime(2025, 1, 15, 12, 0, tzinfo=timezone.utc),
+        )
+    )
+    session.commit()
+
+    class _AsyncSessionShim:
+        async def execute(self, stmt):
+            return session.execute(stmt)
+
+    async def _fake_db():
+        yield _AsyncSessionShim()
+
+    app.dependency_overrides[get_db] = _fake_db
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            res = await client.get("/api/evals/ladder-grades")
+        assert res.status_code == 200
+        body = res.json()
+        # Overlap statement counts 1 + file-only statement counts 1 = 2.
+        assert body["daily_cards"]["graded"] == 2
+        assert body["rodeo_cards"]["graded"] == 0
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        session.close()
+
     assert body == {
         "daily_cards": {"graded": 2, "latest_at": "2025-01-15T21:00:00+00:00"},
         "rodeo_cards": {"graded": 2, "latest_at": "2025-01-15T19:05:00+00:00"},
@@ -307,6 +427,7 @@ async def test_public_evals_ladder_grades_returns_503_on_db_error(
         return None
 
     monkeypatch.setattr(ladder_route._rc, "get_shared_async_redis", _no_redis)
+    monkeypatch.setattr(ladder_route, "load_owner_card_ratings_rows", lambda: ())
 
     class _BrokenDB:
         async def execute(self, _stmt):
@@ -341,6 +462,7 @@ async def test_evals_ladder_grades_filters_sets_and_splits_game_cards_by_kind(
         return None
 
     monkeypatch.setattr(ladder_route._rc, "get_shared_async_redis", _no_redis)
+    monkeypatch.setattr(ladder_route, "load_owner_card_ratings_rows", lambda: ())
 
     engine = create_engine("sqlite:///:memory:")
     with engine.begin() as conn:
@@ -493,6 +615,124 @@ async def test_evals_ladder_grades_filters_sets_and_splits_game_cards_by_kind(
         assert body["rodeo_cards"]["latest_at"] == "2025-01-15T17:00:00+00:00"
         assert body["groupings"]["graded"] == 1
         assert body["groupings"]["latest_at"] == "2025-01-15T11:00:00+00:00"
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        session.close()
+
+
+@pytest.mark.asyncio
+async def test_evals_ladder_grades_counts_owner_file_rows_once_per_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """File rows in owner_card_ratings.json count once per card, deduplicated against server grades by statement hash."""
+    from sqlalchemy import create_engine, text as sa_text
+    from sqlalchemy.orm import sessionmaker
+
+    from app.models.models import RankingGrade, RankingSlateSnapshot
+    from app.utils.owner_card_ratings import owner_statement_hash
+
+    ladder_route._clear_evals_ladder_cache()
+
+    async def _no_redis():
+        return None
+
+    monkeypatch.setattr(ladder_route._rc, "get_shared_async_redis", _no_redis)
+
+    stmt_overlap = "Made up harbor statement graded on both server and file"
+    stmt_file_only = "Made up harbor statement graded only in older file"
+    h_overlap = owner_statement_hash(stmt_overlap)
+    h_file_only = owner_statement_hash(stmt_file_only)
+
+    monkeypatch.setattr(
+        ladder_route,
+        "load_owner_card_ratings_rows",
+        lambda: (
+            {"h": h_overlap, "src": "hand", "topic": "Sports", "v": "good", "why": []},
+            {"h": h_file_only, "src": "daily_machine", "topic": "Tech", "v": "great", "why": []},
+        ),
+    )
+
+    engine = create_engine("sqlite:///:memory:")
+    with engine.begin() as conn:
+        conn.execute(
+            sa_text(
+                """
+                CREATE TABLE ranking_grades (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    slate_id VARCHAR(64) NOT NULL,
+                    surface VARCHAR(32) NOT NULL,
+                    grader VARCHAR(40) NOT NULL,
+                    expert BOOLEAN NOT NULL,
+                    position INTEGER NOT NULL,
+                    item_key VARCHAR(120) NOT NULL,
+                    grade VARCHAR(16) NOT NULL,
+                    note TEXT,
+                    graded_at DATETIME NOT NULL
+                )
+                """
+            )
+        )
+        conn.execute(
+            sa_text(
+                """
+                CREATE TABLE ranking_slate_snapshots (
+                    id VARCHAR(36) PRIMARY KEY,
+                    surface VARCHAR(32) NOT NULL,
+                    slate_id VARCHAR(64) NOT NULL,
+                    captured_at DATETIME NOT NULL,
+                    ranker_version VARCHAR(64) NOT NULL,
+                    served_order JSON NOT NULL,
+                    candidates JSON NOT NULL,
+                    summary JSON NOT NULL
+                )
+                """
+            )
+        )
+
+    Session = sessionmaker(bind=engine)
+    session = Session()
+    session.add(
+        RankingSlateSnapshot(
+            id="snap-1",
+            surface="label_triage",
+            slate_id="label-game-cards-v1",
+            captured_at=datetime(2025, 1, 15, 10, 0, tzinfo=timezone.utc),
+            ranker_version="v1",
+            served_order=["daily:2025-01-14:e1"],
+            candidates=[{"item_key": "daily:2025-01-14:e1", "prompt": stmt_overlap}],
+            summary={},
+        )
+    )
+    session.add(
+        RankingGrade(
+            slate_id="label-game-cards-v1",
+            surface="label_triage",
+            grader="owner",
+            expert=True,
+            position=1,
+            item_key="daily:2025-01-14:e1",
+            grade="shareable",
+            graded_at=datetime(2025, 1, 15, 12, 0, tzinfo=timezone.utc),
+        )
+    )
+    session.commit()
+
+    class _AsyncSessionShim:
+        async def execute(self, stmt):
+            return session.execute(stmt)
+
+    async def _fake_db():
+        yield _AsyncSessionShim()
+
+    app.dependency_overrides[get_db] = _fake_db
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            res = await client.get("/api/evals/ladder-grades")
+        assert res.status_code == 200
+        body = res.json()
+        # Overlap statement counts 1 + file-only statement counts 1 = 2.
+        assert body["daily_cards"]["graded"] == 2
+        assert body["rodeo_cards"]["graded"] == 0
     finally:
         app.dependency_overrides.pop(get_db, None)
         session.close()
