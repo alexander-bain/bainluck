@@ -686,16 +686,18 @@ describe("EventCard183A unified web game card (#12616, Rulings 199, 200-B, 201)"
   });
 
   it("Ruling 815: A — keeps Proj. with em-dash on pregame NFL/NBA/soccer when missing, leaves other sports and live/final untouched", () => {
-    const missingBase: UnifiedGameCardData = {
-      ...BASE_CARD,
-      status: "scheduled",
-      home_score: null,
-      away_score: null,
-      pregame_projected_home: null,
-      pregame_projected_away: null,
-      projected_home: null,
-      projected_away: null,
-    };
+    jest.useFakeTimers({ now: Date.parse("2026-11-15T12:00:00Z") });
+    try {
+      const missingBase: UnifiedGameCardData = {
+        ...BASE_CARD,
+        status: "scheduled",
+        home_score: null,
+        away_score: null,
+        pregame_projected_home: null,
+        pregame_projected_away: null,
+        projected_home: null,
+        projected_away: null,
+      };
 
     for (const [sport, sportName, sources] of [
       ["americanfootball_nfl", "NFL", undefined],
@@ -734,27 +736,34 @@ describe("EventCard183A unified web game card (#12616, Rulings 199, 200-B, 201)"
     expect(byTestId("proj-score-away")?.textContent).toBe("24");
     expect(byTestId("proj-score-home")?.textContent).toBe("27");
 
-    for (const patch of [
-      { sport: "americanfootball_nfl", status: "live" as const, away_score: 10, home_score: 14, live_clock_label: "Q2 8:12" },
-      { sport: "americanfootball_nfl", status: "completed" as const, away_score: 20, home_score: 24 },
-      { sport: "baseball_mlb", sport_name: "MLB" },
-      { sport: "icehockey_nhl", sport_name: "NHL" },
-      { sport: "tennis_atp_us_open", sport_name: "US Open" },
-      { sport: "mma_mixed_martial_arts", sport_name: "UFC" },
-      { sport: "boxing_boxing", sport_name: "Boxing" },
-      { sport: "golf_pga_championship", sport_name: "PGA" },
-      { sport: "basketball_ncaab", sport_name: "NCAAB", win_probability_sources: { polymarket: 0.61 } },
-      { sport: "basketball_other", sport_name: "EuroLeague", win_probability_sources: { polymarket: 0.55 } },
-      { sport: "soccer_epl", sport_name: "EPL", win_probability_sources: { polymarket: 0.52, betting_book_count: 0 } },
-    ]) {
-      render(<EventCard183A card={{ ...missingBase, ...patch }} surface="standard" />);
-      expect(byTestId("col-header-proj")).toBeNull();
-      expect(byTestId("proj-score-away")).toBeNull();
-      expect(byTestId("proj-score-home")).toBeNull();
+      for (const patch of [
+        { sport: "americanfootball_nfl", status: "live" as const, away_score: 10, home_score: 14, live_clock_label: "Q2 8:12" },
+        { sport: "americanfootball_nfl", status: "completed" as const, away_score: 20, home_score: 24 },
+        { sport: "americanfootball_nfl", status: "postponed" as const },
+        { sport: "americanfootball_nfl", status: "canceled" as const },
+        { sport: "baseball_mlb", sport_name: "MLB" },
+        { sport: "icehockey_nhl", sport_name: "NHL" },
+        { sport: "tennis_atp_us_open", sport_name: "US Open" },
+        { sport: "mma_mixed_martial_arts", sport_name: "UFC" },
+        { sport: "boxing_boxing", sport_name: "Boxing" },
+        { sport: "golf_pga_championship", sport_name: "PGA" },
+        { sport: "basketball_ncaab", sport_name: "NCAAB", win_probability_sources: { polymarket: 0.61 } },
+        { sport: "basketball_other", sport_name: "EuroLeague", win_probability_sources: { polymarket: 0.55 } },
+        { sport: "soccer_epl", sport_name: "EPL", win_probability_sources: { polymarket: 0.52, betting_book_count: 0 } },
+      ]) {
+        render(<EventCard183A card={{ ...missingBase, ...patch }} surface="standard" />);
+        expect(byTestId("col-header-proj")).toBeNull();
+        expect(byTestId("proj-score-away")).toBeNull();
+        expect(byTestId("proj-score-home")).toBeNull();
+      }
+    } finally {
+      jest.useRealTimers();
     }
   });
 
   it("Call 386 (#15829) — pins card builders across sportsbook-priced, PM-only, basketball_other, empty NBA, and sportsbook-priced soccer", () => {
+    jest.useFakeTimers({ now: Date.parse("2026-11-16T19:15:00Z") });
+    try {
     const baseEventInput = {
       id: 99100,
       external_id: "call386-card",
@@ -839,8 +848,33 @@ describe("EventCard183A unified web game card (#12616, Rulings 199, 200-B, 201)"
     );
     expect(soccerPricedCard.has_sportsbook_pricing).toBe(true);
     render(<EventCard183A card={soccerPricedCard} surface="discover" />);
-    expect(byTestId("col-header-proj")?.textContent).toBe("Proj.");
-    expect(byTestId("proj-score-away")?.textContent).toBe("—");
-    expect(byTestId("proj-score-home")?.textContent).toBe("—");
+      expect(byTestId("col-header-proj")?.textContent).toBe("Proj.");
+      expect(byTestId("proj-score-away")?.textContent).toBe("—");
+      expect(byTestId("proj-score-home")?.textContent).toBe("—");
+
+      // 6. Still marked scheduled after its start time (or with missing/exact start time) -> drops dash
+      for (const staleTime of [
+        "2026-11-16T19:15:00Z",
+        "2026-11-16T18:00:00Z",
+        "",
+      ]) {
+        const pastStartCard = buildUnifiedCardFromEvent({
+          ...baseEventInput,
+          sport: "basketball_nba",
+          sport_name: "NBA",
+          commence_time: staleTime,
+          win_probability_sources: {
+            betting: { value: 0.62, display_name: "Sportsbooks", type: "betting", color: "#000" },
+            betting_book_count: { value: 5, display_name: "betting_book_count", type: "model", color: "#000" },
+          },
+        });
+        render(<EventCard183A card={pastStartCard} surface="standard" />);
+        expect(byTestId("col-header-proj")).toBeNull();
+        expect(byTestId("proj-score-away")).toBeNull();
+        expect(byTestId("proj-score-home")).toBeNull();
+      }
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

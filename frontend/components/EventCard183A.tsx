@@ -1882,6 +1882,8 @@ export default function EventCard183A({
     showsMissingPreGameProjDash(card.sport, {
       hasSportsbookPricing: card.has_sportsbook_pricing,
       winProbabilitySources: card.win_probability_sources,
+      commenceTime: card.commence_time,
+      status: card.status,
     });
   const showProjCol = hasProjectedScore || showMissingPregameProjDash;
 
