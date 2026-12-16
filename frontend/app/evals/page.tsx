@@ -19,6 +19,7 @@ import { BreakagesPicture, Chapter, ChecksPicture, ExamPicture, KindsPicture, Od
 import Watchers from "@/components/evals/Watchers";
 import { useForwardRecord } from "@/components/evals/useForwardRecord";
 import { useEvalsGroupings } from "@/components/evals/useEvalsGroupings";
+import { useEvalsLadderGrades } from "@/components/evals/useEvalsLadderGrades";
 import { useEvalsSearch } from "@/components/evals/useEvalsSearch";
 import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
 import {
@@ -112,6 +113,7 @@ export default function EvalsPage() {
   useScrollDepth({ pageType: "evals" });
   useEngagementTime({ pageType: "evals" });
   const forward = useForwardRecord();
+  const ladderGradesState = useEvalsLadderGrades();
   const searchEvalState = useEvalsSearch();
   const groupingsState = useEvalsGroupings();
 
@@ -121,7 +123,10 @@ export default function EvalsPage() {
 
       <NeedsListSection exam={EXAM} siblingExam={SIBLING_EXAM} board={SCOREBOARD} groupingsState={groupingsState} />
 
-      <LadderSection searchEvalState={searchEvalState} />
+      <LadderSection
+        ladderGradesState={ladderGradesState}
+        searchEvalState={searchEvalState}
+      />
 
       {/* The story, one chapter per step of the stack, in plain words with at
           most a picture each (Alex, Nov 6, 2:04 PM). Every record behind the

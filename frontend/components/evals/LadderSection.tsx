@@ -4,6 +4,7 @@ import Figure from "@/components/evals/Figure";
 import RepoRefLink from "@/components/evals/RepoRefLink";
 import TruthChip from "@/components/evals/TruthChip";
 import { CHIP_SHAPE, RESULT_TONE } from "@/components/evals/chipStyles";
+import { type EvalsLadderGradesState } from "@/components/evals/useEvalsLadderGrades";
 import { type EvalsSearchState } from "@/components/evals/useEvalsSearch";
 import { LADDER_COPY as COPY } from "@/lib/evals/copy";
 import {
@@ -143,6 +144,132 @@ function StepCellView({
         <p className="text-micro text-text-muted leading-snug">
           <span className="font-medium text-text-secondary">{COPY.waitsOnPrefix}</span>{" "}
           {cell.waitsOn}
+        </p>
+      )}
+    </div>
+  );
+}
+
+const LADDER_GRADES_SOURCE = {
+  label: "Live grade counts",
+  href: "https://api.bainluck.com/api/evals/ladder-grades",
+};
+
+const LIVE_GRADE_AREA_KEYS: Record<string, "daily_cards" | "rodeo_cards" | "groupings"> = {
+  "daily-cards": "daily_cards",
+  "rodeo-cards": "rodeo_cards",
+  groupings: "groupings",
+};
+
+function LiveHumanGradesCell({
+  areaKey,
+  stepOrderLabel,
+  stepTitle,
+  waitsOn,
+  state,
+}: {
+  areaKey: string;
+  stepOrderLabel: string;
+  stepTitle: string;
+  waitsOn?: string;
+  state: EvalsLadderGradesState;
+}) {
+  const fieldKey = LIVE_GRADE_AREA_KEYS[areaKey];
+  if (state.status === "unavailable" || !fieldKey) {
+    return (
+      <div
+        data-testid={`evals-ladder-cell-${areaKey}-humanGrades`}
+        className="rounded-lg border border-surface-border bg-surface-deep/60 p-3 flex flex-col gap-1.5"
+      >
+        <div className="md:hidden text-micro font-semibold text-text-muted">
+          {stepOrderLabel} · {stepTitle}
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className={`${CHIP_SHAPE} ${RESULT_TONE.unknown}`}>not available</span>
+        </div>
+        <p className="text-caption text-text-secondary leading-snug">
+          Live grade counts are not available right now.
+        </p>
+      </div>
+    );
+  }
+
+  if (state.status === "loading") {
+    return (
+      <div
+        data-testid={`evals-ladder-cell-${areaKey}-humanGrades`}
+        className="rounded-lg border border-surface-border bg-surface-deep/60 p-3 flex flex-col gap-1.5"
+      >
+        <div className="md:hidden text-micro font-semibold text-text-muted">
+          {stepOrderLabel} · {stepTitle}
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className={`${CHIP_SHAPE} ${STATUS_TONE.under_way}`}>
+            {COPY.stepBadgeLabel.under_way}
+          </span>
+        </div>
+        <p className="text-caption text-text-secondary leading-snug">
+          Loading grade counts…
+        </p>
+      </div>
+    );
+  }
+
+  const entry = state.data[fieldKey];
+  const latestAt = entry.latest_at;
+  const dated = latestAt ? pacificDayLabel(latestAt) ?? latestAt : null;
+  const truth: FigureTruth | undefined = latestAt
+    ? { kind: "live", asOf: latestAt, source: LADDER_GRADES_SOURCE }
+    : undefined;
+  const status: LadderStatus = entry.graded >= 200 ? "met" : "under_way";
+
+  return (
+    <div
+      data-testid={`evals-ladder-cell-${areaKey}-humanGrades`}
+      data-truth-scope={truth?.kind}
+      className="rounded-lg border border-surface-border bg-surface-deep/60 p-3 flex flex-col gap-1.5"
+    >
+      <div className="md:hidden text-micro font-semibold text-text-muted">
+        {stepOrderLabel} · {stepTitle}
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className={`${CHIP_SHAPE} ${STATUS_TONE[status]}`}>
+          {COPY.stepBadgeLabel[status]}
+        </span>
+        {latestAt && dated && (
+          <time dateTime={latestAt} className="text-micro text-text-secondary">
+            {dated}
+          </time>
+        )}
+      </div>
+
+      <p className="text-caption text-text-secondary leading-snug">
+        {truth ? (
+          <>
+            <Figure truth={truth} value={String(entry.graded)} className="font-semibold text-text-primary">
+              {entry.graded.toLocaleString("en-US")}
+            </Figure>{" "}
+            {COPY.ofWord}{" "}
+            <Figure truth={truth} value="200" className="font-semibold text-text-primary">
+              200
+            </Figure>{" "}
+            graded.
+          </>
+        ) : (
+          `${entry.graded.toLocaleString("en-US")} of 200 graded.`
+        )}
+      </p>
+
+      {truth && (
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <TruthChip truth={truth} />
+        </div>
+      )}
+
+      {waitsOn && (
+        <p className="text-micro text-text-muted leading-snug">
+          <span className="font-medium text-text-secondary">{COPY.waitsOnPrefix}</span>{" "}
+          {waitsOn}
         </p>
       )}
     </div>
@@ -293,10 +420,12 @@ function SearchHumanGradesCell({
 }
 
 export interface LadderSectionProps {
+  ladderGradesState?: EvalsLadderGradesState;
   searchEvalState?: EvalsSearchState;
 }
 
 export default function LadderSection({
+  ladderGradesState = { status: "unavailable" },
   searchEvalState = { status: "unavailable" },
 }: LadderSectionProps) {
   const resolvedSearchState = searchEvalState;
@@ -347,6 +476,18 @@ export default function LadderSection({
                       stepOrderLabel={step.orderLabel}
                       stepTitle={step.title}
                       state={resolvedSearchState}
+                    />
+                  );
+                }
+                if (stepKey === "humanGrades" && area.key in LIVE_GRADE_AREA_KEYS) {
+                  return (
+                    <LiveHumanGradesCell
+                      key={stepKey}
+                      areaKey={area.key}
+                      stepOrderLabel={step.orderLabel}
+                      stepTitle={step.title}
+                      waitsOn={area.steps[stepKey].waitsOn}
+                      state={ladderGradesState}
                     />
                   );
                 }

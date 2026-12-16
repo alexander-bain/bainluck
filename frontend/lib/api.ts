@@ -3176,6 +3176,21 @@ export async function fetchCalibration(): Promise<CalibrationData> {
   return apiFetch<CalibrationData>("/api/calibration");
 }
 
+export interface EvalsLadderGradeCount {
+  graded: number;
+  latest_at: string | null;
+}
+
+export interface EvalsLadderGradesResponse {
+  daily_cards: EvalsLadderGradeCount;
+  rodeo_cards: EvalsLadderGradeCount;
+  groupings: EvalsLadderGradeCount;
+}
+
+export async function fetchEvalsLadderGrades(): Promise<EvalsLadderGradesResponse> {
+  return apiFetch<EvalsLadderGradesResponse>("/api/evals/ladder-grades");
+}
+
 export interface EvalsSearchSummary {
   as_of: string;
   weighted_by: string;
