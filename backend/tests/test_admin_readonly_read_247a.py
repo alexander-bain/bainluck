@@ -64,6 +64,7 @@ def test_allowlist_starts_with_exactly_ranking_grades_and_slates():
         "funnel_summary",
         "bug_report_detail",
         "ranking_label_answers_export",
+        "guess_showdown_finished_rounds",
     ]
     assert paths == [
         "/api/admin/ranking/grades",
@@ -80,6 +81,7 @@ def test_allowlist_starts_with_exactly_ranking_grades_and_slates():
         "/api/admin/funnel-summary",
         None,
         "/api/admin/ranking/label/answers-export",
+        "/api/guess/showdown/admin/finished-rounds",
     ]
     assert entries[1]["templates"] == ["/api/admin/ranking/slates/{ref}"]
     assert entries[7]["templates"] == ["/api/admin/celery/task-metrics/{task_name}"]
