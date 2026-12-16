@@ -2,6 +2,7 @@
  * Pure state/helper module for the #11996 (506: A) phone-first unified labeling page.
  */
 
+import { isPlaceholderCardText } from "@/lib/text/noWordsRule";
 import { normalizeGraderName } from "@/lib/ranking/gradeSession";
 
 export type QuestionKind =
@@ -88,8 +89,7 @@ export interface UnifiedLabelItem {
 
 /** Match the server's visible-text check even when a cached card predates it. */
 export function hasLabelText(value: unknown): value is string {
-  return typeof value === "string" &&
-    value.split(/<[^<>]*>/).some((part) => /[\p{L}\p{N}]/u.test(part));
+  return typeof value === "string" && !isPlaceholderCardText(value);
 }
 
 export function hasCardWords(item: UnifiedLabelItem | UnifiedLabelExample): boolean {
