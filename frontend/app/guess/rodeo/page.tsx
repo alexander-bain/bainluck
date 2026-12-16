@@ -181,7 +181,7 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
     const resumed = resumeRodeo(
       saved.plays,
       saved.best,
-      playableBank.map((c) => c.id),
+      playableBank,
       Math.random,
       loadShowdownSeen(),
       saved.run,

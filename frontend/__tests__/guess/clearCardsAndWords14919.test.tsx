@@ -269,7 +269,7 @@ describe("Showdown: ten new cards means ten new cards", () => {
     const code = read("app/guess/showdown/page.tsx");
     expect(code).toContain('unseenCount(bankIds, seen) >= SHOWDOWN_CARDS ? "Same players, ten new cards" : "Same players, ten more cards"');
     // The round is dealt through the one function that knows what was seen.
-    expect(code).toContain("dealRound(bankIds, seen)");
+    expect(code).toContain("dealRound(playableBank, seen)");
     expect(code).not.toMatch(/dealOrder\(/);
   });
 

@@ -19,7 +19,7 @@
 // the one kept, it moves onto that.
 
 import { COIN_NAME, seeded } from "./engine";
-import { dealUnplayedFirst } from "./rodeo";
+import { dealUnplayedFirst, type SpreadDealCard } from "./rodeo";
 
 export const SHOWDOWN_CARDS = 10;
 /** The same name the daily game gives its coin, so the two never drift. */
@@ -108,14 +108,18 @@ export function winners(seats: Seat[]): string[] {
  * so "ten new cards" is true for as long as the bank has ten it has not shown.
  * `random` is injected so a test can fix it.
  */
-export function dealRound(bankIds: string[], seenIds: string[], random: () => number = Math.random): number[] {
-  return dealUnplayedFirst(bankIds, seenIds, random).slice(0, SHOWDOWN_CARDS);
+export function dealRound(
+  bank: readonly (string | SpreadDealCard)[],
+  seenIds: string[],
+  random: () => number = Math.random,
+): number[] {
+  return dealUnplayedFirst(bank, seenIds, random).slice(0, SHOWDOWN_CARDS);
 }
 
 /** How many cards of the bank this table has not been dealt yet. */
-export function unseenCount(bankIds: string[], seenIds: string[]): number {
+export function unseenCount(bank: readonly (string | SpreadDealCard)[], seenIds: string[]): number {
   const seen = new Set(seenIds);
-  return bankIds.filter((id) => !seen.has(id)).length;
+  return bank.filter((item) => !seen.has(typeof item === "string" ? item : item.id)).length;
 }
 
 /** What saying 50% costs on each card of a bank (retained for cross-client #14919 parity fixture). */

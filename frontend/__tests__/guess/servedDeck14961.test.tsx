@@ -224,6 +224,7 @@ describe("the served deck, read card by card", () => {
       prompt: "A made-up team wins made-up cup number 1",
       sub: "Thirty made-up teams play for cup 1. The final is in June.",
       answer: 12,
+      marketId: "900001",
     });
     expect(deck?.readAt).toBe(READ_AT);
   });
