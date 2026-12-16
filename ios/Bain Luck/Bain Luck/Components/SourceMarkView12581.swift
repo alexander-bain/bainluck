@@ -203,6 +203,10 @@ struct SourceMarkSheet: View {
 
     static let title = "Where this number comes from"
 
+    static func title(for mark: SourceMark) -> String {
+        mark.state == .settled ? "Where this result comes from" : Self.title
+    }
+
     static func formatSheetProbability(_ probability: Double, renderedPercent: Int? = nil, showsTenths: Bool) -> String {
         guard showsTenths else {
             return formatProbability(probability, renderedPercent: renderedPercent)
@@ -309,10 +313,78 @@ struct SourceMarkSheet: View {
         }
     }
 
+    private static let settledSourceNames: [String: String] = [
+        "espn": "ESPN",
+        "mlb": "MLB",
+        "statpal": "StatPal",
+        "kalshi": "Kalshi",
+        "polymarket": "Polymarket",
+        "datagolf": "DataGolf",
+        "datagolf_settlement": "DataGolf",
+        "datagolf_matchup": "DataGolf",
+        "datagolf_played_lost": "DataGolf",
+        "odds_api": "Sportsbooks",
+        "betting": "Sportsbooks",
+        "api_settlement": "Venue settlement",
+        "settlement_sync": "Venue settlement",
+        "clob_authoritative": "Venue settlement",
+        "clob_field_repair": "Venue settlement",
+        "clob_ordinal": "Venue settlement",
+        "clob_never_graded": "Venue settlement",
+        "box_score": "Box score",
+        "box_score_bound": "Box score",
+        "scoring_plays": "Play-by-play",
+        "game_score": "Final score",
+        "poly_total_score": "Final score",
+        "leaderboard": "Official leaderboard",
+    ]
+
+    /// Human-readable source label for a settled result, failing quiet on
+    /// unknown raw database keys so internal writer names never leak.
+    static func settledSourceName(for source: String?) -> String? {
+        guard let raw = source?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !raw.isEmpty else {
+            return nil
+        }
+        return settledSourceNames[raw]
+    }
+
     /// "Official result" and the result as served, for a settled number.
     static func settledLine(_ mark: SourceMark, now: Date = Date()) -> Line? {
         guard mark.state == .settled, let settled = mark.settled else { return nil }
         return Line(name: "Official result", price: settled.result, age: SourceAge.format(settled.at, now: now))
+    }
+
+    /// Named settlement source row for a settled number, when the payload carries a recognized source.
+    static func settledSourceLine(_ mark: SourceMark) -> Line? {
+        guard mark.state == .settled,
+              let sourceName = settledSourceName(for: mark.settled?.source) else {
+            return nil
+        }
+        return Line(name: "Source", price: sourceName, age: nil)
+    }
+
+    /// Complete ordered rows for the sheet: Official result, settled Source (when present),
+    /// and any remaining served contributor sources without duplicating the settled venue.
+    static func displayLines(_ mark: SourceMark, showsTenths: Bool = false, now: Date = Date()) -> [Line] {
+        var result: [Line] = []
+        if let official = Self.settledLine(mark, now: now) {
+            result.append(official)
+        }
+        let settledSource = Self.settledSourceLine(mark)
+        if let settledSource {
+            result.append(settledSource)
+        }
+        let settledSourceKey = settledSource?.price?.lowercased()
+        for line in Self.lines(mark, showsTenths: showsTenths, now: now) {
+            if let settledSourceKey,
+               line.price == nil,
+               line.name.lowercased() == settledSourceKey {
+                continue
+            }
+            result.append(line)
+        }
+        return result
     }
 
     var body: some View {
@@ -323,9 +395,11 @@ struct SourceMarkSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    SourceAttributionSentenceView14490()
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityIdentifier("source-mark-explanation-14490")
+                    if mark.state != .settled {
+                        SourceAttributionSentenceView14490()
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityIdentifier("source-mark-explanation-14490")
+                    }
                     if contextText != nil || subtitleText != nil || headlineText != nil {
                         VStack(alignment: .leading, spacing: 2) {
                             if let contextText {
@@ -385,12 +459,12 @@ struct SourceMarkSheet: View {
                 #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
                 #else
-                .navigationTitle(Self.title)
+                .navigationTitle(Self.title(for: mark))
                 #endif
                 .toolbar {
                     #if os(iOS)
                     ToolbarItem(placement: .principal) {
-                        Text(Self.title)
+                        Text(Self.title(for: mark))
                             .font(.subheadline.weight(.semibold))
                             .lineLimit(1)
                             .minimumScaleFactor(0.72)
@@ -406,7 +480,7 @@ struct SourceMarkSheet: View {
     /// The sheet's rows, the settled line first. Plain stacks rather than a
     /// `List`, so the rows are one view a fixture render can photograph.
     var rows: some View {
-        let lines = (Self.settledLine(mark, now: now).map { [$0] } ?? []) + Self.lines(mark, showsTenths: showsTenths, now: now)
+        let lines = Self.displayLines(mark, showsTenths: showsTenths, now: now)
         return VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
                 if index > 0 { Divider() }
