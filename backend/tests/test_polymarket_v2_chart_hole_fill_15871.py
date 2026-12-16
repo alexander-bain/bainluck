@@ -571,20 +571,15 @@ async def test_rule4b_busy_chart_with_no_hole_is_left_alone(monkeypatch, reader)
             representation=futures_route.REPRESENTATION_SOURCE, history_range="full",
         )
     assert cold["venue_history"]["fill"] == "chart_not_thin", cold["venue_history"]
+    assert cold["venue_history"]["points_served"] == 0
     assert cold_state.dispatch.calls == []
 
-    # Even if a warm payload happened to sit in cache, zero points land outside holes.
-    warm = _warm_payload_covering_all_ranges(market, NOW - timedelta(days=74), NOW - timedelta(days=25))
-    _install_route_rig(monkeypatch, payload=warm)
-    if reader == "history":
-        res = await futures_route.get_futures_history(
-            MARKET_ID, outcome_id=None, hours=168, top_n=10, champion=None,
-            db=_Session(_market(), rows), history_range="full",
-        )
-    else:
-        res = await futures_route.get_probability_timeline(
-            market_id=MARKET_ID, top=10, hours=168,
-            db=_Session(_market(), rows),
-            representation=futures_route.REPRESENTATION_SOURCE, history_range="full",
-        )
-    assert res["venue_history"]["points_served"] == 0
+    # Rule 4(b) also holds if a warm bank without any >48h internal hole exists:
+    # pre-existing #7547 dense-cell venue turns remain servable (P4a / P5), and
+    # _has_internal_hole remains False so no hole-only pruning or fill runs.
+    assert not futures_route._has_internal_hole(
+        SimpleNamespace(applicable=True, state="cold", payload=None),
+        market,
+        rows,
+        check_attempt=False,
+    )

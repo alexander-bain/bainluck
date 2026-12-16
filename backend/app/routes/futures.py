@@ -8485,7 +8485,8 @@ _INTERNAL_HOLE_BASIS = "captures_have_internal_hole"
 
 
 def _has_internal_hole(
-    venue: "_GenericVenueHistory", market, capture_rows: list
+    venue: "_GenericVenueHistory", market, capture_rows: list,
+    *, check_attempt: bool = True,
 ) -> bool:
     """#15871 / Call 392 — does any fillable line hold a >2-day internal capture hole?
 
@@ -8504,7 +8505,7 @@ def _has_internal_hole(
         if not venue.applicable or venue.state == "unavailable":
             return False
         payload = venue.payload
-        if payload is not None and attempt_reached_the_venue(payload):
+        if check_attempt and payload is not None and attempt_reached_the_venue(payload):
             return False
         fillable = fillable_outcomes(market)
         if not fillable:
@@ -9692,6 +9693,7 @@ async def get_probability_timeline(
         and not (_thin or thin_windows or _coarse or (older_live and older_live.rows))
         and not _leg_absent_beside_dense_sibling(venue, market, snapshots, check_attempt=False)
         and not _headline_moved_past_history(venue, market, snapshots, check_attempt=False)
+        and _has_internal_hole(venue, market, snapshots, check_attempt=False)
     )
     if _hole_only:
         venue_rows = filter_rows_to_internal_holes(venue_rows, snapshots)
@@ -11675,6 +11677,7 @@ async def get_futures_history(
         and not (_hist_thin or _hist_coarse or (older_live and older_live.rows))
         and not _leg_absent_beside_dense_sibling(venue, market, snapshots, check_attempt=False)
         and not _headline_moved_past_history(venue, market, _supported_field, check_attempt=False)
+        and _has_internal_hole(venue, market, _supported_field, check_attempt=False)
     )
     if _hole_only_hist:
         field_venue_rows = filter_rows_to_internal_holes(field_venue_rows, _supported_field)
