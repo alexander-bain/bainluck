@@ -217,3 +217,54 @@ def test_alembic_single_head_and_revision_length() -> None:
     heads = script_dir.get_heads()
     assert heads == ["ranking_grades_card_833b"]
     assert len(heads[0]) <= 32
+
+
+@pytest.mark.asyncio
+async def test_game_nugget_grade_rejects_missing_nugget_with_no_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Guard: missing game nugget returns 422 and writes no RankingGrade row."""
+    from app.routes import admin_ranking_eval as eval_route
+    from app.routes import events as events_route
+    from app.services import database as db_mod
+
+    added_rows: list[Any] = []
+
+    class _FakeDB:
+        def add(self, obj: Any) -> None:
+            added_rows.append(obj)
+
+        async def commit(self) -> None:
+            return None
+
+    async def _fake_db():
+        yield _FakeDB()
+
+    monkeypatch.setattr(eval_route, "_check_admin_secret", lambda *a, **kw: None)
+
+    async def _fake_nuggets(eid: int, *_a, **_kw):
+        return {"event_id": eid, "nuggets": [{"id": "nug-real", "position": 1, "probability": 0.55}]}
+
+    monkeypatch.setattr(events_route, "build_event_nuggets", _fake_nuggets)
+
+    prior_overrides = dict(app.dependency_overrides)
+    app.dependency_overrides[db_mod.get_db_rw] = _fake_db
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            res = await client.post(
+                "/api/admin/ranking/game-nuggets/grades",
+                json={
+                    "slate_id": "game-nuggets-2026-12-16",
+                    "event_id": 15353569,
+                    "nugget_id": "nug-missing",
+                    "position": 1,
+                    "grade": "yes",
+                    "grader": "owner",
+                },
+            )
+            assert res.status_code == 422
+            assert added_rows == []
+    finally:
+        app.dependency_overrides = prior_overrides

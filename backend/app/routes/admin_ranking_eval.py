@@ -1773,9 +1773,22 @@ async def post_pair_pick(
         resolved_keys = _resolve_pair_keys(row, body.pair)
         if resolved_keys is None:
             raise HTTPException(status_code=404, detail="no such pair for this slate")
-        pair_card = {"pair": body.pair, "keys": list(resolved_keys)}
+        served_cards, candidate_cards = _pair_sides(row, list(resolved_keys))
+        pair_card = {
+            "pair": body.pair,
+            "keys": list(resolved_keys),
+            "served": served_cards,
+            "candidate": candidate_cards,
+        }
     else:
         pair_card = {"pair": body.pair, "keys": list(explicit_pair)}
+        try:
+            row = slate_row_dict(await _slate_row(db, body.slate_id, SURFACE_DISCOVER))
+            served_cards, candidate_cards = _pair_sides(row, list(explicit_pair))
+            pair_card["served"] = served_cards
+            pair_card["candidate"] = candidate_cards
+        except HTTPException:
+            pass
     # The first saved pick stands: a pick made again after grading that morning's
     # deck is no longer blind.
     earlier = (await db.execute(
@@ -3119,19 +3132,21 @@ async def post_game_nugget_grade(
     served_nugget: Mapping[str, Any] | None = None
     try:
         payload = await build_event_nuggets(int(body.event_id), db, now=now)
-    except HTTPException:
-        payload = None
+    except HTTPException as exc:
+        raise HTTPException(
+            status_code=422,
+            detail="that nugget is not on this game's card list",
+        ) from exc
     if isinstance(payload, Mapping):
         for candidate in payload.get("nuggets") or ():
             if str(candidate.get("id")) == str(body.nugget_id):
                 served_nugget = candidate
                 break
     if served_nugget is None:
-        served_nugget = {
-            "event_id": int(body.event_id),
-            "nugget_id": body.nugget_id,
-            "position": body.position,
-        }
+        raise HTTPException(
+            status_code=422,
+            detail="that nugget is not on this game's card list",
+        )
 
     try:
         grade_row = build_ranking_grade(
