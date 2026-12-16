@@ -161,3 +161,96 @@ def test_searches_set_third_list_gap_at_least_2_and_random_300_never_worse() -> 
         after_gap = _min_shared_gap(out)
         if before_gap is not None:
             assert after_gap is not None and after_gap >= before_gap, trial
+
+
+def test_searches_set_no_adjacent_repeat_at_end_of_set() -> None:
+    """When a repeated market could land twice in a row at the end, repair avoids gap == 1."""
+    raw = [
+        {"item_key": "1", "cards": [{"card_id": "future:1"}]},
+        {"item_key": "2", "cards": [{"card_id": "future:999"}]},
+        {"item_key": "3", "cards": [{"card_id": "future:2"}]},
+        {"item_key": "4", "cards": [{"card_id": "future:3"}]},
+        {"item_key": "5", "cards": [{"card_id": "future:999"}]},
+        {"item_key": "6", "cards": [{"card_id": "future:999"}]},
+    ]
+    out = space_search_eval_items(raw, min_distance=13, keep_first_fixed=True)
+    assert len(out) == 6
+    assert {it["item_key"] for it in out} == {"1", "2", "3", "4", "5", "6"}
+    gap = _min_shared_gap(out)
+    assert gap is not None and gap >= 2
+
+
+@pytest.mark.asyncio
+async def test_searches_set_avoids_last_graded_market_on_reopen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reopening a partially graded Searches set must not open with the last graded card."""
+    candidates = [
+        {
+            "draw_index": idx,
+            "item_key": str(idx),
+            "group": "repeated_hit",
+            "holdout": False,
+            "count": 2,
+            "count_band": "2-4",
+            "returned_anything": True,
+            "query": f"made up reopen {idx}",
+            "cards": [{"card_id": "future:888" if idx in (1, 2) else f"future:{200 + idx}"}],
+            "served_first_card_id": "future:888" if idx in (1, 2) else f"future:{200 + idx}",
+            "served_incomplete": False,
+        }
+        for idx in range(1, 5)
+    ]
+    snap = SimpleNamespace(
+        surface=SEARCH_EVAL_SURFACE,
+        slate_id=SEARCH_EVAL_SLATE_ID,
+        captured_at=datetime(2025, 1, 15, 12, 0, tzinfo=timezone.utc),
+        candidates=candidates,
+        summary={"pass_day_pt": "2025-01-15"},
+    )
+    last_grade = SimpleNamespace(
+        id=10,
+        item_key="1",
+        grade="shareable",
+        note='{"answer": "pick", "chosen_card_id": "future:888"}',
+        graded_at=datetime(2025, 1, 15, 12, 5, tzinfo=timezone.utc),
+    )
+
+    class _FakeResult:
+        def __init__(self, scalar_val=None, scalars_list=None):
+            self._scalar = scalar_val
+            self._scalars = scalars_list or []
+
+        def scalar_one_or_none(self):
+            return self._scalar
+
+        def scalars(self):
+            return self
+
+        def all(self):
+            return list(self._scalars)
+
+    class _FakeDB:
+        def __init__(self):
+            self._calls = 0
+
+        async def execute(self, _stmt):
+            self._calls += 1
+            if self._calls == 1:
+                return _FakeResult(scalar_val=snap)
+            return _FakeResult(scalars_list=[last_grade])
+
+    async def _fake_db():
+        yield _FakeDB()
+
+    monkeypatch.setattr(admin_utils, "account_access_level", lambda _req: "owner")
+    app.dependency_overrides[get_db] = _fake_db
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            res = await client.get("/api/admin/ranking/search-eval")
+        assert res.status_code == 200
+        items = res.json()["items"]
+        assert [it["item_key"] for it in items] == ["3", "2", "4"]
+        assert items[0]["cards"][0]["card_id"] != "future:888"
+    finally:
+        app.dependency_overrides.pop(get_db, None)

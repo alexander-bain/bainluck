@@ -5364,13 +5364,21 @@ async def get_owner_search_eval_batch(
     ).scalars().all()
     candidate_by_key = {str(c.get("item_key")): c for c in (snap.candidates or [])}
     latest_by_key: dict[str, dict[str, Any]] = {}
+    last_graded_key: str | None = None
     for r in sorted(graded_rows, key=lambda x: (x.graded_at or datetime.min, x.id or 0)):
-        latest_by_key[str(r.item_key)] = _decode_search_eval_grade_row(r, candidate_by_key)
+        decoded = _decode_search_eval_grade_row(r, candidate_by_key)
+        latest_by_key[str(r.item_key)] = decoded
+        if not decoded.get("pre_call388_empty"):
+            last_graded_key = str(r.item_key)
     completed_keys = {
         k for k, g in latest_by_key.items() if not g.get("pre_call388_empty")
     }
     candidates = list(snap.candidates or [])
-    from app.utils.search_eval_batch import space_search_eval_items
+    from app.utils.search_eval_batch import _search_item_card_keys, space_search_eval_items
+
+    previous_keys: set[str] = set()
+    if not include_completed and last_graded_key and last_graded_key in candidate_by_key:
+        previous_keys = _search_item_card_keys(candidate_by_key[last_graded_key])
 
     items = space_search_eval_items(
         [
@@ -5384,6 +5392,7 @@ async def get_owner_search_eval_batch(
         ],
         min_distance=13,
         keep_first_fixed=True,
+        previous_keys=previous_keys,
     )
     return {
         "slate_id": SEARCH_EVAL_SLATE_ID,
