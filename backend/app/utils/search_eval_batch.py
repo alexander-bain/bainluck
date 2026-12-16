@@ -944,3 +944,62 @@ def score_search_eval_grades(
         "per_group": per_group,
         "weighted_headline": weighted,
     }
+
+
+def _search_item_card_keys(item: Mapping[str, Any]) -> set[str]:
+    keys: set[str] = set()
+    for card_entry in item.get("cards") or ():
+        if isinstance(card_entry, Mapping):
+            cid = str(card_entry.get("card_id") or "").strip()
+            if cid:
+                keys.add(f"card:{cid}")
+    return keys
+
+
+def space_search_eval_items(
+    items: Sequence[Mapping[str, Any]],
+    *,
+    min_distance: int = 13,
+    keep_first_fixed: bool = True,
+) -> list[dict[str, Any]]:
+    """Space searches sharing a card by `min_distance`, never dropping any search.
+
+    When two searches cannot be `min_distance` apart, places them as far apart
+    as the remaining list allows.
+    """
+    pool = [dict(it) for it in items]
+    if len(pool) <= 1:
+        return pool
+
+    ordered: list[dict[str, Any]] = []
+    last_pos: dict[str, int] = {}
+
+    if keep_first_fixed:
+        first = pool.pop(0)
+        ordered.append(first)
+        for k in _search_item_card_keys(first):
+            last_pos[k] = 0
+
+    while pool:
+        pos = len(ordered)
+        best_idx: int | None = None
+        best_gap = -1
+        for i, cand in enumerate(pool):
+            keys = _search_item_card_keys(cand)
+            if not keys:
+                best_idx = i
+                break
+            seen_gaps = [pos - last_pos[k] for k in keys if k in last_pos]
+            gap = min(seen_gaps) if seen_gaps else min_distance
+            if gap >= min_distance:
+                best_idx = i
+                break
+            if gap > best_gap:
+                best_gap = gap
+                best_idx = i
+        chosen = pool.pop(best_idx if best_idx is not None else 0)
+        ordered.append(chosen)
+        for k in _search_item_card_keys(chosen):
+            last_pos[k] = pos
+
+    return ordered

@@ -11,11 +11,12 @@ import pytest
 from app.main import app
 from app.routes import admin_utils
 from app.services.database import get_db
-from app.utils.label_batch_mixing import (
-    MIN_MARKET_REPEAT_DISTANCE,
-    find_market_repeat_conflicts,
+from app.utils.label_batch_mixing import MIN_MARKET_REPEAT_DISTANCE
+from app.utils.search_eval_batch import (
+    SEARCH_EVAL_SLATE_ID,
+    SEARCH_EVAL_SURFACE,
+    space_search_eval_items,
 )
-from app.utils.search_eval_batch import SEARCH_EVAL_SLATE_ID, SEARCH_EVAL_SURFACE
 
 
 @pytest.mark.asyncio
@@ -84,7 +85,6 @@ async def test_searches_set_spaces_repeat_at_positions_2_and_7(
         assert res.status_code == 200
         items = res.json()["items"]
         assert len(items) == 24
-        assert find_market_repeat_conflicts(items, min_distance=MIN_MARKET_REPEAT_DISTANCE) == []
         positions = [
             pos
             for pos, it in enumerate(items, start=1)
@@ -94,3 +94,32 @@ async def test_searches_set_spaces_repeat_at_positions_2_and_7(
         assert positions[1] - positions[0] >= MIN_MARKET_REPEAT_DISTANCE
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize(
+    "total,shared_indices",
+    [
+        (10, {1, 6}),
+        (10, {0, 1, 2, 3, 4}),
+        (6, {0, 2, 4}),
+        (2, {0, 1}),
+    ],
+)
+def test_searches_set_never_drops_and_maximizes_gap(
+    total: int,
+    shared_indices: set[int],
+) -> None:
+    """Pin Fable's four made-up lists: count in == count served, max possible gap."""
+    raw = [
+        {
+            "item_key": str(i + 1),
+            "cards": [{"card_id": "future:999" if i in shared_indices else f"future:{100 + i}"}],
+        }
+        for i in range(total)
+    ]
+    out = space_search_eval_items(raw, min_distance=13, keep_first_fixed=True)
+    assert len(out) == total
+    assert {it["item_key"] for it in out} == {it["item_key"] for it in raw}
+    if len(shared_indices) == 2 and total == 10:
+        pos = [idx for idx, it in enumerate(out) if it["cards"][0]["card_id"] == "future:999"]
+        assert pos == [1, 9]

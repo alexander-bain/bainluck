@@ -78,11 +78,6 @@ def extract_item_market_keys(item: Mapping[str, Any]) -> set[str]:
                 _walk(elem, parent_key)
 
     _walk(item)
-    for card_entry in item.get("cards") or ():
-        if isinstance(card_entry, Mapping):
-            cid = str(card_entry.get("card_id") or "").strip()
-            if cid:
-                keys.add(f"card:{cid}")
     for raw_key in item.get("_market_keys") or ():
         if raw_key:
             keys.add(str(raw_key))
