@@ -108,16 +108,16 @@ function SharedFuturesTeaserCard({ item }: { item: FeedItem }) {
   return (
     <Link
       href={`/futures/${data.id}`}
-      className="flex min-h-[88px] items-center rounded-xl border border-surface-border bg-surface-card px-3.5 py-3 shadow-card transition-colors hover:border-text-muted/30"
+      className="flex h-[88px] items-center overflow-hidden rounded-xl border border-surface-border bg-surface-card px-3.5 py-3 shadow-card transition-colors hover:border-text-muted/30"
       data-testid="shared-landing-futures-teaser"
     >
       <div className="flex w-full items-center justify-between gap-3">
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-text-muted">
+          <div className="truncate text-[11px] font-semibold uppercase tracking-wide text-text-muted">
             <span>{futuresCategoryLabel(data)}</span>
             {moveChip && (
               <span
-                className={`normal-case font-semibold ${
+                className={`ml-1.5 normal-case font-semibold ${
                   movePositive ? "text-accent-green" : "text-accent-danger"
                 }`}
               >
@@ -135,10 +135,10 @@ function SharedFuturesTeaserCard({ item }: { item: FeedItem }) {
           )}
         </div>
         <div className="shrink-0 text-right tabular-nums">
-          <div className="text-[19px] font-bold leading-none text-text-primary">
+          <div className="whitespace-nowrap text-[19px] font-bold leading-none text-text-primary">
             {pctLabel}
           </div>
-          <div className="mt-1 text-[11px] text-text-muted">
+          <div className="mt-1 whitespace-nowrap text-[11px] text-text-muted">
             {isBinaryYesNo ? "chance" : "to win"}
           </div>
         </div>
@@ -253,9 +253,18 @@ export function SharedMoreFromDiscoverSection({
           <div
             data-testid="shared-landing-suggestions-error"
             role="status"
-            className="rounded-xl border border-surface-border bg-surface-card px-4 py-4 text-center text-[13px] text-text-secondary shadow-card"
+            className="flex min-h-[382px] flex-col items-center justify-center gap-3 rounded-xl border border-surface-border bg-surface-card px-4 py-6 text-center shadow-card"
           >
-            Couldn&apos;t load more from Discover. Open Discover to browse.
+            <p className="text-[13px] text-text-secondary">
+              Couldn&apos;t load more from Discover right now.
+            </p>
+            <Link
+              href="/discover"
+              data-testid="shared-landing-suggestions-open-discover"
+              className="inline-flex min-h-11 items-center justify-center rounded-lg bg-accent-brand px-4 py-2 text-[13px] font-semibold text-text-inverse transition-opacity hover:opacity-90"
+            >
+              Open Discover
+            </Link>
           </div>
         ) : selected.length > 0 ? (
           selected.map((item) => {
@@ -274,9 +283,18 @@ export function SharedMoreFromDiscoverSection({
         ) : (
           <div
             data-testid="shared-landing-suggestions-empty"
-            className="rounded-xl border border-surface-border bg-surface-card px-4 py-4 text-center text-[13px] text-text-secondary shadow-card"
+            className="flex min-h-[382px] flex-col items-center justify-center gap-3 rounded-xl border border-surface-border bg-surface-card px-4 py-6 text-center shadow-card"
           >
-            No additional highlights to show right now. Open Discover to browse.
+            <p className="text-[13px] text-text-secondary">
+              No additional highlights to show right now.
+            </p>
+            <Link
+              href="/discover"
+              data-testid="shared-landing-suggestions-open-discover"
+              className="inline-flex min-h-11 items-center justify-center rounded-lg bg-accent-brand px-4 py-2 text-[13px] font-semibold text-text-inverse transition-opacity hover:opacity-90"
+            >
+              Open Discover
+            </Link>
           </div>
         )}
       </div>
