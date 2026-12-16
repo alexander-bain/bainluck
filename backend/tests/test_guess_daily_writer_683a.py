@@ -48,12 +48,21 @@ def _past_details(base_mid: int = 900000) -> dict[int, dict]:
     july_iso = datetime(2025, 7, 15, 0, 0, tzinfo=timezone.utc).isoformat()
     august_iso = datetime(2025, 8, 15, 0, 0, tzinfo=timezone.utc).isoformat()
     details: dict[int, dict] = {
-        base_mid + 1: _detail_for(base_mid + 1, [("Yes", 0.72), ("No", 0.28)], stamp=stamp, name="Will Boston finish top two in the East?"),
+        base_mid + 1: dict(
+            _detail_for(base_mid + 1, [("Yes", 0.72), ("No", 0.28)], stamp=stamp, name="Will Boston finish top two in the East?"),
+            description="Two wins separate the top three teams in the East.",
+        ),
         base_mid + 2: _detail_for(base_mid + 2, [("Yes", 0.68), ("No", 0.32)], stamp=stamp, name="Will Dune win Best Sound?"),
         base_mid + 3: _detail_for(base_mid + 3, [("Yes", 0.44), ("No", 0.56)], stamp=stamp, name="Will Severance win Best Drama Series?"),
         base_mid + 4: _detail_for(base_mid + 4, [("Yes", 0.31), ("No", 0.69)], stamp=stamp, name="Will Starship complete orbital refuel test by May?", resolution_date=may_iso),
-        base_mid + 5: _detail_for(base_mid + 5, [("Yes", 0.64), ("No", 0.36)], stamp=stamp, name="Will Edmonton reach the Western Conference Final?"),
-        base_mid + 6: _detail_for(base_mid + 6, [("Yes", 0.46), ("No", 0.54)], stamp=stamp, name="Will Florida win the Eastern Conference again?"),
+        base_mid + 5: dict(
+            _detail_for(base_mid + 5, [("Yes", 0.64), ("No", 0.36)], stamp=stamp, name="Will Edmonton reach the Western Conference Final?"),
+            description="Clubs sit near the top of their divisions.",
+        ),
+        base_mid + 6: dict(
+            _detail_for(base_mid + 6, [("Yes", 0.46), ("No", 0.54)], stamp=stamp, name="Will Florida win the Eastern Conference again?"),
+            description="Clubs sit near the top of their divisions.",
+        ),
         base_mid + 7: _detail_for(base_mid + 7, [("Yes", 0.61), ("No", 0.39)], stamp=stamp, name="Will Taylor Swift announce a fall stadium residency?"),
         base_mid + 11: _detail_for(base_mid + 11, [("Yes", 0.42), ("No", 0.58)], stamp=stamp, name="Will nuclear fusion startup sign a utility deal by July?", resolution_date=july_iso),
         base_mid + 12: _detail_for(base_mid + 12, [("Yes", 0.74), ("No", 0.26)], stamp=stamp, name="Will Denver finish with twelve regular wins?"),
@@ -509,6 +518,7 @@ def test_count_ladder_middle_bracket_rejected_but_threshold_allowed_683a():
             resolution_date=end_iso,
         ),
     }
+    ladder_details[970001]["description"] = "Counts track public posts across a seven-day window."
     ladder_details[970003]["description"] = "Launches include Falcon 9 and Falcon Heavy missions in calendar 2025."
 
     # 1. Single middle bracket on side, four, and chance is refused with ladder_slice.
@@ -674,11 +684,14 @@ def test_esports_and_talent_show_contestant_placement_rejected_683a():
         stamp=stamp,
         name="Who wins this season of The Voice?",
     )
-    nba_standings_detail = _detail_for(
-        980005,
-        [("Yes", 0.72), ("No", 0.28)],
-        stamp=stamp,
-        name="Will Boston finish top two in the East?",
+    nba_standings_detail = dict(
+        _detail_for(
+            980005,
+            [("Yes", 0.72), ("No", 0.28)],
+            stamp=stamp,
+            name="Will Boston finish top two in the East?",
+        ),
+        description="Two wins separate the top teams in the conference.",
     )
 
     details = {
@@ -858,12 +871,15 @@ async def test_provider_refusal_logs_redacted_error_once_and_returns_failed_reas
 def test_date_rule_allows_market_word_edition_684a():
     now = _past_now()
     details = _past_details()
-    details[900001] = _detail_for(
-        900001,
-        [("Yes", 0.38), ("No", 0.62)],
-        stamp=(now - timedelta(hours=1)).isoformat(),
-        name="Will Brooks Koepka win a major in 2025?",
-        resolution_date="2026-01-14T00:00:00+00:00",
+    details[900001] = dict(
+        _detail_for(
+            900001,
+            [("Yes", 0.38), ("No", 0.62)],
+            stamp=(now - timedelta(hours=1)).isoformat(),
+            name="Will Brooks Koepka win a major in 2025?",
+            resolution_date="2026-01-14T00:00:00+00:00",
+        ),
+        description="Four men's golf majors are played each year.",
     )
     card = {
         "kind": "side",
@@ -897,7 +913,7 @@ def test_date_rule_allows_market_word_month_over_jan1_resolution_684a():
         name="Chicago gets more than four inches of snow",
         resolution_date="2026-01-01T06:00:00+00:00",
     )
-    details[900001]["rules"] = "Measures official O'Hare snowfall during December 2025."
+    details[900001]["rules"] = "Measures official O'Hare Airport snowfall during December 2025."
     card = {
         "kind": "side",
         "topic": "Odd stuff",
@@ -1358,10 +1374,10 @@ def test_three_league_champions_pass_and_same_person_refused_684a():
     now = _past_now()
     details = _past_details()
     stamp = (now - timedelta(hours=1)).isoformat()
-    details[910001] = _detail_for(910001, [("Yes", 0.34), ("No", 0.66)], stamp=stamp, name="Will Boston Celtics win the NBA Finals championship?")
-    details[910002] = _detail_for(910002, [("Yes", 0.31), ("No", 0.69)], stamp=stamp, name="Will Edmonton Oilers win the Stanley Cup championship?")
+    details[910001] = dict(_detail_for(910001, [("Yes", 0.34), ("No", 0.66)], stamp=stamp, name="Will Boston Celtics win the NBA Finals championship?"), description="Five-game finals series decides the NBA crown.")
+    details[910002] = dict(_detail_for(910002, [("Yes", 0.31), ("No", 0.69)], stamp=stamp, name="Will Edmonton Oilers win the Stanley Cup championship?"), description="Best-of-seven series decides hockey's top trophy.")
     details[910003] = _detail_for(910003, [("Yes", 0.28), ("No", 0.72)], stamp=stamp, name="Will Kansas City win the Super Bowl championship?")
-    details[910004] = _detail_for(910004, [("Yes", 0.42), ("No", 0.58)], stamp=stamp, name="Will Taylor Swift win Album of the Year?")
+    details[910004] = dict(_detail_for(910004, [("Yes", 0.42), ("No", 0.58)], stamp=stamp, name="Will Taylor Swift win Album of the Year?"), description="Recording Academy members vote across four general fields.")
     details[910005] = _detail_for(910005, [("Yes", 0.38), ("No", 0.62)], stamp=stamp, name="Will Taylor Swift headline halftime?")
 
     c1 = {"kind": "side", "topic": "Sports", "prompt": "Boston Celtics win the NBA championship", "short": "Celtics NBA champion", "context": "Five-game finals series decides the NBA crown.", "emoji": "🏀", "extras": ["🏆", "🏀"], "source": {"market_id": 910001, "outcome_name": "Yes"}}
@@ -1676,8 +1692,8 @@ async def test_hand_written_day_completes_through_real_evening_task_with_recordi
     details = _past_details()
     stamp = (now - timedelta(hours=1)).isoformat()
     # Add 3 distinct league champions + 1 spare set on real market IDs so 21 cards (7 per step) cleanly resolve.
-    details[930001] = _detail_for(930001, [("Yes", 0.66), ("No", 0.34)], stamp=stamp, name="Will Boston Celtics win the NBA championship?")
-    details[930002] = _detail_for(930002, [("Yes", 0.31), ("No", 0.69)], stamp=stamp, name="Will Edmonton Oilers win the Stanley Cup championship?")
+    details[930001] = dict(_detail_for(930001, [("Yes", 0.66), ("No", 0.34)], stamp=stamp, name="Will Boston Celtics win the NBA championship?"), description="Seven-game series decides the league crown in June.")
+    details[930002] = dict(_detail_for(930002, [("Yes", 0.31), ("No", 0.69)], stamp=stamp, name="Will Edmonton Oilers win the Stanley Cup championship?"), description="Playoff hockey runs four best-of-seven rounds.")
     details[930003] = _detail_for(930003, [("Yes", 0.28), ("No", 0.72)], stamp=stamp, name="Will Kansas City win the Super Bowl championship?")
     details[930003]["description"] = "Kansas City enters playoffs."
     details[930004] = _detail_for(930004, [("Yes", 0.68), ("No", 0.32)], stamp=stamp, name="Will Dune win Best Sound at the 2025 Oscars?")
@@ -1831,8 +1847,8 @@ def test_market_series_colon_prefix_and_league_labels_do_not_collide_684a():
     stamp = (now - timedelta(hours=1)).isoformat()
     details[940001] = _detail_for(940001, [("Yes", 0.34), ("No", 0.66)], stamp=stamp, name="Pro Football: 2025 Champion")
     details[940001]["description"] = "Single-elimination playoffs follow a 17-game regular season."
-    details[940002] = _detail_for(940002, [("Yes", 0.31), ("No", 0.69)], stamp=stamp, name="Pro Football: MVP")
-    details[940003] = _detail_for(940003, [("Yes", 0.28), ("No", 0.72)], stamp=stamp, name="Pro Football: AFC North Winner")
+    details[940002] = dict(_detail_for(940002, [("Yes", 0.31), ("No", 0.69)], stamp=stamp, name="Pro Football: MVP"), description="Fifty sports writers cast ranked MVP ballots at season end.")
+    details[940003] = dict(_detail_for(940003, [("Yes", 0.28), ("No", 0.72)], stamp=stamp, name="Pro Football: AFC North Winner"), description="Four teams play twice each inside the division.")
 
     card_champ = {
         "kind": "side",
@@ -1901,12 +1917,15 @@ def test_plural_and_count_threshold_outcome_grounding_684a():
     now = _past_now()
     details = _past_details()
     stamp = (now - timedelta(hours=1)).isoformat()
-    details[940010] = _detail_for(
-        940010,
-        [("1+ championships", 0.38), ("No", 0.62)],
-        stamp=stamp,
-        name="Oklahoma City Thunder: Championships before Jul 1, 2026",
-        resolution_date="2026-07-01T00:00:00+00:00",
+    details[940010] = dict(
+        _detail_for(
+            940010,
+            [("1+ championships", 0.38), ("No", 0.62)],
+            stamp=stamp,
+            name="Oklahoma City Thunder: Championships before Jul 1, 2026",
+            resolution_date="2026-07-01T00:00:00+00:00",
+        ),
+        description="The NBA Finals conclude every June after four playoff rounds.",
     )
     good_card = {
         "kind": "side",
