@@ -1979,12 +1979,40 @@ _RESULT_CLAIM_VERBS: frozenset[str] = frozenset(
         "claimed",
         "seized",
         "fell",
+        "crowned",
     }
 )
+_NON_RESULT_PRE_OUTCOME_WORDS: frozenset[str] = frozenset(
+    {
+        *_FACTUAL_STOP_WORDS,
+        *_CONTEXT_FRAMING_STOP_WORDS,
+        "decides",
+        "decide",
+        "determines",
+        "determine",
+        "counts",
+        "count",
+        "wins",
+        "win",
+        "hosts",
+        "host",
+        "plays",
+        "play",
+        "reaches",
+        "reach",
+        "enters",
+        "enter",
+        "makes",
+        "make",
+    }
+)
+_OUTCOME_NOUN_OBJECT_RE = re.compile(
+    r"\b([A-Za-z]+)\s+(?:(?:the|a|an|this|that|its|their|his|her)\s+|(?=(?:19|20)\d{2}\b))"
+    r"(?:(?:[A-Z0-9][A-Za-z0-9'’-]*|last|first|next|annual|opening|closing)\s+){0,3}"
+    r"(?:final|finals|cup|title|trophy|crown|championship|series)\b",
+)
 _COMPLETED_OUTCOME_CLAIM_RE = re.compile(
-    r"\b(?:went\s+to|(?:are|were|is|already)\s+champions?|"
-    r"(?:took|won|lost|lifted|captured|claimed|seized|swept|clinched|edged)\s+"
-    r"(?:the\s+)?(?:[\w'’-]+\s+){0,3}(?:final|finals|cup|title|trophy|crown|championship|series))\b",
+    r"\b(?:went\s+to|(?:are|were|is|already)\s+champions?|(?:were|are|was|is)\s+crowned)\b",
     re.IGNORECASE,
 )
 _SENTENCE_LEAD_ENTITY_PREDICATE_RE = re.compile(
@@ -2351,11 +2379,20 @@ def _clause_grounding_gaps(
             _add_gap(w)
         if w in _RESULT_CLAIM_VERBS and not _token_in_corpus(w, corpus_tokens, entity_tokens):
             _add_gap(w)
-    if _COMPLETED_OUTCOME_CLAIM_RE.search(src):
-        if re.search(r"\bwent\s+to\b", src, re.I) and not _token_in_corpus("went", corpus_tokens, entity_tokens):
-            _add_gap("went")
-        if re.search(r"\bchampions?\b", src, re.I) and not _token_in_corpus("champions", corpus_tokens, entity_tokens):
-            _add_gap("champions")
+    if not is_roast:
+        for out_m in _OUTCOME_NOUN_OBJECT_RE.finditer(src):
+            verb_tok = out_m.group(1).casefold()
+            if verb_tok in _NON_RESULT_PRE_OUTCOME_WORDS:
+                continue
+            if not _token_in_corpus(verb_tok, corpus_tokens, entity_tokens):
+                _add_gap(verb_tok)
+        if _COMPLETED_OUTCOME_CLAIM_RE.search(src):
+            if re.search(r"\bwent\s+to\b", src, re.I) and not _token_in_corpus("went", corpus_tokens, entity_tokens):
+                _add_gap("went")
+            if re.search(r"\bchampions?\b", src, re.I) and not _token_in_corpus("champions", corpus_tokens, entity_tokens):
+                _add_gap("champions")
+            if re.search(r"\bcrowned\b", src, re.I) and not _token_in_corpus("crowned", corpus_tokens, entity_tokens):
+                _add_gap("crowned")
     for lim_m in _QUALIFIED_LIMITER_RE.finditer(src):
         phrase_toks = [t.casefold() for t in re.findall(r"[A-Za-z]+", lim_m.group(0))]
         lead_tok = phrase_toks[0] if phrase_toks else ""
@@ -2526,7 +2563,11 @@ def _check_ancillary_fact_grounding(
                 ):
                     continue
                 clause_tokens = {t.casefold() for t in re.findall(r"[A-Za-z]+", clause_str)}
-                outcome_claim_m = _COMPLETED_OUTCOME_CLAIM_RE.search(clause_str)
+                outcome_verb_hit = any(
+                    m.group(1).casefold() not in _NON_RESULT_PRE_OUTCOME_WORDS
+                    for m in _OUTCOME_NOUN_OBJECT_RE.finditer(clause_str)
+                )
+                outcome_claim_m = _COMPLETED_OUTCOME_CLAIM_RE.search(clause_str) or outcome_verb_hit
                 if (clause_tokens & _RESULT_CLAIM_VERBS) or outcome_claim_m:
                     c_years = set(_HISTORICAL_YEAR_RE.findall(clause_str))
                     entity_hits = len(clause_tokens & m_entities)

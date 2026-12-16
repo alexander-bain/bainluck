@@ -199,6 +199,9 @@ def test_reviewer2_team_name_contradiction_result_and_ordinary_limiters():
         "The Rovers triumphed in the 2024 final.",
         "The Rovers captured the 2024 final.",
         "The Rovers fell in the 2024 semi-finals.",
+        "The Rovers secured the 2024 final.",
+        "The Rovers grabbed the 2024 final.",
+        "The Rovers were crowned in 2024.",
         # 3. Completed outcome assertion on open target must refuse (listed verbs & phrased outcomes).
         "The Rovers won the 2026 Harbor Shield on December 20, 2025.",
         "The Rovers lifted the 2026 Harbor Shield on December 20, 2025.",
