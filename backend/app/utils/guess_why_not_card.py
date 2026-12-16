@@ -208,10 +208,10 @@ async def _rodeo_volume_rank(
     ahead_count = (
         await db.execute(
             select(func.count(FuturesMarket.id)).where(
-                FuturesMarket.status == "open",
+                FuturesMarket.status.in_(("open",)),
                 or_(
-                    FuturesMarket.category.is_(None),
-                    FuturesMarket.category != "crypto",
+                    FuturesMarket.llm_sport_category.is_(None),
+                    FuturesMarket.llm_sport_category != "crypto",
                 ),
                 vol_ahead,
             )

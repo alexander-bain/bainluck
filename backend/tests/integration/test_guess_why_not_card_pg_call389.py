@@ -6,20 +6,30 @@ from datetime import datetime, timedelta, timezone
 import os
 
 import pytest
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.models.models import FuturesMarket, FuturesOutcome
+from app.models.models import (
+    Event,
+    FuturesMarket,
+    FuturesOutcome,
+    GuessCardRating,
+    GuessDailyEdition,
+    GuessRodeoCard,
+    RankingGrade,
+    Sport,
+)
 from app.services.database import Base
 from app.utils.guess_daily import today_pt
 from app.utils.guess_daily_writer import load_candidate_markets_for_writer
+from app.utils.guess_rodeo_bank import scan_rodeo_open_markets
 from app.utils.guess_why_not_card import diagnose_market_why_not_card
 
-DB_URL = os.environ.get("DATABASE_URL") or ""
+DB_URL = os.environ.get("SEARCH_TEST_DATABASE_URL") or ""
 
 pytestmark = pytest.mark.skipif(
-    "postgresql" not in DB_URL,
-    reason="PostgreSQL DATABASE_URL required for real-Postgres Call 389 parity test",
+    not DB_URL,
+    reason="SEARCH_TEST_DATABASE_URL required for real-Postgres Call 389 parity test",
 )
 
 
@@ -42,7 +52,16 @@ async def test_call389_matches_daily_and_rodeo_writers_on_real_postgres(monkeypa
         await conn.run_sync(
             lambda sync_conn: Base.metadata.create_all(
                 sync_conn,
-                tables=[FuturesMarket.__table__, FuturesOutcome.__table__],
+                tables=[
+                    Sport.__table__,
+                    Event.__table__,
+                    FuturesMarket.__table__,
+                    FuturesOutcome.__table__,
+                    GuessDailyEdition.__table__,
+                    GuessRodeoCard.__table__,
+                    RankingGrade.__table__,
+                    GuessCardRating.__table__,
+                ],
                 checkfirst=True,
             )
         )
@@ -51,14 +70,21 @@ async def test_call389_matches_daily_and_rodeo_writers_on_real_postgres(monkeypa
     now = datetime(2025, 6, 10, 18, 0, tzinfo=timezone.utc)
     target_day = today_pt(now) + timedelta(days=1)
 
+    outcomes_by_mid: dict[int, list[dict]] = {}
+    markets_by_mid: dict[int, dict] = {}
+
     async def _fake_load_site_details(_db, mids, **_kw):
         return {
             int(mid): {
                 "id": int(mid),
-                "outcomes": [{"name": "Yes", "probability": 0.45}],
-                "resolution_date": (now + timedelta(days=30)).isoformat(),
+                "source": "kalshi",
+                "status": "open",
+                "name": markets_by_mid[int(mid)]["name"],
+                "resolution_date": markets_by_mid[int(mid)]["resolution_date"],
+                "outcomes": outcomes_by_mid[int(mid)],
             }
             for mid in mids
+            if int(mid) in markets_by_mid
         }
 
     async def _no_withheld(*_a, **_kw):
@@ -88,11 +114,12 @@ async def test_call389_matches_daily_and_rodeo_writers_on_real_postgres(monkeypa
 
                     res_dt = now + timedelta(hours=2) if j == 1 else now + timedelta(days=30)
                     out_updated = now - timedelta(hours=72) if j == 2 else now - timedelta(hours=1)
+                    m_name = f"Will Harbor Squad {idx} win the 2026 event?"
 
                     m = FuturesMarket(
                         source="kalshi",
                         external_id=f"CALL389-PG-{idx}",
-                        name=f"Will Harbor Squad {idx} win the 2026 event?",
+                        name=m_name,
                         category=cat,
                         llm_sport_category=llm_cat,
                         market_type=mtype,
@@ -116,10 +143,22 @@ async def test_call389_matches_daily_and_rodeo_writers_on_real_postgres(monkeypa
                     )
                     db.add(m)
                     await db.flush()
-                    created_market_ids.append(int(m.id))
+                    mid = int(m.id)
+                    created_market_ids.append(mid)
+                    markets_by_mid[mid] = {
+                        "name": m_name,
+                        "resolution_date": res_dt.isoformat(),
+                    }
+                    outcomes_by_mid[mid] = [
+                        {
+                            "name": "Yes",
+                            "probability": 0.45,
+                            "last_updated": out_updated.isoformat(),
+                        }
+                    ]
 
                     out = FuturesOutcome(
-                        market_id=m.id,
+                        market_id=mid,
                         external_id=f"CALL389-PG-OUT-{idx}",
                         name="Yes",
                         current_probability=0.45,
@@ -140,28 +179,13 @@ async def test_call389_matches_daily_and_rodeo_writers_on_real_postgres(monkeypa
                 limit=daily_pool_cut,
                 per_kind_limit=per_kind_cut,
             )
-            daily_kept_ids = {int(c["market_id"]) for c in daily_pool}
+            daily_kept_ids = {int(c["id"]) for c in daily_pool}
 
-            rodeo_scan_ids = set(
-                (
-                    await db.execute(
-                        select(FuturesMarket.id)
-                        .where(
-                            FuturesMarket.status.in_(("open",)),
-                            or_(
-                                FuturesMarket.category.is_(None),
-                                FuturesMarket.category != "crypto",
-                            ),
-                        )
-                        .order_by(
-                            FuturesMarket.volume_24h.desc().nullslast(),
-                            FuturesMarket.market_tier.asc().nullslast(),
-                            FuturesMarket.id.asc(),
-                        )
-                        .limit(rodeo_scan_cut)
-                    )
-                ).scalars().all()
+            rodeo_scan_markets = await scan_rodeo_open_markets(
+                db,
+                market_scan_limit=rodeo_scan_cut,
             )
+            rodeo_scan_ids = {int(m.id) for m in rodeo_scan_markets}
 
             for mid in created_market_ids:
                 diag = await diagnose_market_why_not_card(
@@ -173,19 +197,19 @@ async def test_call389_matches_daily_and_rodeo_writers_on_real_postgres(monkeypa
                 )
                 d = diag["daily"]
                 if mid in daily_kept_ids:
-                    assert d["steps"]["band_and_horizon"]["status"] == "passed"
-                    assert d["steps"]["volume_rank"]["status"] == "passed"
-                    assert d["steps"]["parked_or_refused"]["status"] == "not_applicable"
+                    assert d["steps"]["band_and_horizon"]["status"] == "passed", mid
+                    assert d["steps"]["volume_rank"]["status"] == "passed", mid
+                    assert d["steps"]["parked_or_refused"]["status"] == "not_applicable", mid
                 else:
-                    assert d["first_drop"] in ("band_and_horizon", "volume_rank")
+                    assert d["first_drop"] in ("band_and_horizon", "volume_rank"), (mid, d)
 
                 r = diag["rodeo"]
                 if mid in rodeo_scan_ids:
                     if r["steps"]["band_and_horizon"]["status"] == "passed":
-                        assert r["steps"]["volume_rank"]["status"] == "passed"
+                        assert r["steps"]["volume_rank"]["status"] == "passed", mid
                 else:
                     if r["steps"]["band_and_horizon"]["status"] == "passed":
-                        assert r["first_drop"] == "volume_rank"
+                        assert r["first_drop"] == "volume_rank", (mid, r)
     finally:
         if created_market_ids:
             async with maker() as db:

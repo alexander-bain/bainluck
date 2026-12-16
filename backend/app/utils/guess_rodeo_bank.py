@@ -1428,6 +1428,35 @@ def _is_owner_good_machine_row(row: GuessRodeoCard) -> bool:
 RODEO_MARKET_SCAN_LIMIT = 1500
 
 
+async def scan_rodeo_open_markets(
+    db: AsyncSession,
+    *,
+    market_scan_limit: int = RODEO_MARKET_SCAN_LIMIT,
+) -> list[FuturesMarket]:
+    """Scan open non-crypto markets in Rodeo's exact volume/tier order."""
+    return list(
+        (
+            await db.scalars(
+                select(FuturesMarket)
+                .options(selectinload(FuturesMarket.sport))
+                .where(
+                    FuturesMarket.status.in_(("open",)),
+                    or_(
+                        FuturesMarket.llm_sport_category.is_(None),
+                        FuturesMarket.llm_sport_category != "crypto",
+                    ),
+                )
+                .order_by(
+                    FuturesMarket.volume_24h.desc().nullslast(),
+                    FuturesMarket.market_tier.asc().nullslast(),
+                    FuturesMarket.id.asc(),
+                )
+                .limit(market_scan_limit)
+            )
+        ).all()
+    )
+
+
 async def refresh_guess_rodeo_cards_bank(
     db: AsyncSession,
     *,
@@ -1451,25 +1480,7 @@ async def refresh_guess_rodeo_cards_bank(
     started_mono = monotonic()
     now = _as_utc(now_utc) or datetime.now(timezone.utc)
 
-    markets = (
-        await db.scalars(
-            select(FuturesMarket)
-            .options(selectinload(FuturesMarket.sport))
-            .where(
-                FuturesMarket.status.in_(("open",)),
-                or_(
-                    FuturesMarket.llm_sport_category.is_(None),
-                    FuturesMarket.llm_sport_category != "crypto",
-                ),
-            )
-            .order_by(
-                FuturesMarket.volume_24h.desc().nullslast(),
-                FuturesMarket.market_tier.asc().nullslast(),
-                FuturesMarket.id.asc(),
-            )
-            .limit(market_scan_limit)
-        )
-    ).all()
+    markets = await scan_rodeo_open_markets(db, market_scan_limit=market_scan_limit)
 
     existing_rows = (
         await db.scalars(select(GuessRodeoCard).order_by(GuessRodeoCard.id.asc()))
