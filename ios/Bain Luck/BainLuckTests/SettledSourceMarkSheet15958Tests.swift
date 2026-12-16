@@ -1,6 +1,5 @@
 import SwiftUI
 import UIKit
-import Vision
 import XCTest
 @testable import Bain_Luck
 
@@ -14,13 +13,20 @@ final class SettledSourceMarkSheet15958Tests: XCTestCase {
 
     private let fixedNow = ISO8601DateFormatter().date(from: "2026-12-10T22:00:00Z")!
 
+    private struct CapturedSheet {
+        let image: UIImage
+        let accessibilityText: String
+        let hasLiveBlendExplanation: Bool
+    }
+
     private func captureView<V: View>(
         _ view: V,
         width: CGFloat = 390,
         fixedHeight: CGFloat,
         scheme: ColorScheme = .light,
         at size: DynamicTypeSize = .large
-    ) -> UIImage {
+    ) -> CapturedSheet {
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
         let bg = scheme == .dark ? Color.black : Color(UIColor.systemGroupedBackground)
         let root = view
             .frame(width: width, height: fixedHeight, alignment: .topLeading)
@@ -48,20 +54,28 @@ final class SettledSourceMarkSheet15958Tests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.02))
         }
 
+        let strings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host)
+        let hasLiveBlendExplanation = DailyGameAXTreeCall227.element(
+            identifiedBy: "source-mark-explanation-14490",
+            in: host
+        ) != nil
+
         let fmt = UIGraphicsImageRendererFormat()
         fmt.scale = 3.0
         fmt.opaque = true
-        return UIGraphicsImageRenderer(size: CGSize(width: width, height: fixedHeight), format: fmt).image { _ in
+        let image = UIGraphicsImageRenderer(size: CGSize(width: width, height: fixedHeight), format: fmt).image { _ in
             _ = host.view.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
         }
+        return CapturedSheet(
+            image: image,
+            accessibilityText: strings.joined(separator: " "),
+            hasLiveBlendExplanation: hasLiveBlendExplanation
+        )
     }
 
-    private func ocrTexts(_ image: UIImage) throws -> [String] {
-        let req = VNRecognizeTextRequest()
-        req.recognitionLevel = .accurate
-        req.usesLanguageCorrection = false
-        try VNImageRequestHandler(cgImage: XCTUnwrap(image.cgImage)).perform([req])
-        return (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+    private func assertNoClippedText(_ image: UIImage, context: String) throws {
+        let clipped = try DailyGameAXTreeCall227.drawnEllipsisLines(in: image)
+        XCTAssertTrue(clipped.isEmpty, "Unexpected text truncation (\(context)): \(clipped)")
     }
 
     func testPinnedSettledEventSheetNamesSourceAndOmitsLiveBlendBlurb() throws {
@@ -125,30 +139,36 @@ final class SettledSourceMarkSheet15958Tests: XCTestCase {
             now: fixedNow
         )
         let defaultLight = captureView(sheet, width: 390, fixedHeight: 420, scheme: .light, at: .large)
-        let defaultJoined = try ocrTexts(defaultLight).joined(separator: " ")
+        let defaultText = defaultLight.accessibilityText
 
-        XCTAssertTrue(defaultJoined.contains("Where this result comes from"), "Expected settled title in: \(defaultJoined)")
-        XCTAssertTrue(defaultJoined.contains("Falcons"), "Expected subject in: \(defaultJoined)")
-        XCTAssertTrue(defaultJoined.contains("Official result"), "Expected Official result row in: \(defaultJoined)")
-        XCTAssertTrue(defaultJoined.contains("Won"), "Expected Won verdict in: \(defaultJoined)")
-        XCTAssertTrue(defaultJoined.contains("2h ago"), "Expected recorded age in: \(defaultJoined)")
-        XCTAssertTrue(defaultJoined.contains("Source"), "Expected Source row label in: \(defaultJoined)")
-        XCTAssertTrue(defaultJoined.contains("ESPN"), "Expected named settled source in: \(defaultJoined)")
-        XCTAssertFalse(defaultJoined.lowercased().contains("gambling product"), "Settled sheet must not show live-blend product blurb: \(defaultJoined)")
-        XCTAssertFalse(defaultJoined.lowercased().contains("thoughtfully blended"), "Settled sheet must not claim a live blend: \(defaultJoined)")
-        XCTAssertFalse(defaultJoined.contains("…"), "No truncation at default text size: \(defaultJoined)")
+        XCTAssertTrue(defaultText.contains("Where this result comes from"), "Expected settled title in: \(defaultText)")
+        XCTAssertTrue(defaultText.contains("Falcons"), "Expected subject in: \(defaultText)")
+        XCTAssertTrue(defaultText.contains("Official result"), "Expected Official result row in: \(defaultText)")
+        XCTAssertTrue(defaultText.contains("Won"), "Expected Won verdict in: \(defaultText)")
+        XCTAssertTrue(defaultText.contains("2h ago"), "Expected recorded age in: \(defaultText)")
+        XCTAssertTrue(defaultText.contains("Source"), "Expected Source row label in: \(defaultText)")
+        XCTAssertTrue(defaultText.contains("ESPN"), "Expected named settled source in: \(defaultText)")
+        XCTAssertFalse(defaultLight.hasLiveBlendExplanation, "Settled sheet must omit source-mark-explanation-14490")
+        XCTAssertFalse(defaultText.lowercased().contains("gambling product"), "Settled sheet must not show live-blend product blurb: \(defaultText)")
+        XCTAssertFalse(defaultText.lowercased().contains("thoughtfully blended"), "Settled sheet must not claim a live blend: \(defaultText)")
+        try assertNoClippedText(defaultLight.image, context: "default text size")
 
         let ax5Light = captureView(sheet, width: 390, fixedHeight: 760, scheme: .light, at: .accessibility5)
-        let ax5Joined = try ocrTexts(ax5Light).joined(separator: " ")
-        XCTAssertTrue(ax5Joined.contains("Official result"), "Expected Official result at AX5: \(ax5Joined)")
-        XCTAssertTrue(ax5Joined.contains("ESPN"), "Expected ESPN at AX5: \(ax5Joined)")
-        XCTAssertFalse(ax5Joined.contains("…"), "No truncation at AX5: \(ax5Joined)")
+        let ax5Text = ax5Light.accessibilityText
+        XCTAssertTrue(ax5Text.contains("Where this result comes from"), "Expected settled title at AX5: \(ax5Text)")
+        XCTAssertTrue(ax5Text.contains("Official result"), "Expected Official result at AX5: \(ax5Text)")
+        XCTAssertTrue(ax5Text.contains("Won"), "Expected Won verdict at AX5: \(ax5Text)")
+        XCTAssertTrue(ax5Text.contains("2h ago"), "Expected recorded age at AX5: \(ax5Text)")
+        XCTAssertTrue(ax5Text.contains("Source"), "Expected Source row label at AX5: \(ax5Text)")
+        XCTAssertTrue(ax5Text.contains("ESPN"), "Expected ESPN at AX5: \(ax5Text)")
+        XCTAssertFalse(ax5Light.hasLiveBlendExplanation, "Settled sheet at AX5 must omit source-mark-explanation-14490")
+        try assertNoClippedText(ax5Light.image, context: "AX5")
 
         let dirURL = URL(fileURLWithPath: "/tmp/renders-15958", isDirectory: true)
         if FileManager.default.fileExists(atPath: dirURL.path) {
             let defaultDark = captureView(sheet, width: 390, fixedHeight: 420, scheme: .dark, at: .large)
-            try XCTUnwrap(defaultLight.pngData()).write(to: dirURL.appendingPathComponent("15958-settled-sheet-light-390.png"))
-            try XCTUnwrap(defaultDark.pngData()).write(to: dirURL.appendingPathComponent("15958-settled-sheet-dark-390.png"))
+            try XCTUnwrap(defaultLight.image.pngData()).write(to: dirURL.appendingPathComponent("15958-settled-sheet-light-390.png"))
+            try XCTUnwrap(defaultDark.image.pngData()).write(to: dirURL.appendingPathComponent("15958-settled-sheet-dark-390.png"))
         }
     }
 
