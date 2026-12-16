@@ -9,7 +9,7 @@ anything about today's or a coming Daily set.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Mapping, Optional
 
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,7 +23,7 @@ from app.models.models import (
 )
 from app.utils.discover_llm_view import get_discover_llm_view
 from app.utils.futures_price_screen import withheld_price_outcome_ids_for_markets
-from app.utils.guess_daily import MAX_OUTCOME_AGE, PT_TZ, today_pt
+from app.utils.guess_daily import MAX_OUTCOME_AGE, today_pt
 from app.utils.guess_daily_writer import (
     DAILY_WRITER_PER_KIND_LIMIT,
     DAILY_WRITER_POOL_LIMIT,
@@ -237,18 +237,25 @@ async def _past_daily_market_ids(db: AsyncSession, *, before_day_pt: Any) -> set
             if not isinstance(card, Mapping):
                 continue
             src = card.get("source")
-            if isinstance(src, Mapping) and src.get("market_id") is not None:
-                try:
-                    played.add(int(src["market_id"]))
-                except (TypeError, ValueError):
-                    pass
+            if isinstance(src, Mapping):
+                parsed = _parse_optional_int(src.get("market_id"))
+                if parsed is not None:
+                    played.add(parsed)
             for opt in card.get("options") or ():
-                if isinstance(opt, Mapping) and opt.get("market_id") is not None:
-                    try:
-                        played.add(int(opt["market_id"]))
-                    except (TypeError, ValueError):
-                        pass
+                if isinstance(opt, Mapping):
+                    parsed = _parse_optional_int(opt.get("market_id"))
+                    if parsed is not None:
+                        played.add(parsed)
     return played
+
+
+def _parse_optional_int(raw: Any) -> int | None:
+    if raw is None:
+        return None
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
 
 
 async def diagnose_market_why_not_card(

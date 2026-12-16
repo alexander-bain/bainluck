@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 import os
 
 import pytest
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.models.models import (
@@ -22,7 +22,11 @@ from app.models.models import (
 from app.services.database import Base
 from app.utils.guess_daily import today_pt
 from app.utils.guess_daily_writer import load_candidate_markets_for_writer
-from app.utils.guess_rodeo_bank import scan_rodeo_open_markets
+from app.utils.guess_rodeo_bank import (
+    _market_is_live_or_settling_soon,
+    _select_market_outcome,
+    scan_rodeo_open_markets,
+)
 from app.utils.guess_why_not_card import diagnose_market_why_not_card
 
 DB_URL = os.environ.get("SEARCH_TEST_DATABASE_URL") or ""
@@ -52,16 +56,6 @@ async def test_call389_matches_daily_and_rodeo_writers_on_real_postgres(monkeypa
         await conn.run_sync(
             lambda sync_conn: Base.metadata.create_all(
                 sync_conn,
-                tables=[
-                    Sport.__table__,
-                    Event.__table__,
-                    FuturesMarket.__table__,
-                    FuturesOutcome.__table__,
-                    GuessDailyEdition.__table__,
-                    GuessRodeoCard.__table__,
-                    RankingGrade.__table__,
-                    GuessCardRating.__table__,
-                ],
                 checkfirst=True,
             )
         )
@@ -95,7 +89,7 @@ async def test_call389_matches_daily_and_rodeo_writers_on_real_postgres(monkeypa
 
     kinds = [
         ("sports", "basketball", "futures"),
-        ("entertainment", "entertainment", "futures"),
+        ("politics", "politics", "futures"),
         ("tech", "science", "futures"),
     ]
     created_market_ids: list[int] = []
@@ -133,7 +127,7 @@ async def test_call389_matches_daily_and_rodeo_writers_on_real_postgres(monkeypa
                                 "topic": (
                                     "Sports"
                                     if cat == "sports"
-                                    else ("Stars" if cat == "entertainment" else "Space and tech")
+                                    else ("World and money" if cat == "politics" else "Space and tech")
                                 ),
                                 "audience_scope": "broad",
                                 "breadth": 5,
@@ -185,7 +179,17 @@ async def test_call389_matches_daily_and_rodeo_writers_on_real_postgres(monkeypa
                 db,
                 market_scan_limit=rodeo_scan_cut,
             )
-            rodeo_scan_ids = {int(m.id) for m in rodeo_scan_markets}
+            rodeo_eligible_ids: set[int] = set()
+            for rm in rodeo_scan_markets:
+                if _market_is_live_or_settling_soon(rm, None, now=now, buffer=timedelta(0)):
+                    continue
+                rm_orm_outcomes = (
+                    await db.scalars(
+                        select(FuturesOutcome).where(FuturesOutcome.market_id == int(rm.id))
+                    )
+                ).all()
+                if _select_market_outcome(rm, list(rm_orm_outcomes), now=now) is not None:
+                    rodeo_eligible_ids.add(int(rm.id))
 
             for mid in created_market_ids:
                 diag = await diagnose_market_why_not_card(
@@ -196,20 +200,14 @@ async def test_call389_matches_daily_and_rodeo_writers_on_real_postgres(monkeypa
                     rodeo_scan_limit=rodeo_scan_cut,
                 )
                 d = diag["daily"]
+                assert bool(d["eligible"]) == (mid in daily_kept_ids), (mid, d)
                 if mid in daily_kept_ids:
                     assert d["steps"]["band_and_horizon"]["status"] == "passed", mid
                     assert d["steps"]["volume_rank"]["status"] == "passed", mid
                     assert d["steps"]["parked_or_refused"]["status"] == "not_applicable", mid
-                else:
-                    assert d["first_drop"] in ("band_and_horizon", "volume_rank"), (mid, d)
 
                 r = diag["rodeo"]
-                if mid in rodeo_scan_ids:
-                    if r["steps"]["band_and_horizon"]["status"] == "passed":
-                        assert r["steps"]["volume_rank"]["status"] == "passed", mid
-                else:
-                    if r["steps"]["band_and_horizon"]["status"] == "passed":
-                        assert r["first_drop"] == "volume_rank", (mid, r)
+                assert bool(r["eligible"]) == (mid in rodeo_eligible_ids), (mid, r)
     finally:
         if created_market_ids:
             async with maker() as db:
