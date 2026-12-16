@@ -15,6 +15,7 @@ from app.utils.label_batch_mixing import MIN_MARKET_REPEAT_DISTANCE
 from app.utils.search_eval_batch import (
     SEARCH_EVAL_SLATE_ID,
     SEARCH_EVAL_SURFACE,
+    _min_shared_gap,
     space_search_eval_items,
 )
 
@@ -123,3 +124,40 @@ def test_searches_set_never_drops_and_maximizes_gap(
     if len(shared_indices) == 2 and total == 10:
         pos = [idx for idx, it in enumerate(out) if it["cards"][0]["card_id"] == "future:999"]
         assert pos == [1, 9]
+
+
+def test_searches_set_third_list_gap_at_least_2_and_random_300_never_worse() -> None:
+    """Pin Fable's third list (min gap >= 2) and 300 random lists never worse than input."""
+    import random
+
+    # Third list: 10 searches, five share one card (every other one) -> min gap >= 2.
+    third = [
+        {
+            "item_key": str(i + 1),
+            "cards": [{"card_id": "future:999" if i % 2 == 0 else f"future:{100 + i}"}],
+        }
+        for i in range(10)
+    ]
+    out_third = space_search_eval_items(third, min_distance=13, keep_first_fixed=True)
+    assert len(out_third) == 10
+    gap_third = _min_shared_gap(out_third)
+    assert gap_third is not None and gap_third >= 2
+
+    rng = random.Random(389)
+    for trial in range(300):
+        n = rng.randint(2, 30)
+        pool_cards = [f"future:{k}" for k in range(rng.randint(1, 8))]
+        seq = [
+            {
+                "item_key": str(i),
+                "cards": [{"card_id": rng.choice(pool_cards)}],
+            }
+            for i in range(n)
+        ]
+        out = space_search_eval_items(seq, min_distance=13, keep_first_fixed=True)
+        assert len(out) == n, trial
+        assert {it["item_key"] for it in out} == {it["item_key"] for it in seq}, trial
+        before_gap = _min_shared_gap(seq)
+        after_gap = _min_shared_gap(out)
+        if before_gap is not None:
+            assert after_gap is not None and after_gap >= before_gap, trial

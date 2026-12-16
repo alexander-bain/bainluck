@@ -956,6 +956,19 @@ def _search_item_card_keys(item: Mapping[str, Any]) -> set[str]:
     return keys
 
 
+def _min_shared_gap(seq: Sequence[Mapping[str, Any]]) -> int | None:
+    last_pos: dict[str, int] = {}
+    min_gap: int | None = None
+    for pos, it in enumerate(seq):
+        for k in _search_item_card_keys(it):
+            if k in last_pos:
+                gap = pos - last_pos[k]
+                if min_gap is None or gap < min_gap:
+                    min_gap = gap
+            last_pos[k] = pos
+    return min_gap
+
+
 def space_search_eval_items(
     items: Sequence[Mapping[str, Any]],
     *,
@@ -965,7 +978,7 @@ def space_search_eval_items(
     """Space searches sharing a card by `min_distance`, never dropping any search.
 
     When two searches cannot be `min_distance` apart, places them as far apart
-    as the remaining list allows.
+    as the remaining list allows, and never worsens the incoming smallest gap.
     """
     pool = [dict(it) for it in items]
     if len(pool) <= 1:
@@ -1002,4 +1015,8 @@ def space_search_eval_items(
         for k in _search_item_card_keys(chosen):
             last_pos[k] = pos
 
+    before_gap = _min_shared_gap(items)
+    after_gap = _min_shared_gap(ordered)
+    if before_gap is not None and after_gap is not None and after_gap < before_gap:
+        return [dict(it) for it in items]
     return ordered
