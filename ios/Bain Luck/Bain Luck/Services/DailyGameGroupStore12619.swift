@@ -110,13 +110,20 @@ final class DailyGameGroupStore12619: @unchecked Sendable {
 
     @discardableResult
     func saveBoardName(_ raw: String?) -> String? {
-        let cleaned = DailyGameChallengeLink639A.cleanNickname(raw)
-        lock.lock()
-        if let cleaned {
-            defaults.set(cleaned, forKey: DefaultsName.boardName)
-        } else {
+        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty {
+            lock.lock()
             defaults.removeObject(forKey: DefaultsName.boardName)
+            lock.unlock()
+            return nil
         }
+        guard DailyGameChallengeLink639A.isAllowedNicknameChars(trimmed),
+              let cleaned = DailyGameChallengeLink639A.cleanNickname(trimmed),
+              cleaned.lowercased() != "you" else {
+            return nil
+        }
+        lock.lock()
+        defaults.set(cleaned, forKey: DefaultsName.boardName)
         lock.unlock()
         return cleaned
     }

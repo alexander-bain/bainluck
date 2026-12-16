@@ -176,9 +176,17 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
             submissionError = "That group link looks invalid."
             return (false, false)
         }
-        guard let cleanedName = DailyGameChallengeLink639A.cleanNickname(boardName) else {
+        let trimmedName = boardName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else {
             lastSubmitWasNameRefusal = true
             submissionError = "Please enter a name for the board."
+            return (false, true)
+        }
+        guard DailyGameChallengeLink639A.isAllowedNicknameChars(boardName),
+              let cleanedName = DailyGameChallengeLink639A.cleanNickname(boardName),
+              cleanedName.lowercased() != "you" else {
+            lastSubmitWasNameRefusal = true
+            submissionError = DailyGameCopy12619.sendNameInvalidError
             return (false, true)
         }
         store.saveKeptGroupCode(groupCode)
@@ -299,7 +307,8 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         generator: () -> String = DailyGameGroupBoardLogic12619.generateGroupCode
     ) async -> (groupCode: String, nickname: String, posted: Bool, blockedByNameError: Bool) {
         guard DailyGameChallengeLink639A.isAllowedNicknameChars(rawName),
-              let cleanedName = DailyGameChallengeLink639A.cleanNickname(rawName) else {
+              let cleanedName = DailyGameChallengeLink639A.cleanNickname(rawName),
+              cleanedName.lowercased() != "you" else {
             lastSubmitWasNameRefusal = true
             submissionError = DailyGameCopy12619.sendNameInvalidError
             return (incomingGroupCode ?? "", "", false, true)
@@ -388,13 +397,14 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
     }
 
     private static func isNicknameRefusalResponse(statusCode: Int, body: String?) -> Bool {
-        guard statusCode == 409 || statusCode == 422,
-              let data = body?.data(using: .utf8),
+        if statusCode == 409 || statusCode == 422 {
+            return true
+        }
+        guard let data = body?.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return false
         }
-        let reason = json["reason"] as? String
-        return statusCode == 409 || reason == "nickname_refused"
+        return (json["reason"] as? String) == "nickname_refused"
     }
 
     /// Preserves only clean server validation messages (`409` duplicate name / `422` nickname refusal);
