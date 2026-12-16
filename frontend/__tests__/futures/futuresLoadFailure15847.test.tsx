@@ -1,0 +1,78 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { renderToStaticMarkup } from "react-dom/server";
+
+import ErrorMessage from "@/components/ErrorMessage";
+import { resolveFuturesLoadError } from "@/lib/futures/loadError";
+
+const PAGE_CODE = readFileSync(
+  path.join(process.cwd(), "app/futures/[id]/page.tsx"),
+  "utf8",
+);
+
+function apiError(status: number | undefined, message: string) {
+  const err = new Error(message) as Error & { status?: number };
+  if (status !== undefined) err.status = status;
+  return err;
+}
+
+describe("Futures detail failed vs empty states (#15847)", () => {
+  it("never renders Market not found on 500, 429, or network failures", () => {
+    for (const [status, detail] of [
+      [500, "Server error"],
+      [503, "Service unavailable"],
+      [429, "Rate limit exceeded: 60/minute"],
+      [undefined, ""],
+    ] as const) {
+      const view = resolveFuturesLoadError(true, apiError(status, detail));
+      expect(view.title).not.toMatch(/not found/i);
+      expect(view.retryable).toBe(true);
+      expect(view.tone).toBe("error");
+
+      const html = renderToStaticMarkup(
+        <ErrorMessage
+          title={view.title}
+          message={view.message}
+          tone={view.tone}
+          onRetry={() => {}}
+        />,
+      );
+      expect(html).not.toMatch(/Market not found/i);
+      expect(html).toContain("Tap to retry");
+      expect(html).toContain("text-accent-danger");
+    }
+  });
+
+  it("renders a single non-duplicate neutral not-found answer without retry on 404 or invalid id", () => {
+    const missing = resolveFuturesLoadError(true, apiError(404, "Market not found"));
+    expect(missing).toEqual({
+      title: "Market not found",
+      message: "This market does not exist, or it has been removed.",
+      retryable: false,
+      tone: "info",
+    });
+
+    const invalid = resolveFuturesLoadError(false, null);
+    expect(invalid.title).toBe("Market not found");
+    expect(invalid.retryable).toBe(false);
+    expect(invalid.tone).toBe("info");
+
+    const html = renderToStaticMarkup(
+      <ErrorMessage
+        title={missing.title}
+        message={missing.message}
+        tone={missing.tone}
+        onRetry={missing.retryable ? () => {} : undefined}
+      />,
+    );
+    expect(html.match(/Market not found/g)).toHaveLength(1);
+    expect(html).not.toContain("Tap to retry");
+    expect(html).toContain("text-text-secondary");
+  });
+
+  it("wires resolveFuturesLoadError in futures/[id]/page.tsx and preserves loaded market on transient marketError", () => {
+    expect(PAGE_CODE).toContain("resolveFuturesLoadError(isValidId, marketError)");
+    expect(PAGE_CODE).not.toContain("marketError ||\n    !market");
+    expect(PAGE_CODE).toContain('href="/search"');
+  });
+});

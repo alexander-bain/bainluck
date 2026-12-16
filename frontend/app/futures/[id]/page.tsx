@@ -49,6 +49,7 @@ import {
 import { archiveWidenedRange, historyRangeDataAttributes, historyRangeOption, servedPartialHistory } from "@/lib/historyRange";
 import { renderedOutcomeRowPercents } from "@/lib/renderedPercent";
 import ErrorMessage from "@/components/ErrorMessage";
+import { resolveFuturesLoadError } from "@/lib/futures/loadError";
 import { usePinnedFutures } from "@/hooks";
 import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
 import { useAnalyticsContext } from "@/components/Analytics";
@@ -1032,23 +1033,30 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   }
 
   if (
-    marketError ||
+    !isValidId ||
     !market ||
     typeof market.name !== "string" ||
     !Array.isArray(market.outcomes)
   ) {
+    const failure = resolveFuturesLoadError(isValidId, marketError);
     return (
-      <div className="space-y-6">
+      <div className="space-y-6" data-testid="futures-error-state">
         {backLink}
         <ErrorMessage
-          title="Market not found"
-          message={
-            !isValidId
-              ? "This market ID is invalid. It may have been removed or the link is incorrect."
-              : marketError?.message || "Unable to load this market. It may have been removed or is temporarily unavailable."
-          }
-          onRetry={isValidId ? () => refreshMarket() : undefined}
+          title={failure.title}
+          message={failure.message}
+          tone={failure.tone}
+          onRetry={failure.retryable ? () => refreshMarket() : undefined}
         />
+        <div className="flex flex-wrap items-center gap-3">
+          <Link
+            href="/search"
+            className="inline-flex min-h-[44px] items-center rounded-full border border-surface-border bg-surface-card px-4 text-sm font-medium text-text-primary hover:bg-surface-elevated transition-colors"
+            data-testid="futures-error-search-link"
+          >
+            Search games &amp; markets
+          </Link>
+        </div>
       </div>
     );
   }
