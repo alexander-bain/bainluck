@@ -27,12 +27,12 @@ struct OwnerDiscoverSheet: View {
                         }
                         if let card = review.current, let round = review.round {
                             OwnerDiscoverCard(card: card, position: review.index + 1, total: round.items.count,
-                                              skip: { review.skip(marketId: card.id, owner: owner) }) { verdict, reason in
-                                Task { await review.answer(verdict, marketId: card.id, reason: reason, owner: owner) }
+                                              choices: round.choices, skip: { review.skip(marketId: card.id, owner: owner) }) { verdict in
+                                Task { await review.answer(verdict, marketId: card.id, owner: owner) }
                             }
                         } else if let round = review.round {
                             OwnerDiscoverSummary(empty: round.items.isEmpty, answered: review.answered,
-                                                 skipped: review.index - review.answered, hidden: review.hidden,
+                                                 skipped: review.index - review.answered,
                                                  counts: review.counts)
                             if review.counts == nil {
                                 Button("Refresh totals") { Task { await review.refreshCounts(owner: owner) } }
@@ -41,14 +41,6 @@ struct OwnerDiscoverSheet: View {
                         } else {
                             OwnerDiscoverGuide()
                             startButton("Start round")
-                        }
-                        if review.index > 0 && review.error == nil {
-                            let step = review.index
-                            Button { Task { await review.undo(step: step, owner: owner) } } label: {
-                                Label("Undo", systemImage: "arrow.uturn.backward")
-                                    .frame(maxWidth: .infinity, minHeight: 44)
-                            }
-                            .accessibilityIdentifier("discover-undo")
                         }
                     }
                     .disabled(review.busy)
@@ -93,26 +85,7 @@ struct OwnerDiscoverGuide: View {
     var body: some View {
         Text("What belongs on Discover?").font(.title2.bold())
         Text("Review up to 20 cards from the current feed. Your choices help decide what readers see first.")
-        VStack(alignment: .leading, spacing: 16) {
-            meaning("Love", "Put this near the top.")
-            meaning("Fine", "Worth showing, just not a highlight.")
-            meaning("Bad", "Rank it lower. You can add a reason.")
-            meaning("Kill", "Hide this card from everyone.")
-        }
-        .padding(16)
-        .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: 14))
-        Text("Skip leaves a card unjudged. Undo takes back your last choice. Tap Finish to stop after any card.")
-            .font(.subheadline).foregroundStyle(DS.textSecondaryReadable)
-    }
-
-    private func meaning(_ title: String, _ detail: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title).font(.headline)
-            Text(detail).font(.subheadline).foregroundStyle(DS.textSecondaryReadable)
-        }
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
+        Text("Drop records a grade. It does not remove the card. Skip leaves it ungraded. Tap Finish to stop after any card.")
     }
 }
 
@@ -120,11 +93,9 @@ struct OwnerDiscoverCard: View {
     let card: OwnerDiscoverRound.Card
     let position: Int
     let total: Int
+    let choices: [OwnerDiscoverRound.Choice]
     let skip: () -> Void
-    let answer: (DiscoverVerdict, DiscoverBadReason?) -> Void
-    @State private var addingReason = false
-    @State private var confirmingKill = false
-    @Environment(\.dynamicTypeSize) private var size
+    let answer: (DiscoverVerdict) -> Void
 
     private var schedule: String? {
         var parts: [String] = []
@@ -151,65 +122,19 @@ struct OwnerDiscoverCard: View {
             Text("Card \(position) of \(total)").font(.subheadline.weight(.semibold))
                 .foregroundStyle(DS.textSecondaryReadable).monospacedDigit()
             UnifiedLabelCard14562(kind: "keep_fix_drop", prompt: card.selectionReason.line, card: preview)
-            if confirmingKill {
-                OwnerDiscoverConfirmation(card: card, cancel: { confirmingKill = false }) {
-                    answer(.kill, nil)
-                }
-            } else if addingReason {
-                Text("Why is this bad?").font(.headline)
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: size.isAccessibilitySize ? 1 : 2)) {
-                    ForEach(DiscoverBadReason.allCases, id: \.self) { reason in
-                        Button { answer(.bad, reason) } label: {
-                            Text(reason.title).fixedSize(horizontal: false, vertical: true)
-                                .frame(maxWidth: .infinity, minHeight: 44)
-                        }
-                        .buttonStyle(.bordered)
+            ForEach(choices, id: \.value) { choice in
+                Button { answer(choice.value) } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(choice.label).font(.headline)
+                        Text(choice.hint).font(.caption).foregroundStyle(DS.textSecondaryReadable)
                     }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
-                HStack {
-                    Button("Back") { addingReason = false }.frame(minHeight: 44)
-                    Spacer()
-                    Button("Skip reason") { answer(.bad, nil) }.frame(minHeight: 44)
-                }
-            } else {
-                let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())
-                layout {
-                    choice("Love") { answer(.love, nil) }
-                    choice("Fine") { answer(.fine, nil) }
-                    choice("Bad") { addingReason = true }
-                }
-                HStack {
-                    Button("Skip", action: skip).frame(minHeight: 44)
-                    Spacer()
-                    Button("Kill", role: .destructive) { confirmingKill = true }.frame(minHeight: 44)
-                        .accessibilityHint(card.hideQuestion)
-                }
-            }
-        }
-
-    }
-
-    private func choice(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title).frame(maxWidth: .infinity, minHeight: 44)
-        }
-        .buttonStyle(.bordered)
-    }
-}
-
-struct OwnerDiscoverConfirmation: View {
-    let card: OwnerDiscoverRound.Card
-    let cancel: () -> Void
-    let confirm: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(card.hideQuestion).font(.headline)
-            Text(card.name).fixedSize(horizontal: false, vertical: true)
-            Button("Cancel", role: .cancel, action: cancel).frame(minHeight: 44)
-            Button("Hide from everyone", role: .destructive, action: confirm)
-                .frame(minHeight: 44)
                 .buttonStyle(.bordered)
+                .accessibilityIdentifier("discover-grade-\(choice.value.rawValue)")
+            }
+            Button("Skip", action: skip).frame(minHeight: 44)
         }
     }
 }
@@ -218,16 +143,14 @@ struct OwnerDiscoverSummary: View {
     let empty: Bool
     let answered: Int
     let skipped: Int
-    let hidden: Int
     let counts: OwnerDiscoverCounts?
 
     var body: some View {
         Text(empty ? "No fresh cards right now" : "Your round").font(.title2.bold())
-        Text("Your judgments help rank Discover cards. Kill hides a card from everyone.")
+        Text("These grades help us check which cards belong on Discover.")
         VStack(spacing: 12) {
             LabeledContent("Answered", value: answered.formatted())
             LabeledContent("Skipped", value: skipped.formatted())
-            LabeledContent("Cards hidden", value: hidden.formatted())
             Divider()
             if let counts {
                 LabeledContent("Discover judgments stored", value: counts.total.formatted())
