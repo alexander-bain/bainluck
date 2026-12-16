@@ -61,7 +61,12 @@ final class DailyLabelingViewModel14562: ObservableObject {
         hasLocalSearch ? searchHandlers?.progress : nil
     }
     private var answerClock = LabelAnswerClock()
+    private let uptime: () -> TimeInterval
     private var isActive = false
+
+    static func timesAnswer(phase: ScenePhase, intro: Bool, progress: Bool, searches: Bool, discover: Bool) -> Bool {
+        phase == .active && !intro && !progress && !searches && !discover
+    }
 
     var isInbox: Bool { detail?.batchId.hasPrefix("label-cu-") == true }
 
@@ -166,11 +171,11 @@ final class DailyLabelingViewModel14562: ObservableObject {
         let token = previewGeneration
         isPreviewing = true
         errorMessage = nil
-        answerClock.setActive(false)
+        answerClock.setActive(false, at: uptime())
         defer {
             if token == previewGeneration {
                 isPreviewing = false
-                answerClock.setActive(isActive && currentItem != nil && !isSubmitting)
+                answerClock.setActive(isActive && currentItem != nil && !isSubmitting, at: uptime())
                 if !hasLocalSearch { clearSearch() }
             }
         }
@@ -203,16 +208,17 @@ final class DailyLabelingViewModel14562: ObservableObject {
 
     func setActive(_ active: Bool) {
         isActive = active
-        answerClock.setActive(active && currentItem != nil && !isSubmitting && !isPreviewing)
+        answerClock.setActive(active && currentItem != nil && !isSubmitting && !isPreviewing, at: uptime())
     }
 
     private func restartClock() {
         answerClock = LabelAnswerClock()
-        answerClock.setActive(isActive && currentItem != nil && !isSubmitting)
+        answerClock.setActive(isActive && currentItem != nil && !isSubmitting, at: uptime())
     }
 
     init(
         searchHandlers: SearchHandlers? = nil,
+        uptime: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         fetchBatchesHandler: (() async throws -> UnifiedBatchListResponse14562)? = nil,
         fetchBatchDetailHandler: @escaping (String) async throws -> UnifiedBatchDetailResponse14562 = { batchId in
             try await APIClient.shared.fetchUnifiedLabelBatch14562(batchId: batchId, grader: nil)
@@ -224,6 +230,7 @@ final class DailyLabelingViewModel14562: ObservableObject {
         pacificDayProvider: @escaping () -> String = { DailyGameBadge625A.pacificDayString() }
     ) {
         self.fetchSummaryHandler = fetchSummaryHandler
+        self.uptime = uptime
         self.searchHandlers = searchHandlers
         self.fetchBatchesHandler = fetchBatchesHandler
         self.fetchBatchDetailHandler = fetchBatchDetailHandler
@@ -236,6 +243,7 @@ final class DailyLabelingViewModel14562: ObservableObject {
         batches: [UnifiedBatchSummaryOption14562] = [],
         pacificDayProvider: @escaping () -> String = { DailyGameBadge625A.pacificDayString() }
     ) {
+        self.uptime = { ProcessInfo.processInfo.systemUptime }
         self.searchHandlers = nil
         self.fetchSummaryHandler = nil
         self.fetchBatchesHandler = {
@@ -467,11 +475,11 @@ final class DailyLabelingViewModel14562: ObservableObject {
         let isSearch = isSearchTask
         if isSearch && choice.value == "skip" { clearSearch() }
         isSubmitting = true
-        answerClock.setActive(false)
+        answerClock.setActive(false, at: uptime())
         errorMessage = nil
         defer {
             isSubmitting = false
-            answerClock.setActive(isActive && currentItem != nil)
+            answerClock.setActive(isActive && currentItem != nil, at: uptime())
         }
 
         let submittedBatchId = detail.batchId
@@ -497,7 +505,7 @@ final class DailyLabelingViewModel14562: ObservableObject {
             itemKey: submittedItemKey,
             answer: choice.value,
             note: isInbox || choice.value == "skip" || outgoingNote.isEmpty ? nil : outgoingNote,
-            elapsedMs: answerClock.milliseconds(),
+            elapsedMs: answerClock.milliseconds(at: uptime()),
             previewReceipt: isSearch && choice.value != "skip" ? searchPreview?.receipt : nil,
             playedReason: playedReason
         )
@@ -769,7 +777,10 @@ private struct DailyLabelingSession: View {
     }
 
     private var timingAnswer: Bool {
-        scenePhase == .active && !showingProgress && !showingSearches && !showingDiscover && !showingIntro
+        DailyLabelingViewModel14562.timesAnswer(
+            phase: scenePhase, intro: showingIntro, progress: showingProgress,
+            searches: showingSearches, discover: showingDiscover
+        )
     }
 
     private func dismissNoteKeyboard() {
