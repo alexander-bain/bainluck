@@ -64,6 +64,45 @@ final class AskBainLuck12417Tests: XCTestCase {
         guard case .none = AskChoice12417.decide(.list([])) else { return XCTFail("none") }
     }
 
+    func testABestGuessWithEmptyOrGuessOnlyListStillAsksWhichOne() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+
+        let emptyListJSON = #"{"query":"patroits","results":[],"futures":[],"answer":{"kind":"game","exact":false,"game":{"id":7,"home_team":"H","away_team":"A"}}}"#
+        let emptyResponse = try decoder.decode(SearchResponse.self, from: Data(emptyListJSON.utf8))
+        let emptyPlan = SearchAnswerPlan12417.plan(for: emptyResponse)
+        guard case .list(let emptyEntities, let emptyHasGuess) = emptyPlan else { return XCTFail("expected list") }
+        XCTAssertTrue(emptyHasGuess)
+        XCTAssertEqual(emptyEntities.map(\.id), ["game-7"])
+        guard case .ask(let emptyAsked) = AskChoice12417.decide(emptyPlan) else { return XCTFail("must ask, never speak guess") }
+        XCTAssertEqual(emptyAsked.map(\.id), ["game-7"])
+
+        let guessOnlyJSON = #"{"query":"patroits","results":[{"id":7,"home_team":"H","away_team":"A"}],"futures":[],"answer":{"kind":"game","exact":false,"game":{"id":7,"home_team":"H","away_team":"A"}}}"#
+        let guessOnlyResponse = try decoder.decode(SearchResponse.self, from: Data(guessOnlyJSON.utf8))
+        let guessOnlyPlan = SearchAnswerPlan12417.plan(for: guessOnlyResponse)
+        guard case .list(let guessOnlyEntities, let guessOnlyHasGuess) = guessOnlyPlan else { return XCTFail("expected list") }
+        XCTAssertTrue(guessOnlyHasGuess)
+        XCTAssertEqual(guessOnlyEntities.map(\.id), ["game-7"])
+        guard case .ask(let guessOnlyAsked) = AskChoice12417.decide(guessOnlyPlan) else { return XCTFail("must ask, never speak guess") }
+        XCTAssertEqual(guessOnlyAsked.map(\.id), ["game-7"])
+
+        let marketGuessJSON = #"{"query":"patroits","results":[],"futures":[{"id":501,"name":"NFL Super Bowl Winner"}],"answer":{"kind":"market","exact":false,"market":{"id":501,"name":"NFL Super Bowl Winner"}}}"#
+        let marketGuessResponse = try decoder.decode(SearchResponse.self, from: Data(marketGuessJSON.utf8))
+        let marketGuessPlan = SearchAnswerPlan12417.plan(for: marketGuessResponse)
+        guard case .ask(let marketGuessAsked) = AskChoice12417.decide(marketGuessPlan) else { return XCTFail("must ask, never speak market guess") }
+        XCTAssertEqual(marketGuessAsked.map(\.id), ["market-501"])
+    }
+
+    func testAnOutcomeGuessDoesNotListItsMarketTwice() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+
+        let json = #"{"query":"pats super bowl","results":[],"futures":[{"id":501,"name":"NFL Super Bowl Winner"},{"id":502,"name":"AFC Winner"}],"answer":{"kind":"outcome","exact":false,"market":{"id":501,"name":"NFL Super Bowl Winner"},"outcome":{"id":7001,"name":"New England Patriots"}}}"#
+        let response = try decoder.decode(SearchResponse.self, from: Data(json.utf8))
+        let plan = SearchAnswerPlan12417.plan(for: response)
+        XCTAssertEqual(plan.entities.map(\.id), ["outcome-501-7001", "market-502"])
+    }
+
     // MARK: - One search, one answer, no second resolver
 
     func testTheIntentReadsTheSearchAnswerAndTheSameProbabilityAnswer() throws {

@@ -88,11 +88,18 @@ nonisolated enum AskChoice12417 {
         switch plan {
         case .game(let entity), .outcome(let entity), .market(let entity):
             return .answer(entity)
-        case .set(let entities), .list(let entities):
+        case .set(let entities):
             let options = Array(entities.prefix(askLimit))
             switch options.count {
             case 0: return .none
             case 1: return .answer(options[0])
+            default: return .ask(options)
+            }
+        case .list(let entities, let hasGuess):
+            let options = Array(entities.prefix(askLimit))
+            switch options.count {
+            case 0: return .none
+            case 1: return hasGuess ? .ask(options) : .answer(options[0])
             default: return .ask(options)
             }
         }

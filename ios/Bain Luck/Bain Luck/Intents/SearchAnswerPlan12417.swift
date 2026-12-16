@@ -18,7 +18,7 @@ nonisolated enum SearchAnswerPlan12417 {
     case outcome(GameOrMarketEntity10873)
     case market(GameOrMarketEntity10873)
     case set([GameOrMarketEntity10873])
-    case list([GameOrMarketEntity10873])
+    case list([GameOrMarketEntity10873], hasGuess: Bool = false)
 
     /// A set reads as a short list: enough to choose from without a page read aloud.
     static let setLimit = 5
@@ -26,7 +26,7 @@ nonisolated enum SearchAnswerPlan12417 {
     var entities: [GameOrMarketEntity10873] {
         switch self {
         case .game(let entity), .outcome(let entity), .market(let entity): return [entity]
-        case .set(let entities), .list(let entities): return entities
+        case .set(let entities), .list(let entities, _): return entities
         }
     }
 
@@ -47,9 +47,12 @@ nonisolated enum SearchAnswerPlan12417 {
             return .list(list)
         }
         guard answer.exact else {
-            // A best guess is offered first, never spoken as the answer.
+            // A best guess is offered first, never spoken as the answer without asking.
             let guess = read.entities.first
-            return .list((guess.map { [$0] } ?? []) + list.filter { $0.id != guess?.id })
+            let tail = guess.map { g in
+                list.filter { !($0.kind == g.kind && $0.recordID == g.recordID) }
+            } ?? list
+            return .list((guess.map { [$0] } ?? []) + tail, hasGuess: guess != nil)
         }
         return read
     }
