@@ -100,9 +100,19 @@ enum GameOrMarketCatalog10873 {
     static let perKindLimit = 10
 
     static func search(_ text: String, now: Date = Date()) async throws -> [GameOrMarketEntity10873] {
+        try await search(text, now: now) { query in
+            try await APIClient.shared.fetchSearch(query: query)
+        }
+    }
+
+    static func search(
+        _ text: String,
+        now: Date = Date(),
+        responseFetcher: (String) async throws -> SearchResponse
+    ) async throws -> [GameOrMarketEntity10873] {
         let query = spokenQuery(text)
         guard !query.isEmpty else { return [] }
-        let response = try await APIClient.shared.fetchSearch(query: query)
+        let response = try await responseFetcher(query)
         let facets = response.sports ?? []
         if WeekendWindow11664.requestsWeekend(text) {
             let window = WeekendWindow11664.window(at: now)
@@ -118,7 +128,8 @@ enum GameOrMarketCatalog10873 {
             let matchingRows = WeekendGamePick11664.sortWeekend(
                 response.results.filter { WeekendGamePick11664.isActiveWeekendEvent($0, window: window) }
             )
-            return matchingRows.prefix(perKindLimit).map { entity(from: $0, facets: facets) }
+            let games = matchingRows.prefix(perKindLimit).map { entity(from: $0, facets: facets) }
+            return Array(games) + marketEntities(from: response)
         }
         // Ruling 208-A (second pass): words that name a team answer with that
         // team's one live or next game, pro team first, so Siri asks nothing
@@ -209,6 +220,10 @@ enum GameOrMarketCatalog10873 {
         let games = gameOrder(response.results, now: now).prefix(perKindLimit).map { event in
             entity(from: event, facets: facets)
         }
+        return Array(games) + marketEntities(from: response)
+    }
+
+    private static func marketEntities(from response: SearchResponse) -> [GameOrMarketEntity10873] {
         // Families first, as search draws them, then the flat rows; each market once.
         var seen = Set<Int>()
         var markets: [SearchFuturesMarket] = []
@@ -220,7 +235,7 @@ enum GameOrMarketCatalog10873 {
         for market in response.futures where seen.insert(market.id).inserted {
             markets.append(market)
         }
-        let marketEntities = markets.prefix(perKindLimit).map { market in
+        return markets.prefix(perKindLimit).map { market in
             GameOrMarketEntity10873(
                 kind: .market,
                 recordID: market.id,
@@ -231,7 +246,6 @@ enum GameOrMarketCatalog10873 {
                     status: market.status,
                     resolutionDate: market.resolutionDate))
         }
-        return Array(games) + Array(marketEntities)
     }
 
     static func entity(kind: GameOrMarketEntity10873.Kind, recordID: Int) async throws -> GameOrMarketEntity10873 {

@@ -158,6 +158,51 @@ final class SiriWeekendChance11664Tests: XCTestCase {
         XCTAssertTrue(weekendSource.contains("OpenGameOrMarketIntent10873"))
     }
 
+    @MainActor
+    func testSharedSearchKeepsWeekendMarketsAfterWeekendGamesWhenNoTeamIsNamed() async throws {
+        // Friday Nov 13, 2026 10:00 AM PT -> weekend [Fri Nov 13 00:00 PT ..< Mon Nov 16 00:00 PT).
+        let fridayMorning = Date(timeIntervalSince1970: 1_794_592_800)
+
+        let mixedPayload = """
+        {
+          "query": "opening weekend",
+          "teams": [],
+          "results": [
+            {"id": 41, "home_team": "Eagles", "away_team": "Commanders", "status": "scheduled", "commence_time": "2026-11-12T20:15:00-05:00"},
+            {"id": 40, "home_team": "Bears", "away_team": "Packers", "status": "scheduled", "commence_time": "2026-11-15T18:00:00Z"}
+          ],
+          "futures": [
+            {"id": 901, "name": "Film X opening weekend box office", "status": "open", "category": "culture"}
+          ]
+        }
+        """
+        let mixedResponse = try Self.decoder().decode(SearchResponse.self, from: Data(mixedPayload.utf8))
+        let mixedEntities = try await GameOrMarketCatalog10873.search(
+            "opening weekend",
+            now: fridayMorning,
+            responseFetcher: { _ in mixedResponse }
+        )
+        XCTAssertEqual(mixedEntities.map(\.id), ["game-40", "market-901"])
+
+        let marketOnlyPayload = """
+        {
+          "query": "opening weekend",
+          "teams": [],
+          "results": [],
+          "futures": [
+            {"id": 902, "name": "Box office opening weekend record", "status": "open", "category": "culture"}
+          ]
+        }
+        """
+        let marketOnlyResponse = try Self.decoder().decode(SearchResponse.self, from: Data(marketOnlyPayload.utf8))
+        let marketOnlyEntities = try await GameOrMarketCatalog10873.search(
+            "opening weekend",
+            now: fridayMorning,
+            responseFetcher: { _ in marketOnlyResponse }
+        )
+        XCTAssertEqual(marketOnlyEntities.map(\.id), ["market-902"])
+    }
+
     // MARK: - Fixtures
 
     private static func decoder() -> JSONDecoder {
