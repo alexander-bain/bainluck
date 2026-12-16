@@ -72,6 +72,10 @@ type Stage = "intro" | "guide" | "examples" | "batch" | "summary";
 const CHOICE_KEY_HINTS = ["1", "2", "3", "4"];
 
 export default function UnifiedLabelPage() {
+  usePageTracking({ pageType: "admin_grade" });
+  useScrollDepth({ pageType: "admin_grade" });
+  useEngagementTime({ pageType: "admin_grade" });
+
   const account = useOptionalAuthContext();
   const local = useLocalInbox(account?.user?.uid);
 
@@ -80,17 +84,13 @@ export default function UnifiedLabelPage() {
     return () => setDiscoverLearningGate(null);
   }, []);
 
-  if (local === "invalid") return <Shell><p role="alert">Local inbox unavailable.</p></Shell>;
+  if (local === "invalid") return <Shell><p role="alert">Practice isn&apos;t available on this device right now.</p></Shell>;
   if (local) return <UnifiedLabelSession key={local.id} local={local} auth={LOCAL_HELPER} />;
 
   return <RegularInbox uid={account?.user?.uid} />;
 }
 
 function RegularInbox({ uid }: { uid?: string }) {
-  usePageTracking({ pageType: "admin_grade" });
-  useScrollDepth({ pageType: "admin_grade" });
-  useEngagementTime({ pageType: "admin_grade" });
-
   // Drop the old account immediately while the provider checks the new session.
   return (
     <Fragment key={uid ?? "signed-out"}>
