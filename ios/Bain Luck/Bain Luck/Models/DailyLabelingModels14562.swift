@@ -251,6 +251,10 @@ nonisolated struct UnifiedBatchSummaryOption14562: Codable, Sendable, Equatable,
     var answeredCount: Int? = nil
     var skippedCount: Int? = nil
 
+    var place: Int? = nil
+    var startHere: Bool? = nil
+    var recordOnly: Bool? = nil
+
     var answerBreakdown: String? {
         guard let answeredCount, let skippedCount,
               answeredCount >= 0, skippedCount >= 0, completedCount >= skippedCount,
@@ -374,6 +378,13 @@ nonisolated struct AnswerCheckFeedback14562: Codable, Sendable, Equatable {
     let line: String?
 }
 
+nonisolated struct LabelInboxSlot: Codable, Equatable, Sendable {
+    let id: String
+    let place: Int
+    let startHere: Bool
+    let recordOnly: Bool
+}
+
 nonisolated struct UnifiedBatchListResponse14562: Codable, Sendable, Equatable {
     let grader: String?
     let allowedCategories: [String]?
@@ -382,6 +393,7 @@ nonisolated struct UnifiedBatchListResponse14562: Codable, Sendable, Equatable {
     let flaggedResolvedMessage: String?
     let dailyStatusMessage: String?
     let batches: [UnifiedBatchSummaryOption14562]
+    var inboxOrder: [LabelInboxSlot]? = nil
     var flaggedChanges: [LabelObservedChange]? = nil
 }
 

@@ -28,13 +28,14 @@ final class DailyLabelingStore14562: ObservableObject {
         batches.first(where: { $0.isDailyTriage })
     }
 
-    /// Matches the batch-selection priority of `DailyLabelingViewModel14562.load`:
-    /// today's unfinished daily set first, then the next unfinished set in server order,
-    /// then the first available set when all are finished.
+    /// Follow the served order. Older lists still use their daily-first default.
     static func nextOpenBatch(from batches: [UnifiedBatchSummaryOption14562]) -> UnifiedBatchSummaryOption14562? {
-        batches.first(where: { $0.isDailyTriage && $0.remainingCount > 0 })
-            ?? batches.first(where: { $0.remainingCount > 0 })
-            ?? batches.first
+        let active = batches.filter { $0.recordOnly != true }
+        let open = active.filter { $0.remainingCount > 0 }
+        if open.first?.place == nil, let daily = open.first(where: { $0.isDailyTriage }) {
+            return daily
+        }
+        return open.first ?? active.first
     }
 
     var nextOpenBatch: UnifiedBatchSummaryOption14562? {
