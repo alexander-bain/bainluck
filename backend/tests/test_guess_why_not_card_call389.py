@@ -246,6 +246,18 @@ async def test_call389_drops_at_each_step(monkeypatch) -> None:
     assert res_horizon["daily"]["first_drop"] == "band_and_horizon"
     assert res_horizon["rodeo"]["first_drop"] == "band_and_horizon"
 
+    # 3b. Rodeo 2-hour RODEO_NEXT_RUN_WINDOW drops a market settling in 1 hour even with dealable price
+    res_one_hour = await diagnose_market_why_not_card(
+        _ScriptedDB(
+            market=_make_market(9014, resolution_date=FIXED_NOW + timedelta(hours=1)),
+            outcomes=[_make_outcome(14, 9014, "Yes", 0.50)],
+        ),
+        9014,
+        now_utc=FIXED_NOW,
+    )
+    assert res_one_hour["rodeo"]["first_drop"] == "band_and_horizon"
+    assert res_one_hour["rodeo"]["first_reason"] == "live_or_settling_soon"
+
     # 4. topic drop on Rodeo (unmapped topic)
     res_topic = await diagnose_market_why_not_card(
         _ScriptedDB(

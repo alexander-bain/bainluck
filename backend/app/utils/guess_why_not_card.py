@@ -38,6 +38,7 @@ from app.utils.guess_daily_writer import (
 )
 from app.utils.guess_rodeo_bank import (
     RODEO_MARKET_SCAN_LIMIT,
+    RODEO_NEXT_RUN_WINDOW,
     _is_parked_rodeo_card_row,
     _load_grade_block_entries,
     _load_thumbs_down_retired_card_ids,
@@ -393,7 +394,7 @@ async def diagnose_market_why_not_card(
             withheld_map = await withheld_price_outcome_ids_for_markets(db, [market])
             withheld_ids = withheld_map.get(int(market_id), set())
 
-            if _market_is_live_or_settling_soon(market, ev, now=now, buffer=timedelta(0)):
+            if _market_is_live_or_settling_soon(market, ev, now=now, buffer=RODEO_NEXT_RUN_WINDOW):
                 rodeo_steps["band_and_horizon"] = {"status": "dropped", "reason": "live_or_settling_soon"}
             else:
                 selection = _select_market_outcome(
