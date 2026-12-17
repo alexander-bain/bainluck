@@ -72,8 +72,8 @@ export type ServedDeckClassification =
 
 /**
  * Classify one parsed `/api/guess/rodeo/cards` JSON body into `"served"`,
- * a true `"empty"` (valid shape with fewer than `SERVED_MIN_CARDS`), or `"failed"`
- * (malformed envelope).
+ * a true `"empty"` (valid shape with fewer than `SERVED_MIN_CARDS` and no unreadable rows),
+ * or `"failed"` (malformed envelope, or unreadable rows leaving fewer than `SERVED_MIN_CARDS`).
  */
 export function classifyServedDeck(body: unknown): ServedDeckClassification {
   if (typeof body !== "object" || body === null) return { state: "failed" };
@@ -83,13 +83,21 @@ export function classifyServedDeck(body: unknown): ServedDeckClassification {
   if (!readAt || Number.isNaN(Date.parse(readAt))) return { state: "failed" };
   const seen = new Set<string>();
   const cards: RodeoCard[] = [];
+  let unreadable = 0;
   for (const raw of b.cards) {
     const card = readCard(raw);
-    if (card === null || seen.has(card.id)) continue;
+    if (card === null) {
+      unreadable += 1;
+      continue;
+    }
+    if (seen.has(card.id)) continue;
     seen.add(card.id);
     cards.push(card);
   }
-  if (cards.length < SERVED_MIN_CARDS) return { state: "empty" };
+  if (cards.length < SERVED_MIN_CARDS) {
+    if (unreadable > 0) return { state: "failed" };
+    return { state: "empty" };
+  }
   return { state: "served", deck: { cards, readAt } };
 }
 
