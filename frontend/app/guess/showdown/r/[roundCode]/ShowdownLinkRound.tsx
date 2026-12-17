@@ -99,7 +99,8 @@ function describeShowdownLinkError(status: number | null, detail: string | null)
   return {
     title: "Could not open round",
     message:
-      cleanDetail === "This Showdown round has no cards ready right now."
+      cleanDetail === "This Showdown round has no cards ready right now." ||
+      cleanDetail === "Could not refresh these Showdown results right now. Try again."
         ? cleanDetail
         : "Could not open this Showdown round right now.",
     canRetry: true,
@@ -166,19 +167,26 @@ export default function ShowdownLinkRound({
     try {
       const view = await fetchShowdownRound(code, storedToken, controller.signal);
       if (seq !== loadSeqRef.current || ownerKey !== currentAuthKeyRef.current) return;
-      if ("viewer_seat" in view && typeof view.viewer_seat === "number") {
-        setSubmittedRound(view);
-        setOpenRound(null);
-        setPhase("final");
-      } else if (!Array.isArray(view.cards) || view.cards.length === 0) {
+      const isSubmittedView = "viewer_seat" in view && typeof view.viewer_seat === "number";
+      const hasValidCards = Array.isArray(view.cards) && view.cards.length > 0;
+      const hasValidSeats = !isSubmittedView || (Array.isArray(view.seats) && view.seats.length > 0);
+      if (!hasValidCards || !hasValidSeats) {
         if (quiet) {
           throw new Error("Could not refresh these Showdown results right now. Try again.");
         }
         setOpenRound(null);
         setSubmittedRound(null);
         setErrorStatus(null);
-        setErrorDetail("This Showdown round has no cards ready right now.");
+        setErrorDetail(
+          hasValidCards
+            ? "Could not open this Showdown round right now."
+            : "This Showdown round has no cards ready right now.",
+        );
         setPhase("error");
+      } else if (isSubmittedView) {
+        setSubmittedRound(view);
+        setOpenRound(null);
+        setPhase("final");
       } else {
         setOpenRound(view);
         setSubmittedRound(null);
