@@ -515,11 +515,16 @@ async def get_team(identifier: str, debug_timing: bool = False, db: AsyncSession
         if name_arm_sport_ids is not None:
             name_arm = and_(name_arm, Event.sport_id.in_(name_arm_sport_ids))
 
-        base_event_filter = or_(
-            Event.home_team_id.in_(club_id_list),
-            Event.away_team_id.in_(club_id_list),
-            name_arm,
-        )
+        from app.utils.tennis_player_identity import is_tennis_player_slug
+
+        if is_tennis_player_slug(getattr(team, "slug", None)):
+            base_event_filter = or_(Event.home_team_id == team.id, Event.away_team_id == team.id)
+        else:
+            base_event_filter = or_(
+                Event.home_team_id.in_(club_id_list),
+                Event.away_team_id.in_(club_id_list),
+                name_arm,
+            )
 
         upcoming_q = (
             select(Event)

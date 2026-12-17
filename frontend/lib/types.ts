@@ -144,6 +144,7 @@ export interface ESPNData {
 }
 
 export interface TeamData {
+  slug?: string | null;
   primary_color: string | null;    // Hex e.g. "#552583"
   secondary_color: string | null;
   logo_small: string | null;       // Small logo URL

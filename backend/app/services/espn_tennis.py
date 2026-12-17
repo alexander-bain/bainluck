@@ -606,7 +606,9 @@ def sets_with_play(competition: dict[str, Any]) -> int:
     return played
 
 
-def competition_sides(competition: dict[str, Any]) -> list[dict[str, Any]]:
+def competition_sides(
+    competition: dict[str, Any], *, include_athlete_ids: bool = False,
+) -> list[dict[str, Any]]:
     """Each side of a competition as ``{name, sets_won, games, winner}``.
 
     ═══ ``sets_won`` IS COUNTED OFF ESPN'S OWN PER-SET WINNER FLAG ═══
@@ -629,6 +631,7 @@ def competition_sides(competition: dict[str, Any]) -> list[dict[str, Any]]:
     ``games`` carries the raw per-set line so a caller can print ``6-3, 7-6``
     without re-reading the payload.  ``winner`` is ``None`` — not ``False`` —
     when ESPN states nothing, because a scheduled match has no loser either.
+    The match anchor also asks for athlete ids to link confirmed singles players.
     """
     sides: list[dict[str, Any]] = []
     for competitor in competition.get("competitors") or []:
@@ -652,12 +655,21 @@ def competition_sides(competition: dict[str, Any]) -> list[dict[str, Any]]:
             except (TypeError, ValueError):
                 continue
         won = competitor.get("winner")
-        sides.append({
+        side = {
             "name": name,
             "sets_won": sets_won,
             "games": games,
             "winner": None if won is None else bool(won),
-        })
+        }
+        if (
+            include_athlete_ids
+            and athlete
+            and competitor.get("type") != PAIR_COMPETITOR_TYPE
+        ):
+            identity = _competitor_view(competitor).get("espn_athlete_id")
+            if identity is not None:
+                side["espn_athlete_id"] = identity
+        sides.append(side)
     return sides
 
 
@@ -1325,7 +1337,7 @@ def scoreboard_competitions(
                         # state: a score fetched separately could describe a
                         # different moment of the same match than the status
                         # that authorises writing it.
-                        "sides": competition_sides(competition),
+                        "sides": competition_sides(competition, include_athlete_ids=True),
                     })
 
     return competitions

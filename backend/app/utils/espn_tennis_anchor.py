@@ -91,7 +91,7 @@ from app.utils.espn_helpers import (
     play_evidence,
     stamp_authority_not_started,
 )
-from app.utils.player_names import names_agree, shares_substantial_token
+from app.utils.player_names import names_agree, orient_sides, shares_substantial_token
 from app.utils.start_time_authority import provider_may_set_start
 
 #: The pass that produced a link, in the order they are tried. Carried on the
@@ -1238,46 +1238,6 @@ def result_refuted_by_format(competition: dict[str, Any]) -> bool:
         return False
 
     return int(winners[0].get("sets_won") or 0) < sets_to_win(competition)
-
-
-def orient_sides(
-    ours: list[str], sides: list[dict[str, Any]]
-) -> Optional[tuple[dict[str, Any], dict[str, Any]]]:
-    """Which ESPN side is OUR home, and which is our away? — or ``None``.
-
-    Returns ``(home_side, away_side)``.  ESPN publishes its own ``homeAway`` on
-    every competitor and it is deliberately NOT read: ours comes from the Odds
-    API and the two orderings are independent, so trusting ESPN's would silently
-    reverse a score on every fixture the two happen to disagree about.
-
-    THE TEST IS WHICH ORIENTATION FITS BETTER, NOT WHETHER BOTH NAMES MATCH.
-    Both matching is the ordinary case (112 of the 123 already-scored US Open
-    rows), but a real class resolves on ONE name and must not be thrown away:
-    ``Aleksandr``/``Alexander`` Shevchenko and ``Caty``/``Catherine`` McNally
-    defeat :func:`player_names.names_agree` outright, while their opponents
-    agree cleanly.  With two sides and one of them taken, the other is forced —
-    the same elimination that makes ``pairing_anchors`` (pass 3) sound, and it
-    is sound here for the same reason: the ANCHOR has already established that
-    this competition is this match.
-
-    ``None`` when the two orientations fit equally well — including the case
-    where nothing matches at all.  A tie is not a coin to flip: a reversed score
-    is worse than no score, because a blank is visibly missing and a reversed
-    one is confidently wrong.
-    """
-    if len(ours) != 2 or len(sides) != 2 or not all(ours):
-        return None
-    straight = sum(
-        1 for i in (0, 1) if names_agree(ours[i], sides[i].get("name") or "")
-    )
-    crossed = sum(
-        1 for i in (0, 1) if names_agree(ours[i], sides[1 - i].get("name") or "")
-    )
-    if straight > crossed:
-        return sides[0], sides[1]
-    if crossed > straight:
-        return sides[1], sides[0]
-    return None
 
 
 def authority_score(
