@@ -648,3 +648,183 @@ def test_reviewer2_paraphrased_refusals_and_near_miss_passes(
         assert any(f.startswith(f"{refusal_id}:") for f in faults), (
             f"Expected {refusal_id} paraphrased fail for {claim!r} / {evidence!r}, got {faults}"
         )
+
+
+def test_call403_structured_basis_fields_r10_r19_r20():
+    from app.utils.guess_daily_writer import _build_writer_messages
+    from app.utils.guess_rodeo_bank import _build_writer_prompt, _parse_writer_proposal_structured
+    from app.utils.guess_sheet_v3_rules import SheetV3Context, validate_sheet_v3_single_card
+
+    neutral_claim = "Karo posts four albums in May 2026"
+    neutral_evidence = "Catalogue tracks titles listed for May 2026."
+
+    # 1) Direct structured fields drive R10, R19, R20 regardless of neutral text.
+    assert sheet_v3_refusal_faults(
+        neutral_claim, neutral_evidence, payout_shape="binary", count_basis="total", date_basis="publication"
+    ) == []
+    assert any(
+        f.startswith("R10:")
+        for f in validate_sheet_v3_single_card(
+            neutral_claim, neutral_evidence, payout_shape="sliding", count_basis="total", date_basis="publication"
+        )
+    )
+    assert any(
+        f.startswith("R10:")
+        for f in sheet_v3_refusal_faults(
+            neutral_claim, neutral_evidence, payout_shape="joint", refusal_ids=("R10",)
+        )
+    )
+    assert any(
+        f.startswith("R19:")
+        for f in sheet_v3_refusal_faults(
+            neutral_claim, neutral_evidence, count_basis="unique", claim_count_basis="total", refusal_ids=("R19",)
+        )
+    )
+    assert any(
+        f.startswith("R19:")
+        for f in sheet_v3_refusal_faults(
+            neutral_claim, neutral_evidence, count_basis="incomplete", refusal_ids=("R19",)
+        )
+    )
+    assert sheet_v3_refusal_faults(
+        neutral_claim, neutral_evidence, count_basis="unique", claim_count_basis="unique", refusal_ids=("R19",)
+    ) == []
+    assert any(
+        f.startswith("R20:")
+        for f in sheet_v3_refusal_faults(
+            neutral_claim, neutral_evidence, date_basis="recording", claim_date_basis="publication", refusal_ids=("R20",)
+        )
+    )
+    assert sheet_v3_refusal_faults(
+        SheetV3Context(
+            claim=neutral_claim,
+            evidence=neutral_evidence,
+            payout_shape="binary",
+            count_basis="total",
+            date_basis="recording",
+            claim_date_basis="recording",
+        )
+    ) == []
+
+    # 2) Daily card validation enforces structured fields from both card payload and market_metadata.
+    now = datetime(2025, 1, 15, 18, 0, tzinfo=timezone.utc)
+    stamp = (now - timedelta(hours=1)).isoformat()
+    res = (now + timedelta(days=30)).isoformat()
+    base_detail = _detail_for(
+        9901,
+        [("Yes", 0.72), ("No", 0.28)],
+        stamp=stamp,
+        name="Karo posts four albums in May 2025",
+        resolution_date=res,
+    )
+    base_detail["description"] = "Official May 2025 slate."
+    base_detail["market_metadata"] = {
+        "payout_shape": "binary",
+        "count_basis": "total",
+        "date_basis": "publication",
+    }
+    clean_details = {9901: base_detail}
+    base_card = {
+        "kind": "side",
+        "topic": "Odd stuff",
+        "emoji": "🎵",
+        "extras": ["🎶", "📅"],
+        "prompt": "Karo posts four albums in May 2025",
+        "short": "Karo posts four albums",
+        "context": "Official May 2025 slate.",
+        "source": {"market_id": 9901, "outcome_name": "Yes"},
+        "payout_shape": "binary",
+        "count_basis": "total",
+        "date_basis": "publication",
+    }
+    clean_reasons: list[str] = []
+    assert validate_written_card(
+        dict(base_card),
+        expected_step="easy",
+        market_details=clean_details,
+        reference_time=now,
+        day_seed="2025-05-15",
+        played_fps=set(),
+        reasons_out=clean_reasons,
+    ), clean_reasons
+
+    for bad_fields, expected_prefix in (
+        ({"payout_shape": "prorated"}, "R10:"),
+        ({"count_basis": "incomplete"}, "R19:"),
+        ({"date_basis": "upload"}, "R20:"),
+    ):
+        card_fail = {**base_card, **bad_fields}
+        card_reasons: list[str] = []
+        assert not validate_written_card(
+            card_fail,
+            expected_step="easy",
+            market_details=clean_details,
+            reference_time=now,
+            day_seed="2025-05-15",
+            played_fps=set(),
+            reasons_out=card_reasons,
+        )
+        assert any(r.startswith(expected_prefix) for r in card_reasons), card_reasons
+
+        # Neutral card fields omitted -> metadata on the market still catches the fault.
+        card_no_fields = {k: v for k, v in base_card.items() if k not in ("payout_shape", "count_basis", "date_basis")}
+        meta_fail_details = {
+            9901: {
+                **base_detail,
+                "market_metadata": bad_fields,
+            }
+        }
+        meta_reasons: list[str] = []
+        assert not validate_written_card(
+            card_no_fields,
+            expected_step="easy",
+            market_details=meta_fail_details,
+            reference_time=now,
+            day_seed="2025-05-15",
+            played_fps=set(),
+            reasons_out=meta_reasons,
+        )
+        assert any(r.startswith(expected_prefix) for r in meta_reasons), meta_reasons
+
+    # 3) Rodeo validation, proposal parser, and both writer prompts carry the structured keys.
+    assert rodeo_writer_sheet_v3_faults(
+        neutral_claim, neutral_evidence, payout_shape="binary", count_basis="total", date_basis="publication"
+    ) == []
+    assert any(
+        f.startswith("R20:")
+        for f in rodeo_writer_sheet_v3_faults(
+            neutral_claim, neutral_evidence, payout_shape="binary", count_basis="total", date_basis="creation"
+        )
+    )
+    prompt, sub, _, is_skip, _, basis = _parse_writer_proposal_structured(
+        '{"prompt":"Karo posts four albums in May 2026","sub":"Official 2026 slate lists four titles.",'
+        '"sub_sources":[{"sentence":1,"input":"description"}],'
+        '"payout_shape":"binary","count_basis":"unique","date_basis":"upload"}'
+    )
+    assert prompt.startswith("Karo") and sub and not is_skip
+    assert basis == {"payout_shape": "binary", "count_basis": "unique", "date_basis": "upload"}
+
+    daily_msgs = _build_writer_messages(
+        target_day=datetime(2025, 5, 15, tzinfo=timezone.utc).date(),
+        target_step="easy",
+        needed_count=7,
+        candidates=[],
+    )
+    daily_sys = daily_msgs[0]["content"]
+    assert "payout_shape" in daily_sys and "count_basis" in daily_sys and "date_basis" in daily_sys
+
+    class _DummyMarket:
+        id = 9901
+        name = "Karo May 2026 releases"
+        description = "Resolves Yes if Karo posts at least four albums in May 2026."
+        resolution_date = datetime(2026, 5, 31, tzinfo=timezone.utc)
+        market_metadata = {}
+
+    rodeo_prompt = _build_writer_prompt(
+        market=_DummyMarket(),
+        outcome_name="Yes",
+        topic="Culture",
+        tags={},
+        now=datetime(2026, 5, 1, tzinfo=timezone.utc),
+    )
+    assert "payout_shape" in rodeo_prompt and "count_basis" in rodeo_prompt and "date_basis" in rodeo_prompt

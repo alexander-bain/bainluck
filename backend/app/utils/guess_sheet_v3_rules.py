@@ -291,6 +291,11 @@ class SheetV3Context:
     pair_approved: Optional[bool] = None
     pair_build_merged: Optional[bool] = None
     pair_reveal: Optional[Mapping[str, Any]] = None
+    payout_shape: Optional[str] = None
+    count_basis: Optional[str] = None
+    date_basis: Optional[str] = None
+    claim_count_basis: Optional[str] = None
+    claim_date_basis: Optional[str] = None
     metadata: Mapping[str, Any] = field(default_factory=dict)
 
 
@@ -316,6 +321,11 @@ def _coerce_context(
     pair_approved: Optional[bool] = None,
     pair_build_merged: Optional[bool] = None,
     pair_reveal: Optional[Mapping[str, Any]] = None,
+    payout_shape: Optional[str] = None,
+    count_basis: Optional[str] = None,
+    date_basis: Optional[str] = None,
+    claim_count_basis: Optional[str] = None,
+    claim_date_basis: Optional[str] = None,
     metadata: Optional[Mapping[str, Any]] = None,
 ) -> SheetV3Context:
     if isinstance(claim_or_ctx, SheetV3Context):
@@ -334,6 +344,11 @@ def _coerce_context(
         pair_approved=pair_approved,
         pair_build_merged=pair_build_merged,
         pair_reveal=pair_reveal,
+        payout_shape=payout_shape,
+        count_basis=count_basis,
+        date_basis=date_basis,
+        claim_count_basis=claim_count_basis,
+        claim_date_basis=claim_date_basis,
         metadata=metadata or {},
     )
 
@@ -1030,17 +1045,76 @@ def _check_r09_band(ctx: SheetV3Context) -> list[str]:
     return []
 
 
-def _check_r10_binary(ctx: SheetV3Context) -> list[str]:
-    ev = f"{ctx.evidence} {ctx.market_rules}".strip()
+_PAYOUT_SHAPE_MAP: dict[str, str] = {
+    "binary": "binary",
+    "all_or_nothing": "binary",
+    "all-or-nothing": "binary",
+    "threshold": "binary",
+    "qualifying_report": "binary",
+    "fixed": "binary",
+    "yes_no": "binary",
+    "sliding": "sliding",
+    "prorated": "sliding",
+    "pro_rata": "sliding",
+    "pro-rata": "sliding",
+    "proportional": "sliding",
+    "linear": "sliding",
+    "fractional": "sliding",
+    "partial": "sliding",
+    "continuous": "sliding",
+    "tiered": "sliding",
+    "stepped": "sliding",
+    "per_unit": "sliding",
+    "per_increment": "sliding",
+    "variable": "sliding",
+    "expected_total": "sliding",
+    "joint": "joint",
+    "combined": "joint",
+    "blended": "joint",
+    "derived_joint": "joint",
+    "composite": "joint",
+    "weighted_average": "joint",
+}
+
+
+def _normalize_basis_token(raw: Any) -> Optional[str]:
+    txt = str(raw or "").strip().casefold()
+    if not txt:
+        return None
+    return re.sub(r"[\s-]+", "_", txt)
+
+
+def _first_structured_field(ctx: SheetV3Context, keys: Sequence[str]) -> Optional[str]:
+    for key in keys:
+        direct = getattr(ctx, key, None) if hasattr(ctx, key) else None
+        norm = _normalize_basis_token(direct)
+        if norm is not None:
+            return norm
+        if isinstance(ctx.metadata, Mapping):
+            norm = _normalize_basis_token(ctx.metadata.get(key))
+            if norm is not None:
+                return norm
+    return None
+
+
+def _infer_payout_shape(ev: str) -> str:
     if re.search(
-        r"\b(?:payout|payment|settlement|reward|award|prize|return|share|amount)s?\b[^.?!]{0,45}"
-        r"\b(?:slides?|scales?|varies|rises?|falls?|grows?|changes?|adjusts?|moves?|depends?)\s+"
-        r"(?:proportionally\s+)?(?:with|by|for|per|on)\b|"
-        r"\b(?:slides?|scales?|varies|rises?|increases?|grows?|changes?)\s+"
-        r"(?:proportionally\s+)?(?:with|by|for|per)\s+(?:each|every|the|how)\b|"
-        r"\b(?:adds?|pays?(?:\s+out)?|earns?|awards?|grants?|scales?)\s+(?:a\s+)?"
-        r"(?:fraction|share|portion|piece|percent(?:age)?|step|credit)\b|"
-        r"\b(?:per|for\s+(?:each|every))\s+(?:additional\s+|extra\s+|incremental\s+)?\w+\s+(?:above|over|beyond|past)\b|"
+        r"\b(?:combined|derived|synthesized|blended|averaged|calculated|weighted\s+average)\b"
+        r"[^.?!]{0,45}\b(?:from|out\s+of|of)\s+(?:two|multiple|separate|both|independent)\b|"
+        r"\bweighted\s+average\s+of\s+(?:two|independent)|derived\s+joint\b",
+        ev,
+        re.I,
+    ):
+        return "joint"
+    if re.search(
+        r"\b(?:payout|payment|settlement|reward|award|prize|return|share|amount|distribution|yield|benefit)s?\b[^.?!]{0,55}"
+        r"\b(?:slides?|scales?|varies|rises?|falls?|grows?|changes?|adjusts?|moves?|depends?|tracks?|reflects?|"
+        r"prorated|pro[\s-]?rata|fractional|proportional\w*|continuous\w*|stepped|tiered)\b|"
+        r"\b(?:slides?|scales?|varies|rises?|increases?|grows?|changes?|adjusts?)\s+"
+        r"(?:proportionally\s+|linearly\s+)?(?:with|by|for|per|on|according\s+to)\b|"
+        r"\b(?:adds?|pays?(?:\s+out)?|earns?|awards?|grants?|credits?|gives?|distributes?|returns?)\s+(?:a\s+|an\s+)?"
+        r"(?:fraction|share|portion|piece|percent(?:age)?|step|credit|slice|partial|prorated)\b|"
+        r"\b(?:per|for\s+(?:each|every))\s+(?:additional\s+|extra\s+|incremental\s+)?\w+\s+(?:above|over|beyond|past|added|gained)\b|"
         r"\b(?:per|for\s+(?:each|every))\s+(?:additional|extra|incremental)\s+\w+\b|"
         r"\bsliding\s+(?:fraction|scale|payout|payment|settlement|credit|award|basis|result)\b|"
         r"\b(?:pro[\s-]?rata|prorated)\b|"
@@ -1048,15 +1122,24 @@ def _check_r10_binary(ctx: SheetV3Context) -> list[str]:
         ev,
         re.I,
     ):
-        return ["R10:binary_sliding_result"]
-    if re.search(
-        r"\b(?:combined|derived|synthesized|blended|averaged|calculated)\s+"
-        r"(?:from|out\s+of)\s+(?:two|multiple|separate)\s+(?:independent\s+)?(?:readings?|tallies|sources?)|"
-        r"\bweighted\s+average\s+of\s+(?:two|independent)|derived\s+joint\b",
-        ev,
-        re.I,
-    ):
+        return "sliding"
+    return "binary"
+
+
+def _resolve_payout_shape(ctx: SheetV3Context) -> str:
+    raw = _first_structured_field(ctx, ("payout_shape", "settlement_basis", "payout_type"))
+    if raw is not None:
+        return _PAYOUT_SHAPE_MAP.get(raw, "sliding")
+    ev = f"{ctx.evidence} {ctx.market_rules}".strip()
+    return _infer_payout_shape(ev)
+
+
+def _check_r10_binary(ctx: SheetV3Context) -> list[str]:
+    shape = _resolve_payout_shape(ctx)
+    if shape == "joint":
         return ["R10:binary_unsupported_joint"]
+    if shape != "binary":
+        return ["R10:binary_sliding_result"]
     return []
 
 
@@ -1138,28 +1221,45 @@ def _check_r18_final_value(ctx: SheetV3Context) -> list[str]:
     return []
 
 
-def _check_r19_unit_scope(ctx: SheetV3Context) -> list[str]:
-    ev = f"{ctx.evidence} {ctx.market_rules}".strip()
-    ev_unique_entity = bool(
-        re.search(
-            r"\b(?:counts?|count|logs?|records?|tracks?|treats?|tall(?:y|ies))\s+(?:each|every)\s+\w+\s+"
-            r"(?:only\s+|just\s+|at\s+most\s+)?(?:once|a\s+single\s+time|one\s+time)\b|"
-            r"\b(?:each|every)\s+\w+\s+(?:is\s+|are\s+|gets?\s+)?(?:(?:counted|logged|recorded|tracked|treated|tallied|included)\s+)?"
-            r"(?:only\s+|just\s+|at\s+most\s+)?(?:once|a\s+single\s+time|one\s+time)\b|"
-            r"\b(?:once|one\s+(?:time|entry|count|visit|tall(?:y|ies)|vote|record|submission|pass)|a\s+single\s+(?:time|entry|count|visit|tally|vote|record))\s+per\s+\w+\b|"
-            r"\bdedup\w*\b|"
-            r"\b(?:unique|distinct)\s+\w+\s+only\b",
-            ev,
-            re.I,
-        )
-    )
-    claim_asks_unique = bool(
-        re.search(r"\b(?:unique|distinct|individual|different)\b", ctx.claim, re.I)
-    )
-    claim_unique_person = bool(re.search(r"\bunique\s+(?:visitors?|people|guests?|entrants?|households?)\b", ctx.claim, re.I))
-    ev_repeat_scans = bool(re.search(r"\b(?:includes?\s+repeat\s+(?:visits|entries|scans)|counts?\s+every\s+scan)\b", ev, re.I))
-    if (ev_unique_entity and not claim_asks_unique) or (claim_unique_person and ev_repeat_scans):
-        return ["R19:unit_scope_wrong_unit"]
+_COUNT_BASIS_MAP: dict[str, str] = {
+    "total": "total",
+    "occurrences": "total",
+    "total_entries": "total",
+    "raw": "total",
+    "complete": "total",
+    "repeats_included": "all_occurrences",
+    "includes_repeats": "all_occurrences",
+    "all_occurrences": "all_occurrences",
+    "every_occurrence": "all_occurrences",
+    "all_scans": "all_occurrences",
+    "unique": "unique",
+    "distinct": "unique",
+    "deduplicated": "unique",
+    "deduped": "unique",
+    "once_per_entity": "unique",
+    "once_per_household": "unique",
+    "once_per_person": "unique",
+    "once_per_device": "unique",
+    "unique_only": "unique",
+    "incomplete": "incomplete",
+    "partial": "incomplete",
+    "partial_coverage": "incomplete",
+    "partial_sites": "incomplete",
+    "missing_subgroups": "incomplete",
+    "subset": "incomplete",
+}
+_CLAIM_COUNT_BASIS_MAP: dict[str, str] = {
+    "unique": "unique",
+    "distinct": "unique",
+    "individual": "unique",
+    "deduplicated": "unique",
+    "total": "total",
+    "occurrences": "total",
+    "all": "total",
+}
+
+
+def _infer_rule_count_basis(ev: str) -> str:
     if re.search(
         r"\b(?:only\s+(?:\d+|one|two|three|four|some|half)\s+(?:of\s+(?:the\s+)?\d+\s+)?\w+\s+(?:reported|included|counted|covered)|"
         r"excludes?\s+(?:rural|outer|northern|southern|remaining)\s+\w+|"
@@ -1167,39 +1267,161 @@ def _check_r19_unit_scope(ctx: SheetV3Context) -> list[str]:
         ev,
         re.I,
     ):
+        return "incomplete"
+    if re.search(
+        r"\b(?:counts?|count|logs?|records?|tracks?|treats?|tall(?:y|ies)|accepts?|caps?|limits?)\s+(?:each|every)\s+\w+\s+"
+        r"(?:at\s+|to\s+)?(?:only\s+|just\s+|at\s+most\s+|no\s+more\s+than\s+)?(?:once|a\s+single\s+time|one\s+time|1\s+time)\b|"
+        r"\b(?:each|every)\s+\w+(?:\s+\w+)?\s+(?:is\s+|are\s+|gets?\s+)?(?:(?:counted|logged|recorded|tracked|treated|tallied|included|billed|entered|accepted)\s+)?"
+        r"(?:only\s+|just\s+|at\s+most\s+|no\s+more\s+than\s+)?(?:once|a\s+single\s+time|one\s+time|1\s+time)\b|"
+        r"\b(?:once|one\s+(?:time|entry|count|visit|tall(?:y|ies)|vote|record|submission|pass)|a\s+single\s+(?:time|entry|count|visit|tally|vote|record)|at\s+most\s+once)\s+per\s+\w+\b|"
+        r"\b(?:ignores?|excludes?|drops?|omits?|skips?|discards?|filters?\s+out)\s+(?:repeat|duplicate|return|multiple)\w*\b|"
+        r"\bdedup\w*\b|"
+        r"\b(?:unique|distinct)\s+\w+\s+only\b",
+        ev,
+        re.I,
+    ):
+        return "unique"
+    if re.search(r"\b(?:includes?\s+repeat\s+(?:visits|entries|scans)|counts?\s+every\s+scan)\b", ev, re.I):
+        return "all_occurrences"
+    return "total"
+
+
+def _infer_claim_count_basis(claim: str) -> str:
+    return "unique" if re.search(r"\b(?:unique|distinct|individual|different)\b", claim, re.I) else "total"
+
+
+def _resolve_count_basis(ctx: SheetV3Context) -> tuple[str, str]:
+    ev = f"{ctx.evidence} {ctx.market_rules}".strip()
+    raw_rule = _first_structured_field(ctx, ("count_basis", "unit_scope", "count_scope"))
+    if raw_rule is not None:
+        rule_basis = _COUNT_BASIS_MAP.get(raw_rule, "unknown")
+    else:
+        rule_basis = _infer_rule_count_basis(ev)
+
+    raw_claim = _first_structured_field(ctx, ("claim_count_basis",))
+    if raw_claim is not None:
+        claim_basis = _CLAIM_COUNT_BASIS_MAP.get(raw_claim, "unknown")
+    else:
+        claim_basis = _infer_claim_count_basis(ctx.claim)
+    return rule_basis, claim_basis
+
+
+def _check_r19_unit_scope(ctx: SheetV3Context) -> list[str]:
+    rule_basis, claim_basis = _resolve_count_basis(ctx)
+    if rule_basis == "incomplete":
         return ["R19:unit_scope_incomplete"]
+    if rule_basis == "unique" and claim_basis != "unique":
+        return ["R19:unit_scope_wrong_unit"]
+    if rule_basis == "all_occurrences" and claim_basis == "unique":
+        return ["R19:unit_scope_wrong_unit"]
+    if rule_basis not in ("total", "unique", "all_occurrences") or claim_basis not in ("total", "unique"):
+        return ["R19:unit_scope_wrong_unit"]
     return []
+
+
+_DATE_BASIS_MAP: dict[str, str] = {
+    "publication": "publication",
+    "publish": "publication",
+    "published": "publication",
+    "release": "publication",
+    "released": "publication",
+    "posting": "publication",
+    "posted": "publication",
+    "broadcast": "publication",
+    "aired": "publication",
+    "streaming": "publication",
+    "event": "publication",
+    "performance": "publication",
+    "finish": "publication",
+    "opening": "publication",
+    "canonical": "publication",
+    "production": "production",
+    "filming": "production",
+    "filmed": "production",
+    "recording": "production",
+    "recorded": "production",
+    "shooting": "production",
+    "shot": "production",
+    "taping": "production",
+    "taped": "production",
+    "editing": "production",
+    "edited": "production",
+    "wrap": "production",
+    "upload": "upload",
+    "uploaded": "upload",
+    "uploading": "upload",
+    "creation": "creation",
+    "created": "creation",
+    "writing": "creation",
+    "written": "creation",
+    "drafting": "creation",
+    "drafted": "creation",
+    "submission": "creation",
+    "submitted": "creation",
+    "entry": "creation",
+}
+
+
+def _infer_claim_date_basis(claim: str) -> str:
+    if re.search(r"\b(?:filmed|recorded|shot|taped)\b|\bfilms?\s+(?:three|two|four|\d+|scenes)\b", claim, re.I):
+        return "production"
+    if re.search(r"\bupload(?:s|ed|ing)?\b", claim, re.I):
+        return "upload"
+    if re.search(r"\b(?:written|drafted|submitted)\b", claim, re.I):
+        return "creation"
+    return "publication"
+
+
+def _infer_ev_date_basis(ev: str) -> str:
+    if re.search(
+        r"\b(?:uses?|counts?|graded?|measured?|based|dated?|timed?|taken|drawn|pulled|derived|logged|settled?|set|assigned|indexed|sorted|grouped)\s+"
+        r"(?:by|to|on|from|at|using|according\s+to)\s+(?:when\b[^.?!]{0,35})?"
+        r"(?:the\s+)?(?:filmed|recorded|shot|taped|produced|edited|filming|recording|shooting|production|wrap)\b|"
+        r"\b(?:filming|recording|shooting|production)\s+(?:day|date|schedule|timestamp)s?\b",
+        ev,
+        re.I,
+    ):
+        return "production"
+    if re.search(
+        r"\b(?:dated?|timed?|counted?|measured?|graded?|based|taken|pulled|derived|logged|settled?|set|assigned|indexed|sorted|grouped)\s+"
+        r"(?:by|to|on|from|at|using|according\s+to)\s+(?:when\b[^.?!]{0,45})?"
+        r"(?:the\s+)?(?:uploaded|upload)\b|\bupload\s+(?:day|date|time|timestamp)s?\b",
+        ev,
+        re.I,
+    ):
+        return "upload"
+    if re.search(
+        r"\b(?:dated?|timed?|counted?|measured?|graded?|based|taken|pulled|derived|logged|settled?|set|assigned|indexed|sorted|grouped)\s+"
+        r"(?:by|to|on|from|at|using|according\s+to)\s+(?:when\b[^.?!]{0,45})?"
+        r"(?:the\s+)?(?:created|written|submitted|drafted|creation|submission|drafting)\b|"
+        r"\b(?:creation|submission)\s+(?:day|date|time|timestamp)s?\b",
+        ev,
+        re.I,
+    ):
+        return "creation"
+    return "publication"
+
+
+def _resolve_date_basis(ctx: SheetV3Context) -> tuple[str, str]:
+    ev = f"{ctx.evidence} {ctx.market_rules}".strip()
+    raw_ev = _first_structured_field(ctx, ("date_basis", "clock_basis"))
+    if raw_ev is not None:
+        ev_basis = _DATE_BASIS_MAP.get(raw_ev, "other")
+    else:
+        ev_basis = _infer_ev_date_basis(ev)
+
+    raw_claim = _first_structured_field(ctx, ("claim_date_basis",))
+    if raw_claim is not None:
+        claim_basis = _DATE_BASIS_MAP.get(raw_claim, "other")
+    else:
+        claim_basis = _infer_claim_date_basis(ctx.claim)
+    return ev_basis, claim_basis
 
 
 def _check_r20_publication(ctx: SheetV3Context) -> list[str]:
     ev = f"{ctx.evidence} {ctx.market_rules}".strip()
-    claim_asks_production = bool(
-        re.search(r"\b(?:filmed|recorded|shot|taped)\b|\bfilms?\s+(?:three|two|four|\d+|scenes)\b", ctx.claim, re.I)
-    )
-    claim_asks_upload = bool(re.search(r"\bupload(?:s|ed|ing)?\b", ctx.claim, re.I))
-    has_wrong_production_clock = bool(
-        not claim_asks_production
-        and re.search(
-            r"\b(?:uses?|counts?|graded?|measured?|based|dated?|timed?|taken|drawn|pulled|derived|logged|settled?|set)\s+"
-            r"(?:by|to|on|from|at|using)\s+(?:when\b[^.?!]{0,35})?"
-            r"(?:the\s+)?(?:filmed|recorded|shot|taped|produced|edited|filming|recording|shooting|production|wrap)\b|"
-            r"\b(?:filming|recording|shooting|production)\s+(?:day|date|schedule|timestamp)s?\b",
-            ev,
-            re.I,
-        )
-    )
-    has_wrong_nonpub_clock = bool(
-        not claim_asks_upload
-        and re.search(
-            r"\b(?:dated?|timed?|counted?|measured?|graded?|based|taken|pulled|derived|logged|settled?|set)\s+"
-            r"(?:by|to|on|from|at|using)\s+(?:when\b[^.?!]{0,45})?"
-            r"(?:the\s+)?(?:uploaded|created|written|submitted|drafted|upload|creation|submission)\b|"
-            r"\b(?:upload|creation|submission)\s+(?:day|date|time|timestamp)s?\b",
-            ev,
-            re.I,
-        )
-    )
-    if has_wrong_production_clock or has_wrong_nonpub_clock:
+    ev_basis, claim_basis = _resolve_date_basis(ctx)
+    if ev_basis != claim_basis:
         return ["R20:publication_wrong_clock"]
     if re.search(
         r"\b(?:same\s+\w+\s+(?:reported|uploaded|published|counted)\s+twice|counted\s+twice|"
@@ -1300,6 +1522,11 @@ def sheet_v3_refusal_faults(
     pair_approved: Optional[bool] = None,
     pair_build_merged: Optional[bool] = None,
     pair_reveal: Optional[Mapping[str, Any]] = None,
+    payout_shape: Optional[str] = None,
+    count_basis: Optional[str] = None,
+    date_basis: Optional[str] = None,
+    claim_count_basis: Optional[str] = None,
+    claim_date_basis: Optional[str] = None,
     metadata: Optional[Mapping[str, Any]] = None,
 ) -> list[str]:
     """Run all (or selected) Sheet v3 refusal checks (`R01..R23`) and return fault codes."""
@@ -1312,6 +1539,11 @@ def sheet_v3_refusal_faults(
         pair_approved=pair_approved,
         pair_build_merged=pair_build_merged,
         pair_reveal=pair_reveal,
+        payout_shape=payout_shape,
+        count_basis=count_basis,
+        date_basis=date_basis,
+        claim_count_basis=claim_count_basis,
+        claim_date_basis=claim_date_basis,
         metadata=metadata,
     )
     faults: list[str] = []
@@ -1336,6 +1568,11 @@ def validate_sheet_v3_single_card(
     pair_approved: Optional[bool] = None,
     pair_build_merged: Optional[bool] = None,
     pair_reveal: Optional[Mapping[str, Any]] = None,
+    payout_shape: Optional[str] = None,
+    count_basis: Optional[str] = None,
+    date_basis: Optional[str] = None,
+    claim_count_basis: Optional[str] = None,
+    claim_date_basis: Optional[str] = None,
     metadata: Optional[Mapping[str, Any]] = None,
 ) -> list[str]:
     """Classify/validate one single card against S01..S10 and apply R01..R23 refusals."""
@@ -1348,6 +1585,11 @@ def validate_sheet_v3_single_card(
         pair_approved=pair_approved,
         pair_build_merged=pair_build_merged,
         pair_reveal=pair_reveal,
+        payout_shape=payout_shape,
+        count_basis=count_basis,
+        date_basis=date_basis,
+        claim_count_basis=claim_count_basis,
+        claim_date_basis=claim_date_basis,
         metadata=metadata,
     )
     faults = single_form_faults(ctx)
@@ -1393,6 +1635,7 @@ def daily_writer_sheet_v3_faults(
     claim = str(template.get("prompt") or "").strip()
     ev = str(template.get("context") or template.get("sub") or "").strip()
     rules_parts: list[str] = []
+    merged_meta: dict[str, Any] = {}
     src = template.get("source")
     mname = ""
     oname = ""
@@ -1405,6 +1648,24 @@ def daily_writer_sheet_v3_faults(
             for key in ("description", "rules"):
                 if detail.get(key):
                     rules_parts.append(str(detail[key]).strip())
+            for meta_key in ("market_metadata", "metadata"):
+                raw_meta = detail.get(meta_key)
+                if isinstance(raw_meta, Mapping):
+                    merged_meta.update(raw_meta)
+    for field_key in (
+        "payout_shape",
+        "settlement_basis",
+        "payout_type",
+        "count_basis",
+        "unit_scope",
+        "count_scope",
+        "claim_count_basis",
+        "date_basis",
+        "clock_basis",
+        "claim_date_basis",
+    ):
+        if template.get(field_key) is not None:
+            merged_meta[field_key] = template.get(field_key)
     ctx = SheetV3Context(
         claim=claim,
         evidence=ev,
@@ -1412,6 +1673,12 @@ def daily_writer_sheet_v3_faults(
         market_name=mname,
         outcome_name=oname,
         daily_pair_count=daily_pair_count,
+        payout_shape=template.get("payout_shape"),
+        count_basis=template.get("count_basis"),
+        date_basis=template.get("date_basis"),
+        claim_count_basis=template.get("claim_count_basis"),
+        claim_date_basis=template.get("claim_date_basis"),
+        metadata=merged_meta,
     )
     # Run all unambiguous single-card form and refusal checks, including R05 scale-reading
     # coverage until #16006's Call 397 check lands (both remain compatible).
@@ -1451,6 +1718,12 @@ def rodeo_writer_sheet_v3_faults(
     market_name: str = "",
     outcome_name: str = "",
     market_rules: str = "",
+    payout_shape: Optional[str] = None,
+    count_basis: Optional[str] = None,
+    date_basis: Optional[str] = None,
+    claim_count_basis: Optional[str] = None,
+    claim_date_basis: Optional[str] = None,
+    metadata: Optional[Mapping[str, Any]] = None,
 ) -> list[str]:
     """Evaluate a newly proposed Rodeo single card against Sheet v3 forms + refusals."""
     ctx = SheetV3Context(
@@ -1459,6 +1732,12 @@ def rodeo_writer_sheet_v3_faults(
         market_rules=str(market_rules or "").strip(),
         market_name=str(market_name or "").strip(),
         outcome_name=str(outcome_name or "").strip(),
+        payout_shape=payout_shape,
+        count_basis=count_basis,
+        date_basis=date_basis,
+        claim_count_basis=claim_count_basis,
+        claim_date_basis=claim_date_basis,
+        metadata=metadata or {},
     )
     return validate_sheet_v3_single_card(
         ctx,
