@@ -88,28 +88,15 @@ describe("Call 362 /evals four-step ladder record", () => {
     expect(byKey["content-understanding"].steps.strongModel.issueNumber).toBe(13897);
     expect(byKey["content-understanding"].steps.strongModel.truth?.source.href).toContain("7240781956");
     expect(byKey["groupings"].steps.humanGrades.count).toBeUndefined();
-    expect(byKey["groupings"].steps.strongModel.count).toMatchObject({
-      kind: "ratio",
-      numerator: 2,
-      denominator: 56,
-    });
-    expect(byKey["groupings"].steps.strongModel.truth?.source.href).toContain("7783541643");
-    expect(byKey["fun-or-not"].steps.strongModel.count).toMatchObject({
-      kind: "ratio",
-      numerator: 48,
-      denominator: 218,
-    });
+    expect(byKey["groupings"].steps.strongModel.status).toBe("not_started");
+    expect(byKey["fun-or-not"].steps.strongModel.status).toBe("not_started");
     expect(byKey["fun-or-not"].steps.humanGrades.count).toMatchObject({
       kind: "pair",
       first: 164,
       second: 125,
     });
-    expect(byKey["fun-or-not"].steps.judgeAgreement.count).toMatchObject({
-      kind: "ratio",
-      numerator: 130,
-      denominator: 164,
-    });
-    expect(byKey["fun-or-not"].steps.judgeAgreement.truth?.source.href).toContain("7807209293");
+    expect(byKey["fun-or-not"].steps.humanGrades.truth?.source.href).toContain("7807209293");
+    expect(byKey["fun-or-not"].steps.judgeAgreement.status).toBe("not_started");
   });
 
   it("passes all site-wide and /evals copy bans, uses no bare digits or long dashes, and keeps totals-only wording (804: A)", () => {

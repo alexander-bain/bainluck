@@ -78,15 +78,6 @@ const CU_RERUN_NOV_27: FigureTruth = {
   },
 };
 
-const FUN_SHORTLIST_DEC_16: FigureTruth = {
-  kind: "last_run",
-  asOf: "2026-12-16",
-  source: {
-    label: "Shortlist check",
-    href: "https://github.com/alexander-bain/bainluck/issues/14083#issuecomment-7783541643",
-  },
-};
-
 const FUN_ROUND2_DEC_17: FigureTruth = {
   kind: "last_run",
   asOf: "2026-12-17",
@@ -173,18 +164,10 @@ export const LADDER_AREAS: readonly LadderAreaRow[] = [
     name: "Fun or not",
     steps: {
       strongModel: {
-        status: "tested_not_yet",
-        summary: "Top shortlist picked some linked markets, while pairs stayed low.",
-        count: {
-          kind: "ratio",
-          numerator: 48,
-          denominator: 218,
-          before: "First five hundred lines found",
-          after: "linked picks.",
-        },
-        truth: FUN_SHORTLIST_DEC_16,
+        status: "not_started",
+        summary: "No model shortlist run yet; shortlist figures came from code rules.",
         issueNumber: 14083,
-        waitsOn: "Round comparison on posted practice totals",
+        waitsOn: "Strong model trial",
       },
       humanGrades: {
         status: "under_way",
@@ -202,18 +185,10 @@ export const LADDER_AREAS: readonly LadderAreaRow[] = [
         waitsOn: "Next round and held-back tally",
       },
       judgeAgreement: {
-        status: "tested_not_yet",
-        summary: "Frozen vote trailed always-Keep on round two.",
-        count: {
-          kind: "ratio",
-          numerator: 130,
-          denominator: 164,
-          before: "Frozen vote matched on",
-          after: "items on Great or not, trailing always-Keep.",
-        },
-        truth: FUN_ROUND2_DEC_17,
+        status: "not_started",
+        summary: "No model judge has run yet.",
         issueNumber: 14083,
-        waitsOn: "Model judge trial reaching eight in ten",
+        waitsOn: "Judge trial on round two",
       },
       cheaperModel: {
         status: "not_started",
@@ -297,18 +272,9 @@ export const LADDER_AREAS: readonly LadderAreaRow[] = [
     name: "Groupings",
     steps: {
       strongModel: {
-        status: "tested_not_yet",
-        summary: "Top shortlist missed most linked pairs.",
-        count: {
-          kind: "ratio",
-          numerator: 2,
-          denominator: 56,
-          before: "First five hundred recovered",
-          after: "linked pairs.",
-        },
-        truth: FUN_SHORTLIST_DEC_16,
-        issueNumber: 14083,
-        waitsOn: "Rule and pair matching fixes",
+        status: "not_started",
+        summary: "Not measured.",
+        waitsOn: "Forty blind picks",
       },
       humanGrades: {
         status: "under_way",
