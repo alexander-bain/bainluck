@@ -596,7 +596,7 @@ nonisolated struct WatchRectangularReading: Codable, Sendable, Equatable {
         LockScreenSmallSlotFit13430.looksLikePersonOrTeamName(words)
     }
 
-    private static func wholeWordsLeft(_ words: [String], maxLength: Int) -> String? {
+    private static func leftKeepWords(_ words: [String], fallback: String, maxLength: Int) -> String {
         var kept: [String] = []
         var total = 0
         for word in words {
@@ -608,7 +608,10 @@ nonisolated struct WatchRectangularReading: Codable, Sendable, Equatable {
                 break
             }
         }
-        return kept.isEmpty ? nil : kept.joined(separator: " ")
+        if !kept.isEmpty {
+            return kept.joined(separator: " ")
+        }
+        return String(fallback.prefix(maxLength))
     }
 
     /// #14339 / #14365 — Shortens long futures outcome names using registered
@@ -618,40 +621,22 @@ nonisolated struct WatchRectangularReading: Codable, Sendable, Equatable {
         percentText: String,
         limit: Int = maxCompactFuturePrimaryCharacters
     ) -> String {
-        let match = wholeWordCompactFutureOutcome(rawOutcome, percentText: percentText, limit: limit)
-        return match.result ?? String(match.fallbackWord.prefix(match.maxName))
-    }
-
-    /// Whole-word outcome shortener for secondary complication lines: never cuts a word mid-word.
-    static func wholeWordFutureOutcome(
-        _ rawOutcome: String,
-        percentText: String,
-        limit: Int = maxCompactFuturePrimaryCharacters
-    ) -> String? {
-        wholeWordCompactFutureOutcome(rawOutcome, percentText: percentText, limit: limit).result
-    }
-
-    private static func wholeWordCompactFutureOutcome(
-        _ rawOutcome: String,
-        percentText: String,
-        limit: Int
-    ) -> (result: String?, fallbackWord: String, maxName: Int) {
         let trimmed = rawOutcome.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return ("", "", 0) }
+        guard !trimmed.isEmpty else { return "" }
         if trimmed.count + 1 + percentText.count <= limit {
-            return (trimmed, trimmed, limit)
+            return trimmed
         }
         let maxName = max(1, limit - percentText.count - 1)
         let rawWords = trimmed.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
         // Non-person/team phrases (e.g. "Democratic Party", "Before November", "No change", "Rate cut")
         // must keep their distinctive leading words rather than letting `TeamShortName.short` take the last word.
         if rawWords.count > 1 && !Self.looksLikePersonOrTeamName(rawWords) {
-            return (Self.wholeWordsLeft(rawWords, maxLength: maxName), trimmed, maxName)
+            return Self.leftKeepWords(rawWords, fallback: trimmed, maxLength: maxName)
         }
         let short = TeamShortName.short(trimmed).trimmingCharacters(in: .whitespacesAndNewlines)
         let candidate = (!short.isEmpty && short.count <= trimmed.count) ? short : trimmed
         if candidate.count <= maxName {
-            return (candidate, candidate, maxName)
+            return candidate
         }
         let words = candidate.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
         if words.count > 1,
@@ -670,10 +655,12 @@ nonisolated struct WatchRectangularReading: Codable, Sendable, Equatable {
                     break
                 }
             }
-            let result = keptReversed.isEmpty ? nil : keptReversed.reversed().joined(separator: " ")
-            return (result, lastWord, maxName)
+            if !keptReversed.isEmpty {
+                return keptReversed.reversed().joined(separator: " ")
+            }
+            return String(lastWord.prefix(maxName))
         }
-        return (Self.wholeWordsLeft(words, maxLength: maxName), candidate, maxName)
+        return Self.leftKeepWords(words, fallback: candidate, maxLength: maxName)
     }
 
     /// Matchup or market header line (Line 1), appending verified live score when present on a live probability reading.
