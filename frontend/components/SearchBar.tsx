@@ -121,6 +121,7 @@ export default function SearchBar({
     setLoading(true);
     setSuggestError(false);
     setShowRecent(false);
+    setCompletions([]);
     if (typeof fetchSearchCompletions === "function") {
       void fetchSearchCompletions(completionQuery, controller.signal)
         .then((res) => {
@@ -130,7 +131,10 @@ export default function SearchBar({
           setCompletions(items);
           if (hasCompletions) setIsOpen(true);
         })
-        .catch(() => {});
+        .catch(() => {
+          if (!gate.owns(controller)) return;
+          setCompletions([]);
+        });
     }
     // L2-96: curated concept hubs (e.g. "midterms" → the 2026 elections page)
     // whose phrase no market NAME contains, so the backend won't derive them.
