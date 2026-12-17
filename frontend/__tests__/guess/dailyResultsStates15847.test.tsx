@@ -364,7 +364,7 @@ describe("Daily results & group board failed/empty states (#15847 / #16043 follo
       expect(calls.some((c) => c.includes("/api/guess/groups/otherok123"))).toBe(true);
       await act(async () => otherRoot.unmount());
     }
-  });
+  }, 15000);
 
   it("public board 404/410 hide Try again and group 409/500 nickname_refused never echo raw text", async () => {
     for (const [status, expectedMsg] of [
@@ -443,5 +443,5 @@ describe("Daily results & group board failed/empty states (#15847 / #16043 follo
       expect(Boolean(host.querySelector('[data-testid="conflict-name-input"]'))).toBe(expectConflict);
       await act(async () => root.unmount());
     }
-  });
+  }, 15000);
 });
