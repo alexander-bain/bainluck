@@ -466,7 +466,12 @@ function SearchContent() {
         if (!hasReadableShape) {
           throw { status: 502, message: "Search returned an unreadable response." };
         }
-        setResults(data);
+        setResults({
+          ...data,
+          sports: Array.isArray(data.sports)
+            ? data.sports.filter((s) => Boolean(s) && typeof s === "object" && typeof s.key === "string")
+            : [],
+        });
         setRefreshError(null);
         setIsLoading(false);
         setIsRefreshingNumbers(false);
@@ -1003,7 +1008,7 @@ function SearchContent() {
       )}
 
       {/* Sport filters */}
-      {(results.sports?.length ?? 0) > 1 && (
+      {results.sports.length > 1 && (
         <div className="mb-6 flex flex-wrap gap-2">
           <button
             onClick={() => setFilter(undefined)}
@@ -1015,7 +1020,7 @@ function SearchContent() {
           >
             All
           </button>
-          {(results.sports ?? []).filter((s) => Boolean(s) && typeof s.key === "string").map((sport) => (
+          {results.sports.map((sport) => (
             <button
               key={sport.key}
               onClick={() => setFilter(sport.key)}
