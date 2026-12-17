@@ -10,13 +10,13 @@ from typing import Any
 import pytest
 
 from app.utils.guess_daily_writer import validate_written_card
-from app.utils.guess_rodeo_rules import rodeo_writer_sheet_v3_faults
 from app.utils.guess_sheet_v3_rules import (
     REFUSAL_IDS,
     REFUSAL_NAMES,
     SINGLE_FORM_IDS,
     SINGLE_FORM_NAMES,
     classify_single_form,
+    rodeo_writer_sheet_v3_faults,
     sheet_v3_refusal_faults,
     single_form_faults,
 )

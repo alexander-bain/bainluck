@@ -69,11 +69,11 @@ from app.utils.guess_rodeo_rules import (
     machine_sub_faults,
     rodeo_sub_label_faults,
     rodeo_topic,
-    rodeo_writer_sheet_v3_faults,
     statement_faults,
     statement_market_faults,
     writer_context_requirement_faults,
 )
+from app.utils.guess_sheet_v3_rules import rodeo_writer_sheet_v3_faults
 from app.utils.ladder_monotonicity import cumulative_outcome_ladder
 from app.utils.owner_card_ratings import (
     OWNER_CARD_RATINGS_PATH,

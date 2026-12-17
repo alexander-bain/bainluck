@@ -677,7 +677,7 @@ def single_form_faults(
     form_id = _normalize_form_id(ctx.form) or classify_single_form(
         ctx.claim, ctx.evidence, ctx.market_rules
     )
-    validator = _SINGLE_FORM_VALIDATORS.get(form_id)
+    validator = _SINGLE_FORM_VALIDATORS.get(form_id) if form_id in SINGLE_FORM_IDS else None
     return validator(ctx) if validator else []
 
 
@@ -1263,7 +1263,6 @@ _REFUSAL_CHECKS: tuple[tuple[str, Callable[[SheetV3Context], list[str]]], ...] =
     ("R22", _check_r22_daily_limit),
     ("R23", _check_r23_pair_reveal),
 )
-_REFUSAL_VALIDATORS: dict[str, Callable[[SheetV3Context], list[str]]] = dict(_REFUSAL_CHECKS)
 
 
 def sheet_v3_refusal_faults(
@@ -1293,10 +1292,10 @@ def sheet_v3_refusal_faults(
     )
     faults: list[str] = []
     if refusal_ids is None:
-        checks = _REFUSAL_CHECKS
+        wanted = set(REFUSAL_IDS)
     else:
-        wanted = {str(r).strip().upper() for r in refusal_ids}
-        checks = tuple((code, fn) for code, fn in _REFUSAL_CHECKS if code in wanted)
+        wanted = {str(r).strip().upper() for r in refusal_ids} & set(REFUSAL_IDS)
+    checks = tuple((code, fn) for code, fn in _REFUSAL_CHECKS if code in wanted)
     for _, fn in checks:
         faults.extend(fn(ctx))
     return faults
