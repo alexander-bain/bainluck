@@ -42,19 +42,6 @@ interface ResolvedEdition {
   betCheckYesPct: number | null;
 }
 
-function isReadablePackResponse(resp: unknown): boolean {
-  if (!resp || typeof resp !== "object") return false;
-  const pack = (resp as { pack?: unknown }).pack as { id?: unknown; cards?: unknown; steps?: unknown } | undefined;
-  return Boolean(
-    pack &&
-      typeof pack.id === "string" &&
-      pack.id.length > 0 &&
-      Array.isArray(pack.cards) &&
-      pack.cards.length > 0 &&
-      Array.isArray(pack.steps),
-  );
-}
-
 export default function GuessPage({
   initialExamples,
 }: {
@@ -312,5 +299,17 @@ export default function GuessPage({
         </div>
       )}
     </div>
+  );
+}
+
+function isReadablePackResponse(resp: unknown): boolean {
+  if (!resp || typeof resp !== "object") return false;
+  const pack = (resp as { pack?: unknown }).pack as { id?: unknown; cards?: unknown; steps?: unknown } | undefined;
+  return Boolean(
+    pack &&
+      typeof pack.id === "string" &&
+      pack.id.length > 0 &&
+      (pack.cards === undefined || (Array.isArray(pack.cards) && pack.cards.length > 0)) &&
+      (pack.steps === undefined || Array.isArray(pack.steps)),
   );
 }
