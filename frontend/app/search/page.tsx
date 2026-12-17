@@ -842,7 +842,7 @@ function SearchContent() {
     <section className="mb-8" aria-label="Games" data-testid="search-section-event">
       <SectionHeader
         title={typeChoices.mode === "labeled-choices" ? "Games" : (results.game_set?.title ?? "Games")}
-        count={results.pagination.total_results}
+        count={results.pagination?.total_results ?? liveEvents.length}
       />
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         {liveEvents.map((event, index) => (
@@ -937,7 +937,7 @@ function SearchContent() {
                     isPinned={isFuturesPinned(market.id)}
                     onPinToggle={toggleFuturesPin}
                     pinDisabled={isFuturesMaxReached}
-                    games={results.results}
+                    games={answerEvents}
                     readsOpenFieldOuts
                   />
                 </div>

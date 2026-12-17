@@ -46,8 +46,19 @@ jest.mock("@/hooks/useSearchPriceStream", () => ({
 }));
 jest.mock("@/lib/analytics", () => ({ trackEvent: () => {} }));
 jest.mock("@/components/LeagueChips", () => ({ __esModule: true, default: () => <div data-testid="league-chips" /> }));
-jest.mock("@/components/EventCard", () => ({ __esModule: true, default: () => null }));
-jest.mock("@/components/FuturesCard", () => ({ __esModule: true, default: () => null }));
+jest.mock("@/components/EventCard", () => ({
+  __esModule: true,
+  default: ({ event }: { event?: { id?: number } }) => <div data-testid={`event-card-${event?.id ?? "unknown"}`} />,
+}));
+jest.mock("@/components/FuturesCard", () => ({
+  __esModule: true,
+  default: ({ games }: { games?: Array<{ id?: unknown } | null> }) => (
+    <div
+      data-testid="futures-card-proxy"
+      data-has-null-game={String((games ?? []).some((g) => g === null))}
+    />
+  ),
+}));
 jest.mock("@/components/SearchFamilyCard", () => ({ __esModule: true, default: () => null }));
 jest.mock("@/components/SearchTeamCard", () => ({ __esModule: true, default: () => null }));
 jest.mock("@/components/discover/DiscoverCollectionCard", () => ({ __esModule: true, default: () => null }));
@@ -294,5 +305,54 @@ describe("Search — failed vs truly empty states", () => {
     await flush();
     expect((host2 as unknown as FakeEl).textContent).toContain('No results for "Meadowlark"');
     await act(async () => root2.unmount());
+  });
+
+  it("SearchPage: mixed null/valid results with missing pagination and futures do not crash or pass null games to FuturesCard (#16117 review)", async () => {
+    mockParams = new URLSearchParams("q=Harbor");
+    mockSearch.mockResolvedValueOnce({
+      results: [
+        null,
+        {
+          id: 101,
+          home_team: "Harbor Hawks",
+          away_team: "Bay Bears",
+          commence_time: "2025-12-10T18:00:00Z",
+          sport: "nba",
+        },
+      ],
+      futures: [
+        {
+          id: 201,
+          name: "Harbor title",
+          sport_key: "nba",
+          outcomes: [],
+        },
+      ],
+      teams: [],
+      event_concepts: [],
+      collections: [],
+      sports: [],
+    });
+
+    const host = document.createElement("div");
+    const root: Root = createRoot(host);
+    await act(async () => {
+      root.render(
+        <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0, shouldRetryOnError: false }}>
+          <SearchPage />
+        </SWRConfig>,
+      );
+    });
+    await flush();
+
+    const h = host as unknown as FakeEl;
+    expect(findAll(h, (el) => el["data-testid"] === "search-section-event").length).toBe(1);
+    expect(findAll(h, (el) => el["data-testid"] === "event-card-101").length).toBe(1);
+    const futuresProxy = findAll(h, (el) => el["data-testid"] === "futures-card-proxy")[0];
+    expect(futuresProxy).toBeDefined();
+    expect(futuresProxy?.["data-has-null-game"]).toBe("false");
+    expect(h.textContent).toContain("1 game");
+
+    await act(async () => root.unmount());
   });
 });

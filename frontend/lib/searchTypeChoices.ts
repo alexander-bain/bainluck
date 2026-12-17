@@ -52,8 +52,8 @@ const KIND_ORDER: readonly SearchResultKind[] = [
  * Normalize a result title or query for exact-title equality (#15847 / 840: D).
  * Preserves Unicode letters/digits so non-Latin suffixes stay distinct.
  */
-export function normalizeSearchTitle(value: string): string {
-  return value
+export function normalizeSearchTitle(value: string | null | undefined): string {
+  return (typeof value === "string" ? value : "")
     .toLowerCase()
     .replace(/['’`]/g, "")
     .replace(/[^\p{L}\p{N}]+/gu, " ")

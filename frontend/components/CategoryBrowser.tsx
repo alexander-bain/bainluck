@@ -64,7 +64,7 @@ export default function CategoryBrowser() {
     );
   }
 
-  if (categoriesError || !categoriesData || !Array.isArray(categoriesData.categories)) {
+  if ((categoriesError && !categoriesData) || !categoriesData || !Array.isArray(categoriesData.categories)) {
     return (
       <FailedReadNotice
         message="Couldn't load categories."
