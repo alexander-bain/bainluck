@@ -507,7 +507,10 @@ async def test_serve_off_path_forwards_prefetched_market_on_small_miss(monkeypat
 
     class _SyncAsAsyncSession:
         def __init__(self, conn):
+            from sqlalchemy.orm import Session
+
             self._conn = conn
+            self._session = Session(bind=self._conn)
             self.queries = []
 
         def get_bind(self):
@@ -515,10 +518,10 @@ async def test_serve_off_path_forwards_prefetched_market_on_small_miss(monkeypat
 
         async def execute(self, stmt, params=None):
             self.queries.append(str(stmt))
-            from sqlalchemy.orm import Session
+            return self._session.execute(stmt, params or {})
 
-            sess = Session(bind=self._conn)
-            return sess.execute(stmt, params or {})
+        def close(self):
+            self._session.close()
 
         async def begin_nested(self):
             class _Noop:
@@ -561,49 +564,56 @@ async def test_serve_off_path_forwards_prefetched_market_on_small_miss(monkeypat
 
         # Verify _serve_or_prepare_off_path_chart_response populates market_out without needing FuturesChartCache table
         async_db = _SyncAsAsyncSession(conn)
-        resp = await rf._serve_or_prepare_off_path_chart_response(
-            db=async_db,
-            route_kind="hist",
-            market_id=99001,
-            hours=720,
-            top_n=10,
-            history_range="all",
-            fresh=True,
-            page_cache_key=("hist", 99001, None, 720, 10, None, "all"),
-            fallback_build_for_hours=_fake_none,
-            market_out=market_holder,
-        )
-        assert resp is None
-        assert len(market_holder) == 1
-        assert market_holder[0].id == 99001
-        queries_before = len(async_db.queries)
-        assert queries_before >= 1
-
-        # Stub downstream helpers to focus purely on FuturesMarket refetch avoidance
-        monkeypatch.setattr(rf, "_trade_supported_market_prices", lambda db, mkt: _async_val(set()))
-        monkeypatch.setattr(rf, "grammy_nominee_fields", lambda db, mkts: _async_val({}))
-        monkeypatch.setattr(rf, "_load_generic_venue_history", lambda *a, **k: _async_val(rf._GenericVenueHistory()))
-        monkeypatch.setattr(rf, "_game_container_leg_sides", lambda *a, **k: _async_val({}))
-        monkeypatch.setattr(rf, "add_history_steps", lambda *a, **k: _async_val(None))
-
-        async def _async_val(v):
-            return v
-
-        token = rf._PREFETCHED_FUTURES_MARKET.set((99001, market_holder[0]))
         try:
-            res = await rf.get_futures_history(
-                market_id=99001,
-                hours=168,
-                top_n=10,
-                champion=None,
+            resp = await rf._serve_or_prepare_off_path_chart_response(
                 db=async_db,
+                route_kind="hist",
+                market_id=99001,
+                hours=720,
+                top_n=10,
+                history_range="all",
+                fresh=True,
+                page_cache_key=("hist", 99001, None, 720, 10, None, "all"),
+                fallback_build_for_hours=_fake_none,
+                market_out=market_holder,
             )
+            assert resp is None
+            assert len(market_holder) == 1
+            assert market_holder[0].id == 99001
+            # Cyclic GC between off-path prefetch and get_futures_history must not detach the ORM row.
+            import gc
+
+            gc.collect()
+            queries_before = len(async_db.queries)
+            assert queries_before >= 1
+
+            # Stub downstream helpers to focus purely on FuturesMarket refetch avoidance
+            monkeypatch.setattr(rf, "_trade_supported_market_prices", lambda db, mkt: _async_val(set()))
+            monkeypatch.setattr(rf, "grammy_nominee_fields", lambda db, mkts: _async_val({}))
+            monkeypatch.setattr(rf, "_load_generic_venue_history", lambda *a, **k: _async_val(rf._GenericVenueHistory()))
+            monkeypatch.setattr(rf, "_game_container_leg_sides", lambda *a, **k: _async_val({}))
+            monkeypatch.setattr(rf, "add_history_steps", lambda *a, **k: _async_val(None))
+
+            async def _async_val(v):
+                return v
+
+            token = rf._PREFETCHED_FUTURES_MARKET.set((99001, market_holder[0]))
+            try:
+                res = await rf.get_futures_history(
+                    market_id=99001,
+                    hours=168,
+                    top_n=10,
+                    champion=None,
+                    db=async_db,
+                )
+            finally:
+                rf._PREFETCHED_FUTURES_MARKET.reset(token)
+            assert res["market_id"] == 99001
+            # No new SELECT FROM futures_markets was issued in get_futures_history
+            new_queries = async_db.queries[queries_before:]
+            assert not any("FROM futures_markets" in q and "WHERE futures_markets.id" in q for q in new_queries), new_queries
         finally:
-            rf._PREFETCHED_FUTURES_MARKET.reset(token)
-        assert res["market_id"] == 99001
-        # No new SELECT FROM futures_markets was issued in get_futures_history
-        new_queries = async_db.queries[queries_before:]
-        assert not any("FROM futures_markets" in q and "WHERE futures_markets.id" in q for q in new_queries), new_queries
+            async_db.close()
 
 
 def test_scale_consensus_point_ten_plus_half_run_with_no_bid_only_outcome_matches_master():
