@@ -842,6 +842,14 @@ async def enrich_market_hooks(limit: int = 50):
             ),
             else_=1,
         )
+        from app.utils.fun_flag import load_fun_flagged_market_ids
+
+        fun_ids = await load_fun_flagged_market_ids(session)
+        fun_priority = (
+            case((FuturesMarket.id.in_(fun_ids), 0), else_=1)
+            if fun_ids
+            else case((FuturesMarket.id < 0, 0), else_=1)
+        )
         liquidity_priority = case(
             (FuturesMarket.volume_24h >= 5_000, 0),
             else_=1,
@@ -851,6 +859,7 @@ async def enrich_market_hooks(limit: int = 50):
             FuturesMarket.llm_sport_category.in_(feed_categories),
             FuturesMarket.volume_24h >= 5_000,
             FuturesMarket.market_tier <= 3,
+            *((FuturesMarket.id.in_(fun_ids),) if fun_ids else ()),
         )
 
         # #5531: the candidate window holds only markets the evidence gate below
@@ -886,6 +895,7 @@ async def enrich_market_hooks(limit: int = 50):
                 ),
             )
             .order_by(
+                fun_priority.asc(),
                 FuturesMarket.hook_description.is_(None).desc(),
                 feed_category_priority.asc(),
                 liquidity_priority.asc(),
@@ -1186,8 +1196,15 @@ async def enrich_discover_llm_metadata(limit: int = 100):
             "golf",
         ]
         from sqlalchemy import text as _text
+        from app.utils.fun_flag import load_fun_flagged_market_ids
         from app.utils.guess_rodeo_rules import RODEO_MARKET_SCAN_LIMIT
 
+        fun_ids = await load_fun_flagged_market_ids(session)
+        fun_priority = (
+            case((FuturesMarket.id.in_(fun_ids), 0), else_=1)
+            if fun_ids
+            else case((FuturesMarket.id < 0, 0), else_=1)
+        )
         open_status = "open"
         non_crypto_filter = or_(
             FuturesMarket.llm_sport_category.is_(None),
@@ -1211,6 +1228,7 @@ async def enrich_discover_llm_metadata(limit: int = 100):
             FuturesMarket.llm_sport_category.in_(feed_categories),
             FuturesMarket.volume_24h >= 5_000,
             FuturesMarket.market_tier <= 3,
+            *((FuturesMarket.id.in_(fun_ids),) if fun_ids else ()),
             FuturesMarket.id.in_(rodeo_pool_ids_subq),
         )
 
@@ -1273,6 +1291,7 @@ async def enrich_discover_llm_metadata(limit: int = 100):
             select(FuturesMarket)
             .where(*backlog_filters)
             .order_by(
+                fun_priority.asc(),
                 feed_category_priority.asc(),
                 FuturesMarket.volume_24h.desc().nullslast(),
                 FuturesMarket.updated_at.desc().nullslast(),

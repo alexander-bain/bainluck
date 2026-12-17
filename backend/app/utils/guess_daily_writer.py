@@ -3672,7 +3672,10 @@ async def load_candidate_markets_for_writer(
     played_fps: Optional[Mapping[str, Any] | set[str]] = None,
 ) -> tuple[list[dict[str, Any]], dict[int, dict[str, Any]]]:
     """Load kind-diverse, maturity-ordered, validator-verified candidate markets for `target_day`."""
+    from app.utils.fun_flag import load_fun_flagged_market_ids
     from app.utils.guess_daily import load_site_market_details
+
+    fun_ids = await load_fun_flagged_market_ids(db)
 
     ref_utc = reference_time if reference_time.tzinfo is not None else reference_time.replace(tzinfo=timezone.utc)
     effective_day = target_day or (today_pt(ref_utc) + timedelta(days=1))
@@ -3734,19 +3737,45 @@ async def load_candidate_markets_for_writer(
         .where(FuturesMarket.status == "open")
         .subquery()
     )
-    rows = (
-        await db.execute(
-            select(ranked)
-            .where(ranked.c._rn <= int(per_kind_limit))
-            .order_by(
-                ranked.c._rn.asc(),
-                ranked.c._maturity_rank.asc(),
-                ranked.c.volume_24h.desc().nullslast(),
-                ranked.c.id.asc(),
+    rows = list(
+        (
+            await db.execute(
+                select(ranked)
+                .where(ranked.c._rn <= int(per_kind_limit))
+                .order_by(
+                    ranked.c._rn.asc(),
+                    ranked.c._maturity_rank.asc(),
+                    ranked.c.volume_24h.desc().nullslast(),
+                    ranked.c.id.asc(),
+                )
+                .limit(limit)
             )
-            .limit(limit)
-        )
-    ).all()
+        ).all()
+    )
+    if fun_ids:
+        seen_ids = {int(r.id) for r in rows}
+        missing_fun_ids = fun_ids - seen_ids
+        if missing_fun_ids:
+            extra_rows = (
+                await db.execute(
+                    select(
+                        FuturesMarket.id.label("id"),
+                        FuturesMarket.name.label("name"),
+                        FuturesMarket.llm_sport_category.label("llm_sport_category"),
+                        FuturesMarket.category.label("category"),
+                        FuturesMarket.market_type.label("market_type"),
+                        FuturesMarket.resolution_date.label("resolution_date"),
+                        FuturesMarket.volume_24h.label("volume_24h"),
+                        FuturesMarket.description.label("description"),
+                        FuturesMarket.market_metadata.label("market_metadata"),
+                        kind_expr.label("_kind"),
+                        maturity_expr.label("_maturity_rank"),
+                    )
+                    .where(FuturesMarket.status == "open", FuturesMarket.id.in_(missing_fun_ids))
+                    .order_by(FuturesMarket.id.asc())
+                )
+            ).all()
+            rows = list(extra_rows) + rows
     if not rows:
         logger.info(
             "guess_daily_writer_pool day=%s pulled=0 pulled_by_kind={} survived_subject=0 survived_outcomes=0 survived_horizon=0 survived_detail=0 final=0 final_by_kind={}",
@@ -3832,6 +3861,8 @@ async def load_candidate_markets_for_writer(
             for rk in kind_keys:
                 if pos < len(kind_map[rk]):
                     pre_by_topic[topic].append(kind_map[rk][pos])
+        if fun_ids:
+            pre_by_topic[topic].sort(key=lambda pair: (0 if int(pair[0].id) in fun_ids else 1))
 
     per_topic_kind: dict[str, dict[str, list[dict[str, Any]]]] = {t: {} for t in ALLOWED_TOPICS}
     per_topic_count: dict[str, int] = {t: 0 for t in ALLOWED_TOPICS}
@@ -3947,6 +3978,24 @@ async def load_candidate_markets_for_writer(
             for rk in kind_keys:
                 if pos < len(kind_map[rk]) and len(per_topic[topic]) < MAX_CANDIDATES_PER_TOPIC:
                     per_topic[topic].append(kind_map[rk][pos])
+        if fun_ids:
+            per_topic[topic].sort(key=lambda c: (0 if int(c["id"]) in fun_ids else 1))
+
+    # Call 399: fun-flagged markets lead their topic's slots, capped at 1 per topic and 3 total in Daily.
+    fun_topics_used: set[str] = set()
+    fun_total_used = 0
+    if fun_ids:
+        for topic in ALLOWED_TOPICS:
+            filtered_topic: list[dict[str, Any]] = []
+            for cand in per_topic[topic]:
+                mid = int(cand["id"])
+                if mid in fun_ids:
+                    if topic in fun_topics_used or fun_total_used >= 3:
+                        continue
+                    fun_topics_used.add(topic)
+                    fun_total_used += 1
+                filtered_topic.append(cand)
+            per_topic[topic] = filtered_topic
 
     candidates: list[dict[str, Any]] = []
     final_by_kind: dict[str, int] = {}
