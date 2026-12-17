@@ -27,8 +27,10 @@ enum SearchTrendingCache14341 {
 final class SearchViewModel: ObservableObject {
     @Published var query = ""
     @Published var suggestions: [TypeaheadSuggestion] = []
+    @Published private(set) var completions: [SearchCompletion840D] = []
     @Published var didYouMean: String?
     @Published var results: SearchResponse?
+    @Published var selectedResultType: SearchTypeChoices840D.Kind?
     @Published private(set) var loading = false
     @Published private(set) var error: String?
     @Published var selectedSport = ""
@@ -57,13 +59,19 @@ final class SearchViewModel: ObservableObject {
     // an older/slower query can't overwrite a newer one, a cleared field, or a
     // surface the user has left. Mirrors FuturesListViewModel.loadGeneration.
     private var searchGeneration = 0
+    private var completionsGeneration = 0
 
-    // Injectable full-search & trending transports so stale/layout races are
+    // Injectable full-search, trending, typeahead & completions transports so stale/layout races are
     // deterministically testable (defaults preserve production behavior).
     typealias SearchFetching = (_ query: String, _ sport: String?) async throws -> SearchResponse
     typealias TrendingFetching = () async throws -> TrendingSearchesResponse
+    typealias TypeaheadFetching = (_ query: String) async throws -> TypeaheadResponse
+    typealias CompletionsFetching = (_ query: String) async throws -> SearchCompletionsResponse840D
     private let searchFetch: SearchFetching
     private let trendingFetch: TrendingFetching
+    private let typeaheadFetch: TypeaheadFetching
+    private let completionsFetch: CompletionsFetching
+    private let debounceNanoseconds: UInt64
     private let checklistStore: FirstRunChecklistStore364A?
 
     init(
@@ -78,12 +86,26 @@ final class SearchViewModel: ObservableObject {
         trendingFetch: @escaping TrendingFetching = {
             try await APIClient.shared.fetchTrendingSearches()
         },
+        typeaheadFetch: @escaping TypeaheadFetching = { query in
+            try await APIClient.shared.fetchTypeahead(query: query)
+        },
+        completionsFetch: @escaping CompletionsFetching = { query in
+            try await APIClient.shared.fetchSearchCompletions(query: query)
+        },
+        debounceNanoseconds: UInt64 = 200_000_000,
         checklistStore: FirstRunChecklistStore364A? = nil
     ) {
         self.searchFetch = searchFetch
         self.trendingFetch = trendingFetch
+        self.typeaheadFetch = typeaheadFetch
+        self.completionsFetch = completionsFetch
+        self.debounceNanoseconds = debounceNanoseconds
         self.checklistStore = checklistStore
         recentSearches = RecentSearches.load()
+    }
+
+    var filteredCompletions: [SearchCompletion840D] {
+        SearchCompletionsLogic840D.filterCatalogCompletions(completions, against: suggestions)
     }
 
     @MainActor
@@ -101,18 +123,28 @@ final class SearchViewModel: ObservableObject {
     @MainActor
     func onQueryChange() {
         debounceTask?.cancel()
+        completionsGeneration &+= 1
+        completions = []
 
         let trimmed = query.trimmingCharacters(in: .whitespaces)
         if trimmed.count < 2 {
             suggestions = []
+            didYouMean = nil
             results = nil
+            selectedResultType = nil
             return
         }
 
+        let generation = completionsGeneration
+        let delay = debounceNanoseconds
         debounceTask = Task {
-            try? await Task.sleep(nanoseconds: 200_000_000) // 200ms
+            if delay > 0 {
+                try? await Task.sleep(nanoseconds: delay) // 200ms
+            }
             guard !Task.isCancelled else { return }
+            async let completionsTask: Void = fetchCompletions(trimmed, generation: generation)
             await fetchTypeahead(trimmed)
+            await completionsTask
         }
     }
 
@@ -125,6 +157,8 @@ final class SearchViewModel: ObservableObject {
         (checklistStore ?? FirstRunChecklistStore364A.shared).markCompleted(.lookUp)
 
         searchGeneration &+= 1
+        completionsGeneration &+= 1
+        selectedResultType = nil
         let generation = searchGeneration
         let sport = selectedSport.isEmpty ? nil : selectedSport
 
@@ -139,6 +173,7 @@ final class SearchViewModel: ObservableObject {
             results = response
             if sport == nil { sportFacets = Self.rankedFacets(response.sports) }
             suggestions = []
+            completions = []
             error = nil
             loading = false
             let totalResults = response.results.count + response.futures.count
@@ -163,6 +198,7 @@ final class SearchViewModel: ObservableObject {
     func cancelInFlightWork() {
         debounceTask?.cancel()
         searchGeneration &+= 1
+        completionsGeneration &+= 1
         loading = false
     }
 
@@ -184,7 +220,9 @@ final class SearchViewModel: ObservableObject {
         cancelInFlightWork()
         query = ""
         suggestions = []
+        completions = []
         results = nil
+        selectedResultType = nil
         selectedSport = ""
         sportFacets = []
         didYouMean = nil
@@ -192,6 +230,7 @@ final class SearchViewModel: ObservableObject {
 
     @MainActor
     func onSportFilterChange() {
+        selectedResultType = nil
         // Re-search with new sport filter if we have results
         if results != nil {
             Task { await search() }
@@ -219,14 +258,38 @@ final class SearchViewModel: ObservableObject {
     }
 
     @MainActor
+    func setTypeaheadAndCompletionsForTesting(
+        query: String,
+        suggestions: [TypeaheadSuggestion],
+        completions: [SearchCompletion840D]
+    ) {
+        self.query = query
+        self.suggestions = suggestions
+        self.completions = completions
+    }
+
+    @MainActor
     private func fetchTypeahead(_ q: String) async {
         do {
-            let response = try await APIClient.shared.fetchTypeahead(query: q)
+            let response = try await typeaheadFetch(q)
             guard !Task.isCancelled else { return }
             suggestions = response.suggestions
             didYouMean = response.didYouMean
         } catch {
             logger.error("Typeahead failed: \(error)")
+        }
+    }
+
+    @MainActor
+    private func fetchCompletions(_ q: String, generation: Int) async {
+        do {
+            let response = try await completionsFetch(q)
+            guard !Task.isCancelled, generation == completionsGeneration else { return }
+            completions = response.completions
+        } catch {
+            guard !Task.isCancelled, generation == completionsGeneration else { return }
+            completions = []
+            logger.error("Search completions failed: \(error)")
         }
     }
 }

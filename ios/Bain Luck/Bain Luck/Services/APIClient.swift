@@ -1298,6 +1298,11 @@ actor APIClient {
         return try await fetch("/api/events/typeahead", query: ["q": query])
     }
 
+    /// Fetches lightweight catalog title completions while typing from two characters (`840: D`).
+    func fetchSearchCompletions(query: String) async throws -> SearchCompletionsResponse840D {
+        return try await fetch("/api/events/search/completions", query: ["q": query])
+    }
+
     /// Fetches cached trending search suggestions for the search UI.
     func fetchTrendingSearches() async throws -> TrendingSearchesResponse {
         return try await fetch("/api/events/search/trending", cacheTTL: 300)

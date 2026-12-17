@@ -547,6 +547,24 @@ nonisolated struct TypeaheadResponse: Decodable, Sendable {
     let didYouMean: String?
 }
 
+/// Lightweight catalog title completion returned by `GET /api/events/search/completions` (`840: D`).
+nonisolated struct SearchCompletion840D: Decodable, Identifiable, Equatable, Sendable {
+    let text: String
+    let type: String
+    let sportKey: String?
+    let teamSlug: String?
+    let eventId: Int?
+    let marketId: Int?
+
+    var id: String { "\(type)-\(text)-\(teamSlug ?? "")-\(eventId ?? 0)-\(marketId ?? 0)" }
+}
+
+/// Response from `GET /api/events/search/completions` (`840: D`).
+nonisolated struct SearchCompletionsResponse840D: Decodable, Equatable, Sendable {
+    let query: String
+    let completions: [SearchCompletion840D]
+}
+
 /// Trending search queries for search discovery.
 nonisolated struct TrendingSearchesResponse: Decodable, Sendable {
     let trending: [TrendingQuery]
