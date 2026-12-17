@@ -280,11 +280,71 @@ def test_field_by_field_differences_and_r22_r23_gates():
             claim_a="Norr Harbor hosts the 2024 final",
             claim_b="Kestrel Field hosts the 2024 final",
             evidence="Midnight UTC rollover differs by one calendar day.",
-            deadline_a="2024-08-31",
-            deadline_b="2024-09-01",
+            deadline_a="2024-08-31T23:59:00+00:00",
+            deadline_b="2024-09-01T04:59:00+00:00",
+        ),
+        PairingContext(
+            claim_a="Norr Harbor opens at dawn",
+            claim_b="Kestrel Field opens by noon",
+            evidence="Exact ISO cutoff delta is under 24 hours.",
+            deadline_a="2024-08-31T20:00:00+00:00",
+            deadline_b="2024-09-01T18:00:00+00:00",
+        ),
+        PairingContext(
+            claim_a="Norr opening weekend of 2025",
+            claim_b="Kestrel closing weekend of 2025",
+            evidence="Opening weekend vs closing weekend window.",
+            deadline_a="2025-05-05",
+            deadline_b="2025-09-02",
+        ),
+        PairingContext(
+            claim_a="Norr receives a nomination at 2025 Harbor Awards",
+            claim_b="Kestrel wins at 2025 Harbor Awards",
+            evidence="Nominations close earlier than award night.",
+            deadline_a="2025-01-15",
+            deadline_b="2025-03-02",
         ),
     ):
         assert pairing_field_differences(clear_ctx) == [], clear_ctx
+
+    over_24h_ctx = PairingContext(
+        claim_a="Norr opens",
+        claim_b="Kestrel opens",
+        evidence="ISO timestamps 30 hours apart still differ.",
+        deadline_a="2024-08-31T10:00:00+00:00",
+        deadline_b="2024-09-01T16:00:00+00:00",
+    )
+    assert "R01:pair_deadline_difference_hidden" in pairing_field_differences(over_24h_ctx)
+
+    from app.utils.guess_daily_writer import validate_written_card
+    from datetime import datetime, timezone
+    from tests.test_guess_daily_writer_14482 import _detail_for
+
+    now_r01 = datetime(2025, 6, 1, 12, 0, tzinfo=timezone.utc)
+    det_eoy = _detail_for(
+        992001,
+        [("Yes", 0.42), ("No", 0.58)],
+        stamp="2025-06-01T11:00:00+00:00",
+        name="Northbay Tunnel opens before 2026",
+        resolution_date="2025-12-31T23:59:00+00:00",
+    )
+    assert validate_written_card(
+        {
+            "kind": "side",
+            "topic": "Odd stuff",
+            "emoji": "🚇",
+            "extras": ["🛤️", "⏳"],
+            "prompt": "Northbay Tunnel opens before 2026",
+            "short": "Northbay Tunnel opens in 2025",
+            "context": "End-of-year municipal schedule runs through December 31.",
+            "source": {"market_id": 992001, "outcome_name": "Yes"},
+        },
+        expected_step="easy",
+        market_details={992001: det_eoy},
+        reference_time=now_r01,
+        day_seed="2025-06-02",
+        played_fps=set(),
+    )
 
     still_hidden = PairingContext(
         claim_a="Tovi passes in 2024",
