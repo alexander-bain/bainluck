@@ -42,12 +42,10 @@ export function resolveFuturesLoadError(
     failure.retryable &&
     /\b(not found|no longer listed|does not exist|was removed)\b/i.test(failure.message);
   const status = marketError?.status;
-  const isServerOrGoneDetail =
-    status === 410 ||
-    (typeof status === "number" && status >= 500);
+  const hasHttpStatus = typeof status === "number";
   const isOpaqueTechnicalDetail =
-    /\S{40,}/.test(failure.message) ||
-    /\b(traceback|exception|sql|postgres|stack|errno|internal server|bad gateway|proxy)\b/i.test(
+    /\S{24,}/.test(failure.message) ||
+    /\b(?:typeerror|fixtureerror|referenceerror|rangeerror|syntaxerror|cannot read|traceback|exception|sql|postgres|stack|errno|internal server|bad gateway|proxy)\b/i.test(
       failure.message,
     );
   const fallbackMessage =
@@ -57,12 +55,14 @@ export function resolveFuturesLoadError(
         ? DEFAULT_EMPTY_MESSAGE
         : status === 429
           ? "We are being rate limited right now. Wait a moment and try again."
-          : "The server had a problem. Try again in a moment.";
+          : hasHttpStatus
+            ? "The server had a problem. Try again in a moment."
+            : "We could not load this market right now. Check your connection and try again.";
 
   return {
     title: failure.title,
     message:
-      isDuplicate || claimsAbsenceOnRetryable || isServerOrGoneDetail || isOpaqueTechnicalDetail
+      isDuplicate || claimsAbsenceOnRetryable || hasHttpStatus || isOpaqueTechnicalDetail
         ? fallbackMessage
         : failure.message,
     retryable: failure.retryable,
