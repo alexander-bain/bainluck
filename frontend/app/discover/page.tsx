@@ -1556,18 +1556,24 @@ export default function DiscoverPage() {
     // issued unpinned under the context held NOW. Only a replacement opens the
     // new edition, and today's refusal of an empty page one still holds.
     const openingRequest = editionEnabled ? issueEditionPageZero(false) : null;
-    const decided: { transition?: OwnedEditionTransition<FeedItem> } = {};
+    const decided: { transition?: OwnedEditionTransition<FeedItem>; error?: unknown; threw?: boolean } = {};
     // The pager holds while this page zero is in flight (see
     // `retryEditionPageZero`) and is released only after its outcome applied.
     if (openingRequest) holdEditionPager();
     try {
       const outcome = await runManualRefresh({
-        fetchPage: () => {
+        fetchPage: async () => {
           const { limit, offset } = initialFeedRequest();
-          return fetchFeed(
-            { limit, offset, event_pct: FEED_EVENT_PCT },
-            { sharedAnonEligible: sharedAnonEligibleRef.current, authenticated: !!user }
-          );
+          try {
+            return await fetchFeed(
+              { limit, offset, event_pct: FEED_EVENT_PCT },
+              { sharedAnonEligible: sharedAnonEligibleRef.current, authenticated: !!user }
+            );
+          } catch (err) {
+            decided.threw = true;
+            decided.error = err;
+            throw err;
+          }
         },
         decide: (payload) => {
           if (!openingRequest) {
@@ -1596,13 +1602,12 @@ export default function DiscoverPage() {
         // A refresh another page zero overtook is inert, its failure included.
         if (!openingRequest || ownsEditionRequest(openingRequest)) {
           if (outcome.showUnavailable) {
-            const nextReason: FeedFailureReason =
-              "error" in outcome && outcome.error !== undefined
-                ? reasonFromThrown(outcome.error)
-                : decided.transition?.kind === "preserve" &&
-                    (decided.transition.reason === "malformed_reply" || decided.transition.reason === "invalid_page")
-                  ? "error"
-                  : "unavailable";
+            const nextReason: FeedFailureReason = decided.threw
+              ? reasonFromThrown(decided.error)
+              : decided.transition?.kind === "preserve" &&
+                  (decided.transition.reason === "malformed_reply" || decided.transition.reason === "invalid_page")
+                ? "error"
+                : "unavailable";
             markFeedUnavailable(nextReason);
           } else {
             clearFeedUnavailable();
