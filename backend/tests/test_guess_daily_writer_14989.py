@@ -137,12 +137,16 @@ def test_leader_and_versus_context_naming_only_one_option_is_turned_away_14989()
     )
     assert r_ld == ["context_names_partial_options"]
 
-    # Call 409 v2 17: both sides get an explanation using market title/short-name/stem/other-side phrasing.
-    details[900002]["name"] = "Does Dune win the Technical Guild Award?"
-    details[900003]["name"] = "Does Severance win the Television Guild Award?"
+    # Call 409 v2 17: both sides get an explanation using market title/short-name/stem/other-side phrasing
+    # and unique rules Award phrases, while partial overlap via a 3-letter stop word still refuses.
+    details[900002]["name"] = "Does Northbay Film win the Technical Guild Trophy?"
+    details[900002]["rules"] = "Awarded by the Technical Guild Committee for Harbor Craft."
+    details[900003]["name"] = "Does Alden Station win the Television Guild Trophy?"
+    details[900003]["rules"] = "Awarded by the Television Critics Association for Drama Merit."
     for symmetric_line in (
-        "Dune holds nine technical guild nods while Television rules count seven nods.",
-        "Dune holds nine technical guild nods while the other side holds seven.",
+        "Northbay Film holds nine technical guild nods while Television rules count seven nods.",
+        "Northbay Film holds nine nods while Drama Merit criteria govern the second race.",
+        "Northbay Film holds nine technical guild nods while the other side holds seven.",
     ):
         assert validate_written_card(
             dict(versus_card, context=symmetric_line),
@@ -152,6 +156,26 @@ def test_leader_and_versus_context_naming_only_one_option_is_turned_away_14989()
             day_seed=(now.date() + timedelta(days=1)).isoformat(),
             played_fps=set(),
         ), symmetric_line
+
+    # A shared 3-letter factual stop word ("not" / "may") must NOT clear an unmentioned option.
+    r_stop_only: list[str] = []
+    assert not validate_written_card(
+        dict(
+            versus_card,
+            options=[
+                {**versus_card["options"][0], "label": "Northbay enters", "short": "Northbay enters"},
+                {**versus_card["options"][1], "label": "Alden may win", "short": "Alden may win"},
+            ],
+            context="Northbay may post updates soon.",
+        ),
+        expected_step="easy",
+        market_details={900002: {**details[900002], "name": "Does Northbay enter?"}, 900003: {**details[900003], "name": "Will Alden win?"}},
+        reference_time=now,
+        day_seed=(now.date() + timedelta(days=1)).isoformat(),
+        played_fps=set(),
+        reasons_out=r_stop_only,
+    )
+    assert r_stop_only == ["context_names_partial_options"]
 
 
 @pytest.mark.parametrize(
