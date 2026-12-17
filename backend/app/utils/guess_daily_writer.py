@@ -748,7 +748,7 @@ def is_disallowed_daily_subject(*texts: str, category: str = "") -> bool:
             if any(tok in cat_low for tok in ("nhl", "hockey", "ncaa", "college", "football", "basketball", "sports")):
                 return False
         return True
-    if cat_low and any(tok in cat_low for tok in ("election", "esport")):
+    if cat_low and any(tok in cat_low for tok in ("politic", "election", "esport")):
         return True
     if _DISALLOWED_ESPORTS_RE.search(combined) or _DISALLOWED_CONTESTANT_PLACE_RE.search(combined):
         return True
@@ -1056,7 +1056,11 @@ def _context_names_partial_options(
         if matched_options == 1 and kind == "versus" and len(options) == 2:
             matched_idx = matched_indices[0]
             unmatched_idx = 1 - matched_idx
-            unmatched_market_tokens = _opt_market_domain_tokens(unmatched_idx) - matched_unique_proper_tokens
+            unmatched_market_tokens = (
+                _opt_market_domain_tokens(unmatched_idx)
+                - _opt_market_domain_tokens(matched_idx)
+                - matched_unique_proper_tokens
+            )
             _sym_clause_pat = re.compile(
                 r"\b(?:the\s+other(?:\s+side)?|the\s+latter|respectively|both\s+sides|either\s+side|"
                 r"each\s+option|either\s+one|(?:in\s+)?either\s+(?:side|one|option|way|market|candidate|contestant|race|contest|case))\b",
@@ -2919,44 +2923,6 @@ def _token_in_corpus(tok: str, corpus_tokens: set[str], entity_tokens: set[str])
 _SI_MIXED_CASE_UNITS: frozenset[str] = frozenset({"kwh", "mwh", "gwh", "twh", "ph", "ml", "dl", "cl"})
 
 
-_NUMBER_DEPENDENT_UNIT_TOKENS: frozenset[str] = frozenset(
-    {
-        "point",
-        "points",
-        "pts",
-        "vote",
-        "votes",
-        "seat",
-        "seats",
-        "delegate",
-        "delegates",
-        "share",
-        "shares",
-        "goal",
-        "goals",
-        "touchdown",
-        "touchdowns",
-        "inning",
-        "innings",
-        "episode",
-        "episodes",
-        "chapter",
-        "chapters",
-        "week",
-        "weeks",
-        "hour",
-        "hours",
-        "minute",
-        "minutes",
-        "seconds",
-        "decade",
-        "decades",
-        "century",
-        "centuries",
-    }
-)
-
-
 def _clause_grounding_gaps(
     clause: str,
     *,
@@ -3072,17 +3038,9 @@ def _clause_grounding_gaps(
         if re.search(sym_pat, src) and not _token_in_corpus(required_tok, corpus_tokens, entity_tokens):
             _add_gap(label)
 
-    clause_has_quantity = bool(
-        _STANDALONE_NUMBER_RE.search(src)
-        or _ONE_WITH_UNIT_RE.search(src)
-        or _QUANTIFIER_WITH_PERIOD_UNIT_RE.search(src)
-        or any(w in _MULTIPLIER_OR_SCALE_NUMBER_WORDS or w in _NUMBER_WORD_TO_DIGIT for w in lower_words)
-        or re.search(r"[%$€£°]", src)
-    )
     for w in lower_words:
-        if w in _CLAIM_UNIT_TOKENS and (clause_has_quantity or w not in _NUMBER_DEPENDENT_UNIT_TOKENS):
-            if not _token_in_corpus(w, corpus_tokens, entity_tokens):
-                _add_gap(w)
+        if w in _CLAIM_UNIT_TOKENS and not _token_in_corpus(w, corpus_tokens, entity_tokens):
+            _add_gap(w)
     for m in _QUANTIFIER_WITH_PERIOD_UNIT_RE.finditer(src):
         unit_w = m.group(1).casefold()
         if not _token_in_corpus(unit_w, corpus_tokens, entity_tokens):

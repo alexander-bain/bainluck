@@ -97,21 +97,13 @@ def _versus_card(
     }
 
 
-def test_v2_1_broad_politics_category_allows_non_election_acts():
-    assert not is_disallowed_daily_subject(
+def test_v2_1_politics_category_keeps_849a_block_on_ungraded_markets():
+    assert is_disallowed_daily_subject(
         "Federal Reserve cuts its target rate by 25 bps before July",
         category="Politics",
     )
-    assert not is_disallowed_daily_subject(
-        "Orion Rail opens high-speed corridor between Harbor City and Northbay",
-        category="politics",
-    )
     assert is_disallowed_daily_subject(
         "Who wins the 2028 presidential election?",
-        category="Politics",
-    )
-    assert is_disallowed_daily_subject(
-        "Will a challenger defeat the Prime Minister this fall?",
         category="Politics",
     )
     assert is_disallowed_daily_subject(
@@ -255,36 +247,27 @@ def test_v2_13_generalizes_accents_spans_units_acronyms_and_modal_verbs():
         played_fps=set(),
     )
 
-    # Unquantified count noun ("leaves that seat open") passes while quantified ("3 seats") fails.
-    assert validate_written_card(
-        _four_card(
-            mid_base + 3,
-            prompt="Cinder Board keeps the Harbor chair open",
-            short="Cinder Board keeps chair open",
-            context="An interim role alone leaves that seat open.",
-        ),
-        expected_step="medium",
-        market_details=details,
-        reference_time=now,
-        day_seed=day_seed,
-        played_fps=set(),
-    )
-    bad_quant_reasons: list[str] = []
-    assert not validate_written_card(
-        _four_card(
-            mid_base + 3,
-            prompt="Cinder Board keeps the Harbor chair open",
-            short="Cinder Board keeps chair open",
-            context="A vote with 3 seats open clears this.",
-        ),
-        expected_step="medium",
-        market_details=details,
-        reference_time=now,
-        day_seed=day_seed,
-        played_fps=set(),
-        reasons_out=bad_quant_reasons,
-    )
-    assert bad_quant_reasons == ["context_ungrounded_fact"]
+    # Unsupplied unit word ("decades", "touchdowns", "seat") without a number stays blocked.
+    for bad_unit_ctx in (
+        "An interim role alone leaves that seat open.",
+        "This record stood for decades before this fall.",
+    ):
+        bad_unit_reasons: list[str] = []
+        assert not validate_written_card(
+            _four_card(
+                mid_base + 3,
+                prompt="Cinder Board keeps the Harbor chair open",
+                short="Cinder Board keeps chair open",
+                context=bad_unit_ctx,
+            ),
+            expected_step="medium",
+            market_details=details,
+            reference_time=now,
+            day_seed=day_seed,
+            played_fps=set(),
+            reasons_out=bad_unit_reasons,
+        )
+        assert bad_unit_reasons == ["context_ungrounded_fact"]
 
     # Boundary ordinal hypothetical ("4th would miss") passes on a top 3 market.
     assert validate_written_card(
@@ -379,6 +362,24 @@ def test_v2_17_partial_options_allows_paraphrased_second_side_and_blocks_lopside
         card,
         "A signed acquisition agreement requires formal terms. Paying commuter riders settle the cargo test exemption.",
         market_details=details,
+    )
+    # Regression guard: shared office/domain term in BOTH markets must not waive "The latter ..." check.
+    shared_details = {
+        mid_a: _detail(
+            mid_a,
+            "Does Beacon Studio win Harbor Council approval?",
+            rules="Reviewed by the Harbor Oversight Panel for acquisition approval.",
+        ),
+        mid_b: _detail(
+            mid_b,
+            "Does Vega Relay win commuter route approval?",
+            rules="Reviewed by the Harbor Oversight Panel for commuter route approval.",
+        ),
+    }
+    assert _context_names_partial_options(
+        card,
+        "Beacon Studio awaits acquisition approval. The latter awaits the Oversight Panel.",
+        market_details=shared_details,
     )
     assert _context_names_partial_options(
         card,
