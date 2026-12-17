@@ -1061,8 +1061,30 @@ export default function EventPage({ params }: EventPageProps) {
     const ts = (item as { timestamp?: unknown }).timestamp;
     return typeof ts === "string" && ts.trim().length > 0 && !Number.isNaN(Date.parse(ts));
   };
-  const hasInvalidHistoryItem = (arr: unknown): boolean =>
-    Array.isArray(arr) && arr.some((item) => !hasValidPointTimestamp(item));
+  const hasValidProbabilityRange = (value: unknown): boolean =>
+    typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
+  const hasValidProbabilityPoint = (item: unknown, mode: "score" | "series" | "aggregate"): boolean => {
+    if (!hasValidPointTimestamp(item)) return false;
+    if (mode === "score") return true;
+    const point = item as Record<string, unknown>;
+    if (mode === "aggregate") {
+      return hasValidProbabilityRange(point.home_probability);
+    }
+    const probKeys = ["home_probability", "away_probability", "draw_probability"] as const;
+    let hasProbField = false;
+    for (const key of probKeys) {
+      if (key in point) {
+        hasProbField = true;
+        const val = point[key];
+        if (val !== null && val !== undefined && !hasValidProbabilityRange(val)) {
+          return false;
+        }
+      }
+    }
+    return hasProbField;
+  };
+  const hasInvalidHistoryItem = (arr: unknown, mode: "score" | "series" | "aggregate" = "series"): boolean =>
+    Array.isArray(arr) && arr.some((item) => !hasValidProbabilityPoint(item, mode));
   const hasNonArrayWhenPresent = (arr: unknown): boolean =>
     arr !== undefined && arr !== null && !Array.isArray(arr);
   const hasInvalidHistorySeriesMap = (seriesMap: unknown): boolean =>
@@ -1070,7 +1092,7 @@ export default function EventPage({ params }: EventPageProps) {
     typeof seriesMap === "object" &&
     !Array.isArray(seriesMap) &&
     Object.values(seriesMap).some(
-      (points) => !Array.isArray(points) || hasInvalidHistoryItem(points),
+      (points) => !Array.isArray(points) || hasInvalidHistoryItem(points, "series"),
     );
   const isMalformedHistoryPayload = (raw: unknown): boolean => {
     if (raw === null) return true;
@@ -1105,11 +1127,11 @@ export default function EventPage({ params }: EventPageProps) {
       hasNonArrayWhenPresent(candidate.aggregate_line) ||
       bookmakerNonMap ||
       winProbNonCollection ||
-      hasInvalidHistoryItem(candidate.history) ||
-      hasInvalidHistoryItem(candidate.score_history) ||
-      hasInvalidHistoryItem(candidate.espn_history) ||
-      hasInvalidHistoryItem(candidate.win_prob_history) ||
-      hasInvalidHistoryItem(candidate.aggregate_line) ||
+      hasInvalidHistoryItem(candidate.history, "series") ||
+      hasInvalidHistoryItem(candidate.score_history, "score") ||
+      hasInvalidHistoryItem(candidate.espn_history, "series") ||
+      hasInvalidHistoryItem(candidate.win_prob_history, "series") ||
+      hasInvalidHistoryItem(candidate.aggregate_line, "aggregate") ||
       hasInvalidHistorySeriesMap(candidate.win_prob_history) ||
       hasInvalidHistorySeriesMap(candidate.bookmaker_history)
     );

@@ -403,4 +403,95 @@ describe("Game page (/events/[id]) — failed vs truly empty states", () => {
       await act(async () => errRoot.unmount());
     }
   });
+
+  it("populated chart rejects out-of-range aggregate_line/history probabilities and probability-less points", async () => {
+    mockEvent.mockResolvedValue(EVENT);
+    const validHistory = {
+      history: [{ timestamp: "2025-11-15T00:00:00+00:00", home_probability: 0.55 }],
+      espn_history: [],
+      win_prob_history: { test: [{ timestamp: "2025-11-15T00:00:00+00:00", home_probability: 0.55 }] },
+      aggregate_line: [{ timestamp: "2025-11-15T00:00:00+00:00", home_probability: 0.55 }],
+      bookmaker_history: {},
+    };
+    const outOfRangeAgg = {
+      ...validHistory,
+      aggregate_line: [{ timestamp: "2025-11-15T00:00:00+00:00", home_probability: 1.3 }],
+    };
+    const negHistoryProb = {
+      ...validHistory,
+      history: [{ timestamp: "2025-11-15T00:00:00+00:00", home_probability: -0.3 }],
+    };
+    const missingProbFields = {
+      ...validHistory,
+      aggregate_line: [{ timestamp: "2025-11-15T00:00:00+00:00" }],
+      history: [{ timestamp: "2025-11-15T00:00:00+00:00" }],
+    };
+
+    mockHistory
+      .mockResolvedValueOnce(validHistory)
+      .mockResolvedValueOnce(outOfRangeAgg)
+      .mockResolvedValueOnce(negHistoryProb)
+      .mockResolvedValueOnce(missingProbFields)
+      .mockResolvedValueOnce(validHistory);
+
+    const { useSWRConfig } = await import("swr");
+    let scopedMutate: ((key: [string, number, boolean]) => Promise<unknown>) | null = null;
+    function CaptureMutate() {
+      const { mutate } = useSWRConfig();
+      scopedMutate = (k: [string, number, boolean]) => mutate(k);
+      return null;
+    }
+
+    const host = document.createElement("div");
+    const root: Root = createRoot(host);
+    await act(async () => {
+      root.render(
+        <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0, shouldRetryOnError: false }}>
+          <CaptureMutate />
+          <EventDetailPage params={{ id: "90421" }} />
+        </SWRConfig>,
+      );
+    });
+    await until(() => findAll(host as unknown as FakeEl, (el) => el["data-testid"] === "odds-chart").length > 0, "initial populated chart for prob bounds");
+
+    const h = host as unknown as FakeEl;
+    for (const label of ["aggregate_line 1.3", "history -0.3", "missing probability fields"]) {
+      await act(async () => {
+        try {
+          await scopedMutate?.(["history", 90421, false]);
+        } catch {
+          // expected 502 validation error
+        }
+      });
+      await until(
+        () => findAll(h, (el) => el["data-testid"] === "odds-chart").length === 1,
+        `chart preserved after ${label}`,
+      );
+      expect(findAll(h, (el) => el["data-testid"] === "event-history-error")).toHaveLength(0);
+    }
+
+    await act(async () => {
+      await scopedMutate?.(["history", 90421, false]);
+    });
+    expect(findAll(h, (el) => el["data-testid"] === "odds-chart")).toHaveLength(1);
+    await act(async () => root.unmount());
+
+    for (const badInit of [outOfRangeAgg, negHistoryProb, missingProbFields]) {
+      mockHistory.mockResolvedValueOnce(badInit);
+      const errHost = document.createElement("div");
+      const errRoot: Root = createRoot(errHost);
+      await act(async () => {
+        errRoot.render(
+          <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0, shouldRetryOnError: false }}>
+            <EventDetailPage params={{ id: "90421" }} />
+          </SWRConfig>,
+        );
+      });
+      await until(
+        () => findAll(errHost as unknown as FakeEl, (el) => el["data-testid"] === "event-history-error").length > 0,
+        "initial load invalid probability shows Retry",
+      );
+      await act(async () => errRoot.unmount());
+    }
+  });
 });
