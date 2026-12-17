@@ -21540,6 +21540,8 @@ async def list_events(
     """
     import asyncio
     from app.utils.events_list_cache import (
+        EventsListBuildAbandoned,
+        FOLLOWER_WAIT_TIMEOUT_S,
         _unwrap_param_default,
         events_list_response_key,
         is_cacheable_db,
@@ -21548,7 +21550,7 @@ async def list_events(
         should_force_refresh,
         ttl_policy_for_events,
     )
-    from app.utils.request_cache import begin_build, finish_build
+    from app.utils.request_cache import begin_build, capture_soft_read_failures, finish_build
 
     sport = _unwrap_param_default(sport)
     status = _unwrap_param_default(status)
@@ -21965,13 +21967,14 @@ async def list_events(
         # of which 3 were askable. Every row carrying a score and every fixture
         # still ahead of its kickoff is refused before a statement is issued, so
         # the ordinary page pays nothing at all.
-        await attach_venue_settlement(db, events, formatted, now)
+        with capture_soft_read_failures() as _soft_read_failures:
+            await attach_venue_settlement(db, events, formatted, now)
 
-        await attach_settled_prematch_odds(
-            db, events, formatted, folded_map,
-            absorbed_ids=_prematch_absorbed_ids,
-            timeout_ms=card_projection_read_timeout_ms(None), surface="events list",
-        )
+            await attach_settled_prematch_odds(
+                db, events, formatted, folded_map,
+                absorbed_ids=_prematch_absorbed_ids,
+                timeout_ms=card_projection_read_timeout_ms(None), surface="events list",
+            )
 
         # #11296: a final row's pregame projected score and its score's period, the
         # same object search and the event page serve. `/sports/{key}` reads this
@@ -22013,7 +22016,7 @@ async def list_events(
                 and ans.get(_PREGAME_UNAVAILABLE_KEY) == _PREGAME_REASON_READ_FAILED
                 for ans in (_projections or {}).values()
             )
-            if batch_complete and projections_ok:
+            if batch_complete and projections_ok and not _soft_read_failures:
                 key = cache_key or events_list_response_key(
                     sport=sport,
                     status=status,
@@ -22057,25 +22060,41 @@ async def list_events(
             ),
         )
 
-    cached = await read_cached_entry(resp_key, on_stale=_schedule_refresh)
-    if cached is not None:
-        return cached
+    for _sf_attempt in range(2):
+        cached = await read_cached_entry(resp_key, on_stale=_schedule_refresh)
+        if cached is not None:
+            return cached
 
-    sf_key = f"sf:{resp_key}"
-    is_leader, fut = begin_build(sf_key)
-    if is_leader:
+        sf_key = f"sf:{resp_key}"
+        is_leader, fut = begin_build(sf_key)
+        if is_leader:
+            try:
+                built = await _compute_payload(publish_cache=True)
+                finish_build(sf_key, fut, result=built)
+                return built
+            except Exception as exc:
+                finish_build(sf_key, fut, exc=exc)
+                if fut.done() and not fut.cancelled():
+                    fut.exception()
+                raise
+            except BaseException:
+                finish_build(sf_key, fut, exc=EventsListBuildAbandoned())
+                if fut.done() and not fut.cancelled():
+                    fut.exception()
+                raise
+
         try:
-            built = await _compute_payload(publish_cache=True)
-            finish_build(sf_key, fut, result=built)
-            return built
-        except BaseException as exc:
-            finish_build(sf_key, fut, exc=exc)
+            return await asyncio.wait_for(
+                asyncio.shield(fut), timeout=FOLLOWER_WAIT_TIMEOUT_S
+            )
+        except asyncio.CancelledError:
             raise
+        except EventsListBuildAbandoned:
+            continue
+        except Exception:
+            break
 
-    try:
-        return await asyncio.wait_for(asyncio.shield(fut), timeout=15.0)
-    except Exception:
-        return await _compute_payload(publish_cache=True)
+    return await _compute_payload(publish_cache=True)
 
 @router.get("/live")
 async def list_live_events(db: AsyncSession = Depends(get_db)):

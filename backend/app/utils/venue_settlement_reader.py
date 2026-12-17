@@ -75,6 +75,7 @@ from app.models.models import FuturesMarket, FuturesOutcome
 from app.utils.event_completion import started_without_result
 from app.utils.kalshi_resolution_window import VENUE_VOIDED_METADATA_KEY
 from app.utils.lifecycle import served_event_status
+from app.utils.request_cache import mark_soft_read_failure
 from app.utils.resolution_authority import AUTHORITATIVE_SOURCES
 from app.utils.venue_settlement import (
     VENUE_CLOSED_NO_WINNER_KEY,
@@ -164,6 +165,7 @@ async def venue_settlements_for_events(db, events: Sequence) -> dict[int, dict]:
         # A refusal, not a default — see the docstring. Logged, because a rail
         # that silently stops carrying the sentence is indistinguishable from a
         # slate nobody graded.
+        mark_soft_read_failure("venue_settlement")
         logger.exception(
             "venue settlement read failed for %d event(s); the rails keep "
             "whatever their cards said before",
@@ -291,6 +293,7 @@ async def venue_voided_event_ids(db, event_ids: Iterable[int]) -> set[int]:
             )
         ).all()
     except Exception:
+        mark_soft_read_failure("venue_void")
         logger.exception(
             "venue void read failed for %d event(s); no card is told its venue "
             "closed it",

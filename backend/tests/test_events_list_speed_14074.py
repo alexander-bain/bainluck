@@ -53,7 +53,27 @@ class _FakeRedis:
 
 
 def test_events_list_response_key_normalizes_all_params() -> None:
-    k1 = events_list_cache.events_list_response_key(
+    k_none = events_list_cache.events_list_response_key(
+        sport="basketball_nba",
+        status=None,
+        days=14,
+        past_days=3,
+        limit=50,
+        offset=0,
+        league_page=True,
+    )
+    k_empty = events_list_cache.events_list_response_key(
+        sport="basketball_nba",
+        status="",
+        days=14,
+        past_days=3,
+        limit=50,
+        offset=0,
+        league_page=True,
+    )
+    assert k_none == k_empty == "events:list:v1:basketball_nba::14:3:50:0:1"
+
+    k_space_sport = events_list_cache.events_list_response_key(
         sport=" basketball_nba ",
         status=None,
         days=14,
@@ -62,7 +82,7 @@ def test_events_list_response_key_normalizes_all_params() -> None:
         offset=0,
         league_page=True,
     )
-    k2 = events_list_cache.events_list_response_key(
+    k_space_status = events_list_cache.events_list_response_key(
         sport="basketball_nba",
         status=" ",
         days=14,
@@ -71,7 +91,8 @@ def test_events_list_response_key_normalizes_all_params() -> None:
         offset=0,
         league_page=True,
     )
-    assert k1 == k2 == "events:list:v1:basketball_nba::14:3:50:0:1"
+    assert k_space_sport != k_none
+    assert k_space_status != k_none
 
     k_diff_league = events_list_cache.events_list_response_key(
         sport="basketball_nba",
@@ -100,7 +121,7 @@ def test_events_list_response_key_normalizes_all_params() -> None:
         offset=50,
         league_page=True,
     )
-    assert len({k1, k_diff_league, k_diff_status, k_diff_offset}) == 4
+    assert len({k_none, k_diff_league, k_diff_status, k_diff_offset}) == 4
 
 
 def test_ttl_policy_for_events_live_and_imminent_vs_idle() -> None:
@@ -540,3 +561,294 @@ async def test_build_events_list_payload_completeness_gate_skips_incomplete_read
     assert payload["count"] == 1
     assert set(payload.keys()) == {"events", "count"}
     assert cache_key in events_list_cache._EVENTS_LIST_L1
+
+
+@pytest.mark.asyncio
+async def test_list_events_stray_whitespace_does_not_poison_real_league_key(monkeypatch) -> None:
+    monkeypatch.setattr(events_list_cache, "events_list_cache_shared_enabled", lambda: False)
+    monkeypatch.setenv(events_list_cache.EVENTS_LIST_CACHE_ENV, "1")
+
+    sport = Sport(id=1, key="basketball_nba", name="NBA", group="Basketball", active=True)
+    ev = Event(
+        id=9002,
+        external_id="evt-14074-space",
+        sport_id=sport.id,
+        sport=sport,
+        home_team_name="Oak City",
+        away_team_name="Pine Bay",
+        commence_time=datetime.now(timezone.utc) + timedelta(hours=2),
+        status="scheduled",
+        win_probability_sources={"espn": {"home_win_probability": 0.58}},
+    )
+
+    class _SpaceAwareSession(AsyncSession):
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def get_bind(self, mapper=None, clause=None, bind=None, **kw):
+            return SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+
+        async def execute(self, *_args, **_kwargs):
+            self.calls += 1
+            rows = [] if self.calls == 1 else [ev]
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: rows))
+
+    async def _fake_unified(_db, rows, *_args, **_kwargs):
+        return SimpleNamespace(
+            events=list(rows),
+            by_id={},
+            folded_card_map={},
+            fold_result=SimpleNamespace(dropped_ids=(), folded_count=0, merged_sources=()),
+            complete=True,
+            odds_complete=True,
+        )
+
+    monkeypatch.setattr("app.utils.unified_game_read.load_unified_game_reads", _fake_unified)
+    monkeypatch.setattr(events_route, "read_pregame_projections", AsyncMock(return_value={}))
+    monkeypatch.setattr(events_route, "attach_venue_settlement", AsyncMock())
+    monkeypatch.setattr(events_route, "attach_settled_prematch_odds", AsyncMock())
+    monkeypatch.setattr(events_route, "_load_gei_percentiles", AsyncMock(return_value={}))
+    monkeypatch.setattr(events_route, "_build_team_lookup", AsyncMock(return_value={}))
+
+    db = _SpaceAwareSession()
+    empty_res = await events_route.list_events(sport=" basketball_nba", db=db)
+    assert empty_res["count"] == 0
+
+    real_res = await events_route.list_events(sport="basketball_nba", db=db)
+    assert real_res["count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_list_events_league_page_preserves_master_50_row_cap(monkeypatch) -> None:
+    monkeypatch.setattr(events_list_cache, "events_list_cache_shared_enabled", lambda: False)
+    monkeypatch.setenv(events_list_cache.EVENTS_LIST_CACHE_ENV, "1")
+
+    sport = Sport(id=1, key="basketball_nba", name="NBA", group="Basketball", active=True)
+    events_batch = [
+        Event(
+            id=9100 + i,
+            external_id=f"evt-14074-limit-{i}",
+            sport_id=sport.id,
+            sport=sport,
+            home_team_name=f"Home {i}",
+            away_team_name=f"Away {i}",
+            commence_time=datetime.now(timezone.utc) + timedelta(hours=3 + i),
+            status="scheduled",
+            win_probability_sources={"espn": {"home_win_probability": 0.52}},
+        )
+        for i in range(60)
+    ]
+
+    class _FakeSession(AsyncSession):
+        def __init__(self) -> None:
+            pass
+
+        def get_bind(self, mapper=None, clause=None, bind=None, **kw):
+            return SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+
+        async def execute(self, query, *_args, **_kwargs):
+            # Honor SQL LIMIT just like Postgres does on master's `limit = min(limit, 50)`.
+            limit_clause = getattr(query, "_limit_clause", None)
+            sql_limit = getattr(limit_clause, "value", None)
+            sliced = events_batch[: int(sql_limit)] if isinstance(sql_limit, int) else events_batch
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: list(sliced)))
+
+    async def _fake_unified(_db, rows, *_args, **_kwargs):
+        return SimpleNamespace(
+            events=list(rows),
+            by_id={},
+            folded_card_map={},
+            fold_result=SimpleNamespace(dropped_ids=(), folded_count=0, merged_sources=()),
+            complete=True,
+            odds_complete=True,
+        )
+
+    monkeypatch.setattr("app.utils.unified_game_read.load_unified_game_reads", _fake_unified)
+    monkeypatch.setattr(events_route, "read_pregame_projections", AsyncMock(return_value={}))
+    monkeypatch.setattr(events_route, "attach_venue_settlement", AsyncMock())
+    monkeypatch.setattr(events_route, "attach_settled_prematch_odds", AsyncMock())
+    monkeypatch.setattr(events_route, "_load_gei_percentiles", AsyncMock(return_value={}))
+    monkeypatch.setattr(events_route, "_build_team_lookup", AsyncMock(return_value={}))
+
+    res = await events_route.list_events(
+        sport="basketball_nba",
+        days=14,
+        past_days=3,
+        limit=200,
+        offset=0,
+        db=_FakeSession(),
+        league_page=True,
+    )
+    assert res["count"] == 50
+    assert len(res["events"]) == 50
+    assert res["next_offset"] == 50
+
+
+@pytest.mark.asyncio
+async def test_list_events_soft_read_failures_skip_publish(monkeypatch) -> None:
+    monkeypatch.setattr(events_list_cache, "events_list_cache_shared_enabled", lambda: False)
+    monkeypatch.setenv(events_list_cache.EVENTS_LIST_CACHE_ENV, "1")
+
+    sport = Sport(id=1, key="tennis_atp", name="ATP", group="Tennis", active=True)
+    # Completed fixture >4h ago with no score -> asks venue settlement AND asks settled prematch odds.
+    ev = Event(
+        id=9201,
+        external_id="evt-14074-soft-fail",
+        sport_id=sport.id,
+        sport=sport,
+        home_team_name="Devon Cole",
+        away_team_name="Soren Reid",
+        commence_time=datetime.now(timezone.utc) - timedelta(hours=5),
+        status="scheduled",
+        opening_home_probability=0.55,
+        opening_away_probability=0.45,
+        win_probability_sources={"betting": {"home_win_probability": 0.55}},
+    )
+
+    class _SoftFailSession(AsyncSession):
+        def __init__(self, *, fail_mode: str) -> None:
+            self.fail_mode = fail_mode
+
+        def get_bind(self, mapper=None, clause=None, bind=None, **kw):
+            return SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+
+        async def begin_nested(self):
+            return SimpleNamespace(
+                commit=AsyncMock(),
+                rollback=AsyncMock(),
+            )
+
+        async def execute(self, stmt, *_args, **_kwargs):
+            stmt_text = str(stmt)
+            if "SET LOCAL statement_timeout" in stmt_text:
+                return SimpleNamespace()
+            if "futures_outcomes" in stmt_text and self.fail_mode == "venue":
+                raise RuntimeError("venue settlement db hiccup")
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [ev]))
+
+    async def _fake_unified(_db, rows, *_args, **_kwargs):
+        return SimpleNamespace(
+            events=list(rows),
+            by_id={},
+            folded_card_map={},
+            fold_result=SimpleNamespace(dropped_ids=(), folded_count=0, merged_sources=()),
+            complete=True,
+            odds_complete=True,
+        )
+
+    monkeypatch.setattr("app.utils.unified_game_read.load_unified_game_reads", _fake_unified)
+    monkeypatch.setattr(events_route, "read_pregame_projections", AsyncMock(return_value={}))
+    monkeypatch.setattr(events_route, "_load_gei_percentiles", AsyncMock(return_value={}))
+    monkeypatch.setattr(events_route, "_build_team_lookup", AsyncMock(return_value={}))
+
+    # 1. Venue settlement failure caught internally -> payload returns, cache stays empty.
+    res_venue = await events_route.list_events(
+        sport="tennis_atp", db=_SoftFailSession(fail_mode="venue")
+    )
+    assert res_venue["count"] == 1
+    assert events_list_cache._EVENTS_LIST_L1 == {}
+
+    # 2. Settled prematch venue read fails internally -> payload returns, cache stays empty.
+    completed_ev = Event(
+        id=9202,
+        external_id="evt-14074-soft-fail-prematch",
+        sport_id=sport.id,
+        sport=sport,
+        home_team_name="Devon Cole",
+        away_team_name="Soren Reid",
+        commence_time=datetime.now(timezone.utc) - timedelta(hours=5),
+        status="completed",
+        home_score=2,
+        away_score=0,
+        opening_home_probability=0.55,
+        opening_away_probability=0.45,
+        win_probability_sources={"espn": {"home_win_probability": 0.99}},
+    )
+
+    class _PrematchFailSession(_SoftFailSession):
+        async def execute(self, stmt, *_args, **_kwargs):
+            stmt_text = str(stmt)
+            if "SET LOCAL statement_timeout" in stmt_text:
+                return SimpleNamespace()
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [completed_ev]))
+
+    monkeypatch.setattr(events_route, "attach_venue_settlement", AsyncMock())
+    monkeypatch.setattr(
+        "app.utils.settled_prematch_batch.fetch_prematch_prior_rows",
+        AsyncMock(side_effect=RuntimeError("prematch venue query timeout")),
+    )
+    res_prematch = await events_route.list_events(
+        sport="tennis_atp", db=_PrematchFailSession(fail_mode="prematch")
+    )
+    assert res_prematch["count"] == 1
+    assert events_list_cache._EVENTS_LIST_L1 == {}
+
+
+@pytest.mark.asyncio
+async def test_list_events_cancelled_leader_does_not_fail_waiters(monkeypatch) -> None:
+    monkeypatch.setattr(events_list_cache, "events_list_cache_shared_enabled", lambda: False)
+    monkeypatch.setenv(events_list_cache.EVENTS_LIST_CACHE_ENV, "1")
+
+    sport = Sport(id=1, key="basketball_nba", name="NBA", group="Basketball", active=True)
+    ev = Event(
+        id=9301,
+        external_id="evt-14074-cancel-leader",
+        sport_id=sport.id,
+        sport=sport,
+        home_team_name="Harbor Hawks",
+        away_team_name="Valley Owls",
+        commence_time=datetime.now(timezone.utc) + timedelta(hours=4),
+        status="scheduled",
+        win_probability_sources={"espn": {"home_win_probability": 0.61}},
+    )
+
+    class _FakeSession(AsyncSession):
+        def __init__(self) -> None:
+            pass
+
+        def get_bind(self, mapper=None, clause=None, bind=None, **kw):
+            return SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+
+        async def execute(self, *_args, **_kwargs):
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [ev]))
+
+    leader_started = asyncio.Event()
+    release_leader = asyncio.Event()
+    calls = 0
+
+    async def _fake_unified(_db, rows, *_args, **_kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            leader_started.set()
+            await release_leader.wait()
+        return SimpleNamespace(
+            events=list(rows),
+            by_id={},
+            folded_card_map={},
+            fold_result=SimpleNamespace(dropped_ids=(), folded_count=0, merged_sources=()),
+            complete=True,
+            odds_complete=True,
+        )
+
+    monkeypatch.setattr("app.utils.unified_game_read.load_unified_game_reads", _fake_unified)
+    monkeypatch.setattr(events_route, "read_pregame_projections", AsyncMock(return_value={}))
+    monkeypatch.setattr(events_route, "attach_venue_settlement", AsyncMock())
+    monkeypatch.setattr(events_route, "attach_settled_prematch_odds", AsyncMock())
+    monkeypatch.setattr(events_route, "_load_gei_percentiles", AsyncMock(return_value={}))
+    monkeypatch.setattr(events_route, "_build_team_lookup", AsyncMock(return_value={}))
+
+    db = _FakeSession()
+    leader_task = asyncio.create_task(events_route.list_events(sport="basketball_nba", db=db))
+    await leader_started.wait()
+    waiter_task = asyncio.create_task(events_route.list_events(sport="basketball_nba", db=db))
+    await asyncio.sleep(0)
+
+    leader_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await leader_task
+
+    waiter_res = await waiter_task
+    assert waiter_res["count"] == 1
+    assert calls == 2
+    assert len(events_list_cache._EVENTS_LIST_L1) == 1

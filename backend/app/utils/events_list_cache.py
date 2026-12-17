@@ -50,7 +50,12 @@ LIVE_FRESH_TTL_S = 15.0
 LIVE_STALE_TTL_S = 60.0
 IDLE_FRESH_TTL_S = 30.0
 IDLE_STALE_TTL_S = 180.0
+FOLLOWER_WAIT_TIMEOUT_S = 15.0
 _IMMINENT_KICKOFF_WINDOW = timedelta(minutes=5)
+
+
+class EventsListBuildAbandoned(Exception):
+    """Raised internally to waiting callers when a singleflight leader cancels."""
 
 _REDIS_PREFIX = "bainluck:events_list:"
 _REDIS_DEADLINE_MS = 150
@@ -122,8 +127,10 @@ def events_list_response_key(
     league_page: bool,
 ) -> str:
     """Canonical cache key covering every ``GET /api/events`` query parameter."""
-    sp = (_unwrap_param_default(sport) or "").strip()
-    st = (_unwrap_param_default(status) or "").strip()
+    raw_sport = _unwrap_param_default(sport)
+    raw_status = _unwrap_param_default(status)
+    sp = str(raw_sport) if raw_sport else ""
+    st = str(raw_status) if raw_status else ""
     return (
         f"events:list:v1:{sp}:{st}:"
         f"{int(_unwrap_param_default(days))}:{int(_unwrap_param_default(past_days))}:"
