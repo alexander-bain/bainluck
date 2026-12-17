@@ -2093,6 +2093,7 @@ final class GamePageHoldsStill14341Tests: XCTestCase {
         releaseHistoryFirst: Bool,
         expectsSegmentsBeforeRefresh: Bool,
         emptyHistoryAndMarkets: Bool = false,
+        omitHasPriceHistoryWhenEmpty: Bool = false,
         failOptionalWave2: Bool = false,
         dynamicTypeSize: DynamicTypeSize = .large,
         scenario: String
@@ -2102,7 +2103,7 @@ final class GamePageHoldsStill14341Tests: XCTestCase {
 
         let fixedNow = Date(timeIntervalSince1970: 1_760_000_000)
         let boxScoreField = boxScoreJSON.map { ",\n          \"box_score_data\": \($0)" } ?? ""
-        let priceHistoryField = emptyHistoryAndMarkets ? ",\n          \"has_price_history\": true" : ""
+        let priceHistoryField = (emptyHistoryAndMarkets && !omitHasPriceHistoryWhenEmpty) ? ",\n          \"has_price_history\": true" : ""
         let event = try dec.decode(EventDetail.self, from: Data("""
         {
           "id": 9143424,
@@ -2454,6 +2455,27 @@ final class GamePageHoldsStill14341Tests: XCTestCase {
             expectsSegmentsBeforeRefresh: false,
             dynamicTypeSize: .accessibility3,
             scenario: "players-only boxScoreData at AX3"
+        )
+    }
+
+    func testLiveGamePastBudgetWithEmptyHistoryAndNilHasPriceHistoryHoldsWinProbabilityAndGameInfoStill16055() async throws {
+        let playersOnly = #"{"players": {"away": [], "home": []}}"#
+        try await verifySlowWave2HoldsGameInfoStill(
+            boxScoreJSON: playersOnly,
+            releaseHistoryFirst: true,
+            expectsSegmentsBeforeRefresh: false,
+            emptyHistoryAndMarkets: true,
+            omitHasPriceHistoryWhenEmpty: true,
+            scenario: "Checker #16055 live game past budget + empty wave-2 + omitted has_price_history (.large)"
+        )
+        try await verifySlowWave2HoldsGameInfoStill(
+            boxScoreJSON: playersOnly,
+            releaseHistoryFirst: true,
+            expectsSegmentsBeforeRefresh: false,
+            emptyHistoryAndMarkets: true,
+            omitHasPriceHistoryWhenEmpty: true,
+            dynamicTypeSize: .accessibility3,
+            scenario: "Checker #16055 live game past budget + empty wave-2 + omitted has_price_history (AX3)"
         )
     }
 }
