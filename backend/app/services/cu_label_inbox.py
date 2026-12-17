@@ -410,11 +410,15 @@ async def _hydrate_stored_grades(
     }
 
     changed = False
+    start_day = (plan or {}).get("start_day") or ""
     closed_day = (book.get("payments") or [{}])[-1].get("closed_day", "")
+    has_live_work = bool(book.get("work"))
     for row in rows:
-        if row.surface == inbox.PASS:
+        if row.surface == inbox.PASS or str(row.grade or "").strip().lower() == "skip":
             continue
         row_day = _utc_dt(row.graded_at).astimezone(inbox.PT).date().isoformat()
+        if start_day and row_day < start_day:
+            continue
         if closed_day and row_day <= closed_day:
             # Already settled through `closed_day` (`recorded_cents` carries the total).
             continue
@@ -425,6 +429,10 @@ async def _hydrate_stored_grades(
         catch: dict | None = None
 
         if row.surface in {inbox.SURFACE, inbox.PLAYED_UP, inbox.PLAYED_DOWN}:
+            if has_live_work:
+                # Live submit() already recorded this helper's inbox answers under their
+                # canonical task ids; finished assignments must not replay under fallback ids.
+                continue
             bkp = (row.slate_id, row.item_key, row.position)
             if bkp in signals_by_bkp:
                 cid, sig = signals_by_bkp[bkp]
@@ -461,6 +469,8 @@ async def _hydrate_stored_grades(
             kind = ledger.BY_KIND.get(card_kind or "") or _SURFACE_TO_LEDGER_KIND.get(row.surface)
             identity = inbox.fingerprint([row.surface, row.slate_id, row.item_key])
             decoded = decode_label_grade(row.surface, row.grade, item_kind=card_kind)
+            if decoded == "skip":
+                continue
             if decoded in {"fix", "drop"} and row.note and row.note.strip() and row.id is not None:
                 catch = dict(grade=row.id, answer=decoded)
             if card.get("check_kind") in {"planted", "known_clean"}:
