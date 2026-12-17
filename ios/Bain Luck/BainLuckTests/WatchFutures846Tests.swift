@@ -335,5 +335,106 @@ final class WatchFutures846Tests: XCTestCase {
             XCTAssertTrue(detailSetJoined.contains("Lost"), "\(spec.tag) settled detail missing Lost: \(detailSetJoined)")
         }
     }
+
+    func testLongSingleWordAndMultiWordRunnerUpsRenderCompletePercentagesWithoutMidWordCutsAt41And49mm() throws {
+        // 1. Unit contract: wholeWordFutureOutcome never slices a single long word mid-word.
+        XCTAssertNil(
+            WatchRectangularReading.wholeWordFutureOutcome("Meadowflower", percentText: "16%", limit: 13),
+            "12-letter single word must not be sliced mid-word"
+        )
+        XCTAssertEqual(
+            WatchRectangularReading.wholeWordFutureOutcome("Before November", percentText: "16%", limit: 13),
+            "Before"
+        )
+        XCTAssertEqual(
+            WatchRectangularReading.wholeWordFutureOutcome("Mountain Valley Ridge", percentText: "16%", limit: 13),
+            "Ridge"
+        )
+        XCTAssertEqual(
+            WatchRectangularReading.wholeWordFutureOutcome("Harbor", percentText: "16%", limit: 13),
+            "Harbor"
+        )
+
+        // 2. Rendered OCR across 41 mm (150x62 pt) and 49 mm (182x76 pt):
+        // Two 12-letter single-word runner-ups must fall cleanly to "Next: <first> <pct>"
+        // with the entire percentage readable and zero ellipsis.
+        let market = makeOpenMarket()
+        let twoLongSingleWords = try XCTUnwrap(WatchComplicationProjection.futureSnapshot(
+            marketID: market.id,
+            marketTitle: market.name,
+            outcomeName: "Northstars",
+            probability: 0.42,
+            observedAt: obs,
+            savedAt: now,
+            runnerUps: [
+                .init(name: "Meadowflower", percent: 16),
+                .init(name: "Harborbridge", percent: 11),
+            ]
+        ))
+
+        // Multi-word long runner-ups should keep whole words and complete percentages without ellipsis.
+        let multiWordLong = try XCTUnwrap(WatchComplicationProjection.futureSnapshot(
+            marketID: market.id,
+            marketTitle: market.name,
+            outcomeName: "Northstars",
+            probability: 0.42,
+            observedAt: obs,
+            savedAt: now,
+            runnerUps: [
+                .init(name: "Mountain Valley Ridge", percent: 24),
+                .init(name: "Coastal Harbor Point", percent: 13),
+            ]
+        ))
+
+        // Extreme single word exceeding even single-item width must omit Next: cleanly instead of clipping percentage.
+        let extremeSingleWord = try XCTUnwrap(WatchComplicationProjection.futureSnapshot(
+            marketID: market.id,
+            marketTitle: market.name,
+            outcomeName: "Northstars",
+            probability: 0.42,
+            observedAt: obs,
+            savedAt: now,
+            runnerUps: [
+                .init(name: "Supercalifragilisticexpialidocious", percent: 19),
+            ]
+        ))
+
+        for spec in [(tag: "41mm", compW: CGFloat(150), compH: CGFloat(62)),
+                     (tag: "49mm", compW: CGFloat(182), compH: CGFloat(76))] {
+            let (_, longObs) = try renderFixedView(
+                WatchSavedComplicationContent(snapshot: twoLongSingleWords, now: now),
+                width: spec.compW,
+                height: spec.compH
+            )
+            let longLines = longObs.compactMap { $0.topCandidates(1).first?.string }
+            let longJoined = longLines.joined(separator: "\n")
+            XCTAssertFalse(longLines.contains(where: { $0.contains("…") || $0.contains("...") }), "\(spec.tag) long single-word ellipsis: \(longJoined)")
+            XCTAssertTrue(longJoined.contains("Next:"), "\(spec.tag) long single-word omitted Next: \(longJoined)")
+            XCTAssertTrue(longJoined.contains("Meadowflower"), "\(spec.tag) long single-word sliced word: \(longJoined)")
+            XCTAssertTrue(longJoined.contains("16%"), "\(spec.tag) long single-word lost complete 16%: \(longJoined)")
+
+            let (_, multiObs) = try renderFixedView(
+                WatchSavedComplicationContent(snapshot: multiWordLong, now: now),
+                width: spec.compW,
+                height: spec.compH
+            )
+            let multiLines = multiObs.compactMap { $0.topCandidates(1).first?.string }
+            let multiJoined = multiLines.joined(separator: "\n")
+            XCTAssertFalse(multiLines.contains(where: { $0.contains("…") || $0.contains("...") }), "\(spec.tag) multi-word ellipsis: \(multiJoined)")
+            XCTAssertTrue(multiJoined.contains("Next:"), "\(spec.tag) multi-word omitted Next: \(multiJoined)")
+            XCTAssertTrue(multiJoined.contains("24%"), "\(spec.tag) multi-word lost complete 24%: \(multiJoined)")
+
+            let (_, extremeObs) = try renderFixedView(
+                WatchSavedComplicationContent(snapshot: extremeSingleWord, now: now),
+                width: spec.compW,
+                height: spec.compH
+            )
+            let extremeLines = extremeObs.compactMap { $0.topCandidates(1).first?.string }
+            let extremeJoined = extremeLines.joined(separator: "\n")
+            XCTAssertFalse(extremeLines.contains(where: { $0.contains("…") || $0.contains("...") }), "\(spec.tag) extreme word ellipsis: \(extremeJoined)")
+            XCTAssertFalse(extremeJoined.contains("Next:"), "\(spec.tag) extreme word rendered clipped Next: \(extremeJoined)")
+            XCTAssertTrue(extremeJoined.contains("42%"), "\(spec.tag) extreme word lost primary 42%: \(extremeJoined)")
+        }
+    }
     #endif
 }
