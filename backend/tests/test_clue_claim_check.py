@@ -267,8 +267,8 @@ def test_call409_v2_13_short_names_restated_units_and_ordinary_rewordings():
         # Restated units (bps <-> basis points, mph <-> miles per hour, 80F <-> degrees Fahrenheit, $5M <-> 5 million dollars)
         "Moves by 25 basis points after the 80 degrees Fahrenheit wind threshold at 10 mph.",
         "Needs 5 million dollars under the 100 percent window rule over a dozen months.",
-        # Ordinary rewordings (consecutive <-> straight, no replay <-> without replay, non-unit share/point/hours)
-        "A 2nd straight gain settles the rule without a replay; agencies share final hours on this point.",
+        # Ordinary rewordings (consecutive <-> straight, no replay <-> without replay)
+        "A 2nd straight gain settles the rule without a replay; agencies monitor the next bulletin.",
         # Generic non-name capitalized labels after punctuation / generic all-caps abbreviations
         "Rule note: Regular PM readings on TV use the Q1 log.",
     ):
@@ -280,11 +280,14 @@ def test_call409_v2_13_short_names_restated_units_and_ordinary_rewordings():
         )
         assert ok is True, (valid_clue, reasons)
 
-    # Invented units / entities / wrong numbers must still be rejected.
+    # Invented units / entities / wrong numbers / ungrounded unit nouns must still be rejected.
     for invalid_clue in (
         "Measured at 80 degrees Celsius in DC.",
         "Verified by NASA in DC.",
         "Must hold 9 million dollars to settle.",
+        "Agencies held the record for centuries.",
+        "The agency paused updates for weeks in DC.",
+        "Scorers tally touchdowns across DC.",
     ):
         ok, reasons = _validate_context(
             detail_units_and_names,
@@ -333,7 +336,7 @@ def test_call409_v2_13_contractions_hypotheticals_examples_and_ordinary_idioms()
         "Use Northland Metro's public table; even 11th place would leave the venue on the outside.",
         "Look for a team notice: a second tie rules both out before the first day of qualifiers.",
         "Two winners sharing the award would leave this pick short. A trial could beat the cutoff.",
-        "Counting the official record of the vote matters; billing at the top of the poster does not.",
+        "Counting the official record of the chart matters; billing at the top of the poster does not.",
     ):
         ok, reasons = _validate_context(
             detail,
@@ -357,7 +360,8 @@ def test_call409_v2_13_contractions_hypotheticals_examples_and_ordinary_idioms()
     )
     assert ok_model is True, reasons_model
 
-    # Genuine ungrounded past facts and external dates still refuse cleanly.
+    # Genuine ungrounded past facts and external dates still refuse cleanly,
+    # and lowercase "us" / "half" must not ground "American" or "majority".
     for invalid_clue in (
         "Northland Metro won four trophies in 2024.",
         "Rankings exclude venues added after August 14, 2026.",
@@ -370,5 +374,24 @@ def test_call409_v2_13_contractions_hypotheticals_examples_and_ordinary_idioms()
         )
         assert ok is False, (invalid_clue, reasons)
         assert "context_ungrounded_fact" in reasons, (invalid_clue, reasons)
+
+    detail_narrow = _invented_market(
+        991009,
+        name="Does Apex Union reach the threshold before November 2027?",
+        description="Half of committee seats verify the threshold by November 2027.",
+        rules="Contact us before November 2027 for official committee filings.",
+    )
+    for bad_alias in (
+        "Committee filings follow American rules.",
+        "Apex Union holds a majority of seats.",
+    ):
+        ok, reasons = _validate_context(
+            detail_narrow,
+            bad_alias,
+            market_id=991009,
+            prompt="Apex Union reaches the committee threshold",
+        )
+        assert ok is False, (bad_alias, reasons)
+        assert "context_ungrounded_fact" in reasons, (bad_alias, reasons)
 
 
