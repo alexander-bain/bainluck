@@ -2295,7 +2295,8 @@ struct DailyGameView12619: View {
                             },
                             reportController: boardReportController,
                             isToday: vm.isShowingTodaysDaily,
-                            groupEntryIds: groupIds
+                            groupEntryIds: groupIds,
+                            playerScore: vm.totalPoints
                         )
                         .id("dailyGame12619.everyoneTodayAnchor")
                     }
