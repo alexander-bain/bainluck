@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+
 /**
  * The Discover/Sports surfaces' honest state when the feed cannot be shown.
  *
@@ -51,7 +53,7 @@
  * being touched. A silent behaviour change on another surface is not this
  * component's to make.
  */
-export type FeedFailureReason = "unavailable" | "rate_limited" | "error";
+export type FeedFailureReason = "unavailable" | "rate_limited" | "error" | "not_found" | "removed";
 
 interface Copy {
   /** Names the situation. Never "something went wrong". */
@@ -87,6 +89,16 @@ const COPY: Record<FeedFailureReason, Copy> = {
       "The request didn't come back. Nothing on this page is out of date — there is simply nothing to show until it does.",
     testId: "discover-feed-error",
   },
+  not_found: {
+    headline: "We couldn't find this feed",
+    detail: "This feed does not exist, or it has been removed.",
+    testId: "discover-feed-error",
+  },
+  removed: {
+    headline: "This feed is no longer listed",
+    detail: "This feed was removed from the site and is not coming back.",
+    testId: "discover-feed-error",
+  },
 };
 
 export default function FeedUnavailableNotice({
@@ -99,6 +111,7 @@ export default function FeedUnavailableNotice({
   reason?: FeedFailureReason;
 }) {
   const copy = COPY[reason] ?? COPY.unavailable;
+  const isMissingOrRemoved = reason === "not_found" || reason === "removed";
 
   return (
     <div
@@ -110,21 +123,30 @@ export default function FeedUnavailableNotice({
       data-testid={copy.testId}
       data-variant={variant}
       data-reason={reason}
-      role="alert"
+      role={isMissingOrRemoved ? "status" : "alert"}
     >
       <p className="text-text-secondary text-sm font-medium">{copy.headline}</p>
       <p className="mt-1 mx-auto max-w-sm text-text-muted text-sm">{copy.detail}</p>
-      <button
-        onClick={onRetry}
-        // The visible label is a bare verb phrase; a screen reader announcing a
-        // button alone would not say what is being retried (the L2-237 lesson
-        // from the calibration cohort toggle). The accessible name carries the
-        // state; the visible words are unchanged.
-        aria-label="Try again to load the feed"
-        className="mt-3 text-sm text-accent-brand hover:underline transition-colors"
-      >
-        Try again
-      </button>
+      {isMissingOrRemoved ? (
+        <Link
+          href="/sports"
+          className="mt-3 inline-flex min-h-[44px] items-center text-sm text-accent-brand hover:underline transition-colors"
+        >
+          Browse Sports
+        </Link>
+      ) : (
+        <button
+          onClick={onRetry}
+          // The visible label is a bare verb phrase; a screen reader announcing a
+          // button alone would not say what is being retried (the L2-237 lesson
+          // from the calibration cohort toggle). The accessible name carries the
+          // state; the visible words are unchanged.
+          aria-label="Try again to load the feed"
+          className="mt-3 text-sm text-accent-brand hover:underline transition-colors"
+        >
+          Try again
+        </button>
+      )}
     </div>
   );
 }

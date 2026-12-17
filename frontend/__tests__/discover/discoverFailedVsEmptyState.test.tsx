@@ -359,4 +359,27 @@ describe("Discover — failed vs truly empty states", () => {
       await act(async () => root.unmount());
     }
   });
+
+  test.each([
+    [404, "not_found", "We couldn't find this feed"],
+    [410, "removed", "This feed is no longer listed"],
+  ])("HTTP %i distinguishes %s without Retry and offers Browse Sports", async (status, expectedReason, expectedHeadline) => {
+    mockOptionOn = false;
+    mockFetchFeed.mockRejectedValueOnce(Object.assign(new Error(`Missing (${status})`), { status }));
+
+    const { host, root } = await mountDiscover();
+
+    const errNode = findByTestId(host, "discover-feed-error");
+    expect(errNode).not.toBeNull();
+    expect(errNode?.role).toBe("status");
+    expect(errNode?.["data-reason"]).toBe(expectedReason);
+    expect(textOf(errNode)).toContain(expectedHeadline);
+    expect(textOf(errNode)).not.toContain("We couldn't load the feed");
+    expect(findAll(errNode, (el) => el.tagName === "BUTTON")).toHaveLength(0);
+    const nextLink = findAll(errNode, (el) => el.tagName === "A")[0];
+    expect(nextLink?.href).toBe("/sports");
+    expect(textOf(nextLink)).toContain("Browse Sports");
+
+    await act(async () => root.unmount());
+  });
 });
