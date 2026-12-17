@@ -80,6 +80,11 @@ def _detail_for(
         "name": name or f"Test Market {market_id}",
         "status": status,
         "representation": "verified_title",
+        "market_metadata": {
+            "payout_shape": "binary",
+            "count_basis": "total",
+            "date_basis": "publication",
+        },
         "outcomes": [
             {
                 "id": market_id * 100 + idx,

@@ -435,14 +435,17 @@ def test_daily_and_rodeo_writers_enforce_sheet_v3_single_refusals():
     ), ok_reasons
 
     # Rodeo proposer gate exposes the exact same refusal checks.
+    rodeo_ok_rules = "Resolves Yes if target hits; all three sites counted including returns on official publication date."
     assert rodeo_writer_sheet_v3_faults(
         "Ril reaches 83,000 active accounts",
+        market_rules=rodeo_ok_rules,
         payout_shape="binary",
         count_basis="total",
         date_basis="publication",
     ) == ["R11:usage_counter"]
     assert rodeo_writer_sheet_v3_faults(
         "Lemi fronts a racing game box",
+        market_rules=rodeo_ok_rules,
         payout_shape="binary",
         count_basis="total",
         date_basis="publication",
@@ -450,6 +453,7 @@ def test_daily_and_rodeo_writers_enforce_sheet_v3_single_refusals():
     assert rodeo_writer_sheet_v3_faults(
         "Evi wins the winter Quill outright in 2025",
         "A tie has its own result.",
+        market_rules="Resolves Yes if Evi wins; all three judges counted including returns on official publication date.",
         payout_shape="binary",
         count_basis="total",
         date_basis="publication",
@@ -679,52 +683,70 @@ def test_call403_structured_basis_fields_r10_r19_r20():
 
     neutral_claim = "Karo posts four albums in May 2026"
     neutral_evidence = "Catalogue tracks titles listed for May 2026."
+    affirmative_evidence = (
+        "Resolves Yes if Karo posts four albums across all three labels including returns, "
+        "measured by the official publication date."
+    )
 
-    # 1) Direct structured fields drive R10, R19, R20 regardless of neutral text.
-    assert sheet_v3_refusal_faults(
+    # 1) Call 405 (d): neutral rule text refuses even when writer asserts favorable fields,
+    # while affirmative venue rule text passes and invalid/contradicting structured fields refuse.
+    neutral_faults = sheet_v3_refusal_faults(
         neutral_claim, neutral_evidence, payout_shape="binary", count_basis="total", date_basis="publication"
+    )
+    assert neutral_faults == [
+        "R10:payout_shape_unconfirmed",
+        "R19:count_basis_unconfirmed",
+        "R20:date_basis_unconfirmed",
+    ]
+    assert sheet_v3_refusal_faults(
+        neutral_claim, affirmative_evidence, payout_shape="binary", count_basis="total", date_basis="publication"
     ) == []
     assert any(
         f.startswith("R10:")
         for f in validate_sheet_v3_single_card(
-            neutral_claim, neutral_evidence, payout_shape="sliding", count_basis="total", date_basis="publication"
+            neutral_claim, affirmative_evidence, payout_shape="sliding", count_basis="total", date_basis="publication"
         )
     )
     assert any(
         f.startswith("R10:")
         for f in sheet_v3_refusal_faults(
-            neutral_claim, neutral_evidence, payout_shape="joint", refusal_ids=("R10",)
+            neutral_claim, affirmative_evidence, payout_shape="joint", refusal_ids=("R10",)
         )
     )
     assert any(
         f.startswith("R19:")
         for f in sheet_v3_refusal_faults(
-            neutral_claim, neutral_evidence, count_basis="unique", claim_count_basis="total", refusal_ids=("R19",)
+            neutral_claim, affirmative_evidence, count_basis="unique", claim_count_basis="total", refusal_ids=("R19",)
         )
     )
     assert any(
         f.startswith("R19:")
         for f in sheet_v3_refusal_faults(
-            neutral_claim, neutral_evidence, count_basis="incomplete", refusal_ids=("R19",)
+            neutral_claim, affirmative_evidence, count_basis="incomplete", refusal_ids=("R19",)
         )
     )
     assert sheet_v3_refusal_faults(
-        neutral_claim, neutral_evidence, count_basis="unique", claim_count_basis="unique", refusal_ids=("R19",)
+        neutral_claim,
+        "Ledger counts distinct albums once per catalog.",
+        count_basis="unique",
+        claim_count_basis="unique",
+        refusal_ids=("R19",),
     ) == []
     assert any(
         f.startswith("R20:")
         for f in sheet_v3_refusal_faults(
-            neutral_claim, neutral_evidence, date_basis="recording", claim_date_basis="publication", refusal_ids=("R20",)
+            neutral_claim, affirmative_evidence, date_basis="recording", claim_date_basis="publication", refusal_ids=("R20",)
         )
     )
     assert sheet_v3_refusal_faults(
         SheetV3Context(
             claim=neutral_claim,
-            evidence=neutral_evidence,
+            evidence="Studio log tracks recording dates for those sessions.",
             payout_shape="binary",
             count_basis="total",
             date_basis="recording",
             claim_date_basis="recording",
+            metadata={"payout_shape": "binary", "count_basis": "total"},
         )
     ) == []
 
@@ -775,12 +797,23 @@ def test_call403_structured_basis_fields_r10_r19_r20():
         ({"count_basis": "incomplete"}, "R19:"),
         ({"date_basis": "upload"}, "R20:"),
     ):
+        # Against affirmative (d) rule text with no (c) metadata, a failing writer claim still refuses.
+        affirmative_no_meta_details = {
+            9901: {
+                **base_detail,
+                "description": (
+                    "Resolves Yes if Karo posts four albums across all three labels including returns, "
+                    "settled on the official publication date."
+                ),
+                "market_metadata": {},
+            }
+        }
         card_fail = {**base_card, **bad_fields}
         card_reasons: list[str] = []
         assert not validate_written_card(
             card_fail,
             expected_step="easy",
-            market_details=clean_details,
+            market_details=affirmative_no_meta_details,
             reference_time=now,
             day_seed="2025-05-15",
             played_fps=set(),
@@ -821,14 +854,24 @@ def test_call403_structured_basis_fields_r10_r19_r20():
         )
         assert any(r.startswith(expected_prefix) for r in disagree_reasons), disagree_reasons
 
-    # 3) Rodeo validation, proposal parser, and both writer prompts carry the structured keys.
+    # 3) Rodeo validation enforces venue rules under (d), proposal parser, and both writer prompts carry keys.
     assert rodeo_writer_sheet_v3_faults(
-        neutral_claim, neutral_evidence, payout_shape="binary", count_basis="total", date_basis="publication"
+        neutral_claim,
+        neutral_evidence,
+        market_rules=affirmative_evidence,
+        payout_shape="binary",
+        count_basis="total",
+        date_basis="publication",
     ) == []
     assert any(
         f.startswith("R20:")
         for f in rodeo_writer_sheet_v3_faults(
-            neutral_claim, neutral_evidence, payout_shape="binary", count_basis="total", date_basis="creation"
+            neutral_claim,
+            neutral_evidence,
+            market_rules=affirmative_evidence,
+            payout_shape="binary",
+            count_basis="total",
+            date_basis="creation",
         )
     )
     prompt, sub, _, is_skip, _, basis = _parse_writer_proposal_structured(
@@ -960,3 +1003,172 @@ def test_call403_disagreement_and_missing_fields_refused():
         date_basis="publication",
         require_structured_basis=True,
     )
+
+
+def test_call405_venue_first_then_affirmative_rule_text_and_42_unseen_contradictions():
+    from app.utils.guess_sheet_v3_rules import daily_writer_sheet_v3_faults
+
+    # 1. Source (c) non-binary venue market_type / metadata wins over both writer and rule text.
+    affirmative_rules = (
+        "Resolves Yes if Karo hits target; all three depots counted including returns, "
+        "on the official publication date."
+    )
+    for mtype in ("scalar", "linear", "continuous", "joint"):
+        faults = daily_writer_sheet_v3_faults(
+            {
+                "kind": "side",
+                "prompt": "Karo hits target in May 2025",
+                "context": affirmative_rules,
+                "source": {"market_id": 10, "outcome_name": "Yes"},
+                "payout_shape": "binary",
+                "count_basis": "total",
+                "date_basis": "publication",
+            },
+            market_details={10: {"name": "Karo target", "description": affirmative_rules, "market_type": mtype}},
+        )
+        assert any(f.startswith("R10:") for f in faults), (mtype, faults)
+
+    # Display shape `claim` from market_shape.py must NOT bypass (d) when rules are neutral/unseen.
+    claim_shape_faults = daily_writer_sheet_v3_faults(
+        {
+            "kind": "side",
+            "prompt": "Karo hits target in May 2025",
+            "context": affirmative_rules,
+            "source": {"market_id": 11, "outcome_name": "Yes"},
+            "payout_shape": "binary",
+            "count_basis": "total",
+            "date_basis": "publication",
+        },
+        market_details={11: {"name": "Karo target", "description": "Standard target check.", "market_type": "claim"}},
+    )
+    assert claim_shape_faults == [
+        "R10:payout_shape_unconfirmed",
+        "R19:count_basis_unconfirmed",
+        "R20:date_basis_unconfirmed",
+    ]
+
+    # 2. Writer's own `context`/`sub` cannot satisfy (d) when venue `description`/`market_rules` is neutral.
+    assert rodeo_writer_sheet_v3_faults(
+        "Karo hits target in May 2025",
+        affirmative_rules,
+        market_rules="Pending venue schedule check.",
+        payout_shape="binary",
+        count_basis="total",
+        date_basis="publication",
+    ) == [
+        "R10:payout_shape_unconfirmed",
+        "R19:count_basis_unconfirmed",
+        "R20:date_basis_unconfirmed",
+    ]
+
+    # 3. 42 unseen contradiction cases (14 R10 + 14 R19 + 14 R20) where writer claims favorable
+    # values ("binary" / "total" / "publication") against unseen rule paraphrases -> ALL 42/42 REFUSE.
+    r10_unseen = [
+        "Holders receive ten cents for each percentage point past 50.",
+        "Return on the contract expands dollar-for-dollar per extra vote.",
+        "Payoff settles at the exact integer index score at noon.",
+        "Payout moves along a stepped curve across five mileage brackets.",
+        "Each additional kilometer over target yields a bonus tenth of stake.",
+        "Contract pays according to final margin divided by ten.",
+        "Settlement depends on how far temperature rises past 70.",
+        "Traders collect a tenth of a dollar for every goal scored.",
+        "Final value equals the weighted blend of two independent gauges.",
+        "Payout tracks continuous box-office gross in cents per million.",
+        "Contract settles halfway up the range if score lands at 45.",
+        "Each extra parcel lifts payout another five cents up to par.",
+        "Contract computes an indexed average across two unrelated polls.",
+        "Holders earn proportional rebates per qualifying shipment.",
+    ]
+    r19_unseen = [
+        "Badge holders register solely on their maiden visit.",
+        "Repeat visitors later in the week are ignored by the turnstiles.",
+        "Northern sector booths remain offline for the full tally.",
+        "Weekend dispatches do not appear in the terminal total.",
+        "System records one qualifying pass per household badge.",
+        "Rural substations submit figures only after the closing bell omits them.",
+        "Electronic turnstiles drop secondary taps from the same wristband.",
+        "Only central concourse readers feed the scoreboard count.",
+        "Accounts appear once in the ledger even after return trips.",
+        "South pier gates are excluded from this quarter's tabulation.",
+        "Visitors wearing day passes count a single time across entrances.",
+        "Ledger collapses repeat customer swipes into one headcount.",
+        "Evening shifts are left out of the facility's summary row.",
+        "Stations count unique ticket serials rather than total scans.",
+    ]
+    r20_unseen = [
+        "Ledger assigns items to the week filming wrapped on stage.",
+        "Entries belong to the month each manuscript entered drafting.",
+        "Catalogue files books under the day editorial proof arrived.",
+        "Songs count toward the calendar quarter of initial studio tracking.",
+        "Clips tally by original camera capture timestamp.",
+        "Reports fall into the cycle when raw field data was collected.",
+        "Paintings index by studio completion stamp before gallery opening.",
+        "Documents date to when legal review cleared internal filing.",
+        "Podcasts go into the tally by initial audio taping morning.",
+        "Essays map to the author's initial notebook submission stamp.",
+        "Identical syndicate wires add a fresh increment on each outlet.",
+        "Mirror uploads count anew alongside the first file.",
+        "Episodes index by production slate wrap rather than premiere day.",
+        "Press drafts tally on pre-print galley date ahead of newsstand.",
+    ]
+    assert len(r10_unseen) == 14 and len(r19_unseen) == 14 and len(r20_unseen) == 14
+
+    r10_refused = sum(
+        1
+        for txt in r10_unseen
+        if any(
+            f.startswith("R10:")
+            for f in sheet_v3_refusal_faults(
+                "Target rises in May 2025",
+                txt,
+                payout_shape="binary",
+                count_basis="total",
+                date_basis="publication",
+                refusal_ids=("R10",),
+            )
+        )
+    )
+    r19_refused = sum(
+        1
+        for txt in r19_unseen
+        if any(
+            f.startswith("R19:")
+            for f in sheet_v3_refusal_faults(
+                "Entries top 400 in May 2025",
+                txt,
+                payout_shape="binary",
+                count_basis="total",
+                date_basis="publication",
+                refusal_ids=("R19",),
+            )
+        )
+    )
+    r20_refused = sum(
+        1
+        for txt in r20_unseen
+        if any(
+            f.startswith("R20:")
+            for f in sheet_v3_refusal_faults(
+                "Venn posts six items in May 2025",
+                txt,
+                payout_shape="binary",
+                count_basis="total",
+                date_basis="publication",
+                refusal_ids=("R20",),
+            )
+        )
+    )
+    assert (r10_refused, r19_refused, r20_refused) == (14, 14, 14)
+
+    # 4. 30 neutral/silent texts with favorable writer claims refuse under (d) as *_unconfirmed.
+    for rid, prefix in (("R10", "R10:payout_shape_unconfirmed"), ("R19", "R19:count_basis_unconfirmed"), ("R20", "R20:date_basis_unconfirmed")):
+        for i in range(10):
+            faults = sheet_v3_refusal_faults(
+                f"Neutral event {i} finishes in May 2025",
+                f"Official schedule bulletin number {i} for May 2025.",
+                payout_shape="binary",
+                count_basis="total",
+                date_basis="publication",
+                refusal_ids=(rid,),
+            )
+            assert faults == [prefix], (rid, i, faults)

@@ -87,6 +87,9 @@ def _make_session():
 
 def _profile(topic: str) -> dict:
     return {
+        "payout_shape": "binary",
+        "count_basis": "total",
+        "date_basis": "publication",
         "discover_llm": {
             "schema_version": 1,
             "topic": topic,

@@ -236,7 +236,7 @@ async def test_picker_passes_over_disliked_kind_and_keeps_liked_kind_in_both_dir
                 resolution_date=res_date,
                 volume_24h=100.0,
                 mutually_exclusive=True,
-                market_metadata={"discover_llm": {"schema_version": 1, "topic": "Sports", "subtopic": "curling", "archetype": "niche_prop", "audience_scope": "broad", "salience_score": 4, "entities": ["Gamma"], "junk_flags": []}},
+                market_metadata={"payout_shape": "binary", "count_basis": "total", "date_basis": "publication", "discover_llm": {"schema_version": 1, "topic": "Sports", "subtopic": "curling", "archetype": "niche_prop", "audience_scope": "broad", "salience_score": 4, "entities": ["Gamma"], "junk_flags": []}},
             ),
             FuturesMarket(
                 id=102,
@@ -249,7 +249,7 @@ async def test_picker_passes_over_disliked_kind_and_keeps_liked_kind_in_both_dir
                 resolution_date=res_date,
                 volume_24h=100.0,
                 mutually_exclusive=True,
-                market_metadata={"discover_llm": {"schema_version": 1, "topic": "Sports", "subtopic": "basketball", "archetype": "title_winner", "audience_scope": "broad", "salience_score": 4, "entities": ["Beta"], "junk_flags": []}},
+                market_metadata={"payout_shape": "binary", "count_basis": "total", "date_basis": "publication", "discover_llm": {"schema_version": 1, "topic": "Sports", "subtopic": "basketball", "archetype": "title_winner", "audience_scope": "broad", "salience_score": 4, "entities": ["Beta"], "junk_flags": []}},
             ),
             # New candidates for writer to pick from:
             # 201 shares the disliked kind ("niche_prop") -> must be passed over!
@@ -264,7 +264,7 @@ async def test_picker_passes_over_disliked_kind_and_keeps_liked_kind_in_both_dir
                 resolution_date=res_date,
                 volume_24h=5000.0,
                 mutually_exclusive=True,
-                market_metadata={"discover_llm": {"schema_version": 1, "topic": "Sports", "subtopic": "basketball", "archetype": "niche_prop", "audience_scope": "broad", "salience_score": 4, "entities": ["Team X"], "junk_flags": []}},
+                market_metadata={"payout_shape": "binary", "count_basis": "total", "date_basis": "publication", "discover_llm": {"schema_version": 1, "topic": "Sports", "subtopic": "basketball", "archetype": "niche_prop", "audience_scope": "broad", "salience_score": 4, "entities": ["Team X"], "junk_flags": []}},
             ),
             # 202 shares the disliked subject ("curling") with another kind -> must be passed over!
             FuturesMarket(
@@ -278,7 +278,7 @@ async def test_picker_passes_over_disliked_kind_and_keeps_liked_kind_in_both_dir
                 resolution_date=res_date,
                 volume_24h=4500.0,
                 mutually_exclusive=True,
-                market_metadata={"discover_llm": {"schema_version": 1, "topic": "Sports", "subtopic": "curling", "archetype": "title_winner", "audience_scope": "broad", "salience_score": 4, "entities": ["Team Y"], "junk_flags": []}},
+                market_metadata={"payout_shape": "binary", "count_basis": "total", "date_basis": "publication", "discover_llm": {"schema_version": 1, "topic": "Sports", "subtopic": "curling", "archetype": "title_winner", "audience_scope": "broad", "salience_score": 4, "entities": ["Team Y"], "junk_flags": []}},
             ),
             # 203 shares the liked kind & liked subject -> MUST be chosen and fed the feedback list!
             FuturesMarket(
@@ -292,7 +292,7 @@ async def test_picker_passes_over_disliked_kind_and_keeps_liked_kind_in_both_dir
                 resolution_date=res_date,
                 volume_24h=4000.0,
                 mutually_exclusive=True,
-                market_metadata={"discover_llm": {"schema_version": 1, "topic": "Sports", "subtopic": "basketball", "archetype": "title_winner", "audience_scope": "broad", "salience_score": 4, "entities": ["Mapleton Lions"], "junk_flags": []}},
+                market_metadata={"payout_shape": "binary", "count_basis": "total", "date_basis": "publication", "discover_llm": {"schema_version": 1, "topic": "Sports", "subtopic": "basketball", "archetype": "title_winner", "audience_scope": "broad", "salience_score": 4, "entities": ["Mapleton Lions"], "junk_flags": []}},
             ),
         ]
     )
@@ -448,7 +448,7 @@ async def test_picker_fallback_keeps_topic_populated_when_all_candidates_dislike
                 resolution_date=res_date,
                 volume_24h=100.0,
                 mutually_exclusive=True,
-                market_metadata={"discover_llm": {"schema_version": 1, "topic": "Sports", "subtopic": "curling", "archetype": "niche_prop", "audience_scope": "broad", "salience_score": 4, "entities": ["Seed"], "junk_flags": []}},
+                market_metadata={"payout_shape": "binary", "count_basis": "total", "date_basis": "publication", "discover_llm": {"schema_version": 1, "topic": "Sports", "subtopic": "curling", "archetype": "niche_prop", "audience_scope": "broad", "salience_score": 4, "entities": ["Seed"], "junk_flags": []}},
             ),
             FuturesMarket(
                 id=302,
@@ -461,7 +461,7 @@ async def test_picker_fallback_keeps_topic_populated_when_all_candidates_dislike
                 resolution_date=res_date,
                 volume_24h=3000.0,
                 mutually_exclusive=True,
-                market_metadata={"discover_llm": {"schema_version": 1, "topic": "Sports", "subtopic": "curling", "archetype": "niche_prop", "audience_scope": "broad", "salience_score": 4, "entities": ["Candidate"], "junk_flags": []}},
+                market_metadata={"payout_shape": "binary", "count_basis": "total", "date_basis": "publication", "discover_llm": {"schema_version": 1, "topic": "Sports", "subtopic": "curling", "archetype": "niche_prop", "audience_scope": "broad", "salience_score": 4, "entities": ["Candidate"], "junk_flags": []}},
             ),
         ]
     )
@@ -593,6 +593,9 @@ def _add_market_and_outcomes(
             volume_24h=volume_24h,
             mutually_exclusive=True,
             market_metadata={
+                "payout_shape": "binary",
+                "count_basis": "total",
+                "date_basis": "publication",
                 "discover_llm": {
                     "schema_version": 1,
                     "topic": topic,

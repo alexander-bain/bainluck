@@ -139,6 +139,11 @@ def _market_detail(
         "status": "open",
         "resolution_date": "2024-12-31T23:59:59+00:00",
         "llm_sport_category": category,
+        "market_metadata": {
+            "payout_shape": "binary",
+            "count_basis": "total",
+            "date_basis": "publication",
+        },
         "outcomes": [
             {
                 "id": mid * 10 + i,

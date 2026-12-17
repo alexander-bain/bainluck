@@ -101,6 +101,9 @@ def _budget_ledger():
 
 def _profile(topic: str, *, scope: str = "broad", junk: list[str] | None = None) -> dict:
     return {
+        "payout_shape": "binary",
+        "count_basis": "total",
+        "date_basis": "publication",
         "discover_llm": {
             "schema_version": 1,
             "topic": topic,

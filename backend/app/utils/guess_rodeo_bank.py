@@ -2581,6 +2581,7 @@ async def refresh_guess_rodeo_cards_bank(
                     date_basis=structured_basis.get("date_basis"),
                     claim_count_basis=structured_basis.get("claim_count_basis"),
                     claim_date_basis=structured_basis.get("claim_date_basis"),
+                    market_type=getattr(cand["market"], "market_type", None),
                     metadata=getattr(cand["market"], "market_metadata", None),
                 )
             )

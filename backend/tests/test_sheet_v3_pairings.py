@@ -447,6 +447,7 @@ def test_daily_writer_and_reveal_enforce_sheet_v3_pairings_839a():
             "name": "Does Lori win the Cup?",
             "description": "Lori wins Cup by June 2, 2024.",
             "end_date": "2024-06-02T00:00:00+00:00",
+            "market_metadata": {"payout_shape": "binary", "count_basis": "total", "date_basis": "publication"},
             "outcomes": [{"id": 9011, "name": "Yes", "probability": 0.62, "rendered_percent": 62, "last_updated": updated_iso}],
         },
         902: {
@@ -456,6 +457,7 @@ def test_daily_writer_and_reveal_enforce_sheet_v3_pairings_839a():
             "name": "Does Tem win the Cup?",
             "description": "Tem wins Cup by July 6, 2024.",
             "end_date": "2024-07-06T00:00:00+00:00",
+            "market_metadata": {"payout_shape": "binary", "count_basis": "total", "date_basis": "publication"},
             "outcomes": [{"id": 9021, "name": "Yes", "probability": 0.31, "rendered_percent": 31, "last_updated": updated_iso}],
         },
     }

@@ -48,7 +48,11 @@ def _detail(
     review_score_facts: list[dict] | None = None,
     desc: str = "",
 ) -> dict:
-    meta: dict = {}
+    meta: dict = {
+        "payout_shape": "binary",
+        "count_basis": "total",
+        "date_basis": "publication",
+    }
     if review_score_facts is not None:
         meta["review_score_facts"] = review_score_facts
     return {

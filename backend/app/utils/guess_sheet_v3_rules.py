@@ -297,6 +297,8 @@ class SheetV3Context:
     claim_count_basis: Optional[str] = None
     claim_date_basis: Optional[str] = None
     require_structured_basis: bool = False
+    market_type: Optional[str] = None
+    venue_rule_text_only: bool = False
     metadata: Mapping[str, Any] = field(default_factory=dict)
 
 
@@ -328,12 +330,19 @@ def _coerce_context(
     claim_count_basis: Optional[str] = None,
     claim_date_basis: Optional[str] = None,
     require_structured_basis: bool = False,
+    market_type: Optional[str] = None,
+    venue_rule_text_only: bool = False,
     metadata: Optional[Mapping[str, Any]] = None,
 ) -> SheetV3Context:
     if isinstance(claim_or_ctx, SheetV3Context):
+        updates: dict[str, Any] = {}
         if require_structured_basis and not claim_or_ctx.require_structured_basis:
-            return replace(claim_or_ctx, require_structured_basis=True)
-        return claim_or_ctx
+            updates["require_structured_basis"] = True
+        if venue_rule_text_only and not claim_or_ctx.venue_rule_text_only:
+            updates["venue_rule_text_only"] = True
+        if market_type and not claim_or_ctx.market_type:
+            updates["market_type"] = market_type
+        return replace(claim_or_ctx, **updates) if updates else claim_or_ctx
     claim_txt, split_ev = parse_claim_and_evidence(claim_or_ctx)
     ev_txt = evidence.strip() if str(evidence or "").strip() else split_ev
     return SheetV3Context(
@@ -354,6 +363,8 @@ def _coerce_context(
         claim_count_basis=claim_count_basis,
         claim_date_basis=claim_date_basis,
         require_structured_basis=require_structured_basis,
+        market_type=market_type,
+        venue_rule_text_only=venue_rule_text_only,
         metadata=metadata or {},
     )
 
@@ -1059,6 +1070,9 @@ _PAYOUT_SHAPE_MAP: dict[str, str] = {
     "fixed": "binary",
     "yes_no": "binary",
     "sliding": "sliding",
+    "scalar": "sliding",
+    "categorical_scalar": "sliding",
+    "range_scalar": "sliding",
     "prorated": "sliding",
     "pro_rata": "sliding",
     "pro-rata": "sliding",
@@ -1080,6 +1094,34 @@ _PAYOUT_SHAPE_MAP: dict[str, str] = {
     "composite": "joint",
     "weighted_average": "joint",
 }
+
+#: Classifier display shapes (app.utils.market_shape) classify outcome geometry,
+#: not fixed binary settlement contracts; non-binary venue market types below
+#: resolve R10 via source (c) before rule text is consulted.
+_NON_BINARY_MARKET_TYPES: dict[str, str] = {
+    k: v for k, v in _PAYOUT_SHAPE_MAP.items() if v in ("sliding", "joint")
+}
+
+_AFFIRMATIVE_BINARY_PAYOUT_RE = re.compile(
+    r"\b(?:resolves?|settles?|settled|pays?)\s+(?:to\s+|as\s+|at\s+)?[\"']?(?:yes|no)[\"']?\b|"
+    r"\b(?:resolves?|settles?)\s+(?:yes|no)\s+(?:if|when|unless|for|on)\b|"
+    r"\botherwise[^.?!]{0,40}\b(?:resolves?|settles?)\s+(?:to\s+|as\s+|at\s+)?[\"']?(?:yes|no)[\"']?\b|"
+    r"\ball[\s-]+or[\s-]+nothing\b|"
+    r"\bfixed\s+(?:yes[\s/]+no|binary)\s+(?:payout|settlement|contract)\b|"
+    r"\bpays?\s+(?:out\s+)?(?:\$1|one\s+dollar|100\s*(?:cents?|¢)|in\s+full)\s+(?:if|when)\b[^.?!]{0,60}"
+    r"\b(?:nothing|\$?0|zero)\s+otherwise\b|"
+    r"\b(?:no\s+partial\s+(?:payout|payment|settlement|credit)|"
+    r"either\s+(?:in\s+full|\$1|100\s*(?:cents?|¢))\s+or\s+(?:nothing|\$?0|zero))\b|"
+    r"\b(?:one\s+qualifying\s+(?:report|event|reading|result)\s+decides\s+it|issued\s+or\s+absent)\b",
+    re.I,
+)
+
+
+def _venue_rule_text(ctx: SheetV3Context) -> str:
+    """Return venue rule text for (d): writer-gate calls ignore writer evidence."""
+    if ctx.venue_rule_text_only:
+        return ctx.market_rules.strip()
+    return ctx.market_rules.strip() or ctx.evidence.strip()
 
 
 def _normalize_basis_token(raw: Any) -> Optional[str]:
@@ -1105,6 +1147,17 @@ def _first_meta_field(ctx: SheetV3Context, keys: Sequence[str]) -> Optional[str]
         norm = _normalize_basis_token(ctx.metadata.get(key))
         if norm is not None:
             return norm
+    return None
+
+
+def _venue_payout_shape(ctx: SheetV3Context) -> Optional[str]:
+    """Source (c) for R10: explicit venue payout metadata or non-binary market_type."""
+    raw_meta = _first_meta_field(ctx, ("payout_shape", "settlement_basis", "payout_type"))
+    if raw_meta is not None:
+        return _PAYOUT_SHAPE_MAP.get(raw_meta, "sliding")
+    raw_type = _normalize_basis_token(ctx.market_type) or _first_meta_field(ctx, ("market_type",))
+    if raw_type is not None and raw_type in _NON_BINARY_MARKET_TYPES:
+        return _NON_BINARY_MARKET_TYPES[raw_type]
     return None
 
 
@@ -1138,19 +1191,38 @@ def _infer_payout_shape(ev: str) -> str:
 
 
 def _check_r10_binary(ctx: SheetV3Context) -> list[str]:
+    # Source (c) first: venue's own structured data wins over writer and text.
+    venue_shape = _venue_payout_shape(ctx)
+    if venue_shape is not None:
+        if venue_shape == "joint":
+            return ["R10:binary_unsupported_joint"]
+        if venue_shape != "binary":
+            return ["R10:binary_sliding_result"]
+        return []
+
+    # Otherwise (d): check writer's claim, contradictions, and require affirmative venue text.
     ev = f"{ctx.evidence} {ctx.market_rules}".strip()
     text_shape = _infer_payout_shape(ev)
-    raw_writer = _first_attr_field(ctx, ("payout_shape",))
-    raw_meta = _first_meta_field(ctx, ("payout_shape", "settlement_basis", "payout_type"))
-    if ctx.require_structured_basis and raw_writer is None and raw_meta is None:
-        return ["R10:payout_shape_missing"]
-    writer_shape = _PAYOUT_SHAPE_MAP.get(raw_writer, "sliding") if raw_writer is not None else None
-    meta_shape = _PAYOUT_SHAPE_MAP.get(raw_meta, "sliding") if raw_meta is not None else None
-    shapes = [s for s in (writer_shape, meta_shape, text_shape) if s is not None]
-    if "joint" in shapes:
+    if text_shape == "joint":
         return ["R10:binary_unsupported_joint"]
-    if any(s != "binary" for s in shapes):
+    if text_shape != "binary":
         return ["R10:binary_sliding_result"]
+
+    raw_writer = _first_attr_field(ctx, ("payout_shape",))
+    if ctx.require_structured_basis and raw_writer is None:
+        return ["R10:payout_shape_missing"]
+    if raw_writer is not None:
+        writer_shape = _PAYOUT_SHAPE_MAP.get(raw_writer, "sliding")
+        if writer_shape == "joint":
+            return ["R10:binary_unsupported_joint"]
+        if writer_shape != "binary":
+            return ["R10:binary_sliding_result"]
+
+    rule_text = _venue_rule_text(ctx)
+    if (ctx.require_structured_basis or raw_writer is not None) and (
+        not rule_text or not _AFFIRMATIVE_BINARY_PAYOUT_RE.search(rule_text)
+    ):
+        return ["R10:payout_shape_unconfirmed"]
     return []
 
 
@@ -1287,6 +1359,7 @@ def _infer_rule_count_basis(ev: str) -> str:
         r"\b(?:once|one\s+(?:time|entry|count|visit|tall(?:y|ies)|vote|record|submission|pass)|a\s+single\s+(?:time|entry|count|visit|tally|vote|record)|at\s+most\s+once)\s+per\s+\w+\b|"
         r"\b(?:ignores?|excludes?|drops?|omits?|skips?|discards?|filters?\s+out)\s+(?:repeat|duplicate|return|multiple)\w*\b|"
         r"\bdedup\w*\b|"
+        r"\b(?:counts?|logs?|tall(?:y|ies)|tracks?|records?)\s+(?:[\w,]+\s+){0,3}(?:unique|distinct)\s+\w+|"
         r"\b(?:unique|distinct)\s+\w+\s+only\b",
         ev,
         re.I,
@@ -1301,44 +1374,105 @@ def _infer_claim_count_basis(claim: str) -> str:
     return "unique" if re.search(r"\b(?:unique|distinct|individual|different)\b", claim, re.I) else "total"
 
 
+_AFFIRMATIVE_TOTAL_UNIT_RE = re.compile(
+    r"\bincluding\s+(?:returns?|repeats?|re-?entr(?:y|ies)|multiple\s+\w+|all\s+occurrences)\b|"
+    r"\bincludes?\s+repeat\s+(?:visits?|entr(?:y|ies)|scans?|passes?)\b|"
+    r"\bcounts?\s+(?:every|each|all)\s+(?:entr(?:y|ies)|visits?|scans?|passes?|occurrences?|submissions?|transactions?)\b|"
+    r"\b(?:every|each)\s+(?:entr(?:y|ies)|visits?|scans?|passes?|occurrence)\s+(?:is\s+|are\s+)?(?:counted|included)\b|"
+    r"\b(?:raw|gross)\s+(?:total\s+)?(?:entr(?:y|ies)|visits?|counts?|admissions?|scans?|passes?|bundles?)\b|"
+    r"\ball\s+occurrences\b|"
+    r"\bnot\s+dedup\w*\b",
+    re.I,
+)
+_AFFIRMATIVE_FULL_COVERAGE_RE = re.compile(
+    r"\ball\s+(?:\d+|two|three|four|five|six|seven|eight|nine|ten)\s+"
+    r"(?:depots?|gates?|stations?|sites?|branches?|regions?|terminals?|districts?|wards?|stores?|locations?|offices?|checkpoints?|hubs?)\b|"
+    r"\bacross\s+all\s+(?:\d+\s+)?"
+    r"(?:depots?|gates?|stations?|sites?|branches?|regions?|terminals?|districts?|wards?|stores?|locations?|offices?|checkpoints?|hubs?)\b|"
+    r"\bevery\s+(?:depot|gate|station|site|branch|region|terminal|district|ward|store|location|office|checkpoint|hub)\b|"
+    r"\b(?:full|complete|entire)\s+(?:system|network|fleet|coverage|roster)\b|"
+    r"\bsystem[\s-]+wide\b",
+    re.I,
+)
+_COUNT_CAVEAT_RE = re.compile(
+    r"\b(?:only|except|excluding|excludes?|omits?|omitted|without|partial|subset|unique|distinct|dedup\w*|once|"
+    r"per\s+(?:person|visitor|guest|household|user|account|device|badge|address|attendee|entrant|entity))\b",
+    re.I,
+)
+
+
+def _affirmatively_supports_count_basis(rule_text: str, expected_basis: str) -> bool:
+    if not rule_text:
+        return False
+    if expected_basis == "unique":
+        return _infer_rule_count_basis(rule_text) == "unique"
+    if _COUNT_CAVEAT_RE.search(rule_text):
+        return False
+    return bool(
+        _AFFIRMATIVE_TOTAL_UNIT_RE.search(rule_text)
+        or _AFFIRMATIVE_FULL_COVERAGE_RE.search(rule_text)
+    )
+
+
 def _check_r19_unit_scope(ctx: SheetV3Context) -> list[str]:
+    text_claim = _infer_claim_count_basis(ctx.claim)
+    raw_meta_claim = _first_meta_field(ctx, ("claim_count_basis",))
+    meta_claim = _CLAIM_COUNT_BASIS_MAP.get(raw_meta_claim, "unknown") if raw_meta_claim is not None else None
+    raw_writer_claim = _first_attr_field(ctx, ("claim_count_basis",))
+    writer_claim = _CLAIM_COUNT_BASIS_MAP.get(raw_writer_claim, "unknown") if raw_writer_claim is not None else None
+
+    # Source (c) first for claim/rule count basis.
+    raw_meta_rule = _first_meta_field(ctx, ("count_basis", "unit_scope", "count_scope"))
+    meta_rule = _COUNT_BASIS_MAP.get(raw_meta_rule, "unknown") if raw_meta_rule is not None else None
+    if meta_claim == "unknown" or writer_claim == "unknown":
+        return ["R19:unit_scope_wrong_unit"]
+    claim_basis = (
+        meta_claim
+        if meta_claim is not None
+        else (writer_claim if writer_claim is not None else text_claim)
+    )
+    if meta_rule is not None:
+        if meta_rule == "incomplete":
+            return ["R19:unit_scope_incomplete"]
+        if meta_rule == "unknown":
+            return ["R19:unit_scope_wrong_unit"]
+        if meta_rule == "unique" and claim_basis != "unique":
+            return ["R19:unit_scope_wrong_unit"]
+        if meta_rule == "all_occurrences" and claim_basis == "unique":
+            return ["R19:unit_scope_wrong_unit"]
+        return []
+
+    # Otherwise (d): check contradictions, writer claim, and require affirmative venue text.
     ev = f"{ctx.evidence} {ctx.market_rules}".strip()
     text_rule = _infer_rule_count_basis(ev)
-    text_claim = _infer_claim_count_basis(ctx.claim)
-    raw_writer = _first_attr_field(ctx, ("count_basis",))
-    raw_meta = _first_meta_field(ctx, ("count_basis", "unit_scope", "count_scope"))
-    if ctx.require_structured_basis and raw_writer is None and raw_meta is None:
-        return ["R19:count_basis_missing"]
-    writer_rule = _COUNT_BASIS_MAP.get(raw_writer, "unknown") if raw_writer is not None else None
-    meta_rule = _COUNT_BASIS_MAP.get(raw_meta, "unknown") if raw_meta is not None else None
-
-    raw_writer_claim = _first_attr_field(ctx, ("claim_count_basis",))
-    raw_meta_claim = _first_meta_field(ctx, ("claim_count_basis",))
-    writer_claim = _CLAIM_COUNT_BASIS_MAP.get(raw_writer_claim, "unknown") if raw_writer_claim is not None else None
-    meta_claim = _CLAIM_COUNT_BASIS_MAP.get(raw_meta_claim, "unknown") if raw_meta_claim is not None else None
-    if writer_claim is not None and meta_claim is not None and writer_claim != meta_claim:
-        return ["R19:unit_scope_wrong_unit"]
-    structured_claim = writer_claim if writer_claim is not None else meta_claim
-    if structured_claim is not None and text_claim != "total" and structured_claim != text_claim:
-        return ["R19:unit_scope_wrong_unit"]
-    claim_basis = structured_claim if structured_claim is not None else text_claim
-
-    rule_bases = [r for r in (writer_rule, meta_rule, text_rule) if r is not None]
-    if "incomplete" in rule_bases:
+    if text_rule == "incomplete":
         return ["R19:unit_scope_incomplete"]
-    if "unknown" in rule_bases or claim_basis not in ("total", "unique"):
+    if text_rule == "unique" and claim_basis != "unique":
         return ["R19:unit_scope_wrong_unit"]
-    if writer_rule is not None and meta_rule is not None and writer_rule != meta_rule:
+    if text_rule == "all_occurrences" and claim_basis == "unique":
         return ["R19:unit_scope_wrong_unit"]
-    if text_rule != "total":
-        for structured_rule in (writer_rule, meta_rule):
-            if structured_rule is not None and structured_rule != text_rule:
-                return ["R19:unit_scope_wrong_unit"]
-    for rule_basis in rule_bases:
-        if rule_basis == "unique" and claim_basis != "unique":
+
+    raw_writer = _first_attr_field(ctx, ("count_basis",))
+    if ctx.require_structured_basis and raw_writer is None:
+        return ["R19:count_basis_missing"]
+    if raw_writer is not None:
+        writer_rule = _COUNT_BASIS_MAP.get(raw_writer, "unknown")
+        if writer_rule == "incomplete":
+            return ["R19:unit_scope_incomplete"]
+        if writer_rule == "unknown":
             return ["R19:unit_scope_wrong_unit"]
-        if rule_basis == "all_occurrences" and claim_basis == "unique":
+        if writer_rule == "unique" and claim_basis != "unique":
             return ["R19:unit_scope_wrong_unit"]
+        if writer_rule == "all_occurrences" and claim_basis == "unique":
+            return ["R19:unit_scope_wrong_unit"]
+        if text_rule != "total" and writer_rule != text_rule:
+            return ["R19:unit_scope_wrong_unit"]
+
+    rule_text = _venue_rule_text(ctx)
+    if (ctx.require_structured_basis or raw_writer is not None) and not _affirmatively_supports_count_basis(
+        rule_text, claim_basis
+    ):
+        return ["R19:count_basis_unconfirmed"]
     return []
 
 
@@ -1428,63 +1562,89 @@ def _infer_ev_date_basis(ev: str) -> str:
 def _has_explicit_pub_date_word(ev: str) -> bool:
     return bool(
         re.search(
-            r"\b(?:publication|release|air(?:ed|ing)?|broadcast|newsstand)\s+(?:day|date|month|window|schedule)s?\b|"
-            r"\b(?:when|date)\s+(?:it|they|each|the\s+\w+)\s+(?:was|were|is|are)\s+(?:published|released|aired|broadcast|posted)\b",
+            r"\b(?:publication|public\s+release|release|air(?:ed|ing)?|broadcast|newsstand|performance|finish|opening)\s+"
+            r"(?:day|date|month|window|schedule|timestamp)s?\b|"
+            r"\b(?:when|date)\s+(?:it|they|each|the\s+\w+)\s+(?:was|were|is|are)\s+"
+            r"(?:published|released|aired|broadcast|posted|performed)\b|"
+            r"\b(?:dated?|graded?|counted?|measured?|settled?|tracked?)\s+(?:by|on|from|using)\s+"
+            r"(?:the\s+)?(?:official\s+|public\s+)?(?:publication|release|air(?:ing)?|broadcast|post(?:ing)?|performance|finish)\s+"
+            r"(?:date|day|time|window)\b",
             ev,
             re.I,
         )
     )
 
 
+def _affirmatively_supports_date_basis(rule_text: str, claim_basis: str, *, claim: str = "") -> bool:
+    if not rule_text:
+        return False
+    if claim_basis != "publication":
+        return _infer_ev_date_basis(rule_text) == claim_basis
+    if _infer_ev_date_basis(rule_text) != "publication":
+        return False
+    if _has_explicit_pub_date_word(rule_text):
+        return True
+    if re.search(r"\bposts?\b|\bpostings?\b", claim, re.I) and re.search(
+        r"\bdistinct\s+uploads?\b", rule_text, re.I
+    ):
+        return True
+    return False
+
+
+_DUPLICATE_DATE_COUNTING_RE = re.compile(
+    r"\b(?:same\s+\w+\s+(?:reported|uploaded|published|counted)\s+twice|counted\s+twice|"
+    r"(?:re-?uploads?|reposts?|reprints?|reruns?|syndicated\s+copies)\s+(?:are\s+)?"
+    r"(?:count(?:ed)?\s+as\s+(?:separate|new)|not\s+dedup\w+))\b",
+    re.I,
+)
+
+
 def _check_r20_publication(ctx: SheetV3Context) -> list[str]:
     ev = f"{ctx.evidence} {ctx.market_rules}".strip()
-    text_ev = _infer_ev_date_basis(ev)
-    text_claim = _infer_claim_date_basis(ctx.claim)
-    raw_writer = _first_attr_field(ctx, ("date_basis",))
-    raw_meta = _first_meta_field(ctx, ("date_basis", "clock_basis"))
-    if ctx.require_structured_basis and raw_writer is None and raw_meta is None:
-        return ["R20:date_basis_missing"]
-    writer_ev = _DATE_BASIS_MAP.get(raw_writer, "other") if raw_writer is not None else None
-    meta_ev = _DATE_BASIS_MAP.get(raw_meta, "other") if raw_meta is not None else None
-
-    raw_writer_claim = _first_attr_field(ctx, ("claim_date_basis",))
-    raw_meta_claim = _first_meta_field(ctx, ("claim_date_basis",))
-    writer_claim = _DATE_BASIS_MAP.get(raw_writer_claim, "other") if raw_writer_claim is not None else None
-    meta_claim = _DATE_BASIS_MAP.get(raw_meta_claim, "other") if raw_meta_claim is not None else None
-    if "other" in (writer_ev, meta_ev, writer_claim, meta_claim):
-        return ["R20:publication_wrong_clock"]
-    if writer_claim is not None and meta_claim is not None and writer_claim != meta_claim:
-        return ["R20:publication_wrong_clock"]
-    structured_claim = writer_claim if writer_claim is not None else meta_claim
-    if structured_claim is not None and text_claim != "publication" and structured_claim != text_claim:
-        return ["R20:publication_wrong_clock"]
-    claim_basis = structured_claim if structured_claim is not None else text_claim
-
-    if writer_ev is not None and meta_ev is not None and writer_ev != meta_ev:
-        return ["R20:publication_wrong_clock"]
-    if text_ev != "publication":
-        if text_ev != claim_basis:
-            return ["R20:publication_wrong_clock"]
-        for s_ev in (writer_ev, meta_ev):
-            if s_ev is not None and s_ev != text_ev:
-                return ["R20:publication_wrong_clock"]
-    elif _has_explicit_pub_date_word(ev):
-        if claim_basis != "publication":
-            return ["R20:publication_wrong_clock"]
-        for s_ev in (writer_ev, meta_ev):
-            if s_ev is not None and s_ev != "publication":
-                return ["R20:publication_wrong_clock"]
-    for s_ev in (writer_ev, meta_ev):
-        if s_ev is not None and s_ev != claim_basis:
-            return ["R20:publication_wrong_clock"]
-    if re.search(
-        r"\b(?:same\s+\w+\s+(?:reported|uploaded|published|counted)\s+twice|counted\s+twice|"
-        r"(?:re-?uploads?|reposts?|reprints?|reruns?|syndicated\s+copies)\s+(?:are\s+)?"
-        r"(?:count(?:ed)?\s+as\s+(?:separate|new)|not\s+dedup\w+))\b",
-        ev,
-        re.I,
-    ):
+    if _DUPLICATE_DATE_COUNTING_RE.search(ev):
         return ["R20:publication_duplicate"]
+
+    text_claim = _infer_claim_date_basis(ctx.claim)
+    raw_meta_claim = _first_meta_field(ctx, ("claim_date_basis",))
+    meta_claim = _DATE_BASIS_MAP.get(raw_meta_claim, "other") if raw_meta_claim is not None else None
+    raw_writer_claim = _first_attr_field(ctx, ("claim_date_basis",))
+    writer_claim = _DATE_BASIS_MAP.get(raw_writer_claim, "other") if raw_writer_claim is not None else None
+    if "other" in (meta_claim, writer_claim):
+        return ["R20:publication_wrong_clock"]
+    claim_basis = (
+        meta_claim
+        if meta_claim is not None
+        else (writer_claim if writer_claim is not None else text_claim)
+    )
+
+    # Source (c) first: venue's own date basis metadata wins over writer and text.
+    raw_meta_ev = _first_meta_field(ctx, ("date_basis", "clock_basis"))
+    if raw_meta_ev is not None:
+        meta_ev = _DATE_BASIS_MAP.get(raw_meta_ev, "other")
+        if meta_ev == "other" or meta_ev != claim_basis:
+            return ["R20:publication_wrong_clock"]
+        return []
+
+    # Otherwise (d): check contradictions, writer claim, and require affirmative venue text.
+    text_ev = _infer_ev_date_basis(ev)
+    if text_ev != "publication" and text_ev != claim_basis:
+        return ["R20:publication_wrong_clock"]
+
+    raw_writer = _first_attr_field(ctx, ("date_basis",))
+    if ctx.require_structured_basis and raw_writer is None:
+        return ["R20:date_basis_missing"]
+    if raw_writer is not None:
+        writer_ev = _DATE_BASIS_MAP.get(raw_writer, "other")
+        if writer_ev == "other" or writer_ev != claim_basis:
+            return ["R20:publication_wrong_clock"]
+        if text_ev != "publication" and writer_ev != text_ev:
+            return ["R20:publication_wrong_clock"]
+
+    rule_text = _venue_rule_text(ctx)
+    if (ctx.require_structured_basis or raw_writer is not None) and not _affirmatively_supports_date_basis(
+        rule_text, claim_basis, claim=ctx.claim
+    ):
+        return ["R20:date_basis_unconfirmed"]
     return []
 
 
@@ -1582,6 +1742,8 @@ def sheet_v3_refusal_faults(
     claim_count_basis: Optional[str] = None,
     claim_date_basis: Optional[str] = None,
     require_structured_basis: bool = False,
+    market_type: Optional[str] = None,
+    venue_rule_text_only: bool = False,
     metadata: Optional[Mapping[str, Any]] = None,
 ) -> list[str]:
     """Run all (or selected) Sheet v3 refusal checks (`R01..R23`) and return fault codes."""
@@ -1600,6 +1762,8 @@ def sheet_v3_refusal_faults(
         claim_count_basis=claim_count_basis,
         claim_date_basis=claim_date_basis,
         require_structured_basis=require_structured_basis,
+        market_type=market_type,
+        venue_rule_text_only=venue_rule_text_only,
         metadata=metadata,
     )
     faults: list[str] = []
@@ -1630,6 +1794,8 @@ def validate_sheet_v3_single_card(
     claim_count_basis: Optional[str] = None,
     claim_date_basis: Optional[str] = None,
     require_structured_basis: bool = False,
+    market_type: Optional[str] = None,
+    venue_rule_text_only: bool = False,
     metadata: Optional[Mapping[str, Any]] = None,
 ) -> list[str]:
     """Classify/validate one single card against S01..S10 and apply R01..R23 refusals."""
@@ -1648,6 +1814,8 @@ def validate_sheet_v3_single_card(
         claim_count_basis=claim_count_basis,
         claim_date_basis=claim_date_basis,
         require_structured_basis=require_structured_basis,
+        market_type=market_type,
+        venue_rule_text_only=venue_rule_text_only,
         metadata=metadata,
     )
     faults = single_form_faults(ctx)
@@ -1661,10 +1829,47 @@ def validate_sheet_v3_single_card(
             pair_build_merged=ctx.pair_build_merged,
             pair_reveal=ctx.pair_reveal,
             require_structured_basis=ctx.require_structured_basis,
+            market_type=ctx.market_type,
+            venue_rule_text_only=ctx.venue_rule_text_only,
             metadata=ctx.metadata,
         )
     )
     return faults
+
+
+def _extract_rules_and_meta(
+    detail: Optional[Mapping[str, Any]],
+    fallback_meta: Optional[Mapping[str, Any]] = None,
+) -> tuple[str, dict[str, Any], Optional[str]]:
+    """Collect venue rule text, metadata dict, and market_type from market detail."""
+    rules_parts: list[str] = []
+    seen: set[str] = set()
+    merged_meta: dict[str, Any] = {}
+    market_type: Optional[str] = None
+
+    def _add_rule(raw: Any) -> None:
+        cleaned = " ".join(str(raw or "").split())
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            rules_parts.append(cleaned)
+
+    if isinstance(detail, Mapping):
+        if detail.get("market_type"):
+            market_type = str(detail["market_type"])
+        for key in ("description", "rules", "rules_primary", "rules_secondary"):
+            _add_rule(detail.get(key))
+        for meta_key in ("market_metadata", "metadata"):
+            raw_meta = detail.get(meta_key)
+            if isinstance(raw_meta, Mapping):
+                merged_meta.update(raw_meta)
+    if isinstance(fallback_meta, Mapping):
+        for k, v in fallback_meta.items():
+            merged_meta.setdefault(k, v)
+    for key in ("rules_primary", "rules", "rules_secondary", "description"):
+        _add_rule(merged_meta.get(key))
+    if market_type is None and merged_meta.get("market_type"):
+        market_type = str(merged_meta["market_type"])
+    return " ".join(rules_parts), merged_meta, market_type
 
 
 def daily_writer_sheet_v3_faults(
@@ -1677,64 +1882,77 @@ def daily_writer_sheet_v3_faults(
     """Evaluate a Daily writer card template against Sheet v3 single/subject/limit rules."""
     kind = str(template.get("kind") or "").strip()
     if kind == "versus":
-        # Two-market comparisons enforce subject bans, R22, and R10/R19/R20 structured basis checks.
+        # Two-market comparisons enforce subject, basis, and limit checks on each option market.
         prompt_parts = [str(template.get("prompt") or ""), str(template.get("short") or "")]
-        opt_rules: list[str] = []
-        opt_meta: dict[str, Any] = {}
+        opt_details: list[tuple[str, dict[str, Any], Optional[str]]] = []
         for opt in template.get("options") or ():
             if isinstance(opt, Mapping):
                 prompt_parts.append(str(opt.get("label") or ""))
                 prompt_parts.append(str(opt.get("short") or ""))
                 omid = opt.get("market_id")
-                if omid is not None and isinstance(market_details.get(int(omid)), Mapping):
-                    odetail = market_details[int(omid)]
-                    for key in ("description", "rules"):
-                        if odetail.get(key):
-                            opt_rules.append(str(odetail[key]).strip())
-                    for meta_key in ("market_metadata", "metadata"):
-                        if isinstance(odetail.get(meta_key), Mapping):
-                            opt_meta.update(odetail[meta_key])
+                odetail = market_details.get(int(omid)) if omid is not None else None
+                opt_details.append(_extract_rules_and_meta(odetail))
         combined_claim = " ".join(p.strip() for p in prompt_parts if p and p.strip())
         ev = str(template.get("context") or template.get("sub") or "").strip()
-        return sheet_v3_refusal_faults(
-            combined_claim,
-            ev,
-            market_rules=" ".join(opt_rules),
-            refusal_ids=("R10", "R11", "R12", "R13", "R14", "R15", "R16", "R19", "R20", "R22"),
-            daily_pair_count=daily_pair_count,
-            payout_shape=template.get("payout_shape"),
-            count_basis=template.get("count_basis"),
-            date_basis=template.get("date_basis"),
-            claim_count_basis=template.get("claim_count_basis"),
-            claim_date_basis=template.get("claim_date_basis"),
-            require_structured_basis=require_structured_basis,
-            metadata=opt_meta,
-        )
+        if not opt_details:
+            opt_details = [("", {}, None)]
+        all_faults: list[str] = []
+        for idx, (rules_txt, meta_dict, mtype) in enumerate(opt_details):
+            rids = (
+                ("R10", "R11", "R12", "R13", "R14", "R15", "R16", "R19", "R20", "R22")
+                if idx == 0
+                else ("R10", "R19", "R20")
+            )
+            for fault in sheet_v3_refusal_faults(
+                combined_claim,
+                ev,
+                market_rules=rules_txt,
+                refusal_ids=rids,
+                daily_pair_count=daily_pair_count,
+                payout_shape=template.get("payout_shape"),
+                count_basis=template.get("count_basis"),
+                date_basis=template.get("date_basis"),
+                claim_count_basis=template.get("claim_count_basis"),
+                claim_date_basis=template.get("claim_date_basis"),
+                require_structured_basis=require_structured_basis,
+                market_type=mtype,
+                venue_rule_text_only=True,
+                metadata=meta_dict,
+            ):
+                if fault not in all_faults:
+                    all_faults.append(fault)
+        return all_faults
 
     claim = str(template.get("prompt") or "").strip()
     ev = str(template.get("context") or template.get("sub") or "").strip()
-    rules_parts: list[str] = []
-    merged_meta: dict[str, Any] = {}
     src = template.get("source")
     mname = ""
     oname = ""
+    referenced_mids: list[int] = []
     if isinstance(src, Mapping) and src.get("market_id") is not None:
-        mid = int(src["market_id"])
+        referenced_mids.append(int(src["market_id"]))
         oname = str(src.get("outcome_name") or "").strip()
-        detail = market_details.get(mid)
-        if isinstance(detail, Mapping):
-            mname = str(detail.get("name") or "").strip()
-            for key in ("description", "rules"):
-                if detail.get(key):
-                    rules_parts.append(str(detail[key]).strip())
-            for meta_key in ("market_metadata", "metadata"):
-                raw_meta = detail.get(meta_key)
-                if isinstance(raw_meta, Mapping):
-                    merged_meta.update(raw_meta)
+    elif template.get("market_id") is not None:
+        referenced_mids.append(int(template["market_id"]))
+    option_claims: list[str] = []
+    for opt in template.get("options") or ():
+        if isinstance(opt, Mapping):
+            if opt.get("label"):
+                option_claims.append(str(opt["label"]).strip())
+            if opt.get("market_id") is not None:
+                omid = int(opt["market_id"])
+                if omid not in referenced_mids:
+                    referenced_mids.append(omid)
+            if not oname and opt.get("outcome_name"):
+                oname = str(opt["outcome_name"]).strip()
+    detail = market_details.get(referenced_mids[0]) if referenced_mids else None
+    if isinstance(detail, Mapping):
+        mname = str(detail.get("name") or "").strip()
+    rules_txt, merged_meta, market_type = _extract_rules_and_meta(detail)
     ctx = SheetV3Context(
         claim=claim,
         evidence=ev,
-        market_rules=" ".join(rules_parts),
+        market_rules=rules_txt,
         market_name=mname,
         outcome_name=oname,
         daily_pair_count=daily_pair_count,
@@ -1744,11 +1962,13 @@ def daily_writer_sheet_v3_faults(
         claim_count_basis=template.get("claim_count_basis"),
         claim_date_basis=template.get("claim_date_basis"),
         require_structured_basis=require_structured_basis,
+        market_type=market_type,
+        venue_rule_text_only=True,
         metadata=merged_meta,
     )
     # Run all unambiguous single-card form and refusal checks, including R05 scale-reading
     # coverage until #16006's Call 397 check lands (both remain compatible).
-    return validate_sheet_v3_single_card(
+    faults = validate_sheet_v3_single_card(
         ctx,
         refusal_ids=(
             "R01",
@@ -1775,6 +1995,28 @@ def daily_writer_sheet_v3_faults(
         ),
         daily_pair_count=daily_pair_count,
     )
+    extra_claim = " ".join(p for p in [claim, *option_claims] if p)
+    for extra_mid in referenced_mids[1:]:
+        extra_rules, extra_meta, extra_mtype = _extract_rules_and_meta(market_details.get(extra_mid))
+        for fault in sheet_v3_refusal_faults(
+            extra_claim,
+            ev,
+            market_rules=extra_rules,
+            refusal_ids=("R10", "R19", "R20"),
+            daily_pair_count=daily_pair_count,
+            payout_shape=template.get("payout_shape"),
+            count_basis=template.get("count_basis"),
+            date_basis=template.get("date_basis"),
+            claim_count_basis=template.get("claim_count_basis"),
+            claim_date_basis=template.get("claim_date_basis"),
+            require_structured_basis=require_structured_basis,
+            market_type=extra_mtype,
+            venue_rule_text_only=True,
+            metadata=extra_meta,
+        ):
+            if fault not in faults:
+                faults.append(fault)
+    return faults
 
 
 def rodeo_writer_sheet_v3_faults(
@@ -1790,13 +2032,18 @@ def rodeo_writer_sheet_v3_faults(
     claim_count_basis: Optional[str] = None,
     claim_date_basis: Optional[str] = None,
     require_structured_basis: bool = True,
+    market_type: Optional[str] = None,
     metadata: Optional[Mapping[str, Any]] = None,
 ) -> list[str]:
     """Evaluate a newly proposed Rodeo single card against Sheet v3 forms + refusals."""
+    rules_txt, merged_meta, meta_type = _extract_rules_and_meta(
+        {"rules": market_rules} if str(market_rules or "").strip() else None,
+        metadata,
+    )
     ctx = SheetV3Context(
         claim=str(prompt or "").strip(),
         evidence=str(sub or "").strip(),
-        market_rules=str(market_rules or "").strip(),
+        market_rules=rules_txt,
         market_name=str(market_name or "").strip(),
         outcome_name=str(outcome_name or "").strip(),
         payout_shape=payout_shape,
@@ -1805,7 +2052,9 @@ def rodeo_writer_sheet_v3_faults(
         claim_count_basis=claim_count_basis,
         claim_date_basis=claim_date_basis,
         require_structured_basis=require_structured_basis,
-        metadata=metadata or {},
+        market_type=market_type or meta_type,
+        venue_rule_text_only=True,
+        metadata=merged_meta,
     )
     return validate_sheet_v3_single_card(
         ctx,
