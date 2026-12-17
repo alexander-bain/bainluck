@@ -466,13 +466,13 @@ export default function LadderSection({
       <div className="overflow-x-auto">
         <table
           data-testid="evals-ladder-table"
-          className="w-full block md:table rounded-xl border border-surface-border bg-surface-card md:border-collapse"
+          className="w-full block md:table md:table-fixed rounded-xl border border-surface-border bg-surface-card md:border-collapse"
         >
           <thead className="sr-only md:not-sr-only md:table-header-group border-b border-surface-border bg-surface-elevated/50">
             <tr>
               <th
                 scope="col"
-                className="p-3 text-left text-micro font-semibold uppercase tracking-wide text-text-muted md:w-[170px]"
+                className="p-3 text-left text-micro font-semibold uppercase tracking-wide text-text-muted md:w-[168px]"
               >
                 {COPY.areaColumnLabel}
               </th>
@@ -507,9 +507,11 @@ export default function LadderSection({
               >
                 <th
                   scope="row"
-                  className="block md:table-cell p-3 pb-1 md:p-3 text-left align-top font-normal"
+                  className="block md:table-cell p-3 pb-1 md:p-3 text-left align-top font-normal break-words"
                 >
-                  <h3 className="text-title-3 text-text-primary">{area.name}</h3>
+                  <h3 className="text-body font-semibold md:text-title-3 text-text-primary break-words">
+                    {area.name}
+                  </h3>
                 </th>
                 {LADDER_STEP_ORDER.map((stepKey) => {
                   const step = COPY.steps[stepKey];
