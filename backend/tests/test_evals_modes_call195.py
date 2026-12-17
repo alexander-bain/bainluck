@@ -393,6 +393,8 @@ def test_levels_mode_runs_five_levels_without_db_or_cost(monkeypatch):
                 "cat": "basketball" if idx % 3 == 0 else ("entertainment" if idx % 3 == 1 else "weather"),
                 "q": d["name"],
                 "desc": d.get("description", ""),
+                "rules": d.get("rules", ""),
+                "market_metadata": d.get("market_metadata"),
                 "end": (now.date() + timedelta(days=30)).isoformat(),
                 "o": [[o["name"], int(o["rendered_percent"])] for o in d["outcomes"]],
             }
@@ -580,6 +582,8 @@ def test_levels_mode_notes_encrypted_advisor_when_no_plaintext_blocks(monkeypatc
                 "cat": "basketball" if idx % 3 == 0 else ("entertainment" if idx % 3 == 1 else "weather"),
                 "q": d["name"],
                 "desc": d.get("description", ""),
+                "rules": d.get("rules", ""),
+                "market_metadata": d.get("market_metadata"),
                 "end": (now.date() + timedelta(days=30)).isoformat(),
                 "o": [[o["name"], int(o["rendered_percent"])] for o in d["outcomes"]],
             }
@@ -929,6 +933,8 @@ def test_call205_default_writer_high_to_medium_and_levels_keeps_five():
                 "cat": "basketball",
                 "q": d["name"],
                 "desc": d.get("description", ""),
+                "rules": d.get("rules", ""),
+                "market_metadata": d.get("market_metadata"),
                 "end": (now.date() + timedelta(days=30)).isoformat(),
                 "o": [[o["name"], int(o["rendered_percent"])] for o in d["outcomes"]],
             }

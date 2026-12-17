@@ -1652,6 +1652,10 @@ def _public_pool_market_details(
                 "end_date": close_iso,
                 "outcomes": outcomes,
             }
+            if cand.get("market_type") is not None:
+                details[mid]["market_type"] = cand["market_type"]
+            if isinstance(cand.get("market_metadata"), Mapping):
+                details[mid]["market_metadata"] = dict(cand["market_metadata"])
     return details
 
 

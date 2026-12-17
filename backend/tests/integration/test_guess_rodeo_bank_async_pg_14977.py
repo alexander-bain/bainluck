@@ -150,6 +150,13 @@ async def test_refresh_and_load_served_rodeo_cards_with_sport_on_real_async_pg_1
                     volume_24h=5000000.0,
                     resolution_date=now + timedelta(days=30),
                     market_metadata={
+                        "payout_shape": "binary",
+                        "count_basis": "total",
+                        "date_basis": "publication",
+                        "rules_primary": (
+                            "Resolves strictly Yes or No upon settlement if "
+                            "San Antonio wins the championship."
+                        ),
                         "discover_llm": {
                             "schema_version": 1,
                             "topic": "sports",
