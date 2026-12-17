@@ -621,5 +621,177 @@ final class PureLuckFacesHoldStillSweepCall406Tests: XCTestCase {
                 + failures.map { "\($0.screen) [\($0.caseLabel)]: \(String(format: "%.2f", $0.maxShiftPt))pt (\($0.detail))" }.joined(separator: "\n")
         )
     }
+
+    func testDelayedGroupHeadlineLongWinnerAndThreeWayTieHoldStill16104() async throws {
+        let edition = try makeEdition()
+        struct Scenario {
+            let label: String
+            let width: CGFloat
+            let size: DynamicTypeSize
+            let expectedHeadline: String
+            let entries: [DailyGameGroupBoardEntry12619]
+        }
+        let scenarios: [Scenario] = [
+            Scenario(
+                label: "320 AX4 solo-to-group",
+                width: 320,
+                size: .accessibility4,
+                expectedHeadline: "You won your group.",
+                entries: [
+                    DailyGameGroupBoardEntry12619(entryId: 101, nickname: "Maya", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 30),
+                    DailyGameGroupBoardEntry12619(entryId: 102, nickname: "Devon", points: 165, stepPoints: [30, 55, 80], stepLabels: ["30", "55", "80"], totalTimeSeconds: 28),
+                ]
+            ),
+            Scenario(
+                label: "320 AX4 long winner name",
+                width: 320,
+                size: .accessibility4,
+                expectedHeadline: "Alexandria Montgomery won your group.",
+                entries: [
+                    DailyGameGroupBoardEntry12619(entryId: 101, nickname: "Maya", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 30),
+                    DailyGameGroupBoardEntry12619(entryId: 102, nickname: "Alexandria Montgomery", points: 215, stepPoints: [55, 70, 90], stepLabels: ["55", "70", "90"], totalTimeSeconds: 25),
+                ]
+            ),
+            Scenario(
+                label: "320 AX4 three-way tie",
+                width: 320,
+                size: .accessibility4,
+                expectedHeadline: "Devon, You and Quinn tied for first in your group.",
+                entries: [
+                    DailyGameGroupBoardEntry12619(entryId: 101, nickname: "Maya", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 30),
+                    DailyGameGroupBoardEntry12619(entryId: 102, nickname: "Devon", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 28),
+                    DailyGameGroupBoardEntry12619(entryId: 103, nickname: "Quinn", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 35),
+                ]
+            ),
+            Scenario(
+                label: "390 AX4 tie with long name",
+                width: 390,
+                size: .accessibility4,
+                expectedHeadline: "Alexandria Montgomery and You tied for first in your group.",
+                entries: [
+                    DailyGameGroupBoardEntry12619(entryId: 101, nickname: "Maya", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 30),
+                    DailyGameGroupBoardEntry12619(entryId: 102, nickname: "Alexandria Montgomery", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 25),
+                    DailyGameGroupBoardEntry12619(entryId: 103, nickname: "Devon", points: 150, stepPoints: [30, 50, 70], stepLabels: ["30", "50", "70"], totalTimeSeconds: 35),
+                ]
+            ),
+            Scenario(
+                label: "390 AX5 4-way tie long names",
+                width: 390,
+                size: .accessibility5,
+                expectedHeadline: "Alexandria Montgomery, Bartholomew, You and Quinn tied for first in your group.",
+                entries: [
+                    DailyGameGroupBoardEntry12619(entryId: 101, nickname: "Maya", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 30),
+                    DailyGameGroupBoardEntry12619(entryId: 102, nickname: "Alexandria Montgomery", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 25),
+                    DailyGameGroupBoardEntry12619(entryId: 103, nickname: "Bartholomew", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 28),
+                    DailyGameGroupBoardEntry12619(entryId: 104, nickname: "Quinn", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 35),
+                ]
+            ),
+            Scenario(
+                label: "390 large three-way tie",
+                width: 390,
+                size: .large,
+                expectedHeadline: "Devon, You and Quinn tied for first in your group.",
+                entries: [
+                    DailyGameGroupBoardEntry12619(entryId: 101, nickname: "Maya", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 30),
+                    DailyGameGroupBoardEntry12619(entryId: 102, nickname: "Devon", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 28),
+                    DailyGameGroupBoardEntry12619(entryId: 103, nickname: "Quinn", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 35),
+                ]
+            ),
+        ]
+
+        var failures: [String] = []
+        for s in scenarios {
+            let d = makeDefaults()
+            let store = DailyGameGroupStore12619(defaults: d)
+            store.saveBoardName("Maya")
+            store.saveKeptGroupCode("crew16104")
+            store.recordSubmitted(groupCode: "crew16104", dayPT: edition.day, nickname: "Maya", entryId: 101)
+            let tracker = DailyGameReturnPing12619(defaults: d, deliveryAllowed: { false })
+            let gate = Gate()
+            let groupVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in
+                await gate.wait()
+                return DailyGameGroupBoardResponse12619(
+                    day: edition.day,
+                    editionCode: edition.editionCode,
+                    groupCode: "crew16104",
+                    entries: s.entries
+                )
+            })
+            let pubVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in
+                await gate.wait()
+                return DailyGamePublicBoardResponse12619(
+                    day: edition.day,
+                    editionCode: edition.editionCode,
+                    steps: [
+                        DailyGamePublicBoardStep12619(name: "Easy"),
+                        DailyGamePublicBoardStep12619(name: "Medium"),
+                        DailyGamePublicBoardStep12619(name: "Hard"),
+                    ],
+                    totalCount: s.entries.count,
+                    page: 1,
+                    pageSize: 20,
+                    totalPages: 1,
+                    entries: [],
+                    me: DailyGamePublicBoardEntry12619(entryId: 101, rank: 1, nickname: "Maya", points: 190),
+                    pureLuck: DailyGamePublicBoardPureLuck12619(rank: s.entries.count + 1, points: 120, stepPoints: [30, 30, 60], stepLabels: ["30", "30", "60"])
+                )
+            })
+            let vm = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
+            vm.seedForTesting(edition, startAtIndex: 2, answers: [0, 1, 64], phase: .finished)
+            let crownSwitch = DailyGameWinnerCrownSwitch640A(
+                defaults: d,
+                supportsAlternateIcons: { false },
+                isArtworkInstalled: { false },
+                currentIconName: { nil },
+                setIconName: { _ in }
+            )
+            let host = mount(
+                NavigationStack {
+                    DailyGameView12619(
+                        vm: vm,
+                        isSignedIn: false,
+                        playerName: "Maya",
+                        groupCode: "crew16104",
+                        groupBoardVM: groupVM,
+                        groupStore: store,
+                        crownSwitch: crownSwitch,
+                        publicBoardVM: pubVM
+                    )
+                },
+                width: s.width,
+                height: s.size.isAccessibilitySize ? 4200 : 2400,
+                size: s.size
+            )
+            defer { host.tearDown() }
+            await host.layout()
+            let b = captureRects(in: host.host.view)
+            await gate.open()
+            try? await Task.sleep(for: .milliseconds(250))
+            await host.layout()
+            let a = captureRects(in: host.host.view)
+            XCTAssertTrue(
+                a.byLabel.contains { $0.label.contains(s.expectedHeadline) },
+                "[\(s.label)] Expected headline '\(s.expectedHeadline)' after group load; got \(a.byLabel.map(\.label).prefix(8))"
+            )
+            let diff = maxAnchorShift(
+                before: b,
+                after: a,
+                keys: [
+                    "dailyGame12619.pureLuckBeatSentence",
+                    "dailyGame12619.nextCardsHoursLine",
+                    "dailyGame12619.challengeHero",
+                    "dailyGame12619.groupBoard",
+                    "dailyGame12619.dayRankSlot",
+                    "dailyGame12619.yourCardsPanel",
+                    "dailyGame12619.moreDetails",
+                ]
+            )
+            print("HEADLINE_16104 [\(s.label)] shift=\(String(format: "%.2f", diff.shift))pt detail=\(diff.note)")
+            if diff.shift > 1.0 {
+                failures.append("\(s.label): \(String(format: "%.2f", diff.shift))pt (\(diff.note))")
+            }
+        }
+        XCTAssertTrue(failures.isEmpty, "Delayed group headline shifts > 1.0 pt:\n" + failures.joined(separator: "\n"))
+    }
 }
 #endif

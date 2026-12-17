@@ -1829,32 +1829,61 @@ struct DailyGameView12619: View {
         let summaryHoldSlotKey = "\(pack.id)|\(activeGroupBoardCode ?? "")"
         let keepTopHoldSlot = isInMultiPlayerGroup
             && heldGroupSlotKey == summaryHoldSlotKey
+        let headlineText = resolvedFinishedHeadline(isTodaysDaily: vm.isShowingTodaysDaily)
+        let soloHeadlineText = resolvedSoloFinishedHeadline()
+        let isHoldingLateHeadlineSlot = activeGroupBoardCode != nil
+            && (!isInMultiPlayerGroup || heldGroupHeadlineSlotKey == summaryHoldSlotKey)
         let reservedGroupHeadlineSample: String? = {
-            guard activeGroupBoardCode != nil, (!isInMultiPlayerGroup || heldGroupHeadlineSlotKey == summaryHoldSlotKey) else {
+            guard isHoldingLateHeadlineSlot else {
                 return nil
             }
             if let storedSenderNickname {
                 return "\(storedSenderNickname) beat you, 100 to 100."
             }
-            return "Pure Luck won your group."
+            return "You, Alexandria and Christopher tied for first in your group."
         }()
 
         return VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
-                ZStack(alignment: .topLeading) {
-                    if let reservedGroupHeadlineSample {
-                        Text(reservedGroupHeadlineSample)
+                Group {
+                    if isHoldingLateHeadlineSlot {
+                        ZStack(alignment: .topLeading) {
+                            if let reservedGroupHeadlineSample {
+                                Text(reservedGroupHeadlineSample)
+                                    .font(.title2.weight(.bold))
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .hidden()
+                                    .accessibilityHidden(true)
+                            }
+                            Text(soloHeadlineText)
+                                .font(.title2.weight(.bold))
+                                .fixedSize(horizontal: false, vertical: true)
+                                .hidden()
+                                .accessibilityHidden(true)
+                        }
+                        .frame(minHeight: dynamicTypeSize.isAccessibilitySize ? nil : 56, alignment: .topLeading)
+                        .overlay(alignment: .topLeading) {
+                            ViewThatFits(in: .vertical) {
+                                Text(headlineText)
+                                    .font(.title2.weight(.bold))
+                                    .foregroundStyle(DS.textPrimary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Text(headlineText)
+                                    .font(.title2.weight(.bold))
+                                    .foregroundStyle(DS.textPrimary)
+                                    .minimumScaleFactor(0.55)
+                                    .allowsTightening(true)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                            }
+                        }
+                    } else {
+                        Text(headlineText)
                             .font(.title2.weight(.bold))
+                            .foregroundStyle(DS.textPrimary)
                             .fixedSize(horizontal: false, vertical: true)
-                            .hidden()
-                            .accessibilityHidden(true)
+                            .frame(minHeight: dynamicTypeSize.isAccessibilitySize ? nil : 56, alignment: .topLeading)
                     }
-                    Text(resolvedFinishedHeadline(isTodaysDaily: vm.isShowingTodaysDaily))
-                        .font(.title2.weight(.bold))
-                        .foregroundStyle(DS.textPrimary)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .frame(minHeight: dynamicTypeSize.isAccessibilitySize ? nil : 56, alignment: .topLeading)
                 .accessibilityIdentifier("dailyGame12619.finishedHeadline")
 
                 let totalsSummaryRow = HStack(alignment: .center, spacing: 10) {
@@ -2536,6 +2565,10 @@ struct DailyGameView12619: View {
             }
         }
 
+        return resolvedSoloFinishedHeadline()
+    }
+
+    private func resolvedSoloFinishedHeadline() -> String {
         let myTotal = vm.totalPoints
         let coinTotal = vm.pureLuckTotalPoints
         if myTotal > coinTotal {
