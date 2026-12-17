@@ -100,6 +100,7 @@ describe("Rodeo (/guess/rodeo) — failed vs truly empty served-deck states", ()
 
     const retryBtn = host.querySelector<HTMLButtonElement>('[data-testid="rodeo-served-deck-retry"]');
     expect(retryBtn?.textContent).toBe("Try again");
+    expect(retryBtn?.className).toContain("min-h-[44px]");
     await act(async () => {
       retryBtn?.click();
     });
