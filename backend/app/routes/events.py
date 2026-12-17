@@ -19586,6 +19586,194 @@ async def get_trending_searches(db: AsyncSession = Depends(get_db)):
         return {"trending": []}
 
 
+_SEARCH_COMPLETIONS_STAGE_BUDGET_MS = 1200
+_SEARCH_COMPLETIONS_MIN_STAGE_TIMEOUT_MS = 50
+
+
+async def _run_completion_stage(
+    db: AsyncSession,
+    stage_name: str,
+    deadline: float,
+    query_len: int,
+    stmt,
+) -> list:
+    """Run one completions stage inside a savepoint so a timeout only drops that stage.
+
+    Uses ``min(1200, ms_left)`` so all stages fit within the 1.5 s request deadline,
+    and sheds without querying when less than 50 ms remains. ``_SEARCH_MIN_STAGE_TIMEOUT_MS``
+    (2,000 ms) is deliberately not applied here because this route's per-stage budget
+    is 1,200 ms, same principle as :func:`_search_outcome_arm_bound_ms`.
+    """
+    remaining_ms = int((deadline - time.monotonic()) * 1000)
+    bound_ms = min(_SEARCH_COMPLETIONS_STAGE_BUDGET_MS, remaining_ms)
+    if bound_ms < _SEARCH_COMPLETIONS_MIN_STAGE_TIMEOUT_MS:
+        _log_search_partial_part(
+            part=f"completions_{stage_name}",
+            reason="shed",
+            elapsed_ms=0,
+            endpoint="search_completions",
+        )
+        return []
+
+    await _apply_search_statement_timeout(db, deadline, bound_ms=bound_ms)
+    nested = await db.begin_nested()
+    try:
+        rows = list((await db.execute(stmt)).all())
+    except Exception as exc:  # noqa: BLE001 — savepoint rollback keeps outer txn alive
+        await nested.rollback()
+        if not _is_query_timeout(exc):
+            raise
+        logger.warning(
+            "search completions %s stage timed out on len=%d", stage_name, query_len
+        )
+        return []
+    await nested.commit()
+    return rows
+
+
+@router.get("/search/completions")
+async def get_search_completions(
+    q: str = Query(
+        ...,
+        min_length=2,
+        max_length=_TYPEAHEAD_MAX_QUERY_CHARS,
+        description="Partial search query (minimum 2 characters)",
+    ),
+    limit: int = Query(8, ge=1, le=12),
+    db: AsyncSession = Depends(get_db),
+):
+    """Lightweight read-only catalog title completions while typing (840: D).
+
+    Matches active catalog titles (teams, open futures markets, active/recent
+    events) from two characters without calling any model or writing any
+    search-log row or trending counter per keystroke.
+    """
+    from app.utils.search_completions import (
+        ACTIVE_COMPLETION_EVENT_STATUSES,
+        CompletionCandidate,
+        rank_catalog_completions,
+    )
+
+    q_clean = " ".join(q.strip().split())
+    if len(q_clean) < 2:
+        return {"query": q_clean, "completions": []}
+
+    escaped = _escape_like(q_clean)
+    prefix_pat = f"{escaped}%"
+    word_pat = f"% {escaped}%"
+    now = datetime.now(timezone.utc)
+    deadline = time.monotonic() + 1.5
+    candidates: list[CompletionCandidate] = []
+
+    team_stmt = (
+        select(
+            Team.name,
+            Team.slug,
+            Sport.key.label("sport_key"),
+        )
+        .join(Sport, Team.sport_id == Sport.id, isouter=True)
+        .where(
+            or_(
+                Team.name.ilike(prefix_pat, escape="\\"),
+                Team.name.ilike(word_pat, escape="\\"),
+            )
+        )
+        .order_by(
+            case(
+                (Team.name.ilike(prefix_pat, escape="\\"), 0),
+                else_=1,
+            ),
+            Team.name,
+        )
+        .limit(20)
+    )
+    for row in await _run_completion_stage(db, "team", deadline, len(q_clean), team_stmt):
+        if row.name:
+            candidates.append(
+                CompletionCandidate(
+                    text=row.name,
+                    kind="team",
+                    sport_key=row.sport_key,
+                    team_slug=row.slug,
+                )
+            )
+
+    futures_stmt = (
+        select(FuturesMarket.id, FuturesMarket.name)
+        .where(
+            FuturesMarket.status == "open",
+            or_(
+                FuturesMarket.resolution_date.is_(None),
+                FuturesMarket.resolution_date >= now - timedelta(hours=6),
+            ),
+            or_(
+                FuturesMarket.name.ilike(prefix_pat, escape="\\"),
+                FuturesMarket.name.ilike(word_pat, escape="\\"),
+            ),
+        )
+        .order_by(
+            case(
+                (FuturesMarket.name.ilike(prefix_pat, escape="\\"), 0),
+                else_=1,
+            ),
+            FuturesMarket.name,
+        )
+        .limit(20)
+    )
+    for row in await _run_completion_stage(db, "futures", deadline, len(q_clean), futures_stmt):
+        if row.name:
+            candidates.append(
+                CompletionCandidate(
+                    text=row.name,
+                    kind="futures",
+                    market_id=row.id,
+                )
+            )
+
+    event_stmt = (
+        select(
+            Event.id,
+            Event.away_team_name,
+            Event.home_team_name,
+            Sport.key.label("sport_key"),
+        )
+        .join(Sport, Event.sport_id == Sport.id, isouter=True)
+        .where(
+            Event.status.in_(ACTIVE_COMPLETION_EVENT_STATUSES),
+            Event.commence_time >= now - timedelta(days=3),
+            Event.commence_time <= now + timedelta(days=30),
+            or_(
+                Event.away_team_name.ilike(prefix_pat, escape="\\"),
+                Event.away_team_name.ilike(word_pat, escape="\\"),
+                Event.home_team_name.ilike(prefix_pat, escape="\\"),
+                Event.home_team_name.ilike(word_pat, escape="\\"),
+            ),
+        )
+        .order_by(Event.commence_time.asc())
+        .limit(20)
+    )
+    for row in await _run_completion_stage(db, "events", deadline, len(q_clean), event_stmt):
+        title = _typeahead_event_text(
+            row.away_team_name,
+            row.home_team_name,
+            row.sport_key,
+        )
+        if title:
+            candidates.append(
+                CompletionCandidate(
+                    text=title,
+                    kind="event",
+                    sport_key=row.sport_key,
+                    event_id=row.id,
+                )
+            )
+
+    return {
+        "query": q_clean,
+        "completions": rank_catalog_completions(q_clean, candidates, limit=limit),
+    }
+
+
 #: The size of the zero-state suggestion window on `/search`.
 #:
 #: LAT-P124: this was three separate `8` literals — the slice that builds the

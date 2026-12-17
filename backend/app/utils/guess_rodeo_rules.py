@@ -661,6 +661,8 @@ def _normalize_handed_inputs(handed_inputs: Mapping[str, Any]) -> tuple[dict[str
         "game_start": "commence_time",
         "field_size": "field_size",
         "outcomes_count": "field_size",
+        "facts": "facts",
+        "review_score_facts": "facts",
     }
     normalized: dict[str, str] = {}
     for raw_key, raw_val in handed_inputs.items():
@@ -779,6 +781,8 @@ def ground_rodeo_sub(
         "game_start": "commence_time",
         "field_size": "field_size",
         "outcomes_count": "field_size",
+        "facts": "facts",
+        "review_score_facts": "facts",
     }
 
     sentences = _split_sub_sentences(sub_clean)
@@ -832,13 +836,17 @@ def statement_faults(
     if sub_clean and len(sub_clean) > RODEO_SUB_MAX_CHARS:
         faults.append("sub_too_long")
 
+    from app.utils.guess_review_score_cards import parse_review_sequel_prompt
+
+    is_review_sequel = parse_review_sequel_prompt(prompt_clean) is not None
     combined = f"{prompt_clean} {sub_clean}".strip() if sub_clean else prompt_clean
-    if "?" in combined and not _question_marks_belong_to_source_titles(
-        combined, market_name, outcome_name
+    if "?" in combined and not (
+        (is_review_sequel and prompt_clean.count("?") == 1 and "?" not in sub_clean)
+        or _question_marks_belong_to_source_titles(combined, market_name, outcome_name)
     ):
         faults.append("question_mark")
 
-    if "\n" in prompt.strip() or _SENTENCE_SPLIT_RE.search(prompt_clean):
+    if "\n" in prompt.strip() or (not is_review_sequel and _SENTENCE_SPLIT_RE.search(prompt_clean)):
         faults.append("multiple_sentences")
     elif sub_clean and (
         "\n" in sub.strip()
@@ -901,12 +909,15 @@ def statement_market_faults(
     event_commence_time: Any = None,
     edition_year: Any = None,
     is_cumulative_date_ladder: bool = False,
+    fact_texts: Sequence[str] = (),
 ) -> list[str]:
     """Check statement facts against its market/outcome inputs (#14919, 6:39 PM PT)."""
     if not isinstance(prompt, str) or not prompt.strip():
         return []
     prompt_clean = re.sub(r"\s+", " ", prompt.strip())
-    source_text = f"{market_name or ''} {outcome_name or ''}".strip()
+    source_text = " ".join(
+        p for p in (market_name or "", outcome_name or "", *(str(f) for f in (fact_texts or ()))) if p
+    ).strip()
     faults: list[str] = []
 
     # 1. Every year in the statement must come from the market, outcome, edition year, resolution date, or event date.

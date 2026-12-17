@@ -1,5 +1,6 @@
 "use client";
 
+import EvalsRefreshNotice from "@/components/evals/EvalsRefreshNotice";
 import Figure from "@/components/evals/Figure";
 import RepoRefLink from "@/components/evals/RepoRefLink";
 import TruthChip from "@/components/evals/TruthChip";
@@ -140,7 +141,7 @@ function GroupingsStatus({
     : null;
   const liveTruth: FigureTruth | null = liveReady
     ? {
-        kind: "live",
+        kind: groupingsState.refreshError ? "last_run" : "live",
         asOf: groupingsState.data.as_of,
         source: GROUPINGS_EVALS_SOURCE,
       }
@@ -213,6 +214,15 @@ function GroupingsStatus({
           </time>
           <TruthChip truth={liveTruth} />
           <RepoRefLink repoRef={issueRef(14353)} />
+          {groupingsState.refreshError && groupingsState.onRetry && (
+            <div className="basis-full pt-1">
+              <EvalsRefreshNotice
+                message={groupingsState.refreshError}
+                onRetry={groupingsState.onRetry}
+                testId="evals-groupings-retry"
+              />
+            </div>
+          )}
         </div>
       ) : (
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -225,7 +235,7 @@ function GroupingsStatus({
               type="button"
               onClick={groupingsState.onRetry}
               data-testid="evals-groupings-retry"
-              className="min-h-[36px] rounded-lg border border-surface-border bg-surface-elevated px-2.5 text-caption font-semibold text-text-primary hover:bg-surface-border transition-colors"
+              className="inline-flex min-h-[44px] items-center rounded-lg border border-surface-border bg-surface-elevated px-3 text-caption font-semibold text-text-primary hover:bg-surface-border transition-colors"
             >
               Try again
             </button>

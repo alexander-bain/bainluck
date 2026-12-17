@@ -3,6 +3,7 @@
 import Link from "next/link";
 
 import CalibrationChart from "@/components/CalibrationChart";
+import EvalsRefreshNotice from "@/components/evals/EvalsRefreshNotice";
 import EvalsSection from "@/components/evals/EvalsSection";
 import Figure, { Exhibit } from "@/components/evals/Figure";
 import RepoRefLink from "@/components/evals/RepoRefLink";
@@ -92,6 +93,13 @@ export default function ForwardRecordSection({ state }: { state: ForwardRecordSt
         )}
         {ready && (
           <>
+            {ready.refreshError && ready.onRetry && (
+              <EvalsRefreshNotice
+                message={ready.refreshError}
+                onRetry={ready.onRetry}
+                testId="evals-forward-retry"
+              />
+            )}
             {ready.view.proof && (
               <p className="text-body text-text-primary" data-testid="evals-forward-proof">
                 {FORWARD_COPY.proofBefore}{" "}
