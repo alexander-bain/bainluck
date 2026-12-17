@@ -344,12 +344,18 @@ def classify_pairing_group(ctx: PairingContext) -> Optional[str]:
         or _G3_ROLE_CAST_RE.search(all_text)
         or _G3_MISSING_LINK_RE.search(all_text)
     )
-    if _G5_OCCURRENCE_SIGNAL_RE.search(all_text) and not has_strong_g3:
+    has_g3_in_claims = bool(_G3_CREATIVE_SIGNAL_RE.search(claims_only))
+    has_g8_in_all = bool(_G8_DISTINCTION_SIGNAL_RE.search(all_text))
+    if _G5_OCCURRENCE_SIGNAL_RE.search(all_text) and not has_strong_g3 and not has_g3_in_claims:
         return "G5"
 
     if has_g3_signal and not _G8_DISTINCTION_SIGNAL_RE.search(claims_only):
         is_parallel_g2 = False
-        if not has_strong_g3 and (ctx.claim_b.strip() or _TWO_SUBJECT_COMP_RE.search(claims_only)):
+        if (
+            not has_strong_g3
+            and not (has_g3_in_claims and has_g8_in_all)
+            and (ctx.claim_b.strip() or _TWO_SUBJECT_COMP_RE.search(claims_only))
+        ):
             if _PARALLEL_TWO_SUBJECT_VS_RE.search(claims_only) or (
                 ctx.claim_b.strip() and _has_real_parallel_structure(ctx)
             ):

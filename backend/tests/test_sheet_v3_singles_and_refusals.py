@@ -656,3 +656,26 @@ def test_reviewer2_paraphrased_refusals_and_near_miss_passes(
         assert any(f.startswith(f"{refusal_id}:") for f in faults), (
             f"Expected {refusal_id} paraphrased fail for {claim!r} / {evidence!r}, got {faults}"
         )
+
+
+def test_g3_parallel_waiver_applies_only_when_claims_lack_creative_signal():
+    from app.utils.guess_sheet_v3_pairings import PairingContext, pairing_group_faults
+
+    rule_only_ctx = PairingContext(
+        claim_a="Kiro hits 10 wins",
+        claim_b="Pell hits 10 wins",
+        rules_a="Market credits official league tally.",
+        rules_b="Market credits official league tally.",
+    )
+    g_rule_only, f_rule_only = pairing_group_faults(rule_only_ctx)
+    assert g_rule_only in ("G2", "G5")
+    assert f_rule_only == []
+
+    claims_g3_ctx = PairingContext(
+        claim_a="Maren gets cast as lead in Blue Harbor",
+        claim_b="Toven gets cast as lead in Gold Coast",
+        evidence="Both studio award nominations remain unverified across separate films.",
+    )
+    g_claims_g3, f_claims_g3 = pairing_group_faults(claims_g3_ctx)
+    assert g_claims_g3 == "G3"
+    assert "G3:creative_link_missing" in f_claims_g3
