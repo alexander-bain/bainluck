@@ -400,8 +400,8 @@ describe("#15177 Pure Luck gets a face and no coin/flip remains in the game", ()
     const sharedRound: ShowdownSubmittedRoundView = {
       round_code: "round845a",
       share_path: "/guess/showdown/r/round845a",
-      created_at: "2026-12-01T00:00:00Z",
-      expires_at: "2026-12-08T00:00:00Z",
+      created_at: "2024-11-15T00:00:00Z",
+      expires_at: "2024-11-22T00:00:00Z",
       seat_count: 2,
       seats_remaining: 0,
       rematch_round_code: null,
@@ -409,8 +409,8 @@ describe("#15177 Pure Luck gets a face and no coin/flip remains in the game", ()
       cards,
       luck_guesses: Array(SHOWDOWN_CARDS).fill(20),
       seats: [
-        { seat_number: 1, nickname: "Maya", guesses: Array(SHOWDOWN_CARDS).fill(48), submitted_at: "2026-12-01T00:00:00Z" },
-        { seat_number: 2, nickname: "Devon", guesses: Array(SHOWDOWN_CARDS).fill(10), submitted_at: "2026-12-01T00:01:00Z" },
+        { seat_number: 1, nickname: "Maya", guesses: Array(SHOWDOWN_CARDS).fill(48), submitted_at: "2024-11-15T00:00:00Z" },
+        { seat_number: 2, nickname: "Devon", guesses: Array(SHOWDOWN_CARDS).fill(10), submitted_at: "2024-11-15T00:01:00Z" },
       ],
       result: {
         rankings: [
@@ -434,8 +434,8 @@ describe("#15177 Pure Luck gets a face and no coin/flip remains in the game", ()
       ...sharedRound,
       luck_guesses: Array(SHOWDOWN_CARDS).fill(49),
       seats: [
-        { seat_number: 1, nickname: "Maya", guesses: Array(SHOWDOWN_CARDS).fill(10), submitted_at: "2026-12-01T00:00:00Z" },
-        { seat_number: 2, nickname: "Devon", guesses: Array(SHOWDOWN_CARDS).fill(50), submitted_at: "2026-12-01T00:01:00Z" },
+        { seat_number: 1, nickname: "Maya", guesses: Array(SHOWDOWN_CARDS).fill(10), submitted_at: "2024-11-15T00:00:00Z" },
+        { seat_number: 2, nickname: "Devon", guesses: Array(SHOWDOWN_CARDS).fill(50), submitted_at: "2024-11-15T00:01:00Z" },
       ],
     };
     await act(async () => {
@@ -448,8 +448,8 @@ describe("#15177 Pure Luck gets a face and no coin/flip remains in the game", ()
       ...sharedRound,
       luck_guesses: Array(SHOWDOWN_CARDS).fill(48),
       seats: [
-        { seat_number: 1, nickname: "Maya", guesses: Array(SHOWDOWN_CARDS).fill(48), submitted_at: "2026-12-01T00:00:00Z" },
-        { seat_number: 2, nickname: "Devon", guesses: Array(SHOWDOWN_CARDS).fill(10), submitted_at: "2026-12-01T00:01:00Z" },
+        { seat_number: 1, nickname: "Maya", guesses: Array(SHOWDOWN_CARDS).fill(48), submitted_at: "2024-11-15T00:00:00Z" },
+        { seat_number: 2, nickname: "Devon", guesses: Array(SHOWDOWN_CARDS).fill(10), submitted_at: "2024-11-15T00:01:00Z" },
       ],
     };
     await act(async () => {
