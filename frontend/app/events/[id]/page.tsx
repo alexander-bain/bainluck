@@ -1070,7 +1070,14 @@ export default function EventPage({ params }: EventPageProps) {
     if (mode === "aggregate") {
       return hasValidProbabilityRange(point.home_probability);
     }
-    const probKeys = ["home_probability", "away_probability", "draw_probability"] as const;
+    const probKeys = [
+      "home_probability",
+      "away_probability",
+      "draw_probability",
+      "home_win_probability",
+      "away_win_probability",
+      "draw_win_probability",
+    ] as const;
     let hasProbField = false;
     for (const key of probKeys) {
       if (key in point) {
