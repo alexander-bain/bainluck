@@ -1145,6 +1145,11 @@ _BARE_FINISH_END_LEVEL_SHAPE_RE = re.compile(
     r"(?:\$|€|£)?\d[\d,]*(?:\.\d+)?(?!:\d)\b",
     re.I,
 )
+_RELATIVE_CALENDAR_ANCHOR_RE = re.compile(
+    r"\b(?:(?:end|close|finish)\s+the\s+(?:day|week|month|quarter|year|session)|"
+    r"(?:at|by|before|through|for)\s+(?:the\s+)?(?:year[\s-]?end|quarter[\s-]?end|month[\s-]?end|day[\s-]?end))\b",
+    re.I,
+)
 _FINANCIAL_SUBJECT_CUE_RE = re.compile(
     r"\b(?:price|index|stock|share|shares|coin|bitcoin|btc|eth|gold|oil|rate|rates|interest|"
     r"yield|fed|central\s+bank|treasury|dow|nasdaq|s&p|sp500|cpi|inflation)\b|"
@@ -1328,7 +1333,10 @@ def _required_measurement_families(claim_texts: Sequence[str]) -> list[str]:
         ) and "rate" not in needed:
             needed.append("rate")
         has_calendar_anchor = bool(
-            _CALENDAR_DATE_RE.search(raw) or _MONTH_YEAR_RE.search(raw) or _QUARTER_YEAR_RE.search(raw)
+            _CALENDAR_DATE_RE.search(raw)
+            or _MONTH_YEAR_RE.search(raw)
+            or _QUARTER_YEAR_RE.search(raw)
+            or _RELATIVE_CALENDAR_ANCHOR_RE.search(raw)
         )
         if (
             (

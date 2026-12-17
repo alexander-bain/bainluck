@@ -524,6 +524,11 @@ def test_reviewer2_nine_call397_edge_cases():
             "Meridian 100 tracks large equities.",
             "Meridian 100 stood at 23,800 on Nov 15, 2025.",
         ),
+        (
+            "Will the Apex Composite end the year above 25,000?",
+            "Apex Composite tracks regional equities.",
+            "Apex Composite stood at 23,800 on Nov 15, 2025.",
+        ),
     ):
         assert writer_context_requirement_faults(bare_claim, empty_ctx) == ["missing_measured_context"]
         assert writer_context_requirement_faults(bare_claim, good_ctx) == []
