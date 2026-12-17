@@ -157,25 +157,56 @@ def test_leader_and_versus_context_naming_only_one_option_is_turned_away_14989()
             played_fps=set(),
         ), symmetric_line
 
-    # A shared 3-letter factual stop word ("not" / "may") must NOT clear an unmentioned option.
-    r_stop_only: list[str] = []
-    assert not validate_written_card(
+    # All 4 Reviewer 2 one-sided checks must refuse while concrete "the other side" & uppercase tags pass:
+    for one_sided_line in (
+        "Northbay Film holds nine nods, ignoring the other side.",
+        "Northbay Film holds nine nods and the other side is omitted.",
+        "Northbay Film holds nine nods before the second half.",
+        "Northbay holds nine yards in the game.",
+        "Northbay holds nine cs marks today.",
+        "Northbay enters with one extra pad.",
+    ):
+        r_one: list[str] = []
+        assert not validate_written_card(
+            dict(
+                versus_card,
+                options=[
+                    {**versus_card["options"][0], "label": "Northbay Film CS", "short": "Northbay Film CS"},
+                    {**versus_card["options"][1], "label": "Alden Station pad", "short": "Alden Station pad"},
+                ],
+                context=one_sided_line,
+            ),
+            expected_step="easy",
+            market_details={
+                900002: {**details[900002], "name": "Does Northbay Film win?"},
+                900003: {**details[900003], "name": "Will Alden Station hit 100 yards?"},
+            },
+            reference_time=now,
+            day_seed=(now.date() + timedelta(days=1)).isoformat(),
+            played_fps=set(),
+            reasons_out=r_one,
+        ), one_sided_line
+        assert r_one == ["context_names_partial_options"], (one_sided_line, r_one)
+
+    # Uppercase non-word initials ("NF" vs "AC") pass when both sides are named case-sensitively.
+    assert validate_written_card(
         dict(
             versus_card,
             options=[
-                {**versus_card["options"][0], "label": "Northbay enters", "short": "Northbay enters"},
-                {**versus_card["options"][1], "label": "Alden may win", "short": "Alden may win"},
+                {**versus_card["options"][0], "label": "Northbay Film", "short": "Northbay Film"},
+                {**versus_card["options"][1], "label": "Alden Crest", "short": "Alden Crest"},
             ],
-            context="Northbay may post updates soon.",
+            context="NF holds nine nods while AC holds seven nods.",
         ),
         expected_step="easy",
-        market_details={900002: {**details[900002], "name": "Does Northbay enter?"}, 900003: {**details[900003], "name": "Will Alden win?"}},
+        market_details={
+            900002: {**details[900002], "name": "Does Northbay Film win?", "description": "Northbay Film (NF) holds nine technical guild nods."},
+            900003: {**details[900003], "name": "Does Alden Crest win?", "description": "Alden Crest (AC) holds seven nods."},
+        },
         reference_time=now,
         day_seed=(now.date() + timedelta(days=1)).isoformat(),
         played_fps=set(),
-        reasons_out=r_stop_only,
     )
-    assert r_stop_only == ["context_names_partial_options"]
 
 
 @pytest.mark.parametrize(
