@@ -1,5 +1,6 @@
 "use client";
 
+import EvalsRefreshNotice from "@/components/evals/EvalsRefreshNotice";
 import Figure from "@/components/evals/Figure";
 import RepoRefLink from "@/components/evals/RepoRefLink";
 import TruthChip from "@/components/evals/TruthChip";
@@ -347,7 +348,7 @@ function SearchHumanGradesCell({
 
   const { data } = state;
   const truth: FigureTruth = {
-    kind: "live",
+    kind: state.refreshError ? "last_run" : "live",
     asOf: data.as_of,
     source: SEARCH_EVALS_SOURCE,
   };
@@ -427,6 +428,13 @@ function SearchHumanGradesCell({
         <TruthChip truth={truth} />
         <RepoRefLink repoRef={issueRef(15675)} />
       </div>
+      {state.refreshError && state.onRetry && (
+        <EvalsRefreshNotice
+          message={state.refreshError}
+          onRetry={state.onRetry}
+          testId="evals-search-retry"
+        />
+      )}
     </div>
   );
 }

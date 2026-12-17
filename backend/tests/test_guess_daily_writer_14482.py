@@ -275,8 +275,11 @@ def _sample_written_cards(base_mid: int = 900000) -> list[dict]:
 def _market_details_for_sample(now: datetime, base_mid: int = 900000) -> dict[int, dict]:
     stamp = (now - timedelta(hours=1)).isoformat()
     details: dict[int, dict] = {
-        base_mid + 1: _detail_for(
-            base_mid + 1, [("Yes", 0.72), ("No", 0.28)], stamp=stamp, name="Will Boston finish top two in the East?"
+        base_mid + 1: dict(
+            _detail_for(
+                base_mid + 1, [("Yes", 0.72), ("No", 0.28)], stamp=stamp, name="Will Boston finish top two in the East?"
+            ),
+            description="Two wins separate the top three teams in the East.",
         ),
         base_mid + 2: _detail_for(
             base_mid + 2, [("Yes", 0.68), ("No", 0.32)], stamp=stamp, name="Will Dune sweep best sound?"
@@ -291,11 +294,17 @@ def _market_details_for_sample(now: datetime, base_mid: int = 900000) -> dict[in
             name="Will Starship complete orbital refuel test by May?",
             resolution_date="2027-05-31T23:59:00+00:00",
         ),
-        base_mid + 5: _detail_for(
-            base_mid + 5, [("Yes", 0.33), ("No", 0.67)], stamp=stamp, name="Will Edmonton reach West finals?"
+        base_mid + 5: dict(
+            _detail_for(
+                base_mid + 5, [("Yes", 0.33), ("No", 0.67)], stamp=stamp, name="Will Edmonton reach West finals?"
+            ),
+            description="Clubs sit near the top of their divisions.",
         ),
-        base_mid + 6: _detail_for(
-            base_mid + 6, [("Yes", 0.61), ("No", 0.39)], stamp=stamp, name="Will Florida win the East?"
+        base_mid + 6: dict(
+            _detail_for(
+                base_mid + 6, [("Yes", 0.61), ("No", 0.39)], stamp=stamp, name="Will Florida win the East?"
+            ),
+            description="Clubs sit near the top of their divisions.",
         ),
         base_mid + 7: _detail_for(
             base_mid + 7, [("Yes", 0.74), ("No", 0.26)], stamp=stamp, name="Will Taylor Swift announce stadium shows?"
@@ -313,11 +322,14 @@ def _market_details_for_sample(now: datetime, base_mid: int = 900000) -> dict[in
         base_mid + 13: _detail_for(
             base_mid + 13, [("Yes", 0.44), ("No", 0.56)], stamp=stamp, name="Will Wicked finish top two at the weekend box office?"
         ),
-        base_mid + 20: _detail_for(
-            base_mid + 20,
-            [("AlphaCell", 0.44), ("BetaVolt", 0.24), ("GammaGrid", 0.16), ("DeltaIon", 0.10)],
-            stamp=stamp,
-            name="Battery cost race leader",
+        base_mid + 20: dict(
+            _detail_for(
+                base_mid + 20,
+                [("AlphaCell", 0.44), ("BetaVolt", 0.24), ("GammaGrid", 0.16), ("DeltaIon", 0.10)],
+                stamp=stamp,
+                name="Battery cost race leader",
+            ),
+            description="Cell makers post annual cost-per-kWh benchmarks in Q2.",
         ),
         base_mid + 21: _detail_for(
             base_mid + 21,

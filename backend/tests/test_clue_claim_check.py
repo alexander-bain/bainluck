@@ -1,0 +1,250 @@
+"""Tests for the claim-based Daily clue check (#15847, #15676).
+
+Ensures the check verifies what a clue claims (numbers, dates, names, units,
+ranking/qualifier words, and explicit biographical roles) rather than matching
+every ordinary English word verbatim, with invented bidirectional clues.
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+from app.utils.guess_daily_writer import validate_written_card
+from tests.test_guess_daily_writer_14482 import _detail_for
+from tests.test_guess_daily_writer_683a import _past_now
+
+
+def _invented_market(
+    market_id: int,
+    *,
+    name: str,
+    description: str,
+    rules: str = "",
+    facts: list[str] | None = None,
+    resolution_date: str = "2025-12-31T23:59:00+00:00",
+) -> dict:
+    now = _past_now()
+    detail = _detail_for(
+        market_id,
+        [("Yes", 0.62), ("No", 0.38)],
+        stamp=(now - timedelta(hours=1)).isoformat(),
+        name=name,
+        resolution_date=resolution_date,
+    )
+    detail["description"] = description
+    if rules:
+        detail["rules"] = rules
+    if facts is not None:
+        detail["facts"] = list(facts)
+    return detail
+
+
+def _validate_context(
+    detail: dict,
+    context: str,
+    *,
+    market_id: int = 991001,
+    prompt: str,
+) -> tuple[bool, list[str]]:
+    now = _past_now()
+    reasons: list[str] = []
+    ok = validate_written_card(
+        {
+            "kind": "side",
+            "topic": "Odd stuff",
+            "emoji": "🏛️",
+            "extras": ["📋", "⏳"],
+            "prompt": prompt,
+            "short": prompt[:60],
+            "context": context,
+            "source": {"market_id": market_id, "outcome_name": "Yes"},
+        },
+        expected_step="easy",
+        market_details={market_id: detail},
+        reference_time=now,
+        day_seed="2025-06-16",
+        played_fps=set(),
+        reasons_out=reasons,
+    )
+    return ok, reasons
+
+
+def test_paraphrased_clue_without_new_claims_passes_while_every_word_does_not_block():
+    detail = _invented_market(
+        991001,
+        name="Will Pinebrook Rail merge with Cedar Transit before December 31, 2025?",
+        description="Resolves Yes if federal transport authorities grant antitrust clearance by Dec 31, 2025.",
+        rules="A signed completion certificate is required once regulators sign off.",
+    )
+    prompt = "Pinebrook Rail merges with Cedar Transit before December 31, 2025"
+    passing_paraphrases = (
+        "Approval happens once regulators clear the transaction ahead of December 31, 2025.",
+        "Regulators review the transaction and issue paperwork before closing.",
+        "Pinebrook Rail needs formal permission before the December 2025 cutoff.",
+    )
+    for line in passing_paraphrases:
+        ok, reasons = _validate_context(detail, line, prompt=prompt)
+        assert ok is True, (line, reasons)
+        assert "context_ungrounded_fact" not in reasons
+
+
+def test_clue_check_tests_all_five_claim_classes_bidirectionally():
+    detail = _invented_market(
+        991002,
+        name="Does Station K9 reach 95°F on July 4, 2025?",
+        description="National Weather Panel log at Station K9 using the midday gauge.",
+        rules="Maximum reading must exceed 95°F in the July 4, 2025 bulletin.",
+        facts=[
+            "June 1, 2025 gauge bulletin logged 89°F and 34% humidity.",
+            "Harbor Bureau confirms two consecutive calm summers never altered the gauge rule.",
+        ],
+    )
+    prompt = "Station K9 reaches 95°F on July 4, 2025"
+
+    supported_clues = (
+        # Numbers & units equivalence (95°F -> 95 degrees Fahrenheit; 34% -> 34 percent; 2 -> two)
+        "Station K9 logged 89 degrees Fahrenheit on June 1, 2025 ahead of the July 4, 2025 bulletin.",
+        "Harbor Bureau logged 89°F and 34 percent humidity on June 1, 2025 under the gauge rule.",
+        "Station K9 logged 89°F on June 1, 2025. Harbor Bureau notes two summers used this gauge setup.",
+        # Ordinary sentence-start noun & verbs not present verbatim in corpus
+        "Station K9 logged 89°F on June 1, 2025. Forecasters check midday logs before Harbor Bureau publishes the figure.",
+    )
+    for line in supported_clues:
+        ok, reasons = _validate_context(detail, line, market_id=991002, prompt=prompt)
+        assert ok is True, (line, reasons)
+
+    unsupported_claims = (
+        # Number claims
+        ("Reaches 98 degrees Fahrenheit on July 4, 2025.", "98"),
+        ("Seven stations confirm the reading on July 4, 2025.", "seven"),
+        ("Reaches the 2nd threshold before sunset.", "2nd"),
+        ("Station K9 records one vote on the bulletin.", "one"),
+        # Date claims
+        ("Follows the 2022 bulletin at Station K9.", "2022"),
+        ("Scheduled for August 4, 2025 at Station K9.", "August"),
+        ("Scheduled for July 10, 2025 at Station K9.", "July 10, 2025"),
+        # Name claims
+        ("Verified by Elena Vance at Station K9.", "Elena"),
+        ("Reviewed in Brussels under the July 4, 2025 bulletin.", "Brussels"),
+        ("Published by NOAA under the July 4, 2025 bulletin.", "NOAA"),
+        # Unit claims
+        ("Measured at 95 degrees Celsius on July 4, 2025.", "celsius"),
+        ("Must hold for two weeks to clear.", "weeks"),
+        ("Wins by two votes on the panel.", "votes"),
+        ("Runs for three years under the bulletin.", "years"),
+        # Ranking / superlative / quantifier / negation claims
+        ("Marks the first reading above 95 degrees Fahrenheit.", "first"),
+        ("Sets a new station record in July 2025.", "record"),
+        ("Draws the most observers at Station K9 in July 2025.", "most"),
+        ("Sets the highest mark on the midday gauge.", "highest"),
+        ("Holds an all-time streak at Station K9.", "all-time"),
+        ("Station K9 did not clear 95 degrees Fahrenheit.", "not"),
+    )
+    for line, expected_gap in unsupported_claims:
+        ok, reasons = _validate_context(detail, line, market_id=991002, prompt=prompt)
+        assert ok is False, (line, expected_gap, reasons)
+        assert "context_ungrounded_fact" in reasons, (line, reasons)
+
+
+def test_roast_placeholders_and_supported_paraphrase_keep_passing():
+    now = _past_now()
+    detail = _invented_market(
+        991003,
+        name="Will Harbor Arena host the 2025 Northbay Cup?",
+        description="Committee votes by December 31, 2025.",
+    )
+    reasons: list[str] = []
+    ok = validate_written_card(
+        {
+            "kind": "chance",
+            "topic": "Odd stuff",
+            "emoji": "🏟️",
+            "extras": ["🏆", "📈"],
+            "prompt": "Harbor Arena hosts the 2025 Northbay Cup",
+            "short": "Harbor Arena hosts Northbay Cup",
+            "context": "Inspectors weigh the bid ahead of December 31, 2025.",
+            "source": {"market_id": 991003, "outcome_name": "Yes"},
+            "roastHigh": "{n} said {g}% on Harbor Arena. Bold wager on the venue.",
+            "roastLow": "{n} said {g}% on Harbor Arena. Skeptical read on the bid.",
+        },
+        expected_step="hard",
+        market_details={991003: detail},
+        reference_time=now,
+        day_seed="2025-06-16",
+        played_fps=set(),
+        reasons_out=reasons,
+    )
+    assert ok is True, reasons
+
+
+def test_reviewer2_team_name_contradiction_result_and_ordinary_limiters():
+    detail_team = _invented_market(
+        991004,
+        name="Will the Tavora Rovers win the 2026 Harbor Shield?",
+        description=(
+            "The Tavora Rovers lost the 2024 final. "
+            "Single game decides the trophy with no replay. "
+            "Some bids clear committee review under the format rules."
+        ),
+    )
+
+    # 1. Named non-market player/venue entity without evidence must refuse.
+    for bad_context in (
+        "Milo Rovers fans expect a full Pinecrest Field.",
+        "Kestrel leads the Rovers ahead of finals.",
+        # 2. Contradictory result against market facts must refuse (including synonyms).
+        "The Rovers won the 2024 final.",
+        "The Rovers took the 2024 final.",
+        "The Rovers edged the Hawks in the 2024 final.",
+        "The Rovers triumphed in the 2024 final.",
+        "The Rovers captured the 2024 final.",
+        "The Rovers fell in the 2024 semi-finals.",
+        "The Rovers secured the 2024 final.",
+        "The Rovers grabbed the 2024 final.",
+        "The Rovers were crowned in 2024.",
+        # 3. Completed outcome assertion on open target must refuse (listed verbs & phrased outcomes).
+        "The Rovers won the 2026 Harbor Shield on December 20, 2025.",
+        "The Rovers lifted the 2026 Harbor Shield on December 20, 2025.",
+        "The Rovers are already champions.",
+        "The 2026 Harbor Shield title went to the Rovers.",
+    ):
+        ok, reasons = _validate_context(
+            detail_team,
+            bad_context,
+            market_id=991004,
+            prompt="Tavora Rovers win the 2026 Harbor Shield",
+        )
+        assert ok is False, bad_context
+        assert reasons, bad_context
+
+    # 4. Ordinary prose words ("only", "every", "second", "not", "one") must pass
+    # when they do not state an unsupported quantity, rank, record, or negation.
+    for ok_context in (
+        "It can't go to a replay: one game decides it.",
+        "Not every bid clears committee review.",
+        "Not every final needs extra time.",
+        "Second chances carry this format forward.",
+        "Only one team emerges each fall.",
+    ):
+        ok, reasons = _validate_context(
+            detail_team,
+            ok_context,
+            market_id=991004,
+            prompt="Tavora Rovers win the 2026 Harbor Shield",
+        )
+        assert ok is True, (ok_context, reasons)
+
+    # Still refuse genuine unsupported limiters / negations / ranks.
+    for bad_limiter in (
+        "The Rovers did not lose the 2024 final.",
+        "Not 3 games decide the trophy.",
+        "The Rovers finished in second place last year.",
+    ):
+        ok, reasons = _validate_context(
+            detail_team,
+            bad_limiter,
+            market_id=991004,
+            prompt="Tavora Rovers win the 2026 Harbor Shield",
+        )
+        assert ok is False, bad_limiter
+

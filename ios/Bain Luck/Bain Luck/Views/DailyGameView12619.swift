@@ -2042,6 +2042,7 @@ struct DailyGameView12619: View {
                     pureLuckRow: DailyGameStepBoardRowModel15642.pureLuck(from: pack),
                     selfFallbackSteps: selfStepBreakdown(pack: pack),
                     isSubmittingAutoScore: isPostingFinishedScore,
+                    isAutoScoreSubmitFailed: boardPostError != nil,
                     sentScoreReadFailedNote: (hasSentFinishedScoreToBoard && isActiveBoardReadFailed)
                         ? DailyGameCopy12619.boardSentReadFailedNote(
                             isTodaysDaily: vm.isShowingTodaysDaily,
@@ -2078,14 +2079,6 @@ struct DailyGameView12619: View {
                 .task(id: "\(pack.id)|\(isSignedIn)|\(resolvedAccountUserId ?? "")") {
                     await refreshStatsSlot15642(pack: pack, force: false)
                 }
-
-            if let boardPostError {
-                Text(boardPostError).font(.footnote)
-                Button("Retry posting my score") {
-                    Task { await autoSyncFinishedBoard(pack: pack) }
-                }
-                .disabled(isPostingFinishedScore)
-            }
 
             let showCrownOffer = activeGroupBoardCode != nil
                 && (crownSwitch.shouldOfferCrown(isCurrentDayGroupWinner: isCurrentBoardWinner)
@@ -2323,6 +2316,21 @@ struct DailyGameView12619: View {
 
             if showCrownOffer && deferredLateCrownOfferSlotKey == summaryDayHoldSlotKey {
                 winnerCrownOfferCard640A
+            }
+
+            if let boardPostError {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(boardPostError)
+                        .font(.footnote)
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Retry posting my score") {
+                        Task { await autoSyncFinishedBoard(pack: pack) }
+                    }
+                    .disabled(isPostingFinishedScore)
+                    .frame(minHeight: 44, alignment: .leading)
+                }
+                .accessibilityIdentifier("dailyGame12619.boardPostErrorSection")
             }
         }
     }
@@ -2976,6 +2984,7 @@ struct DailyGameView12619: View {
 
     private func boardAddScoreTitle(for groupCode: String) -> String? {
         guard !isPostingFinishedScore,
+              boardPostError == nil,
               let dayPT = currentBoardDayPT,
               vm.restoredAccountGame?.metaJson?.groupCode != groupCode,
               !groupStore.hasSubmitted(groupCode: groupCode, dayPT: dayPT) else {
