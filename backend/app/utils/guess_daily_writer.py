@@ -3670,8 +3670,11 @@ async def load_candidate_markets_for_writer(
     limit: int = DAILY_WRITER_POOL_LIMIT,
     per_kind_limit: int = DAILY_WRITER_PER_KIND_LIMIT,
     played_fps: Optional[Mapping[str, Any] | set[str]] = None,
+    only_market_ids: Optional[set[int]] = None,
 ) -> tuple[list[dict[str, Any]], dict[int, dict[str, Any]]]:
     """Load kind-diverse, maturity-ordered, validator-verified candidate markets for `target_day`."""
+    if only_market_ids is not None and not only_market_ids:
+        return [], {}
     from app.utils.fun_flag import load_fun_flagged_market_ids
     from app.utils.guess_daily import load_site_market_details
 
@@ -3734,7 +3737,14 @@ async def load_candidate_markets_for_writer(
             )
             .label("_rn"),
         )
-        .where(FuturesMarket.status == "open")
+        .where(
+            FuturesMarket.status == "open",
+            *(
+                (FuturesMarket.id.in_(sorted(only_market_ids)),)
+                if only_market_ids is not None
+                else ()
+            ),
+        )
         .subquery()
     )
     rows = list(
@@ -3754,7 +3764,8 @@ async def load_candidate_markets_for_writer(
     )
     if fun_ids:
         seen_ids = {int(r.id) for r in rows}
-        missing_fun_ids = fun_ids - seen_ids
+        scoped_fun_ids = (fun_ids & only_market_ids) if only_market_ids is not None else fun_ids
+        missing_fun_ids = scoped_fun_ids - seen_ids
         if missing_fun_ids:
             extra_rows = (
                 await db.execute(

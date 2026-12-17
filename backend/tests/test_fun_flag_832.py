@@ -535,7 +535,10 @@ async def test_call399_daily_pool_puts_fun_ahead_and_caps_1_per_topic_3_total(mo
             async def execute(self, stmt):
                 return s.execute(stmt)
 
+        loaded_detail_ids: list[int] = []
+
         async def _fake_details(db, mids, **_kw):
+            loaded_detail_ids.extend(int(m) for m in mids)
             return {
                 int(mid): {
                     "id": int(mid),
@@ -679,7 +682,10 @@ async def test_call399_why_not_card_matches_writer_pool_on_kind_interleave_and_s
             async def scalars(self, stmt):
                 return s.scalars(stmt)
 
+        loaded_detail_ids: list[int] = []
+
         async def _fake_details(db, mids, **_kw):
+            loaded_detail_ids.extend(int(m) for m in mids)
             return {
                 int(mid): {
                     "id": int(mid),
@@ -750,3 +756,33 @@ async def test_call399_why_not_card_matches_writer_pool_on_kind_interleave_and_s
         assert r801["daily"]["steps"]["already_a_card"]["reason"] == "played_in_past_daily"
         assert r802["daily"]["steps"]["volume_rank"]["status"] == "passed"
         assert r802["daily"]["steps"]["already_a_card"]["status"] == "passed"
+
+        # Case 4: Unflagged open market 901 is NOT loaded when why-not-card evaluates fun cap
+        s.add(
+            FuturesMarket(
+                id=901,
+                source="kalshi",
+                external_id="KX-BASK-901",
+                name="Unflagged basketball market",
+                status="open",
+                volume_24h=99999.0,
+                llm_sport_category="basketball",
+                category="basketball",
+                market_type="binary",
+                resolution_date=res_dt,
+            )
+        )
+        s.add(
+            FuturesOutcome(
+                market_id=901,
+                external_id="KX-BASK-901-yes",
+                name="Yes",
+                current_probability=0.45,
+                last_updated=now,
+            )
+        )
+        s.commit()
+        loaded_detail_ids.clear()
+        r802_scoped = await guess_why_not_card.diagnose_market_why_not_card(_AsyncSessionShim(), 802, now_utc=now)
+        assert r802_scoped["daily"]["steps"]["volume_rank"]["status"] == "passed"
+        assert 901 not in loaded_detail_ids
