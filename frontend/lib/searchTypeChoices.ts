@@ -53,7 +53,6 @@ const KIND_ORDER: readonly SearchResultKind[] = [
  * Preserves Unicode letters/digits so non-Latin suffixes stay distinct.
  */
 export function normalizeSearchTitle(value: string): string {
-  if (typeof value !== "string") return "";
   return value
     .toLowerCase()
     .replace(/['’`]/g, "")
@@ -63,7 +62,6 @@ export function normalizeSearchTitle(value: string): string {
 
 /** Match `SearchTeamCard`'s render guard so null/unmapped `sport_key` rows never form a phantom `Teams` pill or count. */
 export function hasSearchTeamPage(team: Pick<SearchTeam, "name" | "sport_key">): boolean {
-  if (!team || typeof team !== "object" || typeof team.name !== "string") return false;
   return Boolean(buildTeamPageUrl(team.name, team.sport_key));
 }
 

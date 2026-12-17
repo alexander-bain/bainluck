@@ -27,7 +27,6 @@ import { admitSearchCollection } from "@/lib/discover/collectionFeed";
 import { familyShownIds } from "@/components/searchFamilyDisplay";
 import CategoryBrowser from "@/components/CategoryBrowser";
 import { FailedReadNotice } from "@/components/FailedReadNotice";
-import { describeLoadFailure } from "@/lib/loadFailure";
 import LoadingState from "@/components/LoadingState";
 import SearchErrorFallback, {
   SearchRefreshErrorBanner,
@@ -306,21 +305,6 @@ function SectionHeader({ title, count }: { title: string; count: number }) {
   );
 }
 
-function hasInvalidSearchRecord(
-  list: unknown,
-  requiredStringKeys: string[] = [],
-): boolean {
-  if (list == null) return false;
-  if (!Array.isArray(list)) return true;
-  return list.some((item) => {
-    if (!item || typeof item !== "object" || Array.isArray(item)) return true;
-    const record = item as Record<string, unknown>;
-    return requiredStringKeys.some(
-      (key) => typeof record[key] !== "string" || record[key].trim().length === 0,
-    );
-  });
-}
-
 function SearchContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
@@ -358,7 +342,7 @@ function SearchContent() {
   const [isRefreshingNumbers, setIsRefreshingNumbers] = useState(false);
   const [suggestions, setSuggestions] = useState<SearchSuggestion[]>([]);
   const [suggestionsSettled, setSuggestionsSettled] = useState(false);
-  const [suggestionsError, setSuggestionsError] = useState<MaybeSearchApiError>(null);
+  const [suggestionsError, setSuggestionsError] = useState(false);
   const [suggestionsRetryTick, setSuggestionsRetryTick] = useState(0);
   const [selectedResultType, setSelectedResultType] = useState<SearchResultKind | null>(null);
 
@@ -449,7 +433,6 @@ function SearchContent() {
         const hasReadableShape = Boolean(
           data &&
             typeof data === "object" &&
-            !Array.isArray(data) &&
             (Array.isArray(data.results) ||
               Array.isArray(data.futures) ||
               Array.isArray(data.teams) ||
@@ -457,15 +440,7 @@ function SearchContent() {
               Array.isArray(data.collections) ||
               Array.isArray(data.degraded)),
         );
-        const hasInvalidRecords =
-          hasInvalidSearchRecord(data?.results) ||
-          hasInvalidSearchRecord(data?.futures) ||
-          hasInvalidSearchRecord(data?.futures_families) ||
-          hasInvalidSearchRecord(data?.teams) ||
-          hasInvalidSearchRecord(data?.event_concepts) ||
-          hasInvalidSearchRecord(data?.collections) ||
-          hasInvalidSearchRecord(data?.sports);
-        if (!hasReadableShape || hasInvalidRecords) {
+        if (!hasReadableShape) {
           throw { status: 502, message: "Search returned an unreadable response." };
         }
         setResults(data);
@@ -517,33 +492,25 @@ function SearchContent() {
   useEffect(() => {
     if (!isZeroState) return;
     setSuggestionsSettled(false);
-    setSuggestionsError(null);
+    setSuggestionsError(false);
     let ignore = false;
     fetchSearchSuggestions()
       .then((data) => {
         if (ignore) return;
-        if (
-          !data ||
-          !Array.isArray(data.suggestions) ||
-          hasInvalidSearchRecord(data.suggestions, ["query"])
-        ) {
+        if (!data || !Array.isArray(data.suggestions)) {
           setSuggestions([]);
-          setSuggestionsError({ status: 502, message: "Suggestions returned an unreadable response." });
+          setSuggestionsError(true);
           setSuggestionsSettled(true);
           return;
         }
         setSuggestions(data.suggestions);
-        setSuggestionsError(null);
+        setSuggestionsError(false);
         setSuggestionsSettled(true);
       })
-      .catch((err) => {
+      .catch(() => {
         if (ignore) return;
-        const nextErr =
-          err && typeof err === "object"
-            ? (err as MaybeSearchApiError)
-            : { message: String(err) };
         setSuggestions([]);
-        setSuggestionsError(nextErr);
+        setSuggestionsError(true);
         setSuggestionsSettled(true);
       });
     return () => { ignore = true; };
@@ -581,37 +548,13 @@ function SearchContent() {
       <div key="search-zero-loaded" className="max-w-3xl mx-auto" data-testid="search-zero-loaded">
         <NumberSearchShortcuts />
         {suggestionsError ? (
-          (() => {
-            const desc = describeLoadFailure(suggestionsError, "suggestion list");
-            if (!desc.retryable) {
-              return (
-                <div className="pt-6" data-testid="search-suggestions-error">
-                  <div
-                    role="status"
-                    className="rounded-card border border-surface-border bg-surface-card px-4 py-3 text-sm text-text-secondary space-y-1.5"
-                  >
-                    <p className="font-medium text-text-primary">{desc.title}</p>
-                    <p className="text-xs text-text-muted">{desc.message}</p>
-                    <Link
-                      href="/discover"
-                      className="inline-flex min-h-[44px] items-center text-xs font-medium text-accent-brand hover:underline"
-                    >
-                      Browse Discover
-                    </Link>
-                  </div>
-                </div>
-              );
-            }
-            return (
-              <div className="pt-6" data-testid="search-suggestions-error">
-                <FailedReadNotice
-                  compact
-                  message="Couldn't load suggestions."
-                  onRetry={() => setSuggestionsRetryTick((t) => t + 1)}
-                />
-              </div>
-            );
-          })()
+          <div className="pt-6" data-testid="search-suggestions-error">
+            <FailedReadNotice
+              compact
+              message="Couldn't load suggestions."
+              onRetry={() => setSuggestionsRetryTick((t) => t + 1)}
+            />
+          </div>
         ) : (
           <SuggestionChips suggestions={suggestions} />
         )}
@@ -777,12 +720,8 @@ function SearchContent() {
 
   const futuresDisplayCount = families.length + flatFutures.length;
   const teamQuery = linkedTeams.some((team) => team.query_names_team === true);
-  const totalEventsCount = results.pagination?.total_results ?? liveEvents.length;
-  const totalPagesCount = results.pagination?.total_pages ?? 1;
-  const hasPrevPage = results.pagination?.has_prev ?? currentPage > 1;
-  const hasNextPage = results.pagination?.has_next ?? currentPage < totalPagesCount;
   const totalCount = linkedTeams.length
-    + totalEventsCount
+    + (results.pagination?.total_results ?? 0)
     + futuresDisplayCount
     + eventConcepts.length
     + collections.length;
@@ -791,7 +730,7 @@ function SearchContent() {
     query,
     teams: linkedTeams,
     events: liveEvents,
-    eventsTotalCount: totalEventsCount,
+    eventsTotalCount: results.pagination?.total_results,
     futures: liveFutures,
     families,
     eventConcepts,
@@ -870,7 +809,7 @@ function SearchContent() {
     <section className="mb-8" aria-label="Games" data-testid="search-section-event">
       <SectionHeader
         title={typeChoices.mode === "labeled-choices" ? "Games" : (results.game_set?.title ?? "Games")}
-        count={totalEventsCount}
+        count={results.pagination.total_results}
       />
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         {liveEvents.map((event, index) => (
@@ -965,7 +904,7 @@ function SearchContent() {
                     isPinned={isFuturesPinned(market.id)}
                     onPinToggle={toggleFuturesPin}
                     pinDisabled={isFuturesMaxReached}
-                    games={answerEvents}
+                    games={results.results}
                     readsOpenFieldOuts
                   />
                 </div>
@@ -993,7 +932,7 @@ function SearchContent() {
         <p className="text-text-secondary mt-1">
           {totalCount} result{totalCount !== 1 ? "s" : ""}
           {hasTeams && ` · ${linkedTeams.length} team${linkedTeams.length !== 1 ? "s" : ""}`}
-          {hasEvents && ` · ${totalEventsCount} game${totalEventsCount !== 1 ? "s" : ""}`}
+          {hasEvents && ` · ${results.pagination.total_results} game${results.pagination.total_results !== 1 ? "s" : ""}`}
           {hasFutures && futuresDisplayCount > 0 && ` · ${futuresDisplayCount} market${futuresDisplayCount !== 1 ? "s" : ""}`}
           {hasEventConcepts && ` · ${eventConcepts.length} event${eventConcepts.length !== 1 ? "s" : ""}`}
           {hasCollections && ` · ${collections.length} collection${collections.length !== 1 ? "s" : ""}`}
@@ -1036,7 +975,7 @@ function SearchContent() {
       )}
 
       {/* Sport filters */}
-      {Array.isArray(results.sports) && results.sports.length > 1 && (
+      {results.sports.length > 1 && (
         <div className="mb-6 flex flex-wrap gap-2">
           <button
             onClick={() => setFilter(undefined)}
@@ -1093,13 +1032,13 @@ function SearchContent() {
       {exactHitKind !== "futures" && futuresSectionNode}
 
       {/* Pagination */}
-      {totalPagesCount > 1 && (
+      {results.pagination.total_pages > 1 && (
         <div className="mt-8 flex justify-center gap-2">
           <button
             onClick={() => goToPage(currentPage - 1)}
-            disabled={!hasPrevPage}
+            disabled={!results.pagination.has_prev}
             className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
-              hasPrevPage
+              results.pagination.has_prev
                 ? "bg-surface-card border border-surface-border text-text-primary hover:bg-surface-elevated"
                 : "bg-surface-deep text-text-muted cursor-not-allowed"
             }`}
@@ -1107,13 +1046,13 @@ function SearchContent() {
             ← Previous
           </button>
           <span className="px-4 py-2 text-sm text-text-secondary">
-            Page {currentPage} of {totalPagesCount}
+            Page {currentPage} of {results.pagination.total_pages}
           </span>
           <button
             onClick={() => goToPage(currentPage + 1)}
-            disabled={!hasNextPage}
+            disabled={!results.pagination.has_next}
             className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
-              hasNextPage
+              results.pagination.has_next
                 ? "bg-surface-card border border-surface-border text-text-primary hover:bg-surface-elevated"
                 : "bg-surface-deep text-text-muted cursor-not-allowed"
             }`}
