@@ -462,7 +462,7 @@ def _check_s02_first(ctx: SheetV3Context) -> list[str]:
 
     order_race = re.search(
         r"\b([A-Z][A-Za-z'’-]+)\s+(?:reach(?:es)?|beats?|arrives?|lands?|hits?)\b.*?\b(?:before|ahead\s+of)\s+([A-Z][A-Za-z'’-]+)\b|"
-        r"\b([A-Z][A-Za-z'’-]+)\s+beats?\s+([A-Z][A-Za-z'’-]+)\b",
+        r"\b([A-Z][A-Za-z'’-]+)\s+beats?\s+([A-Z][A-Za-z'’-]+)(?!['’]s\b)\b",
         ctx.claim,
     )
     if order_race:
@@ -948,6 +948,7 @@ def _check_r08_conflict(ctx: SheetV3Context) -> list[str]:
             )
         )
     )
+    claim_nums = _extract_numbers(ctx.claim)
     for i in range(len(ev_nums)):
         for j in range(i + 1, len(ev_nums)):
             a, b = ev_nums[i], ev_nums[j]
@@ -956,7 +957,8 @@ def _check_r08_conflict(ctx: SheetV3Context) -> list[str]:
             mid = (a + b) / 2.0
             other_ev_nums = [ev_nums[k] for k in range(len(ev_nums)) if k not in (i, j)]
             ev_uses_mid = any(abs(x - mid) < 1e-6 for x in other_ev_nums)
-            if ev_uses_mid or has_conflict_cue:
+            claim_uses_mid = any(abs(x - mid) < 1e-6 for x in claim_nums)
+            if has_conflict_cue or (ev_uses_mid and claim_uses_mid):
                 return ["R08:conflict_averaged"]
     return []
 
@@ -1142,9 +1144,11 @@ def _check_r18_final_value(ctx: SheetV3Context) -> list[str]:
         flags=re.I,
     )
     cleaned_est = re.sub(
-        r"\bProject\s+(?:[A-Z0-9][A-Za-z0-9'’-]*)\b|\bThe\s+(?:Forecast|Projection|Estimate)\b",
+        r"\bProject\s+(?:[A-Z0-9][A-Za-z0-9'’-]*)\b|\bThe\s+(?:Forecast|Projection|Estimate)\b|"
+        r"\b(?:digitally|holographically)\s+projected(?:\s+appearances?)?\b",
         " ",
         cleaned_est,
+        flags=re.I,
     )
     cleaned_est = re.sub(
         r"\b(?:the|these|those|this|our|their|his|her|its|a|an|all|any|many|several|"
