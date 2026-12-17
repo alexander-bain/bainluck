@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { SWRConfig } from "swr";
+import { SWRConfig, useSWRConfig } from "swr";
 
 jest.mock("@/hooks", () => ({
   usePageTracking: () => {},
@@ -158,5 +158,147 @@ describe("/evals live-read retry vs empty state (#15847)", () => {
     expect(host.querySelector('[data-testid="evals-top-truth-retry"]')).toBeNull();
     expect(host.querySelector('[data-testid="evals-search-retry"]')).toBeNull();
     expect(host.querySelector('[data-testid="evals-groupings-retry"]')).toBeNull();
+  });
+
+  it("ignores rapid double-taps while a retry request is already in flight and renders 44px Groupings retry", async () => {
+    let resolveCal!: (val: unknown) => void;
+    let resolveSearch!: (val: unknown) => void;
+    let resolveGroupings!: (val: unknown) => void;
+
+    fetchCalibrationMock
+      .mockRejectedValueOnce(new Error("500 calibration"))
+      .mockImplementation(() => new Promise((r) => { resolveCal = r; }));
+    fetchEvalsSearchMock
+      .mockRejectedValueOnce(new Error("500 search"))
+      .mockImplementation(() => new Promise((r) => { resolveSearch = r; }));
+    fetchEvalsGroupingsMock
+      .mockRejectedValueOnce(new Error("500 groupings"))
+      .mockImplementation(() => new Promise((r) => { resolveGroupings = r; }));
+
+    await mountPage();
+
+    const topTruthRetry = host.querySelector('[data-testid="evals-top-truth-retry"]') as HTMLButtonElement | null;
+    const searchRetry = host.querySelector('[data-testid="evals-search-retry"]') as HTMLButtonElement | null;
+    const groupingsRetry = host.querySelector('[data-testid="evals-groupings-retry"]') as HTMLButtonElement | null;
+
+    expect(groupingsRetry?.className).toContain("min-h-[44px]");
+
+    await act(async () => {
+      topTruthRetry?.click();
+      topTruthRetry?.click();
+      searchRetry?.click();
+      searchRetry?.click();
+      groupingsRetry?.click();
+      groupingsRetry?.click();
+    });
+
+    expect(fetchCalibrationMock).toHaveBeenCalledTimes(2);
+    expect(fetchEvalsSearchMock).toHaveBeenCalledTimes(2);
+    expect(fetchEvalsGroupingsMock).toHaveBeenCalledTimes(2);
+
+    resolveCal(calibrationFixture({ availability: "fresh" }));
+    resolveSearch({
+      as_of: "2024-11-15T12:00:00Z",
+      practice: { searches: 120, graded: 120, excluded: 0, total_weight: 200, right_first: 80, wrong_first: 20, unclear: 10, nothing_shown: 10 },
+      held_back: { searches: 30, graded: 30, total_weight: 30, right_first: 20, wrong_first: 5, unclear: 3, nothing_shown: 2 },
+    });
+    resolveGroupings({ as_of: "2024-11-15T12:00:00Z", total: 40, keep: 36, kill: 4, keep_rate: 0.9 });
+    await flushMicrotasks();
+    expect(host.querySelector('[data-testid="evals-forward-proof"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="evals-top-truth-retry"]')).toBeNull();
+    expect(host.querySelector('[data-testid="evals-search-retry"]')).toBeNull();
+    expect(host.querySelector('[data-testid="evals-groupings-retry"]')).toBeNull();
+    expect(host.querySelector('[data-testid="evals-ladder-cell-search-humanGrades"]')?.textContent).toContain("Right result first");
+    expect(host.querySelector('[data-evals-needs-list]')?.textContent).toContain("36 kept of 40");
+  });
+
+  it("preserves previously loaded values with LAST RUN downgrade and inline retry when refresh fails", async () => {
+    const validCal = calibrationFixture({ availability: "fresh" });
+    const validSearch = {
+      as_of: "2024-11-15T12:00:00Z",
+      practice: { searches: 120, graded: 120, excluded: 0, total_weight: 200, right_first: 80, wrong_first: 20, unclear: 10, nothing_shown: 10 },
+      held_back: { searches: 30, graded: 30, total_weight: 30, right_first: 20, wrong_first: 5, unclear: 3, nothing_shown: 2 },
+    };
+    const validGroupings = { as_of: "2024-11-15T12:00:00Z", total: 40, keep: 36, kill: 4, keep_rate: 0.9 };
+
+    fetchCalibrationMock
+      .mockResolvedValueOnce(validCal)
+      .mockRejectedValueOnce(new Error("500 late cal"))
+      .mockResolvedValueOnce(validCal);
+    fetchEvalsSearchMock
+      .mockResolvedValueOnce(validSearch)
+      .mockRejectedValueOnce(new Error("500 late search"))
+      .mockResolvedValueOnce(validSearch);
+    fetchEvalsGroupingsMock
+      .mockResolvedValueOnce(validGroupings)
+      .mockRejectedValueOnce(new Error("500 late groupings"))
+      .mockResolvedValueOnce(validGroupings);
+
+    let mutateAll!: (key: string) => Promise<unknown>;
+    function MutateHarness() {
+      const { mutate } = useSWRConfig();
+      mutateAll = mutate as (key: string) => Promise<unknown>;
+      return <EvalsPage />;
+    }
+
+    root = createRoot(host);
+    await act(async () => {
+      root?.render(
+        <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+          <MutateHarness />
+        </SWRConfig>,
+      );
+    });
+    await flushMicrotasks();
+
+    expect(host.querySelector('[data-evals-top-card="truth"]')?.getAttribute("data-truth-scope")).toBe("live");
+    expect(host.querySelector('[data-testid="evals-ladder-cell-search-humanGrades"]')?.getAttribute("data-truth-scope")).toBe("live");
+
+    // Trigger real revalidation that rejects with 500 across all 3 endpoints.
+    await act(async () => {
+      await Promise.all([
+        mutateAll("calibration-data").catch(() => undefined),
+        mutateAll("evals-search").catch(() => undefined),
+        mutateAll("evals-groupings").catch(() => undefined),
+      ]);
+    });
+    await flushMicrotasks();
+
+    // Retained data stays visible AND truth scopes downgrade from live -> last_run with inline 44px Retry notices.
+    expect(host.querySelector('[data-testid="evals-forward-proof"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="evals-ladder-cell-search-humanGrades"]')?.textContent).toContain("Right result first");
+    expect(host.querySelector('[data-evals-needs-list]')?.textContent).toContain("36 kept of 40");
+
+    expect(host.querySelector('[data-evals-top-card="truth"]')?.getAttribute("data-truth-scope")).toBe("last_run");
+    expect(host.querySelector('[data-testid="evals-ladder-cell-search-humanGrades"]')?.getAttribute("data-truth-scope")).toBe("last_run");
+    const groupingsRowScopes = Array.from(
+      host.querySelectorAll('[data-evals-need="grouping-creativity"] [data-truth-scope]'),
+    ).map((el) => el.getAttribute("data-truth-scope"));
+    expect(groupingsRowScopes).toContain("last_run");
+    expect(groupingsRowScopes).not.toContain("live");
+
+    const forwardRetry = host.querySelector('[data-testid="evals-forward-retry"]') as HTMLButtonElement | null;
+    const searchRetry = host.querySelector('[data-testid="evals-search-retry"]') as HTMLButtonElement | null;
+    const groupingsRetry = host.querySelector('[data-testid="evals-groupings-retry"]') as HTMLButtonElement | null;
+    expect(forwardRetry?.className).toContain("min-h-[44px]");
+    expect(searchRetry?.className).toContain("min-h-[44px]");
+    expect(groupingsRetry?.className).toContain("min-h-[44px]");
+    expect(host.querySelector('[data-testid="evals-forward-retry-notice"]')?.textContent).toContain("Could not refresh calibration.");
+    expect(host.querySelector('[data-testid="evals-search-retry-notice"]')?.textContent).toContain("Could not refresh Search grades.");
+    expect(host.querySelector('[data-testid="evals-groupings-retry-notice"]')?.textContent).toContain("Could not refresh Keep/Kill totals.");
+
+    // Tapping the inline retry buttons recovers cleanly back to live.
+    await act(async () => {
+      forwardRetry?.click();
+      searchRetry?.click();
+      groupingsRetry?.click();
+    });
+    await flushMicrotasks();
+
+    expect(host.querySelector('[data-evals-top-card="truth"]')?.getAttribute("data-truth-scope")).toBe("live");
+    expect(host.querySelector('[data-testid="evals-ladder-cell-search-humanGrades"]')?.getAttribute("data-truth-scope")).toBe("live");
+    expect(host.querySelector('[data-testid="evals-forward-retry-notice"]')).toBeNull();
+    expect(host.querySelector('[data-testid="evals-search-retry-notice"]')).toBeNull();
+    expect(host.querySelector('[data-testid="evals-groupings-retry-notice"]')).toBeNull();
   });
 });

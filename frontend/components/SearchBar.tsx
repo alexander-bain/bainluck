@@ -2,8 +2,8 @@
 
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useRouter } from "next/navigation";
-import { fetchTypeahead, fetchTrendingSearches } from "@/lib/api";
-import type { TypeaheadSuggestion } from "@/lib/api";
+import { fetchSearchCompletions, fetchTypeahead, fetchTrendingSearches } from "@/lib/api";
+import type { SearchCompletion, TypeaheadSuggestion } from "@/lib/api";
 import { useAnalyticsContext } from "@/components/Analytics";
 import { buildTeamPageUrl } from "@/lib/teamUrls";
 import { eventPath } from "@/lib/eventKey";
@@ -15,7 +15,9 @@ import { FailedReadNotice } from "@/components/FailedReadNotice";
 // #1620: row presentation is shared with MobileSearchOverlay so the two
 // dropdowns cannot drift again. Logic there, classes here.
 import {
+  completionTypeLabel,
   countAnswersShown,
+  filterCatalogCompletions,
   suggestionDisplayText,
   suggestionSubtitle,
   suggestionTypeLabel,
@@ -39,6 +41,7 @@ export default function SearchBar({
   const { track } = useAnalyticsContext();
   const [query, setQuery] = useState(initialQuery);
   const [suggestions, setSuggestions] = useState<TypeaheadSuggestion[]>([]);
+  const [completions, setCompletions] = useState<SearchCompletion[]>([]);
   const [didYouMean, setDidYouMean] = useState<string | null>(null);
   const [isOpen, setIsOpen] = useState(false);
   const [suggestError, setSuggestError] = useState(false);
@@ -95,13 +98,14 @@ export default function SearchBar({
   useEffect(() => () => { gate.cancel(); }, [gate]);
 
   const fetchSuggestions = useCallback(async (q: string) => {
-    if (q.length < 2) {
+    if (q.trim().length < 2) {
       // Clearing (or shortening below the threshold) must also cancel any
       // in-flight request — otherwise a slow response for the prior, longer
       // query lands after the field is cleared and repopulates the dropdown
       // (L2-198 stale-response race). Cancel, drop ownership, and reset state.
       gate.cancel();
       setSuggestions([]);
+      setCompletions([]);
       setDidYouMean(null);
       setSuggestError(false);
       setLoading(false);
@@ -111,10 +115,27 @@ export default function SearchBar({
 
     // Cancel any in-flight typeahead so stale results can't overwrite fresh ones.
     const controller = gate.begin();
+    const completionQuery = q.trim();
+    let hasCompletions = false;
 
     setLoading(true);
     setSuggestError(false);
     setShowRecent(false);
+    setCompletions([]);
+    if (typeof fetchSearchCompletions === "function") {
+      void fetchSearchCompletions(completionQuery, controller.signal)
+        .then((res) => {
+          if (!gate.owns(controller)) return;
+          const items = Array.isArray(res?.completions) ? res.completions : [];
+          hasCompletions = items.length > 0;
+          setCompletions(items);
+          if (hasCompletions) setIsOpen(true);
+        })
+        .catch(() => {
+          if (!gate.owns(controller)) return;
+          setCompletions([]);
+        });
+    }
     // L2-96: curated concept hubs (e.g. "midterms" → the 2026 elections page)
     // whose phrase no market NAME contains, so the backend won't derive them.
     const curated = matchCuratedConcepts(q);
@@ -138,7 +159,7 @@ export default function SearchBar({
       // (Backend relevance ranking is the separate gold-query program.)
       setSuggestions(rankTeamsFirst(merged, q));
       setDidYouMean(data.did_you_mean ?? null);
-      setIsOpen(merged.length > 0);
+      setIsOpen(merged.length > 0 || hasCompletions);
       // #993 Slice A: measure real exposure of the answer-in-typeahead so the
       // Alex-test interviews can be cross-checked against it.
       const withAnswer = countAnswersShown(data.suggestions);
@@ -318,8 +339,15 @@ export default function SearchBar({
     }
   };
 
+  const visibleCompletions = filterCatalogCompletions(completions, suggestions);
+
+  const selectCompletion = (item: SearchCompletion) => {
+    setQuery(item.text);
+    navigateToSearch(item.text);
+  };
+
   const handleFocus = () => {
-    if (suggestions.length > 0 || suggestError) {
+    if (suggestions.length > 0 || visibleCompletions.length > 0 || suggestError) {
       setIsOpen(true);
     } else if (!query && (recentSearches.length > 0 || trendingSearches.length > 0)) {
       setShowRecent(true);
@@ -425,7 +453,7 @@ export default function SearchBar({
       )}
 
       {/* Typeahead dropdown */}
-      {isOpen && (suggestions.length > 0 || suggestError) && (
+      {isOpen && (suggestions.length > 0 || visibleCompletions.length > 0 || suggestError) && (
         <div
           ref={dropdownRef}
           className="absolute z-50 w-full min-w-[360px] sm:min-w-[480px] right-0 mt-1 bg-surface-card rounded-xl shadow-lg border border-surface-border overflow-hidden"
@@ -562,6 +590,28 @@ export default function SearchBar({
               </span>
             </button>
           ))}
+
+          {visibleCompletions.length > 0 && (
+            <div data-testid="search-completions" className={suggestions.length > 0 ? "border-t border-surface-border" : ""}>
+              <div className="px-4 pt-2 pb-1 text-[11px] font-medium uppercase tracking-wide text-text-muted">
+                Completions
+              </div>
+              {visibleCompletions.map((item, idx) => (
+                <button
+                  key={`${item.type}-${item.text}-${idx}`}
+                  type="button"
+                  onClick={() => selectCompletion(item)}
+                  data-testid="search-completion"
+                  className="w-full min-h-[44px] text-left px-4 py-2 flex items-center justify-between gap-3 hover:bg-surface-elevated/50 transition-colors"
+                >
+                  <span className="text-sm text-text-primary truncate">{item.text}</span>
+                  <span className="text-xs text-text-muted flex-shrink-0">
+                    {completionTypeLabel(item.type)}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
 
           {query.length >= 2 && (
             <button

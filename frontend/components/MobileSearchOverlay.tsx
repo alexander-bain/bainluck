@@ -3,8 +3,8 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
-import { fetchTypeahead } from "@/lib/api";
-import type { TypeaheadSuggestion } from "@/lib/api";
+import { fetchSearchCompletions, fetchTypeahead } from "@/lib/api";
+import type { SearchCompletion, TypeaheadSuggestion } from "@/lib/api";
 import { buildTeamPageUrl } from "@/lib/teamUrls";
 import { eventPath } from "@/lib/eventKey";
 import { matchCuratedConcepts } from "@/lib/curatedConcepts";
@@ -14,7 +14,9 @@ import { typeaheadWithCollections } from "@/lib/discover/collectionFeed";
 // #1620: shared with the desktop SearchBar. Phones never received #993 Slice A
 // because this component rendered its own, poorer row. Logic there, classes here.
 import {
+  completionTypeLabel,
   countAnswersShown,
+  filterCatalogCompletions,
   suggestionDisplayText,
   suggestionSubtitle,
   suggestionTypeLabel,
@@ -35,6 +37,7 @@ export default function MobileSearchOverlay({ isOpen, onClose }: Props) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [suggestions, setSuggestions] = useState<TypeaheadSuggestion[]>([]);
+  const [completions, setCompletions] = useState<SearchCompletion[]>([]);
   const [didYouMean, setDidYouMean] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const debounceRef = useRef<NodeJS.Timeout | null>(null);
@@ -84,20 +87,34 @@ export default function MobileSearchOverlay({ isOpen, onClose }: Props) {
   useEffect(() => () => { gate.cancel(); }, [gate]);
 
   const fetchSuggestions = useCallback(async (q: string) => {
-    if (q.length < 2) {
+    if (q.trim().length < 2) {
       // Clearing/shortening below threshold must also cancel the in-flight
       // request so a slow response for the prior query can't repopulate a
       // cleared field (L2-198 stale-response race).
       gate.cancel();
       setSuggestions([]);
+      setCompletions([]);
       setDidYouMean(null);
       setLoading(false);
       return;
     }
     // Cancel any in-flight typeahead so stale results can't overwrite fresh ones.
     const controller = gate.begin();
+    const completionQuery = q.trim();
 
     setLoading(true);
+    setCompletions([]);
+    if (typeof fetchSearchCompletions === "function") {
+      void fetchSearchCompletions(completionQuery, controller.signal)
+        .then((res) => {
+          if (!gate.owns(controller)) return;
+          setCompletions(Array.isArray(res?.completions) ? res.completions : []);
+        })
+        .catch(() => {
+          if (!gate.owns(controller)) return;
+          setCompletions([]);
+        });
+    }
     // L2-96: curated concept hubs (e.g. "midterms") not derivable from market names.
     const curated = matchCuratedConcepts(q);
     try {
@@ -180,6 +197,7 @@ export default function MobileSearchOverlay({ isOpen, onClose }: Props) {
   if (!isOpen || !portalTarget) return null;
 
   const showRecent = !query && recentSearches.length > 0;
+  const visibleCompletions = filterCatalogCompletions(completions, suggestions);
 
   return createPortal(
     <div className="fixed inset-0 z-[100] bg-surface-deep flex flex-col" role="dialog" aria-label="Search" aria-modal="true">
@@ -336,6 +354,29 @@ export default function MobileSearchOverlay({ isOpen, onClose }: Props) {
             </span>
           </button>
         ))}
+
+        {/* Catalog title completions (840: D) */}
+        {visibleCompletions.length > 0 && (
+          <div data-testid="search-completions" className={suggestions.length > 0 ? "border-t border-surface-border" : ""}>
+            <div className="px-5 pt-3 pb-1 text-xs font-medium uppercase tracking-wide text-text-muted">
+              Completions
+            </div>
+            {visibleCompletions.map((item, idx) => (
+              <button
+                key={`${item.type}-${item.text}-${idx}`}
+                type="button"
+                onClick={() => navigate(`/search?q=${encodeURIComponent(item.text)}`, item.text)}
+                data-testid="search-completion"
+                className="w-full min-h-[44px] text-left px-5 py-3 flex items-center justify-between gap-3 hover:bg-surface-elevated/50 active:bg-surface-elevated"
+              >
+                <span className="text-base text-text-primary truncate">{item.text}</span>
+                <span className="text-xs text-text-muted flex-shrink-0">
+                  {completionTypeLabel(item.type)}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* Full search link */}
         {query.length >= 2 && (

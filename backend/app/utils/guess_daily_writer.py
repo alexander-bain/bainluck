@@ -61,6 +61,9 @@ from app.utils.guess_rodeo_rules import (
     has_context_lean_language,
     writer_context_requirement_faults,
 )
+from app.utils.guess_sheet_v3_pairings import (
+    validate_sheet_v3_pair_card,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -509,11 +512,13 @@ def card_market_claims(
         for opt in card_or_template.get("options") or ():
             if isinstance(opt, Mapping) and opt.get("market_id") is not None:
                 pairs.append((int(opt["market_id"]), _norm_text(opt.get("outcome_name"))))
-    elif card_or_template.get("kind") == "leader" and card_or_template.get("market_id") is not None:
-        mid = int(card_or_template["market_id"])
+    elif card_or_template.get("kind") == "leader":
+        top_mid = card_or_template.get("market_id")
         for opt in card_or_template.get("options") or ():
             if isinstance(opt, Mapping):
-                pairs.append((mid, _norm_text(opt.get("outcome_name"))))
+                raw_mid = opt.get("market_id") if opt.get("market_id") is not None else top_mid
+                if raw_mid is not None:
+                    pairs.append((int(raw_mid), _norm_text(opt.get("outcome_name"))))
 
     if not pairs and provenance:
         cid = str(card_or_template.get("id") or "")
@@ -1109,8 +1114,19 @@ def _referenced_market_ids(template: Mapping[str, Any]) -> list[int]:
         for opt in template.get("options") or ():
             if isinstance(opt, Mapping) and opt.get("market_id") is not None:
                 ids.append(int(opt["market_id"]))
-    elif template.get("kind") == "leader" and template.get("market_id") is not None:
-        ids.append(int(template["market_id"]))
+    elif template.get("kind") == "leader":
+        top_mid = template.get("market_id")
+        seen_leader_ids: set[int] = set()
+        if top_mid is not None:
+            mid_int = int(top_mid)
+            seen_leader_ids.add(mid_int)
+            ids.append(mid_int)
+        for opt in template.get("options") or ():
+            if isinstance(opt, Mapping) and opt.get("market_id") is not None:
+                opt_mid = int(opt["market_id"])
+                if opt_mid not in seen_leader_ids:
+                    seen_leader_ids.add(opt_mid)
+                    ids.append(opt_mid)
     return ids
 
 
@@ -1358,17 +1374,21 @@ def _check_truth_grounding(
         )
         if shared_err:
             return shared_err
-    elif kind == "leader" and template.get("market_id") is not None:
-        mid = int(template["market_id"])
-        detail = market_details.get(mid) or {}
+    elif kind == "leader":
+        top_mid = template.get("market_id")
         for opt in template.get("options") or ():
-            if isinstance(opt, Mapping):
-                opt_copy = f"{combined_copy} {opt.get('label') or ''} {opt.get('short') or ''}"
-                date_err = _check_date_grounding_for_text(
-                    opt_copy, detail=detail, outcome_name=str(opt.get("outcome_name") or "")
-                )
-                if date_err:
-                    return date_err
+            if not isinstance(opt, Mapping):
+                continue
+            raw_mid = opt.get("market_id") if opt.get("market_id") is not None else top_mid
+            if raw_mid is None:
+                continue
+            detail = market_details.get(int(raw_mid)) or {}
+            opt_copy = f"{combined_copy} {opt.get('label') or ''} {opt.get('short') or ''}"
+            date_err = _check_date_grounding_for_text(
+                opt_copy, detail=detail, outcome_name=str(opt.get("outcome_name") or "")
+            )
+            if date_err:
+                return date_err
 
     if kind in ("side", "four", "chance"):
         src = template.get("source")
@@ -1394,13 +1414,16 @@ def _check_truth_grounding(
                 market_name=str(detail.get("name") or ""),
             ):
                 return "outcome_not_grounded"
-    elif kind == "leader" and template.get("market_id") is not None:
-        mid = int(template["market_id"])
-        detail = market_details.get(mid) or {}
-        market_name = str(detail.get("name") or "")
+    elif kind == "leader":
+        top_mid = template.get("market_id")
         for opt in template.get("options") or ():
             if not isinstance(opt, Mapping):
                 continue
+            raw_mid = opt.get("market_id") if opt.get("market_id") is not None else top_mid
+            if raw_mid is None:
+                continue
+            detail = market_details.get(int(raw_mid)) or {}
+            market_name = str(detail.get("name") or "")
             opt_text = f"{opt.get('label') or ''} {opt.get('short') or ''}"
             if not _text_grounds_target(
                 opt_text,
@@ -1429,11 +1452,13 @@ def _check_exact_outcome_names(
         for opt in template.get("options") or ():
             if isinstance(opt, Mapping) and opt.get("market_id") is not None:
                 pairs.append((int(opt["market_id"]), str(opt.get("outcome_name") or "")))
-    elif kind == "leader" and template.get("market_id") is not None:
-        mid = int(template["market_id"])
+    elif kind == "leader":
+        top_mid = template.get("market_id")
         for opt in template.get("options") or ():
             if isinstance(opt, Mapping):
-                pairs.append((mid, str(opt.get("outcome_name") or "")))
+                raw_mid = opt.get("market_id") if opt.get("market_id") is not None else top_mid
+                if raw_mid is not None:
+                    pairs.append((int(raw_mid), str(opt.get("outcome_name") or "")))
 
     for mid, oname in pairs:
         detail = market_details.get(mid)
@@ -1501,6 +1526,8 @@ _FACTUAL_STOP_WORDS: frozenset[str] = frozenset(
         "between",
         "over",
         "under",
+        "above",
+        "below",
         "through",
         "into",
         "said",
@@ -1743,7 +1770,10 @@ def _card_supplied_fact_corpus(
         rules_text = _extract_market_rules_text(detail)
         if rules_text:
             text_blobs.append(rules_text)
+        from app.utils.guess_review_score_cards import extract_review_score_fact_lines
+
         text_blobs.extend(_extract_fact_text_entries(detail.get("facts")))
+        text_blobs.extend(extract_review_score_fact_lines(detail))
         text_blobs.extend(_extract_fact_text_entries(detail.get("source_spans")))
 
         meta = detail.get("market_metadata")
@@ -2003,6 +2033,26 @@ def ground_ancillary_copy(
     return updated
 
 
+def _cross_market_pair_ids(template: Mapping[str, Any]) -> Optional[tuple[int, int]]:
+    """Return `(mid_a, mid_b)` when `template` is a cross-market `versus` card, else None."""
+    if str(template.get("kind") or "").strip() != "versus":
+        return None
+    opts = template.get("options") or ()
+    if not isinstance(opts, Sequence) or isinstance(opts, (str, bytes)) or len(opts) != 2:
+        return None
+    mids: list[int] = []
+    for opt in opts:
+        if not isinstance(opt, Mapping) or opt.get("market_id") is None:
+            return None
+        try:
+            mids.append(int(opt["market_id"]))
+        except (TypeError, ValueError):
+            return None
+    if len(set(mids)) != 2:
+        return None
+    return mids[0], mids[1]
+
+
 def validate_written_card(
     template: Mapping[str, Any],
     *,
@@ -2016,6 +2066,8 @@ def validate_written_card(
     used_subject_keys: Optional[set[str]] = None,
     reasons_out: Optional[list[str]] = None,
     reserved_stories: Optional[Any] = None,
+    approved_pairs: Optional[frozenset[tuple[int, int]] | set[tuple[int, int]]] = None,
+    enforce_pairing_groups: bool = False,
 ) -> bool:
     """Return True iff `template` passes zero-repeat, truth-grounding, copy, lean, subject, and live market checks."""
 
@@ -2047,12 +2099,47 @@ def validate_written_card(
         return _reject("missing_copy_field")
     if len(prompt) > LONGEST_LINE or len(short) > LONGEST_LINE:
         return _reject("copy_too_long")
+    from app.utils.guess_review_score_cards import (
+        is_low_end_review_leader_prompt,
+        parse_review_sequel_prompt,
+        validate_review_score_card,
+    )
+
     if kind in ("side", "four", "chance") and _prompt_is_question(prompt):
-        return _reject("statement_is_a_question")
-    if kind == "leader" and not leader_prompt_is_valid(prompt):
-        return _reject("leader_prompt_wrong_form")
+        if parse_review_sequel_prompt(prompt) is None:
+            return _reject("statement_is_a_question")
+    if kind == "leader":
+        if not leader_prompt_is_valid(prompt):
+            return _reject("leader_prompt_wrong_form")
+        if not is_low_end_review_leader_prompt(prompt):
+            top_mid = template.get("market_id")
+            if top_mid is None:
+                return _reject("missing_leader_market_id")
+            for opt in template.get("options") or ():
+                if (
+                    isinstance(opt, Mapping)
+                    and opt.get("market_id") is not None
+                    and int(opt["market_id"]) != int(top_mid)
+                ):
+                    return _reject("leader_cross_market_not_allowed")
     if kind == "versus" and not versus_prompt_is_valid(prompt):
         return _reject("versus_prompt_wrong_form")
+    if (enforce_pairing_groups or approved_pairs is not None) and _cross_market_pair_ids(template) is not None:
+        _, pair_faults = validate_sheet_v3_pair_card(
+            template,
+            market_details=market_details,
+            approved_pairs=approved_pairs,
+            enforce_relation_classification=enforce_pairing_groups,
+        )
+        if pair_faults:
+            first_fault = pair_faults[0]
+            if first_fault == "R17:pair_no_exact_grade":
+                return _reject("pair_not_owner_approved")
+            if first_fault.startswith("R01:"):
+                return _reject("pair_deadline_difference_hidden")
+            if first_fault.startswith("R02:"):
+                return _reject("pair_tie_asymmetry_hidden")
+            return _reject(first_fault)
 
     for txt in _all_card_strings(template):
         if has_banned_reader_language(txt):
@@ -2164,6 +2251,10 @@ def validate_written_card(
     if outcome is None:
         return _reject(live_reasons[0] if live_reasons else "unplayable_market")
 
+    review_err = validate_review_score_card(template, market_details=market_details)
+    if review_err:
+        return _reject(review_err)
+
     option_claims = [
         str(opt.get("label") or "").strip()
         for opt in (template.get("options") or ())
@@ -2214,6 +2305,7 @@ def _assemble_day_entry(
     reference_time: datetime,
     failure_out: Optional[dict[str, str]] = None,
     avoid_main_market_ids: Optional[set[int]] = None,
+    max_daily_pairs: Optional[int] = None,
 ) -> Optional[dict[str, Any]]:
     """Select 15 primaries + spares from `validated_by_step` satisfying pack invariants."""
     day_str = day_pt.isoformat()
@@ -2240,6 +2332,7 @@ def _assemble_day_entry(
     used_claim_fps: set[str] = set()
     used_market_ids: set[int] = set()
     used_subject_keys: set[str] = set()
+    selected_cross_market_pairs = 0
     topic_counts = {t: 0 for t in ALLOWED_TOPICS}
 
     def _cand_is_fresh(cand: Mapping[str, Any], allowed_kinds: set[str], target_kind: Optional[str] = None) -> bool:
@@ -2249,6 +2342,9 @@ def _assemble_day_entry(
             return False
         if target_kind is None and cand.get("kind") not in allowed_kinds:
             return False
+        if max_daily_pairs is not None and _cross_market_pair_ids(cand) is not None:
+            if selected_cross_market_pairs >= max_daily_pairs:
+                return False
         mids = _referenced_market_ids(cand)
         if avoid_main_set and any(mid in avoid_main_set for mid in mids):
             return False
@@ -2283,18 +2379,29 @@ def _assemble_day_entry(
             used_claim_fps.add(card_claim_fingerprint(pick))
             used_market_ids.update(_referenced_market_ids(pick))
             used_subject_keys.update(_card_subject_keys(pick, market_details))
+            if _cross_market_pair_ids(pick) is not None:
+                selected_cross_market_pairs += 1
             chosen_primaries[step_key].append(pick)
             t = str(pick.get("topic") or "")
             if t in topic_counts:
                 topic_counts[t] += 1
 
     # Ensure Easy has both <50 and >50 side answers when feasible by reordering/swapping from spare sides.
+    # Under R22 / 839: A, count mains + spares together when capping cross-market pairs in the Daily set.
     spares_out: dict[str, list[dict[str, Any]]] = {}
+    total_pairs_in_set = selected_cross_market_pairs
     for step_key in ("easy", "medium", "hard"):
         prim_fps = {card_claim_fingerprint(c) for c in chosen_primaries[step_key]}
-        spares_out[step_key] = [
-            c for c in pools[step_key] if card_claim_fingerprint(c) not in prim_fps
-        ]
+        kept_spares: list[dict[str, Any]] = []
+        for c in pools[step_key]:
+            if card_claim_fingerprint(c) in prim_fps:
+                continue
+            if max_daily_pairs is not None and _cross_market_pair_ids(c) is not None:
+                if total_pairs_in_set >= max_daily_pairs:
+                    continue
+                total_pairs_in_set += 1
+            kept_spares.append(c)
+        spares_out[step_key] = kept_spares
 
     # Ensure consecutive `ours` cards do not collide in order.
     candidate_entry = {
@@ -2508,11 +2615,15 @@ def _build_writer_messages(
     retry_missing_only: bool = False,
     existing_step_count: int = 0,
 ) -> list[dict[str, str]]:
+    from app.utils.guess_review_score_cards import find_review_score_pair_hints
+
     step_guidance = {
         "easy": (
             'Write ONLY "easy" step cards: write ALL `count_requested` cards (5 primary + 2 spares = 7 on first call; '
             '4 `"side"` cards — MUST include at least 2 clearly above 58% AND at least 2 clearly below 42% — '
-            'and 3 `"versus"` cards with 2 `options` from different markets with >= 8 pts gap, `prompt`: `"Which is more likely?"`). '
+            'and 3 `"versus"` cards with 2 `options` from different markets with >= 8 pts gap, `prompt`: `"Which is more likely?"` '
+            'or for two films sharing a review-score threshold `"Which has the higher chance of beating N?"` / '
+            '`"Which has the higher chance of scoring below N?"` using exact `"Yes"` or `"No"` outcome_name as the threshold math demands). '
             'Examples: '
             '{"kind":"side","topic":"Sports","prompt":"...","short":"...","context":"One crisp sentence.","emoji":"🏀","extras":["🔥","🏆"],"source":{"market_id":1,"outcome_name":"Yes"}} '
             'or {"kind":"versus","topic":"Stars","prompt":"Which is more likely?","short":"...","context":"One crisp sentence.","emoji":"🎬","options":[{"market_id":2,"outcome_name":"Yes","label":"...","short":"...","emoji":"🎬"},{"market_id":3,"outcome_name":"Yes","label":"...","short":"...","emoji":"🎤"}]}.'
@@ -2520,9 +2631,11 @@ def _build_writer_messages(
         "medium": (
             'Write ONLY "medium" step cards: write ALL `count_requested` cards (5 primary + 2 spares = 7 on first call; '
             '4 `"four"` cards with `source {market_id, outcome_name}` '
-            'and 3 `"leader"` cards with top-level `market_id` + 4 distinct `options` from that market). '
+            'and 3 `"leader"` cards with 4 distinct `options`, either sharing top-level `market_id` or supplying per-option `market_id` '
+            'for 4-film low-end review comparisons). '
             'Every `"leader"` `prompt` MUST ask which option is most likely (using `"most likely"`, `"likeliest"`, '
-            '`"the highest chance"`, or `"the best chance"`), never which one happens — e.g. '
+            '`"the highest chance"`, or `"the best chance"` — e.g. `"Which has the highest chance of scoring below 30?"` '
+            'for 4 independent film options with `"independent": true`), never which one happens — e.g. '
             '`"Which of these teams is most likely to win the 2027 cup?"`. '
             'Examples: '
             '{"kind":"four","topic":"Odd stuff","prompt":"...","short":"...","context":"One crisp sentence.","emoji":"📈","extras":["📊","💼"],"source":{"market_id":1,"outcome_name":"Yes"}} '
@@ -2530,7 +2643,9 @@ def _build_writer_messages(
         ),
         "hard": (
             'Write ONLY "hard" step cards: write ALL `count_requested` `"chance"` cards (5 primary + 2 spares = 7 on first call; '
-            '`source: {market_id, outcome_name}`, `roastHigh`, `roastLow`). '
+            '`source: {market_id, outcome_name}`, `roastHigh`, `roastLow`; when verified `facts` give the prior film\'s exact score `N` '
+            'and the sequel market tests beating `N`, you may ask `"The first film scored N. What are the chances the sequel scores higher?"` '
+            'with `N` and the scale in `context`). '
             'Example: {"kind":"chance","topic":"Sports","prompt":"...","short":"...","context":"One crisp sentence.","emoji":"🎯","extras":["🔥","👀"],"source":{"market_id":1,"outcome_name":"Yes"},"roastHigh":"... {g} ...","roastLow":"... {n} ..."}.'
         ),
     }[target_step]
@@ -2562,6 +2677,9 @@ def _build_writer_messages(
         "spares_needed": spares_remaining,
         "candidates": list(candidates),
     }
+    review_pair_hints = find_review_score_pair_hints(candidates)
+    if review_pair_hints:
+        user_payload["review_score_pair_hints"] = review_pair_hints
     if planned_cards:
         user_payload["planned_cards"] = list(planned_cards)
     form_examples = _select_schedule_examples(target_day, target_step)
@@ -2782,9 +2900,12 @@ def filter_candidate_pool_for_day(
         group_clean = " ".join(str(raw_group).split())[:120]
         if group_clean:
             cand_out["group"] = group_clean
+        from app.utils.guess_review_score_cards import extract_review_score_fact_lines
+
+        raw_facts = cand_out.get("facts") or extract_review_score_fact_lines(detail) or detail.get("facts")
         facts_clean = [
             f[:200]
-            for f in _extract_fact_text_entries(cand_out.get("facts") or detail.get("facts"))[:3]
+            for f in _extract_fact_text_entries(raw_facts)[:3]
             if f
         ]
         if facts_clean:
@@ -3924,6 +4045,9 @@ async def write_guess_daily_day(
     advisor_config: Optional[Mapping[str, Any]] = None,
     reserved_stories: Optional[Any] = None,
     avoid_main_market_ids: Optional[Sequence[int] | set[int]] = None,
+    approved_pairs: Optional[frozenset[tuple[int, int]] | set[tuple[int, int]]] = None,
+    max_daily_pairs: Optional[int] = None,
+    enforce_pairing_groups: bool = False,
 ) -> tuple[Optional[dict[str, Any]], dict[str, Any]]:
     """Two-stage daily writer: choose planned markets once, then write step cards on those markets."""
     call_day_early = today or reference_time.date()
@@ -4260,6 +4384,7 @@ async def write_guess_daily_day(
                 market_details=market_details,
                 reference_time=reference_time,
                 avoid_main_market_ids=avoid_main_set,
+                max_daily_pairs=max_daily_pairs,
             )
             if day_entry is not None:
                 built_day_entry = day_entry
@@ -4276,6 +4401,7 @@ async def write_guess_daily_day(
                 market_details=market_details,
                 reference_time=reference_time,
                 avoid_main_market_ids=avoid_main_set,
+                max_daily_pairs=max_daily_pairs,
             )
             if day_entry is not None:
                 built_day_entry = day_entry
@@ -4406,6 +4532,7 @@ async def write_guess_daily_day(
                         market_details=market_details,
                         reference_time=reference_time,
                         avoid_main_market_ids=avoid_main_set,
+                        max_daily_pairs=max_daily_pairs,
                     )
                     if day_entry is not None:
                         built_day_entry = day_entry
@@ -4607,6 +4734,8 @@ async def write_guess_daily_day(
                     used_subject_keys=batch_seen_subjects,
                     reasons_out=reasons,
                     reserved_stories=reserved_stories,
+                    approved_pairs=approved_pairs,
+                    enforce_pairing_groups=enforce_pairing_groups,
                 )
             if not passed and reasons and set(reasons).issubset(
                 {"context_ungrounded_fact", "roast_ungrounded_fact"}
@@ -4654,6 +4783,8 @@ async def write_guess_daily_day(
                         used_subject_keys=batch_seen_subjects,
                         reasons_out=reasons,
                         reserved_stories=reserved_stories,
+                        approved_pairs=approved_pairs,
+                        enforce_pairing_groups=enforce_pairing_groups,
                     )
                     if passed:
                         card = sanitized_card
@@ -4824,6 +4955,7 @@ async def write_guess_daily_day(
                 reference_time=reference_time,
                 failure_out=failure_info,
                 avoid_main_market_ids=avoid_main_set,
+                max_daily_pairs=max_daily_pairs,
             )
             if candidate_day is not None and second_look_enabled and second_look_client is not None and not day_subject_overlap_checked:
                 day_subject_overlap_checked = True
@@ -4883,6 +5015,7 @@ async def write_guess_daily_day(
                             reference_time=reference_time,
                             failure_out=failure_info,
                             avoid_main_market_ids=avoid_main_set,
+                            max_daily_pairs=max_daily_pairs,
                         )
             if candidate_day is not None:
                 built_day_entry = candidate_day
@@ -4905,6 +5038,7 @@ async def write_guess_daily_day(
         market_details=market_details,
         reference_time=reference_time,
         avoid_main_market_ids=avoid_main_set,
+        max_daily_pairs=max_daily_pairs,
     )
     if day_entry is None and built_day_entry is not None:
         day_entry = built_day_entry

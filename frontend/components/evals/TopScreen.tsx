@@ -3,6 +3,7 @@
 import { AlarmSmoke, Bug, FileCheck } from "lucide-react";
 import type { ReactNode } from "react";
 
+import EvalsRefreshNotice from "@/components/evals/EvalsRefreshNotice";
 import Figure, { Exhibit, PlannedContext } from "@/components/evals/Figure";
 import RepoRefLink from "@/components/evals/RepoRefLink";
 import TruthChip from "@/components/evals/TruthChip";
@@ -127,6 +128,13 @@ function TruthCard({ state }: { state: ForwardRecordState }) {
         </>
       }
     >
+      {ready.refreshError && ready.onRetry && (
+        <EvalsRefreshNotice
+          message={ready.refreshError}
+          onRetry={ready.onRetry}
+          testId="evals-top-truth-retry"
+        />
+      )}
       <Exhibit truth={truth} label={COPY.truthChartLabel}>
         {/* The exhibit around it carries the label, so the drawing itself is not announced twice. */}
         <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-auto" aria-hidden="true">

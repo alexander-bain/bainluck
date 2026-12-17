@@ -13,7 +13,7 @@
  * PURE: no I/O, no React, no DB. `formatEventTime` takes an injectable clock so
  * tests never seed relative to `Date.now()` (gotcha #44).
  */
-import type { TypeaheadSuggestion, TypeaheadOutcome, TeamSeasonAnswer } from "@/lib/api";
+import type { TypeaheadSuggestion, TypeaheadOutcome, TeamSeasonAnswer, SearchCompletion } from "@/lib/api";
 import { getEmojiForLeague, getLeagueDisplay } from "@/lib/sportCategories";
 import { hasNoReportedResult, SUSPENDED_LABEL, venueSettledSummary } from "@/lib/eventState";
 import { authorityStoppageLabel } from "@/lib/gameTimeLabel";
@@ -124,6 +124,50 @@ export function suggestionTypeLabel(s: TypeaheadSuggestion): string {
     default:
       return "Futures";
   }
+}
+
+export function completionTypeLabel(type: SearchCompletion["type"]): string {
+  switch (type) {
+    case "team":
+      return "Team";
+    case "event":
+      return "Game";
+    case "futures":
+      return "Market";
+  }
+}
+
+function normalizeCompletionKey(value: string): string {
+  return value.toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Keep lightweight catalog title completions that are not already identically
+ * surfaced in the active entity suggestions list (840: D, #1620 shared surface).
+ */
+export function filterCatalogCompletions(
+  completions: readonly SearchCompletion[],
+  suggestions: readonly TypeaheadSuggestion[],
+  limit = 5,
+): SearchCompletion[] {
+  const shownTitles = new Set(
+    suggestions.map((s) => normalizeCompletionKey(suggestionDisplayText(s))),
+  );
+  const rawTitles = new Set(
+    suggestions.map((s) => normalizeCompletionKey(s.text)),
+  );
+  const seen = new Set<string>();
+  const kept: SearchCompletion[] = [];
+  for (const item of completions) {
+    const key = normalizeCompletionKey(item.text);
+    if (!key || seen.has(key) || shownTitles.has(key) || rawTitles.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    kept.push(item);
+    if (kept.length >= limit) break;
+  }
+  return kept;
 }
 
 /** The answer carried by a futures suggestion (#993 Slice A). */
