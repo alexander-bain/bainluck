@@ -12,6 +12,18 @@ import UIKit
 @MainActor
 final class DailyGameBoardBlock15642Tests: XCTestCase {
 
+    #if canImport(UIKit)
+    override class func setUp() { super.setUp(); setAutomation(true) }
+    override class func tearDown() { setAutomation(false); super.tearDown() }
+
+    private static func setAutomation(_ enabled: Bool) {
+        guard let lib = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW),
+              let symbol = dlsym(lib, "_AXSSetAutomationEnabled") else { return }
+        typealias SetEnabled = @convention(c) (Int32) -> Void
+        unsafeBitCast(symbol, to: SetEnabled.self)(enabled ? 1 : 0)
+    }
+    #endif
+
     private func makeDefaults() -> (UserDefaults, String) {
         let suiteName = "DailyGameBlock15642.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
@@ -304,10 +316,10 @@ final class DailyGameBoardBlock15642Tests: XCTestCase {
         host.view.frame = window.frame
         window.rootViewController = host
         window.makeKeyAndVisible()
-        for _ in 0..<4 {
+        for _ in 0..<6 {
             host.view.setNeedsLayout()
             host.view.layoutIfNeeded()
-            RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
         }
 
         var collected = DailyGameAXTreeCall227.strings(in: host)
@@ -334,6 +346,7 @@ final class DailyGameBoardBlock15642Tests: XCTestCase {
             }
         }
         window.isHidden = true
+        window.rootViewController = nil
         previous?.makeKeyAndVisible()
         return collected
     }
@@ -687,6 +700,89 @@ final class DailyGameBoardBlock15642Tests: XCTestCase {
         XCTAssertTrue(
             hiddenGroupTexts.contains(where: { $0.contains(DailyGameCopy12619.boardAllRowsHidden) }),
             "Hidden group board must state rows are hidden: \(hiddenGroupTexts)"
+        )
+    }
+
+    func testHidingSoleHumanOnGroupBoardKeepsPureLuckVisible15642() async throws {
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
+        let day = "2026-12-07"
+        let taylor = DailyGameGroupBoardEntry12619(
+            entryId: 201,
+            nickname: "Taylor",
+            points: 145,
+            stepPoints: [40, 50, 55],
+            stepLabels: ["40", "50", "55"],
+            totalTimeSeconds: 20
+        )
+        let soloGroup = DailyGameGroupBoardResponse12619(
+            day: day,
+            editionCode: "ED-376",
+            groupCode: "grp376pl",
+            entries: [taylor]
+        )
+        let groupVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in soloGroup }, submitter: { _, _ in soloGroup })
+        await groupVM.load(groupCode: "grp376pl", day: day)
+
+        let suite = "bainluck.block15642.pureluck.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        let reportController = DailyGameBoardReportController15010(
+            store: DailyGameBoardReportedStore15010(defaults: defaults),
+            blockedStore: DailyGameBoardBlockedNamesStore15642(defaults: defaults)
+        )
+        let pureLuckRow = DailyGameStepBoardRowModel15642(
+            id: "pure-luck",
+            displayName: "Pure Luck",
+            subtitle: nil,
+            pillBadge: nil,
+            dotColor: DS.amber,
+            isSelf: false,
+            isHouse: true,
+            showCrown: false,
+            stepPoints: [30, 40, 50],
+            stepLabels: ["30", "40", "50"],
+            totalPoints: 120,
+            accessibilityId: "dailyGame12619.groupBoard.row.pureLuck",
+            reportConfig: nil
+        )
+
+        reportController.blockName("Taylor")
+        let cardWithBlockedHuman = DailyGameGroupBoardCard12619(
+            vm: groupVM,
+            groupCode: "grp376pl",
+            day: day,
+            currentPlayerEntryId: nil,
+            currentPlayerNickname: "Sam",
+            reportController: reportController,
+            stepNames: ["Easy", "Medium", "Hard"],
+            pureLuckRow: pureLuckRow
+        )
+        .frame(width: 390)
+
+        let hiddenTexts = collectRenderedStrings(from: cardWithBlockedHuman)
+        XCTAssertTrue(
+            hiddenTexts.contains(where: { $0.contains("Pure Luck") }),
+            "Blocking sole human on group board must keep Pure Luck visible: \(hiddenTexts)"
+        )
+        XCTAssertFalse(
+            hiddenTexts.contains(where: { $0.contains(DailyGameCopy12619.boardAllRowsHidden) }),
+            "Group board showing Pure Luck must not claim every entry is hidden: \(hiddenTexts)"
+        )
+        XCTAssertFalse(
+            hiddenTexts.contains(where: {
+                $0 != DailyGameCopy12619.boardBlockedConfirmed("Taylor")
+                    && ($0.localizedCaseInsensitiveContains("Taylor") || $0 == "145")
+            }),
+            "Blocked human Taylor row and score must remain hidden: \(hiddenTexts)"
+        )
+
+        reportController.undoLastBlocked()
+        let restoredTexts = collectRenderedStrings(from: cardWithBlockedHuman)
+        XCTAssertTrue(
+            restoredTexts.contains(where: { $0.contains("Taylor") && !$0.contains(DailyGameCopy12619.boardBlockedConfirmed("Taylor")) })
+                && restoredTexts.contains(where: { $0.contains("Pure Luck") })
+                && restoredTexts.contains(where: { $0.contains("145") }),
+            "Undo must restore both Taylor (145) and Pure Luck: \(restoredTexts)"
         )
     }
     #endif
