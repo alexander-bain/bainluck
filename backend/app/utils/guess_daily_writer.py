@@ -1562,7 +1562,6 @@ _FACTUAL_STOP_WORDS: frozenset[str] = frozenset(
         "both",
         "each",
         "more",
-        "most",
         "than",
         "also",
         "about",
@@ -1696,6 +1695,437 @@ _FACTUAL_CLAIM_PREDICATE_RE = re.compile(
 )
 
 
+_NUMBER_WORD_TO_DIGIT: dict[str, str] = {
+    "zero": "0",
+    "one": "1",
+    "single": "1",
+    "two": "2",
+    "three": "3",
+    "four": "4",
+    "five": "5",
+    "six": "6",
+    "seven": "7",
+    "eight": "8",
+    "nine": "9",
+    "ten": "10",
+    "eleven": "11",
+    "twelve": "12",
+    "thirteen": "13",
+    "fourteen": "14",
+    "fifteen": "15",
+    "sixteen": "16",
+    "seventeen": "17",
+    "eighteen": "18",
+    "nineteen": "19",
+    "twenty": "20",
+    "thirty": "30",
+    "forty": "40",
+    "fifty": "50",
+    "sixty": "60",
+    "seventy": "70",
+    "eighty": "80",
+    "ninety": "90",
+    "hundred": "100",
+    "thousand": "1000",
+    "twice": "2",
+    "thrice": "3",
+}
+_ORDINAL_DIGIT_TO_WORD: dict[str, str] = {
+    "1st": "first",
+    "2nd": "second",
+    "3rd": "third",
+    "4th": "fourth",
+    "5th": "fifth",
+    "6th": "sixth",
+    "7th": "seventh",
+    "8th": "eighth",
+    "9th": "ninth",
+    "10th": "tenth",
+}
+_MULTIPLIER_OR_SCALE_NUMBER_WORDS: frozenset[str] = frozenset(
+    {
+        "zero",
+        "two",
+        "three",
+        "four",
+        "five",
+        "six",
+        "seven",
+        "eight",
+        "nine",
+        "ten",
+        "eleven",
+        "twelve",
+        "thirteen",
+        "fourteen",
+        "fifteen",
+        "sixteen",
+        "seventeen",
+        "eighteen",
+        "nineteen",
+        "twenty",
+        "thirty",
+        "forty",
+        "fifty",
+        "sixty",
+        "seventy",
+        "eighty",
+        "ninety",
+        "hundred",
+        "thousand",
+        "million",
+        "billion",
+        "trillion",
+        "dozen",
+        "dozens",
+        "twice",
+        "thrice",
+        "double",
+        "triple",
+        "quadruple",
+        "half",
+        "halves",
+        "quarter",
+    }
+)
+_CLAIM_UNIT_TOKENS: frozenset[str] = frozenset(
+    {
+        "degree",
+        "degrees",
+        "fahrenheit",
+        "celsius",
+        "kelvin",
+        "percent",
+        "percentage",
+        "basis",
+        "bps",
+        "inch",
+        "inches",
+        "foot",
+        "feet",
+        "yard",
+        "yards",
+        "mile",
+        "miles",
+        "meter",
+        "meters",
+        "metre",
+        "metres",
+        "kilometer",
+        "kilometers",
+        "kilometre",
+        "kilometres",
+        "millimeter",
+        "millimeters",
+        "centimeter",
+        "centimeters",
+        "cm",
+        "mm",
+        "km",
+        "mph",
+        "pound",
+        "pounds",
+        "lb",
+        "lbs",
+        "kilogram",
+        "kilograms",
+        "kg",
+        "ounce",
+        "ounces",
+        "oz",
+        "gram",
+        "grams",
+        "ton",
+        "tons",
+        "gallon",
+        "gallons",
+        "liter",
+        "liters",
+        "litre",
+        "litres",
+        "dollar",
+        "dollars",
+        "cent",
+        "cents",
+        "euro",
+        "euros",
+        "yen",
+        "watt",
+        "watts",
+        "megawatt",
+        "megawatts",
+        "gigawatt",
+        "gigawatts",
+        "point",
+        "points",
+        "pts",
+        "vote",
+        "votes",
+        "seat",
+        "seats",
+        "delegate",
+        "delegates",
+        "share",
+        "shares",
+        "goal",
+        "goals",
+        "touchdown",
+        "touchdowns",
+        "inning",
+        "innings",
+        "episode",
+        "episodes",
+        "chapter",
+        "chapters",
+        "week",
+        "weeks",
+        "hour",
+        "hours",
+        "minute",
+        "minutes",
+        "seconds",
+        "decade",
+        "decades",
+        "century",
+        "centuries",
+    }
+)
+_QUANTITY_PAIRED_UNIT_WORDS = (
+    "year|years|month|months|day|days|season|seasons|game|games|match|matches|round|rounds|"
+    "title|titles|medal|medals|trophy|trophies|award|awards|win|wins|run|runs|hit|hits|"
+    "appearance|appearances|nomination|nominations|film|films|album|albums|"
+    "vote|votes|point|points|goal|goals|seat|seats|week|weeks|hour|hours|minute|minutes|second|seconds|"
+    "degree|degrees|percent|dollar|dollars|mile|miles"
+)
+_SECOND_TIME_UNIT_RE = re.compile(
+    r"\b(?:\d[\d,]*(?:\.\d+)?|a|one|single|half|per|each|every)\s+second\b",
+    re.IGNORECASE,
+)
+_ONE_WITH_UNIT_RE = re.compile(
+    rf"\bone\s+(?:[a-z]+\s+)?({_QUANTITY_PAIRED_UNIT_WORDS})\b",
+    re.IGNORECASE,
+)
+_QUANTIFIER_WITH_PERIOD_UNIT_RE = re.compile(
+    rf"\b(?:\d+|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|"
+    rf"fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|several|multiple|many|"
+    rf"every|first|second|third|fourth|fifth|last|consecutive|straight|all)\s+"
+    rf"(?:[A-Za-z-]+\s+)?({ _QUANTITY_PAIRED_UNIT_WORDS })\b",
+    re.IGNORECASE,
+)
+_CLAIM_RANKING_AND_QUALIFIER_WORDS: frozenset[str] = frozenset(
+    {
+        "first",
+        "third",
+        "fourth",
+        "fifth",
+        "sixth",
+        "seventh",
+        "eighth",
+        "ninth",
+        "tenth",
+        "last",
+        "latest",
+        "earliest",
+        "record",
+        "most",
+        "fewest",
+        "least",
+        "best",
+        "worst",
+        "top",
+        "bottom",
+        "highest",
+        "lowest",
+        "longest",
+        "shortest",
+        "largest",
+        "smallest",
+        "biggest",
+        "fastest",
+        "slowest",
+        "oldest",
+        "youngest",
+        "richest",
+        "poorest",
+        "majority",
+        "plurality",
+        "consecutive",
+        "straight",
+        "unanimous",
+        "outright",
+        "shared",
+        "tied",
+        "solo",
+        "sole",
+        "never",
+        "none",
+        "ever",
+        "always",
+        "previously",
+        "formerly",
+        "historically",
+        "yesterday",
+        "ago",
+        "neither",
+        "nor",
+        "without",
+    }
+)
+_QUALIFIED_LIMITER_RE = re.compile(
+    r"\b(?:"
+    r"(?:not|cannot|can't|won't|didn't|doesn't|isn't|aren't|wasn't|weren't|hasn't|haven't|hadn't)\s+"
+    r"(?:at\s+least\s+|more\s+than\s+|less\s+than\s+|under\s+|over\s+|above\s+|below\s+|the\s+)?"
+    r"(?:(?!(?:every|only)\b)[a-z]+\s+)?"
+    r"(?:\d[\d,]*|first|second|third|fourth|fifth|last|record|most|least|best|highest|lowest|single|once|twice|"
+    r"title|titles|final|finals|cup|award|medal|prize|trophy)"
+    r"|(?:not|cannot|can't|won't|didn't|doesn't|isn't|aren't|wasn't|weren't|hasn't|haven't|hadn't)\s+"
+    r"(?:ever\s+)?(?:win|won|lose|lost|beat|beats|defeat|defeated|qualify|qualified|finish|finished|break|broken|sweep|swept|"
+    r"take|took|edge|edged|triumph|triumphed|lift|lifted|capture|captured|claim|claimed|fall|fell)"
+    r"|(?:only|every)\s+(?:at\s+least\s+|the\s+)?"
+    r"(?:\d[\d,]*|two|three|four|five|six|seven|eight|nine|ten|first|second|third|fourth|fifth|last|record|"
+    r"title|titles|game|games|match|matches|season|seasons|year|years|race|races|round|rounds|vote|votes|medal|medals|trophy|trophies|award|awards|meeting|time|contest|championship)"
+    r"|second\s+(?:in|on|place|seed|overall|most|highest|lowest|largest|biggest|longest|fastest|best|worst|time|round|half|consecutive|straight|title|crown|medal|trophy)"
+    r")\b",
+    re.IGNORECASE,
+)
+_RESULT_CLAIM_VERBS: frozenset[str] = frozenset(
+    {
+        "won",
+        "lost",
+        "beat",
+        "beats",
+        "defeated",
+        "clinched",
+        "swept",
+        "eliminated",
+        "took",
+        "edged",
+        "triumphed",
+        "lifted",
+        "captured",
+        "claimed",
+        "seized",
+        "fell",
+        "crowned",
+    }
+)
+_NON_RESULT_PRE_OUTCOME_WORDS: frozenset[str] = frozenset(
+    {
+        *_FACTUAL_STOP_WORDS,
+        *_CONTEXT_FRAMING_STOP_WORDS,
+        "decides",
+        "decide",
+        "determines",
+        "determine",
+        "counts",
+        "count",
+        "wins",
+        "win",
+        "hosts",
+        "host",
+        "plays",
+        "play",
+        "reaches",
+        "reach",
+        "enters",
+        "enter",
+        "makes",
+        "make",
+    }
+)
+_OUTCOME_NOUN_OBJECT_RE = re.compile(
+    r"\b([A-Za-z]+)\s+(?:(?:the|a|an|this|that|its|their|his|her)\s+|(?=(?:19|20)\d{2}\b))"
+    r"(?:(?:[A-Z0-9][A-Za-z0-9'’-]*|last|first|next|annual|opening|closing)\s+){0,3}"
+    r"(?:final|finals|cup|title|trophy|crown|championship|series)\b",
+)
+_COMPLETED_OUTCOME_CLAIM_RE = re.compile(
+    r"\b(?:went\s+to|(?:are|were|is|already)\s+champions?|(?:were|are|was|is)\s+crowned)\b",
+    re.IGNORECASE,
+)
+_SENTENCE_LEAD_ENTITY_PREDICATE_RE = re.compile(
+    r"^\s*([A-Z][A-Za-z'’-]{2,})(?:'s|’s)?(?:\s+(?:(?:leads?|wins?|won|loses?|lost|beats?|defeated|"
+    r"clinched|swept|scores?|scored|plays?|played|coaches?|coached|manages?|managed|directs?|directed|"
+    r"stars?|starred|signed|joins?|joined|left|retired|holds?|held|sets?|broke|runs?|ran|backs?|backed|"
+    r"cleared|took|takes|earns?|earned|hosts?|hosted|faces?|faced|meets?|met|enters?|entered|claims?|"
+    r"claimed|announced?|confirmed|ruled|voted)\b)|(?:'s|’s)\s)",
+)
+_COMMON_NON_NAME_STARTERS: frozenset[str] = frozenset(
+    {
+        "selling",
+        "not",
+        "only",
+        "every",
+        "second",
+        "no",
+        "some",
+        "many",
+        "several",
+        "other",
+        "another",
+        "both",
+        "neither",
+    }
+)
+_HYPHEN_RANKING_RE = re.compile(r"\b(all-time|back-to-back)\b", re.IGNORECASE)
+_ORDINAL_DIGIT_RE = re.compile(r"\b(\d+)(st|nd|rd|th)\b", re.IGNORECASE)
+_WEEKDAY_NAMES: frozenset[str] = frozenset(d.lower() for d in calendar.day_name if d)
+_BIOGRAPHICAL_CLAIM_RE = re.compile(
+    r"\b(?:was|were)\s+(built|founded|created|invented|born|drafted|traded|inducted)\b"
+    r"|\b(built|founded|created|invented|directed|written|designed|constructed)\s+by\b"
+    r"|\b(drafted|astronaut)\b",
+    re.IGNORECASE,
+)
+
+
+def _augment_tokens_from_symbols_and_numbers(
+    text: str,
+    corpus_tokens: set[str],
+    supported_numbers: set[str],
+) -> None:
+    """Fold currency/temperature/percent symbols and digit/word equivalents into grounding sets."""
+    src = str(text or "")
+    if re.search(r"°\s*[Ff]|℉", src):
+        corpus_tokens.update({"f", "fahrenheit", "degree", "degrees"})
+    if re.search(r"°\s*[Cc]|℃", src):
+        corpus_tokens.update({"c", "celsius", "degree", "degrees"})
+    if "°" in src:
+        corpus_tokens.update({"degree", "degrees"})
+    if "%" in src:
+        corpus_tokens.update({"percent", "percentage"})
+    if "$" in src:
+        corpus_tokens.update({"dollar", "dollars"})
+    if "€" in src:
+        corpus_tokens.update({"euro", "euros"})
+    if "£" in src:
+        corpus_tokens.update({"pound", "pounds"})
+    for pat, aliases in (
+        (r"\bU\.S\.A\.?", ("usa", "us", "u.s.a", "u.s")),
+        (r"\bU\.S\.?", ("us", "u.s")),
+        (r"\bU\.K\.?", ("uk", "u.k")),
+        (r"\bE\.U\.?", ("eu", "e.u")),
+        (r"\bU\.N\.?", ("un", "u.n")),
+        (r"\bD\.C\.?", ("dc", "d.c")),
+    ):
+        if re.search(pat, src):
+            corpus_tokens.update(aliases)
+    for hyph in re.findall(r"\b[A-Za-z]+-[A-Za-z-]+\b", src):
+        corpus_tokens.add(hyph.casefold())
+    for apos in re.findall(r"\b[A-Za-z]+['’][A-Za-z]+\b", src):
+        corpus_tokens.add(apos.replace("'", "").replace("’", "").casefold())
+    if "tie" in corpus_tokens or "ties" in corpus_tokens:
+        corpus_tokens.add("tied")
+    for word, digit in _NUMBER_WORD_TO_DIGIT.items():
+        if digit in supported_numbers:
+            corpus_tokens.add(word)
+        if word in corpus_tokens:
+            supported_numbers.add(digit)
+    for ord_tok, ord_word in _ORDINAL_DIGIT_TO_WORD.items():
+        if ord_tok in corpus_tokens:
+            corpus_tokens.add(ord_word)
+        if ord_word in corpus_tokens:
+            corpus_tokens.add(ord_tok)
+
+
 def _extract_fact_text_entries(raw: Any) -> list[str]:
     out: list[str] = []
     if isinstance(raw, str):
@@ -1802,6 +2232,9 @@ def _card_supplied_fact_corpus(
     months_from_text, years_from_text = _extract_mentioned_months_and_years(combined)
     supported_months.update(months_from_text)
     supported_years.update(years_from_text)
+    for m_day_mo, m_day_vals in _extract_mentioned_month_days(combined).items():
+        for d_val in m_day_vals:
+            supported_month_days.add((m_day_mo, d_val))
     for y in supported_years:
         supported_numbers.add(str(y))
     for _, day in supported_month_days:
@@ -1812,16 +2245,24 @@ def _card_supplied_fact_corpus(
     corpus_tokens = _fold_plural_variants(
         {tok.casefold() for tok in re.findall(r"[A-Za-z0-9]+", combined)}
     )
+    _augment_tokens_from_symbols_and_numbers(combined, corpus_tokens, supported_numbers)
     for m in supported_months:
         if 1 <= m <= 12:
             corpus_tokens.add(calendar.month_name[m].lower())
     entity_tokens = _card_entity_tokens(template, market_details)
-    return corpus_tokens, supported_years, supported_months, supported_numbers, entity_tokens
+    return (
+        corpus_tokens,
+        supported_years,
+        supported_months,
+        supported_numbers,
+        entity_tokens,
+        supported_month_days,
+    )
 
 
 def _strip_roast_placeholders(text: str) -> str:
     cleaned = str(text or "")
-    cleaned = cleaned.replace("{n}", " ").replace("{g}", " ").replace("{has}", " ")
+    cleaned = cleaned.replace("{n}", " ").replace("{g}%", " ").replace("{g}", " ").replace("{has}", " ")
     cleaned = cleaned.replace("{s}", "s")
     return " ".join(cleaned.split())
 
@@ -1858,45 +2299,245 @@ def _clause_states_external_fact(
     return False
 
 
+def _token_in_corpus(tok: str, corpus_tokens: set[str], entity_tokens: set[str]) -> bool:
+    low = tok.casefold()
+    no_apos = low.replace("'", "").replace("’", "")
+    if low in entity_tokens or low in corpus_tokens or no_apos in entity_tokens or no_apos in corpus_tokens:
+        return True
+    return bool(_fold_plural_variants({low, no_apos}) & corpus_tokens)
+
+
+_SI_MIXED_CASE_UNITS: frozenset[str] = frozenset({"kwh", "mwh", "gwh", "twh", "ph", "ml", "dl", "cl"})
+
+
 def _clause_grounding_gaps(
     clause: str,
     *,
     corpus: tuple[Any, ...],
     is_roast: bool = False,
 ) -> list[str]:
-    """Return ungrounded years, months, numbers, or words in `clause` ([] when grounded)."""
-    if len(corpus) >= 5:
-        corpus_tokens, supported_years, supported_months, supported_numbers, entity_tokens = corpus[:5]
-    else:
-        corpus_tokens, supported_years, supported_months, supported_numbers = corpus[:4]
-        entity_tokens = set()
-    if not _clause_states_external_fact(
-        clause, entity_tokens=entity_tokens, is_roast=is_roast
-    ):
-        return []
+    """Return ungrounded claims (numbers, dates, names, units, rankings, bio roles) in `clause`."""
+    corpus_tokens = corpus[0]
+    supported_years = corpus[1]
+    supported_months = corpus[2]
+    supported_numbers = corpus[3]
+    entity_tokens = corpus[4] if len(corpus) >= 5 else set()
+    supported_month_days = corpus[5] if len(corpus) >= 6 else set()
+
     src = _strip_roast_placeholders(clause) if is_roast else str(clause or "").strip()
+    if not src:
+        return []
     gaps: list[str] = []
 
+    def _add_gap(label: str) -> None:
+        if label and label not in gaps:
+            gaps.append(label)
+
+    # 1. Dates (years, months, explicit month+day deadlines).
     mentioned_months, mentioned_years = _extract_mentioned_months_and_years(src)
     for yr_str in _HISTORICAL_YEAR_RE.findall(src):
         mentioned_years.add(int(yr_str))
     for yr in sorted(mentioned_years - supported_years):
-        gaps.append(str(yr))
+        _add_gap(str(yr))
     for mo in sorted(mentioned_months - supported_months):
         if 1 <= mo <= 12:
-            gaps.append(calendar.month_name[mo])
+            _add_gap(calendar.month_name[mo])
+    if supported_month_days:
+        for mo, days in _extract_mentioned_month_days(src).items():
+            if mo not in supported_months:
+                continue
+            for day in sorted(days):
+                if (mo, day) not in supported_month_days:
+                    _add_gap(f"{calendar.month_name[mo]} {day}")
 
-    mentioned_numbers = {num.replace(",", "") for num in _STANDALONE_NUMBER_RE.findall(src)}
-    for num in sorted(mentioned_numbers - supported_numbers):
-        gaps.append(num)
+    # 2. Numbers (digits, ordinal suffixes, number words, multipliers).
+    for num_str in _STANDALONE_NUMBER_RE.findall(src):
+        norm = num_str.replace(",", "")
+        if norm not in supported_numbers:
+            _add_gap(norm)
+    for m in _ORDINAL_DIGIT_RE.finditer(src):
+        digit, suffix = m.group(1), m.group(2).lower()
+        full_ord = f"{digit}{suffix}"
+        ord_word = _ORDINAL_DIGIT_TO_WORD.get(full_ord, "")
+        if digit not in supported_numbers and not _token_in_corpus(full_ord, corpus_tokens, entity_tokens):
+            _add_gap(full_ord)
+        elif (
+            not _token_in_corpus(full_ord, corpus_tokens, entity_tokens)
+            and (not ord_word or not _token_in_corpus(ord_word, corpus_tokens, entity_tokens))
+        ):
+            _add_gap(full_ord)
+
+    lower_words = [w.casefold() for w in re.findall(r"[A-Za-z]+", src)]
+    for w in lower_words:
+        if w in _MULTIPLIER_OR_SCALE_NUMBER_WORDS and not _token_in_corpus(w, corpus_tokens, entity_tokens):
+            _add_gap(w)
+    for m in _ONE_WITH_UNIT_RE.finditer(src):
+        if "1" not in supported_numbers and not _token_in_corpus("one", corpus_tokens, entity_tokens):
+            _add_gap("one")
+            break
+
+    # 3. Units (symbols and measurement/currency/count unit words).
+    for sym_pat, required_tok, label in (
+        (r"°\s*[Ff]|℉", "fahrenheit", "Fahrenheit"),
+        (r"°\s*[Cc]|℃", "celsius", "Celsius"),
+        (r"°(?!\s*[FfCc])", "degree", "degrees"),
+        (r"%", "percent", "percent"),
+        (r"\$", "dollar", "dollars"),
+        (r"€", "euro", "euros"),
+        (r"£", "pound", "pounds"),
+    ):
+        if re.search(sym_pat, src) and not _token_in_corpus(required_tok, corpus_tokens, entity_tokens):
+            _add_gap(label)
+
+    for w in lower_words:
+        if w in _CLAIM_UNIT_TOKENS and not _token_in_corpus(w, corpus_tokens, entity_tokens):
+            _add_gap(w)
+    for m in _QUANTIFIER_WITH_PERIOD_UNIT_RE.finditer(src):
+        unit_w = m.group(1).casefold()
+        if not _token_in_corpus(unit_w, corpus_tokens, entity_tokens):
+            _add_gap(unit_w)
+    if _SECOND_TIME_UNIT_RE.search(src) and not _token_in_corpus("second", corpus_tokens, entity_tokens):
+        _add_gap("second")
+
+    # 4. Ranking, extreme, exclusivity, historical-order & negation claim words.
+    for m in _HYPHEN_RANKING_RE.finditer(src):
+        hyph = m.group(1).casefold()
+        if hyph not in corpus_tokens and not all(p in corpus_tokens for p in hyph.split("-")):
+            _add_gap(hyph)
+    for w in lower_words:
+        if w in _CLAIM_RANKING_AND_QUALIFIER_WORDS and not _token_in_corpus(w, corpus_tokens, entity_tokens):
+            _add_gap(w)
+        if w in _RESULT_CLAIM_VERBS and not _token_in_corpus(w, corpus_tokens, entity_tokens):
+            _add_gap(w)
+    if not is_roast:
+        for out_m in _OUTCOME_NOUN_OBJECT_RE.finditer(src):
+            verb_tok = out_m.group(1).casefold()
+            if verb_tok in _NON_RESULT_PRE_OUTCOME_WORDS:
+                continue
+            if not _token_in_corpus(verb_tok, corpus_tokens, entity_tokens):
+                _add_gap(verb_tok)
+        if _COMPLETED_OUTCOME_CLAIM_RE.search(src):
+            if re.search(r"\bwent\s+to\b", src, re.I) and not _token_in_corpus("went", corpus_tokens, entity_tokens):
+                _add_gap("went")
+            if re.search(r"\bchampions?\b", src, re.I) and not _token_in_corpus("champions", corpus_tokens, entity_tokens):
+                _add_gap("champions")
+            if re.search(r"\bcrowned\b", src, re.I) and not _token_in_corpus("crowned", corpus_tokens, entity_tokens):
+                _add_gap("crowned")
+    for lim_m in _QUALIFIED_LIMITER_RE.finditer(src):
+        phrase_toks = [t.casefold() for t in re.findall(r"[A-Za-z]+", lim_m.group(0))]
+        lead_tok = phrase_toks[0] if phrase_toks else ""
+        if lead_tok in ("only", "every", "second", "not", "cannot") or lead_tok.endswith("nt"):
+            norm_lead = "not" if lead_tok.endswith("nt") or lead_tok == "cannot" else lead_tok
+            if not _token_in_corpus(norm_lead, corpus_tokens, entity_tokens):
+                _add_gap(norm_lead)
+
+    # 5. Names (proper nouns, multi-word capitalized phrases, acronyms, camel-case brands).
+    masked = _ABBREV_DOT_MASK_RE.sub(lambda m: m.group(0).replace(".", "\x00"), src)
+    for acro_pat, acro_tok, acro_label in (
+        (r"\bU\x00S\x00A\x00?", "usa", "U.S.A."),
+        (r"\bU\x00S\x00?", "us", "U.S."),
+        (r"\bU\x00K\x00?", "uk", "U.K."),
+        (r"\bE\x00U\x00?", "eu", "E.U."),
+        (r"\bU\x00N\x00?", "un", "U.N."),
+        (r"\bD\x00C\x00?", "dc", "D.C."),
+    ):
+        if re.search(acro_pat, masked) and not _token_in_corpus(acro_tok, corpus_tokens, entity_tokens):
+            _add_gap(acro_label)
 
     framing = _CONTEXT_FRAMING_STOP_WORDS if not is_roast else frozenset()
-    for tok in re.findall(r"[A-Za-z]+", src):
-        low = tok.casefold()
-        if low in _FACTUAL_STOP_WORDS or low in framing or low in entity_tokens or len(low) < 3:
+    month_names_low = {m.lower() for m in calendar.month_name if m} | {m.lower() for m in calendar.month_abbr if m}
+
+    multi_cap_indices: set[int] = set()
+    for phrase_m in re.finditer(
+        r"\b[A-Z][A-Za-z'’.-]+(?:\s+(?:(?:of|the|and|for|de|van|von)\s+)?[A-Z][A-Za-z'’.-]+)+\b",
+        masked,
+    ):
+        phrase_words = list(re.finditer(r"[A-Za-z][A-Za-z'’-]*", phrase_m.group(0)))
+        cap_words = [w_m for w_m in phrase_words if w_m.group(0)[0].isupper()]
+        if len(cap_words) < 2:
             continue
-        if not (_fold_plural_variants({low}) & corpus_tokens) and low not in gaps:
-            gaps.append(low)
+        # Drop clause-initial capitalization ONLY when the word is an ordinary English
+        # starter (e.g. "Selling Portland short"), never an invented first name ("Milo Rovers").
+        if phrase_m.start() == 0:
+            first_clean = re.sub(r"(?:'s|’s)$", "", cap_words[0].group(0)).strip(".").casefold()
+            rest_all_known = all(
+                _token_in_corpus(
+                    re.sub(r"(?:'s|’s)$", "", cw.group(0)), corpus_tokens, entity_tokens
+                )
+                for cw in cap_words[1:]
+            )
+            if rest_all_known and first_clean in _COMMON_NON_NAME_STARTERS:
+                cap_words = cap_words[1:]
+        for w_m in cap_words:
+            multi_cap_indices.add(phrase_m.start() + w_m.start())
+
+    lead_pred_m = _SENTENCE_LEAD_ENTITY_PREDICATE_RE.match(masked)
+    lead_entity_word = lead_pred_m.group(1).casefold() if lead_pred_m else ""
+
+    first_word_seen = False
+    for w_m in re.finditer(r"\b([A-Za-z][A-Za-z'’.-]*)", masked):
+        raw_tok = w_m.group(1)
+        is_first = not first_word_seen
+        first_word_seen = True
+        if "\x00" in raw_tok:
+            continue
+        clean = re.sub(r"(?:'s|’s)$", "", raw_tok).strip(".")
+        if not clean or len(clean) < 2:
+            continue
+        low = clean.casefold()
+        if (
+            low in _FACTUAL_STOP_WORDS
+            or low in framing
+            or low in _NON_ENTITY_TITLE_WORDS
+            or low in month_names_low
+            or low in _WEEKDAY_NAMES
+            or low in _SI_MIXED_CASE_UNITS
+            or low in {"yes", "no"}
+        ):
+            continue
+        subparts = [p for p in clean.split("-") if p]
+        is_all_caps = (
+            "-" not in clean
+            and len(clean) >= 2
+            and clean.isalpha()
+            and clean.isupper()
+        )
+        has_internal_cap = any(
+            len(p) >= 2
+            and p.isalpha()
+            and p.casefold() not in _SI_MIXED_CASE_UNITS
+            and any(ch.isupper() for ch in p[1:])
+            and any(ch.islower() for ch in p)
+            for p in subparts
+        )
+        in_multi_cap = w_m.start() in multi_cap_indices
+        is_mid_cap = (not is_first) and clean[0].isupper()
+        is_sentence_lead_name = (
+            is_first
+            and clean[0].isupper()
+            and low == lead_entity_word
+            and low not in _COMMON_NON_NAME_STARTERS
+        )
+        if is_all_caps or has_internal_cap or in_multi_cap or is_mid_cap or is_sentence_lead_name:
+            if not _token_in_corpus(low, corpus_tokens, entity_tokens):
+                _add_gap(clean)
+
+    # 6. Explicit biographical role/trivia claims (kept targeted to role/bio phrases).
+    if _ROAST_FACT_CLAIM_RE.search(src):
+        for role_m in _ROAST_FACT_CLAIM_RE.finditer(src):
+            for tok in re.findall(r"[A-Za-z]+", role_m.group(0)):
+                low = tok.casefold()
+                if low in _FACTUAL_STOP_WORDS or low in framing:
+                    continue
+                if not _token_in_corpus(low, corpus_tokens, entity_tokens):
+                    _add_gap(low)
+    for bio_m in _BIOGRAPHICAL_CLAIM_RE.finditer(src):
+        for grp in bio_m.groups():
+            if grp:
+                low = grp.casefold()
+                if not _token_in_corpus(low, corpus_tokens, entity_tokens):
+                    _add_gap(low)
+
     return gaps
 
 
@@ -1930,6 +2571,43 @@ def _check_ancillary_fact_grounding(
 ) -> Optional[str]:
     """Ensure factual claims in context/sub and roasts are grounded in supplied facts."""
     corpus = _card_supplied_fact_corpus(template, market_details)
+    # Refuse context that asserts a completed result on the market's own subject/target
+    # (e.g., "The Rovers won the Tavora Cup on December 20, 2025." for an open win market).
+    for mid in _referenced_market_ids(template):
+        detail = market_details.get(mid)
+        if not isinstance(detail, Mapping):
+            continue
+        m_name = str(detail.get("name") or "")
+        m_year_m = _HISTORICAL_YEAR_RE.search(m_name)
+        m_entities = {
+            t.casefold()
+            for t in re.findall(r"[A-Za-z]{4,}", m_name)
+            if t.casefold() not in _NON_ENTITY_TITLE_WORDS
+        }
+        for line in _context_lines(template):
+            for clause_str in _split_grounding_clauses(line):
+                if re.search(
+                    r"\blast\s+(?:" + "|".join(sorted(_RESULT_CLAIM_VERBS)) + r")\b",
+                    clause_str,
+                    re.I,
+                ):
+                    continue
+                clause_tokens = {t.casefold() for t in re.findall(r"[A-Za-z]+", clause_str)}
+                outcome_verb_hit = any(
+                    m.group(1).casefold() not in _NON_RESULT_PRE_OUTCOME_WORDS
+                    for m in _OUTCOME_NOUN_OBJECT_RE.finditer(clause_str)
+                )
+                outcome_claim_m = _COMPLETED_OUTCOME_CLAIM_RE.search(clause_str) or outcome_verb_hit
+                if (clause_tokens & _RESULT_CLAIM_VERBS) or outcome_claim_m:
+                    c_years = set(_HISTORICAL_YEAR_RE.findall(clause_str))
+                    entity_hits = len(clause_tokens & m_entities)
+                    same_target = entity_hits >= (1 if outcome_claim_m else 2)
+                    target_year_claim = (not c_years) or (
+                        m_year_m is not None and m_year_m.group(0) in c_years
+                    )
+                    if same_target and target_year_claim:
+                        return "context_ungrounded_fact"
+
     for line in _context_lines(template):
         for clause_str in _split_grounding_clauses(line):
             if not _is_factual_clause_grounded(
@@ -2656,7 +3334,7 @@ def _build_writer_messages(
         + f"1. Step focus: {step_guidance}\n"
         + '2. REQUIRED keys on EVERY card: `"kind"` (NEVER `"type"`, omit `"step"`), `"topic"` (`"Sports" | "Stars" | "Odd stuff"`), `"prompt"` (<= 110 chars), `"short"` (<= 110 chars), `"context"` (1 crisp sentence <= 120 chars), `"emoji"` (1 emoji), plus step fields (`"extras"` + `"source"`, or `"options"` / `"market_id"`, plus `"roastHigh"`/`"roastLow"` for `"chance"`).\n'
         + "3. Candidate keys: `id` (market_id), `t` (topic), `cat` (stored category), `q` (market title), `group` (parent event title when present), `desc` (first 300 chars of description), `rules` (first 300 chars of rules), `facts` (supplied fact lines when present), `end` (YYYY-MM-DD end date or null), `o` (`[[outcome_name, pct], ...]`). Balance across all 3 topics using `t`.\n"
-        + "4. Code-door grounding checks: every `outcome_name` MUST copy an EXACT verbatim outcome string from that market's `o` list; use the named `outcome_name`'s own words in `prompt`/`short` (or option `label`/`short` for `versus`/`leader`), or key words from `q` for Yes/No; keep the market's exact edition/year/month/deadline as written in `q`/`desc`/`rules`/`end`. STRICT `context` GROUNDING: code rejects `context_ungrounded_fact` (and `roast_ungrounded_fact`) for ANY factual word, year, month, number, or name in `context` (or factual roast claim) not present in this candidate's supplied `q`/`group`/`desc`/`rules`/`facts`/`o`/`end` — NEVER invent or pull external stats, history, or trivia from memory even if true; write 1 crisp sentence strictly summarizing what is stated in those supplied fields (never a bare `Decided by <Date>.` fallback). CALL 397 CONTEXT RULE: a measured-number card MUST state a prior or current reading, its unit, and its date in `context` when needed to understand it, and a band/range card MUST state why its endpoints matter; if that fact is missing from the candidate's supplied fields, DO NOT write that card or invent a reading.\n"
+        + "4. Code-door grounding checks: every `outcome_name` MUST copy an EXACT verbatim outcome string from that market's `o` list; use the named `outcome_name`'s own words in `prompt`/`short` (or option `label`/`short` for `versus`/`leader`), or key words from `q` for Yes/No; keep the market's exact edition/year/month/deadline as written in `q`/`desc`/`rules`/`end`. STRICT `context` GROUNDING: code rejects `context_ungrounded_fact` (and `roast_ungrounded_fact`) for ANY unsupported number, date, name, unit, ranking/qualifier, or factual claim in `context` (or factual roast claim) not present in this candidate's supplied `q`/`group`/`desc`/`rules`/`facts`/`o`/`end` — NEVER invent or pull external stats, history, or trivia from memory even if true; write 1 crisp sentence strictly summarizing what is stated in those supplied fields (never a bare `Decided by <Date>.` fallback). CALL 397 CONTEXT RULE: a measured-number card MUST state a prior or current reading, its unit, and its date in `context` when needed to understand it, and a band/range card MUST state why its endpoints matter; if that fact is missing from the candidate's supplied fields, DO NOT write that card or invent a reading.\n"
         + '5. Roast code checks for `"chance"`: BOTH `roastHigh` AND `roastLow` MUST be specific to this card (not reusable under a different card unchanged), include `{n}` or `{g}`, and NEVER end on "world says" or "world said".\n'
         + "6. Pool & history fields: do not repeat `already_accepted_market_ids` or `already_accepted_subjects`; when `form_examples_do_not_reuse` is included, treat those 4 cards as FORM EXAMPLES ONLY (voice, sentence rhythm, form, and length — NEVER copy, paraphrase, or reuse any of their subjects, phrasing, or markets, and unlike human schedule cards your automated `context` must stick strictly to supplied candidate fields)."
     )

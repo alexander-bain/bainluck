@@ -89,6 +89,7 @@ def example_day():
             markets[market_id] = {
                 "id": market_id,
                 "name": f"Will {team} win the cup?",
+                "description": f"Two teams meet in the final for the {team} cup, settled on one game.",
                 "status": "open",
                 "representation": "verified_title",
                 "outcomes": [
