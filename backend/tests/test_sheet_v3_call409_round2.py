@@ -52,7 +52,7 @@ def test_r01_explicit_time_limits_clear_even_when_catalog_end_dates_differ():
     )
     assert faults_buf == []
 
-    # 2. Both claims state "before 2025" with no distinct month-day rule deadline -> PASS.
+    # 2. Both claims state "before 2025" and each closing date sits within 3 days of 2024-12-31 -> PASS.
     faults_before = pairing_field_differences(
         PairingContext(
             claim_a="Maren Solis wins a trophy before the 2025 finals",
@@ -62,13 +62,45 @@ def test_r01_explicit_time_limits_clear_even_when_catalog_end_dates_differ():
             evidence="Recorded on December 16, 2024.",
             rules_a="Wins before the 2025 finals qualify.",
             rules_b="Counts if reached before 2025.",
-            deadline_a="2025-02-01T04:59:00+00:00",
-            deadline_b="2025-01-08T15:00:00+00:00",
+            deadline_a="2024-12-31T23:59:00+00:00",
+            deadline_b="2025-01-01T04:59:00+00:00",
         )
     )
     assert faults_before == []
 
-    # 3. Regression guard: distinct month+day deadlines inside rules MUST still refuse R01.
+    # 3. Regression guard: same "by 2025" year with one mid-year close MUST still refuse R01.
+    faults_mid_year = pairing_field_differences(
+        PairingContext(
+            claim_a="Orion clears its milestone by 2025",
+            claim_b="Northbay clears its milestone by 2025",
+            label_a="Orion",
+            label_b="Northbay",
+            evidence="Two milestones ahead of 2025.",
+            rules_a="Resolves by mid-year cutoff.",
+            rules_b="Resolves at year-end cutoff.",
+            deadline_a="2024-06-30T23:59:00+00:00",
+            deadline_b="2024-12-31T23:59:00+00:00",
+        )
+    )
+    assert faults_mid_year == ["R01:pair_deadline_difference_hidden"]
+
+    # 4. Regression guard: same named year in claims & rules with mid-year vs next-year close MUST refuse R01.
+    faults_year_drift = pairing_field_differences(
+        PairingContext(
+            claim_a="Orion posts an award in 2024",
+            claim_b="Northbay posts an award in 2024",
+            label_a="Orion",
+            label_b="Northbay",
+            evidence="Two milestones in 2024.",
+            rules_a="Measures 2024 results.",
+            rules_b="Measures 2024 results.",
+            deadline_a="2024-06-30T23:59:00+00:00",
+            deadline_b="2025-01-08T04:59:00+00:00",
+        )
+    )
+    assert faults_year_drift == ["R01:pair_deadline_difference_hidden"]
+
+    # 5. Regression guard: distinct month+day deadlines inside rules MUST still refuse R01.
     faults_diff = pairing_field_differences(
         PairingContext(
             claim_a="Orion wins an opening award in 2024",

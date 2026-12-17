@@ -560,28 +560,27 @@ def _explicit_time_limits_clear(
         if date(yr, 12, 31) < d_a <= date(yr + 1, 2, 15) and date(yr, 12, 31) < d_b <= date(yr + 1, 2, 15):
             return True
 
-    # 2. Both claims explicitly state the same `before/prior to/by/until YYYY` cutoff,
-    # and neither side's rules add a differing month+day cutoff inside that span.
-    before_pat = re.compile(r"\b(?:before|prior\s+to|by|until|through)\s+(?:the\s+)?(20\d{2})\b", re.IGNORECASE)
-    ba = {int(y) for y in before_pat.findall(side_a_text)}
-    bb = {int(y) for y in before_pat.findall(side_b_text)}
-    if ba & bb:
-        month_day_re = re.compile(
-            r"\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
-            r"aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+\d{1,2}\b",
-            re.IGNORECASE,
-        )
-        if not month_day_re.search(rules_a) and not month_day_re.search(rules_b):
-            return True
-
-    # 3. `end_date` drifted a year ahead of a side's own rules while both claims specify the event year.
-    claim_yrs_a = {int(y) for y in re.findall(r"\b(20\d{2})\b", side_a_text)}
-    claim_yrs_b = {int(y) for y in re.findall(r"\b(20\d{2})\b", side_b_text)}
-    for yr in (claim_yrs_a & claim_yrs_b):
-        rules_yrs_a = {int(y) for y in re.findall(r"\b(20\d{2})\b", rules_a)}
-        rules_yrs_b = {int(y) for y in re.findall(r"\b(20\d{2})\b", rules_b)}
-        if yr in rules_yrs_a and yr in rules_yrs_b and (d_a.year > yr or d_b.year > yr):
-            if max(d_a.year, d_b.year) > yr and min(d_a.year, d_b.year) == yr:
+    # 2. Both claims explicitly state the same `before/prior to/by/until/through YYYY` cutoff,
+    # neither side's rules add a differing month+day cutoff, and BOTH closing dates sit within
+    # 3 days of the same stated year-end (`YYYY-12-31` or `(YYYY-1)-12-31` for before/by-Jan-1).
+    before_strict_pat = re.compile(r"\b(?:before|prior\s+to)\s+(?:the\s+)?(20\d{2})\b", re.IGNORECASE)
+    by_year_pat = re.compile(r"\b(?:by|until|through)\s+(?:the\s+)?(20\d{2})\b", re.IGNORECASE)
+    month_day_re = re.compile(
+        r"\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
+        r"aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+\d{1,2}\b",
+        re.IGNORECASE,
+    )
+    if not month_day_re.search(rules_a) and not month_day_re.search(rules_b):
+        cand_ends_a: set[date] = {date(int(y) - 1, 12, 31) for y in before_strict_pat.findall(side_a_text)}
+        cand_ends_b: set[date] = {date(int(y) - 1, 12, 31) for y in before_strict_pat.findall(side_b_text)}
+        for y_s in by_year_pat.findall(side_a_text):
+            y_i = int(y_s)
+            cand_ends_a.update((date(y_i - 1, 12, 31), date(y_i, 12, 31)))
+        for y_s in by_year_pat.findall(side_b_text):
+            y_i = int(y_s)
+            cand_ends_b.update((date(y_i - 1, 12, 31), date(y_i, 12, 31)))
+        for target_end in (cand_ends_a & cand_ends_b):
+            if abs((d_a - target_end).days) <= 3 and abs((d_b - target_end).days) <= 3:
                 return True
 
     return False
