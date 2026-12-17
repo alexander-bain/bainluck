@@ -45,7 +45,7 @@ def _make_market(
 def test_question_kind_clustering_proposes_four_owner_kinds_across_events() -> None:
     from app.utils.container_proposer import propose_top_containers
 
-    now = datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2024, 6, 10, 12, 0, tzinfo=timezone.utc)
     markets = [
         # 1. release_delays (7 distinct events across 3 disjoint sections)
         _make_market(101, "Will GTA 6 be delayed past 2026?", category="tech", prob=0.35, res_days=10, now=now),
@@ -89,7 +89,7 @@ def test_question_kind_clustering_proposes_four_owner_kinds_across_events() -> N
 def test_question_kind_requires_multiple_distinct_events() -> None:
     from app.utils.container_proposer import discover_candidate_families
 
-    now = datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2024, 6, 10, 12, 0, tzinfo=timezone.utc)
     # 5 markets all sharing the same group_id (single event) -> not a cross-event question_kind
     single_event = [
         _make_market(500 + i, f"Will GTA 6 be delayed past month {i}?", group_id="poly:single-event", prob=0.2 + 0.1 * i, now=now)
@@ -121,7 +121,7 @@ async def test_kept_kinds_go_live_and_refill_nightly_via_redis_and_route(monkeyp
             self.store[key] = val
 
     fake_redis = _FakeRedis()
-    now_night1 = datetime(2026, 12, 17, 8, 0, tzinfo=timezone.utc)
+    now_night1 = datetime(2024, 6, 10, 8, 0, tzinfo=timezone.utc)
     night1_markets = [
         _make_market(101, "Will GTA 6 be delayed past 2026?", category="tech", prob=0.35, res_days=10, now=now_night1),
         _make_market(102, "Will Avengers: Doomsday be delayed?", category="entertainment", prob=0.32, res_days=15, now=now_night1),
@@ -152,7 +152,7 @@ async def test_kept_kinds_go_live_and_refill_nightly_via_redis_and_route(monkeyp
     assert all(p["slug"] != "release-delays" for p in previews1["pages"])
 
     # Night 2: a new release-delay market arrives -> nightly run refills the live collection
-    now_night2 = datetime(2026, 12, 18, 8, 0, tzinfo=timezone.utc)
+    now_night2 = datetime(2024, 6, 11, 8, 0, tzinfo=timezone.utc)
     night2_markets = night1_markets + [
         _make_market(108, "Will Elder Scrolls 6 be delayed past 2028?", category="tech", prob=0.61, now=now_night2),
     ]
