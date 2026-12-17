@@ -33,7 +33,7 @@ final class ChecklistAutoTick14325Tests: XCTestCase {
         await vm.search()
 
         XCTAssertTrue(store.state.completedRows.contains(.lookUp))
-        XCTAssertEqual(store.state.progressText, "1 of 5 done")
+        XCTAssertEqual(store.state.progressText, "1 of 6 done")
     }
 
     // 2. Follow what you care about
@@ -82,7 +82,7 @@ final class ChecklistAutoTick14325Tests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
 
         XCTAssertTrue(store.state.completedRows.contains(.exploreSets))
-        XCTAssertEqual(store.state.progressText, "1 of 5 done")
+        XCTAssertEqual(store.state.progressText, "1 of 6 done")
     }
 
     // 4. Keep it on all your devices (signing in)
@@ -95,7 +95,7 @@ final class ChecklistAutoTick14325Tests: XCTestCase {
 
         store.syncAuthState(isAuthenticated: true)
         XCTAssertTrue(store.state.completedRows.contains(.syncDevices))
-        XCTAssertEqual(store.state.progressText, "1 of 5 done")
+        XCTAssertEqual(store.state.progressText, "1 of 6 done")
     }
 
     // 5. Get a heads-up (enabling Game alerts from anywhere)
@@ -113,7 +113,7 @@ final class ChecklistAutoTick14325Tests: XCTestCase {
 
         pref.setEnabled(true)
         XCTAssertTrue(store.state.completedRows.contains(.alerts))
-        XCTAssertEqual(store.state.progressText, "1 of 5 done")
+        XCTAssertEqual(store.state.progressText, "1 of 6 done")
     }
 
     // #14488 Item 2: alerts step ticks ONLY when the phone allows alerts, never on refusal
@@ -129,7 +129,7 @@ final class ChecklistAutoTick14325Tests: XCTestCase {
         XCTAssertFalse(deniedAllowed)
         XCTAssertFalse(pref.isEnabled, "GameAlertsPreference13083.isEnabled must stay false after refusal")
         XCTAssertFalse(store.state.completedRows.contains(.alerts), "Refusal must never tick .alerts")
-        XCTAssertEqual(store.state.progressText, "0 of 5 done")
+        XCTAssertEqual(store.state.progressText, "0 of 6 done")
 
         // 2. Phone allows notifications -> preference turns on and checklist row ticks done.
         let allowedStatus = await pref.optInAndRequestPermission { .authorized }
@@ -138,15 +138,15 @@ final class ChecklistAutoTick14325Tests: XCTestCase {
         XCTAssertTrue(grantedAllowed)
         XCTAssertTrue(pref.isEnabled)
         XCTAssertTrue(store.state.completedRows.contains(.alerts))
-        XCTAssertEqual(store.state.progressText, "1 of 5 done")
+        XCTAssertEqual(store.state.progressText, "1 of 6 done")
     }
 
-    func testAllFiveProgressBannerStatesAndOptionalRenderSheet() throws {
+    func testAllSixProgressBannerStatesAndOptionalRenderSheet() throws {
         let defs = freshDefaults("sheet")
         let store = FirstRunChecklistStore364A(defaults: defs)
         store.markCompleted(.lookUp)
         store.syncFollowCount(1, markFollowCompleted: true)
-        XCTAssertEqual(store.state.progressText, "2 of 5 done")
+        XCTAssertEqual(store.state.progressText, "2 of 6 done")
 
         if let outDir = ProcessInfo.processInfo.environment["CHECKLIST_14325_RENDER_DIR"], !outDir.isEmpty {
             let dir = URL(fileURLWithPath: outDir, isDirectory: true)
