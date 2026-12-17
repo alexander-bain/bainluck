@@ -847,7 +847,7 @@ def _context_names_partial_options(
             phrases.append(cleaned_phrase)
         for tok_raw in re.findall(r"[A-Za-z0-9]+", raw):
             tok = tok_raw.casefold()
-            if (len(tok) >= 3 or (len(tok) == 2 and tok_raw.isupper())) and (
+            if (len(tok) >= 4 or (len(tok) == 3 and tok not in _FACTUAL_STOP_WORDS and tok not in _CONTEXT_FRAMING_STOP_WORDS) or (len(tok) == 2 and tok_raw.isupper())) and (
                 tok not in _STOP_WORDS and tok not in _OPTION_GENERIC_TOKENS
             ):
                 toks.add(tok)
@@ -861,10 +861,12 @@ def _context_names_partial_options(
 
     option_phrases: list[list[str]] = []
     option_tokens: list[set[str]] = []
+    option_bonus_phrases: list[list[str]] = []
     top_mid = template.get("market_id")
     for opt in options:
         phrases: list[str] = []
         toks: set[str] = set()
+        bonus: list[str] = []
         for key in ("label", "short", "outcome_name"):
             raw = str(opt.get(key) or "").strip()
             if not raw or raw.casefold() in _YES_NO_OUTCOMES:
@@ -875,24 +877,29 @@ def _context_names_partial_options(
             if omid is not None and (top_mid is None or int(omid) != int(top_mid)):
                 det = market_details.get(int(omid))
                 if isinstance(det, Mapping):
-                    for dkey in ("name", "subtitle", "yes_sub_title", "no_sub_title", "description", "rules"):
+                    for dkey in ("name", "subtitle", "yes_sub_title", "no_sub_title"):
                         draw = str(det.get(dkey) or "").strip()
                         if draw:
-                            if dkey in ("description", "rules"):
-                                for cap_m in re.finditer(
-                                    r"\b[A-Z][A-Za-z'’-]+(?:\s+(?:(?:of|the|and|for|in|on|at)\s+)?[A-Z][A-Za-z'’-]+){1,4}\b",
-                                    draw,
-                                ):
-                                    _collect_opt_phrases_and_tokens(cap_m.group(0), phrases, toks)
-                            else:
-                                _collect_opt_phrases_and_tokens(draw, phrases, toks)
+                            _collect_opt_phrases_and_tokens(draw, phrases, toks)
+                    rules_txt = str(det.get("rules") or "").strip()
+                    if rules_txt:
+                        for aw_m in re.finditer(
+                            r"\b([A-Z][A-Za-z'’-]+(?:\s+[A-Z][A-Za-z'’-]+){1,3}\s+(?:Award|Trophy|Cup|Medal|Prize))\b",
+                            rules_txt,
+                        ):
+                            bonus.append(aw_m.group(1).casefold())
         option_phrases.append(phrases)
         option_tokens.append(_fold_option_tokens(toks))
+        option_bonus_phrases.append(bonus)
 
     phrase_counts: dict[str, int] = {}
     for plist in option_phrases:
         for p in set(plist):
             phrase_counts[p] = phrase_counts.get(p, 0) + 1
+    bonus_counts: dict[str, int] = {}
+    for blist in option_bonus_phrases:
+        for bp in set(blist):
+            bonus_counts[bp] = bonus_counts.get(bp, 0) + 1
     token_counts: dict[str, int] = {}
     for tset in option_tokens:
         for t in tset:
@@ -901,9 +908,11 @@ def _context_names_partial_options(
     matched_options = 0
     for idx in range(len(options)):
         unique_phrases = [p for p in set(option_phrases[idx]) if phrase_counts.get(p, 0) == 1]
+        unique_bonus = [bp for bp in set(option_bonus_phrases[idx]) if bonus_counts.get(bp, 0) == 1]
         unique_tokens = [t for t in option_tokens[idx] if token_counts.get(t, 0) == 1]
-        hit = any(re.search(rf"\b{re.escape(p)}\b", low_line) for p in unique_phrases) or any(
-            t in line_tokens for t in unique_tokens
+        hit = (
+            any(re.search(rf"\b{re.escape(p)}\b", low_line) for p in unique_phrases + unique_bonus)
+            or any(t in line_tokens for t in unique_tokens)
         )
         if hit:
             matched_options += 1
