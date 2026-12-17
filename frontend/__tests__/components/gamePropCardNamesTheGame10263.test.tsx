@@ -183,7 +183,7 @@ describe("FuturesCard renders it", () => {
   it("Search hands the card its Games list (the join is inert without it)", () => {
     const page = fs.readFileSync(path.join(__dirname, "../../app/search/page.tsx"), "utf8");
     const card = /<FuturesCard[\s\S]*?\/>/.exec(page)?.[0] ?? "";
-    expect(card).toContain("games={answerEvents}");
+    expect(card).toContain("games={results.results}");
   });
 });
 
