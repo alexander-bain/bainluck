@@ -1370,12 +1370,26 @@ export default function EventPage({ params }: EventPageProps) {
       Object.values(historyData.bookmaker_history ?? {}).some(
         (points) => Array.isArray(points) && points.length > 0,
       ));
+  /* #14341 Call 365:
+     - When `has_price_history === false`, we know before `/history` returns that
+       nothing will arrive, so on a begun game we suppress the chart card from first
+       paint (no 642 pt mount-then-delete jump).
+     - When `has_price_history === true`, hold the chart card seat at full height;
+       even if `/history` later resolves empty, keep the card and let `OddsChart`
+       show one plain line inside the seat instead of collapsing 642 pt. */
   const hasNoPriceHistoryAtAll =
     !historyHoldsASeries &&
     !historyMalformed &&
     event?.has_price_history !== true &&
     (event?.has_price_history === false ||
       (!historyLoading && !historyError && !!historyData));
+  /* #8800: A FAILED REFRESH IS NOT A MISSING CHART. SWR keeps the last good
+     body when a refetch fails, but the chart card used to test the error first,
+     so one failed 32-second poll on a live game swapped a drawn chart for
+     "Unable to load history", the next good poll swapped it back, and the card's
+     height change jumped the page under the reader's thumb. The error box is for
+     a card with nothing to draw — the same five-series question as above — and
+     keeps its Retry there; a curve we hold stays drawn through the failure. */
   const showHistoryError = (!!historyError || historyMalformed) && !historyHoldsASeries;
   const eventHasBegun = hasStarted || !isPregameStatus(event?.status);
   const suppressWinProbabilityCard = hasNoPriceHistoryAtAll && eventHasBegun;
@@ -3441,7 +3455,9 @@ export default function EventPage({ params }: EventPageProps) {
             >
               <span className="font-medium text-text-primary">Unable to load history</span>
               <span className="text-xs text-text-muted max-w-sm">
-                {describeLoadFailure(historyError as { status?: number; message?: string } | null | undefined, "history").message}
+                {historyError
+                  ? describeLoadFailure(historyError as { status?: number; message?: string } | null | undefined, "history").message
+                  : "History data was unreadable. Try again in a moment."}
               </span>
               <button
                 type="button"
