@@ -163,7 +163,7 @@ nonisolated enum WatchComplicationProjection {
         )
     }
 
-    /// #12640 — projects a pinned market outcome onto the rectangular Watch face slot ("Newsom 23%").
+    /// #12640 / #15195: projects a pinned market outcome onto the rectangular Watch face slot ("Newsom 23%").
     /// Markets without a valid open probability in (0, 1) are rejected so nothing without a chance shows.
     static func futureSnapshot(
         marketID: Int,
@@ -171,7 +171,8 @@ nonisolated enum WatchComplicationProjection {
         outcomeName: String,
         probability: Double,
         observedAt: Date,
-        savedAt: Date
+        savedAt: Date,
+        runnerUps: [WatchFutureComplicationFacts15195.RunnerUp] = []
     ) -> WatchComplicationSnapshot? {
         let trimmedMarket = marketTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedOutcome = outcomeName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -233,7 +234,71 @@ nonisolated enum WatchComplicationProjection {
             observedAt: observedAt,
             savedAt: savedAt,
             circularReading: nil,
-            rectangularReading: reading
+            rectangularReading: reading,
+            futureFacts: WatchFutureComplicationFacts15195(
+                runnerUps: runnerUps,
+                isSettled: false,
+                winnerName: nil
+            )
+        )
+    }
+
+    /// #15195: projects a settled market winner onto the rectangular Watch face slot ("Northstars · Won").
+    static func settledFutureSnapshot(
+        marketID: Int,
+        marketTitle: String,
+        winnerName: String,
+        observedAt: Date,
+        savedAt: Date
+    ) -> WatchComplicationSnapshot? {
+        let trimmedMarket = marketTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedWinner = winnerName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard marketID > 0,
+              !trimmedMarket.isEmpty,
+              !trimmedWinner.isEmpty,
+              validObservation(observedAt, savedAt: savedAt) else {
+            return nil
+        }
+        let reading = WatchRectangularReading(
+            version: 1,
+            eventID: marketID,
+            kind: .futureSettled,
+            homeName: trimmedMarket,
+            awayName: trimmedWinner,
+            home: nil,
+            away: nil,
+            homePercent: nil,
+            homeScore: nil,
+            awayScore: nil,
+            commenceTime: nil,
+            stateLabel: "Settled",
+            observedAt: observedAt,
+            scoreObservedAt: nil
+        )
+        let detail = "\(trimmedWinner) · Won"
+        let parent = WatchComplicationSnapshot(
+            version: 1,
+            eventID: marketID,
+            title: trimmedMarket,
+            detail: detail,
+            observedAt: observedAt,
+            savedAt: savedAt
+        )
+        guard reading.matches(parent) else { return nil }
+        return WatchComplicationSnapshot(
+            version: 1,
+            eventID: marketID,
+            title: trimmedMarket,
+            detail: detail,
+            observedAt: observedAt,
+            savedAt: savedAt,
+            circularReading: nil,
+            rectangularReading: reading,
+            futureFacts: WatchFutureComplicationFacts15195(
+                runnerUps: [],
+                isSettled: true,
+                winnerName: trimmedWinner
+            )
         )
     }
 
