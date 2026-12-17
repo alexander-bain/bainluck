@@ -425,3 +425,134 @@ async def test_rodeo_writer_rejects_missing_measured_context_and_prompt_includes
     assert saved is not None
     assert saved.active is False
     assert "missing_measured_context" in (saved.tags or {}).get("rejected_faults", [])
+
+
+def test_reviewer2_nine_call397_edge_cases():
+    # 1. Restatement with number word ("three times last year") does NOT qualify as a reading:
+    assert writer_context_requirement_faults(
+        "Does Cedar Coin close above $100,000 on Dec 31, 2025?",
+        "Cedar Coin crossed $100,000 three times last year.",
+    ) == ["missing_measured_context"]
+
+    # 2. Bare price / index / rate levels without $ or % still require a dated reading:
+    assert writer_context_requirement_faults(
+        "Does Cedar Coin close above 100,000 on Dec 31, 2025?",
+        "Cedar Coin closes at year end.",
+    ) == ["missing_measured_context"]
+    assert (
+        writer_context_requirement_faults(
+            "Does Cedar Coin close above 100,000 on Dec 31, 2025?",
+            "Cedar Coin closed at 92,400 on Dec 10, 2025.",
+        )
+        == []
+    )
+    assert writer_context_requirement_faults(
+        "Does Harbor Index close above 50,000 points in 2025?",
+        "Tracks the Harbor Index at year end.",
+    ) == ["missing_measured_context"]
+    assert (
+        writer_context_requirement_faults(
+            "Does Harbor Index close above 50,000 points in 2025?",
+            "Harbor Index sat at 48,100 points on Jan 10, 2025.",
+        )
+        == []
+    )
+    assert writer_context_requirement_faults(
+        "Central bank cuts rates by 0.25 points in March 2025",
+        "Monetary board meets in March 2025.",
+    ) == ["missing_measured_context"]
+    assert (
+        writer_context_requirement_faults(
+            "Central bank cuts rates by 0.25 points in March 2025",
+            "Policy rate stood at 4.50% on Feb 1, 2025.",
+        )
+        == []
+    )
+
+    # 3. In-game player/race counts skip user/people/length groups and pass:
+    for game_claim, game_ctx in (
+        ("2 or more players score 30 points in the final", "Starters tip off Sunday."),
+        ("Two players are ejected during Sunday's cup game", "Final whistle settles the call."),
+        ("Devon finishes 100 meters under 9.9 seconds in the final", "Track final runs Saturday."),
+    ):
+        assert writer_context_requirement_faults(game_claim, game_ctx) == [], game_claim
+
+    # 4. Money reading requires a currency symbol or currency word (not bare "40 million users"):
+    assert writer_context_requirement_faults(
+        "Apex Tech revenue is above $80 billion in 2025",
+        "Apex Tech reported 40 million users in Q4 2024.",
+    ) == ["missing_measured_context"]
+
+    # 5. A dated reading equal to the threshold passes when it carries its own prior reading date:
+    assert (
+        writer_context_requirement_faults(
+            "Harbor City inflation stays above 3% in December 2025",
+            "Inflation was 3% last month.",
+        )
+        == []
+    )
+
+    # 6. Golf card ("make the cut", "shoot under 70", "final round") and marathon clock times stay game-scoped:
+    for golf_claim, golf_ctx in (
+        ("Will Tarn make the cut and shoot under 70 on Friday?", "Final round pairings lock Thursday."),
+        ("Will Vale finish under 70 in the final round?", "Weekend pairings set the cut line."),
+        ("Will the Gotham Marathon winner finish under 2:05?", "Official chip gun time settles the race."),
+        ("Will Tarn record 5 or more birdies in round two?", "Course tee times start Friday morning."),
+        ("Will Tarn shoot 68 strokes or fewer under par?", "Opening round begins Friday."),
+    ):
+        assert writer_context_requirement_faults(golf_claim, golf_ctx) == [], golf_claim
+
+    # 7. Unlisted assets with close/settle/trade bare levels require a dated reading by claim shape:
+    for bare_claim, empty_ctx, good_ctx in (
+        (
+            "Will Cobalt Token trade above 250 on July 1, 2025?",
+            "Tracks Cobalt Token through summer.",
+            "Cobalt Token traded at 210 on June 1, 2025.",
+        ),
+        (
+            "Will the Pacific 200 settle above 42,000 on June 30, 2025?",
+            "Closes at month end.",
+            "Pacific 200 closed at 39,500 on May 20, 2025.",
+        ),
+        (
+            "Will the Hang Seng finish above 25,000 on Dec 31, 2025?",
+            "Hang Seng settles on the year-end close.",
+            "Hang Seng closed at 22,400 on Nov 15, 2025.",
+        ),
+        (
+            "Will the Meridian 100 end the year above 25,000 on Dec 31, 2025?",
+            "Meridian 100 tracks large equities.",
+            "Meridian 100 stood at 23,800 on Nov 15, 2025.",
+        ),
+        (
+            "Will the Apex Composite end the year above 25,000?",
+            "Apex Composite tracks regional equities.",
+            "Apex Composite stood at 23,800 on Nov 15, 2025.",
+        ),
+    ):
+        assert writer_context_requirement_faults(bare_claim, empty_ctx) == ["missing_measured_context"]
+        assert writer_context_requirement_faults(bare_claim, good_ctx) == []
+
+    # 8. Compact temperatures (90F) and follower counts require dated readings:
+    assert writer_context_requirement_faults(
+        "Will Gotham top 90F on July 4, 2025?",
+        "Official station reading decides the day.",
+    ) == ["missing_measured_context"]
+    assert (
+        writer_context_requirement_faults(
+            "Will Gotham top 90F on July 4, 2025?",
+            "The high at Gotham station was 84F on June 15, 2025.",
+        )
+        == []
+    )
+    assert writer_context_requirement_faults(
+        "Will Rilo pass 10 million followers before July 1, 2025?",
+        "Counts verified public followers on July 1, 2025.",
+    ) == ["missing_measured_context"]
+    assert (
+        writer_context_requirement_faults(
+            "Will Rilo pass 10 million followers before July 1, 2025?",
+            "Rilo had 8.4 million followers on May 1, 2025.",
+        )
+        == []
+    )
