@@ -111,42 +111,53 @@ export default function FeedUnavailableNotice({
   reason?: FeedFailureReason;
 }) {
   const copy = COPY[reason] ?? COPY.unavailable;
-  const isMissingOrRemoved = reason === "not_found" || reason === "removed";
+  const variantClass =
+    variant === "empty"
+      ? "text-center py-20 text-text-muted"
+      : "mt-6 mb-2 text-center text-text-muted";
 
-  return (
-    <div
-      className={
-        variant === "empty"
-          ? "text-center py-20 text-text-muted"
-          : "mt-6 mb-2 text-center text-text-muted"
-      }
-      data-testid={copy.testId}
-      data-variant={variant}
-      data-reason={reason}
-      role={isMissingOrRemoved ? "status" : "alert"}
-    >
-      <p className="text-text-secondary text-sm font-medium">{copy.headline}</p>
-      <p className="mt-1 mx-auto max-w-sm text-text-muted text-sm">{copy.detail}</p>
-      {isMissingOrRemoved ? (
+  if (reason === "not_found" || reason === "removed") {
+    return (
+      <div
+        className={variantClass}
+        data-testid={copy.testId}
+        data-variant={variant}
+        data-reason={reason}
+        role="status"
+      >
+        <p className="text-text-secondary text-sm font-medium">{copy.headline}</p>
+        <p className="mt-1 mx-auto max-w-sm text-text-muted text-sm">{copy.detail}</p>
         <Link
           href="/sports"
           className="mt-3 inline-flex min-h-[44px] items-center text-sm text-accent-brand hover:underline transition-colors"
         >
           Browse Sports
         </Link>
-      ) : (
-        <button
-          onClick={onRetry}
-          // The visible label is a bare verb phrase; a screen reader announcing a
-          // button alone would not say what is being retried (the L2-237 lesson
-          // from the calibration cohort toggle). The accessible name carries the
-          // state; the visible words are unchanged.
-          aria-label="Try again to load the feed"
-          className="mt-3 text-sm text-accent-brand hover:underline transition-colors"
-        >
-          Try again
-        </button>
-      )}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={variantClass}
+      data-testid={copy.testId}
+      data-variant={variant}
+      data-reason={reason}
+      role="alert"
+    >
+      <p className="text-text-secondary text-sm font-medium">{copy.headline}</p>
+      <p className="mt-1 mx-auto max-w-sm text-text-muted text-sm">{copy.detail}</p>
+      <button
+        onClick={onRetry}
+        // The visible label is a bare verb phrase; a screen reader announcing a
+        // button alone would not say what is being retried (the L2-237 lesson
+        // from the calibration cohort toggle). The accessible name carries the
+        // state; the visible words are unchanged.
+        aria-label="Try again to load the feed"
+        className="mt-3 text-sm text-accent-brand hover:underline transition-colors"
+      >
+        Try again
+      </button>
     </div>
   );
 }

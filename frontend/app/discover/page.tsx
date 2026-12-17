@@ -1534,7 +1534,10 @@ export default function DiscoverPage() {
    * timeout or a dead network carries no status and lands on `error`, which is
    * the honest reading — we do not know which side failed.
    */
-  const feedFailureReason: FeedFailureReason = reasonFromThrown(feedError);
+  const feedFailureReason: FeedFailureReason =
+    (feedError as { status?: number } | undefined)?.status === 429
+      ? "rate_limited"
+      : reasonFromThrown(feedError);
 
   // Graceful end-of-feed refresh: scroll to top, fetch page 1, and open a new
   // edition with it. This is the web reload affordance (web has no
