@@ -211,7 +211,7 @@ describe("Showdown (/guess/showdown) — failed vs truly empty served-deck state
       } as Response)) as unknown as typeof fetch;
 
       await act(async () => {
-        root?.render(<ShowdownSharedResult round={submittedRound} seatToken="tok-12345678" />);
+        root?.render(<ShowdownSharedResult round={submittedRound} seatToken="maya-seat" />);
       });
       await flushUi();
       const rematchBtn = host.querySelector<HTMLButtonElement>('[data-testid="showdown-rematch"]');
