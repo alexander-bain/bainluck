@@ -800,7 +800,12 @@ def _context_lines(template: Mapping[str, Any]) -> list[str]:
     ]
 
 
-def _context_names_partial_options(template: Mapping[str, Any], line: str) -> bool:
+def _context_names_partial_options(
+    template: Mapping[str, Any],
+    line: str,
+    *,
+    market_details: Optional[Mapping[int, Mapping[str, Any]]] = None,
+) -> bool:
     """Return True on leader/versus when `line` names one/some options and omits others."""
     kind = str(template.get("kind") or "").strip()
     if kind not in ("leader", "versus"):
@@ -813,8 +818,29 @@ def _context_names_partial_options(template: Mapping[str, Any], line: str) -> bo
     if not low_line.strip():
         return False
 
+    line_tokens = _fold_plural_variants(set(re.findall(r"[a-z0-9]+", low_line)))
+
+    def _collect_opt_phrases_and_tokens(raw: str, phrases: list[str], toks: set[str]) -> None:
+        cleaned_phrase = " ".join(raw.casefold().split())
+        if len(cleaned_phrase) >= 3 and cleaned_phrase not in _OPTION_GENERIC_TOKENS:
+            phrases.append(cleaned_phrase)
+        for tok_raw in re.findall(r"[A-Za-z0-9]+", raw):
+            tok = tok_raw.casefold()
+            if (len(tok) >= 3 or (len(tok) == 2 and tok_raw.isupper())) and (
+                tok not in _STOP_WORDS and tok not in _OPTION_GENERIC_TOKENS
+            ):
+                toks.add(tok)
+        for cap_m in re.finditer(
+            r"\b[A-Z][A-Za-z'’-]+(?:\s+(?:(?:of|the|and|for|in|on|at)\s+)?[A-Z][A-Za-z'’-]+){1,5}\b",
+            raw,
+        ):
+            initials = "".join(w[0].lower() for w in cap_m.group(0).split() if w and w[0].isupper())
+            if 2 <= len(initials) <= 6:
+                toks.add(initials)
+
     option_phrases: list[list[str]] = []
     option_tokens: list[set[str]] = []
+    top_mid = template.get("market_id")
     for opt in options:
         phrases: list[str] = []
         toks: set[str] = set()
@@ -822,14 +848,18 @@ def _context_names_partial_options(template: Mapping[str, Any], line: str) -> bo
             raw = str(opt.get(key) or "").strip()
             if not raw or raw.casefold() in _YES_NO_OUTCOMES:
                 continue
-            cleaned_phrase = " ".join(raw.casefold().split())
-            if len(cleaned_phrase) >= 3 and cleaned_phrase not in _OPTION_GENERIC_TOKENS:
-                phrases.append(cleaned_phrase)
-            for tok in re.findall(r"[a-z0-9]{4,}", raw.casefold()):
-                if tok not in _STOP_WORDS and tok not in _OPTION_GENERIC_TOKENS:
-                    toks.add(tok)
+            _collect_opt_phrases_and_tokens(raw, phrases, toks)
+        if market_details is not None:
+            omid = opt.get("market_id")
+            if omid is not None and (top_mid is None or int(omid) != int(top_mid)):
+                det = market_details.get(int(omid))
+                if isinstance(det, Mapping):
+                    for dkey in ("name", "subtitle", "yes_sub_title", "no_sub_title"):
+                        draw = str(det.get(dkey) or "").strip()
+                        if draw:
+                            _collect_opt_phrases_and_tokens(draw, phrases, toks)
         option_phrases.append(phrases)
-        option_tokens.append(toks)
+        option_tokens.append(_fold_plural_variants(toks))
 
     phrase_counts: dict[str, int] = {}
     for plist in option_phrases:
@@ -845,10 +875,17 @@ def _context_names_partial_options(template: Mapping[str, Any], line: str) -> bo
         unique_phrases = [p for p in set(option_phrases[idx]) if phrase_counts.get(p, 0) == 1]
         unique_tokens = [t for t in option_tokens[idx] if token_counts.get(t, 0) == 1]
         hit = any(re.search(rf"\b{re.escape(p)}\b", low_line) for p in unique_phrases) or any(
-            re.search(rf"\b{re.escape(t)}\b", low_line) for t in unique_tokens
+            t in line_tokens for t in unique_tokens
         )
         if hit:
             matched_options += 1
+
+    if matched_options == 1 and kind == "versus" and len(options) == 2:
+        if re.search(
+            r"\b(?:the\s+(?:other|second)|the\s+latter|respectively|both\s+sides|either\s+side|each\s+option)\b",
+            low_line,
+        ):
+            return False
 
     return 0 < matched_options < len(options)
 
@@ -2829,7 +2866,7 @@ def validate_written_card(
             return _reject("context_date_only_fallback")
         if has_context_lean_language(line):
             return _reject("context_gives_away_lean")
-        if _context_names_partial_options(template, line):
+        if _context_names_partial_options(template, line, market_details=market_details):
             return _reject("context_names_partial_options")
 
     ref_mids = _referenced_market_ids(template)

@@ -137,6 +137,22 @@ def test_leader_and_versus_context_naming_only_one_option_is_turned_away_14989()
     )
     assert r_ld == ["context_names_partial_options"]
 
+    # Call 409 v2 17: both sides get an explanation using market title/short-name/stem/other-side phrasing.
+    details[900002]["name"] = "Does Dune win the Technical Guild Award?"
+    details[900003]["name"] = "Does Severance win the Television Guild Award?"
+    for symmetric_line in (
+        "Dune holds nine technical guild nods while Television rules count seven nods.",
+        "Dune holds nine technical guild nods while the other side holds seven.",
+    ):
+        assert validate_written_card(
+            dict(versus_card, context=symmetric_line),
+            expected_step="easy",
+            market_details=details,
+            reference_time=now,
+            day_seed=(now.date() + timedelta(days=1)).isoformat(),
+            played_fps=set(),
+        ), symmetric_line
+
 
 @pytest.mark.parametrize(
     ("field", "text"),
