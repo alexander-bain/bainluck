@@ -10,8 +10,16 @@ export const PURE_LUCK_LABELS: Record<PureLuckPose, string> = {
 };
 
 const MIN_FACE_SIZE = 22;
+const FULL_BODY_MIN_SIZE = 44;
 
-/** Pure Luck's clover face. Renders a fixed-size SVG pose without animation or cropping. */
+export function pureLuckFaceSrc(pose: PureLuckPose, size = 24): string {
+  const px = Math.max(MIN_FACE_SIZE, Math.round(size));
+  return px < FULL_BODY_MIN_SIZE
+    ? `/guess/pure-luck-${pose}-head.png`
+    : `/guess/pure-luck-${pose}.png`;
+}
+
+/** Pure Luck's clover drawing. Fixed square box prevents layout shifts across poses; head artwork below 44px, full figure at 44px and up. */
 export default function PureLuckFace({
   pose,
   size = 24,
@@ -24,7 +32,7 @@ export default function PureLuckFace({
   const px = Math.max(MIN_FACE_SIZE, Math.round(size));
   return (
     <img
-      src={`/guess/pure-luck-${pose}.svg`}
+      src={pureLuckFaceSrc(pose, px)}
       alt={PURE_LUCK_LABELS[pose]}
       width={px}
       height={px}

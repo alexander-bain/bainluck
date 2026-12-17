@@ -102,13 +102,18 @@ describe("#15177 Pure Luck gets a face and no coin/flip remains in the game", ()
     globalThis.fetch = origFetch;
   });
 
-  it("ships all four fixed-name SVGs and enforces min 22px + exact spoken alt labels", async () => {
+  it("ships scaled head (<44px) and full (>=44px) PNGs and enforces fixed square box + exact spoken alt labels", async () => {
     const poses: PureLuckPose[] = ["idle", "picking", "right", "wrong"];
+    const pngSig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
     for (const pose of poses) {
-      const svgPath = path.join(__dirname, "../..", `public/guess/pure-luck-${pose}.svg`);
-      expect(fs.existsSync(svgPath)).toBe(true);
-      const raw = fs.readFileSync(svgPath, "utf8");
-      expect(raw).toContain("<svg");
+      expect(fs.existsSync(path.join(__dirname, "../..", `public/guess/pure-luck-${pose}.svg`))).toBe(false);
+      for (const suffix of ["-head.png", ".png"]) {
+        const pngPath = path.join(__dirname, "../..", `public/guess/pure-luck-${pose}${suffix}`);
+        expect(fs.existsSync(pngPath)).toBe(true);
+        const buf = fs.readFileSync(pngPath);
+        expect(buf.subarray(0, 8).equals(pngSig)).toBe(true);
+        expect(buf.readUInt32BE(16)).toBeLessThan(suffix === "-head.png" ? 512 : 1024);
+      }
     }
 
     root = createRoot(host);
@@ -116,11 +121,20 @@ describe("#15177 Pure Luck gets a face and no coin/flip remains in the game", ()
       await act(async () => {
         root!.render(<PureLuckFace pose={pose} size={14} />);
       });
-      const img = host.querySelector('[data-testid="pure-luck-face"]') as HTMLImageElement;
-      expect(img.getAttribute("src")).toBe(`/guess/pure-luck-${pose}.svg`);
-      expect(img.getAttribute("alt")).toBe(PURE_LUCK_LABELS[pose]);
-      expect(Number(img.getAttribute("width"))).toBeGreaterThanOrEqual(22);
-      expect(Number(img.getAttribute("height"))).toBeGreaterThanOrEqual(22);
+      const smallImg = host.querySelector('[data-testid="pure-luck-face"]') as HTMLImageElement;
+      expect(smallImg.getAttribute("src")).toBe(`/guess/pure-luck-${pose}-head.png`);
+      expect(smallImg.getAttribute("alt")).toBe(PURE_LUCK_LABELS[pose]);
+      expect(Number(smallImg.getAttribute("width"))).toBeGreaterThanOrEqual(22);
+      expect(Number(smallImg.getAttribute("height"))).toBeGreaterThanOrEqual(22);
+
+      await act(async () => {
+        root!.render(<PureLuckFace pose={pose} size={56} />);
+      });
+      const largeImg = host.querySelector('[data-testid="pure-luck-face"]') as HTMLImageElement;
+      expect(largeImg.getAttribute("src")).toBe(`/guess/pure-luck-${pose}.png`);
+      expect(largeImg.getAttribute("alt")).toBe(PURE_LUCK_LABELS[pose]);
+      expect(Number(largeImg.getAttribute("width"))).toBe(56);
+      expect(Number(largeImg.getAttribute("height"))).toBe(56);
     }
   });
 

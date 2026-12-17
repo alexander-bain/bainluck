@@ -5145,8 +5145,8 @@ export default function ChanceGame({
                 {FULL_POINTS} for dead on, and less the further off you are.
               </span>
             </li>
-            <li className="flex items-start gap-2 lg:rounded-2xl lg:border-2 lg:border-surface-border lg:bg-surface-card lg:p-4">
-              <PureLuckFace pose="idle" size={24} />
+            <li className="flex items-start gap-2.5 lg:rounded-2xl lg:border-2 lg:border-surface-border lg:bg-surface-card lg:p-4">
+              <PureLuckFace pose="idle" size={40} />
               <span>Pure Luck plays too. It picks at random on every card. Beat it.</span>
             </li>
             <li className="flex gap-2 lg:rounded-2xl lg:border-2 lg:border-surface-border lg:bg-surface-card lg:p-4">
@@ -5285,7 +5285,7 @@ export default function ChanceGame({
                   className="flex items-center gap-2 text-sm font-normal text-text-primary"
                   data-testid="pure-luck-intro"
                 >
-                  <PureLuckFace pose="idle" size={24} />
+                  <PureLuckFace pose="idle" size={40} />
                   <span>You&apos;re up against Pure Luck, which picks at random. Beat it.</span>
                 </p>
               )}

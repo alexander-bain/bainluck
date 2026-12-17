@@ -58,7 +58,7 @@ export function ShowdownSliderList({
           <div key={`luck-${i}`} className="flex items-center justify-between border-t border-surface-border pt-2">
             <span className="text-base font-black text-text-secondary">{seat.name}</span>
             <span className="inline-flex items-center" data-testid="showdown-luck-picking">
-              <PureLuckFace pose="picking" size={28} />
+              <PureLuckFace pose="picking" size={40} />
             </span>
           </div>
         ) : (
