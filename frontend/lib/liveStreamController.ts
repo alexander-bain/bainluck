@@ -1,0 +1,405 @@
+/**
+ * live/034 — the SSE lifecycle, lifted out of the React hook so it can be proved.
+ *
+ * WHY THIS FILE EXISTS. CERT-717 blocked live/034 on two P1 lifecycle defects,
+ * and its fix-sketch asked for tests that advance a clock through the server's
+ * rollover and through a heartbeats-but-no-data window. Neither can be written
+ * against the hook: this repo's Jest runs `testEnvironment: 'node'` with no
+ * jsdom and no `@testing-library/react`, so a hook's effects never run, and the
+ * registry is unreachable so adding them is not on the table.
+ *
+ * A lifecycle nobody can test is how both defects shipped green in the first
+ * place — 51/51 backend and 27/27 frontend passed at the blocked SHA, and no
+ * test exercised either broken path. So the lifecycle lives here as a plain
+ * object with its dependencies injected, and `useLiveEventStream` is a thin
+ * React wrapper over it.
+ *
+ * THE TWO DEFECTS THIS ENCODES THE FIX FOR:
+ *
+ * 1. `reconnect` is a ROLLOVER, not a death. The server closes every stream at
+ *    its `MAX_CONNECTION_S` ceiling (900s) and says so. The old client handled
+ *    that by closing its only EventSource and building no replacement, so a fan
+ *    watching a normal game got push for fifteen minutes and then silently went
+ *    back to the 32s poll for the rest of the match.
+ *
+ * 2. A HEARTBEAT IS NOT A DELIVERY. The heartbeat is emitted by the web
+ *    subscriber on its own timer, independent of the publisher. If `worker-ws`
+ *    or its publish path dies while this process's Redis subscription stays
+ *    healthy, heartbeats continue forever. Treating one as proof of delivery
+ *    kept polling disabled over a dead publisher — the exact silent-failure
+ *    mode the hook promises to degrade out of (gotcha #53: a heartbeat that
+ *    arrives regardless of the thing it is supposed to be evidence FOR is a
+ *    response shape, not a signal).
+ *
+ * 3. (#8079, added from a production capture) A NETWORK THAT WENT AWAY IS NOT A
+ *    SERVER THAT SAID NO. Silence past the transport budget used to be terminal
+ *    whatever caused it, and since heartbeats rearm that budget, an outage
+ *    beginning late in a heartbeat cycle got barely 40s of grace: measured on a
+ *    live page, 41.9s of lost signal ended push permanently, and reconnecting
+ *    53s later opened nothing. The same run showed a 25s outage recovering
+ *    0.7s after the network returned — EventSource retries perfectly well on
+ *    its own, and the only thing that had stopped it was this controller
+ *    closing the handle. `tick()` now reads `readyState` to separate the two.
+ *
+ * TIME IS A PARAMETER, NOT AN AMBIENT FACT. Everything schedules against `now()`
+ * and is driven by `tick()`, so a test advances the clock rather than waiting on
+ * one. No test in here branches on the wall clock (gotcha #44).
+ */
+
+export interface LiveStreamFrame {
+  event_id: number;
+  p: number | null;
+  source: string;
+  source_value: number | null;
+  updated_at: string;
+  status?: string | null;
+  /**
+   * #9051: `{ "<row id>": rev }` for the one row this frame's write touched —
+   * see `lib/foldRevision.ts`. Absent from a producer before the contract.
+   */
+  rev?: Record<string, number> | null;
+}
+
+/** The slice of `EventSource` this controller uses. */
+export interface StreamHandle {
+  addEventListener(type: string, listener: (event: unknown) => void): void;
+  close(): void;
+  /**
+   * `EventSource.CONNECTING` (0) while the browser is retrying on its own,
+   * `OPEN` (1), `CLOSED` (2) once it has given up. The controller reads this to
+   * tell a transport that FAILED from one that was REFUSED — see `tick()`.
+   */
+  readonly readyState: number;
+}
+
+export interface LiveStreamDeps {
+  /** Opens a transport. Throwing is treated as a refused connect. */
+  open: () => StreamHandle;
+  now: () => number;
+  /** A validated frame arrived. */
+  onFrame: (frame: LiveStreamFrame) => void;
+  /**
+   * Whether push is DELIVERING — which is not the same as whether a socket is
+   * open. The caller gates its polling on this.
+   */
+  onDeliveringChange: (delivering: boolean) => void;
+  /**
+   * #10200 — what the TRANSPORT is doing, for the reader-facing status only.
+   *
+   * OBSERVATIONAL. Nothing in here reads it back: every decision above
+   * (`onDeliveringChange`, the silence rails, the rollover, the retry give-up)
+   * is taken exactly as before and this is told afterwards. It exists because
+   * `delivering` cannot answer the reader's question — it is true on `open`
+   * before any price has been published, and false both for a socket that
+   * failed and for a healthy one whose market simply went quiet. See
+   * `LiveTransportStatus` for what each value does and does not prove.
+   */
+  onStatusChange?: (status: LiveTransportStatus) => void;
+}
+
+/**
+ * #10200 — the transport's own observations, named.
+ *
+ * - `connecting`  — a socket has been asked for and has not opened yet.
+ * - `open`        — the socket opened and nothing has outlived a silence rail.
+ *                   NOT a claim that a price is current: a heartbeat keeps this
+ *                   alive and a heartbeat proves only the socket (defect 2).
+ * - `quiet`       — the socket is open but nothing has been PUBLISHED for
+ *                   `DATA_SILENCE_TIMEOUT_MS`, so polling has resumed. A quiet
+ *                   market and a dead publisher look identical from here, so
+ *                   this is not an outage claim either.
+ * - `retrying`    — the transport actually failed and the browser is retrying.
+ * - `rollover`    — the server asked for a fresh socket (the 900s ceiling).
+ *                   Healthy, and never an interruption — but reported AFTER
+ *                   the old socket is closed, so it is not a connection either.
+ * - `unavailable` — push is over for this page-view: refused, given up, or a
+ *                   half-open socket retired. Polling carries the page.
+ * - `closed`      — the server said the match ended.
+ */
+export type LiveTransportStatus =
+  | 'connecting'
+  | 'open'
+  | 'quiet'
+  | 'retrying'
+  | 'rollover'
+  | 'unavailable'
+  | 'closed';
+
+/** Transport silence: three missed 20s heartbeats. The stream is dead. */
+export const SILENCE_TIMEOUT_MS = 60_000;
+
+/**
+ * How long a silent transport that is STILL RETRYING is given before the
+ * controller retires it for good.
+ *
+ * #8079 — silence alone used to be terminal, and because `lastMessageAt` is
+ * rearmed by heartbeats (every 20s), the budget was already part-spent when an
+ * outage began: measured on production, a page tolerated 41.9s before push
+ * ended for the rest of the page-view, and restoring the network 53s later
+ * reopened nothing. A reader in a tunnel is not a server refusing a connect.
+ *
+ * Long enough to outlast a tunnel, a lift or a backgrounded tab; short enough
+ * that a page left open against an unreachable server is not retrying all
+ * evening. Polling covers the whole window either way — this only decides
+ * whether push can come BACK.
+ */
+export const RETRY_GIVEUP_MS = 300_000;
+
+/**
+ * Delivery silence. Longer than the transport budget on purpose: a genuinely
+ * quiet market publishes nothing, and the right answer to "push has nothing to
+ * say" is to resume the 32s poll while KEEPING the stream open — not to tear it
+ * down. The instant a frame arrives, push takes back over.
+ */
+export const DATA_SILENCE_TIMEOUT_MS = 90_000;
+
+export const RECONNECT_BASE_DELAY_MS = 1_000;
+export const RECONNECT_MAX_DELAY_MS = 30_000;
+/** A stream that lasted this long was healthy; its rollover is not a failure. */
+export const HEALTHY_STREAM_MS = 60_000;
+
+/** How often the owner should call `tick()`. */
+export const TICK_INTERVAL_MS = 5_000;
+
+const EVENT_SOURCE_CONNECTING = 0;
+const EVENT_SOURCE_CLOSED = 2;
+
+export interface LiveStreamController {
+  start(): void;
+  /** Drive the clock. Call every `TICK_INTERVAL_MS`. */
+  tick(): void;
+  /** Terminal. No reopen, ever. */
+  stop(): void;
+  /** For assertions and debugging; not part of the render path. */
+  readonly state: {
+    delivering: boolean;
+    stopped: boolean;
+    connections: number;
+    reopenAt: number | null;
+    status: LiveTransportStatus | null;
+  };
+}
+
+export function createLiveStreamController(
+  deps: LiveStreamDeps,
+): LiveStreamController {
+  const { open, now, onFrame, onDeliveringChange, onStatusChange } = deps;
+
+  let handle: StreamHandle | null = null;
+  let delivering = false;
+  let stopped = false;
+  let connections = 0;
+  let openedAt = 0;
+  let lastMessageAt = 0;
+  let lastDataAt = 0;
+  let reopenAt: number | null = null;
+  let consecutiveFastRollovers = 0;
+  let status: LiveTransportStatus | null = null;
+
+  // #10200 — report, never decide. Every call site sits AFTER the decision it
+  // describes, so deleting all of them changes no behaviour above.
+  const setStatus = (next: LiveTransportStatus) => {
+    if (status === next) return;
+    status = next;
+    onStatusChange?.(next);
+  };
+
+  const setDelivering = (next: boolean) => {
+    if (delivering === next) return;
+    delivering = next;
+    onDeliveringChange(next);
+  };
+
+  const closeHandle = () => {
+    if (!handle) return;
+    // EventSource retries on its own by default, which is exactly what we do
+    // NOT want once we have decided: a background reconnect under a caller that
+    // has gone back to polling would double-fetch forever.
+    try {
+      handle.close();
+    } catch {
+      // A transport that cannot be closed is already gone.
+    }
+    handle = null;
+  };
+
+  const stop = () => {
+    stopped = true;
+    reopenAt = null;
+    closeHandle();
+    setDelivering(false);
+  };
+
+  /**
+   * The server asked for a fresh socket. Close this one and schedule the next.
+   *
+   * NOTHING ELSE CALLS THIS. A refused connect (409 non-live, 503 at capacity,
+   * 404) or a stream gone silent must still degrade to polling rather than
+   * retry-loop against a server that has already said no. Only the explicit
+   * `reconnect` frame — the server asking, in words — reopens.
+   */
+  const rollOver = () => {
+    if (stopped) return;
+    const lived = now() - openedAt;
+    closeHandle();
+    setDelivering(false);
+    if (lived >= HEALTHY_STREAM_MS) consecutiveFastRollovers = 0;
+    else consecutiveFastRollovers += 1;
+    const delay = Math.min(
+      RECONNECT_MAX_DELAY_MS,
+      RECONNECT_BASE_DELAY_MS * 2 ** Math.max(0, consecutiveFastRollovers - 1),
+    );
+    reopenAt = now() + delay;
+    setStatus('rollover');
+  };
+
+  const connect = () => {
+    if (stopped) return;
+    reopenAt = null;
+    let next: StreamHandle;
+    try {
+      next = open();
+    } catch {
+      // A transport that will not even construct is a refused connect.
+      setDelivering(false);
+      stopped = true;
+      setStatus('unavailable');
+      return;
+    }
+    handle = next;
+    connections += 1;
+    openedAt = now();
+    // Seed BOTH clocks. A stream that has just opened has not failed to deliver
+    // anything yet; demanding a frame before one could arrive would flap the
+    // caller straight back to polling on every rollover.
+    lastMessageAt = openedAt;
+    lastDataAt = openedAt;
+    setStatus('connecting');
+
+    next.addEventListener('open', () => {
+      if (stopped || handle !== next) return;
+      lastMessageAt = now();
+      lastDataAt = now();
+      setDelivering(true);
+      setStatus('open');
+    });
+
+    next.addEventListener('probability', (event) => {
+      if (stopped || handle !== next) return;
+      lastMessageAt = now();
+      const raw = (event as { data?: unknown })?.data;
+      let parsed: LiveStreamFrame | null = null;
+      try {
+        parsed = JSON.parse(String(raw)) as LiveStreamFrame;
+      } catch {
+        // One bad frame is not a reason to abandon the stream.
+        return;
+      }
+      // Guard the shape rather than trusting it: a malformed frame that set `p`
+      // to undefined would blank a working hero.
+      if (typeof parsed?.event_id !== 'number') return;
+      // THE ONLY place the delivery clock is rearmed. A frame is the only
+      // evidence that anything is still publishing.
+      lastDataAt = now();
+      onFrame(parsed);
+      setDelivering(true);
+      setStatus('open');
+    });
+
+    next.addEventListener('heartbeat', () => {
+      if (stopped || handle !== next) return;
+      // TRANSPORT clock only. A heartbeat proves this server process is alive
+      // and its socket is open. It proves nothing about the publisher, because
+      // the web subscriber emits it regardless — which is exactly how a dead
+      // `worker-ws` kept polling switched off behind a frozen number.
+      lastMessageAt = now();
+    });
+
+    // The match ended. Terminal: the caller refetches once and settles the page
+    // on the final number.
+    next.addEventListener('closed', () => {
+      if (handle !== next) return;
+      stop();
+      setStatus('closed');
+    });
+
+    // The connection ceiling. NOT terminal — see `rollOver`.
+    next.addEventListener('reconnect', () => {
+      if (handle !== next) return;
+      rollOver();
+    });
+
+    next.addEventListener('error', () => {
+      if (stopped || handle !== next) return;
+      // EventSource retries by itself while CONNECTING; only give up once it
+      // has actually closed, so a single blip does not bounce us to polling.
+      if (next.readyState === EVENT_SOURCE_CLOSED) {
+        stop();
+        setStatus('unavailable');
+      } else {
+        setDelivering(false);
+        setStatus('retrying');
+      }
+    });
+  };
+
+  const tick = () => {
+    if (stopped) return;
+    const at = now();
+
+    if (reopenAt !== null && at >= reopenAt) {
+      connect();
+      return;
+    }
+    if (!handle) return;
+
+    // 1. TRANSPORT silent — no frames and no heartbeats for longer than we are
+    //    willing to trust. Polling resumes either way; what the transport is
+    //    DOING about the silence decides whether this is terminal.
+    if (at - lastMessageAt > SILENCE_TIMEOUT_MS) {
+      setDelivering(false);
+      // Still CONNECTING: EventSource is retrying by itself and may well
+      // succeed — this is a network that went away, not a server that said no,
+      // and the two used to be the same branch. Closing the handle here is what
+      // made a ~40s tunnel cost a reader push for the whole match (#8079): in
+      // the production capture a 25s outage recovered 0.7s after the network
+      // came back, while a 95s one reopened nothing, because by then this line
+      // had closed the only handle that would have.
+      //
+      // Bounded, so an unreachable server is not retried forever.
+      if (handle.readyState === EVENT_SOURCE_CONNECTING) {
+        if (at - lastMessageAt > RETRY_GIVEUP_MS) {
+          stop();
+          setStatus('unavailable');
+        } else {
+          setStatus('retrying');
+        }
+        return;
+      }
+      // CLOSED (the browser gave up — a refused connect the server actually
+      // answered) or OPEN-but-silent (a half-open socket nothing is retrying).
+      // Neither will change on its own, so retire the stream as before.
+      stop();
+      setStatus('unavailable');
+      return;
+    }
+    // 2. PUBLISHER dead (or the market is quiet) — the socket is fine and
+    //    heartbeats keep arriving, but no price has been pushed for longer than
+    //    we are willing to trust. Report NOT DELIVERING so polling resumes, and
+    //    keep the stream open.
+    if (at - lastDataAt > DATA_SILENCE_TIMEOUT_MS) {
+      setDelivering(false);
+      // Only an open socket can be quiet: a retrying one already said so.
+      if (status === 'open') setStatus('quiet');
+    }
+  };
+
+  return {
+    start: connect,
+    tick,
+    stop,
+    get state() {
+      return { delivering, stopped, connections, reopenAt, status };
+    },
+  };
+}

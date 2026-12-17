@@ -1,0 +1,187 @@
+"""
+Shared infrastructure for Celery tasks: engine, session, async helpers.
+"""
+
+import asyncio
+import logging
+
+from contextlib import asynccontextmanager
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+from app.services.database import DATABASE_URL, build_connect_args
+
+logger = logging.getLogger(__name__)
+
+
+def _get_task_engine(
+    *,
+    statement_timeout_ms: int | None = None,
+    lock_timeout_ms: int | None = None,
+):
+    """Create a fresh async engine for Celery task execution.
+
+    This creates a new engine that's bound to the current event loop,
+    avoiding the 'attached to a different loop' errors when reusing
+    the module-level engine across Celery task invocations.
+
+    #3776: the connect args come from ``build_connect_args`` rather than being
+    rebuilt here. This engine is the one that serves every Celery task — the
+    calibration build included — so it is the engine whose sessions were
+    resting at an UNBOUNDED ``statement_timeout`` and leaving orphaned Postgres
+    backends behind on every release-time SIGKILL.
+
+    #4482: the two optional budgets go down the same channel, per engine. They
+    are why this function takes arguments at all — see ``build_connect_args``
+    for why a per-job budget cannot be a ``SET`` or a ``SET LOCAL`` on the
+    session and has to be a property of the connection.
+    """
+    connect_args = build_connect_args(
+        DATABASE_URL,
+        statement_timeout_ms=statement_timeout_ms,
+        lock_timeout_ms=lock_timeout_ms,
+    )
+
+    return create_async_engine(
+        DATABASE_URL,
+        pool_pre_ping=True,
+        pool_size=3,
+        max_overflow=2,
+        pool_recycle=1800,
+        connect_args=connect_args,
+    )
+
+
+@asynccontextmanager
+async def get_task_session(
+    *,
+    statement_timeout_ms: int | None = None,
+    lock_timeout_ms: int | None = None,
+):
+    """Create a fresh async session for Celery task execution.
+
+    This creates a new engine and session maker bound to the current
+    event loop, avoiding conflicts between Celery's forked processes
+    and asyncio event loops.
+
+    #4482 — HOW TO ARM A TIGHTER BUDGET THAN THE RESTING ONE. Pass
+    ``statement_timeout_ms`` / ``lock_timeout_ms`` here; do NOT execute a bare
+    ``SET statement_timeout`` on the yielded session. The session releases its
+    connection to the pool at every ``commit()``, and once ``pool_recycle``
+    (1800 s, in :func:`_get_task_engine`) or ``pool_pre_ping`` replaces it, the
+    fresh connection has
+    none of your ``SET``s — the statement bound silently reverts to the resting
+    30 minutes and ``lock_timeout``, which has no resting value, to unbounded.
+    These kwargs reach the connection through asyncpg's startup packet, so
+    every connection this engine ever opens carries them. A guard test
+    (``tests/test_task_session_query_budget_4482.py``) refuses a bare ``SET`` of
+    either GUC anywhere in ``app/`` so the ninth site cannot land.
+
+    ``SET LOCAL`` remains correct — and is untouched by this — where the bound
+    is meant to end with its transaction, which is most of ``backfill_winners``
+    and all of ``calibration_main_build``.
+    """
+    engine = _get_task_engine(
+        statement_timeout_ms=statement_timeout_ms,
+        lock_timeout_ms=lock_timeout_ms,
+    )
+    session_maker = async_sessionmaker(
+        engine,
+        class_=AsyncSession,
+        expire_on_commit=False
+    )
+    # engine.dispose() MUST run on every exit path — normal, exception, or the
+    # caller breaking early (GeneratorExit). Previously it sat after the
+    # `async with session_maker()` block with no finally, so any exception
+    # propagating out of the yielded body (e.g. a query hitting its
+    # statement_timeout in _compute_fair_fight_comparison) skipped it and leaked
+    # the freshly-created engine's connection pool → GC-reaped "non-checked-in
+    # connection" alerts (#1162, ~113/24h). The outer try/finally closes that hole.
+    try:
+        async with session_maker() as session:
+            try:
+                yield session
+                await session.commit()
+                from app.utils.nonvenue_live_push import publish_committed_nonvenue_frames
+
+                await publish_committed_nonvenue_frames(session)
+            except Exception:
+                await session.rollback()
+                raise
+            finally:
+                await session.close()
+    finally:
+        await engine.dispose()
+
+
+async def tag_task_session(
+    db,
+    *,
+    task: str,
+    run_generation=None,
+    owner: str | None = None,
+    build: str | None = None,
+) -> dict:
+    """Make this backend say who it is, and report back who it turned out to be.
+
+    Queue 300B Item 1. Two calibration backends have been pinning xmin on
+    production since 2026-08-02 with an EMPTY ``application_name``, so the only
+    evidence of ownership available to C127's containment contract was client
+    address and age — the two forms of evidence it explicitly refuses as
+    authority. Every future scheduled calibration session announces itself
+    instead.
+
+    Three deliberate choices:
+
+    * **``set_config(..., is_local => true)``, not ``SET application_name``.**
+      Transaction-scoped, so the tag evaporates at the next COMMIT or ROLLBACK.
+      That is what makes it impossible for a tag to outlive its work and be
+      inherited by whatever borrows the pooled connection next. A session-level
+      ``SET`` would need a matching RESET on every exit path, and the exit path
+      that matters here is SIGKILL, which does not run any.
+    * **Bind parameter, not interpolation.** The tag can never alter what the
+      statement means. ``set_config`` takes a value argument, so there is no
+      reason to build this string into SQL, and one very good reason not to.
+    * **Best effort.** A backend that cannot be tagged still has to run. The
+      failure is logged and the caller learns the tag did not stick, rather than
+      losing an hourly build over a label.
+
+    Returns ``{"application_name", "backend_pid", "applied"}`` so the caller can
+    put the *server-side* identity in its durable ledger. That is the join that
+    turns a future ``pg_stat_activity`` row into a named run.
+    """
+    from app.utils.db_session_identity import build_session_tag, current_build_id
+
+    tag = build_session_tag(
+        task=task,
+        build=build if build is not None else current_build_id(),
+        run_generation=run_generation,
+        owner=owner,
+    )
+    try:
+        row = (
+            await db.execute(
+                text(
+                    "SELECT set_config('application_name', :tag, true) AS name, "
+                    "pg_backend_pid() AS pid"
+                ),
+                {"tag": tag},
+            )
+        ).first()
+        return {
+            "application_name": row.name if row is not None else tag,
+            "backend_pid": row.pid if row is not None else None,
+            "applied": True,
+        }
+    except Exception as exc:  # noqa: BLE001 — a label must never fail a build
+        logger.warning("could not tag task session for %s: %s", task, exc)
+        return {"application_name": tag, "backend_pid": None, "applied": False}
+
+
+def run_async(coro):
+    """Helper to run async code in sync context.
+
+    Uses asyncio.run() which properly manages the event loop lifecycle,
+    ensuring clean startup and shutdown of the loop and any pending tasks.
+    """
+    return asyncio.run(coro)

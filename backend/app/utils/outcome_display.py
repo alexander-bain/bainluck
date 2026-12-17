@@ -1,0 +1,1017 @@
+"""Shared outcome-display rules for answer surfaces (search, typeahead, futures
+detail). ONE source of truth so the surfaces can't diverge.
+
+#993: the futures DETAIL page showed "Other 100%" while search showed the real
+leader ("Cleveland Cavaliers 31%") because each surface had its OWN copy of the
+placeholder/normalization/leader-pick logic (search fixed, detail not). A third
+divergent copy is exactly how that recurs — so these primitives live here and
+both surfaces call them.
+
+Rules:
+- placeholder filtering  — anonymized reserved slots ("Team C", "Person B", ...)
+- #23 normalization      — independent candidate binaries can sum >100%
+- leader-pick            — a generic "Other/Field" outcome never headlines
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Callable, Sequence, TypeVar
+
+from app.utils.ladder_monotonicity import DEC, cumulative_outcome_ladder
+
+_T = TypeVar("_T")
+
+# Anonymized reserved-slot outcomes. "Team X" only at SINGLE letter — "Team GB"/
+# "Team USA" (2+ letters) are real Olympic entrants.
+#
+# UX-P126/F5 (#1696 display half): `Party`, `Manager`, `Driver` and `Coach` were in
+# NO placeholder regex, so 69 markets ranked an enumerated slot as their answer. The
+# role list is the ONLY thing that was missing — the letter shape was already right.
+#
+# The letter bound is A-Z + AA-ZZ, NOT a truncated A-L. Measured in production
+# 2026-08-24: the runs go the full distance and then some — Party A..Z plus AA..AF,
+# Manager A..Z plus AA..AD, Coach A..T, Driver A..J. A bound that stops at L leaves
+# "Coach N" and "Party X" ranking, which is the defect, not a narrower version of the
+# fix. ("Coach K" is a real nickname elsewhere; here it is n=2 inside an unbroken
+# Coach A..T enumeration, so it is a slot like its 19 siblings.)
+_PLACEHOLDER_FAMILY_RE = re.compile(
+    r"^(Player|Person|Candidate|Movie|Nominee|Party|Manager|Driver|Coach)"
+    r"\s+[A-Z]{1,2}$"
+)
+_PLACEHOLDER_TEAM_RE = re.compile(r"^Team\s+[A-Z]$")
+# Party alone also enumerates NUMERICALLY (measured: "Party 2".."Party 40" in one
+# 40-way coalition ladder). Deliberately NOT generalized to the other roles: a
+# numbered driver or player is a real identity ("Driver 44"), a numbered party is not.
+_PLACEHOLDER_NUMBERED_PARTY_RE = re.compile(r"^Party\s+\d{1,3}$")
+# Legacy Polymarket garbage ("player AB", "player ABC") — case-insensitive, up to 3.
+_LEGACY_PLAYER_RE = re.compile(r"^player\s+[A-Z]{1,3}$", re.IGNORECASE)
+# #993 L2-43: bare 1-2 uppercase-letter opaque codes ("AR", "BF", "W") — the
+# Ballon d'Or market is fully anonymized this way (real names not yet ingested,
+# Lane-1 #125). ALL-CAPS required so "No"/"Yes" (mixed case) are never caught.
+_BARE_CODE_RE = re.compile(r"^[A-Z]{1,2}$")
+
+_FIELD_OUTCOME_RE = re.compile(
+    r"^(other|others|the field|field|none( of the above)?|no one( else)?|"
+    r"neither|any other|someone else|another|tbd)$",
+    re.IGNORECASE,
+)
+
+# #1200: independent-binary overround ceiling. A field whose raw YES prices sum
+# FAR past 100% is a set of INDEPENDENT candidate binaries (a Kalshi 184-way Tour
+# de France GC field sums ~2.8x), NOT a coherent mutually-exclusive field — even
+# when it is mis-flagged ``mutually_exclusive=True`` upstream. Above this ceiling
+# the raw per-outcome YES price IS the honest win probability and must never be
+# squeezed to sum ~100%. Mirrors the event_cycling concept-adapter guard so the
+# raw /api/futures/{id} + search surfaces match it (gotcha #23).
+_FIELD_SUM_MAX = 1.60
+
+# #8595: Kalshi's one-cent floor. A long shot with no bid under the one-cent ask
+# (bid 0 / ask 0.01) is stored at EXACTLY 0.01, and that 0.01 means "at most 1%",
+# an upper bound, not a price. It is kept out of the one-winner squeeze's divisor
+# (see `display_divisor_mass`). EXACTLY, not "at or below": a de-vigged sportsbook
+# long shot at 0.0066 or a Polymarket leg at 0.004 (tick 0.001) is a real price.
+_VENUE_FLOOR_PRICE = 0.01
+
+
+def is_venue_floor_price(p) -> bool:
+    """True for a leg stored at exactly the one-cent venue floor (#8595)."""
+    return p is not None and abs(float(p) - _VENUE_FLOOR_PRICE) < 1e-9
+
+
+# UX-P126/F5: a field outcome at or above this DISPLAYED probability is never a real
+# answer — it is an untraded midpoint or a no-bid ask (gotcha #17/#19), and it must not
+# occupy a leader or top-N slot. Evaluated AFTER `normalize_display_probs` so the
+# number judged is the number rendered. Deliberately high: a field that genuinely
+# carries most of the probability mass (a wide-open 12-way race where "Other" is 55%)
+# is INFORMATION and keeps its rank.
+_FIELD_DOMINANT_MIN = 0.9
+
+
+def is_placeholder_outcome_name(name: str | None) -> bool:
+    """True for anonymized reserved-slot outcomes that must not display."""
+    n = (name or "").strip()
+    return bool(
+        _PLACEHOLDER_FAMILY_RE.match(n)
+        or _PLACEHOLDER_TEAM_RE.match(n)
+        or _PLACEHOLDER_NUMBERED_PARTY_RE.match(n)
+        or _LEGACY_PLAYER_RE.match(n)
+        or _BARE_CODE_RE.match(n)
+    )
+
+
+def is_field_outcome(name: str | None) -> bool:
+    """True for generic catch-all outcomes ("Other", "The Field", "None of the
+    above") that shouldn't headline an answer even at plurality."""
+    return bool(_FIELD_OUTCOME_RE.match((name or "").strip()))
+
+
+def drop_incoherent_near_certain(
+    items: Sequence[_T],
+    prob_of: Callable[[_T], float | None],
+    *,
+    mutually_exclusive: bool,
+    market_is_open: bool,
+    is_winner_of: Callable[[_T], bool | None] | None = None,
+) -> list[_T]:
+    """Remove every leg of a single-winner field that is at/above the NEAR-CERTAINTY
+    bar when MORE THAN ONE of them is — because then none of them is a real price.
+
+    #4253. The rule is not a new one: ``winner_field_coherence.field_is_incoherent``
+    already states it, and capture and grading already obey it. Display is the third
+    site, and it never adopted it — which is verbatim the drift this module and that
+    one both exist to prevent. The bar and the predicate are IMPORTED, never
+    re-derived here, so the three sites cannot disagree about what the defect is.
+
+    NAME-BLIND, and that is the whole difference from
+    :func:`drop_dominant_field_outcomes`. That guard is gated on
+    ``is_field_outcome(name)``, so it only ever removes a row *called* "Other" or
+    "The Field". Measured live 2026-09-09, the rows doing the damage carry perfectly
+    real names and walk straight through it:
+
+    * ``/api/futures/12764689`` (*Dancing with the Stars*) — ``Contestant 22 1.0 ·
+      Contestant 16 1.0 · Contestant 33 1.0 · Contestant 43 1.0 · Contestant 45 1.0``
+    * ``/api/futures/114045`` (*Lead Bank in SpaceX's IPO?*) — ``Goldman Sachs 1.0``
+      heading four more banks at 1.0
+    * ``/api/futures/113419`` (*Next CEO of Apple?*) — ``John Ternus 1.0``
+
+    Five different candidates, each certain to win the same single-winner prize.
+
+    APPLY THIS TO THE WHOLE FIELD, BEFORE THE SORT AND THE ``[:N]`` SLICE. Both
+    failure modes below were measured on the specimens above, and each on its own is
+    enough to make a post-slice call do nothing at all:
+
+    * **It under-detects.** ``113419`` holds 22 outcomes of which 19 are frozen at
+      1.0, but only ONE survives into the displayed four — so a slice-local count
+      sees a single near-certain leg, which is exactly what an honest settled market
+      looks like, and the predicate correctly declines to fire.
+    * **It self-cancels.** ``12764689`` sorts 50 junk 1.0s above its 2 real legs, so
+      every row in the ``[:5]`` slice is junk; dropping them all would empty the
+      list, ``NEVER EMPTIES`` returns the input unchanged, and the reader still sees
+      five contestants at 100%.
+
+    Judging the RAW price rather than the rendered one is deliberate, and is the
+    opposite placement from ``_FIELD_DOMINANT_MIN`` (which is documented as judging
+    the number rendered). These legs are why the rendered number is wrong:
+    :func:`normalize_display_probs` bails out above ``_FIELD_SUM_MAX`` (#1200), and a
+    run of frozen 1.0s pushes the sum there by itself — 12764689's field sums past
+    50 — so the whole market renders raw and there is no "rendered" number to judge
+    that the junk has not already corrupted. Removing them first is what lets the
+    #23 squeeze see a coherent field again, the same reasoning #1201 applies to a run
+    of untraded 0.5 midpoints.
+
+    NEVER EMPTIES, matching :func:`drop_dominant_field_outcomes` and
+    :func:`display_rank_order`: if every leg is near-certain the input is returned
+    unchanged, because an honest-empty decision belongs to the surface and a silent
+    zero-outcome card is a worse artifact than a labelled one. Seven markets (100
+    rows) are wholly frozen and stay wholly frozen under this rule; they need the
+    ingest half, not the display half.
+
+    Non-mutually-exclusive families are never judged, for the reason gotcha #23 and
+    #199 give: golf make-cut / top-N legs are simultaneously true and several of them
+    are legitimately near-certain at once. The one card on `/api/feed` 2026-09-09
+    holding two legs at 0.95 is *Pylon: First Week Pure Album Sales* — ``Above 5K`` /
+    ``Above 12K`` / ``Above 20K``, a nested threshold ladder that is flagged
+    ``mutually_exclusive = false`` and is correctly refused here.
+
+    TWO EXEMPTIONS, both measured, both load-bearing:
+
+    * **A CROWNED LEG IS NEVER DROPPED.** ``is_winner`` is a settlement, not a quote
+      — the same reason ``_retire_unpriced_legs`` (#4000) refuses to touch one. 397
+      resolved Polymarket markets and 239 resolved Kalshi markets hold a crowned
+      winner at >= 0.95 *beside* another near-certain leg and still have survivors
+      below the bar, so a rule without this exemption would delete the actual result
+      from every one of them and leave the losers on the page. That is the standing
+      "settled means settled" ruling broken by a display helper.
+    * **OPEN MARKETS ONLY.** A resolved market that shows several 1.0s and never got
+      a winner stamped is the #1527 GRADING defect, which belongs to the grader that
+      owns ``winners_are_incoherent`` — not to a display drop that would paper over
+      it. 131 resolved markets are in that state and are deliberately left alone.
+
+    Note the asymmetry: a crowned leg still COUNTS toward incoherence detection (one
+    real winner plus four frozen 1.0s is exactly the field this is for) but is exempt
+    from removal. Detection and suppression are different questions.
+    """
+    from app.utils.winner_field_coherence import NEAR_CERTAIN_PROB, field_is_incoherent
+
+    kept_all = list(items)
+    if not market_is_open:
+        return kept_all
+    if not field_is_incoherent(
+        (prob_of(i) for i in kept_all), mutually_exclusive=mutually_exclusive
+    ):
+        return kept_all
+
+    def _drop(i: _T) -> bool:
+        p = prob_of(i)
+        if p is None or float(p) < NEAR_CERTAIN_PROB:
+            return False
+        return not (is_winner_of(i) if is_winner_of is not None else False)
+
+    kept = [i for i in kept_all if not _drop(i)]
+    return kept if kept else kept_all
+
+
+def is_unbacked_leg(external_id: str | None) -> bool:
+    """A leg carrying no venue id at all. Decidable from the row, no lookup. #6524."""
+    return not (external_id or "").strip()
+
+
+def drop_unbacked_legs(
+    items: Sequence[_T],
+    external_id_of: Callable[[_T], str | None],
+    *,
+    market_is_open: bool,
+    is_winner_of: Callable[[_T], bool | None] | None = None,
+) -> list[_T]:
+    """Remove every leg of an OPEN board that carries no venue id — because a row
+    with nothing to dereference at the venue is not a quote.
+
+    #6524. Split out of #6508 by the desk ("a row with no venue id at all is a
+    different defect with a different owner") and it is the harder half: #6508's
+    repair suppresses a leg the venue has already CLOSED, and on both of the
+    boards that issue names it is the *priced* sibling that is closed — so
+    applying it alone leaves a lone unbacked row reading 100%.
+
+    PRICE IS NOT THE PREDICATE, and that is the whole difference from
+    :func:`drop_incoherent_near_certain`, which is the natural owner of these rows
+    and is inert on every one of them — **disarmed by a scope field, not by its
+    predicate**. Measured on the whole open population 2026-09-16: all six boards
+    holding an unbacked leg are ``mutually_exclusive = false``, because they are
+    cumulative "by DATE?" ladders where several legs near 1.0 are legitimately
+    simultaneous, and #199 correctly refuses to judge a non-ME family. The sibling
+    also needs TWO near-certain legs before it fires, and the defect here is ONE
+    fabricated certainty sitting in an otherwise ordinary field:
+
+    * ``/api/futures/113545`` (*Will Russia enter Borova by…?*) — ``May 31 1.0``
+      above ``September 30 0.08``, and a SECOND, id-anchored ``May 31`` at 0.02.
+    * ``/api/futures/114237`` (*New "Stranger Things" episode released by…?*) —
+      ``May 31 1.0`` above eleven legs priced 0.03 and below.
+    * ``/api/futures/3821229`` (*GPT-5.5 released by…?*) — ``April 8 1.0`` at
+      **rank 1**, so this one leads the card.
+
+    A reader is told a war advance and a TV release are certain, at the strongest
+    confidence the product can express, on the strength of no market at all.
+
+    THE ROW REFUTES ITSELF AND NEEDS NO GROUND TRUTH. Polymarket's writer sets
+    ``external_id = market.condition_id`` and the upsert keys on
+    ``(market_id, external_id)``, so a row whose id is ``''`` can never be matched
+    by a later pass: it is frozen at whatever minted it (four of the six have not
+    moved since April). #4000's ``_retire_unpriced_legs`` cannot reach it either —
+    that works off the condition ids the venue SERVED, and there is no id to serve.
+    Nor can the poll's own orphan cleanup, which tests ``external_id.is_(None)``
+    while every one of these is the empty string.
+
+    Measured population, whole table, no sampling: **152 rows, every one
+    Polymarket, every one priced at exactly 1.000000 over a maximum-spread
+    (``bid 0.0000 / ask 1.0000``) book** — the reserved-slot signature
+    ``_is_placeholder_outcome`` already rejects at ingest. No other source has a
+    blank outcome id at all. The price and the dead book are stated here because
+    the next reader deserves the coincidence, NOT because the rule reads them: the
+    id is the structural fact, the 1.0 is the symptom, and a rule keyed on the
+    symptom would let through the first unbacked leg that happens to price at 0.4.
+
+    THREE EXEMPTIONS, the same three as the sibling, and the middle one is the one
+    that would do damage:
+
+    * **A CROWNED LEG IS NEVER DROPPED.** ``is_winner`` is a settlement, not a
+      quote — the same reason ``_retire_unpriced_legs`` refuses to touch one.
+      **139 of the 146 resolved unbacked rows are crowned**, so a rule without this
+      exemption deletes the displayed result from 139 settled boards and leaves the
+      losers on the page: "settled means settled", broken by a display helper.
+    * **OPEN MARKETS ONLY.** Those 146 resolved rows are a GRADING question — a
+      fabricated 1.0 stamped a winner — and belong to whoever owns that, not to a
+      display drop that would paper over it.
+    * **NEVER EMPTIES**, matching :func:`drop_incoherent_near_certain` and
+      :func:`drop_dominant_field_outcomes`: an honest-empty decision belongs to the
+      surface. It does not fire today — all six boards keep between 3 and 13 backed
+      legs — and the test pins that the surface is still a surface, because a rule
+      that REMOVES passes every refusal assertion on an empty list.
+
+    REMOVING A LEG CANNOT MOVE ANY OTHER PRINTED NUMBER, measured rather than
+    assumed. All six boards are non-ME, so :func:`normalize_display_probs` returns
+    early and serves raw prices; and even on an ME board the #23 squeeze only fires
+    ABOVE a field sum of 105%, which dropping a leg can only move away from. So
+    this cannot squeeze a 0.08 longshot up into a false contender — the failure
+    mode that would make the repair worse than the defect.
+
+    Returns a new list; the input is never mutated.
+    """
+    kept_all = list(items)
+    if not market_is_open:
+        return kept_all
+
+    def _drop(i: _T) -> bool:
+        if not is_unbacked_leg(external_id_of(i)):
+            return False
+        return not (is_winner_of(i) if is_winner_of is not None else False)
+
+    kept = [i for i in kept_all if not _drop(i)]
+    return kept if kept else kept_all
+
+
+def display_divisor_mass(probs) -> float:
+    """The sum a one-winner field's display squeeze divides by: every priced leg,
+    and no leg at the venue floor (#8595).
+
+    `/futures/209` (*NL MVP Winner?*, Kalshi, 2026-09-25) printed Pete
+    Crow-Armstrong at 65% while Kalshi's book read bid 0.98 / ask 0.99 and our own
+    game page read 99%. The raw field is 0.985 + 0.015 + fifty-one long shots at
+    0.010, and every one of those is Kalshi's one-cent floor: bid 0, ask 0.01. The
+    sum, 1.51, sits under ``_FIELD_SUM_MAX``, so the squeeze read it as a coherent
+    field with 51 points of vig and divided the leader by 1.51.
+
+    Those 51 points are not vig. A floor leg's 0.01 is the most it can be worth,
+    not what it is worth, and fifty of them are fifty upper bounds added together.
+    Without them the field sums to exactly 1.00 and there is nothing to squeeze.
+    #1201 made the same call for exact-0.5 untraded midpoints; this is the same
+    placeholder at the other end of the book.
+
+    EXACTLY 0.01, and nothing under it. Sub-cent legs are real prices elsewhere:
+    `/api/futures/7`'s golf field is 150 de-vigged sportsbook long shots, most
+    under 1%, and together they ARE the field's tail; Polymarket prices below a
+    cent in 0.001 ticks. Only a run of legs parked on the one-cent line is the
+    placeholder, which is what Kalshi's floor writes.
+
+    The floor legs still print — raw, or on the same scale as the priced legs when
+    the priced legs alone overround. They are left out of the DIVISOR only.
+
+    THE CARD AND THE PAGE BOTH CALL THIS, and that is why it is a function. The
+    feed card's `_feed_display_scale` divides by the same mass the page divides by
+    (#7537: the two surfaces owe each other one divisor). A second copy of the
+    floor rule on one side is how the card and the page would print two numbers
+    for one leg again.
+
+    The #1200 overround ceiling is NOT judged on this mass. It still reads the full
+    raw sum: a field that overrounds past 1.60 with its floor tail counted is left
+    raw exactly as before, and this function only changes what a field inside the
+    band is divided by.
+    """
+    return sum(float(p) for p in probs if p and not is_venue_floor_price(p))
+
+
+def normalize_display_probs(
+    outcomes: list[dict],
+    key: str = "probability",
+    mutually_exclusive: bool = True,
+    *,
+    field_complete: bool = True,
+) -> bool:
+    """#23: normalize the displayed distribution in place when independent binary
+    outcomes sum >100%. Reuses the SINGLE politics normalizer (percentage-scale)
+    via a 0-1 adapter — do not fork it. Values on ``key`` are 0-1 floats.
+
+    #199: only mutually-exclusive fields (exactly one winner) should be squeezed to
+    sum ~100%. Non-mutually-exclusive PARTICIPATION families — golf make-cut /
+    top-5 / top-N, where many outcomes are simultaneously true and the set sums to
+    several multiples of 100% — must NOT be normalized: doing so squashed an honest
+    86%-to-make-the-cut down to ~1% on The Open's detail/ladder rail. Callers pass
+    ``mutually_exclusive`` from ``FuturesMarket.mutually_exclusive`` (reliable:
+    Kalshi/DataGolf both flag make-cut/top-N False, winner fields True). Default
+    True preserves every existing caller (search, awards/tennis/f1/election, etc.).
+
+    #1200: even when flagged ``mutually_exclusive=True``, a field whose RAW YES
+    prices sum FAR past 100% (> ``_FIELD_SUM_MAX``) is a set of INDEPENDENT
+    candidate binaries (Kalshi 184-way Tour de France GC field ≈ 2.8x), NOT a
+    coherent one-winner field. Squeezing that to ~100% dilutes a near-lock leader
+    into a false coin-flip (Pogačar 94.5% → 33.6%). Only a coherent (~1.0, mild-
+    vig) field gets the #23 squeeze; the overrounded field keeps its raw prices.
+    This mirrors the event_cycling concept-adapter guard and now also protects the
+    raw /api/futures/{id} detail + search surfaces that only had the flag gate.
+
+    #7103: ``field_complete=False`` REFUSES THE SQUEEZE, because a field with
+    withheld members is not a proved-complete distribution. The squeeze's whole
+    premise is that the legs it can see ARE the one-winner field, so dividing by
+    their sum is dividing by 1. Once a caller has withheld legs because their
+    price is UNKNOWN, that premise is false and this function cannot tell:
+    ``o.get(key) or 0`` reads an absent price as ZERO, so a withheld leg silently
+    asserts that its candidate cannot win. On `/api/futures/2951423` (*WBC
+    Heavyweight Title*) eleven withheld legs dropped the field from a raw 2.995 —
+    above ``_FIELD_SUM_MAX``, where #1200 left it alone — to 1.135, INTO this
+    band, and the squeeze restated Agit Kabayel's honest 0.870 as 0.767: a
+    10.3-point move on the one leg whose book actually bounded something.
+
+    Withholding therefore changes WHETHER the squeeze fires at all, not merely
+    what it divides by, and that is why the gate belongs here rather than in the
+    arithmetic. Ruling 051's sentence one case over: absent is not zero, and
+    nothing downstream can tell "this candidate is priced at nothing" from "we
+    have no price for this candidate".
+
+    The survivors print RAW, so a gated field can sum past 100%. That is not a
+    new reader experience — #1200 already prints raw overrounded fields summing
+    to several multiples of 100% — and it is the call
+    ``drop_incoherent_near_certain`` already makes for its own drop, deliberately
+    not re-normalizing what it leaves behind (`routes/futures.py`). Four honest
+    numbers summing to 109% beat a coherent 99% built on eleven fighters we have
+    quietly declared cannot win.
+
+    Default True preserves every existing caller, exactly as ``mutually_exclusive``
+    does; only a caller that KNOWS it withheld legs passes False.
+
+    #5835: RETURNS WHETHER THE PRINTED COLUMN ACTUALLY MOVED, because a caller that
+    prints a SECOND column of un-squeezed prices beside this one needs to know. The
+    answer is MEASURED — the values before against the values after — never
+    re-derived from the thresholds, and that is the whole point. The squeeze fires
+    only when ``_normalize_outcome_probs`` sees a sum past 105 (``politics.py``), so
+    a caller asking "did it fire?" by re-testing ``raw_sum`` here would need to know
+    a constant that lives in another module and can be changed without this one
+    noticing. Three branches return False for three different real reasons — a
+    non-ME family, an overrounded field left raw, and a coherent field already
+    summing under the threshold — and a caller only has to care that nothing moved.
+    Existing callers ignore the return and are unaffected.
+    """
+    if not mutually_exclusive:
+        return False  # non-ME participation family — raw per-outcome probs are honest
+
+    # #1201: strip Kalshi untraded-midpoint placeholders from a CORRUPTED ME field.
+    # An illiquid Kalshi independent-binary field (e.g. the 79-way Super Bowl MVP,
+    # market 479) parks every UNTRADED candidate at EXACTLY 0.5 — the bid/ask
+    # midpoint with no trades (gotcha #17/#23). Dozens of 0.5s inflate the field
+    # sum to ~19.7 (1967%), tripping the #1200 overround guard so the WHOLE field
+    # renders RAW and a real 0.265 leader (Drake Maye) shows an absurd 26.5% to win
+    # a single-game MVP. Excluding the placeholders first brings the coherent field
+    # back into the normalizable band so the real outcomes squeeze sensibly.
+    #
+    # Predicate is deliberately narrow so nothing else is touched: >=10 outcomes at
+    # EXACTLY 0.5 AND a raw sum far past any coherent field (>3). A legitimate 2-way
+    # Yes/No coin-flip (2 sides at 0.5) is untouched; a coherent one-winner field
+    # (no run of exact-0.5 placeholders, sum near 1.0) is untouched; a genuine
+    # independent-binary field like the Tour de France GC (varied prices, no 0.5
+    # run) is untouched and still keeps its raw prices via the #1200 guard below.
+    half_count = sum(1 for o in outcomes if o.get(key) == 0.5)
+    if half_count >= 10 and sum((o.get(key) or 0) for o in outcomes) > 3.0:
+        kept = [o for o in outcomes if o.get(key) != 0.5]
+        if kept:
+            outcomes[:] = kept  # drop the untraded-midpoint placeholders in place
+
+    # #7103, and BELOW the #1201 strip on purpose. That strip mutates the
+    # caller's list in place — it is what takes a run of untraded 0.5
+    # placeholders off the page — so returning above it would change WHICH ROWS
+    # ARE SERVED on a withheld-bearing field, not just whether they are scaled.
+    # The only behaviour this gate may change is whether the squeeze fires.
+    if not field_complete:
+        return False  # withheld members — the visible legs are not the field
+    raw_sum = sum((o.get(key) or 0) for o in outcomes)
+    if raw_sum > _FIELD_SUM_MAX:
+        return False  # independent-binary overround — raw YES price is the honest prob
+    from app.routes.politics import _normalize_outcome_probs  # shared #23 util
+
+    # Snapshotted BEFORE the write-back, so "did it move" is a fact about what the
+    # reader is handed rather than a prediction from the thresholds. Values that
+    # survive the rounding unchanged (a 0.0005 longshot under a factor of 1.06
+    # rounds back to 0.0005 at 4dp) correctly count as NOT moved: the printed
+    # number is the raw price and there is nothing for a second column to disagree
+    # with. `any` is the right quantifier — one moved row is one false comparison.
+    before = [o.get(key) for o in outcomes]
+    # #8595: the squeeze decides and divides on the PRICED legs only. A leg at the
+    # venue floor is an upper bound, and fifty-one of them turned a 0.985 leader
+    # into 0.65 (`display_divisor_mass`). Floor legs follow the priced legs' scale
+    # below, so every printed number on the page shares one divisor. Both lists
+    # are chosen BEFORE any write: a priced 0.0105 squeezed to 0.01 is not a floor
+    # leg and must not be scaled twice.
+    mass = display_divisor_mass(o.get(key) for o in outcomes)
+    floor = [o for o in outcomes if is_venue_floor_price(o.get(key))]
+    priced = [o for o in outcomes if not is_venue_floor_price(o.get(key))]
+    pct = [{"p": (o.get(key) or 0) * 100} for o in priced]
+    unscaled = [s["p"] for s in pct]
+    # #7586: two decimals of a percent is the feed card's `round(p / sum, 4)`.
+    # The politics default of one decimal is a SECOND rounding the client then
+    # rounds again — 0.88/1.365 = .64469 served as .645 printed 65 beside the
+    # card's 64 for the same leg.
+    _normalize_outcome_probs(pct, key="p", decimals=2)
+    if [s["p"] for s in pct] == unscaled:
+        return False  # the priced legs already sum inside the threshold
+    for o, scaled in zip(priced, pct):
+        if o.get(key):
+            o[key] = round(scaled["p"] / 100, 4)
+    for o in floor:
+        o[key] = round(round(o[key] / mass * 100, 2) / 100, 4)
+    return any(b != o.get(key) for b, o in zip(before, outcomes))
+
+
+def leader_pick_order(
+    outcomes: list[dict],
+    name_key: str = "name",
+    prob_key: str = "probability",
+    *,
+    is_winner_of: Callable[[dict], bool | None] | None = None,
+) -> list[dict]:
+    """If a generic Field/Other outcome sorts first (holds plurality), demote it
+    below the top NAMED outcome so the answer leads with a real name — the field's
+    share stays visible in the list. In place; returns the list.
+
+    UX-P126/F5: a one-slot demotion is not enough when the field outcome is priced
+    at a DOMINANT ``>= _FIELD_DOMINANT_MIN``. Measured live 2026-08-24 on
+    ``/api/futures/16631690`` ("2027 Pro Football Draft: 1st Overall Pick"): a real
+    leader (Byrum Brown, 47.5%) headlined correctly, and "Other" at 100% sat one slot
+    below it at served position 2 — inside every top-N the card renders. A field
+    outcome at ~100% is an untraded/no-bid artifact, never a real answer, so it goes
+    to the END of the list rather than one rung down.
+
+    ``is_winner_of`` (#6110): a GRADED winner is neither demoted nor stepped over.
+    BOTH clauses have to honour it or the carve-out is half a fix — the second one
+    ("a field row must not headline") would quietly reinstate the first by pushing
+    a settled champion below a rider who lost. On a finished race the field row IS
+    the answer, and "Other · Won" leading the list is the venue's own verdict, not
+    a plurality artifact.
+    """
+    demote_dominant_field(
+        outcomes, name_key=name_key, prob_key=prob_key, is_winner_of=is_winner_of
+    )
+    if outcomes and is_field_outcome(outcomes[0].get(name_key, "")) and not (
+        is_winner_of(outcomes[0]) if is_winner_of else False
+    ):
+        named_idx = next(
+            (i for i, o in enumerate(outcomes)
+             if not is_field_outcome(o.get(name_key, ""))),
+            None,
+        )
+        if named_idx is not None:
+            outcomes.insert(0, outcomes.pop(named_idx))
+    return outcomes
+
+
+def assign_display_ranks(
+    outcomes: list[dict],
+    rank_key: str = "rank",
+    prob_key: str = "probability",
+) -> int:
+    """#2556: number the badges in the order the READER sees the rows. In place;
+    returns how many badges moved (for a test or a probe — no caller serves it).
+
+    ``rank`` is a STORED column (``futures_outcomes.rank``) written by fourteen
+    sites across three ingest modules, and nothing keeps it a permutation of the
+    board in price order:
+
+      - ``_poll_futures_odds`` numbers THIS POLL'S RESPONSE (``enumerate(..., 1)``
+        over ``outcome_odds``), so an outcome missing from one response keeps the
+        number an earlier pass gave it over a different subset;
+      - ``futures_price_refresh`` writes ``current_probability`` and never touches
+        ``rank`` at all, so it moves a price out from under a number that stays;
+      - the stale-zeroing branch sets a vanished leg to 0.0 and deliberately leaves
+        its rank, so a settled-NO rung sits at 0.0 still wearing badge 5.
+
+    The reader meets the result as a numbered list that cannot count: production
+    2026-09-16, ``/api/futures/40533`` served 11 inverted adjacent pairs of 31 and
+    ``/api/futures/113486`` served **badge 1 twice on five rows**.
+
+    ⚠️ THE ORDER THE READER SEES IS NOT THE ARRAY ORDER, AND THAT IS THE WHOLE
+    REASON THIS IS A SORT AND NOT AN ``enumerate``. ``_format_market_detail``
+    serves outcomes in raw ``current_probability`` order and nulls a withheld price
+    IN PLACE without re-sorting (its own ``reader_leader`` comment says so). The
+    client then applies a stable sort on ``probability ?? 0`` descending
+    (``sortFuturesOutcomes``, the page default), so a withheld row sinks to the
+    bottom of the page while sitting mid-array on the wire. Numbering the array
+    would fix the boards with no withheld price and leave the badge disagreeing
+    with the page on exactly the rows #2556's last specimen is about.
+
+    So this MIRRORS the client comparator instead: a stable sort on
+    ``probability or 0``, descending. Stability is load-bearing in both languages
+    and the two agree — Python's ``sorted(reverse=True)`` and JS's stable
+    ``Array.sort`` with a negated comparator both keep the input order among equal
+    keys — so tied rows are numbered in the order the page stacks them, which is
+    what "deterministic tie handling" has to mean here. A tie-break of our own
+    (id, name) would be deterministic and WRONG: it would renumber tied rows in an
+    order the page does not render them in, which is this defect again.
+
+    Not scoped to open markets, because it does not need to be: a settled board
+    draws no badge at all (``OutcomeRow.printsRank = !isResolved``, #6325), and
+    #6325's "do not renumber the settled rows by display position" is an argument
+    about asserting a FINISH order nobody graded. On an open board the display
+    position IS the price order, so numbering it asserts nothing new.
+
+    ``rank_change_24h`` is deliberately untouched. It is a different column with a
+    different writer (``old_rank - new_rank``, per poll), so it is neither repaired
+    nor falsified by this — and blanking an arrow whose row's badge moved would
+    have removed 23 of the 30 arrows live on #2556's six specimen boards on the
+    strength of a coherence the reader cannot see.
+    """
+    moved = 0
+    for position, outcome in enumerate(
+        sorted(outcomes, key=lambda o: o.get(prob_key) or 0, reverse=True), 1
+    ):
+        if outcome.get(rank_key) != position:
+            moved += 1
+        outcome[rank_key] = position
+    return moved
+
+
+def demote_dominant_field(
+    outcomes: list[dict],
+    name_key: str = "name",
+    prob_key: str = "probability",
+    *,
+    is_winner_of: Callable[[dict], bool | None] | None = None,
+) -> list[dict]:
+    """Move every field outcome priced ``>= _FIELD_DOMINANT_MIN`` to the END, in
+    place. Dict-shaped wrapper over :func:`display_rank_order`, including its
+    ``is_winner_of`` carve-out (#6110)."""
+    outcomes[:] = display_rank_order(
+        outcomes,
+        lambda o: o.get(name_key, ""),
+        lambda o: o.get(prob_key),
+        drop_placeholders=False,
+        is_winner_of=is_winner_of,
+    )
+    return outcomes
+
+
+def drop_dominant_field_outcomes(
+    items: Sequence[_T],
+    name_of: Callable[[_T], str | None],
+    prob_of: Callable[[_T], float | None],
+    *,
+    is_winner_of: Callable[[_T], bool | None] | None = None,
+) -> list[_T]:
+    """Remove field outcomes priced ``>= _FIELD_DOMINANT_MIN`` from a list that is
+    about to be SLICED and SCALED into a card.
+
+    UX-P163. :func:`display_rank_order` DEMOTES such a row to the end rather than
+    deleting it, deliberately — "the field's share stays visible" is asserted by
+    ``test_other_at_100_leaves_the_top_n`` and must not change. But demotion only
+    keeps the row out of a top-N slot while the list is LONGER than N, and a card
+    slices ``[:3]`` off a list the placeholder filter has already shortened. On
+    ``/api/feed`` 2026-08-29, market 112903 ("Which party will win the House in
+    2026?") reached this point as exactly three rows — ``Democratic Party 0.855``,
+    ``Republican Party 0.145``, and a demoted ``Other 1.0`` — so "the end" was still
+    inside the card, and this module's own stated rule ("must not occupy a leader or
+    top-N slot") was not achieved by ordering alone.
+
+    Worse than the wasted row: that ``Other`` is a no-bid ask (measured bid
+    ``0.0000`` / ask ``1.0000``, gotcha #17/#19), and its 1.0 was still counted in
+    ``_feed_display_scale``'s divisor. The three surviving rows summed to exactly
+    2.0 — the inclusive top of the normalization band — so EVERY number the card
+    printed was halved, and Discover rendered ``Democratic Party 43%`` against a
+    book price of 85.5% that the market page was showing at the same moment.
+    Removing the row that is "never a real answer" from the card is what makes the
+    divisor honest; the halving is a symptom of counting it, not a separate bug.
+
+    NEVER EMPTIES, for the same reason :func:`display_rank_order` does not: if every
+    item is a dominant field outcome the input is returned unchanged, because an
+    honest-empty decision belongs to the surface and a silent zero-outcome card is a
+    worse artifact than a labelled one.
+
+    🔴 A SETTLED WINNER IS NOT A NO-BID ASK (#6110, measured on production
+    2026-09-15). Every justification above is about a market that is still BEING
+    MADE: "Other 1.0" is an ask nobody is bidding against (gotcha #17/#19), so it
+    is not an answer and it poisons the divisor. Once the venue settles the field,
+    the same row is the RESULT — and on `/futures/58675941` (Vuelta a España 2026)
+    this rule deleted it. The repaired data was correct in the database (31 legs,
+    one winner, ``Other`` at 1.0, ``resolution_source='api_settlement'``) and the
+    payload served **30 outcomes and no winner at all**, so a finished Grand Tour
+    still showed thirty riders who lost and nobody who won.
+
+    Pass ``is_winner_of`` and a row the caller vouches for as GRADED is kept.
+    Optional and defaulting to ``None`` so no existing call site changes
+    behaviour; the sibling :func:`drop_incoherent_near_certain` takes the same
+    argument in the same shape, and for the same reason. What counts as "graded"
+    is deliberately the CALLER's decision — ``is_winner`` is
+    ``boolean NULL DEFAULT false``, so a bare `True` means more on a payload that
+    also carries ``resolution_source`` than on one that does not (#4788).
+
+    CALL SITES NOT YET PASSING IT, so nobody reads this carve-out as class-wide:
+    `routes/futures.py` browse-list (~:908), `routes/events.py` (~:21172) and the
+    two `routes/feed.py` card serializers (~:9447, ~:10910). Whether a settled
+    field champion can reach those surfaces is the open question in the issue, not
+    something this docstring should assert either way.
+    """
+    kept = [
+        i
+        for i in items
+        if not (
+            is_field_outcome(name_of(i))
+            and (prob_of(i) or 0) >= _FIELD_DOMINANT_MIN
+            and not (is_winner_of(i) if is_winner_of else False)
+        )
+    ]
+    return kept if kept else list(items)
+
+
+# ── CUMULATIVE LADDERS (#4610) ──
+#
+# A "cumulative" ladder is a set of outcomes on ONE nested condition: "Above 52",
+# "Above 58", "Above 67" … Each rung's event CONTAINS the next one's, so
+# ``P(Above 67) <= P(Above 58)`` is not a convention, it is arithmetic. A set
+# that breaks it is telling the reader two things that cannot both be true.
+#
+# THE LAW AND ITS GRAMMAR ARE NOT REDEFINED HERE. Both live in
+# :mod:`app.utils.ladder_monotonicity` (CAL-P134/136), which already owns the
+# containment argument, the leg grammar, and the discriminator that keeps a
+# mutually EXCLUSIVE band set ("29,900 to 29,999.99", "Exactly 3.64%") out of
+# it — bands partition rather than nest and may be priced in any order, so a
+# favorite is a real thing on a band set and a category error on a ladder. A
+# second copy of that grammar in a display module is exactly the third-divergent-
+# copy failure this module was created for (#993). What is added here is the two
+# things a DISPLAY caller needs and a census does not: a tolerance, and an answer
+# to "which rung is the wrong one".
+_LADDER_MONOTONE_TOLERANCE = 0.02
+
+# WHY A DISPLAY FILTER REFUSES LESS THAN THE LAW. `monotonicity_violations` is
+# strict: any reversal is a reversal, which is correct for a census counting
+# contradictions. A card is a different question — it drops a bar the reader was
+# going to be shown, and a rung that dips half a cent under its neighbour is
+# bid/ask noise, not something a reader can see is impossible. Measured on
+# production 2026-09-09 across the 12 cumulative ladders served in
+# `GET /api/feed?limit=100`: the reader-visible breaks run 6 to 57 points
+# (Netflix "Above 67" 94% over an 80.5% floor, Hulu "Above 79" 95.5% over 38%),
+# while the smallest strict reversal in the same population is 0.5 of a point
+# ("Qwen market share", 16.0% -> 16.5%). Two points refuses every break a reader
+# could catch and keeps every rounding artifact on the card.
+
+# Below this many priced rungs, nothing is dropped. With two rungs a reversal is
+# real but UNATTRIBUTABLE — either price could be the wrong one — and dropping
+# the arbitrary half of a contradiction is worse than showing both.
+_LADDER_MIN_PRICED_RUNGS = 3
+
+
+def incoherent_ladder_verdict(
+    items: Sequence[_T],
+    name_of: Callable[[_T], str | None],
+    prob_of: Callable[[_T], float | None],
+    question: str | None = None,
+) -> tuple[set[int], int]:
+    """``(positions to drop, how many priced rungs the ladder had)``.
+
+    The second half is the part a caller that filters UPSTREAM cannot recover
+    afterwards, and CERT-2451 is the cost of not returning it: once the drop has
+    happened the survivors are coherent by construction, so nothing downstream
+    can tell a two-rung ladder from the one rung left of a six-rung one. See
+    :func:`ladder_treatment_collapsed`.
+
+    Everything else about the verdict is documented on
+    :func:`incoherent_ladder_indexes`, which is this function's first half.
+    """
+    # The rows handed to the law are throwaway dicts carrying the caller's
+    # POSITION, not its label: a leg is identified by where it sits in `items`,
+    # never by its name, which two rows of one list are free to repeat.
+    # `dates=True` (#7650): a date ladder's rungs nest as hard as a magnitude
+    # ladder's, so a rung priced above a looser one is the same impossible
+    # arithmetic and is not evidence either. MEASURED before wiring, on the 110
+    # futures cards of the deployed feed 2026-09-21 02:37Z: the widening flips 5
+    # fields to ladders and changes the drawn bars on 0 of them, collapsing none
+    # (`artifacts/d352-7650/sibling-census.py`). This is a defensive path
+    # reaching a new shape, not a population being filtered.
+    ladder = cumulative_outcome_ladder(
+        [{"name": name_of(item) or "", "index": index} for index, item in enumerate(items)],
+        dates=True,
+        question=question,
+    )
+    if ladder is None:
+        return set(), 0
+    legs, direction = ladder
+
+    ordered: list[tuple[float, float, int]] = []
+    for value, leg in legs:
+        index = int(leg["index"])  # type: ignore[call-overload]
+        probability = prob_of(items[index])
+        if probability is None:
+            continue
+        ordered.append((value, float(probability), index))
+    ordered.sort(key=lambda rung: rung[0])
+
+    if len(ordered) < _LADDER_MIN_PRICED_RUNGS:
+        return set(), len(ordered)
+
+    # Longest coherent run. `bound` is the run's running EXTREME rather than its
+    # previous element: compared pairwise only, a run could drift by the
+    # tolerance at every step and end up contradicting its own first rung.
+    #
+    # WHY A FRONTIER AND NOT ONE STATE PER ENDPOINT (#4680, filed by CERT-2451
+    # while grading #4610). The tolerance is NOT transitive, so "longer" and
+    # "still joinable" are two different axes and neither implies the other. A
+    # single `(best_length[i], bound[i])` per endpoint has to choose between
+    # them, and choosing length throws away the bound a later rung needed:
+    # priced `.10 / .115 / .13 / .125 / .12`, the one-state form ends rung 1 on
+    # the run `0->1`, whose running min is .10, so rung 2 at .13 does not fit
+    # (.13 > .12) and the answer is a run of three that names rungs 0 AND 1
+    # impossible — though 1-4 are a coherent run of four and only rung 0
+    # contradicts anything. So keep every state that is not dominated on BOTH
+    # axes, and let each later rung pick the one it can actually join.
+    #
+    # Cost: a frontier holds at most one state per distinct length, so this is
+    # O(n^3) in the worst case rather than O(n^2) — stated honestly rather than
+    # rounded down. A ladder's n is its market's outcome count (single digits to
+    # low tens in the served population), which is what makes that affordable;
+    # it is not affordable for an arbitrary n and nothing here should be reused
+    # as if it were.
+    falling = direction == DEC
+
+    def more_permissive(left: float, right: float) -> bool:
+        """Is a run bounded at ``left`` joinable by strictly more rungs?"""
+        # Falling runs admit anything at or under `bound + tolerance`, so the
+        # HIGHER running minimum is the looser one; rising runs invert it.
+        return left > right if falling else left < right
+
+    # Per endpoint, the Pareto frontier of `(length, bound, back-reference)`,
+    # sorted longest-first. The back-reference is `(endpoint, slot)` because a
+    # predecessor endpoint now carries several states and the slot says which.
+    states: list[list[tuple[int, float, tuple[int, int] | None]]] = []
+    for i in range(len(ordered)):
+        probability = ordered[i][1]
+        # The rung standing alone is always available and is bounded by its own
+        # price — the seed the old `best_length = 1` encoded implicitly.
+        candidates: list[tuple[int, float, tuple[int, int] | None]] = [(1, probability, None)]
+        for j in range(i):
+            for slot, (length, bound, _) in enumerate(states[j]):
+                if falling:
+                    fits = probability <= bound + _LADDER_MONOTONE_TOLERANCE
+                    carried = min(bound, probability)
+                else:
+                    fits = probability >= bound - _LADDER_MONOTONE_TOLERANCE
+                    carried = max(bound, probability)
+                if fits:
+                    candidates.append((length + 1, carried, (j, slot)))
+
+        # Longest first, and among equal lengths the most permissive bound
+        # first — the old tie-break, now a SORT rather than a discard, so the
+        # shorter-but-looser states survive beside the longer ones.
+        candidates.sort(key=lambda state: (-state[0], -state[1] if falling else state[1]))
+        frontier: list[tuple[int, float, tuple[int, int] | None]] = []
+        for candidate in candidates:
+            # Everything already kept is at least as long, so a candidate earns
+            # its place only by being strictly looser than all of them. That
+            # single test is what makes the list a frontier and keeps it short.
+            if all(more_permissive(candidate[1], kept[1]) for kept in frontier):
+                frontier.append(candidate)
+        states.append(frontier)
+
+    # Longest overall, EARLIEST endpoint winning ties — the behaviour of the
+    # `max(range(...), key=...)` this replaces, preserved so that ladders the
+    # frontier does not rescue keep naming exactly the rungs they named before.
+    end: tuple[int, int] | None = None
+    longest = 0
+    for i, frontier in enumerate(states):
+        if frontier and frontier[0][0] > longest:
+            longest = frontier[0][0]
+            end = (i, 0)
+
+    coherent: set[int] = set()
+    cursor = end
+    while cursor is not None:
+        endpoint, slot = cursor
+        coherent.add(ordered[endpoint][2])
+        cursor = states[endpoint][slot][2]
+
+    return (
+        {index for _, _, index in ordered if index not in coherent},
+        len(ordered),
+    )
+
+
+def incoherent_ladder_indexes(
+    items: Sequence[_T],
+    name_of: Callable[[_T], str | None],
+    prob_of: Callable[[_T], float | None],
+    question: str | None = None,
+) -> set[int]:
+    """Positions in ``items`` whose price contradicts their own cumulative ladder.
+
+    Returns an EMPTY set unless
+    :func:`app.utils.ladder_monotonicity.cumulative_outcome_ladder` says the
+    outcomes are one nested ladder, so a band set, a mixed set, a two-tail set
+    and a set with no comparator legs all come back untouched.
+
+    Which rungs are named is not "everything that dips": the answer is the
+    complement of the LONGEST run that IS coherent. Take a ladder priced 93.5% /
+    73% / 37% / 2% / 24% / 8.5% / 3.5% up its rungs. A scan that flags every rung
+    sitting above its predecessors' floor blames the last three — three prices
+    that agree with each other and with everything below them — and leaves the
+    one broken rung (the 2%) standing as the ladder's own definition of the
+    truth. Keeping the longest coherent run names the 2%, and on the two
+    production cards this was written for it names "Above 67" (Netflix) and
+    "Above 94.609" (USDINR): the rungs those cards were headlined by.
+    """
+    return incoherent_ladder_verdict(items, name_of, prob_of, question)[0]
+
+
+# How many rows the reader's card needs to show a FIELD rather than an answer.
+# Not a display taste: `FuturesCard.tsx` draws the heatmap only on
+# `heatmapRows.length >= 2` and falls through past the distribution branch to a
+# plain leader card below it, so a one-rung "ladder" is not a smaller ladder —
+# it is a card with its field deleted (the UX-P008 failure).
+#
+# PUBLIC because it is the same number at three sites and they must not drift
+# (CERT-2456): the refusal here, the classifier's decision to serve the refused
+# ladder as `outcome_distribution` instead, and that format's leaf gate in
+# `FuturesCard.tsx`. A refusal that the renderer will not honour hides the field
+# just as completely as the heatmap it refused.
+LADDER_MIN_DRAWN_RUNGS = 2
+
+
+def ladder_treatment_collapsed(
+    items: Sequence[_T],
+    name_of: Callable[[_T], str | None],
+    prob_of: Callable[[_T], float | None],
+    question: str | None = None,
+) -> bool:
+    """True when dropping the incoherent rungs leaves too few to draw a ladder.
+
+    CERT-2451. :func:`drop_incoherent_ladder_outcomes` deliberately never
+    empties, so a serializer that filters and hands the survivors on presents
+    the classifier with a coherent ladder of one rung — indistinguishable from a
+    market that only ever had one. The classifier then re-emits
+    ``threshold_heatmap`` (a group or canonical key is enough), the frontend
+    needs two rows, finds one, and the whole field disappears.
+
+    So the caller that owns the drop asks this question BEFORE it drops, and
+    carries the answer to the classifier. Measured on the grader's specimen —
+    ``Above 10`` .20 / ``Above 20`` .90 / ``Above 30`` .95 — the coherent run is
+    ``Above 10`` alone, and this returns True.
+    """
+    incoherent, priced_rungs = incoherent_ladder_verdict(
+        items, name_of, prob_of, question)
+    if not incoherent:
+        return False
+    return priced_rungs - len(incoherent) < LADDER_MIN_DRAWN_RUNGS
+
+
+def drop_incoherent_ladder_outcomes(
+    items: Sequence[_T],
+    name_of: Callable[[_T], str | None],
+    prob_of: Callable[[_T], float | None],
+    question: str | None = None,
+) -> list[_T]:
+    """Remove the rungs :func:`incoherent_ladder_indexes` names.
+
+    #4610. A price that cannot be true is not evidence: it may not be a card's
+    leader, its mover, its surprise, or a bar the reader is asked to read. On
+    production 2026-09-09 the Discover card "Netflix App Downloads in September"
+    served ``P(Above 67) = 94%`` over ``P(Above 58) = 88%``, and that single rung
+    generated all four of the card's reasons (``major_movement_24h``,
+    ``leader_change``, ``rank_shakeup``, ``major_surprise``), its headline "New
+    favorite: Above 67 (94%)", its caption, and the score that put it on page
+    one at position 20 of 100.
+
+    NEVER EMPTIES, matching :func:`drop_dominant_field_outcomes`: an
+    honest-empty decision belongs to the surface, not to a filter.
+
+    AND NEVER ATTRIBUTES WHAT IT CANNOT ATTRIBUTE (CERT-2451). If removing the
+    incoherent rungs would leave fewer than two, every priced rung contradicts
+    every other one and "which rung is the wrong one" has no answer — the
+    surviving rung is whichever the longest-run tie-break happened to reach.
+    That is the same argument ``_LADDER_MIN_PRICED_RUNGS`` already makes for a
+    two-rung reversal, one step further out, so it gets the same answer: drop
+    NOTHING and let the caller refuse the ladder TREATMENT via
+    :func:`ladder_treatment_collapsed`. The field the reader was going to be
+    shown survives; only the bars, which are where the contradiction is legible,
+    do not. Measured 2026-09-09 on `GET /api/feed?limit=250`: of the 11 served
+    cumulative ladders, 2 lose a rung and **0** collapse — this is a defensive
+    path, not a population.
+    """
+    incoherent, priced_rungs = incoherent_ladder_verdict(
+        items, name_of, prob_of, question)
+    if not incoherent:
+        return list(items)
+    if priced_rungs - len(incoherent) < LADDER_MIN_DRAWN_RUNGS:
+        return list(items)
+    kept = [item for index, item in enumerate(items) if index not in incoherent]
+    return kept if kept else list(items)
+
+
+def display_rank_order(
+    items: Sequence[_T],
+    name_of: Callable[[_T], str | None],
+    prob_of: Callable[[_T], float | None],
+    drop_placeholders: bool = True,
+    *,
+    is_winner_of: Callable[[_T], bool | None] | None = None,
+) -> list[_T]:
+    """Order any outcome-shaped sequence so nothing UNRANKABLE holds a leader or
+    top-N slot: anonymized placeholders are dropped, and a field outcome priced
+    ``>= _FIELD_DOMINANT_MIN`` is pushed to the end.
+
+    Accessor-based rather than key-based so the FEED can call it on ORM rows — the
+    feed builds ``top_outcomes`` off raw ``sorted_outcomes`` and never went through
+    this module, which is exactly the third-divergent-copy failure #993 was about.
+
+    NEVER EMPTIES and never reorders into nothing: if every item is a placeholder,
+    or every item is a dominant field outcome, the input order is returned unchanged.
+    An honest-empty decision belongs to the surface, not to a sort helper — and a
+    silent zero-outcome card is a worse artifact than a labelled one.
+
+    ``is_winner_of`` (#6110, optional, default-off so no existing caller moves):
+    a row the caller vouches for as the venue's GRADED winner is not demoted. The
+    demote-not-delete contract above is about a live artifact — "a field outcome
+    at ~100% is an untraded/no-bid artifact, never a real answer" — and that
+    sentence stops being true the moment the field settles. Demoting the winner of
+    a finished race to the end of a 31-row list puts the only row that answers the
+    question behind the page's fold.
+    """
+    kept = list(items)
+    if drop_placeholders:
+        real = [i for i in kept if not is_placeholder_outcome_name(name_of(i))]
+        if real:
+            kept = real
+
+    dominant = {
+        n
+        for n, i in enumerate(kept)
+        if is_field_outcome(name_of(i))
+        and (prob_of(i) or 0) >= _FIELD_DOMINANT_MIN
+        and not (is_winner_of(i) if is_winner_of else False)
+    }
+    if not dominant or len(dominant) == len(kept):
+        return kept
+    return [i for n, i in enumerate(kept) if n not in dominant] + [
+        kept[n] for n in sorted(dominant)
+    ]

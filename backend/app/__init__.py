@@ -1,0 +1,1 @@
+"""Bain Luck backend application."""

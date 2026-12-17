@@ -1,0 +1,81 @@
+name: "CodeQL"
+
+# Static security analysis (issue #840). Results surface in the repo Security
+# tab — this workflow does NOT gate deploys (that stays the `test` +
+# `frontend-build` checks in ci.yml).
+on:
+  push:
+    branches: ["master"]
+  pull_request:
+    # NO `branches:` filter — deliberately, and it is the same named failure
+    # `ci.yml` carries (queue 366 item 0). `pull_request: branches: [X]` filters
+    # on the PR's BASE, so a stacked PR (base = another feature branch) matches
+    # nothing and the workflow never runs. GitHub then shows the PR with no
+    # CodeQL check at all — indistinguishable, at a glance, from CodeQL having
+    # run and found nothing. A check that could not run must never render as a
+    # check that passed. Queue 364's #1949 was retargeted to `master` purely to
+    # get CI at all; that workaround is what this line retires.
+  schedule:
+    - cron: "23 5 * * 1"  # Mondays 05:23 UTC
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    permissions:
+      security-events: write
+      actions: read
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        language: ["python", "javascript-typescript"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          # PLURAL. `languages:`, not `language:` — #1591.
+          #
+          # This workflow spent at least two days analysing NOTHING. It passed
+          # `language:` (singular), which is not an input this action has, so it
+          # was dropped with only a warning:
+          #
+          #   ##[warning]Unexpected input(s) 'language', valid inputs are
+          #     [... 'languages' ...]
+          #
+          # With no language pinned, init falls back to autodetecting the whole
+          # repository:
+          #
+          #   Autodetected languages: python, javascript, swift, actions
+          #   ##[error]Swift analysis is only supported on macOS runner images.
+          #
+          # `ios/` makes Swift autodetect, Swift needs a macOS runner, and the
+          # abort happens in `init` — BEFORE analysis — so it took python and
+          # javascript-typescript down with it. Both matrix jobs failed
+          # identically because both were doing the same full-repo autodetect;
+          # the matrix was decorative until this line was fixed.
+          #
+          # Nothing caught it because CodeQL is not a required check: eight
+          # consecutive red runs, no merge blocked, no alert. A scanner that is
+          # red continuously and reported to nobody looks exactly like one with
+          # nothing to report — gotcha #53, at the level of the rail.
+          #
+          # Swift stays unanalysed, deliberately (Alex, 2026-08-08): restoring
+          # python + javascript-typescript is the win, and `ios/` would need a
+          # separate macOS-runner job. `actions` is likewise not analysed here;
+          # it would be an added matrix entry, not a change to this input.
+          #
+          # Guarded by frontend/e2e/contract/codeqlLanguages.contract.test.js.
+          languages: ${{ matrix.language }}
+          queries: security-and-quality
+
+      - name: Autobuild
+        uses: github/codeql-action/autobuild@v3
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v3
+        with:
+          category: "/language:${{ matrix.language }}"
