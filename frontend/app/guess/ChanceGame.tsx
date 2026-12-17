@@ -4060,7 +4060,9 @@ export default function ChanceGame({
           typeof res?.total_count === "number" &&
           res.total_count > 0 &&
           Array.isArray(res.entries) &&
-          res.entries.length === 0;
+          res.entries.length === 0 &&
+          !res.pure_luck &&
+          !res.me;
         if (
           !res ||
           typeof res.total_count !== "number" ||
