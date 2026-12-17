@@ -42,6 +42,7 @@ struct DailyGameView12619: View {
     @ScaledMetric(relativeTo: .subheadline) private var revealRowMarkSize: CGFloat = 18
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+    @Environment(\.firstRunChecklistStore364A) private var checklistStore364A
     @State private var reminderSchedulingFailed: Bool
     @State private var isReminderBusy = false
     @State private var isSignInBusy = false
@@ -4642,6 +4643,7 @@ struct DailyGameView12619: View {
 private struct FirstReturnReceipt15395: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+    @Environment(\.firstRunChecklistStore364A) private var checklistStore364A
     let day: String
     @State private var line: String?
 
@@ -4677,6 +4679,7 @@ struct DailyGameTabHost12619: View {
     @EnvironmentObject private var navCoordinator: NavigationCoordinator
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+    @Environment(\.firstRunChecklistStore364A) private var checklistStore364A
     @State private var notificationAuthStatus15236: UNAuthorizationStatus
 
     @MainActor
@@ -4799,6 +4802,9 @@ struct DailyGameTabHost12619: View {
             }
         }
         .onChange(of: vm.isPlayedToday) { _, played in
+            if played {
+                checklistStore364A.syncPlayedTodayState(isPlayedToday: true)
+            }
             Task { await syncBadgeState(playedToday: played) }
         }
         .sheet(item: $navCoordinator.linkedEarlierBoard) { board in
