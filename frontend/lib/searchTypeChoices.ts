@@ -1,3 +1,4 @@
+import { buildTeamPageUrl } from "@/lib/teamUrls";
 import type {
   Event,
   FuturesFamily,
@@ -49,13 +50,19 @@ const KIND_ORDER: readonly SearchResultKind[] = [
 
 /**
  * Normalize a result title or query for exact-title equality (#15847 / 840: D).
+ * Preserves Unicode letters/digits so non-Latin suffixes stay distinct.
  */
 export function normalizeSearchTitle(value: string): string {
   return value
     .toLowerCase()
     .replace(/['’`]/g, "")
-    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim();
+}
+
+/** Match `SearchTeamCard`'s render guard so null/unmapped `sport_key` rows never form a phantom `Teams` pill or count. */
+export function hasSearchTeamPage(team: Pick<SearchTeam, "name" | "sport_key">): boolean {
+  return Boolean(buildTeamPageUrl(team.name, team.sport_key));
 }
 
 function eventCandidateTitles(event: Event): string[] {
@@ -92,6 +99,7 @@ export function classifySearchTypeChoices(input: {
   eventConcepts?: readonly SearchEventConcept[];
   collections?: readonly { slug: string; title?: string | null; name?: string | null }[];
 }): SearchTypeChoicesDecision {
+  const linkedTeams = input.teams.filter((team) => hasSearchTeamPage(team));
   const families = input.families ?? [];
   const eventConcepts = input.eventConcepts ?? [];
   const collections = input.collections ?? [];
@@ -112,7 +120,7 @@ export function classifySearchTypeChoices(input: {
   const counts: Record<SearchResultKind, number> = {
     collection: collections.length,
     event_concept: eventConcepts.length,
-    team: input.teams.length,
+    team: linkedTeams.length,
     event:
       input.events.length > 0
         ? Math.max(input.events.length, input.eventsTotalCount ?? 0)
@@ -151,7 +159,7 @@ export function classifySearchTypeChoices(input: {
         exactHits.push({ kind: "event_concept", title: ec.name });
       }
     }
-    for (const team of input.teams) {
+    for (const team of linkedTeams) {
       if (normalizeSearchTitle(team.name) === normQuery) {
         exactHits.push({ kind: "team", title: team.name });
       }

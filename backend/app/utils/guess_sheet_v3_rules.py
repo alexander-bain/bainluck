@@ -1211,7 +1211,7 @@ def _check_r18_final_value(ctx: SheetV3Context) -> list[str]:
     ):
         return ["R18:final_value_partial"]
     if not has_final_close_override and re.search(
-        r"\b(?:projects?|projected|forecast\w*|estimat\w*|maker\s+predicts?|predict\w*\s+roughly|estimate\s+substituted|"
+        r"\b(?:projects?|projected|forecast(?:s|ed|ing)?|estimat\w*|maker\s+predicts?|predict\w*\s+roughly|estimate\s+substituted|"
         r"(?:uses?|relies?\s+on|based\s+on|settles?\s+(?:on|from|using))\s+(?:a|an|the)\s+"
         r"(?:forecast|projection|estimate|projected\s+\w+|estimated\s+\w+))\b",
         ev,

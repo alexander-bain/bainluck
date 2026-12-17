@@ -3,7 +3,7 @@ import path from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import SearchTypeChoices from "@/components/SearchTypeChoices";
-import { classifySearchTypeChoices } from "@/lib/searchTypeChoices";
+import { classifySearchTypeChoices, normalizeSearchTitle } from "@/lib/searchTypeChoices";
 import type { Event, FuturesMarket, SearchEventConcept, SearchTeam } from "@/lib/types";
 
 const SEARCH_PAGE_CODE = readFileSync(
@@ -242,6 +242,44 @@ describe("840: D search labeled choices by type", () => {
     expect(SEARCH_PAGE_CODE).toContain("useEffect(() => {\n    setSelectedResultType(null);\n  }, [query, sportFilter, currentPage]);");
     expect(SEARCH_PAGE_CODE).toContain("typeChoices.groups.some((group) => group.kind === selectedResultType)");
     expect(SEARCH_PAGE_CODE).toContain("selectedType={activeTypeFilter}");
+  });
+
+  it("ignores teams with a null sport_key so phantom Teams pills never hide working results", () => {
+    const nullSportTeam = { ...makeTeam(10, "Tavora Ghost"), sport_key: null as unknown as string };
+    const onlyGhostAndGame = classifySearchTypeChoices({
+      query: "Tavora",
+      teams: [nullSportTeam],
+      events: [makeEvent(1, "Tavora Athletic", "Harbor Rovers")],
+      eventsTotalCount: 1,
+      futures: [],
+    });
+    expect(onlyGhostAndGame.mode).toBe("single-type");
+    expect(onlyGhostAndGame.groups.map((g) => g.kind)).toEqual(["event"]);
+
+    const mixedWithValidTeam = classifySearchTypeChoices({
+      query: "Tavora",
+      teams: [nullSportTeam, makeTeam(11, "Tavora Real")],
+      events: [makeEvent(1, "Tavora Athletic", "Harbor Rovers")],
+      eventsTotalCount: 1,
+      futures: [],
+    });
+    expect(mixedWithValidTeam.mode).toBe("labeled-choices");
+    expect(mixedWithValidTeam.groups.find((g) => g.kind === "team")?.count).toBe(1);
+    expect(SEARCH_PAGE_CODE).toContain("hasSearchTeamPage(team)");
+  });
+
+  it("keeps distinct non-Latin suffixes from collapsing into the same normalized title", () => {
+    expect(normalizeSearchTitle("Tavora 世界")).not.toBe(normalizeSearchTitle("Tavora 東京"));
+    expect(normalizeSearchTitle("Tavora α")).not.toBe(normalizeSearchTitle("Tavora"));
+
+    const decision = classifySearchTypeChoices({
+      query: "Tavora",
+      teams: [makeTeam(1, "Tavora α")],
+      events: [],
+      futures: [makeFuture(20, "Tavora β")],
+    });
+    expect(decision.mode).toBe("labeled-choices");
+    expect(decision.uniqueExactHit).toBeNull();
   });
 
   it("wires classifySearchTypeChoices and SearchTypeChoices cleanly in app/search/page.tsx", () => {

@@ -1,9 +1,10 @@
-"""Owner fun sets (832). Only catalog identities and attribution live on disk."""
+"""Owner fun sets (832). Round two contains only mixed catalog identities."""
 
 from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -22,8 +23,10 @@ from app.utils.unified_labeling import (
 
 FUN_SINGLES = "label-fun-or-not-v1"
 FUN_PAIRS = "label-fun-pairs-v1"
-FUN_BATCHES = (FUN_SINGLES, FUN_PAIRS)
+FUN_ROUND_TWO = "label-fun-or-not-v2"
+FUN_BATCHES = (FUN_SINGLES, FUN_PAIRS, FUN_ROUND_TWO)
 MANIFEST = Path(__file__).resolve().parents[2] / "data/labeling/fun_markets_832.json"
+ROUND_TWO_MANIFEST = MANIFEST.with_name("fun_markets_round_2.json")
 Market = tuple[str, str]
 
 
@@ -62,7 +65,11 @@ def fun_manifest() -> tuple[dict[Market, set[str]], dict[tuple[Market, Market], 
 
 def _spec(batch_id: str, items: list[dict[str, Any]]) -> dict[str, Any]:
     pair = batch_id == FUN_PAIRS
-    title = "Fun pairings" if pair else "Fun or not"
+    title = {
+        FUN_PAIRS: "Fun pairings",
+        FUN_SINGLES: "Fun or not",
+        FUN_ROUND_TWO: "Fun or not · round 2",
+    }[batch_id]
     return {
         "batch_id": batch_id,
         "surface": SURFACE_LABEL_TRIAGE,
@@ -92,9 +99,13 @@ def _spec(batch_id: str, items: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 async def load_fun_specs(db: AsyncSession) -> dict[str, dict[str, Any]]:
-    """One indexed lookup for both lists. Omit missing titles, never half a pair."""
+    """One indexed lookup for all sets. Omit missing titles, never half a pair."""
     singles, pairs = fun_manifest()
-    ids = set(singles).union(*pairs)
+    round_two = {
+        (venue, key) for venue, key in json.loads(ROUND_TWO_MANIFEST.read_text())
+    }
+    round_two.difference_update(singles)
+    ids = round_two.union(singles, *pairs)
     result = await db.execute(
         select(
             FuturesMarket.source, FuturesMarket.external_id, FuturesMarket.name
@@ -107,22 +118,25 @@ async def load_fun_specs(db: AsyncSession) -> dict[str, dict[str, Any]]:
         for venue, external_id, name in result.all()
         if not is_placeholder_card_text(name)
     }
-    single_items = []
-    for market in singles:
-        if market not in titles:
-            continue
-        item = _triage_card(
-            item_key=fun_item_key(market),
-            title=titles[market],
-            headline=None,
-            category="",
-            date_line="",
-            layout="bare",
-            preview_rows=[],
-            what_to_check=[],
-        )
-        item["prompt"] = "Would this be fun to play?"
-        single_items.append(item)
+
+    def single_items(markets: Iterable[Market]) -> list[dict[str, Any]]:
+        items = []
+        for market in markets:
+            if market not in titles:
+                continue
+            item = _triage_card(
+                item_key=fun_item_key(market),
+                title=titles[market],
+                headline=None,
+                category="",
+                date_line="",
+                layout="bare",
+                preview_rows=[],
+                what_to_check=[],
+            )
+            item["prompt"] = "Would this be fun to play?"
+            items.append(item)
+        return items
 
     def side(label: str, market: Market) -> dict[str, Any]:
         return _reader_card_side(
@@ -149,6 +163,7 @@ async def load_fun_specs(db: AsyncSession) -> dict[str, dict[str, Any]]:
         item["card"]["layout"] = "fun_pair"
         pair_items.append(item)
     return {
-        FUN_SINGLES: _spec(FUN_SINGLES, single_items),
+        FUN_SINGLES: _spec(FUN_SINGLES, single_items(singles)),
         FUN_PAIRS: _spec(FUN_PAIRS, pair_items),
+        FUN_ROUND_TWO: _spec(FUN_ROUND_TWO, single_items(round_two)),
     }
