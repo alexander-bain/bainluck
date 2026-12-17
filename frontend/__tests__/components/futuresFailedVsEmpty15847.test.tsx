@@ -277,4 +277,125 @@ describe("Market page (/futures/[id]) — failed vs truly empty states", () => {
 
     await act(async () => root.unmount());
   });
+
+  it("history 404 and 410 distinguish missing/removed history with role=status and no retry", async () => {
+    mockMarket.mockResolvedValue(MARKET);
+    mockHistory.mockRejectedValueOnce(Object.assign(new Error("Not found"), { status: 404 }));
+
+    const host404 = document.createElement("div");
+    const root404: Root = createRoot(host404);
+    await act(async () => {
+      root404.render(
+        <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0, shouldRetryOnError: false }}>
+          <FuturesDetailPage params={{ id: "9911" }} />
+        </SWRConfig>,
+      );
+    });
+    await until(
+      () => findAll(host404 as unknown as FakeEl, (el) => el["data-testid"] === "futures-history-error").length > 0,
+      "history 404 error",
+    );
+    const err404 = findAll(host404 as unknown as FakeEl, (el) => el["data-testid"] === "futures-history-error")[0];
+    expect(findAll(err404, (el) => el["role"] === "status").length).toBeGreaterThanOrEqual(1);
+    expect(err404.textContent).toContain("Probability history not found");
+    expect(findAll(err404, (el) => el.tagName === "BUTTON" && (el.textContent ?? "").includes("Try again"))).toHaveLength(0);
+    await act(async () => root404.unmount());
+
+    mockHistory.mockRejectedValueOnce(Object.assign(new Error("Gone"), { status: 410 }));
+    const host410 = document.createElement("div");
+    const root410: Root = createRoot(host410);
+    await act(async () => {
+      root410.render(
+        <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0, shouldRetryOnError: false }}>
+          <FuturesDetailPage params={{ id: "9911" }} />
+        </SWRConfig>,
+      );
+    });
+    await until(
+      () => findAll(host410 as unknown as FakeEl, (el) => el["data-testid"] === "futures-history-error").length > 0,
+      "history 410 error",
+    );
+    const err410 = findAll(host410 as unknown as FakeEl, (el) => el["data-testid"] === "futures-history-error")[0];
+    expect(findAll(err410, (el) => el["role"] === "status").length).toBeGreaterThanOrEqual(1);
+    expect(err410.textContent).toContain("This probability history is no longer listed");
+    expect(findAll(err410, (el) => el.tagName === "BUTTON" && (el.textContent ?? "").includes("Try again"))).toHaveLength(0);
+    await act(async () => root410.unmount());
+  });
+
+  it("populated chart keeps plotted lines when a refresh returns HTTP 200 null or [null] outcome, and Retry recovers", async () => {
+    const validHistory = {
+      market_id: 9911,
+      market_name: "Harbor Cup Winner",
+      hours: 168,
+      actual_hours: 168,
+      sparse: false,
+      total_data_points: 2,
+      outcomes: [
+        { outcome_id: 1, name: "Maya United", history: [{ timestamp: "2025-11-15T00:00:00+00:00", probability: 0.54 }] },
+        { outcome_id: 2, name: "Devon Athletic", history: [{ timestamp: "2025-11-15T00:00:00+00:00", probability: 0.31 }] },
+      ],
+    };
+    const badOutcomeHistory = {
+      ...validHistory,
+      outcomes: [validHistory.outcomes[0], null],
+    };
+    mockMarket.mockResolvedValue(MARKET);
+    mockHistory
+      .mockResolvedValueOnce(validHistory)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(badOutcomeHistory)
+      .mockResolvedValueOnce(validHistory);
+
+    const host = document.createElement("div");
+    const root: Root = createRoot(host);
+    await act(async () => {
+      root.render(
+        <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0, shouldRetryOnError: false }}>
+          <FuturesDetailPage params={{ id: "9911" }} />
+        </SWRConfig>,
+      );
+    });
+    await until(
+      () => findAll(host as unknown as FakeEl, (el) => el["data-testid"] === "futures-chart").length > 0,
+      "initial populated futures chart",
+    );
+    const h = host as unknown as FakeEl;
+    expect(findAll(h, (el) => el["data-testid"] === "futures-chart")[0].textContent).toBe("Maya United,Devon Athletic");
+
+    // Trigger a refresh via range chip tap -> returns HTTP 200 null
+    const nextRangeBtn = findAll(
+      h,
+      (el) => el.tagName === "BUTTON" && el["aria-pressed"] === "false" && /^(1D|1W|1M|All)$/.test((el.textContent ?? "").trim()),
+    )[0];
+    expect(nextRangeBtn).toBeDefined();
+    await clickButton(nextRangeBtn);
+    await until(() => mockHistory.mock.calls.length >= 2, "refresh call returning null");
+    await until(
+      () => findAll(h, (el) => el.tagName === "BUTTON" && (el.textContent ?? "").includes("Try again")).length > 0,
+      "retry control after null refresh",
+    );
+    expect(findAll(h, (el) => el["data-testid"] === "futures-chart")[0].textContent).toBe("Maya United,Devon Athletic");
+
+    // Retry -> returns HTTP 200 with [valid, null] outcome -> chart STILL stays
+    const retry1 = findAll(h, (el) => el.tagName === "BUTTON" && (el.textContent ?? "").includes("Try again"))[0];
+    await clickButton(retry1);
+    await until(() => mockHistory.mock.calls.length >= 3, "retry call returning null outcome");
+    await until(
+      () => findAll(h, (el) => el.tagName === "BUTTON" && (el.textContent ?? "").includes("Try again")).length > 0,
+      "retry control after null outcome refresh",
+    );
+    expect(findAll(h, (el) => el["data-testid"] === "futures-chart")[0].textContent).toBe("Maya United,Devon Athletic");
+
+    // Final retry -> valid reply clears error & preserves chart
+    const retry2 = findAll(h, (el) => el.tagName === "BUTTON" && (el.textContent ?? "").includes("Try again"))[0];
+    await clickButton(retry2);
+    await until(() => mockHistory.mock.calls.length >= 4, "recovery call");
+    await until(
+      () => findAll(h, (el) => el.tagName === "BUTTON" && (el.textContent ?? "").includes("Try again")).length === 0,
+      "retry button clears on recovery",
+    );
+    expect(findAll(h, (el) => el["data-testid"] === "futures-chart")[0].textContent).toBe("Maya United,Devon Athletic");
+
+    await act(async () => root.unmount());
+  });
 });

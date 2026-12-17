@@ -207,32 +207,75 @@ describe("Game page (/events/[id]) — failed vs truly empty states", () => {
     await act(async () => root.unmount());
   });
 
-  it("null history reply and history array containing a null reading both show retryable history error (#16103 Checker follow-up)", async () => {
-    mockEvent.mockResolvedValue(EVENT);
-    for (const badHistory of [
-      null,
-      { history: [null], win_prob_history: [], espn_history: [], bookmaker_history: {} },
+  it("null history reply and history array containing a null reading on finished or scheduled game both show retryable history error without crashing", async () => {
+    for (const fixtureEvent of [
+      EVENT,
+      {
+        ...EVENT,
+        status: "completed",
+        home_score: 102,
+        away_score: 98,
+        commence_time: "2025-11-15T00:00:00+00:00",
+      },
     ]) {
-      mockHistory.mockResolvedValueOnce(badHistory);
+      mockEvent.mockResolvedValue(fixtureEvent);
+      for (const badHistory of [
+        null,
+        { history: [null], win_prob_history: [], espn_history: [], bookmaker_history: {} },
+      ]) {
+        mockHistory.mockResolvedValueOnce(badHistory);
 
-      const host = document.createElement("div");
-      const root: Root = createRoot(host);
-      await act(async () => {
-        root.render(
-          <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0, shouldRetryOnError: false }}>
-            <EventDetailPage params={{ id: "90421" }} />
-          </SWRConfig>,
+        const host = document.createElement("div");
+        const root: Root = createRoot(host);
+        await act(async () => {
+          root.render(
+            <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0, shouldRetryOnError: false }}>
+              <EventDetailPage params={{ id: "90421" }} />
+            </SWRConfig>,
+          );
+        });
+        await until(
+          () => findAll(host as unknown as FakeEl, (el) => el["data-testid"] === "event-history-error").length > 0,
+          "malformed history error",
         );
-      });
-      await until(
-        () => findAll(host as unknown as FakeEl, (el) => el["data-testid"] === "event-history-error").length > 0,
-        "malformed history error",
-      );
 
-      const h = host as unknown as FakeEl;
-      expect(h.textContent).toContain("Unable to load history");
-      expect(h.textContent).not.toContain("No history data available");
-      await act(async () => root.unmount());
+        const h = host as unknown as FakeEl;
+        expect(findAll(h, (el) => el["data-testid"] === "event-history-error")).toHaveLength(1);
+        expect(h.textContent).toContain("Win Probability");
+        expect(h.textContent).toContain("Unable to load history");
+        expect(h.textContent).not.toContain("No history data available");
+        await act(async () => root.unmount());
+      }
     }
+  });
+
+  it.each([
+    [404, "History not found"],
+    [410, "This history is no longer listed"],
+  ])("history HTTP %i shows %s with role=status and no Retry button", async (status, expectedTitle) => {
+    mockEvent.mockResolvedValue(EVENT);
+    mockHistory.mockRejectedValueOnce(Object.assign(new Error(`Missing (${status})`), { status }));
+
+    const host = document.createElement("div");
+    const root: Root = createRoot(host);
+    await act(async () => {
+      root.render(
+        <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0, shouldRetryOnError: false }}>
+          <EventDetailPage params={{ id: "90421" }} />
+        </SWRConfig>,
+      );
+    });
+    await until(
+      () => findAll(host as unknown as FakeEl, (el) => el["data-testid"] === "event-history-error").length > 0,
+      `history ${status} state`,
+    );
+
+    const h = host as unknown as FakeEl;
+    const errBox = findAll(h, (el) => el["data-testid"] === "event-history-error")[0];
+    expect(errBox?.role).toBe("status");
+    expect(h.textContent).toContain(expectedTitle);
+    expect(h.textContent).not.toContain("Unable to load history");
+    expect(findAll(errBox, (el) => el.tagName === "BUTTON" && (el.textContent ?? "").includes("Retry"))).toHaveLength(0);
+    await act(async () => root.unmount());
   });
 });
