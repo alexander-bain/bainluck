@@ -1093,10 +1093,19 @@ def _check_r15_body(ctx: SheetV3Context) -> list[str]:
     return []
 
 
-_CONTESTANT_SHOW_FORMAT_RE = re.compile(
-    r"\b(?:reality|talent|baking|bake[-\s]?off|cooking|masterchef|singing|dancing|idol|voice|"
-    r"contestant|pageant|show|contest|finale|judges?|eliminat(?:ed|ion)|voted\s+off|episodes?|auditions?)\b|"
-    r"(?<!world\s)(?<!championship\s)(?<!division\s)(?<!league\s)(?<!playoff\s)(?<!cup\s)(?<!test\s)(?<!ashes\s)\bseries\b",
+_SPORTS_PLACING_CONTEXT_RE = re.compile(
+    r"\b(?:league|cup|division|tournament|championship|match(?:es)?|team|club|standings|"
+    r"finals?|playoffs?|postseason|regular\s+season|pennant|seeded|seedings?|"
+    r"world\s+series|super\s+bowl|stanley\s+cup|premier\s+league|champions\s+league|"
+    r"la\s+liga|serie\s+a|bundesliga|ligue\s+1|nfl|nba|nhl|mlb|mls|wnba|ncaa|fifa|uefa|pga|atp|wta|f1|formula\s+1)\b",
+    re.I,
+)
+_CAPITALIZED_SPORTS_OPEN_RE = re.compile(r"\b[A-Z][A-Za-z'’.-]+\s+Open\b")
+
+
+_EXPLICIT_CONTESTANT_SHOW_RE = re.compile(
+    r"\b(?:reality\s+show|talent\s+show|baking\s+show|bake[-\s]?off|cooking\s+show|"
+    r"singing\s+(?:show|contest)|song\s+contest|masterchef|contestant|pageant)\b",
     re.I,
 )
 
@@ -1104,12 +1113,17 @@ _CONTESTANT_SHOW_FORMAT_RE = re.compile(
 def _check_r16_placing(ctx: SheetV3Context) -> list[str]:
     if _CONTESTANT_PLACING_RE.search(ctx.claim) and not _NON_CONTESTANT_HONOUR_RE.search(ctx.claim):
         return ["R16:contestant_placing"]
+    combined = f"{ctx.claim} {ctx.evidence}"
     if (
         _CONTESTANT_PLACING_RE.search(ctx.evidence)
-        and not _NON_CONTESTANT_HONOUR_RE.search(f"{ctx.claim} {ctx.evidence}")
-        and _CONTESTANT_SHOW_FORMAT_RE.search(f"{ctx.claim} {ctx.evidence}")
+        and not _NON_CONTESTANT_HONOUR_RE.search(combined)
     ):
-        return ["R16:contestant_placing"]
+        has_sport_context = bool(
+            _SPORTS_PLACING_CONTEXT_RE.search(combined)
+            or _CAPITALIZED_SPORTS_OPEN_RE.search(combined)
+        )
+        if not has_sport_context or _EXPLICIT_CONTESTANT_SHOW_RE.search(combined):
+            return ["R16:contestant_placing"]
     return []
 
 
