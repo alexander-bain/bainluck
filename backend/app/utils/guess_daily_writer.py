@@ -903,6 +903,7 @@ def _context_names_partial_options(
 
     option_phrases: list[list[str]] = []
     option_tokens: list[set[str]] = []
+    option_label_only_tokens: list[set[str]] = []
     option_upper_tokens: list[set[str]] = []
     option_bonus_phrases: list[list[str]] = []
     top_mid = template.get("market_id")
@@ -916,6 +917,7 @@ def _context_names_partial_options(
             if not raw or raw.casefold() in _YES_NO_OUTCOMES:
                 continue
             _collect_opt_phrases_and_tokens(raw, phrases, toks, upper_toks, from_market_text=False)
+        label_only = set(toks)
         if market_details is not None:
             omid = opt.get("market_id")
             if omid is not None and (top_mid is None or int(omid) != int(top_mid)):
@@ -934,6 +936,7 @@ def _context_names_partial_options(
                             bonus.append(aw_m.group(1).casefold())
         option_phrases.append(phrases)
         option_tokens.append(_fold_option_tokens(toks))
+        option_label_only_tokens.append(label_only)
         option_upper_tokens.append(upper_toks)
         option_bonus_phrases.append(bonus)
 
@@ -961,9 +964,18 @@ def _context_names_partial_options(
         unique_bonus = [bp for bp in set(option_bonus_phrases[idx]) if bonus_counts.get(bp, 0) == 1]
         unique_tokens = [t for t in option_tokens[idx] if token_counts.get(t, 0) == 1]
         unique_upper = [u for u in option_upper_tokens[idx] if upper_counts.get(u, 0) == 1]
+        compound_label_tokens = [
+            t for t in option_label_only_tokens[idx]
+            if len(t) >= 6 and token_counts.get(t, 0) == 1 and t not in common_short_words
+        ]
         hit = (
             any(re.search(rf"\b{re.escape(p)}\b", low_line) for p in unique_phrases + unique_bonus)
             or any(t in line_tokens for t in unique_tokens)
+            or any(
+                len(lt) > len(ct) and (lt.endswith(ct) or lt.startswith(ct))
+                for ct in compound_label_tokens
+                for lt in line_tokens
+            )
             or any(u in line_upper_tokens for u in unique_upper)
         )
         if hit:
