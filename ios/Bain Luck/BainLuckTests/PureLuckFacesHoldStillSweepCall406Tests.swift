@@ -628,6 +628,7 @@ final class PureLuckFacesHoldStillSweepCall406Tests: XCTestCase {
             let label: String
             let width: CGFloat
             let size: DynamicTypeSize
+            let staggerPublicFirst: Bool
             let expectedHeadline: String
             let entries: [DailyGameGroupBoardEntry12619]
         }
@@ -636,6 +637,7 @@ final class PureLuckFacesHoldStillSweepCall406Tests: XCTestCase {
                 label: "320 AX4 solo-to-group",
                 width: 320,
                 size: .accessibility4,
+                staggerPublicFirst: false,
                 expectedHeadline: "You won your group.",
                 entries: [
                     DailyGameGroupBoardEntry12619(entryId: 101, nickname: "Maya", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 30),
@@ -646,6 +648,7 @@ final class PureLuckFacesHoldStillSweepCall406Tests: XCTestCase {
                 label: "320 AX4 long winner name",
                 width: 320,
                 size: .accessibility4,
+                staggerPublicFirst: false,
                 expectedHeadline: "Alexandria Montgomery won your group.",
                 entries: [
                     DailyGameGroupBoardEntry12619(entryId: 101, nickname: "Maya", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 30),
@@ -656,6 +659,7 @@ final class PureLuckFacesHoldStillSweepCall406Tests: XCTestCase {
                 label: "320 AX4 three-way tie",
                 width: 320,
                 size: .accessibility4,
+                staggerPublicFirst: false,
                 expectedHeadline: "Devon, You and Quinn tied for first in your group.",
                 entries: [
                     DailyGameGroupBoardEntry12619(entryId: 101, nickname: "Maya", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 30),
@@ -667,6 +671,7 @@ final class PureLuckFacesHoldStillSweepCall406Tests: XCTestCase {
                 label: "390 AX4 tie with long name",
                 width: 390,
                 size: .accessibility4,
+                staggerPublicFirst: false,
                 expectedHeadline: "Alexandria Montgomery and You tied for first in your group.",
                 entries: [
                     DailyGameGroupBoardEntry12619(entryId: 101, nickname: "Maya", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 30),
@@ -675,9 +680,57 @@ final class PureLuckFacesHoldStillSweepCall406Tests: XCTestCase {
                 ]
             ),
             Scenario(
+                label: "320 AX5 long winner",
+                width: 320,
+                size: .accessibility5,
+                staggerPublicFirst: false,
+                expectedHeadline: "Alexandria Montgomery won your group.",
+                entries: [
+                    DailyGameGroupBoardEntry12619(entryId: 101, nickname: "Maya", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 30),
+                    DailyGameGroupBoardEntry12619(entryId: 102, nickname: "Alexandria Montgomery", points: 215, stepPoints: [55, 70, 90], stepLabels: ["55", "70", "90"], totalTimeSeconds: 25),
+                ]
+            ),
+            Scenario(
+                label: "320 AX5 three-way tie",
+                width: 320,
+                size: .accessibility5,
+                staggerPublicFirst: false,
+                expectedHeadline: "Devon, You and Quinn tied for first in your group.",
+                entries: [
+                    DailyGameGroupBoardEntry12619(entryId: 101, nickname: "Maya", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 30),
+                    DailyGameGroupBoardEntry12619(entryId: 102, nickname: "Devon", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 28),
+                    DailyGameGroupBoardEntry12619(entryId: 103, nickname: "Quinn", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 35),
+                ]
+            ),
+            Scenario(
+                label: "390 AX5 tie with long name",
+                width: 390,
+                size: .accessibility5,
+                staggerPublicFirst: false,
+                expectedHeadline: "Alexandria Montgomery and You tied for first in your group.",
+                entries: [
+                    DailyGameGroupBoardEntry12619(entryId: 101, nickname: "Maya", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 30),
+                    DailyGameGroupBoardEntry12619(entryId: 102, nickname: "Alexandria Montgomery", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 25),
+                    DailyGameGroupBoardEntry12619(entryId: 103, nickname: "Devon", points: 150, stepPoints: [30, 50, 70], stepLabels: ["30", "50", "70"], totalTimeSeconds: 35),
+                ]
+            ),
+            Scenario(
+                label: "390 AX5 public reply first then tie",
+                width: 390,
+                size: .accessibility5,
+                staggerPublicFirst: true,
+                expectedHeadline: "Devon, You and Quinn tied for first in your group.",
+                entries: [
+                    DailyGameGroupBoardEntry12619(entryId: 101, nickname: "Maya", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 30),
+                    DailyGameGroupBoardEntry12619(entryId: 102, nickname: "Devon", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 28),
+                    DailyGameGroupBoardEntry12619(entryId: 103, nickname: "Quinn", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 35),
+                ]
+            ),
+            Scenario(
                 label: "390 AX5 4-way tie long names",
                 width: 390,
                 size: .accessibility5,
+                staggerPublicFirst: false,
                 expectedHeadline: "Alexandria Montgomery, Bartholomew, You and Quinn tied for first in your group.",
                 entries: [
                     DailyGameGroupBoardEntry12619(entryId: 101, nickname: "Maya", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 30),
@@ -690,6 +743,7 @@ final class PureLuckFacesHoldStillSweepCall406Tests: XCTestCase {
                 label: "390 large three-way tie",
                 width: 390,
                 size: .large,
+                staggerPublicFirst: false,
                 expectedHeadline: "Devon, You and Quinn tied for first in your group.",
                 entries: [
                     DailyGameGroupBoardEntry12619(entryId: 101, nickname: "Maya", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 30),
@@ -707,9 +761,10 @@ final class PureLuckFacesHoldStillSweepCall406Tests: XCTestCase {
             store.saveKeptGroupCode("crew16104")
             store.recordSubmitted(groupCode: "crew16104", dayPT: edition.day, nickname: "Maya", entryId: 101)
             let tracker = DailyGameReturnPing12619(defaults: d, deliveryAllowed: { false })
-            let gate = Gate()
+            let groupGate = Gate()
+            let publicGate = Gate()
             let groupVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in
-                await gate.wait()
+                await groupGate.wait()
                 return DailyGameGroupBoardResponse12619(
                     day: edition.day,
                     editionCode: edition.editionCode,
@@ -718,7 +773,7 @@ final class PureLuckFacesHoldStillSweepCall406Tests: XCTestCase {
                 )
             })
             let pubVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in
-                await gate.wait()
+                await publicGate.wait()
                 return DailyGamePublicBoardResponse12619(
                     day: edition.day,
                     editionCode: edition.editionCode,
@@ -765,7 +820,29 @@ final class PureLuckFacesHoldStillSweepCall406Tests: XCTestCase {
             defer { host.tearDown() }
             await host.layout()
             let b = captureRects(in: host.host.view)
-            await gate.open()
+            let keys = [
+                "dailyGame12619.pureLuckBeatSentence",
+                "dailyGame12619.nextCardsHoursLine",
+                "dailyGame12619.challengeHero",
+                "dailyGame12619.groupBoard",
+                "dailyGame12619.dayRankSlot",
+                "dailyGame12619.yourCardsPanel",
+                "dailyGame12619.moreDetails",
+            ]
+            if s.staggerPublicFirst {
+                await publicGate.open()
+                try? await Task.sleep(for: .milliseconds(250))
+                await host.layout()
+                let mid = captureRects(in: host.host.view)
+                let midDiff = maxAnchorShift(before: b, after: mid, keys: keys)
+                print("HEADLINE_16104 [\(s.label) · after public] shift=\(String(format: "%.2f", midDiff.shift))pt detail=\(midDiff.note)")
+                if midDiff.shift > 1.0 {
+                    failures.append("\(s.label) (after public): \(String(format: "%.2f", midDiff.shift))pt (\(midDiff.note))")
+                }
+            } else {
+                await publicGate.open()
+            }
+            await groupGate.open()
             try? await Task.sleep(for: .milliseconds(250))
             await host.layout()
             let a = captureRects(in: host.host.view)
@@ -776,15 +853,7 @@ final class PureLuckFacesHoldStillSweepCall406Tests: XCTestCase {
             let diff = maxAnchorShift(
                 before: b,
                 after: a,
-                keys: [
-                    "dailyGame12619.pureLuckBeatSentence",
-                    "dailyGame12619.nextCardsHoursLine",
-                    "dailyGame12619.challengeHero",
-                    "dailyGame12619.groupBoard",
-                    "dailyGame12619.dayRankSlot",
-                    "dailyGame12619.yourCardsPanel",
-                    "dailyGame12619.moreDetails",
-                ]
+                keys: keys
             )
             print("HEADLINE_16104 [\(s.label)] shift=\(String(format: "%.2f", diff.shift))pt detail=\(diff.note)")
             if diff.shift > 1.0 {
