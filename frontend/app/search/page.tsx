@@ -26,6 +26,7 @@ import DiscoverCollectionCard from "@/components/discover/DiscoverCollectionCard
 import { admitSearchCollection } from "@/lib/discover/collectionFeed";
 import { familyShownIds } from "@/components/searchFamilyDisplay";
 import CategoryBrowser from "@/components/CategoryBrowser";
+import { FailedReadNotice } from "@/components/FailedReadNotice";
 import LoadingState from "@/components/LoadingState";
 import SearchErrorFallback, {
   SearchRefreshErrorBanner,
@@ -341,6 +342,8 @@ function SearchContent() {
   const [isRefreshingNumbers, setIsRefreshingNumbers] = useState(false);
   const [suggestions, setSuggestions] = useState<SearchSuggestion[]>([]);
   const [suggestionsSettled, setSuggestionsSettled] = useState(false);
+  const [suggestionsError, setSuggestionsError] = useState(false);
+  const [suggestionsRetryTick, setSuggestionsRetryTick] = useState(0);
   const [selectedResultType, setSelectedResultType] = useState<SearchResultKind | null>(null);
 
   useEffect(() => {
@@ -427,6 +430,19 @@ function SearchContent() {
     }, { signal: controller.signal, ...(isRefresh ? { cache: "no-store" as RequestCache } : {}) })
       .then((data) => {
         if (ignore) return;
+        const hasReadableShape = Boolean(
+          data &&
+            typeof data === "object" &&
+            (Array.isArray(data.results) ||
+              Array.isArray(data.futures) ||
+              Array.isArray(data.teams) ||
+              Array.isArray(data.event_concepts) ||
+              Array.isArray(data.collections) ||
+              Array.isArray(data.degraded)),
+        );
+        if (!hasReadableShape) {
+          throw { status: 502, message: "Search returned an unreadable response." };
+        }
         setResults(data);
         setRefreshError(null);
         setIsLoading(false);
@@ -476,19 +492,29 @@ function SearchContent() {
   useEffect(() => {
     if (!isZeroState) return;
     setSuggestionsSettled(false);
+    setSuggestionsError(false);
     let ignore = false;
     fetchSearchSuggestions()
       .then((data) => {
         if (ignore) return;
+        if (!data || !Array.isArray(data.suggestions)) {
+          setSuggestions([]);
+          setSuggestionsError(true);
+          setSuggestionsSettled(true);
+          return;
+        }
         setSuggestions(data.suggestions);
+        setSuggestionsError(false);
         setSuggestionsSettled(true);
       })
       .catch(() => {
         if (ignore) return;
+        setSuggestions([]);
+        setSuggestionsError(true);
         setSuggestionsSettled(true);
       });
     return () => { ignore = true; };
-  }, [isZeroState]);
+  }, [isZeroState, suggestionsRetryTick]);
 
   const setFilter = (sport: string | undefined) => {
     const params = new URLSearchParams();
@@ -521,7 +547,17 @@ function SearchContent() {
     return (
       <div key="search-zero-loaded" className="max-w-3xl mx-auto" data-testid="search-zero-loaded">
         <NumberSearchShortcuts />
-        <SuggestionChips suggestions={suggestions} />
+        {suggestionsError ? (
+          <div className="pt-6" data-testid="search-suggestions-error">
+            <FailedReadNotice
+              compact
+              message="Couldn't load suggestions."
+              onRetry={() => setSuggestionsRetryTick((t) => t + 1)}
+            />
+          </div>
+        ) : (
+          <SuggestionChips suggestions={suggestions} />
+        )}
         <div className="mt-8">
           <CategoryBrowser />
         </div>
@@ -592,7 +628,15 @@ function SearchContent() {
 
   if (results && answerState === "degraded") {
     return (
-      <SearchDegradedState query={query} onRetry={() => window.location.reload()} />
+      <SearchDegradedState
+        query={query}
+        onRetry={() => {
+          setIsLoading(true);
+          setResults(null);
+          setError(null);
+          setRefreshTick((t) => t + 1);
+        }}
+      />
     );
   }
 
