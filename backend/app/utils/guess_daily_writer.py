@@ -773,18 +773,21 @@ def _is_top_of_rank_list_bucket(
     cleaned = " ".join(str(text or "").split())
     if not cleaned:
         return False
+    if any(re.search(r"(?<!\d)0(?!\d)", n) for n in outcome_names):
+        return False
     m = _NUMERIC_RANGE_RE.search(cleaned)
     if not m:
         return False
     lo_raw = (m.group(1) or m.group(3) or "").replace(",", "")
     if lo_raw != "1":
         return False
-    combined = f"{cleaned} {market_name}"
-    if re.search(r"\b(?:rank|ranks|ranking|rankings|spot|spots|place|places|seed|seeds|position|positions|top)\b", combined, re.I):
-        return True
-    # Also check a clean 1-indexed ladder without any 0-bucket.
-    has_zero = any(re.search(r"(?<!\d)0(?!\d)", n) for n in outcome_names)
-    return bool(outcome_names and not has_zero and re.search(r"\brank\b", " ".join(outcome_names), re.I))
+    return bool(
+        re.search(
+            r"\b(?:rank|ranks|ranking|rankings|spot|spots|place|places|seed|seeds|position|positions|top)\b",
+            cleaned,
+            re.I,
+        )
+    )
 
 
 def _is_ladder_slice_claim(detail: Mapping[str, Any], outcome_name: str) -> bool:

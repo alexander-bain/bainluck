@@ -948,7 +948,6 @@ def _check_r08_conflict(ctx: SheetV3Context) -> list[str]:
             )
         )
     )
-    claim_nums = _extract_numbers(ctx.claim)
     for i in range(len(ev_nums)):
         for j in range(i + 1, len(ev_nums)):
             a, b = ev_nums[i], ev_nums[j]
@@ -957,8 +956,7 @@ def _check_r08_conflict(ctx: SheetV3Context) -> list[str]:
             mid = (a + b) / 2.0
             other_ev_nums = [ev_nums[k] for k in range(len(ev_nums)) if k not in (i, j)]
             ev_uses_mid = any(abs(x - mid) < 1e-6 for x in other_ev_nums)
-            claim_uses_mid = any(abs(x - mid) < 1e-6 for x in claim_nums)
-            if has_conflict_cue or (ev_uses_mid and claim_uses_mid):
+            if has_conflict_cue or ev_uses_mid:
                 return ["R08:conflict_averaged"]
     return []
 
@@ -1130,8 +1128,9 @@ def _check_r18_final_value(ctx: SheetV3Context) -> list[str]:
     ):
         return ["R18:final_value_partial"]
     cleaned_est = re.sub(
-        r"\b(?:not|no|never|neither|nor|excluding|excludes?|except|without|rather\s+than|instead\s+of)\s+"
-        r"(?:\w+\s+){0,3}(?:forecasts?|projections?|estimates?|estimated|projected)\b",
+        r"\b(?:not|never|neither|nor|excluding|excludes?|without|rather\s+than|instead\s+of)\s+"
+        r"(?:\w+\s+){0,3}(?:forecasts?|projections?|estimates?|estimated|projected)\b|"
+        r"\bno\s+(?:forecasts?|projections?|estimates?)\b",
         " ",
         ev,
         flags=re.I,
@@ -1143,8 +1142,9 @@ def _check_r18_final_value(ctx: SheetV3Context) -> list[str]:
         cleaned_est,
         flags=re.I,
     )
+    cleaned_est = re.sub(r"\bThe\s+(?:Forecast|Projection|Estimate)\b", " ", cleaned_est)
     cleaned_est = re.sub(
-        r"\bProject\s+(?:[A-Z0-9][A-Za-z0-9'’-]*)\b|\bThe\s+(?:Forecast|Projection|Estimate)\b|"
+        r"\bProject\s+(?:[A-Z0-9][A-Za-z0-9'’-]*)\b|"
         r"\b(?:digitally|holographically)\s+projected(?:\s+appearances?)?\b",
         " ",
         cleaned_est,
@@ -1161,8 +1161,9 @@ def _check_r18_final_value(ctx: SheetV3Context) -> list[str]:
     )
     if not has_final_close_override and re.search(
         r"\b(?:projects?|projected|forecast(?:s|ed|ing)?|estimat\w*|maker\s+predicts?|predict\w*\s+roughly|estimate\s+substituted|"
-        r"(?:uses?|relies?\s+on|based\s+on|settles?\s+(?:on|from|using))\s+(?:a|an|the)\s+"
-        r"(?:forecast|projection|estimate|projected\s+\w+|estimated\s+\w+))\b",
+        r"(?:uses?|relies?\s+on|based\s+on|settles?\s+(?:on|from|using))\s+(?:a|an|the)\s+(?:(?:\w+\s+)?(?:forecast|projection|estimate)|projected\s+\w+|estimated\s+\w+)|"
+        r"(?:forecast|projection|estimate)\s+(?:decides?|determines?|resolves?|settles?|counts?|applies?|qualifies?|is\s+used)|"
+        r"(?:preliminary|provisional|unrevised|incomplete)\s+(?:\w+\s+){0,2}(?:decides?|determines?|resolves?|settles?))\b",
         cleaned_est,
         re.I,
     ):

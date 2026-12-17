@@ -583,6 +583,7 @@ def test_reviewer2_s09_level_reads_r01_open_close_first_case_and_r05_enforcement
         ("R07", "Oak Hall vs Pine Hall gate attendance", "May 7, 2025 turnstiles recorded 410 visitors at Oak and 390 at Pine.", True),
         # R08: fresh paraphrased fails & near-miss passes
         ("R08", "City turnout tops 40 thousand", "Sources logged 38 and 42, so we used 40.", False),
+        ("R08", "City turnout tops 40 thousand", "Sources logged 38 and 42, with 40 as the combined tally.", False),
         ("R08", "City turnout tops 40 thousand", "Registry reports 39 while observers count 41 on the same roll.", False),
         ("R08", "Two bulletins agree on 17 wins", "Both outlets reprint the exact same wire release.", False),
         ("R08", "Inflation above 3% in December 2025", "October print was 2% and November print was 4%.", True),
@@ -619,6 +620,9 @@ def test_reviewer2_s09_level_reads_r01_open_close_first_case_and_r05_enforcement
         ("R18", "Project Harbor clears 10 meters", "Completed film projects by local teams count; estimates do not count.", True),
         ("R18", "Venn publishes The Forecast", "Counts published volumes only, excluding estimates or rough guesses.", True),
         ("R18", "Northbay Billboard Charting", "Digitally projected displays count only if officially installed by opening night.", True),
+        ("R18", "Harbor gauge clears 12 feet", "Settles on the forecast once the evening log is read.", False),
+        ("R18", "Harbor gauge clears 12 feet", "Uses the official reading, except estimates substitute if closed.", False),
+        ("R18", "Harbor gauge clears 12 feet", "When no final tally exists, a preliminary projection decides it.", False),
         # R19: fresh paraphrased fails & near-miss pass
         ("R19", "Zera passes 386 entries", "Clerks count each household once at the gate.", False),
         ("R19", "Gate admissions top 386", "The organisers count each household once.", False),

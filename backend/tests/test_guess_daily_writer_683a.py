@@ -644,6 +644,16 @@ def test_count_ladder_middle_bracket_rejected_but_threshold_allowed_683a():
     )
     assert not _is_ladder_slice_claim(rank_detail, "Rank 1 to 2")
     assert _is_ladder_slice_claim(rank_detail, "Rank 3 to 5")
+
+    # A ladder that includes a "0" bucket is a count ladder, NOT a 1-indexed rank table.
+    rank_with_zero = _detail_for(
+        970006,
+        [("0", 0.40), ("1 to 2", 0.35), ("3+", 0.25)],
+        stamp=stamp,
+        name="Top Harbor Studio Rank count",
+        resolution_date=end_iso,
+    )
+    assert _is_ladder_slice_claim(rank_with_zero, "1 to 2")
     season_card = {
         "kind": "side",
         "topic": "Sports",
