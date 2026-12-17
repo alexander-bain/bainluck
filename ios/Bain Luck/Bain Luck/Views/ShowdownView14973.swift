@@ -478,7 +478,7 @@ struct ShowdownView14973: View {
                                 .foregroundStyle(DS.textSecondaryReadable)
                                 .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 12)
-                            PureLuckFaceView716A(pose: .picking, size: 28)
+                            PureLuckFaceView716A(pose: .picking, size: 40)
                                 .accessibilityIdentifier("showdown14973.luckGuess")
                         }
                     } else {
@@ -573,11 +573,17 @@ struct ShowdownView14973: View {
     @ViewBuilder
     private var finalSection: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(ShowdownCopy14973.finalHeadline(winners: vm.cardWinners))
-                .font(.title2.weight(.heavy))
-                .foregroundStyle(DS.textPrimary)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("showdown14973.finalHeadline")
+            HStack(alignment: .center, spacing: 10) {
+                if vm.seats.contains(where: \.isLuck) {
+                    PureLuckFaceView716A(pose: vm.finalPureLuckPose, size: 48)
+                        .accessibilityIdentifier("showdown14973.finalLuckFace")
+                }
+                Text(ShowdownCopy14973.finalHeadline(winners: vm.cardWinners))
+                    .font(.title2.weight(.heavy))
+                    .foregroundStyle(DS.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("showdown14973.finalHeadline")
+            }
 
             Text(ShowdownCopy14973.cardRuleLine)
                 .font(.subheadline)
@@ -656,6 +662,7 @@ struct ShowdownView14973: View {
             said: said,
             cardsRemain: cardsRemain,
             showSecond: vm.showSecondChanceColumn,
+            pureLuckPose: vm.standingsPureLuckPose,
             displayedChance: { vm.displayedChance(forSeat: $0) },
             chanceDelta: { vm.chanceDelta(forSeat: $0) },
             displayedSecondChance: { vm.displayedSecondChance(forSeat: $0) },
@@ -749,6 +756,7 @@ struct ShowdownStandingsBoardView14973: View {
     let said: [Int]?
     let cardsRemain: Bool
     let showSecond: Bool
+    var pureLuckPose: PureLuckPose716A = .idle
     let displayedChance: (Int) -> Int?
     let chanceDelta: (Int) -> Int?
     let displayedSecondChance: (Int) -> Int?
@@ -826,11 +834,16 @@ struct ShowdownStandingsBoardView14973: View {
                 Divider()
                     .overlay(DS.border)
                 HStack(alignment: .top, spacing: 4) {
-                    Text(row.name)
-                        .font(.subheadline.weight(.heavy))
-                        .foregroundStyle(row.isLuck ? DS.textSecondaryReadable : DS.textPrimary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(alignment: .center, spacing: 6) {
+                        if row.isLuck {
+                            PureLuckFaceView716A(pose: pureLuckPose, size: 22)
+                        }
+                        Text(row.name)
+                            .font(.subheadline.weight(.heavy))
+                            .foregroundStyle(row.isLuck ? DS.textSecondaryReadable : DS.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
                     if let said, row.seat < said.count, let miss = row.last {
                         VStack(alignment: .trailing, spacing: 2) {
@@ -892,10 +905,15 @@ struct ShowdownStandingsBoardView14973: View {
 
     private func accessibilityStandingRow(row: ShowdownRules14919.CardStanding) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(row.name)
-                .font(.headline.weight(.heavy))
-                .foregroundStyle(row.isLuck ? DS.textSecondaryReadable : DS.textPrimary)
-                .fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .center, spacing: 6) {
+                if row.isLuck {
+                    PureLuckFaceView716A(pose: pureLuckPose, size: 24)
+                }
+                Text(row.name)
+                    .font(.headline.weight(.heavy))
+                    .foregroundStyle(row.isLuck ? DS.textSecondaryReadable : DS.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             if let said, row.seat < said.count, let miss = row.last {
                 Text("\(said[row.seat])% (\(ShowdownCopy14973.offByLabel(miss)))")

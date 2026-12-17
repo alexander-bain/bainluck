@@ -885,7 +885,11 @@ final class ShowdownLinkRound15350Tests: XCTestCase {
         wait(for: [makerResultSeed], timeout: 3.0)
 
         let makerShot = try renderLinkScreen(makerResultVM, fileName: "15350-result-maker-390.png")
-        XCTAssertTrue(makerShot.ocr.contains("Devon wins with 8 of 10 cards"), makerShot.ocr)
+        let normalizedMakerOCR = makerShot.ocr
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        XCTAssertTrue(normalizedMakerOCR.contains("Devon wins with 8 of 10 cards"), makerShot.ocr)
         XCTAssertTrue(makerShot.ocr.contains("won"), makerShot.ocr)
         XCTAssertTrue(makerShot.ocr.contains("Smaller miss is better: closest wins each card"), makerShot.ocr)
         XCTAssertTrue(makerShot.ocr.contains("Rematch"), makerShot.ocr)

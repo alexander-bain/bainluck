@@ -767,7 +767,7 @@ struct DailyGameView12619: View {
                     .accessibilityIdentifier("dailyGame12619.betCheck.reply.\(choice.rawValue)")
             }
             HStack(alignment: .top, spacing: 10) {
-                PureLuckFaceView716A(pose: .idle, size: 28)
+                PureLuckFaceView716A(pose: .idle, size: 40)
                 Text(DailyGameCopy12619.pureLuckCard1Intro)
                     .font(.subheadline.weight(betCheckChoice == nil ? .semibold : .medium))
                     .foregroundStyle(betCheckChoice == nil ? DS.textPrimary : DS.textSecondaryReadable)
@@ -1458,7 +1458,7 @@ struct DailyGameView12619: View {
                             .accessibilityIdentifier("dailyGame12619.revealOptionYouChip")
 
                         let pureLuckChipView = HStack(spacing: 4) {
-                            PureLuckFaceView716A(pose: luckPose, size: 22)
+                            PureLuckFaceView716A(pose: luckPose, size: 24)
                             Text(DailyGameCopy12619.inPlayPureLuckLabel)
                                 .font(.caption2.weight(.bold))
                                 .foregroundStyle(DS.textSecondaryReadable)
@@ -1561,7 +1561,7 @@ struct DailyGameView12619: View {
             if card.tapOptions.isEmpty {
                 let coinSummary = DailyGameScoring12619.guessSummaryText(for: card, guess: luckGuess)
                 HStack(alignment: .center, spacing: 6) {
-                    PureLuckFaceView716A(pose: luckPose, size: 22)
+                    PureLuckFaceView716A(pose: luckPose, size: 24)
                     Text(luckGuess == reveal.guess
                          ? DailyGameCopy12619.coinSamePick
                          : "\(DailyGameCopy12619.coinCompareTitle): \(coinSummary)")
@@ -1836,15 +1836,12 @@ struct DailyGameView12619: View {
                     .frame(minHeight: dynamicTypeSize.isAccessibilitySize ? nil : 56, alignment: .topLeading)
                     .accessibilityIdentifier("dailyGame12619.finishedHeadline")
 
-                let totalsSummaryRow = HStack(alignment: .center, spacing: 8) {
-                    let finishedLuckPose: PureLuckPose716A? = {
-                        if vm.pureLuckTotalPoints > vm.totalPoints { return .right }
-                        if vm.totalPoints == vm.pureLuckTotalPoints { return .idle }
-                        return nil
-                    }()
-                    if let finishedLuckPose {
-                        PureLuckFaceView716A(pose: finishedLuckPose, size: 24)
-                    }
+                let totalsSummaryRow = HStack(alignment: .center, spacing: 10) {
+                    let finishedLuckPose = PureLuckPose716A.finalResultPose(
+                        playerScore: vm.totalPoints,
+                        pureLuckScore: vm.pureLuckTotalPoints
+                    )
+                    PureLuckFaceView716A(pose: finishedLuckPose, size: 48)
                     Text(
                         DailyGameCopy12619.finishedTotalsSummaryLine(
                             yourTotal: vm.totalPoints,
@@ -1872,14 +1869,12 @@ struct DailyGameView12619: View {
                                 .hidden()
                                 .accessibilityHidden(true)
                         }
-                        let groupLuckPose: PureLuckPose716A? = {
-                            guard !groupRows.isEmpty,
-                                  !hasSenderInGroup,
-                                  vm.pureLuckTotalPoints >= humanMaxPts else {
-                                return nil
-                            }
-                            return vm.pureLuckTotalPoints > humanMaxPts ? .right : .idle
-                        }()
+                        let groupLuckPose: PureLuckPose716A? = (!hasSenderInGroup && !keepTopHoldSlot && !hasStoredSenderForActiveGroup)
+                            ? PureLuckPose716A.finalResultPose(
+                                playerScore: vm.totalPoints,
+                                pureLuckScore: vm.pureLuckTotalPoints
+                            )
+                            : nil
                         HStack(alignment: .center, spacing: 8) {
                             if let groupLuckPose {
                                 PureLuckFaceView716A(pose: groupLuckPose, size: 24)
@@ -2039,7 +2034,7 @@ struct DailyGameView12619: View {
                     isChallengeBusy: isPreparingChallenge || groupBoardVM.isSubmitting,
                     isChecklistOpen: offersFirstForecast && vm.backTomorrowChoice == .yes,
                     stepNames: pack.steps.map(\.name),
-                    pureLuckRow: DailyGameStepBoardRowModel15642.pureLuck(from: pack),
+                    pureLuckRow: DailyGameStepBoardRowModel15642.pureLuck(from: pack, playerScore: vm.totalPoints),
                     selfFallbackSteps: selfStepBreakdown(pack: pack),
                     isSubmittingAutoScore: isPostingFinishedScore,
                     isAutoScoreSubmitFailed: boardPostError != nil,
