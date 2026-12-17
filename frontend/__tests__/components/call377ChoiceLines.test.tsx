@@ -46,7 +46,6 @@ jest.mock("@/app/grade/label/page", () => ({
 }));
 
 import GradePage from "@/app/grade/page";
-import GradeContainersDeckPage from "@/app/grade/containers/page";
 import GradeContainersV2Page from "@/app/grade/containers-v2/page";
 import GradeSetsV2Page from "@/app/grade/sets-v2/page";
 import GradeScoutPage from "@/app/grade/scout/page";
@@ -240,7 +239,6 @@ describe("Call 377 item 6 choice descriptions", () => {
     }) as unknown as typeof fetch;
 
     const pages: Array<[React.ComponentType, string]> = [
-      [GradeContainersDeckPage, "img"],
       [GradeContainersV2Page, "h1, h2"],
       [GradeSetsV2Page, "article"],
       [GradeScoutPage, "article"],
@@ -268,7 +266,7 @@ describe("Call 377 item 6 choice descriptions", () => {
     }
   });
 
-  test("Containers, Containers v2, Sets v2, and Scout scroll to top on answer, Next, and Prev", async () => {
+  test("Containers v2, Sets v2, and Scout scroll to top on answer, Next, and Prev", async () => {
     let scrollYValue = 0;
     Object.defineProperty(window, "scrollY", {
       configurable: true,
@@ -390,7 +388,6 @@ describe("Call 377 item 6 choice descriptions", () => {
     }) as unknown as typeof fetch;
 
     const pages: Array<[React.ComponentType, string, string]> = [
-      [GradeContainersDeckPage, "Next →", "← Prev"],
       [GradeContainersV2Page, "Next →", "← Previous"],
       [GradeSetsV2Page, "Next →", "← Prev"],
       [GradeScoutPage, "Next →", "← Prev"],
