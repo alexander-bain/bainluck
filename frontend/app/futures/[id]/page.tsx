@@ -302,13 +302,25 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   // under "Sportsbooks history" while the sportsbooks' own number was 11.2%.
   // The card says whose history it is (`verifiedHistoryLabel` below); the
   // geometry is the source page's, unchanged.
+  const isMalformedHistoryPoint = (pt: unknown): boolean => {
+    if (!pt || typeof pt !== "object" || Array.isArray(pt)) return true;
+    const point = pt as { timestamp?: unknown; probability?: unknown };
+    if (typeof point.timestamp !== "string" || point.timestamp.trim().length === 0) return true;
+    if (Number.isNaN(Date.parse(point.timestamp))) return true;
+    if (!("probability" in point)) return true;
+    if (
+      point.probability !== null &&
+      (typeof point.probability !== "number" || !Number.isFinite(point.probability))
+    ) {
+      return true;
+    }
+    return false;
+  };
   const isMalformedHistoryOutcome = (entry: unknown): boolean => {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) return true;
     const candidate = entry as { history?: unknown };
     if (!Array.isArray(candidate.history)) return true;
-    return candidate.history.some(
-      (pt) => !pt || typeof pt !== "object" || Array.isArray(pt),
-    );
+    return candidate.history.some(isMalformedHistoryPoint);
   };
   const isMalformedHistoryPayload = (payload: unknown): boolean =>
     !payload ||

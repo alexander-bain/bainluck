@@ -386,13 +386,112 @@ describe("Market page (/futures/[id]) — failed vs truly empty states", () => {
     );
     expect(findAll(h, (el) => el["data-testid"] === "futures-chart")[0].textContent).toBe("Maya United,Devon Athletic");
 
-    // Final retry -> valid reply clears error & preserves chart
+    // Retry -> valid reply clears error & preserves chart
     const retry2 = findAll(h, (el) => el.tagName === "BUTTON" && (el.textContent ?? "").includes("Try again"))[0];
     await clickButton(retry2);
     await until(() => mockHistory.mock.calls.length >= 4, "recovery call");
     await until(
       () => findAll(h, (el) => el.tagName === "BUTTON" && (el.textContent ?? "").includes("Try again")).length === 0,
       "retry button clears on recovery",
+    );
+    expect(findAll(h, (el) => el["data-testid"] === "futures-chart")[0].textContent).toBe("Maya United,Devon Athletic");
+
+    await act(async () => root.unmount());
+  });
+
+  it("populated chart keeps both plotted lines when a refresh returns empty point objects or points without timestamp", async () => {
+    const validHistory = {
+      market_id: 9911,
+      market_name: "Harbor Cup Winner",
+      hours: 168,
+      actual_hours: 168,
+      sparse: false,
+      total_data_points: 12,
+      outcomes: [
+        {
+          outcome_id: 1,
+          name: "Maya United",
+          history: Array.from({ length: 6 }, (_, i) => ({
+            timestamp: `2025-11-15T0${i}:00:00+00:00`,
+            probability: 0.54,
+          })),
+        },
+        {
+          outcome_id: 2,
+          name: "Devon Athletic",
+          history: Array.from({ length: 6 }, (_, i) => ({
+            timestamp: `2025-11-15T0${i}:00:00+00:00`,
+            probability: 0.31,
+          })),
+        },
+      ],
+    };
+    const emptyPointObjects = {
+      ...validHistory,
+      outcomes: [
+        { outcome_id: 1, name: "Maya United", history: Array.from({ length: 6 }, () => ({})) },
+        { outcome_id: 2, name: "Devon Athletic", history: Array.from({ length: 6 }, () => ({})) },
+      ],
+    };
+    const probOnlyPoints = {
+      ...validHistory,
+      outcomes: [
+        { outcome_id: 1, name: "Maya United", history: Array.from({ length: 6 }, () => ({ probability: 0.54 })) },
+        { outcome_id: 2, name: "Devon Athletic", history: Array.from({ length: 6 }, () => ({ probability: 0.31 })) },
+      ],
+    };
+    mockMarket.mockResolvedValue(MARKET);
+    mockHistory
+      .mockResolvedValueOnce(validHistory)
+      .mockResolvedValueOnce(emptyPointObjects)
+      .mockResolvedValueOnce(probOnlyPoints)
+      .mockResolvedValueOnce(validHistory);
+
+    const host = document.createElement("div");
+    const root: Root = createRoot(host);
+    await act(async () => {
+      root.render(
+        <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0, shouldRetryOnError: false }}>
+          <FuturesDetailPage params={{ id: "9911" }} />
+        </SWRConfig>,
+      );
+    });
+    await until(
+      () => findAll(host as unknown as FakeEl, (el) => el["data-testid"] === "futures-chart").length > 0,
+      "initial 6-point chart",
+    );
+    const h = host as unknown as FakeEl;
+    expect(findAll(h, (el) => el["data-testid"] === "futures-chart")[0].textContent).toBe("Maya United,Devon Athletic");
+
+    const rangeBtn = findAll(
+      h,
+      (el) => el.tagName === "BUTTON" && el["aria-pressed"] === "false" && /^(1D|1W|1M|All)$/.test((el.textContent ?? "").trim()),
+    )[0];
+    await clickButton(rangeBtn);
+    await until(() => mockHistory.mock.calls.length >= 2, "refresh with empty objects");
+    await until(
+      () => findAll(h, (el) => el.tagName === "BUTTON" && (el.textContent ?? "").includes("Try again")).length > 0,
+      "retry shown after empty point objects",
+    );
+    expect(findAll(h, (el) => el["data-testid"] === "futures-chart")[0].textContent).toBe("Maya United,Devon Athletic");
+    expect(h.textContent).not.toContain("Limited probability history available");
+
+    const retry1 = findAll(h, (el) => el.tagName === "BUTTON" && (el.textContent ?? "").includes("Try again"))[0];
+    await clickButton(retry1);
+    await until(() => mockHistory.mock.calls.length >= 3, "retry with prob-only objects");
+    await until(
+      () => findAll(h, (el) => el.tagName === "BUTTON" && (el.textContent ?? "").includes("Try again")).length > 0,
+      "retry shown after timestamp-less objects",
+    );
+    expect(findAll(h, (el) => el["data-testid"] === "futures-chart")[0].textContent).toBe("Maya United,Devon Athletic");
+    expect(h.textContent).not.toContain("Limited probability history available");
+
+    const retry2 = findAll(h, (el) => el.tagName === "BUTTON" && (el.textContent ?? "").includes("Try again"))[0];
+    await clickButton(retry2);
+    await until(() => mockHistory.mock.calls.length >= 4, "valid recovery");
+    await until(
+      () => findAll(h, (el) => el.tagName === "BUTTON" && (el.textContent ?? "").includes("Try again")).length === 0,
+      "retry cleared after valid recovery",
     );
     expect(findAll(h, (el) => el["data-testid"] === "futures-chart")[0].textContent).toBe("Maya United,Devon Athletic");
 
