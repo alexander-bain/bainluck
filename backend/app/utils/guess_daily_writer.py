@@ -955,6 +955,7 @@ def _context_names_partial_options(
             upper_counts[u] = upper_counts.get(u, 0) + 1
 
     matched_options = 0
+    matched_indices: list[int] = []
     for idx in range(len(options)):
         unique_phrases = [p for p in set(option_phrases[idx]) if phrase_counts.get(p, 0) == 1]
         unique_bonus = [bp for bp in set(option_bonus_phrases[idx]) if bonus_counts.get(bp, 0) == 1]
@@ -967,12 +968,13 @@ def _context_names_partial_options(
         )
         if hit:
             matched_options += 1
+            matched_indices.append(idx)
 
     if matched_options == 1 and kind == "versus" and len(options) == 2:
-        # Only waive via symmetric phrasing when the non-named side receives a concrete fact
-        # (number/number word, real date, or finite non-dismissive predicate with a content noun) in the same clause,
-        # never when it is dismissed, modal ("may win"), or pronoun-only ("takes it").
-        hatch_stop = _STOP_WORDS | {
+        # Only waive via symmetric phrasing when the non-named side receives something checkable
+        # in the tail itself: a number (digit or number word), a date with a day/year, or a word
+        # grounded in the unnamed side's own market data (never generic verbs/filler or dismissals).
+        hatch_stop = common_short_words | {
             "is", "are", "was", "were", "be", "been", "being", "am",
             "has", "have", "had", "do", "does", "did",
             "will", "would", "can", "could", "may", "might", "shall", "should", "must",
@@ -980,20 +982,34 @@ def _context_names_partial_options(
             "it", "its", "this", "that", "these", "those", "them", "they", "their",
             "he", "him", "his", "she", "her", "hers", "we", "us", "our", "you", "your",
             "still", "yet", "soon", "now", "then", "just", "only", "also", "even", "here", "there",
+            "market", "markets", "resolves", "resolve", "resolved", "settlement", "settle", "settles",
+            "outcome", "outcomes", "official", "officially", "event", "events", "winner", "winners",
+            "date", "dates", "period", "rule", "rules", "time", "close", "closes", "closed",
+            "open", "opens", "opened", "yes", "no",
         }
+        matched_idx = matched_indices[0]
+        unmatched_idx = 1 - matched_idx
+        unmatched_opt = options[unmatched_idx]
+        unmatched_market_tokens: set[str] = set()
+        if market_details is not None:
+            umid = unmatched_opt.get("market_id")
+            udet = market_details.get(int(umid)) if umid is not None else None
+            if isinstance(udet, Mapping):
+                matched_mid = options[matched_idx].get("market_id")
+                mdet = market_details.get(int(matched_mid)) if matched_mid is not None else None
+                matched_side_words: set[str] = set(option_tokens[matched_idx])
+                if isinstance(mdet, Mapping):
+                    for mk in ("name", "subtitle", "yes_sub_title", "no_sub_title", "description", "rules", "rules_primary"):
+                        matched_side_words.update(re.findall(r"[a-z]{4,}", str(mdet.get(mk) or "").casefold()))
+                for uk in ("name", "subtitle", "yes_sub_title", "no_sub_title", "description", "rules", "rules_primary"):
+                    for utok in re.findall(r"[a-z]{4,}", str(udet.get(uk) or "").casefold()):
+                        if utok not in hatch_stop and utok not in matched_side_words:
+                            unmatched_market_tokens.add(utok)
+                unmatched_market_tokens = _fold_option_tokens(unmatched_market_tokens)
+
         _sym_clause_pat = re.compile(
             r"\b(?:the\s+other(?:\s+side)?|the\s+latter|respectively|both\s+sides|either\s+side|each\s+option)\b",
             re.IGNORECASE,
-        )
-        _fact_verb_pat = re.compile(
-            r"\b(?:"
-            r"holds|held|won|wins|earned|earns|leads|led|trailing|counts|counted|posted|"
-            r"scores|scored|needs|needed|requires|required|closes|closed|ends|ended|"
-            r"opens|opened|starts|started|dates|dated|takes|took|gets|got|sets|makes|made|"
-            r"runs|ran|plays|played|faces|faced|covers|covered|tracks|tracked|ranks|ranked|"
-            r"averaged|averages|peaked|peaks|topped|tops|depends|depended|hinges|relies|relied|"
-            r"focuses|targets|marks|marked|adds|added|brings|brought|puts|keeps|kept|gives|gave"
-            r")\b"
         )
         for raw_cl in re.split(r"[.;!?]+|\b(?:while|whereas|and|but)\b", raw_line, flags=re.IGNORECASE):
             cl = raw_cl.casefold()
@@ -1007,7 +1023,6 @@ def _context_names_partial_options(
                 cl,
             ):
                 continue
-            raw_tail = raw_cl[m_sym.end():].strip()
             tail = cl[m_sym.end():].strip()
             if re.search(
                 r"\b(?:is|are|was|were|stays?|remains?)\s+(?:not\b|no\b|nothing\b|an?\s+afterthought\b|left\s+out|omitted|ignored|skipped|excluded|absent|unmentioned)|"
@@ -1018,17 +1033,7 @@ def _context_names_partial_options(
                 continue
             if re.search(r"\bno\b|\bnothing\b", tail):
                 continue
-            use_full_clause = m_sym.group(0) == "respectively"
-            raw_check_span = raw_cl if use_full_clause else raw_tail
-            check_span = cl if use_full_clause else tail
-            if re.search(r"\b(?:could|would|should|might|can|may|will|must)\b", check_span):
-                verb_matches: list[re.Match[str]] = []
-            else:
-                verb_matches = list(_fact_verb_pat.finditer(check_span))
-            verb_words = {m.group(0) for m in verb_matches}
-            content_tokens = [
-                x for x in re.findall(r"[a-z0-9]+", check_span) if x not in hatch_stop and x not in verb_words
-            ]
+            check_span = tail if m_sym.group(0) != "respectively" else (tail or cl)
             has_number_word = any(
                 w in _NUMBER_WORD_TO_DIGIT and w not in ("one", "single")
                 for w in re.findall(r"[a-z]+", check_span)
@@ -1039,13 +1044,12 @@ def _context_names_partial_options(
                     r"jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\.?\s+\d{1,4}\b",
                     check_span,
                 )
-                or re.search(
-                    r"\b(?:in|before|until|after|through|since|during|on|by)\s+"
-                    r"(?:January|February|March|April|May|June|July|August|September|October|November|December)\b",
-                    raw_check_span,
-                )
             )
-            if re.search(r"\d", check_span) or has_number_word or has_dated_month or (bool(verb_matches) and len(content_tokens) >= 1):
+            tail_folded = _fold_option_tokens(
+                {x for x in re.findall(r"[a-z]{4,}", check_span) if x not in hatch_stop}
+            )
+            has_grounded_word = bool(unmatched_market_tokens and (tail_folded & unmatched_market_tokens))
+            if re.search(r"\d", check_span) or has_number_word or has_dated_month or has_grounded_word:
                 return False
 
     return 0 < matched_options < len(options)

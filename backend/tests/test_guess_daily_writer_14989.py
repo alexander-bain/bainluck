@@ -157,12 +157,13 @@ def test_leader_and_versus_context_naming_only_one_option_is_turned_away_14989()
             played_fps=set(),
         ), symmetric_line
 
-    # Concrete number word ("seven") and real month ("in May") count via hatch, while bare modal/pronoun hatches refuse:
+    # Concrete number word ("seven"), date with day/year ("May 2027"), and market-grounded word count via hatch,
+    # while bare modal/pronoun/vague-predicate hatches refuse:
     from app.utils.guess_daily_writer import _context_names_partial_options
 
     assert not _context_names_partial_options(
         versus_card,
-        "Dune holds nine technical guild nods while the other opens in May.",
+        "Dune holds nine technical guild nods while the other opens in May 2027.",
         market_details=details,
     )
     assert not _context_names_partial_options(
@@ -170,8 +171,13 @@ def test_leader_and_versus_context_naming_only_one_option_is_turned_away_14989()
         "Dune holds nine technical guild nods while the other counts seven.",
         market_details=details,
     )
+    assert not _context_names_partial_options(
+        versus_card,
+        "Dune holds nine technical guild nods while the other targets television merit.",
+        market_details=details,
+    )
 
-    # All Reviewer 2 one-sided checks (including bare-verb/modal/may/pronoun/no/each-option hatches) must refuse:
+    # All Reviewer 2 one-sided checks (including bare-verb/modal/may/pronoun/vague/no/each-option hatches) must refuse:
     for one_sided_line in (
         "Northbay Film holds nine nods, ignoring the other side.",
         "Northbay Film holds nine nods and the other side is omitted.",
@@ -183,6 +189,9 @@ def test_leader_and_versus_context_naming_only_one_option_is_turned_away_14989()
         "Northbay Film holds nine nods while the other may win.",
         "Northbay Film holds nine nods while the latter could take it.",
         "Northbay Film holds nine nods while the latter takes it.",
+        "Northbay Film holds nine nods while the latter keeps steady gains.",
+        "Northbay Film holds nine nods while the latter gets a late boost.",
+        "Northbay Film holds nine nods while the latter makes big waves.",
         "Northbay Film holds nine nods while the latter has no answer.",
         "Northbay Film holds nine nods while the latter is an afterthought.",
         "Northbay Film holds nine nods and each option is open.",
