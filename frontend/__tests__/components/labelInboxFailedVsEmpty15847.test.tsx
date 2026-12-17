@@ -197,4 +197,64 @@ describe("Labeling inbox (/grade/label) — failed vs truly empty states", () =>
     expect(host.querySelector('[data-testid="label-inbox-probe-error"]')).toBeNull();
     expect(host.querySelector('[data-testid="label-inbox-empty"]')).not.toBeNull();
   });
+
+  it("shows one plain error without raw HTTP status/detail for 404/410/429/500 or null batch array items (#16108 Checker follow-up)", async () => {
+    for (const statusCode of [404, 410, 429, 500]) {
+      globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/api/admin/ranking/label/batches")) {
+          return jsonRes({ detail: "Upstream failed at /internal/secret/path" }, statusCode);
+        }
+        return jsonRes({ personal: { label: "You", facts: { correct: 0, total: 0 }, consistency: { correct: 0, total: 0 }, pending: 0, held: 0, effects: [], earnings: null, settlement_id: null }, helpers: [] });
+      }) as typeof fetch;
+
+      const caseHost = document.createElement("div");
+      document.body.appendChild(caseHost);
+      const caseRoot = createRoot(caseHost);
+      await act(async () => {
+        caseRoot.render(<UnifiedLabelPage />);
+      });
+      await flushEffects();
+
+      const errBox = caseHost.querySelector('[data-testid="label-inbox-error"]');
+      expect(errBox).not.toBeNull();
+      expect(errBox?.textContent).toContain("Could not load labeling sets right now.");
+      expect(errBox?.textContent).not.toContain(String(statusCode));
+      expect(errBox?.textContent).not.toContain("/internal/secret/path");
+      expect(errBox?.textContent).not.toContain("Admin API error");
+
+      await act(async () => {
+        caseRoot.unmount();
+      });
+      caseHost.remove();
+    }
+
+    let attempt = 0;
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/admin/ranking/label/batches")) {
+        attempt += 1;
+        if (attempt === 1) return jsonRes({ batches: [null] }, 200);
+        return jsonRes({ batches: [] }, 200);
+      }
+      return jsonRes({ personal: { label: "You", facts: { correct: 0, total: 0 }, consistency: { correct: 0, total: 0 }, pending: 0, held: 0, effects: [], earnings: null, settlement_id: null }, helpers: [] });
+    }) as typeof fetch;
+
+    await act(async () => {
+      root?.render(<UnifiedLabelPage />);
+    });
+    await flushEffects();
+
+    const nullErrBox = host.querySelector('[data-testid="label-inbox-error"]');
+    expect(nullErrBox).not.toBeNull();
+    expect(nullErrBox?.textContent).toContain("Could not load labeling sets right now.");
+    expect(nullErrBox?.textContent?.toLowerCase()).not.toContain("properties of null");
+
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="label-inbox-retry"]')?.click();
+    });
+    await flushEffects();
+    expect(host.querySelector('[data-testid="label-inbox-error"]')).toBeNull();
+    expect(host.querySelector('[data-testid="label-inbox-empty"]')?.textContent).toContain("Nothing waiting right now.");
+  });
 });
