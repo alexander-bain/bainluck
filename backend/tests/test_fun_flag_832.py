@@ -569,14 +569,16 @@ async def test_call399_daily_pool_puts_fun_ahead_and_caps_1_per_topic_3_total(mo
 
 
 @pytest.mark.asyncio
-async def test_call399_why_not_card_reports_per_topic_and_total_caps(monkeypatch):
+async def test_call399_why_not_card_matches_writer_pool_on_kind_interleave_and_stale_price(monkeypatch):
+    from datetime import date, timedelta
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
     from app.models.models import Base, FuturesMarket, FuturesOutcome, GuessRodeoCard, RankingGrade
-    from app.utils import guess_why_not_card
+    from app.utils import guess_daily, guess_daily_writer, guess_why_not_card
 
     now = datetime(2024, 6, 10, 12, 0, tzinfo=timezone.utc)
     res_dt = datetime(2024, 6, 20, 12, 0, tzinfo=timezone.utc)
+    stale_dt = now - timedelta(hours=72)
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(
         engine,
@@ -589,18 +591,18 @@ async def test_call399_why_not_card_reports_per_topic_and_total_caps(monkeypatch
     )
     SessionLocal = sessionmaker(bind=engine)
     with SessionLocal() as s:
-        # Topic 1 (Sports): two flagged markets (301 higher vol, 302 lower vol)
-        # Topic 2 (Stars): 303
-        # Topic 3 (Odd stuff): 304
-        # Topic 4 (Tech, mocked topic): 305 (lowest vol -> 4th across topics)
+        # Case 1: Two flagged Sports markets of different kinds:
+        #   601 (golf, vol 50,000) vs 602 (basketball, vol 1,000).
+        #   Because kinds interleave alphabetically (basketball < golf), the writer keeps 602 and drops 601.
+        # Case 2: Two flagged basketball markets where higher-volume 701 has a stale (>48h) price,
+        #   so writer drops 701 for stale price and keeps 702.
         rows = [
-            (301, "KX-CAP-SP-1", "Alpha team wins championship", "sports", 5000.0),
-            (302, "KX-CAP-SP-2", "Beta team wins championship", "sports", 1000.0),
-            (303, "KX-CAP-ST-1", "Gamma actor wins best actor", "sports", 4000.0),
-            (304, "KX-CAP-OD-1", "Delta city gets rain in June", "sports", 3000.0),
-            (305, "KX-CAP-TX-1", "Epsilon museum opens wing in July", "sports", 500.0),
+            (601, "KX-GOLF-601", "Golfer wins the tournament", "golf", 50000.0, now),
+            (602, "KX-BASK-602", "Basketball team wins the finals", "basketball", 1000.0, now),
+            (701, "KX-BASK-701", "Stale basketball team wins series", "basketball", 90000.0, stale_dt),
+            (702, "KX-BASK-702", "Fresh basketball team wins series", "basketball", 500.0, now),
         ]
-        for mid, ext, name, cat, vol in rows:
+        for mid, ext, name, cat, vol, price_dt in rows:
             s.add(
                 FuturesMarket(
                     id=mid,
@@ -621,7 +623,7 @@ async def test_call399_why_not_card_reports_per_topic_and_total_caps(monkeypatch
                     external_id=f"{ext}-yes",
                     name="Yes",
                     current_probability=0.45,
-                    last_updated=now,
+                    last_updated=price_dt,
                 )
             )
             s.add(
@@ -646,36 +648,56 @@ async def test_call399_why_not_card_reports_per_topic_and_total_caps(monkeypatch
             async def execute(self, stmt):
                 return s.execute(stmt)
 
+        async def _fake_details(db, mids, **_kw):
+            return {
+                int(mid): {
+                    "id": int(mid),
+                    "name": f"Market {mid}",
+                    "status": "open",
+                    "outcomes": [{"id": mid * 10, "name": "Yes", "current_probability": 0.45}],
+                }
+                for mid in mids
+            }
+
         async def _no_past(*_a, **_kw):
             return set()
 
-        monkeypatch.setattr(guess_why_not_card, "_past_daily_market_ids", _no_past)
+        monkeypatch.setattr(guess_daily, "load_site_market_details", _fake_details)
         monkeypatch.setattr(
-            guess_why_not_card,
-            "_classify_market_topic",
-            lambda name, cat, llm_cat: (
-                "Stars"
-                if "Gamma" in name
-                else "Odd stuff"
-                if "Delta" in name
-                else "Tech"
-                if "Epsilon" in name
-                else "Sports"
-            ),
+            guess_daily_writer,
+            "filter_candidate_pool_for_day",
+            lambda cands, **_kw: list(cands),
         )
+        monkeypatch.setattr(guess_why_not_card, "_past_daily_market_ids", _no_past)
 
-        # 1. Second flagged market in the same topic reports fun_flag_per_topic_cap, never passed.
-        res_topic = await guess_why_not_card.diagnose_market_why_not_card(
-            _AsyncSessionShim(), 302, now_utc=now
+        # Case 1: 601 & 602 only
+        s.query(FuturesMarket).filter(FuturesMarket.id.in_([701, 702])).update({"status": "closed"})
+        s.commit()
+        cands1, _ = await guess_daily_writer.load_candidate_markets_for_writer(
+            _AsyncSessionShim(), reference_time=now, target_day=date(2024, 6, 11)
         )
-        assert res_topic["daily"]["steps"]["volume_rank"]["status"] == "dropped"
-        assert res_topic["daily"]["steps"]["volume_rank"]["reason"] == "fun_flag_per_topic_cap"
-        assert res_topic["daily"]["steps"]["already_a_card"]["status"] == "not_reached"
+        kept1 = {int(c["id"]) for c in cands1}
+        assert kept1 == {602}
+        r601 = await guess_why_not_card.diagnose_market_why_not_card(_AsyncSessionShim(), 601, now_utc=now)
+        r602 = await guess_why_not_card.diagnose_market_why_not_card(_AsyncSessionShim(), 602, now_utc=now)
+        assert r601["daily"]["steps"]["volume_rank"]["status"] == "dropped"
+        assert r601["daily"]["steps"]["volume_rank"]["reason"] == "fun_flag_per_topic_cap"
+        assert r601["daily"]["steps"]["already_a_card"]["status"] == "not_reached"
+        assert r602["daily"]["steps"]["volume_rank"]["status"] == "passed"
+        assert r602["daily"]["steps"]["already_a_card"]["status"] == "passed"
 
-        # 2. Fourth flagged market across topics reports fun_flag_total_cap, never passed.
-        res_total = await guess_why_not_card.diagnose_market_why_not_card(
-            _AsyncSessionShim(), 305, now_utc=now
+        # Case 2: 701 (stale) & 702 (fresh) only
+        s.query(FuturesMarket).filter(FuturesMarket.id.in_([601, 602])).update({"status": "closed"})
+        s.query(FuturesMarket).filter(FuturesMarket.id.in_([701, 702])).update({"status": "open"})
+        s.commit()
+        cands2, _ = await guess_daily_writer.load_candidate_markets_for_writer(
+            _AsyncSessionShim(), reference_time=now, target_day=date(2024, 6, 11)
         )
-        assert res_total["daily"]["steps"]["volume_rank"]["status"] == "dropped"
-        assert res_total["daily"]["steps"]["volume_rank"]["reason"] == "fun_flag_total_cap"
-        assert res_total["daily"]["steps"]["already_a_card"]["status"] == "not_reached"
+        kept2 = {int(c["id"]) for c in cands2}
+        assert kept2 == {702}
+        r701 = await guess_why_not_card.diagnose_market_why_not_card(_AsyncSessionShim(), 701, now_utc=now)
+        r702 = await guess_why_not_card.diagnose_market_why_not_card(_AsyncSessionShim(), 702, now_utc=now)
+        assert r701["daily"]["steps"]["band_and_horizon"]["status"] == "dropped"
+        assert r701["daily"]["steps"]["band_and_horizon"]["reason"] == "no_fresh_bounded_outcomes"
+        assert r702["daily"]["steps"]["volume_rank"]["status"] == "passed"
+        assert r702["daily"]["steps"]["already_a_card"]["status"] == "passed"

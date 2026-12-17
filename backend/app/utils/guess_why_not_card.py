@@ -114,63 +114,31 @@ def _rodeo_profile_drop_reason(profile: Any, topic: Optional[str]) -> str:
 
 async def _daily_fun_cap_drop_reason(
     db: AsyncSession,
-    market: FuturesMarket,
+    market_id: int,
     *,
     fun_ids: set[int],
     market_topic: str,
+    now_utc: datetime,
+    target_day: Any,
+    daily_per_kind_limit: int,
 ) -> Optional[str]:
-    """Return Call 399 Daily cap drop reason if ``market`` is capped out of the Daily pool."""
-    if not fun_ids or int(market.id) not in fun_ids:
+    """Return Call 399 Daily cap drop reason by reading the Daily writer's own pool."""
+    if not fun_ids or int(market_id) not in fun_ids:
         return None
-    rows = (
-        await db.execute(
-            select(
-                FuturesMarket.id,
-                FuturesMarket.name,
-                FuturesMarket.category,
-                FuturesMarket.llm_sport_category,
-                FuturesMarket.market_type,
-                FuturesMarket.volume_24h,
-            ).where(
-                FuturesMarket.status == "open",
-                FuturesMarket.id.in_(fun_ids),
-            )
-        )
-    ).all()
-    if not rows:
+    from app.utils.guess_daily_writer import load_candidate_markets_for_writer
+
+    cands, _details = await load_candidate_markets_for_writer(
+        db,
+        reference_time=now_utc,
+        target_day=target_day,
+        per_kind_limit=daily_per_kind_limit,
+    )
+    kept_fun = {int(c["id"]): str(c.get("t") or "") for c in cands if int(c["id"]) in fun_ids}
+    if int(market_id) in kept_fun:
         return None
-
-    def _row_sort_key(r: Any) -> tuple[int, int, float, int]:
-        cat_low = str(getattr(r, "category", "") or "").strip().lower()
-        mtype_low = str(getattr(r, "market_type", "") or "").strip().lower()
-        maturity = 0 if (cat_low in _MATURE_MARKET_CATEGORIES and mtype_low not in _SINGLE_GAME_MARKET_TYPES) else 1
-        vol = getattr(r, "volume_24h", None)
-        has_vol = 0 if vol is not None else 1
-        neg_vol = -float(vol) if vol is not None else 0.0
-        return (maturity, has_vol, neg_vol, int(r.id))
-
-    by_topic: dict[str, list[Any]] = {}
-    for r in rows:
-        t = _classify_market_topic(
-            str(getattr(r, "name", "") or ""),
-            str(getattr(r, "category", "") or ""),
-            str(getattr(r, "llm_sport_category", "") or ""),
-        )
-        by_topic.setdefault(t, []).append(r)
-
-    winners: list[tuple[str, Any]] = []
-    for t, items in by_topic.items():
-        items.sort(key=_row_sort_key)
-        winners.append((t, items[0]))
-
-    same_topic_items = by_topic.get(market_topic) or []
-    if same_topic_items and int(same_topic_items[0].id) != int(market.id):
+    if any(t == market_topic for t in kept_fun.values()):
         return "fun_flag_per_topic_cap"
-
-    # Across topics: top 3 winners survive the 3-per-set cap.
-    winners.sort(key=lambda pair: _row_sort_key(pair[1]))
-    allowed_ids = {int(pair[1].id) for pair in winners[:3]}
-    if int(market.id) not in allowed_ids:
+    if len(kept_fun) >= 3:
         return "fun_flag_total_cap"
     return None
 
@@ -404,9 +372,12 @@ async def diagnose_market_why_not_card(
                 fun_cap_reason = (
                     await _daily_fun_cap_drop_reason(
                         db,
-                        market,
+                        int(market_id),
                         fun_ids=fun_ids,
                         market_topic=d_topic,
+                        now_utc=now,
+                        target_day=target_day,
+                        daily_per_kind_limit=daily_per_kind_limit,
                     )
                     if int(market_id) in fun_ids
                     else None
