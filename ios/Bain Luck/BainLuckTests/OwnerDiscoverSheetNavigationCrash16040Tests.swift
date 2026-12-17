@@ -283,6 +283,149 @@ final class OwnerDiscoverSheetNavigationCrash16040Tests: XCTestCase {
         XCTAssertEqual(restoredBars.first.map { ObjectIdentifier($0.bar) }, barID)
     }
 
+    private func firstTextInputValue(in rootView: UIView) -> (setText: (String) -> Void, readText: () -> String)? {
+        func findInput(_ view: UIView) -> UIView? {
+            if view is UITextView || view is UITextField { return view }
+            for sub in view.subviews {
+                if let found = findInput(sub) { return found }
+            }
+            return nil
+        }
+        guard let input = findInput(rootView) else { return nil }
+        if let tv = input as? UITextView {
+            return (
+                setText: { text in
+                    tv.text = text
+                    tv.delegate?.textViewDidChange?(tv)
+                    NotificationCenter.default.post(name: UITextView.textDidChangeNotification, object: tv)
+                },
+                readText: { tv.text ?? "" }
+            )
+        }
+        if let tf = input as? UITextField {
+            return (
+                setText: { text in
+                    tf.text = text
+                    tf.sendActions(for: .editingChanged)
+                    NotificationCenter.default.post(name: UITextField.textDidChangeNotification, object: tf)
+                },
+                readText: { tf.text ?? "" }
+            )
+        }
+        return nil
+    }
+
+    private struct SearchSheetDirectHost: View {
+        @ObservedObject var auth: AuthManager
+        @ObservedObject var state: SheetLifecycleState
+        @ObservedObject var review: OwnerSearchReview
+        @State private var trackedPresentation = false
+        @State private var continueAfterDismiss = false
+
+        var body: some View {
+            OwnerSearchSheetContent(
+                review: review,
+                presented: $state.presented,
+                showingGuide: $state.showingGuide,
+                nextSet: nil,
+                trackedPresentation: $trackedPresentation,
+                continueAfterDismiss: $continueAfterDismiss
+            )
+            .environmentObject(auth)
+            .environment(\.scenePhase, state.phase)
+            .environment(\.redactionReasons, state.redaction)
+            .environment(\.dynamicTypeSize, .large)
+        }
+    }
+
+    func testOwnerSearchCardMissFormAndNoteResetWhenAdvancingToNextItem() async throws {
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
+            XCTFail("Missing active UIWindowScene")
+            return
+        }
+
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let twoEmptyItems: [String: Any] = [
+            "total": 2,
+            "graded": 0,
+            "pass_day_pt": "2030-05-12",
+            "items": [
+                ["item_key": "search-fixture-a", "query": "cloudberry fair opening", "cards": []],
+                ["item_key": "search-fixture-b", "query": "mooncup schedule", "cards": []]
+            ]
+        ]
+        let searchSet = try decoder.decode(OwnerSearchSet.self, from: JSONSerialization.data(withJSONObject: twoEmptyItems))
+
+        let review = OwnerSearchReview(
+            read: { searchSet },
+            write: { grade in
+                let receiptObject: [String: Any] = [
+                    "ok": true,
+                    "item_key": grade.itemKey,
+                    "answer": grade.answer.rawValue,
+                    "chosen_card_id": NSNull()
+                ]
+                return try decoder.decode(
+                    OwnerSearchReceipt.self,
+                    from: JSONSerialization.data(withJSONObject: receiptObject)
+                )
+            }
+        )
+        await review.load(owner: true)
+
+        let auth = makeOwnerAuth()
+        let state = SheetLifecycleState()
+        state.showingGuide = false
+        state.presented = true
+        let host = hostForMeasurement(SearchSheetDirectHost(auth: auth, state: state, review: review))
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 440, height: 956)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.frame = window.bounds
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        pump(0.5)
+
+        let triggerA = try XCTUnwrap(
+            DailyGameAXTreeCall227.element(in: host, matchingLabel: { $0 == "Something should have come up" }),
+            "Expected miss-report trigger on item A; got \(DailyGameAXTreeCall227.strings(in: host))"
+        )
+        XCTAssertTrue(triggerA.accessibilityActivate(), "Expected miss-report trigger to activate on item A")
+        pump(0.4)
+
+        let labelsA = DailyGameAXTreeCall227.strings(in: host)
+        XCTAssertTrue(labelsA.contains("Save missing result"), "Expected miss-report form on item A; got \(labelsA)")
+        let noteInputA = try XCTUnwrap(firstTextInputValue(in: host.view), "Expected note input on item A")
+        noteInputA.setText("Cloudberry Cup")
+        pump(0.25)
+        XCTAssertEqual(noteInputA.readText(), "Cloudberry Cup")
+
+        await review.answer(.nothingFits, key: "search-fixture-a", cardId: nil, note: nil, owner: true)
+        pump(0.5)
+
+        XCTAssertEqual(review.current?.itemKey, "search-fixture-b")
+        let labelsB = DailyGameAXTreeCall227.strings(in: host)
+        XCTAssertFalse(labelsB.contains("Save missing result"), "Miss-report form leaked into item B")
+        XCTAssertFalse(labelsB.contains("What should have come up?"), "Miss-report heading leaked into item B")
+        let triggerB = try XCTUnwrap(
+            DailyGameAXTreeCall227.element(in: host, matchingLabel: { $0 == "Something should have come up" }),
+            "Expected fresh miss-report trigger on item B; got \(labelsB)"
+        )
+        XCTAssertTrue(triggerB.accessibilityActivate(), "Expected fresh miss-report trigger to activate on item B")
+        pump(0.4)
+
+        let noteInputB = try XCTUnwrap(firstTextInputValue(in: host.view), "Expected note input on item B")
+        XCTAssertEqual(noteInputB.readText(), "", "Prior note text leaked into item B")
+    }
+
     func testOwnerSheetsKeepPrivacyRedactionAndStepResetsInsideNavigationStack() throws {
         let testsDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         let viewsDir = testsDir.deletingLastPathComponent().appendingPathComponent("Bain Luck/Views")
@@ -291,17 +434,20 @@ final class OwnerDiscoverSheetNavigationCrash16040Tests: XCTestCase {
         for name in sheetFiles {
             let source = try String(contentsOf: viewsDir.appendingPathComponent(name), encoding: .utf8)
             let navRange = try XCTUnwrap(source.range(of: "NavigationStack {"), "Missing NavigationStack in \(name)")
-            let titleRange = try XCTUnwrap(source.range(of: ".navigationTitle("), "Missing .navigationTitle in \(name)")
-            let privacyRange = try XCTUnwrap(source.range(of: ".privacySensitive()"), "Missing .privacySensitive() in \(name)")
+            let navTail = source[navRange.upperBound...]
+            let scrollViewCloseRange = try XCTUnwrap(navTail.range(of: "\n                .navigationTitle(") ?? navTail.range(of: "\n            .navigationTitle("), "Missing .navigationTitle in \(name)")
+            let navToTitle = String(navTail[..<scrollViewCloseRange.lowerBound])
+            let privacyRange = try XCTUnwrap(navToTitle.range(of: ".privacySensitive()"), "\(name) must apply .privacySensitive() inside ScrollView content before .navigationTitle")
+            XCTAssertGreaterThan(privacyRange.lowerBound, navToTitle.startIndex)
 
-            XCTAssertGreaterThan(privacyRange.lowerBound, navRange.upperBound, "\(name) must keep .privacySensitive() inside NavigationStack")
-            XCTAssertLessThan(privacyRange.upperBound, titleRange.lowerBound, "\(name) must apply .privacySensitive() inside ScrollView content rather than wrapping NavigationStack")
-
-            let navToTitle = String(source[navRange.upperBound..<titleRange.lowerBound])
+            let lines = navToTitle.components(separatedBy: .newlines)
             XCTAssertFalse(
-                navToTitle.contains("\n            .id(") || navToTitle.contains("\n                .id("),
-                "\(name) must not attach a changing .id(...) directly to the ScrollView carrying .navigationTitle"
+                lines.contains(where: { $0.hasPrefix("            .id(") || $0.hasPrefix("                .id(") }),
+                "\(name) must not attach .id(...) to the ScrollView carrying .navigationTitle"
             )
+            if name == "OwnerSearchInboxRow.swift" {
+                XCTAssertTrue(source.contains(".id(item.itemKey)"), "OwnerSearchCard must reset local state per item.itemKey")
+            }
         }
     }
 }

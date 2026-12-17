@@ -341,65 +341,89 @@ struct OwnerSearchInboxRow: View {
                 if owner { openNext() }
             }
         }) {
-            NavigationStack {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 0) {
-                            Color.clear
-                                .frame(height: 0)
-                                .id("owner-searches-top")
-                            if owner, phase == .active {
-                                VStack(alignment: .leading, spacing: 16) {
-                                    if review.needsRefresh {
-                                        Text("Refresh to see what’s saved.")
-                                        Button("Refresh searches") { Task { await review.load(owner: owner) } }
-                                    } else if let item = review.current, let set = review.batch {
-                                        if showingGuide {
-                                            OwnerSearchGuide(total: set.total, countLine: review.countLine) {
-                                                guard let account = auth.user?.id, owner else { return }
-                                                set.acknowledgeGuide(for: account)
-                                                showingGuide = false
-                                            }
-                                        } else {
-                                            Button { showingGuide = true } label: {
-                                                Label("How to answer", systemImage: "questionmark.circle")
-                                                    .frame(minHeight: 44)
-                                            }
-                                            OwnerSearchCard(item: item, countLine: review.countLine, day: review.batch?.displayDay) { answer, cardId, note in
-                                                Task { await review.answer(answer, key: item.itemKey, cardId: cardId, note: note, owner: owner) }
-                                            }
-                                        }
-                                    } else if let answered = review.answeredAtEnd {
-                                        OwnerSearchFinish(answered: answered, held: review.held, nextSet: nextSet) {
-                                            continueAfterDismiss = nextSet != nil
-                                            presented = false
-                                        }
-                                    }
-                                }
-                                .disabled(review.busy)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding()
-                                .privacySensitive()
-                            }
-                        }
-                    }
-                    .onChange(of: "\(review.index)-\(showingGuide)") { _, _ in
-                        proxy.scrollTo("owner-searches-top", anchor: .top)
-                    }
-                }
-                .navigationTitle("Searches")
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button(review.held > 0 ? "Close" : "Done") { presented = false }.disabled(review.busy)
-                    }
-                }
-            }
-            // Keep appearance tracking on the sheet root while privacy redaction stays inside the NavigationStack content.
-            .onAppear { Self.trackAppearance(owner: owner, tracked: &trackedPresentation) }
-            .interactiveDismissDisabled(review.busy)
+            OwnerSearchSheetContent(
+                review: review,
+                presented: $presented,
+                showingGuide: $showingGuide,
+                nextSet: nextSet,
+                trackedPresentation: $trackedPresentation,
+                continueAfterDismiss: $continueAfterDismiss
+            )
         }
     }
+}
 
+struct OwnerSearchSheetContent: View {
+    @EnvironmentObject private var auth: AuthManager
+    @Environment(\.scenePhase) private var phase
+    @ObservedObject var review: OwnerSearchReview
+    @Binding var presented: Bool
+    @Binding var showingGuide: Bool
+    let nextSet: String?
+    @Binding var trackedPresentation: Bool
+    @Binding var continueAfterDismiss: Bool
+
+    private var owner: Bool { auth.accessLevel == "owner" && auth.user?.id != nil }
+
+    var body: some View {
+        NavigationStack {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Color.clear
+                            .frame(height: 0)
+                            .id("owner-searches-top")
+                        if owner, phase == .active {
+                            VStack(alignment: .leading, spacing: 16) {
+                                if review.needsRefresh {
+                                    Text("Refresh to see what’s saved.")
+                                    Button("Refresh searches") { Task { await review.load(owner: owner) } }
+                                } else if let item = review.current, let set = review.batch {
+                                    if showingGuide {
+                                        OwnerSearchGuide(total: set.total, countLine: review.countLine) {
+                                            guard let account = auth.user?.id, owner else { return }
+                                            set.acknowledgeGuide(for: account)
+                                            showingGuide = false
+                                        }
+                                    } else {
+                                        Button { showingGuide = true } label: {
+                                            Label("How to answer", systemImage: "questionmark.circle")
+                                                .frame(minHeight: 44)
+                                        }
+                                        OwnerSearchCard(item: item, countLine: review.countLine, day: review.batch?.displayDay) { answer, cardId, note in
+                                            Task { await review.answer(answer, key: item.itemKey, cardId: cardId, note: note, owner: owner) }
+                                        }
+                                        .id(item.itemKey)
+                                    }
+                                } else if let answered = review.answeredAtEnd {
+                                    OwnerSearchFinish(answered: answered, held: review.held, nextSet: nextSet) {
+                                        continueAfterDismiss = nextSet != nil
+                                        presented = false
+                                    }
+                                }
+                            }
+                            .disabled(review.busy)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding()
+                            .privacySensitive()
+                        }
+                    }
+                }
+                .onChange(of: "\(review.index)-\(showingGuide)") { _, _ in
+                    proxy.scrollTo("owner-searches-top", anchor: .top)
+                }
+            }
+            .navigationTitle("Searches")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(review.held > 0 ? "Close" : "Done") { presented = false }.disabled(review.busy)
+                }
+            }
+        }
+        // Keep appearance tracking on the sheet root while privacy redaction stays inside the NavigationStack content.
+        .onAppear { OwnerSearchInboxRow.trackAppearance(owner: owner, tracked: &trackedPresentation) }
+        .interactiveDismissDisabled(review.busy)
+    }
 }
 
 struct OwnerSearchGuide: View {
