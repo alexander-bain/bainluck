@@ -24,6 +24,7 @@ import json
 import logging
 import re
 import time
+import unicodedata
 from datetime import date, datetime, timedelta, timezone
 import importlib
 from pathlib import Path
@@ -495,6 +496,13 @@ _STOP_WORDS = frozenset(
 )
 
 
+def _fold_ascii(text: str) -> str:
+    """Fold Unicode accents/diacritics and curly quotes into ASCII equivalents for matching."""
+    raw = str(text or "").replace("’", "'").replace("‘", "'").replace("“", '"').replace("”", '"')
+    norm = unicodedata.normalize("NFKD", raw)
+    return "".join(ch for ch in norm if not unicodedata.combining(ch))
+
+
 def _norm_text(value: Any) -> str:
     return " ".join(str(value or "").strip().casefold().split())
 
@@ -724,7 +732,7 @@ def is_disallowed_daily_subject(*texts: str, category: str = "") -> bool:
             if any(tok in cat_low for tok in ("nhl", "hockey", "ncaa", "college", "football", "basketball", "sports")):
                 return False
         return True
-    if cat_low and any(tok in cat_low for tok in ("politic", "election", "esport")):
+    if cat_low and any(tok in cat_low for tok in ("election", "esport")):
         return True
     if _DISALLOWED_ESPORTS_RE.search(combined) or _DISALLOWED_CONTESTANT_PLACE_RE.search(combined):
         return True
@@ -871,8 +879,10 @@ def _context_names_partial_options(
                 out.add("confirm")
         return out
 
+    folded_raw_line = _fold_ascii(raw_line)
+    low_line = folded_raw_line.casefold()
     line_tokens = _fold_option_tokens(set(re.findall(r"[a-z0-9]+", low_line)))
-    line_upper_tokens = set(re.findall(r"\b[A-Z]{2,6}\b", raw_line))
+    line_upper_tokens = set(re.findall(r"\b[A-Z]{2,6}\b", folded_raw_line))
     common_short_words = (
         _STOP_WORDS
         | _OPTION_GENERIC_TOKENS
@@ -886,29 +896,18 @@ def _context_names_partial_options(
         phrases: list[str],
         toks: set[str],
         upper_toks: set[str],
-        *,
-        from_market_text: bool = False,
     ) -> None:
-        cleaned_phrase = " ".join(raw.casefold().split())
-        if not from_market_text and len(cleaned_phrase) >= 3 and cleaned_phrase not in _OPTION_GENERIC_TOKENS:
+        raw_ascii = _fold_ascii(raw)
+        cleaned_phrase = " ".join(raw_ascii.casefold().split())
+        if len(cleaned_phrase) >= 3 and cleaned_phrase not in _OPTION_GENERIC_TOKENS:
             phrases.append(cleaned_phrase)
-        for m_tok in re.finditer(r"\b([A-Za-z0-9]+)\b", raw):
+        for m_tok in re.finditer(r"\b([A-Za-z0-9]+)\b", raw_ascii):
             tok_raw = m_tok.group(1)
             tok = tok_raw.casefold()
             if tok in _STOP_WORDS or tok in _OPTION_GENERIC_TOKENS:
                 continue
             if len(tok) == 2 and tok_raw.isupper() and tok not in common_short_words:
                 upper_toks.add(tok_raw)
-                continue
-            if from_market_text:
-                # From option market titles/subtitles take capitalized name words and stems, not lowercase stat/unit nouns.
-                is_cap_name = tok_raw[0].isupper() and m_tok.start() > 0
-                is_stem = any(tok.startswith(p) for p in ("retire", "announc", "nominat", "confirm"))
-                if (len(tok) >= 4 and (is_cap_name or is_stem)) or (len(tok) >= 3 and tok_raw.isupper() and tok not in common_short_words):
-                    if tok_raw.isupper():
-                        upper_toks.add(tok_raw)
-                    else:
-                        toks.add(tok)
                 continue
             if len(tok) >= 4 or (
                 len(tok) == 3
@@ -921,13 +920,9 @@ def _context_names_partial_options(
                     toks.add(tok)
         for cap_m in re.finditer(
             r"\b[A-Z][A-Za-z'’-]+(?:\s+(?:(?:of|the|and|for|in|on|at)\s+)?[A-Z][A-Za-z'’-]+){1,5}\b",
-            raw,
+            raw_ascii,
         ):
             cap_str = cap_m.group(0)
-            if from_market_text:
-                low_cap = " ".join(cap_str.casefold().split())
-                if len(low_cap) >= 5 and low_cap not in _OPTION_GENERIC_TOKENS:
-                    phrases.append(low_cap)
             initials = "".join(w[0].upper() for w in cap_str.split() if w and w[0].isupper())
             if 2 <= len(initials) <= 6 and initials.casefold() not in common_short_words:
                 upper_toks.add(initials)
@@ -936,49 +931,24 @@ def _context_names_partial_options(
     option_tokens: list[set[str]] = []
     option_label_only_tokens: list[set[str]] = []
     option_upper_tokens: list[set[str]] = []
-    option_bonus_phrases: list[list[str]] = []
-    top_mid = template.get("market_id")
     for opt in options:
         phrases: list[str] = []
         toks: set[str] = set()
         upper_toks: set[str] = set()
-        bonus: list[str] = []
         for key in ("label", "short", "outcome_name"):
             raw = str(opt.get(key) or "").strip()
             if not raw or raw.casefold() in _YES_NO_OUTCOMES:
                 continue
-            _collect_opt_phrases_and_tokens(raw, phrases, toks, upper_toks, from_market_text=False)
-        label_only = set(toks)
-        if market_details is not None:
-            omid = opt.get("market_id")
-            if omid is not None and (top_mid is None or int(omid) != int(top_mid)):
-                det = market_details.get(int(omid))
-                if isinstance(det, Mapping):
-                    for dkey in ("name", "subtitle", "yes_sub_title", "no_sub_title"):
-                        draw = str(det.get(dkey) or "").strip()
-                        if draw:
-                            _collect_opt_phrases_and_tokens(draw, phrases, toks, upper_toks, from_market_text=True)
-                    rules_txt = str(det.get("rules") or "").strip()
-                    if rules_txt:
-                        for aw_m in re.finditer(
-                            r"\b([A-Z][A-Za-z'’-]+(?:\s+[A-Z][A-Za-z'’-]+){1,3}\s+(?:Award|Trophy|Cup|Medal|Prize))\b",
-                            rules_txt,
-                        ):
-                            bonus.append(aw_m.group(1).casefold())
+            _collect_opt_phrases_and_tokens(raw, phrases, toks, upper_toks)
         option_phrases.append(phrases)
         option_tokens.append(_fold_option_tokens(toks))
-        option_label_only_tokens.append(label_only)
+        option_label_only_tokens.append(set(toks))
         option_upper_tokens.append(upper_toks)
-        option_bonus_phrases.append(bonus)
 
     phrase_counts: dict[str, int] = {}
     for plist in option_phrases:
         for p in set(plist):
             phrase_counts[p] = phrase_counts.get(p, 0) + 1
-    bonus_counts: dict[str, int] = {}
-    for blist in option_bonus_phrases:
-        for bp in set(blist):
-            bonus_counts[bp] = bonus_counts.get(bp, 0) + 1
     token_counts: dict[str, int] = {}
     for tset in option_tokens:
         for t in tset:
@@ -992,7 +962,6 @@ def _context_names_partial_options(
     matched_indices: list[int] = []
     for idx in range(len(options)):
         unique_phrases = [p for p in set(option_phrases[idx]) if phrase_counts.get(p, 0) == 1]
-        unique_bonus = [bp for bp in set(option_bonus_phrases[idx]) if bonus_counts.get(bp, 0) == 1]
         unique_tokens = [t for t in option_tokens[idx] if token_counts.get(t, 0) == 1]
         unique_upper = [u for u in option_upper_tokens[idx] if upper_counts.get(u, 0) == 1]
         compound_label_tokens = [
@@ -1001,7 +970,7 @@ def _context_names_partial_options(
         ]
         _allowed_prefixes = ("pre", "non", "sub", "mid", "semi", "micro", "over", "under")
         hit = (
-            any(re.search(rf"\b{re.escape(p)}\b", low_line) for p in unique_phrases + unique_bonus)
+            any(re.search(rf"\b{re.escape(p)}\b", low_line) for p in unique_phrases)
             or any(t in line_tokens for t in unique_tokens)
             or any(
                 f"{pref}{ct}" in line_tokens
@@ -1014,10 +983,8 @@ def _context_names_partial_options(
             matched_options += 1
             matched_indices.append(idx)
 
-    if matched_options == 1 and kind == "versus" and len(options) == 2:
-        # Only waive via symmetric phrasing when the non-named side receives something checkable
-        # in the tail itself: a number (digit or number word), a date with a day/year, or a word
-        # grounded in the unnamed side's own market data (never generic verbs/filler or dismissals).
+    if 0 < matched_options < len(options):
+        top_mid = template.get("market_id")
         hatch_stop = common_short_words | {
             "is", "are", "was", "were", "be", "been", "being", "am",
             "has", "have", "had", "do", "does", "did",
@@ -1031,69 +998,204 @@ def _context_names_partial_options(
             "date", "dates", "period", "rule", "rules", "time", "close", "closes", "closed",
             "open", "opens", "opened", "yes", "no",
         }
-        matched_idx = matched_indices[0]
-        unmatched_idx = 1 - matched_idx
-        unmatched_opt = options[unmatched_idx]
-        unmatched_market_tokens: set[str] = set()
-        if market_details is not None:
-            umid = unmatched_opt.get("market_id")
-            udet = market_details.get(int(umid)) if umid is not None else None
-            if isinstance(udet, Mapping):
-                matched_mid = options[matched_idx].get("market_id")
-                mdet = market_details.get(int(matched_mid)) if matched_mid is not None else None
-                matched_side_words: set[str] = set(option_tokens[matched_idx])
-                if isinstance(mdet, Mapping):
-                    for mk in ("name", "subtitle", "yes_sub_title", "no_sub_title", "description", "rules", "rules_primary"):
-                        matched_side_words.update(re.findall(r"[a-z]{4,}", str(mdet.get(mk) or "").casefold()))
-                for uk in ("name", "subtitle", "yes_sub_title", "no_sub_title", "description", "rules", "rules_primary"):
-                    for utok in re.findall(r"[a-z]{4,}", str(udet.get(uk) or "").casefold()):
-                        if utok not in hatch_stop and utok not in matched_side_words:
-                            unmatched_market_tokens.add(utok)
-                unmatched_market_tokens = _fold_option_tokens(unmatched_market_tokens)
 
-        _sym_clause_pat = re.compile(
-            r"\b(?:the\s+other(?:\s+side)?|the\s+latter|respectively|both\s+sides|either\s+side|each\s+option)\b",
-            re.IGNORECASE,
-        )
-        for raw_cl in re.split(r"[.;!?]+|\b(?:while|whereas|and|but)\b", raw_line, flags=re.IGNORECASE):
-            cl = raw_cl.casefold()
-            m_sym = _sym_clause_pat.search(cl)
-            if not m_sym:
-                continue
-            if re.search(
-                r"\b(?:not|never|neither|nor|ignores?|ignoring|ignored|excludes?|excluding|excluded|"
-                r"skips?|skipping|skipped|omits?|omitting|omitted|rather\s+than|without|nothing\s+(?:on|for))\b[^.]{0,25}"
-                r"\b(?:the\s+other(?:\s+side)?|the\s+latter)\b",
-                cl,
-            ):
-                continue
-            tail = cl[m_sym.end():].strip()
-            if re.search(
-                r"\b(?:is|are|was|were|stays?|remains?)\s+(?:not\b|no\b|nothing\b|an?\s+afterthought\b|left\s+out|omitted|ignored|skipped|excluded|absent|unmentioned)|"
-                r"\b(?:has|have|had|with)\s+(?:no|nothing)\b|"
-                r"^(?:no|not|nothing|none)\b",
-                tail,
-            ):
-                continue
-            if re.search(r"\bno\b|\bnothing\b", tail):
-                continue
-            check_span = tail if m_sym.group(0) != "respectively" else (tail or cl)
-            has_number_word = any(
-                w in _NUMBER_WORD_TO_DIGIT and w not in ("one", "single")
-                for w in re.findall(r"[a-z]+", check_span)
+        def _opt_market_domain_tokens(opt_idx: int) -> set[str]:
+            """Collect substantive words from `options[opt_idx]`'s own market metadata/rules."""
+            out_toks: set[str] = set(option_tokens[opt_idx])
+            if market_details is not None:
+                omid = options[opt_idx].get("market_id")
+                if omid is None:
+                    omid = top_mid
+                odet = market_details.get(int(omid)) if omid is not None else None
+                if isinstance(odet, Mapping):
+                    for uk in (
+                        "name",
+                        "subtitle",
+                        "yes_sub_title",
+                        "no_sub_title",
+                        "description",
+                        "rules",
+                        "rules_primary",
+                    ):
+                        raw_u = _fold_ascii(str(odet.get(uk) or "")).casefold()
+                        for utok in re.findall(r"[a-z]{4,}", raw_u):
+                            if utok not in hatch_stop:
+                                out_toks.add(utok)
+            return _fold_option_tokens(out_toks)
+
+        def _opt_unique_cap_proper_tokens(opt_idx: int) -> set[str]:
+            """Collect lowercase forms of capitalized proper-name tokens unique to `options[opt_idx]`."""
+            caps: set[str] = set()
+            opt = options[opt_idx]
+            for key in ("label", "short", "outcome_name"):
+                raw = _fold_ascii(str(opt.get(key) or "").strip())
+                if not raw or raw.casefold() in _YES_NO_OUTCOMES:
+                    continue
+                for m_tok in re.finditer(r"\b([A-Za-z][A-Za-z0-9'’-]*)\b", raw):
+                    tok_raw = m_tok.group(1)
+                    tok = tok_raw.casefold()
+                    if len(tok) >= 4 and tok_raw[0].isupper() and m_tok.start() > 0 and tok not in hatch_stop:
+                        if token_counts.get(tok, 0) == 1:
+                            caps.add(tok)
+            return _fold_option_tokens(caps)
+
+        matched_unique_proper_tokens: set[str] = set()
+        for mi in matched_indices:
+            matched_unique_proper_tokens |= _opt_unique_cap_proper_tokens(mi)
+
+        # (a) Explicit symmetric transition on a 2-option versus card.
+        if matched_options == 1 and kind == "versus" and len(options) == 2:
+            matched_idx = matched_indices[0]
+            unmatched_idx = 1 - matched_idx
+            unmatched_market_tokens = _opt_market_domain_tokens(unmatched_idx) - matched_unique_proper_tokens
+
+            _sym_clause_pat = re.compile(
+                r"\b(?:the\s+other(?:\s+side)?|the\s+latter|respectively|both\s+sides|either\s+side|"
+                r"each\s+option|either\s+one|(?:in\s+)?either\s+(?:side|one|option|way|market|candidate|contestant|race|contest|case))\b",
+                re.IGNORECASE,
             )
-            has_dated_month = bool(
-                re.search(
-                    r"\b(?:january|february|march|april|may|june|july|august|september|october|november|december|"
-                    r"jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\.?\s+\d{1,4}\b",
-                    check_span,
+            for raw_cl in re.split(r"[.;!?]+|\b(?:while|whereas|and|but)\b", raw_line, flags=re.IGNORECASE):
+                cl = _fold_ascii(raw_cl).casefold()
+                m_sym = _sym_clause_pat.search(cl)
+                if not m_sym:
+                    continue
+                if re.search(
+                    r"\b(?:not|never|neither|nor|ignores?|ignoring|ignored|excludes?|excluding|excluded|"
+                    r"skips?|skipping|skipped|omits?|omitting|omitted|rather\s+than|without|nothing\s+(?:on|for))\b[^.]{0,25}"
+                    r"\b(?:the\s+other(?:\s+side)?|the\s+latter)\b",
+                    cl,
+                ):
+                    continue
+                tail = cl[m_sym.end():].strip()
+                if re.search(
+                    r"\b(?:is|are|was|were|stays?|remains?)\s+(?:not\b|no\b|nothing\b|an?\s+afterthought\b|left\s+out|omitted|ignored|skipped|excluded|absent|unmentioned)|"
+                    r"\b(?:has|have|had|with)\s+(?:no|nothing)\b|"
+                    r"^(?:no|not|nothing|none)\b",
+                    tail,
+                ):
+                    continue
+                if re.search(r"\bno\b|\bnothing\b", tail):
+                    continue
+                check_span = (
+                    (tail or cl)
+                    if (m_sym.group(0) == "respectively" or m_sym.group(0).startswith("in either"))
+                    else tail
                 )
+                has_number_word = any(
+                    w in _NUMBER_WORD_TO_DIGIT and w not in ("one", "single")
+                    for w in re.findall(r"[a-z]+", check_span)
+                )
+                has_dated_month = bool(
+                    re.search(
+                        r"\b(?:january|february|march|april|may|june|july|august|september|october|november|december|"
+                        r"jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\.?\s+\d{1,4}\b",
+                        check_span,
+                    )
+                )
+                tail_folded = _fold_option_tokens(
+                    {x for x in re.findall(r"[a-z]{4,}", check_span) if x not in hatch_stop}
+                )
+                has_grounded_word = bool(unmatched_market_tokens and (tail_folded & unmatched_market_tokens))
+                if re.search(r"\d", check_span) or has_number_word or has_dated_month or has_grounded_word:
+                    return False
+
+        # (b) Dedicated separate clause/sentence substantively explaining every unmatched option
+        # using domain/rule terms or multi-word entity phrases unique to its market (not naming matched option).
+        def _opt_market_cap_phrases(opt_idx: int) -> set[str]:
+            phrases_out: set[str] = set()
+            if market_details is None:
+                return phrases_out
+            omid = options[opt_idx].get("market_id")
+            if omid is None:
+                omid = top_mid
+            odet = market_details.get(int(omid)) if omid is not None else None
+            if not isinstance(odet, Mapping):
+                return phrases_out
+            for uk in ("name", "subtitle", "yes_sub_title", "no_sub_title", "description", "rules", "rules_primary"):
+                raw_u = _fold_ascii(str(odet.get(uk) or ""))
+                for cm in re.finditer(
+                    r"\b[A-Z][A-Za-z0-9'’-]+(?:\s+(?:(?:of|the|and|for|in|on|at)\s+)?[A-Z][A-Za-z0-9'’-]+){1,4}\b",
+                    raw_u,
+                ):
+                    cm_words = cm.group(0).split()
+                    while cm_words and cm_words[0].casefold() in (
+                        _FACTUAL_STOP_WORDS | _CONTEXT_FRAMING_STOP_WORDS | {"will", "does", "did", "do", "is", "are", "was", "were"}
+                    ):
+                        cm_words = cm_words[1:]
+                    if len(cm_words) >= 2:
+                        ph = " ".join(w.casefold() for w in cm_words)
+                        if len(ph) >= 5 and ph not in _OPTION_GENERIC_TOKENS:
+                            phrases_out.add(ph)
+            return phrases_out
+
+        clauses = [
+            c.strip()
+            for c in re.split(r"[.;!?]+|\s+\b(?:while|whereas)\b\s+", folded_raw_line, flags=re.IGNORECASE)
+            if c.strip()
+        ]
+        # Special case: 2-option context where one dedicated >=6-word clause introduces side A without
+        # repeating its label token, and the contrasting "the other / the latter" clause happened to contain
+        # a single domain/stem overlap with side B (without naming side B's unique capitalized proper name).
+        if kind == "versus" and len(options) == 2 and matched_options == 1 and len(clauses) >= 2:
+            mi = matched_indices[0]
+            matched_non_cap_only = not any(t in line_tokens for t in matched_unique_proper_tokens)
+            if matched_non_cap_only:
+                has_sym_in_matched_clause = False
+                has_clean_other_clause = False
+                for cl in clauses:
+                    cl_low = cl.casefold()
+                    cl_toks = _fold_option_tokens(set(re.findall(r"[a-z0-9]+", cl_low)))
+                    hits_matched = any(t in cl_toks for t in option_tokens[mi] if token_counts.get(t, 0) == 1)
+                    if hits_matched and re.search(r"\b(?:the\s+other(?:\s+side)?|the\s+latter)\b", cl_low):
+                        has_sym_in_matched_clause = True
+                    elif not hits_matched and len(cl.split()) >= 6:
+                        has_clean_other_clause = True
+                if has_sym_in_matched_clause and has_clean_other_clause:
+                    return False
+
+        if market_details is not None and len(clauses) >= len(options):
+            prompt_words = _fold_option_tokens(
+                {x for x in re.findall(r"[a-z]{4,}", _fold_ascii(str(template.get("prompt") or "")).casefold()) if x not in hatch_stop}
             )
-            tail_folded = _fold_option_tokens(
-                {x for x in re.findall(r"[a-z]{4,}", check_span) if x not in hatch_stop}
-            )
-            has_grounded_word = bool(unmatched_market_tokens and (tail_folded & unmatched_market_tokens))
-            if re.search(r"\d", check_span) or has_number_word or has_dated_month or has_grounded_word:
+            all_covered = True
+            for u_idx in range(len(options)):
+                if u_idx in matched_indices:
+                    continue
+                u_toks = _opt_market_domain_tokens(u_idx) - prompt_words
+                u_phrases = _opt_market_cap_phrases(u_idx)
+                for o_idx in range(len(options)):
+                    if o_idx != u_idx:
+                        u_toks -= (option_label_only_tokens[o_idx] | _opt_market_domain_tokens(o_idx))
+                        u_phrases -= _opt_market_cap_phrases(o_idx)
+                if not u_toks and not u_phrases:
+                    all_covered = False
+                    break
+                dedicated_ok = False
+                for sent in clauses:
+                    sent_words = sent.split()
+                    if len(sent_words) < 4:
+                        continue
+                    sent_low = sent.casefold()
+                    sent_toks = _fold_option_tokens(
+                        {x for x in re.findall(r"[a-z0-9]{4,}", sent_low) if x not in hatch_stop}
+                    )
+                    # Reject clauses that still name one of the already-matched options.
+                    names_other = any(
+                        t in sent_toks
+                        for mi in matched_indices
+                        for t in option_label_only_tokens[mi]
+                        if token_counts.get(t, 0) == 1
+                    )
+                    if names_other:
+                        continue
+                    has_phrase_hit = any(re.search(rf"\b{re.escape(ph)}\b", sent_low) for ph in u_phrases)
+                    if has_phrase_hit or (len(sent_words) >= 6 and len(sent_toks & u_toks) >= 2):
+                        dedicated_ok = True
+                        break
+                if not dedicated_ok:
+                    all_covered = False
+                    break
+            if all_covered:
                 return False
 
     return 0 < matched_options < len(options)
@@ -1257,6 +1359,7 @@ _MONTH_DAY_RE = re.compile(
     re.IGNORECASE,
 )
 _YEAR_MENTION_RE = re.compile(r"\b(20\d{2})\b")
+_SEASON_SPAN_YEAR_RE = re.compile(r"\b(199\d|20\d{2})\s*[-–/]\s*(\d{2})\b")
 _YES_NO_OUTCOMES: frozenset[str] = frozenset({"yes", "no"})
 
 
@@ -1274,6 +1377,11 @@ def _extract_mentioned_months_and_years(text: str) -> tuple[set[int], set[int]]:
     ):
         months.add(5)
     years = {int(y) for y in _YEAR_MENTION_RE.findall(src)}
+    for y_start_s, y_end_s in _SEASON_SPAN_YEAR_RE.findall(src):
+        y_start = int(y_start_s)
+        y_end_2 = int(y_end_s)
+        if y_end_2 == (y_start % 100) + 1:
+            years.add(y_start + 1)
     return months, years
 
 
@@ -1448,24 +1556,73 @@ def _is_count_or_threshold_outcome(outcome_name: str) -> bool:
     return bool(_THRESHOLD_MARKER_RE.search(outcome_name) or _COUNT_OR_THRESHOLD_OUTCOME_RE.search(outcome_name))
 
 
-def _text_grounds_target(text: str, *, outcome_name: str, market_name: str) -> bool:
-    low_text = str(text or "").casefold()
-    oname = str(outcome_name or "").strip()
+def _expand_target_aliases(words: set[str], raw_text: str) -> set[str]:
+    """Expand common short-name, demonym, and unit aliases for target-grounding checks."""
+    out = set(words)
+    src = _fold_ascii(str(raw_text or ""))
+    for pat, aliases in (
+        (r"\bU\.S\.A?\.?\b|\bUnited\s+States\b|\bUSA\b|\bAmerica\b|\bAmerican\b", ("us", "usa", "united", "states", "american", "america")),
+        (r"\bU\.K\.?\b|\bUnited\s+Kingdom\b|\bBritain\b|\bBritish\b|\bUK\b", ("uk", "united", "kingdom", "british", "britain")),
+        (r"\bNew\s+York\s+City\b|\bNYC\b", ("nyc", "ny", "new", "york")),
+        (r"\bLos\s+Angeles\b|\bL\.A\.?\b", ("la", "los", "angeles")),
+        (r"\bSan\s+Francisco\b|\bS\.F\.?\b", ("sf", "san", "francisco")),
+        (r"\bFederal\s+Reserve\b|\bFed\b", ("fed", "federal", "reserve")),
+        (r"\bSt\.?\b|\bSaint\b", ("st", "saint")),
+        (r"\bMt\.?\b|\bMount\b", ("mt", "mount")),
+        (r"%|percent", ("percent", "percentage")),
+    ):
+        if re.search(pat, src, re.I if "United" in pat or "New" in pat or "Los" in pat or "San" in pat or "Federal" in pat or "Saint" in pat or "Mount" in pat or "percent" in pat else 0):
+            out.update(aliases)
+    for m_num in re.finditer(r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*([KMB])(?![A-Za-z0-9])", src, re.I):
+        suf = m_num.group(2).casefold()
+        out.add(m_num.group(1))
+        if suf == "k":
+            out.add("thousand")
+        elif suf == "m" and (m_num.group(2).isupper() or re.search(r"[\$€£]", src[max(0, m_num.start() - 2):m_num.start()])):
+            out.add("million")
+        elif suf == "b":
+            out.add("billion")
+    return out
+
+
+def _text_grounds_target(
+    text: str,
+    *,
+    outcome_name: str,
+    market_name: str,
+    extra_market_text: str = "",
+) -> bool:
+    folded_text = _fold_ascii(str(text or ""))
+    low_text = folded_text.casefold()
+    oname = _fold_ascii(str(outcome_name or "")).strip()
     if not oname:
         return False
     is_yes_no = oname.casefold() in _YES_NO_OUTCOMES
-    text_words = _fold_plural_variants(set(re.findall(r"[a-z0-9]+", low_text)))
+    text_words = _expand_target_aliases(
+        _fold_plural_variants(set(re.findall(r"[a-z0-9]+", low_text))),
+        folded_text,
+    )
     if not is_yes_no and not _is_count_or_threshold_outcome(oname):
-        out_words = _fold_plural_variants(_distinctive_words(oname))
+        out_words = _expand_target_aliases(
+            _fold_plural_variants(_distinctive_words(oname)),
+            oname,
+        )
         if out_words:
             return any(w in text_words for w in out_words)
         return oname.casefold() in low_text
 
     # Binary Yes/No and count/threshold outcomes: ground against market words (+ count noun if any).
-    target_words = _distinctive_words(market_name)
+    folded_mname = _fold_ascii(market_name)
+    target_src = folded_mname
+    target_words = _distinctive_words(folded_mname)
     if not is_yes_no:
         target_words = target_words | _distinctive_words(oname)
-    target_words = _fold_plural_variants(target_words)
+        target_src = f"{target_src} {oname}"
+    if extra_market_text:
+        folded_extra = _fold_ascii(extra_market_text)
+        target_words = target_words | _distinctive_words(folded_extra)
+        target_src = f"{target_src} {folded_extra}"
+    target_words = _expand_target_aliases(_fold_plural_variants(target_words), target_src)
     if not target_words:
         return True
     return any(w in text_words for w in target_words)
@@ -1645,6 +1802,13 @@ def _check_truth_grounding(
             if date_err:
                 return date_err
 
+    def _extra_target_text(det: Mapping[str, Any]) -> str:
+        return " ".join(
+            str(det.get(k) or "").strip()
+            for k in ("subtitle", "yes_sub_title", "no_sub_title", "group_title", "event_title")
+            if det.get(k)
+        )
+
     if kind in ("side", "four", "chance"):
         src = template.get("source")
         if isinstance(src, Mapping) and src.get("market_id") is not None:
@@ -1654,6 +1818,7 @@ def _check_truth_grounding(
                 combined_copy,
                 outcome_name=str(src.get("outcome_name") or ""),
                 market_name=str(detail.get("name") or ""),
+                extra_market_text=_extra_target_text(detail),
             ):
                 return "outcome_not_grounded"
     elif kind == "versus":
@@ -1667,6 +1832,7 @@ def _check_truth_grounding(
                 opt_text,
                 outcome_name=str(opt.get("outcome_name") or ""),
                 market_name=str(detail.get("name") or ""),
+                extra_market_text=_extra_target_text(detail),
             ):
                 return "outcome_not_grounded"
     elif kind == "leader":
@@ -1684,6 +1850,7 @@ def _check_truth_grounding(
                 opt_text,
                 outcome_name=str(opt.get("outcome_name") or ""),
                 market_name=market_name,
+                extra_market_text=_extra_target_text(detail),
             ):
                 return "outcome_not_grounded"
 
@@ -1915,37 +2082,6 @@ _NON_ENTITY_TITLE_WORDS: frozenset[str] = frozenset(
         "titles",
         "conference",
         "division",
-        "use",
-        "using",
-        "look",
-        "looking",
-        "sharing",
-        "share",
-        "ownership",
-        "getting",
-        "playing",
-        "counting",
-        "holding",
-        "making",
-        "taking",
-        "check",
-        "checking",
-        "read",
-        "reading",
-        "watch",
-        "watching",
-        "compare",
-        "avoid",
-        "expect",
-        "treat",
-        "assume",
-        "skip",
-        "exclude",
-        "excluding",
-        "include",
-        "including",
-        "even",
-        "only",
         "league",
         "eastern",
         "western",
@@ -1956,53 +2092,13 @@ _NON_ENTITY_TITLE_WORDS: frozenset[str] = frozenset(
         "nhl",
         "mlb",
         "tv",
-        "ai",
         "pm",
         "am",
-        "et",
-        "pt",
-        "ct",
-        "mt",
-        "est",
-        "pst",
-        "cst",
-        "mst",
-        "edt",
-        "pdt",
-        "cdt",
-        "mdt",
-        "utc",
-        "gmt",
-        "ot",
-        "ko",
-        "tko",
         "q1",
         "q2",
         "q3",
         "q4",
-        "ceo",
-        "cfo",
-        "coo",
-        "cto",
-        "eg",
-        "ie",
-        "etc",
-        "vs",
-        "ok",
-        "quarter",
-        "semifinal",
-        "semifinals",
-        "final",
-        "playoff",
-        "playoffs",
-        "postseason",
         "regular",
-        "series",
-        "round",
-        "rounds",
-        "category",
-        "example",
-        "examples",
     }
 )
 _PRESENT_FACT_CLAIM_RE = re.compile(
@@ -2485,7 +2581,6 @@ _COMMON_NON_NAME_STARTERS: frozenset[str] = frozenset(
         "making",
         "taking",
         "check",
-        "read",
         "watch",
         "compare",
         "avoid",
@@ -2517,7 +2612,7 @@ def _augment_tokens_from_symbols_and_numbers(
     supported_numbers: set[str],
 ) -> None:
     """Fold unit aliases, compact magnitude numbers, short names, and digit/word equivalents."""
-    src = str(text or "")
+    src = _fold_ascii(str(text or ""))
     masked_src = _ABBREV_DOT_MASK_RE.sub(lambda m: m.group(0).replace(".", "\x00"), src)
     if re.search(r"°\s*[Ff]|℉|\b\d+(?:\.\d+)?\s*[Ff]\b|\bfahrenheit\b", src, re.I):
         corpus_tokens.update({"f", "fahrenheit", "degree", "degrees"})
@@ -2537,17 +2632,23 @@ def _augment_tokens_from_symbols_and_numbers(
         corpus_tokens.update({"pound", "pounds"})
     for num_unit_m in re.finditer(
         r"(?<![A-Za-z0-9.\x00])(\d+(?:,\d{3})*(?:\.\d+)?)\s*"
-        r"(k|m|b|t|bps|km|mm|cm|kg|lbs?|oz|ft|yd|mi|mph|hrs?|mins?|pts|[fc])(?![A-Za-z0-9])",
+        r"(k|m|b|t|bps|km|mm|cm|kg|lbs?|oz|ft|yd|mi|mph|kph|kw|mw|gw|hrs?|mins?|pts|[fc])(?![A-Za-z0-9])",
         masked_src,
         re.IGNORECASE,
     ):
         supported_numbers.add(num_unit_m.group(1).replace(",", ""))
-        suffix = num_unit_m.group(2).casefold()
+        raw_suffix = num_unit_m.group(2)
+        suffix = raw_suffix.casefold()
         corpus_tokens.add(suffix)
         if suffix == "k":
             corpus_tokens.add("thousand")
         elif suffix == "m":
-            if re.search(r"[\$€£]", masked_src[max(0, num_unit_m.start() - 2) : num_unit_m.start()]):
+            after_ctx = masked_src[num_unit_m.end() : num_unit_m.end() + 20]
+            if (
+                raw_suffix.isupper()
+                or re.search(r"[\$€£]", masked_src[max(0, num_unit_m.start() - 2) : num_unit_m.start()])
+                or re.match(r"\s+(?:views?|streams?|downloads?|users?|subscribers?|followers?|tickets?|votes?|dollars?|copies|people|sales)\b", after_ctx, re.I)
+            ):
                 corpus_tokens.add("million")
             else:
                 corpus_tokens.update({"meter", "meters", "metre", "metres"})
@@ -2555,13 +2656,89 @@ def _augment_tokens_from_symbols_and_numbers(
             corpus_tokens.add("billion")
         elif suffix == "t":
             corpus_tokens.add("trillion")
+        elif suffix == "kph":
+            corpus_tokens.update({"kph", "kilometer", "kilometers", "kilometre", "kilometres", "hour", "hours"})
+        elif suffix == "kw":
+            corpus_tokens.update({"kw", "kilowatt", "kilowatts"})
+        elif suffix == "mw":
+            corpus_tokens.update({"mw", "megawatt", "megawatts"})
+        elif suffix == "gw":
+            corpus_tokens.update({"gw", "gigawatt", "gigawatts"})
 
+    if re.search(r"\bkm/h\b", src, re.I):
+        corpus_tokens.update({"kph", "kilometer", "kilometers", "kilometre", "kilometres", "hour", "hours"})
+    # Exact restated magnitude & unit conversions (e.g. $500,000,000 <-> 500M / $500 million; 60 min <-> 1 hour).
+    def _fmt_num(val: float) -> str:
+        if abs(val - round(val)) < 1e-9:
+            return str(int(round(val)))
+        return f"{val:.4f}".rstrip("0").rstrip(".")
+
+    for raw_num in list(supported_numbers):
+        try:
+            fval = float(raw_num)
+        except ValueError:
+            continue
+        if fval >= 1_000_000_000 and fval % 1_000_000_000 == 0:
+            supported_numbers.add(str(int(fval // 1_000_000_000)))
+            corpus_tokens.update({"b", "billion"})
+        if fval >= 1_000_000 and fval % 1_000_000 == 0:
+            supported_numbers.add(str(int(fval // 1_000_000)))
+            corpus_tokens.update({"m", "million"})
+        if fval >= 1_000 and fval % 1_000 == 0:
+            supported_numbers.add(str(int(fval // 1_000)))
+            corpus_tokens.update({"k", "thousand"})
+
+    for scale_m in re.finditer(
+        r"\b(\d+(?:,\d{3})*(?:\.\d+)?)(?:\s*|-)("
+        r"k|thousand|m|million|b|billion|minutes?|mins?|hours?|hrs?|days?|weeks?|months?|bps|basis\s+points?)\b",
+        masked_src,
+        re.IGNORECASE,
+    ):
+        try:
+            n_val = float(scale_m.group(1).replace(",", ""))
+        except ValueError:
+            continue
+        u_tok = scale_m.group(2).casefold()
+        if u_tok in ("k", "thousand"):
+            supported_numbers.add(_fmt_num(n_val * 1_000))
+        elif u_tok in ("m", "million"):
+            supported_numbers.add(_fmt_num(n_val * 1_000_000))
+            if n_val >= 100 and (n_val % 100 == 0):
+                supported_numbers.add(_fmt_num(n_val / 1_000))
+                corpus_tokens.update({"b", "billion"})
+        elif u_tok in ("b", "billion"):
+            supported_numbers.add(_fmt_num(n_val * 1_000_000_000))
+            supported_numbers.add(_fmt_num(n_val * 1_000))
+            corpus_tokens.update({"m", "million"})
+        elif u_tok.startswith(("min",)) and n_val in (30, 60, 90, 120, 180):
+            supported_numbers.add(_fmt_num(n_val / 60.0))
+            corpus_tokens.update({"hr", "hrs", "hour", "hours"})
+        elif u_tok.startswith(("hr", "hour")) and n_val in (1, 1.5, 2, 3, 24, 48, 72):
+            supported_numbers.add(_fmt_num(n_val * 60))
+            corpus_tokens.update({"min", "mins", "minute", "minutes"})
+            if n_val in (24, 48, 72):
+                supported_numbers.add(str(int(n_val // 24)))
+                corpus_tokens.update({"day", "days"})
+        elif u_tok.startswith("day") and n_val in (7, 14, 21, 28):
+            supported_numbers.add(str(int(n_val // 7)))
+            corpus_tokens.update({"week", "weeks"})
+        elif u_tok.startswith("week") and n_val in (1, 2, 3, 4):
+            supported_numbers.add(str(int(n_val * 7)))
+            corpus_tokens.update({"day", "days"})
+        elif u_tok.startswith("month") and n_val in (12, 24, 36):
+            supported_numbers.add(str(int(n_val // 12)))
+            corpus_tokens.update({"year", "years"})
+        elif u_tok == "bps" or "basis" in u_tok:
+            supported_numbers.add(_fmt_num(n_val / 100.0))
+            corpus_tokens.update({"percent", "percentage"})
     if "bps" in corpus_tokens or ("basis" in corpus_tokens and ({"point", "points"} & corpus_tokens)):
         corpus_tokens.update({"bps", "basis", "point", "points", "pts"})
     if "mph" in corpus_tokens or (
         ({"mile", "miles"} & corpus_tokens) and ({"hour", "hours"} & corpus_tokens)
     ):
         corpus_tokens.update({"mph", "mile", "miles", "hour", "hours"})
+    if {"television", "tv", "broadcast", "episode", "episodes", "network", "streaming", "airs", "movie", "movies", "film", "films"} & corpus_tokens:
+        corpus_tokens.update({"tv", "television"})
     for alias_group in (
         ("km", "kilometer", "kilometers", "kilometre", "kilometres"),
         ("cm", "centimeter", "centimeters", "centimetre", "centimetres"),
@@ -2577,6 +2754,11 @@ def _augment_tokens_from_symbols_and_numbers(
         ("min", "mins", "minute", "minutes"),
         ("sec", "secs", "second", "seconds"),
         ("gal", "gallon", "gallons"),
+        ("mw", "megawatt", "megawatts"),
+        ("gw", "gigawatt", "gigawatts"),
+        ("st", "saint"),
+        ("mt", "mount"),
+        ("dr", "doctor"),
     ):
         if corpus_tokens & set(alias_group):
             corpus_tokens.update(alias_group)
@@ -2592,15 +2774,18 @@ def _augment_tokens_from_symbols_and_numbers(
         (r"\bE\.U\.?|\bEuropean\s+Union\b|\bEU\b", ("eu", "e.u", "european", "union")),
         (r"\bU\.N\.?|\bUnited\s+Nations\b|\bUN\b", ("un", "u.n", "united", "nations")),
         (r"\bD\.C\.?|\bDistrict\s+of\s+Columbia\b|\bWashington,?\s+D\.?C\.?\b", ("dc", "d.c", "district", "columbia")),
-        (r"\bNew\s+York\s+City\b", ("nyc", "ny")),
-        (r"\bLos\s+Angeles\b", ("la",)),
-        (r"\bSan\s+Francisco\b", ("sf",)),
+        (r"\bNew\s+York\s+City\b|\bN\.Y\.C\.?\b", ("nyc", "ny")),
+        (r"\bLos\s+Angeles\b|\bL\.A\.?\b", ("la",)),
+        (r"\bSan\s+Francisco\b|\bS\.F\.?\b", ("sf",)),
         (r"\bFederal\s+Reserve\b", ("fed",)),
         (r"\bPro\s+Football\b", ("nfl",)),
         (r"\bPro(?:fessional)?\s+(?:Men'?s\s+)?Basketball\b", ("nba",)),
     ):
         if re.search(pat, src, re.I if "United" in pat or "District" in pat or "New" in pat or "Los" in pat or "San" in pat or "Federal" in pat or "Pro" in pat else 0):
             corpus_tokens.update(aliases)
+
+    for dotted_m in re.finditer(r"\b(?:[A-Za-z]\.){2,6}", src):
+        corpus_tokens.add(dotted_m.group(0).replace(".", "").casefold())
 
     for demonym_group in (
         ("canada", "canadian"),
@@ -2624,7 +2809,7 @@ def _augment_tokens_from_symbols_and_numbers(
         ("daily", "day", "days"),
         ("yearly", "annual", "year", "years"),
         ("hourly", "hour", "hours"),
-        ("major", "majors", "championship", "championships", "trophy", "trophies", "title", "titles"),
+        ("championship", "championships", "trophy", "trophies", "title", "titles"),
     ):
         if corpus_tokens & set(demonym_group):
             corpus_tokens.update(demonym_group)
@@ -2651,8 +2836,6 @@ def _augment_tokens_from_symbols_and_numbers(
         corpus_tokens.update({"tie", "ties", "tied", "shared", "split"})
     if {"consecutive", "straight", "back-to-back"} & corpus_tokens or re.search(r"\bin\s+a\s+row\b", src, re.I):
         corpus_tokens.update({"consecutive", "straight", "back-to-back"})
-    if {"sole", "outright", "solo", "unshared"} & corpus_tokens:
-        corpus_tokens.update({"sole", "outright", "solo", "only"})
     if {"no", "not", "excluding", "excludes", "except", "unless", "absent", "missing", "lacks"} & corpus_tokens:
         corpus_tokens.add("without")
     for word, digit in _NUMBER_WORD_TO_DIGIT.items():
@@ -2712,7 +2895,8 @@ def _card_entity_tokens(
                     texts.append(oname)
 
     for txt in texts:
-        for phrase in re.findall(r"\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+\b", txt):
+        folded_txt = _fold_ascii(txt)
+        for phrase in re.findall(r"\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+\b", folded_txt):
             for tok in re.findall(r"[A-Za-z]+", phrase):
                 low = tok.casefold()
                 if len(low) >= 3 and low not in _NON_ENTITY_TITLE_WORDS:
@@ -2792,7 +2976,7 @@ def _card_supplied_fact_corpus(
         supported_years.update(y)
         supported_month_days.update(md)
 
-    combined = " ".join(text_blobs)
+    combined = _fold_ascii(" ".join(text_blobs))
     months_from_text, years_from_text = _extract_mentioned_months_and_years(combined)
     supported_months.update(months_from_text)
     supported_years.update(years_from_text)
@@ -2882,6 +3066,51 @@ def _is_two_competitor_comparison(template: Mapping[str, Any]) -> bool:
     return bool(re.search(r"\bbefore\s+[A-Z]", prompt))
 
 
+_QUANTIFIED_ONLY_UNIT_SINGULARS: frozenset[str] = frozenset(
+    {
+        "seat",
+        "share",
+        "point",
+        "foot",
+        "inch",
+        "pound",
+        "degree",
+        "episode",
+        "chapter",
+        "goal",
+        "week",
+        "hour",
+        "minute",
+    }
+)
+_STRUCTURAL_HALF_PREFIXES: frozenset[str] = frozenset(
+    {
+        "first",
+        "second",
+        "opening",
+        "closing",
+        "back",
+        "front",
+        "return",
+        "other",
+        "top",
+        "bottom",
+        "upper",
+        "lower",
+        "former",
+        "latter",
+        "final",
+        "last",
+        "early",
+        "late",
+    }
+)
+_EXAMPLE_MARKER_RE = re.compile(
+    r"\b(?:for\s+example|for\s+instance|e\.g\.|say,|imagine|suppose)\b",
+    re.IGNORECASE,
+)
+
+
 def _clause_grounding_gaps(
     clause: str,
     *,
@@ -2897,7 +3126,7 @@ def _clause_grounding_gaps(
     entity_tokens = corpus[4] if len(corpus) >= 5 else set()
     supported_month_days = corpus[5] if len(corpus) >= 6 else set()
 
-    src = _strip_roast_placeholders(clause) if is_roast else str(clause or "").strip()
+    src = _fold_ascii(_strip_roast_placeholders(clause) if is_roast else str(clause or "").strip())
     if not src:
         return []
     gaps: list[str] = []
@@ -2923,12 +3152,21 @@ def _clause_grounding_gaps(
                 if (mo, day) not in supported_month_days:
                     _add_gap(f"{calendar.month_name[mo]} {day}")
 
+    is_hypothetical_example = bool(
+        _EXAMPLE_MARKER_RE.search(src)
+        and re.search(r"\b(?:if|would|could|say,|when|suppose|imagine)\b", src, re.I)
+        and not _HISTORICAL_YEAR_RE.search(src)
+    )
+
     # 2. Numbers (digits, ordinal suffixes, number words, multipliers).
-    for num_str in _STANDALONE_NUMBER_RE.findall(src):
-        norm = num_str.replace(",", "")
-        if norm not in supported_numbers:
-            _add_gap(norm)
+    if not is_hypothetical_example:
+        for num_str in _STANDALONE_NUMBER_RE.findall(src):
+            norm = num_str.replace(",", "")
+            if norm not in supported_numbers:
+                _add_gap(norm)
     for m in _ORDINAL_DIGIT_RE.finditer(src):
+        if is_hypothetical_example:
+            continue
         digit, suffix = m.group(1), m.group(2).lower()
         full_ord = f"{digit}{suffix}"
         ord_word = _ORDINAL_DIGIT_TO_WORD.get(full_ord, "")
@@ -2971,15 +3209,36 @@ def _clause_grounding_gaps(
             re.I,
         )
     )
+    pair_two_context_re = re.compile(
+        r"\b(?:only\s+)?two\s+(?:sides?|options?|choices?|candidates?|markets?|ways?|entrants?|contenders?|outcomes?|paths?)\b",
+        re.IGNORECASE,
+    )
+    pair_two_m = pair_two_context_re.search(src) if allow_pair_two else None
+    only_two_noun_m = re.search(r"\bonly\s+two\s+([a-z]{3,})\b", src, re.IGNORECASE) if allow_pair_two else None
+    has_pair_two_ref = allow_pair_two and (
+        bool(pair_two_m)
+        or bool(only_two_noun_m and _token_in_corpus(only_two_noun_m.group(1), corpus_tokens, entity_tokens))
+    )
     for idx_w, w in enumerate(lower_words):
         if w in _MULTIPLIER_OR_SCALE_NUMBER_WORDS and not _token_in_corpus(w, corpus_tokens, entity_tokens):
-            if w == "two" and (has_hypothetical_leave_miss or allow_pair_two):
+            if is_hypothetical_example:
                 continue
+            if w == "two" and (has_hypothetical_leave_miss or has_pair_two_ref):
+                continue
+            if w == "half":
+                prev_w = lower_words[idx_w - 1] if idx_w > 0 else ""
+                next_w = lower_words[idx_w + 1] if idx_w + 1 < len(lower_words) else ""
+                if prev_w in _STRUCTURAL_HALF_PREFIXES and next_w not in {"percent", "a", "an"}:
+                    continue
+                if prev_w in {"over", "above"} or (idx_w >= 2 and lower_words[idx_w - 2] == "more" and prev_w == "than"):
+                    if "majority" in corpus_tokens or ("50" in supported_numbers and "percent" in corpus_tokens):
+                        continue
             _add_gap(w)
-    for m in _ONE_WITH_UNIT_RE.finditer(src):
-        if "1" not in supported_numbers and not _token_in_corpus("one", corpus_tokens, entity_tokens):
-            _add_gap("one")
-            break
+    if not is_hypothetical_example:
+        for m in _ONE_WITH_UNIT_RE.finditer(src):
+            if "1" not in supported_numbers and not _token_in_corpus("one", corpus_tokens, entity_tokens):
+                _add_gap("one")
+                break
 
     # 3. Units (symbols and measurement/currency/count unit words).
     for sym_pat, required_tok, label in (
@@ -2994,8 +3253,17 @@ def _clause_grounding_gaps(
         if re.search(sym_pat, src) and not _token_in_corpus(required_tok, corpus_tokens, entity_tokens):
             _add_gap(label)
 
-    for w in lower_words:
+    quantifier_tokens = set(_NUMBER_WORD_TO_DIGIT) | _MULTIPLIER_OR_SCALE_NUMBER_WORDS | {
+        "a", "single", "per", "each", "every", "several", "multiple", "many", "few", "pair", "both",
+    }
+    for idx_w, w in enumerate(lower_words):
         if w in _CLAIM_UNIT_TOKENS and not _token_in_corpus(w, corpus_tokens, entity_tokens):
+            if w in _QUANTIFIED_ONLY_UNIT_SINGULARS:
+                win_start = max(0, word_matches[idx_w].start() - 20)
+                pre_ctx = src[win_start : word_matches[idx_w].start()]
+                pre_words = lower_words[max(0, idx_w - 2) : idx_w]
+                if not re.search(r"\d", pre_ctx) and not (set(pre_words) & quantifier_tokens):
+                    continue
             _add_gap(w)
     for m in _QUANTIFIER_WITH_PERIOD_UNIT_RE.finditer(src):
         lead_q = m.group(0).split(None, 1)[0].casefold()
@@ -3029,12 +3297,20 @@ def _clause_grounding_gaps(
                 re.I,
             ):
                 continue
+            if w == "without" and next_w.endswith("ing") and re.search(
+                r"\b(?:can|could|may|might|counts?|qualif(?:y|ies)|settles?|resolves?|wins?)\b[^.!?;]{0,45}\bwithout\s+"
+                + re.escape(next_w)
+                + r"\b",
+                src,
+                re.I,
+            ):
+                continue
             _add_gap(w)
         if w in _RESULT_CLAIM_VERBS and not _token_in_corpus(w, corpus_tokens, entity_tokens):
             if prev_w in {
                 "could", "would", "might", "may", "can", "will", "shall", "should", "must",
                 "to", "cannot", "can't", "can’t", "won't", "won’t", "wouldn't", "wouldn’t",
-                "couldn't", "couldn’t", "not",
+                "couldn't", "couldn’t",
             }:
                 continue
             _add_gap(w)
@@ -3055,7 +3331,7 @@ def _clause_grounding_gaps(
     for lim_m in _QUALIFIED_LIMITER_RE.finditer(src):
         phrase_toks = [t.casefold() for t in re.findall(r"[A-Za-z]+", lim_m.group(0))]
         lead_tok = phrase_toks[0] if phrase_toks else ""
-        if allow_pair_two and lead_tok == "only" and len(phrase_toks) >= 2 and phrase_toks[1] == "two":
+        if has_pair_two_ref and lead_tok == "only" and len(phrase_toks) >= 2 and phrase_toks[1] == "two":
             continue
         if lead_tok in ("only", "every", "second", "not", "cannot") or lead_tok.endswith("nt"):
             norm_lead = "not" if lead_tok.endswith("nt") or lead_tok == "cannot" else lead_tok
@@ -3089,7 +3365,7 @@ def _clause_grounding_gaps(
             continue
         # Drop clause-initial capitalization ONLY when the word is an ordinary English
         # starter (e.g. "Selling Portland short"), never an invented first name ("Milo Rovers").
-        if phrase_m.start() == 0:
+        if phrase_m.start() == 0 or bool(re.search(r"[;\u2014\u2013]\s*$", masked[max(0, phrase_m.start() - 4) : phrase_m.start()])):
             first_clean = re.sub(
                 r"(?:'s|’s|'re|’re|'ve|’ve|'ll|’ll|'d|’d|'m|’m|n't|n’t)$",
                 "",
@@ -3115,7 +3391,7 @@ def _clause_grounding_gaps(
     for w_m in re.finditer(r"\b([A-Za-z][A-Za-z0-9'’.-]*)", masked):
         raw_tok = w_m.group(1)
         preceding = masked[max(0, w_m.start() - 4) : w_m.start()]
-        is_first = (not first_word_seen) or bool(re.search(r"[:;\u2014\u2013\"'(\[]\s*$", preceding))
+        is_first = (not first_word_seen) or bool(re.search(r"[:;\u2014\u2013]\s*$", preceding))
         first_word_seen = True
         if "\x00" in raw_tok:
             continue
@@ -3135,6 +3411,7 @@ def _clause_grounding_gaps(
             or low in _WEEKDAY_NAMES
             or low in _SI_MIXED_CASE_UNITS
             or low in {"yes", "no"}
+            or (is_first and low in _COMMON_NON_NAME_STARTERS)
         ):
             continue
         subparts = [p for p in clean.split("-") if p]
