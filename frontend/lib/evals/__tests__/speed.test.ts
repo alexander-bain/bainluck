@@ -16,7 +16,7 @@ describe("speed 24-hour dated record (#14083, #14074)", () => {
   it("holds the Dec 13 twenty-four-hour HTTP log shares from #14074", () => {
     expect(SPEED_LOG_SAMPLE.discover).toEqual({ key: "discover", overTwoSec: 222, reads: 2526, sharePct: 8.8 });
     expect(SPEED_LOG_SAMPLE.search).toEqual({ key: "search", overTwoSec: 1, reads: 325, sharePct: 0.3 });
-    expect(SPEED_LOG_SAMPLE.sports).toEqual({ key: "sports", overTwoSec: 14, reads: 174, sharePct: 8.0 });
+    expect("sports" in SPEED_LOG_SAMPLE).toBe(false);
     expect(SPEED_LOG_SAMPLE.relatedMarkets).toEqual({
       key: "relatedMarkets",
       overTwoSec: 226,
@@ -40,7 +40,6 @@ describe("speed 24-hour dated record (#14083, #14074)", () => {
       NEEDS_LIST_COPY.speedLeadBefore,
       NEEDS_LIST_COPY.speedDiscoverLabel,
       NEEDS_LIST_COPY.speedSearchLabel,
-      NEEDS_LIST_COPY.speedSportsLabel,
       NEEDS_LIST_COPY.speedRelatedMarketsLabel,
       NEEDS_LIST_COPY.speedOf,
       SPEED_LOG_SAMPLE.truth.source.label,

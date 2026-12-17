@@ -316,7 +316,7 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
     ) {
         self.localPlayerID = localPlayerID
         self.localNickname = String(localNickname.prefix(ShowdownRules14919.maxNameLength))
-        self.bank = bank
+        self.bank = RodeoRules14919.sanitizedCards(bank)
         self.phase = phase
         self.roundID = ""
         self.explicitStarterOverride = (starterID != nil)
@@ -355,7 +355,7 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
     }
 
     func updateBank(_ newBank: [RodeoCard14919]) {
-        self.bank = newBank
+        self.bank = RodeoRules14919.sanitizedCards(newBank)
     }
 
     func adoptSessionParticipantID(_ participantID: String) {
@@ -654,7 +654,7 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
         )
 
         let indices = ShowdownRules14919.dealRound(
-            bankIds: bank.map(\.id),
+            cards: bank,
             seenIds: seenIds,
             random: randomSource
         )
@@ -765,7 +765,8 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
                                        currentStarter: self.starterID, currentRoundID: self.roundID) {
                 return
             }
-            let resolved = wireCards.count == ShowdownRules14919.cardsPerRound ? wireCards : resolveCards(cardIDs: cardIDs)
+            let resolvedRaw = wireCards.count == ShowdownRules14919.cardsPerRound ? wireCards : resolveCards(cardIDs: cardIDs)
+            let resolved = RodeoRules14919.sanitizedCards(resolvedRaw)
             guard resolved.count == ShowdownRules14919.cardsPerRound else { return }
             seenRoundIDs.insert(dealtRoundID)
             self.roundID = dealtRoundID

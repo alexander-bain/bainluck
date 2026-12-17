@@ -15,6 +15,13 @@ export const GRADE_LABELS: Record<Grade, string> = {
   neither: "Neither",
 };
 
+/** Call 377 item 6 (#14562) one-line choice descriptions for Morning grading. */
+export const GRADE_LINES: Record<Grade, string> = {
+  shareable: "You would send this to someone.",
+  interesting: "You would stop and read it.",
+  neither: "You would scroll past.",
+};
+
 /** One card of `GET /api/admin/ranking/grade-deck`. */
 export interface GradeDeckItem {
   position: number;
@@ -74,11 +81,11 @@ export function setFromSearch(search: string): string | null {
   return raw && SLATE_REF.test(raw) ? raw : null;
 }
 
-/** The deck request: today's opening ten, or a named slate's deck (with an
- * extra set mixed in when the link names one). */
+/** The deck request: today's opening ten, or a named slate / named extra set
+ * (using the latest captured slate when a link names only `?set=`). */
 export function gradeDeckPath(slate: string | null, set: string | null = null): string {
-  if (!slate) return "/api/admin/ranking/grade-deck";
-  const params: Record<string, string> = { slate };
+  if (!slate && !set) return "/api/admin/ranking/grade-deck";
+  const params: Record<string, string> = { slate: slate || "latest" };
   if (set) params.set = set;
   return `/api/admin/ranking/grade-deck?${new URLSearchParams(params).toString()}`;
 }

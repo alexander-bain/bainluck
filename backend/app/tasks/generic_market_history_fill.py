@@ -87,6 +87,7 @@ from app.utils.generic_market_history import (
     cache_key,
     claim_key,
     coarse_budget_key,
+    hole_budget_key,
     durable_identity,
     durable_trade_identity,
     kalshi_contract,
@@ -147,6 +148,9 @@ HOURLY_FILL_CAP = 60
 #: easier code and would have raised outbound traffic to 100/hour, which is the
 #: thing the hourly cap exists to refuse.
 COARSE_FILL_CAP = HOURLY_FILL_CAP * 2 // 3
+#: #15871 / Call 392 — separate, smaller hourly cap for hole-only fills so old
+#: multi-day holes never exhaust the 40/hr coarse / moved-headline lane.
+HOLE_FILL_CAP = 15
 
 #: #10955 — how old the last attempt must be before a STORED PRICE THAT MOVED
 #: AFTER IT may ask again inside `REFRESH_AFTER_SECONDS`
@@ -604,6 +608,7 @@ def plan_on_demand_fill(
     chart_is_thin: bool,
     chart_is_coarse: bool = False,
     headline_moved: bool = False,
+    hole_only: bool = False,
     now: datetime | None = None,
     rc: Any = None,
 ) -> dict:
@@ -637,7 +642,7 @@ def plan_on_demand_fill(
         return {"enqueue": False, "reason": "source_has_no_venue_history"}
     age = payload_age_seconds(payload, now=stamp)
     if age is None:
-        if not chart_is_thin and not chart_is_coarse:
+        if not chart_is_thin and not chart_is_coarse and not hole_only:
             # A chart our own polls already draw densely does not spend a venue
             # request to get denser. It is the thin chart this ship is for.
             #
@@ -666,6 +671,7 @@ def plan_on_demand_fill(
         if (
             not chart_is_thin
             and not chart_is_coarse
+            and not hole_only
             and not (payload or {}).get("outcomes")
         ):
             return {"enqueue": False, "reason": "chart_not_thin"}
@@ -676,7 +682,12 @@ def plan_on_demand_fill(
         if not client.set(key, stamp.isoformat(), nx=True, ex=CLAIM_TTL_SECONDS):
             return {"enqueue": False, "reason": "already_claimed"}
         hour = stamp.strftime("%Y%m%d%H")
-        bkey, ckey = budget_key(hour), coarse_budget_key(hour)
+        bkey, ckey, hkey = budget_key(hour), coarse_budget_key(hour), hole_budget_key(hour)
+        if hole_only and not chart_is_thin and not chart_is_coarse:
+            if _take_one(client, hkey, HOLE_FILL_CAP) is None:
+                client.delete(key)
+                return {"enqueue": False, "reason": "hole_hourly_cap"}
+            return {"enqueue": True, "reason": "claimed"}
         # A chart that is thin spends against the full hour; one that is only
         # coarse must ALSO fit inside coarseness's own share, so an empty chart
         # is never queued behind a merely-improvable one.
@@ -1541,9 +1552,50 @@ async def run_generic_market_history_fill(
                         "market_id": market_id, "status": "error",
                         "error": f"{type(exc).__name__}: {str(exc)[:160]}",
                     })
+    errors: list[str] = []
+    failed_count = 0
+    degraded_count = 0
+    no_work_count = 0
+    for r in results:
+        r_status = r.get("status")
+        r_stats = r.get("stats") or {}
+        r_errs = list(r_stats.get("errors") or [])
+        if r.get("error"):
+            r_errs.append(str(r["error"]))
+        has_error = bool(
+            r_status in ("error", "degraded", "trade_bank_unavailable")
+            or r.get("durable") in ("error", "commit_failed")
+            or r_stats.get("fetch_errors")
+            or r_stats.get("window_errors")
+            or r_stats.get("trade_errors")
+        )
+        if has_error:
+            errors.extend(r_errs or [f"market:{r.get('market_id')}:{r_status}"])
+            if (
+                r_status in ("error", "trade_bank_unavailable")
+                or int(r_stats.get("fetched_points") or 0) == 0
+            ):
+                failed_count += 1
+            else:
+                degraded_count += 1
+        elif r_status in ("not_found", "source_has_no_venue_history"):
+            no_work_count += 1
+
+    active = len(results) - no_work_count
+    if not results or active == 0:
+        terminal = "no_work"
+    elif failed_count == active:
+        terminal = "failed"
+    elif failed_count > 0 or degraded_count > 0 or errors:
+        terminal = "partial"
+    else:
+        terminal = "complete"
+
     return {
+        "terminal": terminal,
         "markets_attempted": len(results),
         "markets_with_history": sum(1 for r in results if r.get("outcomes_built")),
+        "errors": errors[:20],
         "truncated_to": MAX_MARKETS_PER_TASK if len(market_ids or []) > MAX_MARKETS_PER_TASK else None,
         "dry_run": dry_run,
         "results": results,

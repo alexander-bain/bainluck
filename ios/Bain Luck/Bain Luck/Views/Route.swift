@@ -6,7 +6,6 @@ enum Route: Hashable {
     case eventDetail(id: Int)
     case futuresDetail(id: Int)
     case preferences
-    case discoverLabeling
     case dailyLabeling14562(batchId: String? = nil)
     case sportCategory(key: String, name: String)
     case leagueGrid(slug: String)
@@ -48,7 +47,6 @@ struct RouteDestination: View {
         case .eventDetail(let id): EventDetailView(eventId: id)
         case .futuresDetail(let id): FuturesDetailView(marketId: id)
         case .preferences: PreferencesView()
-        case .discoverLabeling: DiscoverLabelingView()
         case .dailyLabeling14562(let batchId): DailyLabelingView14562(initialBatchId: batchId)
         case .sportCategory(let key, let name): SportCategoryView(categoryKey: key, categoryName: name)
         case .leagueGrid(let slug): LeagueGridView(slug: slug)

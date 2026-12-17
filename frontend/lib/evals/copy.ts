@@ -171,7 +171,6 @@ export const NEEDS_LIST_COPY = {
   speedLeadBefore: "Over twenty-four hours, reads taking over two seconds:",
   speedDiscoverLabel: "Discover and feed reads",
   speedSearchLabel: "Search",
-  speedSportsLabel: "Sports list",
   speedRelatedMarketsLabel: "Game page related markets",
   speedOf: "of",
   items: {
@@ -224,6 +223,43 @@ export const NEEDS_LIST_COPY = {
       need: "Pages open fast, with at most one read in twenty taking over two seconds (and a tighter bar of one in a hundred after that).",
       howWeKnow: "We track real page-read wait times across seven nights and check slow spots on browse and search routes.",
       example: "Tapping a game card or running a search opens the numbers right away instead of sitting behind a spinner.",
+    },
+  },
+} as const;
+
+export const LADDER_COPY = {
+  heading: "The four-step ladder",
+  lead: "Every area goes through the same four steps. Each cell states whether the step is met, under way, tested and not yet met, or not started, along with the total, its date, and what it waits on. Counts are totals only: never a single card, pick, or name.",
+  areaColumnLabel: "Area",
+  stepBadgeLabel: {
+    met: "Met",
+    under_way: "Under way",
+    tested_not_yet: "Tested, not yet",
+    not_started: "Not started",
+    not_applicable: "Does not apply",
+  },
+  waitsOnPrefix: "Waits on:",
+  ofWord: "of",
+  steps: {
+    strongModel: {
+      orderLabel: "Step one",
+      title: "A strong model can do it",
+      metWhen: "On forty blind picks, a person keeps at least as many from the strong model as from what readers see today.",
+    },
+    humanGrades: {
+      orderLabel: "Step two",
+      title: "A person's grades exist",
+      metWhen: "Two hundred graded items for the area, fifty of them held back.",
+    },
+    judgeAgreement: {
+      orderLabel: "Step three",
+      title: "A judge agrees with a person",
+      metWhen: "The judge agrees with a person on eight of ten held-back items.",
+    },
+    cheaperModel: {
+      orderLabel: "Step four",
+      title: "A cheaper model does it",
+      metWhen: "The cheaper model lands within five points of the strong one, and a person confirms on forty blind picks.",
     },
   },
 } as const;

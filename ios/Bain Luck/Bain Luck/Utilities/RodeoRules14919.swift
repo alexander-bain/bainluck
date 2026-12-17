@@ -171,6 +171,155 @@ nonisolated enum RodeoRules14919 {
         return order
     }
 
+    static let spreadBlock = 10
+    static let spreadTopicCap = 3
+    static let spreadNear = 5
+
+    static func spreadDeal(first: [RodeoCard14919], rest: [RodeoCard14919] = []) -> [RodeoCard14919] {
+        let combined = first + rest
+        let firstIndices = Array(0..<first.count)
+        let restIndices = Array(first.count..<combined.count)
+        return spreadDealIndices(
+            first: firstIndices,
+            rest: restIndices,
+            cluster: { combined[$0].dealCluster14919 },
+            topic: { combined[$0].topic.rawValue }
+        ).map { combined[$0] }
+    }
+
+    private static func spreadTake(
+        pool: inout [Int],
+        chosen: inout [Int],
+        seenClusters: inout Set<String>,
+        topicCounts: inout [String: Int],
+        recentClusters: Set<String>,
+        size: Int,
+        cluster: (Int) -> String,
+        topic: (Int) -> String
+    ) {
+        for level in 1...4 {
+            var i = 0
+            while chosen.count < size && i < pool.count {
+                let idx = pool[i]
+                let clu = cluster(idx)
+                let top = topic(idx)
+                let ok: Bool
+                switch level {
+                case 1:
+                    ok = !seenClusters.contains(clu)
+                        && !recentClusters.contains(clu)
+                        && (topicCounts[top] ?? 0) < spreadTopicCap
+                case 2:
+                    ok = !seenClusters.contains(clu)
+                        && (topicCounts[top] ?? 0) < spreadTopicCap
+                case 3:
+                    ok = !seenClusters.contains(clu)
+                default:
+                    ok = true
+                }
+                if ok {
+                    chosen.append(pool.remove(at: i))
+                    seenClusters.insert(clu)
+                    topicCounts[top, default: 0] += 1
+                } else {
+                    i += 1
+                }
+            }
+            if chosen.count == size || pool.isEmpty {
+                return
+            }
+        }
+    }
+
+    static func spreadDealIndices(
+        first: [Int],
+        rest: [Int],
+        initialRecentClusters: Set<String> = [],
+        lastRecentCluster: String? = nil,
+        cluster: (Int) -> String,
+        topic: (Int) -> String
+    ) -> [Int] {
+        var a = first
+        var b = rest
+        var out: [Int] = []
+        out.reserveCapacity(a.count + b.count)
+        while !a.isEmpty || !b.isEmpty {
+            var chosen: [Int] = []
+            var seenClusters: Set<String> = []
+            var topicCounts: [String: Int] = [:]
+            let recentClusters = out.isEmpty
+                ? initialRecentClusters
+                : Set(out.suffix(spreadNear).map(cluster))
+            let size = min(spreadBlock, a.count + b.count)
+            chosen.reserveCapacity(size)
+            spreadTake(
+                pool: &a,
+                chosen: &chosen,
+                seenClusters: &seenClusters,
+                topicCounts: &topicCounts,
+                recentClusters: recentClusters,
+                size: size,
+                cluster: cluster,
+                topic: topic
+            )
+            if chosen.count < size {
+                spreadTake(
+                    pool: &b,
+                    chosen: &chosen,
+                    seenClusters: &seenClusters,
+                    topicCounts: &topicCounts,
+                    recentClusters: recentClusters,
+                    size: size,
+                    cluster: cluster,
+                    topic: topic
+                )
+            }
+            if out.isEmpty,
+               let lastRecentCluster,
+               chosen.count > 1,
+               cluster(chosen[0]) == lastRecentCluster,
+               let alt = chosen.firstIndex(where: { cluster($0) != lastRecentCluster }) {
+                chosen.swapAt(0, alt)
+            }
+            out.append(contentsOf: chosen)
+        }
+        return out
+    }
+
+    static func dealUnplayedFirst(
+        cards: [RodeoCard14919],
+        playedIds: [String],
+        avoidingFirst justPlayed: String? = nil,
+        initialRecentClusters: Set<String> = [],
+        lastRecentCluster: String? = nil,
+        random: () -> Double = { Double.random(in: 0..<1) }
+    ) -> [Int] {
+        let played = Set(playedIds)
+        let shuffled = dealOrder(count: cards.count, random: random)
+        var unplayedIndices = shuffled.filter { !played.contains(cards[$0].id) }
+        var playedIndices = shuffled.filter { played.contains(cards[$0].id) }
+        if let justPlayed {
+            if let first = unplayedIndices.first,
+               cards[first].id == justPlayed,
+               let next = unplayedIndices.firstIndex(where: { cards[$0].id != justPlayed }) {
+                unplayedIndices.swapAt(0, next)
+            } else if unplayedIndices.isEmpty,
+                      let first = playedIndices.first,
+                      cards[first].id == justPlayed,
+                      let next = playedIndices.firstIndex(where: { cards[$0].id != justPlayed }) {
+                playedIndices.swapAt(0, next)
+            }
+        }
+        return spreadDealIndices(
+            first: unplayedIndices,
+            rest: playedIndices,
+            initialRecentClusters: initialRecentClusters,
+            lastRecentCluster: lastRecentCluster,
+            cluster: { cards[$0].dealCluster14919 },
+            topic: { cards[$0].topic.rawValue }
+        )
+    }
+
     static func dealUnplayedFirst(
         bankIds: [String],
         playedIds: [String],
@@ -189,6 +338,26 @@ nonisolated enum RodeoRules14919 {
             order.swapAt(0, next)
         }
         return order
+    }
+
+    static func resumeRodeo(
+        plays: [RodeoPlay14919],
+        savedBest: Int,
+        cards: [RodeoCard14919],
+        random: () -> Double = { Double.random(in: 0..<1) },
+        alsoSeenIds: [String] = []
+    ) -> RodeoResume14919 {
+        let run = currentRun(plays)
+        return RodeoResume14919(
+            run: run,
+            best: max(savedBest, run),
+            order: dealUnplayedFirst(
+                cards: cards,
+                playedIds: plays.map(\.cardId) + alsoSeenIds,
+                avoidingFirst: plays.last?.cardId,
+                random: random
+            )
+        )
     }
 
     static func resumeRodeo(
@@ -235,6 +404,104 @@ nonisolated enum RodeoRules14919 {
     static func numbersReadSentence(_ isoString: String?) -> String? {
         guard let label = readAtLabel(isoString) else { return nil }
         return "The numbers on these cards were read at \(label)."
+    }
+
+    private static let placeholderWords15868: Set<String> = [
+        "tbd", "tba", "tbc", "na", "none", "null", "undefined",
+        "nan", "empty", "placeholder", "untitled", "todo", "lorem",
+        "ipsum", "loremipsum",
+    ]
+
+    private static let invisibleFillerScalars15868: Set<UInt32> = [
+        0x115F, 0x1160, 0x3164, 0xFFA0,
+    ]
+
+    private static func isLetterOrNumberScalar(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.properties.generalCategory {
+        case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter,
+             .decimalNumber, .letterNumber, .otherNumber:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func stripFormatAndFillers(_ text: String) -> String {
+        String(String.UnicodeScalarView(text.unicodeScalars.filter { scalar in
+            scalar.properties.generalCategory != .format
+                && !invisibleFillerScalars15868.contains(scalar.value)
+        }))
+    }
+
+    private static func stripBracketTokens(_ text: String) -> String {
+        var current = text
+        let pattern = "<(?:\\s*/?\\s*[A-Za-z!]|\\s*>)[^<>]*>"
+        for _ in 0..<16 {
+            let next = current.replacingOccurrences(of: pattern, with: " ", options: .regularExpression)
+            if next == current { return next }
+            current = next
+        }
+        return current
+    }
+
+    /// Call 379 shared no-words rule (matching `daily_label_set.py` and `noWordsRule.ts`, incl. cases 63/65/66/69):
+    /// 1. Drop tag/bracket placeholders `<...>` repeatedly without hiding numeric thresholds.
+    /// 2. Drop Unicode `Cf` scalars and the four filler scalars (`0x115F/1160/3164/FFA0`).
+    /// 3. Fold compatibility forms (`NFKC`), decode escaped bracket entities (`&lt;`/`&gt;`), drop `Cf`/fillers, and strip bracket tokens again.
+    /// 4. If no letter or digit remains, it has no readable words.
+    /// 5. Collapse `N/A`, split on whitespace and slashes, lower-case, keep only letters and digits in each word.
+    /// 6. No words if every word is in `placeholderWords15868`.
+    /// 7. No words if the words joined together are in `placeholderWords15868`.
+    static func hasReadableWords(_ raw: String?) -> Bool {
+        guard let raw else { return false }
+        let noTags = stripBracketTokens(raw)
+        let cleanedOnce = stripFormatAndFillers(noTags)
+        let decoded = cleanedOnce.precomposedStringWithCompatibilityMapping
+            .replacingOccurrences(of: "&lt;|&#0*60;|&#[xX]0*3[cC];", with: "<", options: [.regularExpression, .caseInsensitive])
+            .replacingOccurrences(of: "&gt;|&#0*62;|&#[xX]0*3[eE];", with: ">", options: [.regularExpression, .caseInsensitive])
+        let folded = stripBracketTokens(stripFormatAndFillers(decoded))
+        guard folded.unicodeScalars.contains(where: isLetterOrNumberScalar) else {
+            return false
+        }
+        let slashFolded = folded.replacingOccurrences(
+            of: "(^|[^A-Za-z0-9])n\\s*/\\s*a(?=$|[^A-Za-z0-9])",
+            with: "$1na",
+            options: [.regularExpression, .caseInsensitive]
+        )
+        let words: [String] = slashFolded.unicodeScalars
+            .split(whereSeparator: { $0.properties.isWhitespace || $0 == "/" })
+            .compactMap { slice in
+                let token = String(String.UnicodeScalarView(slice)).lowercased()
+                let kept = String(String.UnicodeScalarView(token.unicodeScalars.filter(isLetterOrNumberScalar)))
+                return kept.isEmpty ? nil : kept
+            }
+        guard !words.isEmpty else { return false }
+        if words.allSatisfy({ placeholderWords15868.contains($0) }) {
+            return false
+        }
+        return !placeholderWords15868.contains(words.joined())
+    }
+
+    static func sanitizedCard(_ card: RodeoCard14919) -> RodeoCard14919? {
+        guard hasReadableWords(card.prompt) else { return nil }
+        let cleanSub = hasReadableWords(card.sub) ? card.sub : ""
+        guard cleanSub != card.sub else { return card }
+        return RodeoCard14919(
+            id: card.id,
+            cardId: card.cardId,
+            marketId: card.marketId,
+            outcomeId: card.outcomeId,
+            topic: card.topic,
+            prompt: card.prompt,
+            sub: cleanSub,
+            answer: card.answer,
+            tags: card.tags,
+            version: card.version
+        )
+    }
+
+    static func sanitizedCards(_ cards: [RodeoCard14919]) -> [RodeoCard14919] {
+        cards.compactMap(sanitizedCard)
     }
 
     private static func mean(_ values: [Double]) -> Double? {

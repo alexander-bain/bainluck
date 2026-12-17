@@ -152,24 +152,23 @@ class TestTheBoardsAreWhatTheRouteSays:
 
 
 class TestTheCaptionIsBack:
+    """Call 383 (822: A): bare "N% chance by <date>" where leader is a date is empty."""
+
     @pytest.mark.parametrize("board", BOARDS, ids=lambda b: b[0])
     def test_the_card_prints_the_deadline_level(self, board):
-        assert _served(_slots(*board)) == EXPECTED[board[0]]
+        assert _served(_slots(*board)) == ""
 
     @pytest.mark.parametrize("board", BOARDS, ids=lambda b: b[0])
     def test_the_context_summary_carries_it(self, board):
-        # The first link of both clients' chain, so the slot a reader sees.
-        assert _slots(*board)["context_summary"] == EXPECTED[board[0]]
+        assert _slots(*board)["context_summary"] == ""
 
     @pytest.mark.parametrize("board", BOARDS, ids=lambda b: b[0])
     def test_the_reason_carries_it_too(self, board):
-        # The slot the Flow Sentinel's explanation measure reads.
-        assert _slots(*board)["reason"] == EXPECTED[board[0]]
+        assert _slots(*board)["reason"] == ""
 
     def test_the_percent_is_the_one_the_row_prints(self):
-        # 0.235 prints 24 on the card's top row; the caption agrees with it.
         slots = _slots(*BLOOMBERG)
-        assert slots["reason"].startswith("24% ")
+        assert slots["reason"] == ""
 
 
 class TestTheHeadlineAndTheRankingAreUnchanged:
@@ -186,7 +185,7 @@ class TestTheRefusalsThatStillHold:
         slots = _slots(raw, legs, reasons + ["leader_change"])
         assert "favorite" not in slots["reason"].lower()
         assert "lead" not in slots["reason"].lower()
-        assert slots["reason"] == EXPECTED[raw]
+        assert slots["reason"] == ""
 
     def test_without_the_venues_by_it_stays_silent(self):
         # The word comes from the venue, never from the label (#6470).

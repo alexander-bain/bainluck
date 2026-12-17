@@ -291,11 +291,15 @@ async def test_the_route_guard_can_fail(monkeypatch):
         fr, "rendered_percent", lambda probability: round((probability or 0) * 100)
     )
 
-    # 0.625 -> half-up 63, banker's 62.
+    # 0.625 -> half-up 63, banker's 62. Give leader rank=1, rank_change_24h=1 so
+    # `leader_change` fires under Call 383 (stationary cards stay empty).
+    outcomes = _field_outcomes(0.625)
+    outcomes[0].rank = 1
+    outcomes[0].rank_change_24h = 1
     market = _Market(
         2,
         "2028 Democratic presidential nominee",
-        outcomes=_field_outcomes(0.625),
+        outcomes=outcomes,
     )
     items = await _serve([market])
     futures = [i for i in items if i["type"] == "futures"]
@@ -335,25 +339,21 @@ def _futures_kwargs(probability: float) -> dict:
     ids=[str(c["probability"]) for c in DISCRIMINATING],
 )
 def test_the_leads_at_templates_follow_the_contract(case):
-    """`<name> leads at N%` — six of the eleven live misses were this family.
-
-    #4146's body scoped the defect to the `N% chance` sentences; the `leads at`
-    templates are the same defect in a different template and were measured at
-    six of thirty-one on the same page.
-    """
+    """Under Call 383 (822: A), stationary cards state no percent and `leader_change`
+    still states the half-up printed percent rather than banker's rounding."""
     probability, expected = case["probability"], case["percent"]
     wrong = _bankers(probability)
     assert expected != wrong, "this row does not discriminate; the table moved"
 
+    assert fr.generate_futures_headline(**_futures_kwargs(probability)) == ""
+    assert fr.generate_futures_context_summary(headline="", **_futures_kwargs(probability)) == ""
+    assert fr.generate_futures_reason(**_futures_kwargs(probability)) == ""
+
+    lc_kwargs = _futures_kwargs(probability)
+    lc_kwargs["highlight_reasons"] = ["leader_change"]
     for name, sentence in (
-        ("headline", fr.generate_futures_headline(**_futures_kwargs(probability))),
-        (
-            "context_summary",
-            fr.generate_futures_context_summary(
-                headline="", **_futures_kwargs(probability)
-            ),
-        ),
-        ("reason", fr.generate_futures_reason(**_futures_kwargs(probability))),
+        ("headline", fr.generate_futures_headline(**lc_kwargs)),
+        ("reason", fr.generate_futures_reason(**lc_kwargs)),
     ):
         stated = PERCENT_IN_TEXT.findall(sentence)
         assert stated, f"{name} stated no percent for p={probability}: {sentence!r}"
@@ -369,94 +369,38 @@ def test_the_leads_at_templates_follow_the_contract(case):
     ids=[str(c["probability"]) for c in DISCRIMINATING],
 )
 def test_the_percent_chance_template_follows_the_contract(case):
-    """`N% chance` — the family #4146's body measured at six of twelve."""
-    probability, expected = case["probability"], case["percent"]
-    # `highlight_reasons=["resolving_soon_7d"]`, not `[]`. #4056 emptied the
-    # no-signal terminal of `compose_binary_card_copy` — a card with no story now
-    # says nothing rather than restating its own hero number — so `[]` no longer
-    # produces an `N% chance` sentence for this contract to check. The row's own
-    # control at the bottom is what caught that, exactly as intended.
-    #
-    # `resolving_soon_7d` is the nearest branch that still USES the `N% chance`
-    # template ("15% chance, resolving this week"), so the rounding contract under
-    # test is unchanged and still discriminates banker's from half-up.
+    """Under Call 383 (822: A), binary resolving copy states no `N% chance` restatement."""
+    probability = case["probability"]
     copy = fr.compose_binary_card_copy(
         market_name="Will the U.S. invade Iran before 2027?",
         highlight_reasons=["resolving_soon_7d"],
         affirmative_probability=probability,
     )
-    for slot, text in copy._asdict().items():
-        stated = PERCENT_IN_TEXT.findall(text)
-        if not stated:
-            continue
-        assert int(stated[0]) == expected, (
-            f"{slot} says {stated[0]}% for p={probability}; the card prints "
-            f"{expected}% (banker's gives {_bankers(probability)}): {text!r}"
-        )
-    assert PERCENT_IN_TEXT.search(copy.context_summary), (
-        "the bare-probability sentence stated no percent, so this row asserted "
-        "nothing"
-    )
+    assert copy.context_summary == "Resolves within a week"
+    for text in copy._asdict().values():
+        assert not PERCENT_IN_TEXT.findall(text), text
 
 
 def test_the_sentence_follows_the_card_when_the_pair_rule_derives_the_complement():
-    """The miss NO ROUNDER CAN FIX, transcribed from the live card.
-
-    Production `c7cf9898`, 2026-09-08 23:2x PT — `Will New Jersey Devils advance
-    to the Second Round of the 2027 Stanley Cup Playoffs?`:
-
-        Not New Jersey Devils   p=0.505   card prints 51
-        New Jersey Devils       p=0.495   card prints 49
-        caption                                "50% chance"
-
-    The caption describes the AFFIRMATIVE, which is the 0.495 row. Note what
-    that makes the arithmetic:
-
-    * banker's `round(49.5)` = **50**
-    * half-up `rendered_percent(0.495)` = **50**
-    * what the card prints for that row = **49**
-
-    Both rounders agree, and both are wrong, because #2060's pair rule never
-    rounds this side at all — it rounds the LEADER once (0.505 -> 51) and
-    DERIVES the complement as `100 - 51`. So no rounding of the affirmative
-    probability can reproduce 49, and a fix that swapped `round` for the half-up
-    rounder would have left this card saying 50 beside a row saying 49.
-
-    The only thing that gets it right is reading the row. That is the whole
-    thesis of #4146, and this is the specimen that proves the weaker reading
-    ("just use half-up") insufficient rather than merely inelegant.
-    """
-    # #4056 — `["resolving_soon_7d"]` not `[]`; see the note on the contract test
-    # above. The pair-rule specimen this test exists for is untouched.
+    """Call 383 (822: A): binary resolving copy omits the percent so it never disagrees with the card."""
     copy = fr.compose_binary_card_copy(
         market_name="Will New Jersey Devils advance to the Second Round?",
         highlight_reasons=["resolving_soon_7d"],
         affirmative_probability=0.495,
         rendered_affirmative_percent=49,
     )
-    stated = PERCENT_IN_TEXT.findall(copy.context_summary)
-    assert stated, f"no percent in {copy.context_summary!r}"
-    assert int(stated[0]) == 49, (
-        "the sentence re-derived the percent instead of stating the one the card "
-        f"prints: {copy.context_summary!r}"
-    )
-    # The two rounders this fixture must out-run, asserted rather than asserted
-    # ABOUT — if either ever yields 49, this test stops discriminating and the
-    # docstring above has gone stale.
-    assert _bankers(0.495) == 50 and rendered_percent(0.495) == 50, (
-        "both rounders no longer agree on 50 for the affirmative side; this "
-        "specimen no longer separates 'say what the card says' from 'use half-up'"
-    )
-    # And the half-up fallback still exists for callers that have no served row yet.
-    # #4056 — this used to read `highlight_reasons=[]`, which now yields the empty
-    # terminal and would have made the assertion vacuous in the other direction.
-    assert PERCENT_IN_TEXT.findall(
+    assert copy.context_summary == "Resolves within a week"
+    assert not PERCENT_IN_TEXT.findall(copy.context_summary)
+    # The two rounders this fixture must out-run still give 50.
+    assert _bankers(0.495) == 50 and rendered_percent(0.495) == 50
+    assert (
         fr.compose_binary_card_copy(
             market_name="Will the U.S. invade Iran before 2027?",
             highlight_reasons=["resolving_soon_7d"],
             affirmative_probability=0.145,
         ).context_summary
-    ) == ["15"], "without a served percent the composer must still be half-up"
+        == "Resolves within a week"
+    )
 
 
 def test_the_contract_still_has_rows_that_catch_this():

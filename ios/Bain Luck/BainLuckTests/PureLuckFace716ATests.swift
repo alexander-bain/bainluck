@@ -198,28 +198,73 @@ final class PureLuckFace716ATests: XCTestCase {
         return DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
     }
 
-    func testAllFourPosesAssetsLabelsAndMinimumSizeClamp() throws {
+    func testAllSixPosesFullAndHeadAssetsLabelsThresholdAndMinimumSizeClamp() throws {
         let expected: [(PureLuckPose716A, String)] = [
             (.idle, "Pure Luck"),
             (.picking, "Pure Luck, picking with its eyes shut"),
             (.right, "Pure Luck got it right"),
             (.wrong, "Pure Luck missed"),
+            (.grumpy, "Pure Luck, grumpy that you beat it"),
+            (.ooh, "Pure Luck, surprised it won"),
         ]
         XCTAssertEqual(PureLuckPose716A.allCases.count, expected.count)
         for (pose, expectedLabel) in expected {
             XCTAssertEqual(pose.accessibilityLabel, expectedLabel)
+            XCTAssertEqual(PureLuckFaceView716A(pose: pose, size: 24).resolvedAssetName, pose.headAssetName)
+            XCTAssertEqual(PureLuckFaceView716A(pose: pose, size: 40).resolvedAssetName, pose.headAssetName)
+            XCTAssertEqual(PureLuckFaceView716A(pose: pose, size: 44).resolvedAssetName, pose.assetName)
+            XCTAssertEqual(PureLuckFaceView716A(pose: pose, size: 48).resolvedAssetName, pose.assetName)
             #if canImport(UIKit)
-            let img = try XCTUnwrap(UIImage(named: pose.assetName), "Missing vector asset \(pose.assetName)")
-            XCTAssertGreaterThan(img.size.width, 0)
-            XCTAssertGreaterThan(img.size.height, 0)
+            let full = try XCTUnwrap(UIImage(named: pose.assetName), "Missing full asset \(pose.assetName)")
+            XCTAssertGreaterThan(full.size.width, 0)
+            XCTAssertGreaterThan(full.size.height, 0)
+            let head = try XCTUnwrap(UIImage(named: pose.headAssetName), "Missing head asset \(pose.headAssetName)")
+            XCTAssertGreaterThan(head.size.width, 0)
+            XCTAssertGreaterThan(head.size.height, 0)
             #elseif canImport(AppKit)
-            let img = try XCTUnwrap(NSImage(named: pose.assetName), "Missing vector asset \(pose.assetName)")
-            XCTAssertGreaterThan(img.size.width, 0)
-            XCTAssertGreaterThan(img.size.height, 0)
+            let full = try XCTUnwrap(NSImage(named: pose.assetName), "Missing full asset \(pose.assetName)")
+            XCTAssertGreaterThan(full.size.width, 0)
+            XCTAssertGreaterThan(full.size.height, 0)
+            let head = try XCTUnwrap(NSImage(named: pose.headAssetName), "Missing head asset \(pose.headAssetName)")
+            XCTAssertGreaterThan(head.size.width, 0)
+            XCTAssertGreaterThan(head.size.height, 0)
             #endif
         }
 
+        XCTAssertEqual(PureLuckPose716A.finalResultPose(playerScore: 95, pureLuckScore: 60), .grumpy)
+        XCTAssertEqual(PureLuckPose716A.finalResultPose(playerScore: 60, pureLuckScore: 95), .ooh)
+        XCTAssertEqual(PureLuckPose716A.finalResultPose(playerScore: 80, pureLuckScore: 80), .idle)
+        XCTAssertEqual(
+            PureLuckPose716A.showdownFinalResultPose(playerCardsWon: 6, playerTotalMiss: 90, pureLuckCardsWon: 4, pureLuckTotalMiss: 120),
+            .grumpy
+        )
+        XCTAssertEqual(
+            PureLuckPose716A.showdownFinalResultPose(playerCardsWon: 4, playerTotalMiss: 120, pureLuckCardsWon: 6, pureLuckTotalMiss: 90),
+            .ooh
+        )
+        XCTAssertEqual(
+            PureLuckPose716A.showdownFinalResultPose(playerCardsWon: 5, playerTotalMiss: 100, pureLuckCardsWon: 5, pureLuckTotalMiss: 100),
+            .idle
+        )
+
         #if canImport(UIKit)
+        var measuredBoxes: [CGSize] = []
+        for pose in PureLuckPose716A.allCases {
+            let (_, _, host, cleanup) = try renderAndCapture(
+                PureLuckFaceView716A(pose: pose, size: 48),
+                dynamicType: .large,
+                width: 120,
+                height: 120
+            )
+            defer { cleanup() }
+            let el = try XCTUnwrap(accessibilityElement(in: host, matchingLabel: pose.accessibilityLabel))
+            measuredBoxes.append(el.accessibilityFrame.size)
+        }
+        for box in measuredBoxes {
+            XCTAssertEqual(box.width, measuredBoxes[0].width, accuracy: 0.5, "All 6 poses must share exact frame width")
+            XCTAssertEqual(box.height, measuredBoxes[0].height, accuracy: 0.5, "All 6 poses must share exact frame height")
+        }
+
         for dynamicType in [DynamicTypeSize.large, DynamicTypeSize.accessibility5] {
             for pose in PureLuckPose716A.allCases {
                 let (_, _, host, cleanup) = try renderAndCapture(
@@ -392,13 +437,14 @@ final class PureLuckFace716ATests: XCTestCase {
             await pubVM.load(day: "2026-12-04", page: 1, entryId: 1)
             let store = DailyGameGroupStore12619(defaults: defaults)
 
-            // 4a. Pure Luck wins (`15177-4-result-390.png`)
+            // 4a. Pure Luck wins (`15177-4-result-390.png`) -> 845: A `.ooh`
             let luckWinsVM = DailyGameViewModel12619(tracker: makeIsolatedTracker(), runClockLoop: false)
             let losingAnswers = [1, 1, 0, 0, 1, 0, 0, 3, 3, 0, 0, 0, 0, 0, 0]
             luckWinsVM.seedForTesting(edition, startAtIndex: 14, answers: losingAnswers, phase: .finished, postResultAsk: .challenge)
             XCTAssertGreaterThan(luckWinsVM.pureLuckTotalPoints, luckWinsVM.totalPoints)
+            var luckWinsBeatY: CGFloat = 0
             do {
-                let (_, labels, _, cleanup) = try renderAndCapture(
+                let (_, labels, host, cleanup) = try renderAndCapture(
                     NavigationStack {
                         DailyGameView12619(
                             vm: luckWinsVM,
@@ -414,17 +460,26 @@ final class PureLuckFace716ATests: XCTestCase {
                     height: 1100
                 )
                 defer { cleanup() }
-                XCTAssertTrue(labels.contains("Pure Luck got it right"), "Missing .right Pure Luck face when Pure Luck wins: \(labels)")
+                XCTAssertTrue(labels.contains(PureLuckPose716A.ooh.accessibilityLabel), "Missing .ooh Pure Luck face when Pure Luck wins: \(labels)")
+                XCTAssertFalse(labels.contains(PureLuckPose716A.grumpy.accessibilityLabel))
                 assertNoForbiddenRenderedText(labels, context: "finished-pure-luck-wins")
+                let faceEl = try XCTUnwrap(accessibilityElement(in: host, matchingLabel: PureLuckPose716A.ooh.accessibilityLabel))
+                XCTAssertEqual(faceEl.accessibilityFrame.size.width, 48, accuracy: 0.5)
+                XCTAssertEqual(faceEl.accessibilityFrame.size.height, 48, accuracy: 0.5)
+                let nextHours = try XCTUnwrap(
+                    accessibilityElement(in: host, matchingLabel: DailyGameCopy12619.hoursUntilNextDailyCards())
+                )
+                luckWinsBeatY = nextHours.accessibilityFrame.minY
             }
 
-            // 4b. Player wins -> never shows opponent glum `.wrong` face (`"Pure Luck missed"`)
+            // 4b. Player wins -> 845: A `.grumpy`, never `.ooh` / `.right` / `.wrong`, zero shift
             let playerWinsVM = DailyGameViewModel12619(tracker: makeIsolatedTracker(), runClockLoop: false)
             let winningAnswers = [0, 0, 1, 1, 0, 1, 3, 0, 0, 2, 58, 44, 67, 73, 49]
             playerWinsVM.seedForTesting(edition, startAtIndex: 14, answers: winningAnswers, phase: .finished, postResultAsk: .challenge)
             XCTAssertGreaterThan(playerWinsVM.totalPoints, playerWinsVM.pureLuckTotalPoints)
+            var playerWinsBeatY: CGFloat = 0
             do {
-                let (_, labels, _, cleanup) = try renderAndCapture(
+                let (_, labels, host, cleanup) = try renderAndCapture(
                     NavigationStack {
                         DailyGameView12619(
                             vm: playerWinsVM,
@@ -435,14 +490,24 @@ final class PureLuckFace716ATests: XCTestCase {
                             publicBoardVM: pubVM
                         )
                     },
+                    fileName: "404-daily-player-wins-390.png",
                     width: 390,
                     height: 600
                 )
                 defer { cleanup() }
-                XCTAssertFalse(labels.contains("Pure Luck missed"), "Player win must not show Pure Luck .wrong face: \(labels)")
-                XCTAssertFalse(labels.contains("Pure Luck got it right"))
+                XCTAssertTrue(labels.contains(PureLuckPose716A.grumpy.accessibilityLabel), "Missing .grumpy face when player beats Pure Luck: \(labels)")
+                XCTAssertFalse(labels.contains(PureLuckPose716A.wrong.accessibilityLabel))
+                XCTAssertFalse(labels.contains(PureLuckPose716A.ooh.accessibilityLabel))
                 assertNoForbiddenRenderedText(labels, context: "finished-player-wins")
+                let faceEl = try XCTUnwrap(accessibilityElement(in: host, matchingLabel: PureLuckPose716A.grumpy.accessibilityLabel))
+                XCTAssertEqual(faceEl.accessibilityFrame.size.width, 48, accuracy: 0.5)
+                XCTAssertEqual(faceEl.accessibilityFrame.size.height, 48, accuracy: 0.5)
+                let nextHours = try XCTUnwrap(
+                    accessibilityElement(in: host, matchingLabel: DailyGameCopy12619.hoursUntilNextDailyCards())
+                )
+                playerWinsBeatY = nextHours.accessibilityFrame.minY
             }
+            XCTAssertEqual(playerWinsBeatY, luckWinsBeatY, accuracy: 0.5, "Switching between .ooh and .grumpy must hold layout still (0 pt shift)")
 
             // 4c. Tie with Pure Luck -> `.idle` face (`"Pure Luck"`)
             let tieVM = DailyGameViewModel12619(tracker: makeIsolatedTracker(), runClockLoop: false)
@@ -461,12 +526,14 @@ final class PureLuckFace716ATests: XCTestCase {
                             publicBoardVM: pubVM
                         )
                     },
+                    fileName: "404-daily-tie-390.png",
                     width: 390,
                     height: 600
                 )
                 defer { cleanup() }
                 XCTAssertTrue(labels.contains("Pure Luck"), "Tie must show Pure Luck .idle face: \(labels)")
-                XCTAssertFalse(labels.contains("Pure Luck missed"))
+                XCTAssertFalse(labels.contains(PureLuckPose716A.grumpy.accessibilityLabel))
+                XCTAssertFalse(labels.contains(PureLuckPose716A.ooh.accessibilityLabel))
                 assertNoForbiddenRenderedText(labels, context: "finished-tie")
             }
 
@@ -483,5 +550,188 @@ final class PureLuckFace716ATests: XCTestCase {
             assertNoForbiddenRenderedText(pbLabels, context: "public-board-ax5")
         }
     }
+
+    func testShowdownCall404AndRuling845APosesInGuessRevealFinalAndSharedLink() async throws {
+        // 1. Pass-and-play Showdown: .picking during guess, .right/.wrong on reveal, .grumpy/.ooh on final, 0 shift.
+        let bank: [RodeoCard14919] = (0..<12).map { idx in
+            RodeoCard14919(
+                id: "sd-\(idx)",
+                cardId: idx + 1,
+                marketId: nil,
+                outcomeId: nil,
+                topic: .sports,
+                prompt: "Made-up fixture card \(idx + 1)",
+                sub: "Sub \(idx + 1).",
+                answer: 50,
+                tags: nil,
+                version: nil,
+                cluster: nil
+            )
+        }
+        let makeVM = { () -> ShowdownViewModel14973 in
+            let suite = "PureLuckShowdown-\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suite)!
+            defaults.removePersistentDomain(forName: suite)
+            return ShowdownViewModel14973(
+                randomSource: { 0.87 },
+                winChanceRounds: 100,
+                seenStore: ShowdownSeenStore14973(defaults: defaults),
+                initialBank: bank
+            )
+        }
+
+        // Human wins Showdown -> .grumpy
+        let winVM = makeVM()
+        winVM.updateTypedName(at: 0, value: "Sam")
+        winVM.startRound()
+        XCTAssertEqual(winVM.standingsPureLuckPose, .picking)
+        do {
+            let (_, guessLabels, _, cleanup) = try renderAndCapture(
+                NavigationStack { ShowdownView14973(viewModel: winVM) },
+                fileName: "404-showdown-guess-390.png",
+                width: 390,
+                height: 1000
+            )
+            defer { cleanup() }
+            XCTAssertTrue(guessLabels.contains(PureLuckPose716A.picking.accessibilityLabel))
+        }
+        for _ in 0..<ShowdownRules14919.cardsPerRound {
+            winVM.setGuess(50, forSeat: 0) // answer is 50 -> exact 0 miss beats Pure Luck (0.87 -> 87%)
+            winVM.revealCurrentCard()
+            winVM.advanceAfterReveal()
+        }
+        XCTAssertEqual(winVM.phase, .final)
+        XCTAssertEqual(winVM.finalPureLuckPose, .grumpy)
+        var grumpyHeadlineY: CGFloat = 0
+        do {
+            let (_, finalWinLabels, host, cleanup) = try renderAndCapture(
+                NavigationStack { ShowdownView14973(viewModel: winVM) },
+                fileName: "404-showdown-final-grumpy-390.png",
+                width: 390,
+                height: 1100
+            )
+            defer { cleanup() }
+            XCTAssertTrue(finalWinLabels.contains(PureLuckPose716A.grumpy.accessibilityLabel))
+            XCTAssertFalse(finalWinLabels.contains(PureLuckPose716A.ooh.accessibilityLabel))
+            let el = try XCTUnwrap(accessibilityElement(in: host, matchingLabel: PureLuckPose716A.grumpy.accessibilityLabel))
+            XCTAssertEqual(el.accessibilityFrame.size.width, 48, accuracy: 0.5)
+            XCTAssertEqual(el.accessibilityFrame.size.height, 48, accuracy: 0.5)
+            grumpyHeadlineY = el.accessibilityFrame.minY
+        }
+
+        // Pure Luck wins Showdown -> .ooh, identical box position
+        let loseVM = makeVM()
+        loseVM.updateTypedName(at: 0, value: "Sam")
+        loseVM.startRound()
+        for _ in 0..<ShowdownRules14919.cardsPerRound {
+            loseVM.setGuess(1, forSeat: 0) // 49 miss vs Pure Luck 87% (37 miss) -> Pure Luck wins
+            loseVM.setGuess(1, forSeat: 1)
+            loseVM.revealCurrentCard()
+            loseVM.advanceAfterReveal()
+        }
+        XCTAssertEqual(loseVM.finalPureLuckPose, .ooh)
+        do {
+            let (_, finalLoseLabels, host, cleanup) = try renderAndCapture(
+                NavigationStack { ShowdownView14973(viewModel: loseVM) },
+                fileName: "404-showdown-final-ooh-390.png",
+                width: 390,
+                height: 1100
+            )
+            defer { cleanup() }
+            XCTAssertTrue(finalLoseLabels.contains(PureLuckPose716A.ooh.accessibilityLabel))
+            let el = try XCTUnwrap(accessibilityElement(in: host, matchingLabel: PureLuckPose716A.ooh.accessibilityLabel))
+            XCTAssertEqual(el.accessibilityFrame.minY, grumpyHeadlineY, accuracy: 0.5)
+        }
+
+        // 2. Link Showdown: played viewer sees .grumpy; non-player shared viewer keeps today's pose (neither .grumpy nor .ooh).
+        func decodeLinkState(viewerSeat: Int?) throws -> ShowdownLinkRoundState15350 {
+            let viewerLine = viewerSeat.map { "\"viewer_seat\": \($0)," } ?? ""
+            let cardsJSON = (0..<10).map { i in
+                #"{"id":"sd-\#(i)","card_id":\#(i + 1),"prompt":"Made-up card \#(i + 1)?","sub":"Sub","topic":"Sports","emoji":"🏆","answer":50}"#
+            }.joined(separator: ",")
+            let json = """
+            {
+              "round_code": "demoLink404",
+              "share_path": "/guess/showdown/r/demoLink404",
+              "created_at": "2026-12-16T14:00:00Z",
+              "expires_at": "2026-12-23T14:00:00Z",
+              "seat_count": 2,
+              "seats_remaining": 4,
+              \(viewerLine)
+              "cards": [\(cardsJSON)],
+              "luck_guesses": [90,90,90,90,90,90,90,90,90,90],
+              "seats": [
+                {"seat_number": 1, "nickname": "Sam", "guesses": [50,50,50,50,50,50,50,50,50,50], "submitted_at": "2026-12-16T14:05:00Z"},
+                {"seat_number": 2, "nickname": "Maya", "guesses": [70,70,70,70,70,70,70,70,70,70], "submitted_at": "2026-12-16T14:10:00Z"}
+              ],
+              "result": {
+                "rankings": [
+                  {"seat_number": 1, "nickname": "Sam", "cards_won": 10, "total_miss": 0},
+                  {"seat_number": 2, "nickname": "Maya", "cards_won": 0, "total_miss": 200}
+                ],
+                "winner_seat_numbers": [1],
+                "is_tie": false,
+                "pure_luck": {"total_miss": 400}
+              }
+            }
+            """
+            return try JSONDecoder().decode(ShowdownLinkRoundState15350.self, from: Data(json.utf8))
+        }
+
+        let suite1 = "PureLuckLink1-\(UUID().uuidString)"
+        let defaults1 = UserDefaults(suiteName: suite1)!
+        defaults1.removePersistentDomain(forName: suite1)
+        let playerLinkVM = ShowdownLinkRoundViewModel15350(
+            roundCode: "demoLink404",
+            service: StubShowdownLinkService404(state: try decodeLinkState(viewerSeat: 1)),
+            store: ShowdownLinkStore15350(defaults: defaults1)
+        )
+        await playerLinkVM.loadIfNeeded()
+        let (_, playedLabels, _, playedCleanup) = try renderAndCapture(
+            NavigationStack { ShowdownLinkRoundView15350(viewModel: playerLinkVM) },
+            width: 390,
+            height: 900
+        )
+        defer { playedCleanup() }
+        XCTAssertTrue(playedLabels.contains(PureLuckPose716A.grumpy.accessibilityLabel))
+
+        let suite2 = "PureLuckLink2-\(UUID().uuidString)"
+        let defaults2 = UserDefaults(suiteName: suite2)!
+        defaults2.removePersistentDomain(forName: suite2)
+        let observerLinkVM = ShowdownLinkRoundViewModel15350(
+            roundCode: "demoLink404",
+            service: StubShowdownLinkService404(state: try decodeLinkState(viewerSeat: nil)),
+            store: ShowdownLinkStore15350(defaults: defaults2)
+        )
+        await observerLinkVM.loadIfNeeded()
+        let (_, observerLabels, _, observerCleanup) = try renderAndCapture(
+            NavigationStack { ShowdownLinkRoundView15350(viewModel: observerLinkVM) },
+            width: 390,
+            height: 900
+        )
+        defer { observerCleanup() }
+        XCTAssertFalse(observerLabels.contains(PureLuckPose716A.grumpy.accessibilityLabel))
+        XCTAssertFalse(observerLabels.contains(PureLuckPose716A.ooh.accessibilityLabel))
+    }
     #endif
+}
+
+private struct StubShowdownLinkService404: ShowdownLinkRoundServiceProtocol15350 {
+    let state: ShowdownLinkRoundState15350
+
+    func createShowdownLinkRound15350(createKey: String) async throws -> ShowdownLinkRoundCreateResponse15350 {
+        throw ShowdownLinkError15350.unavailable(nil)
+    }
+
+    func fetchShowdownLinkRound15350(roundCode: String, seatToken: String?) async throws -> ShowdownLinkRoundState15350 {
+        state
+    }
+
+    func submitShowdownLinkEntry15350(roundCode: String, submission: ShowdownLinkEntrySubmission15350) async throws -> ShowdownLinkRoundState15350 {
+        state
+    }
+
+    func createShowdownLinkRematch15350(roundCode: String, seatToken: String) async throws -> ShowdownLinkRematchResponse15350 {
+        throw ShowdownLinkError15350.unavailable(nil)
+    }
 }

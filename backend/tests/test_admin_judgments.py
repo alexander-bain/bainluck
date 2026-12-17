@@ -1486,3 +1486,75 @@ def test_labeling_candidates_firebase_admin_not_shortcircuited(monkeypatch):
         "/admin/ranking-judgments/candidates?strata=low_confidence&limit=10"
     )
     assert response.status_code == 200, response.text
+
+
+def test_call377_item4_non_owner_account_ignores_supplied_owner_name_and_uses_helper_tier(
+    monkeypatch,
+):
+    """Call 377 #4: signed-in non-owner admin cannot write owner reviewer or owner tier."""
+    from app.utils.reviewer_tier import TIER_ALEX, TIER_KEY, TIER_KID
+
+    class _WriteDB:
+        def __init__(self):
+            self.added = []
+            self.committed = False
+
+        def add(self, obj):
+            if getattr(obj, "id", None) is None:
+                obj.id = 901 + len(self.added)
+            if getattr(obj, "created_at", None) is None:
+                obj.created_at = datetime(2025, 1, 15, 14, 0, tzinfo=timezone.utc)
+            self.added.append(obj)
+
+        async def commit(self):
+            self.committed = True
+
+        async def refresh(self, _obj):
+            return None
+
+    async def _auth_ok(*_args, **_kwargs):
+        return True
+
+    monkeypatch.setattr(admin_judgments, "_check_admin_auth", _auth_ok)
+
+    async def _non_owner_identity(_request, db=None):
+        return (42, "helper-nonowner@example.com", "admin", "Helper NonOwner")
+
+    monkeypatch.setattr(admin_judgments, "_resolve_account_identity", _non_owner_identity)
+
+    db_non_owner = _WriteDB()
+    res_non_owner = _client_with_db(db_non_owner).post(
+        "/admin/ranking-judgments",
+        json={
+            "surface": "grade_containers_deck",
+            "item_type": "futures",
+            "market_name": "Harbor Cup Winner",
+            "label": "good",
+            "reviewer": "alex",
+        },
+    )
+    assert res_non_owner.status_code == 200, res_non_owner.text
+    stored_non_owner = db_non_owner.added[0]
+    assert stored_non_owner.reviewer == "helper-nonowner@example.com"
+    assert stored_non_owner.label_metadata[TIER_KEY] == TIER_KID
+
+    async def _owner_identity(_request, db=None):
+        return (1, "owner@example.com", "owner", "Owner")
+
+    monkeypatch.setattr(admin_judgments, "_resolve_account_identity", _owner_identity)
+
+    db_owner = _WriteDB()
+    res_owner = _client_with_db(db_owner).post(
+        "/admin/ranking-judgments",
+        json={
+            "surface": "grade_containers_deck",
+            "item_type": "futures",
+            "market_name": "Harbor Cup Winner",
+            "label": "good",
+            "reviewer": "alex",
+        },
+    )
+    assert res_owner.status_code == 200, res_owner.text
+    stored_owner = db_owner.added[0]
+    assert stored_owner.reviewer == "alex"
+    assert stored_owner.label_metadata[TIER_KEY] == TIER_ALEX

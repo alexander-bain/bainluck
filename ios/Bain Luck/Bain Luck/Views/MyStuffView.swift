@@ -336,8 +336,9 @@ struct MyStuffView: View {
                             landingVM.removeCommittedPin14337(pin)
                         },
                         showsDailyLabeling14562: authManager.isListedLabeler,
-                        dailyLabelingRemainingCount14562: dailyLabelingStore14562.remainingDailyCount,
-                        dailyLabelingStreak14562: dailyLabelingStore14562.dailyStreak
+                        dailyLabelingRemainingCount14562: dailyLabelingStore14562.nextOpenRemainingCount,
+                        dailyLabelingStreak14562: dailyLabelingStore14562.dailyStreak,
+                        dailyLabelingNextSetLabel14562: dailyLabelingStore14562.nextOpenNonDailyLabel
                     )
                     .onAppear {
                         let hasStrip = hasTopStripForInitialLock14460
@@ -837,6 +838,9 @@ struct MyStuffView: View {
             await vm.startLoad()
         }
         .onChange(of: vm.loading) { _, loading in
+            if !loading {
+                vm.noteTeamFeedListAppeared()
+            }
             guard !loading, vm.items.isEmpty else { return }
             ScreenTimingSession.reportOutcome(
                 surface: ScreenTimingSurface.myStuff,
@@ -1078,6 +1082,15 @@ struct MyStuffView: View {
         }
     }
 
+    @ViewBuilder
+    private func teamFuturesOrErrorSection(twoColumns: Bool) -> some View {
+        if let futures = vm.teamFutures, !futures.items.isEmpty {
+            TeamFuturesSection(futures: futures, path: $path, twoColumns: twoColumns)
+        } else if vm.teamFuturesFailed {
+            teamFuturesErrorSection
+        }
+    }
+
 
     private var teamFeedList: some View {
         GeometryReader { geo in
@@ -1157,37 +1170,39 @@ struct MyStuffView: View {
                 if !vm.topMarkets.isEmpty {
                     feedSection(title: "Your Markets", systemImage: "chart.bar.fill", imageColor: .purple, items: vm.topMarkets, twoColumns: twoColumns)
                 }
-                if let futures = vm.teamFutures, !futures.items.isEmpty {
-                    TeamFuturesSection(futures: futures, path: $path, twoColumns: twoColumns)
-                } else if vm.teamFuturesFailed {
-                    teamFuturesErrorSection
+                if !vm.suppressLateTeamFutures {
+                    teamFuturesOrErrorSection(twoColumns: twoColumns)
                 }
 
                 Section {
                     if authManager.isListedLabeler {
                         NavigationLink(value: Route.dailyLabeling14562()) {
                             TodayLabelingRow14562(
-                                remainingCount: dailyLabelingStore14562.remainingDailyCount,
+                                remainingCount: dailyLabelingStore14562.nextOpenRemainingCount,
                                 dailyStreak: dailyLabelingStore14562.dailyStreak,
-                                surfaceStyle: .listRow
+                                surfaceStyle: .listRow,
+                                nextSetLabel: dailyLabelingStore14562.nextOpenNonDailyLabel
                             )
-                        }
-                    }
-                    if authManager.isAdmin {
-                        NavigationLink(value: Route.discoverLabeling) {
-                            Label("Discover Labeling", systemImage: "tag.circle.fill")
                         }
                     }
                     NavigationLink(value: Route.about) {
                         Label("About Bain Luck", systemImage: "info.circle")
                     }
                 }
+
+                if vm.suppressLateTeamFutures {
+                    teamFuturesOrErrorSection(twoColumns: twoColumns)
+                }
+            }
+            .onAppear {
+                vm.noteTeamFeedListAppeared()
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             #if os(iOS)
             .listStyle(.insetGrouped)
             #endif
             .refreshable {
+                vm.prepareForExplicitRefresh()
                 async let pins: Void = pinContent.load(pinManager.savedPins, refresh: true)
                 await vm.startLoad()
                 await pins

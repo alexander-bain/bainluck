@@ -98,7 +98,8 @@ describe("363: A blind decks grading helpers and pages", () => {
     const containersHtml = renderToStaticMarkup(<GradeContainersDeckPage />);
 
     expect(formsHtml).toContain("Forms deck");
-    expect(containersHtml).toContain("Containers blind 20");
+    expect(containersHtml).toContain("Collections blind 20");
+    expect(containersHtml).not.toContain("Containers blind 20");
     expect(containersHtml).toContain("Keep");
     expect(containersHtml).toContain("Fix");
     expect(containersHtml).toContain("Drop");

@@ -80,6 +80,40 @@
       "path": "/api/admin/funnel-summary",
       "templates": [],
       "description": "Read-only daily anonymous funnel step counts once #14583 is live (620, #14353)."
+    },
+    {
+      "name": "bug_report_detail",
+      "path": null,
+      "templates": [
+        "/api/admin/bug-reports/{report_id}"
+      ],
+      "description": "Read-only single app bug report: words, screenshot, app_state; zero writes (820: A)."
+    },
+    {
+      "name": "ranking_label_answers_export",
+      "path": "/api/admin/ranking/label/answers-export",
+      "templates": [],
+      "description": "Owner-only read-only export of unified labeling answers with item keys and game-card metadata (Call 379 #5, #14562, 823: A)."
+    },
+    {
+      "name": "guess_showdown_finished_rounds",
+      "path": "/api/guess/showdown/admin/finished-rounds",
+      "templates": [],
+      "description": "Read-only finished Showdown link rounds stats without names, round codes, or card words (Call 378 #8, 823: A)."
+    },
+    {
+      "name": "guess_why_not_card",
+      "path": "/api/guess/admin/why-not-card",
+      "templates": [],
+      "description": "Read-only Daily and Rodeo market eligibility trace without card words, outcomes, prices, or future Daily sets (Call 389, #15676, 830: A)."
+    },
+    {
+      "name": "ranking_label_batch",
+      "path": null,
+      "templates": [
+        "/api/admin/ranking/label/batch/{batch_id}"
+      ],
+      "description": "Read-only single labeling batch detail; confirmed DB read-only via get_db (allowed once by 833, #14083)."
     }
   ]
 }

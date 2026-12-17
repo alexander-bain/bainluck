@@ -409,7 +409,7 @@ enum DailyGameCopy12619 {
 
     // MARK: - Group Board Name Prompt & Actions (`654: B` + `#15024` promise 2)
     static let boardNameSheetTitle = "Choose your board name"
-    static let boardNameSheetBody = "Shown on your group's standings. Up to 12 characters."
+    static let boardNameSheetBody = "Your name and score show on today's board. Up to 12 characters."
     static let boardNameFieldPlaceholder = "Your name"
     static let boardNameCancelCTA = "Cancel"
     static let boardAddMyScoreCTA = "Add my score"
@@ -476,6 +476,7 @@ enum DailyGameCopy12619 {
     static let publicBoardHideButton = "Hide today's board"
     static let publicBoardLoading = "Loading today's board..."
     static let publicBoardEmpty = "No finished games saved on today's public board yet."
+    static let boardAllRowsHidden = "All entries on this page are hidden on this device."
     static let publicBoardLoadError = "Could not load today's board right now."
     static let publicBoardRefreshError = "Couldn't refresh today's board. Showing the last saved list."
     static let publicBoardYouBadge = "You"
@@ -525,7 +526,7 @@ enum DailyGameCopy12619 {
 
     // MARK: - Name Asked at Send (`#15642` Slice 4, Call 312 item 2)
     static let sendNameHeading = "What should we call you?"
-    static let sendNameBody = "Your friend sees this on the invite and the group board."
+    static let sendNameBody = "Your friend sees this on the invite. Your name and score show on today's board."
     static let sendNamePlaceholder = "Your name"
     static let sendNameSaveCTA = "Save and send"
     static let sendNameSkipCTA = "Skip"
@@ -552,15 +553,28 @@ enum DailyGameCopy12619 {
         return "Early read from \(daysPlayed) \(unit) played."
     }
 
-    // MARK: - Board Name Report Control (`#15010`, Decision `666: A`)
+    // MARK: - Board Name Report & Device Block (`#15010` / `#15642` Call 366, Decisions `666: A` & `806: A`)
     static let boardReportButton = "Report"
     static let boardReportConfirmPrompt = "Report this name?"
     static let boardReportConfirmAction = "Report name"
     static let boardReportCancel = "Cancel"
     static let boardReportSending = "Sending…"
-    static let boardReportConfirmed = "Reported. Hidden on this device."
+    static let boardReportConfirmed = "Reported and hidden."
     static let boardReportError = "Could not send that report right now."
+    static let boardReportRateLimitedError = "Too many reports right now. Please try again later."
     static let boardReportRetry = "Try again"
+
+    static let boardBlockButton = "Block"
+    static let boardBlockUndo = "Undo"
+    static let boardUnblockButton = "Unblock"
+
+    static func boardBlockedConfirmed(_ name: String) -> String {
+        "Blocked \(name). Hidden on this device."
+    }
+
+    static func boardBlockedListToggle(count: Int) -> String {
+        count == 1 ? "1 blocked name on this device" : "\(count) blocked names on this device"
+    }
 
     // MARK: - Daily Reveal Card Rating (`#15018`, `#15020`, Decision `691: A`)
     static let cardRatingPrompt = "Was this a good card?"

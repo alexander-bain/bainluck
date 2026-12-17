@@ -236,12 +236,26 @@ class TestEvenTwoWayTiesNeverPrintBothSides:
             )
             == "Alice and Bob"
         )
-        named_headline = fr.generate_futures_headline(
+        # Call 383 (822: A): stationary market with no change/resolving signal is silent;
+        # use leader_change to assert tied_leader_names ("Alice and Bob") format survives.
+        silent_headline = fr.generate_futures_headline(
             highlight_reasons=["featured_market"],
             leader_name="Alice and Bob",
             leader_probability=0.50,
             rendered_leader_percent=50,
             rendered_runner_up_percent=50,
+            tied_leader_names=["Alice", "Bob"],
+            card_field_is_a_race=True,
+            market_name="Next Chair of the Board?",
+            even_two_way_tie=False,
+        )
+        assert silent_headline == ""
+        named_headline = fr.generate_futures_headline(
+            highlight_reasons=["leader_change"],
+            leader_name="Alice and Bob",
+            leader_probability=0.50,
+            rendered_leader_percent=50,
+            rendered_runner_up_percent=49,
             tied_leader_names=["Alice", "Bob"],
             card_field_is_a_race=True,
             market_name="Next Chair of the Board?",

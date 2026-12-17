@@ -16,6 +16,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional, Sequence
 
 from app.tasks.base import get_task_session
+from app.utils.fun_pairs import load_owner_great_pairings
 from app.utils.guess_daily import (
     GuessEditionUnavailableError,
     extract_edition_writer_meta,
@@ -36,6 +37,7 @@ from app.utils.guess_rodeo_rules import (
     RODEO_MAX_NEW_CARDS_PER_RUN,
     RODEO_MAX_PER_TOPIC,
 )
+from app.utils.guess_sheet_v3_pairings import DAILY_MAX_TWO_MARKET_CARDS
 
 # 787: A + 789 + Call 321 — protect Dec 18, 20, 22, 24, 26 written main cards across all
 # server-written days from Dec 17 through Jan 1 (6-day window picks up nearby written sets).
@@ -157,6 +159,7 @@ async def run_write_guess_daily_cards(
     try:
         # Point 5: read candidates & played claims, close DB session, THEN call model.
         reserved_stories = None
+        approved_pairs: Optional[frozenset[tuple[int, int]]] = None
         max_attempts = max(1, int(candidate_load_max_attempts))
         for attempt in range(1, max_attempts + 1):
             try:
@@ -168,6 +171,7 @@ async def run_write_guess_daily_cards(
                         db, reference_time=now, target_day=day, played_fps=played_fps
                     )
                     reserved_stories = await read_game_day_reservation(db, day, now=now)
+                    approved_pairs = await load_owner_great_pairings(db)
                 break
             except Exception as exc:
                 if not is_candidate_load_statement_timeout(exc):
@@ -258,6 +262,9 @@ async def run_write_guess_daily_cards(
             today=now.date(),
             reserved_stories=reserved_stories,
             avoid_main_market_ids=resolved_avoid_main_market_ids,
+            approved_pairs=approved_pairs,
+            max_daily_pairs=DAILY_MAX_TWO_MARKET_CARDS if approved_pairs is not None else None,
+            enforce_pairing_groups=approved_pairs is not None,
         )
     except SoftTimeLimitExceeded:
         reason = "soft_time_limit_exceeded"
@@ -448,6 +455,29 @@ async def run_grade_guess_return_forecast(
             db,
             graded_day=day,
             reference_time=now,
+        )
+
+
+async def run_precheck_tomorrow_guess_daily(
+    *,
+    now_utc: Optional[datetime] = None,
+    target_day: Optional[date] = None,
+    file_issues: bool = True,
+) -> dict[str, Any]:
+    """Night-before live-market precheck for tomorrow's PT /guess set (c7737226608 item 3)."""
+    from app.utils.guess_daily_precheck import precheck_tomorrow_daily_pack
+
+    now = now_utc or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    day = target_day or (today_pt(now) + timedelta(days=1))
+
+    async with get_task_session() as db:
+        return await precheck_tomorrow_daily_pack(
+            db,
+            target_day=day,
+            now_utc=now,
+            file_issues=file_issues,
         )
 
 

@@ -346,6 +346,7 @@ final class AuthManager: ObservableObject {
         requestAppleAuthorizationCode: (() async throws -> String?)? = nil,
         submitDeletion: ((_ authorizationCode: String?, _ manualIfMissing: Bool) async throws -> [String: String])? = nil,
         rotateSession: (() async -> Void)? = nil,
+        clearDeviceGuessData: (() -> Void)? = nil,
         onSignedOut: (() -> Void)? = nil
     ) async throws {
         var code: String?
@@ -399,6 +400,12 @@ final class AuthManager: ObservableObject {
             await rotateSession()
         } else {
             await APIClient.shared.rotateSessionIdentity()
+        }
+        if let clearDeviceGuessData {
+            clearDeviceGuessData()
+        } else {
+            DailyGameBoardReportController15010.shared.clearAllDeviceState()
+            DailyGameDeviceStorageCleanup15642.clearAll()
         }
         if let onSignedOut {
             onSignedOut()

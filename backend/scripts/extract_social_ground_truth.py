@@ -4,6 +4,7 @@ Replaces `extract_social_ground_truth_with_manus.py` (UX-P028, #1497). Manus is
 permanently retired (Alex ruling 2026-07-31); the extraction step now runs through
 the project's existing OpenAI client (`app.services.llm`), which is already the
 sanctioned LLM path for classification and market hooks.
+Model calls require the Redis budget ledger (REDIS_URL, default localhost).
 
 Only the MODEL CALL lives here. The contract — manifest parsing, the prompt, and
 output parsing with poison isolation — is pure and lives in
@@ -37,7 +38,6 @@ from app.utils.social_ground_truth_extraction import (  # noqa: E402
     parse_extraction_output,
 )
 
-DEFAULT_MODEL = "gpt-4o-mini"
 # The manifest is inlined in the prompt and the reply is one JSON object per
 # market, so the reply is bounded by post count, not by model verbosity.
 DEFAULT_MAX_TOKENS = 4000
@@ -46,7 +46,7 @@ DEFAULT_MAX_TOKENS = 4000
 def extract_rows(
     posts: list[dict[str, str]],
     *,
-    model: str = DEFAULT_MODEL,
+    model: str | None = None,
     max_tokens: int = DEFAULT_MAX_TOKENS,
 ) -> dict[str, object]:
     """Run extraction against the configured provider.
@@ -55,7 +55,10 @@ def extract_rows(
     provider must be loud, not an empty success.
     """
     from app.services import llm
+    from app.services.llm_request import complete_chat
 
+    if max_tokens <= 0:
+        raise ValueError("--max-tokens must be positive")
     client = llm._get_client()
     if client is None:
         raise ExtractionUnavailable(
@@ -64,8 +67,10 @@ def extract_rows(
         )
 
     prompt = build_extraction_prompt(posts)
-    response = client.chat.completions.create(
-        model=model,
+    response = complete_chat(
+        "social_ground_truth",
+        client,
+        model_override=model,
         messages=[
             {
                 "role": "system",
@@ -76,7 +81,7 @@ def extract_rows(
             },
             {"role": "user", "content": prompt},
         ],
-        max_tokens=max_tokens,
+        max_output_tokens=max_tokens,
         # Deterministic: the same manifest must extract to the same rows, or
         # "replay is idempotent" is not a property this pipeline has.
         temperature=0,
@@ -105,7 +110,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--dry-run", action="store_true", help="Build the prompt but call no provider"
     )
-    parser.add_argument("--model", default=DEFAULT_MODEL)
+    parser.add_argument("--model", help="Override the registered extraction model")
     parser.add_argument("--max-tokens", type=int, default=DEFAULT_MAX_TOKENS)
     parser.add_argument(
         "--rejected-output",

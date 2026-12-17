@@ -10,7 +10,7 @@ Three rules, each enforced by ``tests/test_llm_model_registry_11042.py``:
 1. **Every production completion call builds its arguments here**
    (``chat_request_kwargs``). No call site passes ``model=``, ``max_tokens=`` or
    ``temperature=`` itself, and no model id appears as a string literal anywhere
-   else in ``backend/app``.
+   else in ``backend/app`` or ``backend/scripts`` Python sources.
 2. **Selection is task-scoped and attended.** ``LLM_MODEL_<TASK>`` overrides one
    task, ``LLM_MODEL`` overrides all, and with neither set the task keeps today's
    model. Merging this module changes NO production request: the replacement is
@@ -24,8 +24,8 @@ Three rules, each enforced by ``tests/test_llm_model_registry_11042.py``:
 The January fallback is rule 2's date check: once a model's shutdown date has
 passed, ``resolve_model`` stops asking for it and uses its recorded replacement,
 so a forgotten config var cannot turn every LLM feature into an error on
-2027-01-14. That is the supported floor, not the migration — the migration is
-the attended flip before December 1.
+2027-01-14. The owner selects each task's model after comparing saved inputs
+(Decision 799 A). The date check remains a fallback.
 """
 
 from __future__ import annotations
@@ -200,6 +200,11 @@ TASKS: dict[str, str] = {
     "guess_daily_second_look": "Nightly /guess second-look prompt-vs-outcome grounding check (#14495)",
     # utils/guess_rodeo_bank.py (#14919, Decision 671: A)
     "guess_rodeo_writer": "Stage 2 Rodeo single-card statement writer (#14919)",
+    # utils/card_lines_writer.py (Call 383 Part 2, #15876)
+    "discover_card_lines": "Discover card two-line name and second-line writer (#15876)",
+    # Offline and scheduled ground-truth extraction scripts.
+    "social_ground_truth": "extract structured claims from saved social posts",
+    "enrich_ground_truth": "enrich saved ground-truth records for matching review",
 }
 
 #: Tasks whose default model differs from ``LEGACY_MODEL`` (e.g., Anthropic tasks).
@@ -208,6 +213,7 @@ _TASK_DEFAULT_MODEL: dict[str, str] = {
     "guess_daily_writer": STRONGEST_MODEL,
     "guess_daily_second_look": STRONGEST_MODEL,
     "guess_rodeo_writer": STRONGEST_MODEL,
+    "discover_card_lines": STRONGEST_MODEL,
 }
 
 

@@ -41,6 +41,7 @@ from app.models.models import (
     GuessUserGame,
 )
 from app.utils.graded_card import rendered_percent as site_rendered_percent
+from app.utils.guess_sheet_v3_pairings import validate_daily_versus_reveal
 from app.utils.market_staleness import is_title_implied_stale
 
 PT_TZ = ZoneInfo("America/Los_Angeles")
@@ -94,8 +95,11 @@ def leader_prompt_is_valid(prompt: str) -> bool:
 
 
 def versus_prompt_is_valid(prompt: str) -> bool:
-    """Return True iff a ``versus`` prompt uses the pinned 'Which is more likely?' phrasing (ruling 714)."""
-    return str(prompt or "").strip() == VERSUS_REQUIRED_PROMPT
+    """Return True iff a ``versus`` prompt uses 'Which is more likely?' or a valid review-score form."""
+    from app.utils.guess_review_score_cards import is_review_score_versus_prompt
+
+    cleaned = " ".join(str(prompt or "").split())
+    return cleaned == VERSUS_REQUIRED_PROMPT or is_review_score_versus_prompt(cleaned)
 _RESERVED_NICKNAMES = frozenset({"the coin", "together", "pure luck"})
 _RESERVED_NICKNAME_KEYS = frozenset(
     re.sub(r"\s+", "", name.casefold()) for name in _RESERVED_NICKNAMES
@@ -1021,7 +1025,10 @@ def _base_card_dict(template: Mapping[str, Any]) -> dict[str, Any]:
         "context": str(template["context"]),
     }
     if template.get("sub"):
-        card["sub"] = str(template["sub"])
+        from app.utils.daily_label_set import is_placeholder_card_text
+
+        if not is_placeholder_card_text(template["sub"]):
+            card["sub"] = str(template["sub"])
     return card
 
 
@@ -1059,8 +1066,13 @@ def resolve_card_from_markets(
         if refusal_reasons_out is not None:
             refusal_reasons_out.append(reason)
 
+    from app.utils.daily_label_set import is_placeholder_card_text
+
     kind = str(template["kind"])
     card = _base_card_dict(template)
+    if is_placeholder_card_text(card["prompt"]):
+        _reject_card(f"card_no_words:{card['id']}")
+        return None
     provenance: list[dict[str, Any]] = []
 
     if kind == "side":
@@ -1158,6 +1170,10 @@ def resolve_card_from_markets(
                 seed_str=f"{day_seed}:{card['id']}:versus",
             )
         card["options"] = built_opts
+        reveal_faults = validate_daily_versus_reveal(card)
+        if reveal_faults:
+            _reject_card(f"{reveal_faults[0]}:{card['id']}")
+            return None
         return card, provenance
 
     if kind == "four":
@@ -1199,19 +1215,34 @@ def resolve_card_from_markets(
         return card, provenance
 
     if kind == "leader":
+        from app.utils.guess_review_score_cards import is_low_end_review_leader_prompt
+
         if not leader_prompt_is_valid(card["prompt"]):
             _reject_card(f"leader_prompt_wrong_form:{card['id']}")
             return None
-        market_id = int(template["market_id"])
+        allow_cross_market_leader = is_low_end_review_leader_prompt(card["prompt"])
+        top_market_id = template.get("market_id")
+        if not allow_cross_market_leader and top_market_id is None:
+            _reject_card(f"missing_leader_market_id:{card['id']}")
+            return None
         raw_opts = template.get("options") or []
         if len(raw_opts) != 4:
             _reject_card(f"invalid_options:{card['id']}")
             return None
         built_opts = []
         for opt in raw_opts:
+            opt_raw_mid = opt.get("market_id") if isinstance(opt, Mapping) else None
+            if not allow_cross_market_leader and opt_raw_mid is not None and int(opt_raw_mid) != int(top_market_id):
+                _reject_card(f"leader_cross_market_not_allowed:{card['id']}")
+                return None
+            raw_mid = opt_raw_mid if opt_raw_mid is not None else top_market_id
+            if raw_mid is None:
+                _reject_card(f"missing_leader_market_id:{card['id']}")
+                return None
+            opt_market_id = int(raw_mid)
             resolved = _read_outcome_percent(
                 market_details,
-                market_id,
+                opt_market_id,
                 str(opt["outcome_name"]),
                 reference_time,
                 refusal_reason_out=refusal_reasons_out,
@@ -1230,7 +1261,7 @@ def resolve_card_from_markets(
             provenance.append(
                 {
                     "card_id": card["id"],
-                    "market_id": market_id,
+                    "market_id": opt_market_id,
                     "outcome_id": outcome_id,
                     "outcome_name": str(opt["outcome_name"]),
                     "probability": raw_prob,
@@ -1961,11 +1992,65 @@ def _pick_step_primaries(
     return chosen
 
 
+def _fill_short_slots_from_bank(
+    day_pt: date,
+    day_entry: Mapping[str, Any],
+    sched: Mapping[str, Any],
+    *,
+    extra_recent_fps: Optional[set[str]] = None,
+    per_step_cap: int = 15,
+) -> tuple[dict[str, Any], int]:
+    """Append deduplicated Call 116 bank spares so short steps fill only empty slots (#15843)."""
+    bank, _ref_meta = _extract_schedule_bank(sched, before_day=day_pt)
+    augmented = copy.deepcopy(dict(day_entry))
+    step_cards = augmented.get("step_cards") or {}
+    spares = augmented.setdefault("spares", {})
+
+    existing_fps: set[str] = set()
+    for bucket in (step_cards, spares):
+        for step_key in _STEP_KEYS:
+            for tmpl in bucket.get(step_key) or ():
+                if isinstance(tmpl, Mapping):
+                    existing_fps.add(_template_fingerprint(tmpl))
+
+    recent_fps: set[str] = set(extra_recent_fps or ())
+    days_map = sched.get("days") or {}
+    for offset in range(1, _BANK_NO_REPEAT_WINDOW_DAYS):
+        prior_obj = days_map.get((day_pt - timedelta(days=offset)).isoformat())
+        if isinstance(prior_obj, Mapping):
+            recent_fps.update(_scheduled_primary_fps(prior_obj))
+
+    day_str = day_pt.isoformat()
+    day_topics = set(augmented.get("topics") or ())
+    added = 0
+    for step_key in _STEP_KEYS:
+        pool = [
+            (fp, tmpl)
+            for fp, tmpl in bank.get(step_key) or ()
+            if fp not in existing_fps
+        ]
+        pool.sort(
+            key=lambda item: (
+                0 if item[1].get("topic") in day_topics else 1,
+                1 if item[0] in recent_fps else 0,
+                _deterministic_rank(day_str, item[0]),
+            )
+        )
+        extras = [copy.deepcopy(tmpl) for _, tmpl in pool[:per_step_cap]]
+        if extras:
+            step_spares = list(spares.get(step_key) or ())
+            step_spares.extend(extras)
+            spares[step_key] = step_spares
+            added += len(extras)
+    return augmented, added
+
+
 def synthesize_daily_schedule_day(
     day_pt: date,
     sched: Mapping[str, Any],
     *,
     extra_recent_fps: Optional[set[str]] = None,
+    allow_scheduled_target: bool = False,
 ) -> Optional[dict[str, Any]]:
     """Deterministically build a day's 15-card + spare bank entry when unscheduled (#14358)."""
     bank, ref_meta = _extract_schedule_bank(sched, before_day=day_pt)
@@ -2005,7 +2090,7 @@ def synthesize_daily_schedule_day(
     last_recent: set[str] = set()
     cur = min(lookback_start, day_pt)
     while cur <= day_pt:
-        if cur in parsed_sched:
+        if cur in parsed_sched and not (allow_scheduled_target and cur == day_pt):
             cur += timedelta(days=1)
             continue
         recent_fps: set[str] = set()
@@ -2630,7 +2715,7 @@ async def get_or_freeze_daily_edition(
             )
         if not isinstance(day_entry, Mapping):
             logger.warning(
-                "Guess auto-daily fallback for %s PT: resolved=0/15; bank could not form 5 cards per step.",
+                "Guess auto-daily fallback for %s PT: stock bank could not form 5 cards per step.",
                 day.isoformat(),
             )
             raise GuessEditionUnscheduledError(
@@ -2676,35 +2761,97 @@ async def get_or_freeze_daily_edition(
                     )
                     return frozen_draft
             logger.error(
-                "Guess scheduled day for %s PT failed freeze (%s); serving Call 116 stock fallback.",
+                "Guess scheduled day for %s PT failed freeze (%s); checking short-slot Call 116 bank fill.",
                 day.isoformat(),
                 exc,
             )
             extra_recent = await _recent_frozen_bank_fps(db, day)
-            bank_entry = synthesize_daily_schedule_day(
-                day, sched, extra_recent_fps=extra_recent
-            )
-            if not isinstance(bank_entry, Mapping):
-                logger.warning(
-                    "Guess auto-daily fallback for %s PT: resolved=0/15; bank could not form 5 cards per step.",
-                    day.isoformat(),
-                )
-                raise
-            bank_market_ids = _schedule_market_ids(bank_entry)
-            bank_details = (
-                market_details
-                if market_details is not None
-                else await load_site_market_details(db, bank_market_ids)
-            )
-            try:
-                pack, provenance = build_daily_pack(day, bank_entry, bank_details, now)
-            except GuessEditionUnavailableError as bank_exc:
-                try:
-                    pack, provenance = _repair_or_raise_auto_bank_pack(
-                        day, bank_entry, bank_details, now, bank_exc
+            day_str_pt = day.isoformat()
+            all_steps_have_written = all(
+                any(
+                    isinstance(tmpl, Mapping)
+                    and resolve_card_from_markets(
+                        tmpl, resolved_details, now, day_seed=day_str_pt
                     )
-                except GuessEditionUnscheduledError as unsched_exc:
-                    raise exc from unsched_exc
+                    is not None
+                    for tmpl in (
+                        list((day_entry.get("step_cards") or {}).get(sk) or ())
+                        + list((day_entry.get("spares") or {}).get(sk) or ())
+                    )
+                )
+                for sk in _STEP_KEYS
+            )
+            filled_pack: Optional[tuple[dict[str, Any], list[dict[str, Any]]]] = None
+            if all_steps_have_written:
+                topped_entry, added_spares = _fill_short_slots_from_bank(
+                    day,
+                    day_entry,
+                    sched,
+                    extra_recent_fps=extra_recent,
+                )
+                if added_spares > 0:
+                    if market_details is not None:
+                        topped_details = market_details
+                    else:
+                        missing_ids = [
+                            mid
+                            for mid in _schedule_market_ids(topped_entry)
+                            if mid not in resolved_details
+                        ]
+                        if missing_ids:
+                            extra_details = await load_site_market_details(db, missing_ids)
+                            topped_details = {**resolved_details, **extra_details}
+                        else:
+                            topped_details = resolved_details
+                    try:
+                        filled_pack = build_daily_pack(day, topped_entry, topped_details, now)
+                    except GuessEditionUnavailableError as fill_exc:
+                        logger.warning(
+                            "Guess short-slot Call 116 bank fill could not repair %s PT (%s); trying full stock fallback.",
+                            day.isoformat(),
+                            fill_exc,
+                        )
+            if filled_pack is not None:
+                pack, provenance = filled_pack
+                fallback_reason = f"scheduled_freeze_failed:short_slot_bank_fill:{exc}"
+            else:
+                logger.error(
+                    "Guess scheduled day for %s PT failed freeze (%s); attempting Call 116 stock fallback.",
+                    day.isoformat(),
+                    exc,
+                )
+                bank_entry = synthesize_daily_schedule_day(
+                    day,
+                    sched,
+                    extra_recent_fps=extra_recent,
+                    allow_scheduled_target=True,
+                )
+                if not isinstance(bank_entry, Mapping):
+                    logger.warning(
+                        "Guess auto-daily fallback for %s PT: stock bank could not form 5 cards per step.",
+                        day.isoformat(),
+                    )
+                    raise
+                bank_market_ids = _schedule_market_ids(bank_entry)
+                bank_details = (
+                    market_details
+                    if market_details is not None
+                    else await load_site_market_details(db, bank_market_ids)
+                )
+                try:
+                    pack, provenance = build_daily_pack(day, bank_entry, bank_details, now)
+                except GuessEditionUnavailableError as bank_exc:
+                    try:
+                        pack, provenance = _repair_or_raise_auto_bank_pack(
+                            day, bank_entry, bank_details, now, bank_exc
+                        )
+                    except GuessEditionUnscheduledError as unsched_exc:
+                        raise exc from unsched_exc
+                logger.error(
+                    "Guess scheduled day for %s PT failed freeze (%s); serving Call 116 stock fallback.",
+                    day.isoformat(),
+                    exc,
+                )
     code = str(pack["code"])
     snapshot_out: list[dict[str, Any]] = list(provenance)
     if fallback_used:
@@ -2897,6 +3044,9 @@ def assign_public_board_name(day_iso: str, entry_id: int, used_names: set[str]) 
         suffix += 1
 
 
+TYPED_NAMES_SWITCH_DAY = date(2026, 12, 15)
+
+
 async def build_public_board_snapshot(
     db: AsyncSession,
     edition: GuessDailyEdition,
@@ -2937,9 +3087,11 @@ async def build_public_board_snapshot(
             continue
         seen_games[dedup_key] = row_id
         assigned_name = assign_public_board_name(day_iso, row_id, used_names)
+        typed_name = str(getattr(row, "nickname", None) or "").strip() or f"Player {row_id % 10000:04d}"
         entry_dict = {
             "entry_id": row_id,
             "nickname": assigned_name,
+            "_typed_nickname": typed_name,
             "points": scored["points"],
             "step_points": scored["step_points"],
             "step_labels": scored["step_labels"],
@@ -2981,6 +3133,7 @@ def slice_public_board_page(
     page: int = 1,
     page_size: int = 25,
     entry_id: Optional[int] = None,
+    include_typed_names: bool = False,
 ) -> dict[str, Any]:
     """Slice one page plus optional ``me`` lookup from a cached public board snapshot."""
     entries = list(snapshot.get("entries") or ())
@@ -2989,7 +3142,21 @@ def slice_public_board_page(
     total_pages = max(1, math.ceil(total_count / safe_size)) if total_count > 0 else 1
     safe_page = max(1, min(int(page), total_pages))
     start = (safe_page - 1) * safe_size
-    page_entries = entries[start : start + safe_size]
+
+    try:
+        day_ok = date.fromisoformat(str(snapshot.get("day") or "")) >= TYPED_NAMES_SWITCH_DAY
+    except ValueError:
+        day_ok = False
+    show_typed = bool(include_typed_names and day_ok)
+
+    def _public_row(item: Mapping[str, Any]) -> dict[str, Any]:
+        out = dict(item)
+        typed_val = out.pop("_typed_nickname", None)
+        if show_typed and isinstance(typed_val, str) and typed_val:
+            out["nickname"] = typed_val
+        return out
+
+    page_entries = [_public_row(item) for item in entries[start : start + safe_size]]
 
     me_entry = None
     if entry_id is not None:
@@ -2997,7 +3164,7 @@ def slice_public_board_page(
         target_id = int(aliases.get(str(int(entry_id)), int(entry_id)))
         for item in entries:
             if int(item.get("entry_id") or -1) == target_id:
-                me_entry = item
+                me_entry = _public_row(item)
                 break
 
     return {

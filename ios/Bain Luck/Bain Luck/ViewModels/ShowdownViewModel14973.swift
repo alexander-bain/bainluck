@@ -129,7 +129,8 @@ final class ShowdownViewModel14973: ObservableObject {
         self.seenStore = seenStore
         self.linkService = linkService
         self.linkStore = linkStore
-        self.bank = initialBank ?? []
+        let sanitizedInitialBank = initialBank.map(RodeoRules14919.sanitizedCards)
+        self.bank = sanitizedInitialBank ?? []
         self.readAt = initialReadAt
         self.typedNames = ["", ""]
         self.seats = []
@@ -143,13 +144,13 @@ final class ShowdownViewModel14973: ObservableObject {
         self.savedLinkRounds = linkStore.allRounds()
         if let initialPhase {
             self.phase = initialPhase
-        } else if let initialBank, initialBank.count >= ShowdownRules14919.cardsPerRound {
+        } else if let sanitizedInitialBank, sanitizedInitialBank.count >= ShowdownRules14919.cardsPerRound {
             self.phase = .setup
+        } else if sanitizedInitialBank != nil {
+            self.phase = .failed(ShowdownCopy14973.notEnoughCardsMessage)
         } else {
             self.phase = .loading
-            if initialBank == nil {
-                restoreRound()
-            }
+            restoreRound()
         }
     }
 
@@ -170,10 +171,74 @@ final class ShowdownViewModel14973: ObservableObject {
               state.secondHistory.allSatisfy({ $0.count == state.seats.count }) else {
             return
         }
+
+        let validBank = RodeoRules14919.sanitizedCards(deck.bank)
+        let rawCards = deck.positions.map { deck.bank[$0] }
+        let protectedEnd = state.revealed ? (state.index + 1) : state.index
+
+        // If an already-revealed card lacked readable words, drop the corrupted saved round.
+        for idx in 0..<protectedEnd {
+            guard RodeoRules14919.hasReadableWords(rawCards[idx].prompt) else {
+                clearRound()
+                bank = validBank
+                if validBank.count >= ShowdownRules14919.cardsPerRound {
+                    readAt = deck.readAt
+                    phase = .setup
+                }
+                return
+            }
+        }
+
+        var usedIds = Set(
+            rawCards.compactMap { RodeoRules14919.hasReadableWords($0.prompt) ? $0.id : nil }
+        )
+        var resolvedCards: [RodeoCard14919] = []
+        resolvedCards.reserveCapacity(ShowdownRules14919.cardsPerRound)
+        var droppedAny = false
+
+        for slot in 0..<ShowdownRules14919.cardsPerRound {
+            if let clean = RodeoRules14919.sanitizedCard(rawCards[slot]) {
+                resolvedCards.append(clean)
+            } else {
+                droppedAny = true
+                let candidateIndices = RodeoRules14919.dealUnplayedFirst(
+                    cards: validBank,
+                    playedIds: seenIds + Array(usedIds),
+                    random: randomSource
+                )
+                guard let replacement = candidateIndices
+                    .compactMap({ ($0 >= 0 && $0 < validBank.count) ? validBank[$0] : nil })
+                    .first(where: { !usedIds.contains($0.id) })
+                else {
+                    clearRound()
+                    bank = validBank
+                    if validBank.count >= ShowdownRules14919.cardsPerRound {
+                        readAt = deck.readAt
+                        phase = .setup
+                    }
+                    return
+                }
+                usedIds.insert(replacement.id)
+                resolvedCards.append(replacement)
+            }
+        }
+
+        var repairedBank = validBank
+        var repairedPositions: [Int] = []
+        repairedPositions.reserveCapacity(ShowdownRules14919.cardsPerRound)
+        for card in resolvedCards {
+            if let existingIndex = repairedBank.firstIndex(where: { $0.id == card.id }) {
+                repairedPositions.append(existingIndex)
+            } else {
+                repairedPositions.append(repairedBank.count)
+                repairedBank.append(card)
+            }
+        }
+
         roundID = deck.id
-        bank = deck.bank
+        bank = repairedBank
         readAt = deck.readAt
-        cards = deck.positions.map { deck.bank[$0] }
+        cards = resolvedCards
         typedNames = state.names
         seats = state.seats
         luckGuesses = state.luckGuesses
@@ -182,6 +247,19 @@ final class ShowdownViewModel14973: ObservableObject {
         history = state.history
         secondHistory = state.secondHistory
         phase = state.revealed ? .reveal : .guess
+
+        if droppedAny {
+            if !state.revealed {
+                seenIds = seenStore.appendSeenIds([resolvedCards[state.index].id])
+            }
+            seenStore.savedDeck = SavedShowdownDeck14973(
+                id: deck.id,
+                bank: repairedBank,
+                positions: repairedPositions,
+                readAt: deck.readAt
+            )
+            saveRound()
+        }
     }
 
     private func saveRound() {
@@ -300,6 +378,32 @@ final class ShowdownViewModel14973: ObservableObject {
         return cardStandings.first(where: \.isLuck)?.cardsWon == topCards
     }
 
+    var finalPureLuckPose: PureLuckPose716A {
+        guard let luck = cardStandings.first(where: \.isLuck),
+              let bestHuman = cardStandings.first(where: { !$0.isLuck }) else {
+            return .idle
+        }
+        return PureLuckPose716A.showdownFinalResultPose(
+            playerCardsWon: bestHuman.cardsWon,
+            playerTotalMiss: bestHuman.totalMiss,
+            pureLuckCardsWon: luck.cardsWon,
+            pureLuckTotalMiss: luck.totalMiss
+        )
+    }
+
+    var standingsPureLuckPose: PureLuckPose716A {
+        switch phase {
+        case .guess:
+            return .picking
+        case .reveal:
+            return (cardStandings.first(where: \.isLuck)?.wonLast == true) ? .right : .wrong
+        case .final:
+            return finalPureLuckPose
+        case .setup, .loading, .failed:
+            return .idle
+        }
+    }
+
     var winningAverageMiss: Double? {
         standingsRows.first?.average
     }
@@ -381,11 +485,12 @@ final class ShowdownViewModel14973: ObservableObject {
 
         do {
             let response = try await cardsFetcher()
-            guard response.cards.count >= ShowdownRules14919.cardsPerRound else {
+            let validCards = RodeoRules14919.sanitizedCards(response.cards)
+            guard validCards.count >= ShowdownRules14919.cardsPerRound else {
                 phase = .failed(ShowdownCopy14973.notEnoughCardsMessage)
                 return
             }
-            bank = response.cards
+            bank = validCards
             readAt = response.readAt
             phase = .setup
         } catch {
@@ -421,10 +526,10 @@ final class ShowdownViewModel14973: ObservableObject {
         }
         freshSeats.append(ShowdownSeat14919(name: ShowdownRules14919.pureLuck, misses: [], isLuck: true))
 
-        let bankIds = bank.map(\.id)
         let dealtIndices = ShowdownRules14919.dealRound(
-            bankIds: bankIds,
+            cards: bank,
             seenIds: seenIds,
+            priorRoundCards: cards,
             random: randomSource
         )
         let dealtCards = dealtIndices.compactMap { idx in
@@ -544,6 +649,10 @@ final class ShowdownViewModel14973: ObservableObject {
 
         do {
             let created = try await linkService.createShowdownLinkRound15350(createKey: pendingLinkCreateKey)
+            guard created.cards.count == ShowdownRules14919.cardsPerRound,
+                  created.cards.allSatisfy({ RodeoRules14919.hasReadableWords($0.prompt) }) else {
+                throw ShowdownLinkError15350.unavailable(nil)
+            }
             let usedCreateKey = pendingLinkCreateKey
             pendingLinkCreateKey = UUID().uuidString
             let linkVM = ShowdownLinkRoundViewModel15350(

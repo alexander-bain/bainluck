@@ -25,6 +25,7 @@ protocol EventDetailProviding: Sendable {
     func fetchLineMovement(eventId: Int) async throws -> LineMovementResponse
     func fetchEventPublications(id: Int) async throws -> PublicationCheckpointsResponse
     func clockExchange(eventId: Int) async throws
+    func fetchRelatedByTagFeed(tags: [String], limit: Int) async throws -> FeedResponse?
 }
 
 /// #4974 — a provider that cannot read stored checkpoints says so. Thrown by
@@ -66,6 +67,10 @@ extension EventDetailProviding {
 extension EventDetailProviding {
     func fetchFreshGameMarkets(eventId: Int) async throws -> GameMarketsResponse {
         try await fetchGameMarkets(eventId: eventId)
+    }
+
+    func fetchRelatedByTagFeed(tags: [String], limit: Int) async throws -> FeedResponse? {
+        nil
     }
 }
 
@@ -124,6 +129,8 @@ final class EventDetailViewModel: ObservableObject {
     @Published private(set) var teamProgression: TeamProgressionResponse?
     @Published private(set) var gameMarkets: GameMarketsResponse?
     @Published private(set) var lineMovement: LineMovementResponse?
+    @Published private(set) var relatedByTagItems: [FeedItem]?
+    @Published private(set) var initialRevealSettled = false
     /// When the last `load()` actually completed. Drives the refresh-countdown
     /// chrome from real request completion instead of a self-resetting timer that
     /// fakes a refresh cycle no request performs (C43 P2). `nil` until first load.
@@ -432,6 +439,15 @@ final class EventDetailViewModel: ObservableObject {
 
     private let client: EventDetailProviding
     private var requestedHistoryRange: String = "since_start"
+    private let optionalWaitBudget: Duration
+    private var suppressLateProgressionAfterInitialTimeout = false
+    private var suppressLateSeriesMatrixAfterInitialTimeout = false
+    private var suppressLateGameMarketsAfterInitialTimeout = false
+    private var pendingGameMarketsAfterTimeout: GameMarketsResponse?
+    @Published private(set) var suppressLateSegmentsAfterInitialTimeout = false
+    /// When a late-arriving `RelatedByTagView` settles while `relatedFutures` is still pending,
+    /// placing `RelatedFuturesView` after it keeps every already-drawn section stationary (#15858).
+    @Published private(set) var showRelatedByTagAboveFutures15858 = false
 
     /// Injected so a test can run the poll loop without waiting for it. Returns
     /// the interval it was asked to wait, which is what makes the CADENCE — not
@@ -445,7 +461,8 @@ final class EventDetailViewModel: ObservableObject {
         now: (() -> TimeInterval)? = nil,
         displayAsOf: Date? = nil,
         sleep: (@Sendable (TimeInterval) async -> Void)? = nil,
-        clockExchangePeriodic: Bool? = nil
+        clockExchangePeriodic: Bool? = nil,
+        optionalWaitBudget: Duration = .milliseconds(1500)
     ) {
         self.eventId = eventId
         self.clockExchangePeriodic = clockExchangePeriodic
@@ -455,6 +472,7 @@ final class EventDetailViewModel: ObservableObject {
         self.now = now ?? { Date().timeIntervalSince1970 }
         self.displayAsOf = displayAsOf
         self.previewNow = now ?? { ProcessInfo.processInfo.systemUptime }
+        self.optionalWaitBudget = max(.zero, optionalWaitBudget)
         self.sleep = sleep ?? { seconds in
             try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
         }
@@ -473,6 +491,10 @@ final class EventDetailViewModel: ObservableObject {
     /// differs in any field still publishes.
     @MainActor
     func receiveGameMarkets(_ body: GameMarketsResponse) {
+        if suppressLateGameMarketsAfterInitialTimeout {
+            pendingGameMarketsAfterTimeout = body
+            return
+        }
         guard gameMarkets != body else { return }
         gameMarkets = body
     }
@@ -663,12 +685,17 @@ final class EventDetailViewModel: ObservableObject {
                 history = h
                 appliedOptionalGeneration[section] = generation
             case .relatedFutures(let related):
-                if relatedFutures == nil || related.homeTeamFutures != nil || related.awayTeamFutures != nil || related.sharedFutures != nil || related.boxScore != nil {
-                    relatedFutures = related
+                var resolved = related
+                if suppressLateSeriesMatrixAfterInitialTimeout {
+                    resolved.seriesQuestionMatrix = nil
+                }
+                if relatedFutures == nil || resolved.homeTeamFutures != nil || resolved.awayTeamFutures != nil || resolved.sharedFutures != nil || resolved.boxScore != nil {
+                    relatedFutures = resolved
                     appliedOptionalGeneration[section] = generation
                 }
             case .progression(let progression):
-                if teamProgression == nil || progression.homeTeam != nil || progression.awayTeam != nil {
+                if !suppressLateProgressionAfterInitialTimeout,
+                   teamProgression == nil || progression.homeTeam != nil || progression.awayTeam != nil {
                     teamProgression = progression
                     appliedOptionalGeneration[section] = generation
                 }
@@ -692,8 +719,23 @@ final class EventDetailViewModel: ObservableObject {
     /// refresh — still returns only when every section has settled.
     @MainActor
     func load(fresh: Bool = true, awaitingOptionalSections: Bool = true) async {
+        let isInitialReveal = (event == nil)
         loading = event == nil
+        if isInitialReveal && awaitingOptionalSections {
+            initialRevealSettled = false
+        }
         let visit = self.visit
+        if !isInitialReveal && awaitingOptionalSections && fresh {
+            suppressLateProgressionAfterInitialTimeout = false
+            suppressLateSeriesMatrixAfterInitialTimeout = false
+            suppressLateGameMarketsAfterInitialTimeout = false
+            suppressLateSegmentsAfterInitialTimeout = false
+            showRelatedByTagAboveFutures15858 = false
+            if let deferred = pendingGameMarketsAfterTimeout {
+                pendingGameMarketsAfterTimeout = nil
+                receiveGameMarkets(deferred)
+            }
+        }
 
         // Start (or join) secondary fetches immediately (they only need
         // eventId); each is applied by THIS load only after its own detail.
@@ -708,6 +750,7 @@ final class EventDetailViewModel: ObservableObject {
         }
 
         // Await primary fetch (controls loading state)
+        var tagTask: Task<Void, Never>?
         do {
             // An open, return or manual refresh asks for the current blend,
             // rather than renewing a 15s device/30s server detail lease. The existing
@@ -737,13 +780,28 @@ final class EventDetailViewModel: ObservableObject {
                 stopStream()
             }
             error = nil
+
+            if let sport = fetched.sport,
+               let cat = Self.sportCategoryForKey(sport),
+               relatedByTagItems == nil,
+               awaitingOptionalSections {
+                let client = self.client
+                let tags = ["sport:\(cat.key)"]
+                tagTask = Task { @MainActor [weak self] in
+                    if let response = try? await client.fetchRelatedByTagFeed(tags: tags, limit: 9) {
+                        guard let self else { return }
+                        if self.initialRevealSettled && self.relatedFutures == nil {
+                            self.showRelatedByTagAboveFutures15858 = true
+                        }
+                        self.relatedByTagItems = response.items
+                    }
+                }
+            }
         } catch {
             self.error = error.localizedDescription
             logger.error("Failed to load event \(self.eventId): \(error)")
         }
 
-        // Unblock the page — render with whatever secondary data is already available
-        loading = false
         // #9657: a page returning with a pair still failed (`stopRefresh`
         // cancelled its retry) re-arms it. A load is not the pair, so it never
         // clears the failure itself.
@@ -756,6 +814,43 @@ final class EventDetailViewModel: ObservableObject {
         }
         detailTaken.open()
 
+        // Clear `loading` as soon as the primary event detail has decoded so the
+        // headline, score, number, and win-probability chart draw immediately (#14341).
+        loading = false
+
+        if event != nil {
+            if isInitialReveal && awaitingOptionalSections {
+                let pendingTag = tagTask
+                let decodeCompletedAt = ContinuousClock.now
+                let timedOut = await Self.awaitWithinBudget(optionalWaitBudget) {
+                    for read in optional { await read.value }
+                    await pendingTag?.value
+                    await self.upgradeDelayedUnstartedHistoryIfNeeded()
+                }
+                let settledMs = decodeCompletedAt.duration(to: ContinuousClock.now)
+                let ms = Int64(settledMs.components.seconds) * 1000 + settledMs.components.attoseconds / 1_000_000_000_000_000
+                logger.info("Event \(self.eventId, privacy: .public) optional sections settled in \(ms, privacy: .public)ms (timedOut=\(timedOut, privacy: .public))")
+                if teamProgression == nil {
+                    suppressLateProgressionAfterInitialTimeout = true
+                }
+                if gameMarkets == nil {
+                    suppressLateGameMarketsAfterInitialTimeout = true
+                }
+                if history == nil {
+                    suppressLateSegmentsAfterInitialTimeout = true
+                }
+                if relatedFutures == nil {
+                    suppressLateSeriesMatrixAfterInitialTimeout = true
+                    if relatedByTagItems != nil {
+                        showRelatedByTagAboveFutures15858 = true
+                    }
+                }
+                initialRevealSettled = true
+            } else if !initialRevealSettled {
+                initialRevealSettled = true
+            }
+        }
+
         // Stamp the honest "last updated" moment once every section this load
         // asked for has settled — whether or not the caller waits for that.
         guard awaitingOptionalSections else {
@@ -767,8 +862,94 @@ final class EventDetailViewModel: ObservableObject {
             return
         }
         for read in optional { await read.value }
+        await tagTask?.value
         await upgradeDelayedUnstartedHistoryIfNeeded()
         lastLoadedAt = Date()
+    }
+
+    nonisolated struct SportCategory {
+        let key: String
+        let name: String
+    }
+
+    nonisolated static func sportCategoryForKey(_ sportKey: String) -> SportCategory? {
+        let key = sportKey.lowercased()
+        if key.hasPrefix("basketball_") { return SportCategory(key: "basketball", name: "Basketball") }
+        if key.hasPrefix("americanfootball_") { return SportCategory(key: "football", name: "Football") }
+        if key.hasPrefix("baseball_") { return SportCategory(key: "baseball", name: "Baseball") }
+        if key.hasPrefix("icehockey_") { return SportCategory(key: "hockey", name: "Hockey") }
+        if key.hasPrefix("soccer_") { return SportCategory(key: "soccer", name: "Soccer") }
+        if key.hasPrefix("mma_") { return SportCategory(key: "mma", name: "MMA") }
+        if key.hasPrefix("golf_") { return SportCategory(key: "golf", name: "Golf") }
+        return nil
+    }
+
+    @MainActor
+    @discardableResult
+    private static func awaitWithinBudget(
+        _ budget: Duration,
+        operation: @escaping @MainActor () async -> Void
+    ) async -> Bool {
+        guard budget > .zero else { return true }
+        nonisolated final class OnceGate: @unchecked Sendable {
+            private let lock = NSLock()
+            private var continuation: CheckedContinuation<Bool, Never>?
+            private var finished = false
+            private var timeoutTask: Task<Void, Never>?
+
+            func arm(_ cont: CheckedContinuation<Bool, Never>) {
+                lock.withLock {
+                    if finished {
+                        cont.resume(returning: false)
+                    } else {
+                        continuation = cont
+                    }
+                }
+            }
+
+            func setTimeout(_ task: Task<Void, Never>) {
+                lock.withLock {
+                    if finished {
+                        task.cancel()
+                    } else {
+                        timeoutTask = task
+                    }
+                }
+            }
+
+            func complete(timedOut: Bool) {
+                let (cont, timer): (CheckedContinuation<Bool, Never>?, Task<Void, Never>?) = lock.withLock {
+                    guard !finished else { return (nil, nil) }
+                    finished = true
+                    let c = continuation
+                    continuation = nil
+                    let t = timeoutTask
+                    timeoutTask = nil
+                    return (c, t)
+                }
+                timer?.cancel()
+                cont?.resume(returning: timedOut)
+            }
+        }
+
+        let gate = OnceGate()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                gate.arm(continuation)
+                let work = Task { @MainActor in
+                    await operation()
+                    gate.complete(timedOut: false)
+                }
+                let timer = Task {
+                    try? await Task.sleep(for: budget)
+                    _ = work
+                    gate.complete(timedOut: true)
+                }
+                gate.setTimeout(timer)
+            }
+        } onCancel: {
+            gate.complete(timedOut: true)
+        }
     }
 
     /// One detail response into the page: every price, source and status rule a
@@ -2242,4 +2423,8 @@ final class EventDetailViewModel: ObservableObject {
 /// signatures, so this is a declaration of conformance and nothing else — there
 /// is no adapter here to drift from what production does. Kept in this file
 /// rather than in `APIClient.swift` so the seam does not edit latency's file.
-extension APIClient: EventDetailProviding {}
+extension APIClient: EventDetailProviding {
+    func fetchRelatedByTagFeed(tags: [String], limit: Int) async throws -> FeedResponse? {
+        try await fetchFeed(limit: limit, tags: tags)
+    }
+}

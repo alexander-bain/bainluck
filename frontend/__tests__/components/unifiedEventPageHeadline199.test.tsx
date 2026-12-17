@@ -14,6 +14,8 @@ import EventPageHeadline199 from "@/components/event/EventPageHeadline199";
 import { computeLastChartPoint, resolveProbability } from "@/lib/eventKeyStats";
 import {
   HEADLINE_STYLE_199,
+  NO_PROJECTED_FINAL_YET_815A,
+  NO_PROJECTED_FINAL_YET_SOCCER_CALL386,
   resolveEventPageHeadline199,
   resolveHeadlineTeamHexes199,
   type HeadlineModel199,
@@ -529,7 +531,7 @@ describe("Unified Website Game Page Headline (Direction 199 & Rulings 200-B, 197
     );
     expect(noPregameAfter.model.columns.map((c) => c.header)).toEqual(["", "Final"]);
 
-    // 2. No projection -> `Proj.` header suppressed (`""`) while Chance stays
+    // 2. Ruling 815: A — pregame NFL keeps `Proj.` header with `—` + missing notice when not posted yet
     const noProjBefore = resolveSpecimen(
       {
         status: "scheduled",
@@ -543,7 +545,12 @@ describe("Unified Website Game Page Headline (Direction 199 & Rulings 200-B, 197
       },
       { projectedPairRaw: null, projectedPairAdmitted: false },
     );
-    expect(noProjBefore.model.columns.map((c) => c.header)).toEqual(["", "Chance"]);
+    expect(noProjBefore.model.columns.map((c) => c.header)).toEqual(["Proj.", "Chance"]);
+    expect(noProjBefore.model.rows.map((r) => r.cells[0])).toEqual(["—", "—"]);
+    expect(noProjBefore.model.projectedMissingNotice).toBe(
+      "No projected final yet. It arrives when a spread and total are posted, usually the day before.",
+    );
+    expect(noProjBefore.html).toContain('data-testid="headline-815a-no-projection-notice"');
 
     // 3. Live with no score -> both `Score` and `Proj.` headers suppressed (`""`), `Now` stays
     const noScoreLive = resolveSpecimen(
@@ -655,5 +662,189 @@ describe("Unified Website Game Page Headline (Direction 199 & Rulings 200-B, 197
     expect(stanfordWithheld.html).not.toContain('data-headline-cell="projected"');
     expect(stanfordWithheld.html).toContain('data-headline-cell="score"');
     expect(stanfordWithheld.html).toContain('data-headline-cell="now"');
+
+    // 5. Ruling 815: A — live, final, and non-(football/basketball/soccer) sports keep projected column hidden when absent
+    for (const [label, eventPatch] of [
+      ["live-nfl", { sport: "americanfootball_nfl", status: "live", commence_time: PAST_START }],
+      ["final-nfl", { sport: "americanfootball_nfl", status: "completed", commence_time: PAST_START }],
+      ["mlb", { sport: "baseball_mlb", status: "scheduled", commence_time: FUTURE_START }],
+      ["nhl", { sport: "icehockey_nhl", status: "scheduled", commence_time: FUTURE_START }],
+      ["tennis", { sport: "tennis_atp_us_open", status: "scheduled", commence_time: FUTURE_START }],
+      ["mma", { sport: "mma_mixed_martial_arts", status: "scheduled", commence_time: FUTURE_START }],
+      ["boxing", { sport: "boxing_boxing", status: "scheduled", commence_time: FUTURE_START }],
+    ] as const) {
+      const specimen = resolveSpecimen(
+        {
+          ...eventPatch,
+          current_odds: {
+            away_probability: 0.42,
+            home_probability: 0.58,
+            away_rendered_percent: 42,
+            home_rendered_percent: 58,
+          } as EventDetailResponse["current_odds"],
+        },
+        { projectedPairRaw: null, projectedPairAdmitted: false },
+      );
+      expect({ label, headers: specimen.model.columns.map((c) => c.header) }).toEqual({
+        label,
+        headers: specimen.model.columns.map((c) => c.header).filter((h) => h !== "Proj."),
+      });
+      expect(specimen.model.projectedMissingNotice ?? null).toBeNull();
+    }
+  });
+
+  it("Call 386 (#15829) — pins missing-Proj. dash and short soccer sentence on headline", () => {
+    const noProjBase: Partial<EventDetailResponse> = {
+      status: "scheduled",
+      commence_time: FUTURE_START,
+      pregame_projection: undefined,
+      current_odds: {
+        away_probability: 0.42,
+        home_probability: 0.58,
+        away_rendered_percent: 42,
+        home_rendered_percent: 58,
+      } as EventDetailResponse["current_odds"],
+    };
+    const noProjInput = { projectedPairRaw: null, projectedPairAdmitted: false };
+
+    // 1. Sportsbook-priced non-NBA/NFL game (NCAAB) -> dash + owner sentence
+    const sbPriced = resolveSpecimen(
+      {
+        ...noProjBase,
+        sport: "basketball_ncaab",
+        sport_key: "basketball_ncaab",
+        sport_name: "NCAAB",
+        win_probability_sources: {
+          betting: { value: 0.58, display_name: "Sportsbooks", type: "betting", color: "#000" },
+          betting_book_count: { value: 6, display_name: "betting_book_count", type: "model", color: "#000" },
+        } as unknown as EventDetailResponse["win_probability_sources"],
+      },
+      noProjInput,
+    );
+    expect(sbPriced.model.columns.map((c) => c.header)).toEqual(["Proj.", "Chance"]);
+    expect(sbPriced.model.rows.map((r) => r.cells[0])).toEqual(["—", "—"]);
+    expect(sbPriced.model.projectedMissingNotice).toBe(NO_PROJECTED_FINAL_YET_815A);
+    expect(sbPriced.html).toContain('data-testid="headline-815a-no-projection-notice"');
+
+    // 2. Prediction market only (NCAAB Polymarket, betting_book_count=0) -> no column, no sentence
+    const pmOnly = resolveSpecimen(
+      {
+        ...noProjBase,
+        sport: "basketball_ncaab",
+        sport_key: "basketball_ncaab",
+        sport_name: "NCAAB",
+        win_probability_sources: {
+          polymarket: { value: 0.58, display_name: "Polymarket", type: "prediction_market", color: "#000" },
+          betting_book_count: { value: 0, display_name: "betting_book_count", type: "model", color: "#000" },
+        } as unknown as EventDetailResponse["win_probability_sources"],
+      },
+      noProjInput,
+    );
+    expect(pmOnly.model.columns.map((c) => c.header)).toEqual(["", "Chance"]);
+    expect(pmOnly.model.projectedMissingNotice ?? null).toBeNull();
+    expect(pmOnly.html).not.toContain('data-testid="headline-815a-no-projection-notice"');
+    expect(pmOnly.html).not.toContain(">Proj.<");
+
+    // 3. basketball_other -> no column, no sentence
+    const basketballOther = resolveSpecimen(
+      {
+        ...noProjBase,
+        sport: "basketball_other",
+        sport_key: "basketball_other",
+        sport_name: "Basketball",
+        win_probability_sources: {
+          kalshi: { value: 0.58, display_name: "Kalshi", type: "prediction_market", color: "#000" },
+        } as unknown as EventDetailResponse["win_probability_sources"],
+      },
+      noProjInput,
+    );
+    expect(basketballOther.model.columns.map((c) => c.header)).toEqual(["", "Chance"]);
+    expect(basketballOther.model.projectedMissingNotice ?? null).toBeNull();
+    expect(basketballOther.html).not.toContain('data-testid="headline-815a-no-projection-notice"');
+
+    // 4. NBA game with no source yet -> dash + owner sentence
+    const nbaEmpty = resolveSpecimen(
+      {
+        ...noProjBase,
+        sport: "basketball_nba",
+        sport_key: "basketball_nba",
+        sport_name: "NBA",
+        win_probability_sources: {},
+      },
+      noProjInput,
+    );
+    expect(nbaEmpty.model.columns.map((c) => c.header)).toEqual(["Proj.", "Chance"]);
+    expect(nbaEmpty.model.rows.map((r) => r.cells[0])).toEqual(["—", "—"]);
+    expect(nbaEmpty.model.projectedMissingNotice).toBe(NO_PROJECTED_FINAL_YET_815A);
+    expect(nbaEmpty.html).toContain('data-testid="headline-815a-no-projection-notice"');
+
+    // 5. Soccer priced by a sportsbook -> dash + short soccer sentence (no timing words)
+    const soccerPriced = resolveSpecimen(
+      {
+        ...noProjBase,
+        sport: "soccer_epl",
+        sport_key: "soccer_epl",
+        sport_name: "Premier League",
+        win_probability_sources: {
+          betting: { value: 0.58, display_name: "Sportsbooks", type: "betting", color: "#000" },
+          betting_book_count: { value: 9, display_name: "betting_book_count", type: "model", color: "#000" },
+        } as unknown as EventDetailResponse["win_probability_sources"],
+      },
+      noProjInput,
+    );
+    expect(soccerPriced.model.columns.map((c) => c.header)).toEqual(["Proj.", "Chance"]);
+    expect(soccerPriced.model.rows.map((r) => r.cells[0])).toEqual(["—", "—"]);
+    expect(soccerPriced.model.projectedMissingNotice).toBe(
+      NO_PROJECTED_FINAL_YET_SOCCER_CALL386,
+    );
+    expect(soccerPriced.model.projectedMissingNotice).toBe(
+      "No projected final yet. It arrives when a spread and total are posted.",
+    );
+    expect(soccerPriced.html).toContain('data-testid="headline-815a-no-projection-notice"');
+
+    // 6. Soccer with prediction market only -> no column, no sentence
+    const soccerPmOnly = resolveSpecimen(
+      {
+        ...noProjBase,
+        sport: "soccer_epl",
+        sport_key: "soccer_epl",
+        sport_name: "Premier League",
+        win_probability_sources: {
+          polymarket: { value: 0.58, display_name: "Polymarket", type: "prediction_market", color: "#000" },
+        } as unknown as EventDetailResponse["win_probability_sources"],
+      },
+      noProjInput,
+    );
+    expect(soccerPmOnly.model.columns.map((c) => c.header)).toEqual(["", "Chance"]);
+    expect(soccerPmOnly.model.projectedMissingNotice ?? null).toBeNull();
+    expect(soccerPmOnly.html).not.toContain(">Proj.<");
+
+    // 7. Call 386 follow-up (#15916) — still marked scheduled at or after start time (or with missing time) drops dash + sentence
+    for (const [label, patch] of [
+      ["two-way past start", { sport: "basketball_nba", sport_key: "basketball_nba", sport_name: "NBA", commence_time: LIVE_START }],
+      ["two-way exact start", { sport: "basketball_nba", sport_key: "basketball_nba", sport_name: "NBA", commence_time: "2026-11-16T19:15:00Z" }],
+      ["two-way missing start", { sport: "basketball_nba", sport_key: "basketball_nba", sport_name: "NBA", commence_time: "" }],
+      ["soccer past start", { sport: "soccer_epl", sport_key: "soccer_epl", sport_name: "Premier League", commence_time: PAST_START }],
+    ] as const) {
+      const startedScheduled = resolveSpecimen(
+        {
+          ...noProjBase,
+          ...patch,
+          status: "scheduled",
+          win_probability_sources: {
+            betting: { value: 0.58, display_name: "Sportsbooks", type: "betting", color: "#000" },
+            betting_book_count: { value: 6, display_name: "betting_book_count", type: "model", color: "#000" },
+          } as unknown as EventDetailResponse["win_probability_sources"],
+        },
+        noProjInput,
+      );
+      expect({ label, headers: startedScheduled.model.columns.map((c) => c.header) }).toEqual({
+        label,
+        headers: ["", "Chance"],
+      });
+      expect(startedScheduled.model.projectedMissingNotice ?? null).toBeNull();
+      expect(startedScheduled.html).not.toContain('data-testid="headline-815a-no-projection-notice"');
+      expect(startedScheduled.html).not.toContain(">Proj.<");
+    }
   });
 });

@@ -10,6 +10,10 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
+import ContainerGradeAnswerPanel, {
+  useScrollTopOnCardChange,
+} from "@/components/ranking/ContainerGradeAnswerPanel";
+import GradeUsedForNotice from "@/components/ranking/GradeUsedForNotice";
 import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import containersDeckRaw from "@/data/containers_blind_20_deck_2026_11_23.json";
 import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
@@ -21,12 +25,18 @@ import {
   type ContainerGrade,
   type ContainerGradeEntry,
 } from "@/lib/ranking/blindDeckGrade363a";
+import {
+  matchesGradingReviewerRow,
+  resolveGradingPostReviewer,
+  scopedDraftStorageKey,
+} from "@/lib/ranking/reviewerIdentity";
 
 const CONTAINERS_DECK = containersDeckRaw as unknown as BlindContainersDeck;
 const DRAFT_STORAGE_KEY = "bainluck_363a_containers_grades_v1";
 
 interface SavedContainerRow {
   market_name?: string;
+  reviewer?: string | null;
   label?: string;
   notes?: string | null;
   created_at?: string;
@@ -56,10 +66,17 @@ export default function GradeContainersDeckPage() {
 }
 
 function ContainersDeckSession() {
-  const { secret, clearSecret } = useAdminAuth();
+  const { secret, mode, email, accessLevel, clearSecret } = useAdminAuth();
+  const reviewerCtx = useMemo(
+    () => ({ mode, accessLevel, email }),
+    [mode, accessLevel, email],
+  );
+  const draftStorageKey = scopedDraftStorageKey(DRAFT_STORAGE_KEY, reviewerCtx);
+  const postReviewer = resolveGradingPostReviewer(reviewerCtx);
   const items = CONTAINERS_DECK.items;
 
   const [index, setIndex] = useState(0);
+  useScrollTopOnCardChange(index);
   const [grades, setGrades] = useState<Record<string, ContainerGradeEntry>>({});
   const [noteInput, setNoteInput] = useState("");
   const [saving, setSaving] = useState(false);
@@ -69,8 +86,9 @@ function ContainersDeckSession() {
   const [copiedSha, setCopiedSha] = useState(false);
 
   useEffect(() => {
+    if (!draftStorageKey) return;
     try {
-      const raw = localStorage.getItem(DRAFT_STORAGE_KEY);
+      const raw = localStorage.getItem(draftStorageKey);
       if (raw) {
         const parsed = JSON.parse(raw) as Record<string, ContainerGradeEntry>;
         if (parsed && typeof parsed === "object") {
@@ -80,7 +98,7 @@ function ContainersDeckSession() {
     } catch {
       // storage unavailable
     }
-  }, []);
+  }, [draftStorageKey]);
 
   useEffect(() => {
     if (!secret) return;
@@ -95,6 +113,7 @@ function ContainersDeckSession() {
         const restored: Record<string, ContainerGradeEntry> = {};
         // Rows arrive newest-first; keep newest per item_id
         for (const row of res.judgments || []) {
+          if (!matchesGradingReviewerRow(row.reviewer, reviewerCtx)) continue;
           const itemId = row.label_metadata?.item_id || row.market_name;
           const grade = (row.label_metadata?.grade || row.label) as ContainerGrade | undefined;
           if (!itemId || !grade || !["Keep", "Fix", "Drop"].includes(grade) || restored[itemId]) {
@@ -116,7 +135,7 @@ function ContainersDeckSession() {
     return () => {
       cancelled = true;
     };
-  }, [secret]);
+  }, [secret, reviewerCtx]);
 
   const currentItem = items[index] ?? items[0];
 
@@ -128,10 +147,12 @@ function ContainersDeckSession() {
   }, [currentItem, grades]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(grades));
-    } catch {
-      // ignore
+    if (draftStorageKey) {
+      try {
+        localStorage.setItem(draftStorageKey, JSON.stringify(grades));
+      } catch {
+        // ignore
+      }
     }
     const gradedCountNow = items.filter((it) => Boolean(grades[it.item_id])).length;
     if (gradedCountNow === items.length && items.length > 0) {
@@ -140,7 +161,7 @@ function ContainersDeckSession() {
     } else {
       setFrozenSha(null);
     }
-  }, [grades, items]);
+  }, [grades, items, draftStorageKey]);
 
   const counts = useMemo(() => {
     const out: Record<ContainerGrade, number> = { Keep: 0, Fix: 0, Drop: 0 };
@@ -170,7 +191,7 @@ function ContainersDeckSession() {
           market_name: currentItem.item_id,
           label: grade,
           notes: trimmedNote || null,
-          reviewer: "alex",
+          ...(postReviewer ? { reviewer: postReviewer } : {}),
           label_metadata: {
             deck_id: CONTAINERS_DECK.deck_id,
             seed: CONTAINERS_DECK.seed,
@@ -227,7 +248,7 @@ function ContainersDeckSession() {
             <span>Seed {CONTAINERS_DECK.seed}</span>
           </div>
           <h1 className="mt-1.5 text-lg font-bold text-text-primary">
-            Containers blind 20 (363: A)
+            Collections blind 20 (363: A)
           </h1>
           <div className="mt-2 flex items-center justify-between text-xs font-semibold">
             <span className="text-accent-brand">
@@ -280,11 +301,11 @@ function ContainersDeckSession() {
             >
               {copiedSha ? "Copied SHA-256" : "Copy SHA-256"}
             </button>
+            <GradeUsedForNotice surface="containers" />
           </section>
         )}
 
-        {/* Grade controls (sticky or placed cleanly right above opened page for quick thumb reach) */}
-        <section className="rounded-xl border border-surface-border bg-surface-card p-3.5 space-y-2.5">
+        <section className="rounded-xl border border-surface-border bg-surface-card p-3">
           <div className="flex items-center justify-between text-xs text-text-muted">
             <span>
               Current grade:{" "}
@@ -311,38 +332,6 @@ function ContainersDeckSession() {
               </button>
             </div>
           </div>
-
-          <input
-            type="text"
-            value={noteInput}
-            onChange={(e) => setNoteInput(e.target.value)}
-            maxLength={300}
-            placeholder="Note (optional: what to fix or why drop)"
-            className="w-full rounded-lg border border-surface-border bg-surface-base px-3 py-2 text-xs text-text-primary placeholder:text-text-muted"
-          />
-
-          <div className="grid grid-cols-3 gap-2">
-            {(["Keep", "Fix", "Drop"] as const).map((option) => {
-              const selected = grades[currentItem.item_id]?.grade === option;
-              return (
-                <button
-                  key={option}
-                  type="button"
-                  disabled={saving}
-                  onClick={() => void submitGrade(option)}
-                  className={`rounded-lg border py-2.5 text-sm font-bold disabled:opacity-50 ${
-                    selected
-                      ? "border-accent-brand bg-accent-brand text-text-inverse"
-                      : "border-surface-border bg-surface-elevated text-text-primary hover:border-accent-brand"
-                  }`}
-                >
-                  {option}
-                </button>
-              );
-            })}
-          </div>
-          {statusMsg && <p className="text-xs font-medium text-accent-live">{statusMsg}</p>}
-          {errorMsg && <p className="text-xs font-medium text-accent-danger">{errorMsg}</p>}
         </section>
 
         {/* Card on top, opened set page underneath */}
@@ -371,6 +360,16 @@ function ContainersDeckSession() {
             />
           </div>
         </section>
+
+        <ContainerGradeAnswerPanel
+          currentGrade={grades[currentItem.item_id]?.grade}
+          noteInput={noteInput}
+          onNoteChange={setNoteInput}
+          saving={saving}
+          onSubmit={(option) => void submitGrade(option)}
+          statusMsg={statusMsg}
+          errorMsg={errorMsg}
+        />
       </div>
     </main>
   );

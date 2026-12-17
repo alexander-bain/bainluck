@@ -421,6 +421,101 @@ async def test_per_topic_cap_and_no_fallback_when_llm_fails_or_client_absent():
         assert summary_no_cli["cards_written_new"] == 0
         assert summary_no_cli["reason"] == "llm_client_unavailable"
         assert sync_db.scalar(select(GuessRodeoCard).where(GuessRodeoCard.market_id == 9)) is None
+
+        # Call 372: an empty writer answer is recorded as llm_errors (not llm_rejected / <empty>),
+        # leaves no parked row, and retries cleanly on the next run; a legacy <empty> row with
+        # rejected_faults is also retried and overwritten.
+        _seed_market(
+            sync_db,
+            market_id=10,
+            name="Will Orion test splashdown?",
+            probability=0.41,
+            metadata=_profile("tech"),
+            last_updated=now,
+        )
+        empty_then_good_attempt = {"n": 0}
+
+        def _empty_then_good(_m):
+            if "Orion" not in str(_m):
+                return {
+                    "prompt": "Existing market updated cleanly",
+                    "sub": "Updated wording for pre-proposer card.",
+                }
+            empty_then_good_attempt["n"] += 1
+            if empty_then_good_attempt["n"] == 1:
+                return {}
+            return {
+                "prompt": "Orion completes test splashdown",
+                "sub": "NASA tests Orion capsule splashdown recovery.",
+            }
+
+        # Give Space and tech room (max_per_topic=5) while market 9 also retries cleanly if reached.
+        sync_db.get(FuturesMarket, 9).status = "resolved"
+        sync_db.commit()
+        summary_empty_write = await refresh_guess_rodeo_cards_bank(
+            db,
+            now_utc=now,
+            client=_fake_client(_empty_then_good, db),
+            max_per_topic=5,
+        )
+        assert summary_empty_write["llm_errors"] == 1
+        assert summary_empty_write["llm_rejected"] == 0
+        assert sync_db.scalar(select(GuessRodeoCard).where(GuessRodeoCard.market_id == 10)) is None
+
+        summary_after_empty = await refresh_guess_rodeo_cards_bank(
+            db,
+            now_utc=now + timedelta(hours=2),
+            client=_fake_client(_empty_then_good, db),
+            max_per_topic=5,
+        )
+        assert summary_after_empty["cards_written_new"] == 1
+        m10_row = sync_db.scalar(select(GuessRodeoCard).where(GuessRodeoCard.market_id == 10))
+        assert m10_row is not None and m10_row.active is True
+        assert m10_row.prompt == "Orion completes test splashdown"
+
+        # Legacy <empty> row with rejected_faults is un-parked and overwritten on next run.
+        _seed_market(
+            sync_db,
+            market_id=11,
+            name="Will Europa Clipper orbit Mars?",
+            probability=0.48,
+            metadata=_profile("tech"),
+            last_updated=now,
+        )
+        sync_db.commit()
+        m11_out = sync_db.scalar(select(FuturesOutcome).where(FuturesOutcome.market_id == 11))
+        sync_db.add(
+            GuessRodeoCard(
+                market_id=11,
+                outcome_id=int(m11_out.id),
+                card_kind="single_outcome",
+                card_key="rodeo:legacy-empty-11",
+                prompt="<empty>",
+                sub="",
+                topic="Space and tech",
+                tags={"source": "machine", "rejected_faults": ["empty_prompt"], "proposer_version": 2},
+                active=False,
+            )
+        )
+        sync_db.commit()
+        summary_legacy = await refresh_guess_rodeo_cards_bank(
+            db,
+            now_utc=now + timedelta(hours=3),
+            client=_fake_client(
+                lambda _m: {
+                    "prompt": "Europa Clipper orbits Mars",
+                    "sub": "Europa Clipper enters Mars orbit.",
+                },
+                db,
+            ),
+            max_per_topic=5,
+        )
+        assert summary_legacy["cards_written_new"] == 1
+        sync_db.expire_all()
+        m11_row = sync_db.scalar(select(GuessRodeoCard).where(GuessRodeoCard.market_id == 11))
+        assert m11_row is not None and m11_row.active is True
+        assert m11_row.prompt == "Europa Clipper orbits Mars"
+        assert "rejected_faults" not in (m11_row.tags or {})
     finally:
         sync_db.close()
 
@@ -2232,3 +2327,247 @@ def test_every_test_here_that_asks_the_rodeo_route_freezes_the_bank_clock():
         if route in body and freeze not in body:
             unpinned.append(node.name)
     assert unpinned == []
+
+
+@pytest.mark.asyncio
+async def test_call378_item1_every_reader_surface_refuses_no_words_and_blanks_bad_sub(
+    monkeypatch,
+):
+    """Call 378 #1 + Call 379 #1: Rodeo bank, link rounds, Daily pack, and examples refuse no-words."""
+    from datetime import date, datetime, timezone
+    from types import SimpleNamespace
+
+    from app.utils import guess_daily, guess_examples
+
+    now = datetime(2025, 1, 10, 18, 0, tzinfo=timezone.utc)
+    bad_prompt = "~TBD~"
+    bad_sub = "~TBD~"
+    good_prompt = "Harbor Owls win the 2027 cup"
+
+    good_market = SimpleNamespace(
+        id=910001,
+        name="Harbor Owls win 2027 cup",
+        status="open",
+        volume_24h=50000.0,
+        sport=None,
+        event_id=None,
+        resolution_date=datetime(2027, 6, 1, 0, 0, tzinfo=timezone.utc),
+    )
+    good_outcome = SimpleNamespace(id=9100011, market_id=910001, name="Yes", current_probability=0.35)
+    bad_card = SimpleNamespace(
+        id=8101,
+        market_id=910001,
+        outcome_id=9100011,
+        topic="Sports",
+        prompt=bad_prompt,
+        sub="Valid second line",
+        active=True,
+        tags={"source": "daily_stock"},
+        version=1,
+    )
+    good_card_bad_sub = SimpleNamespace(
+        id=8102,
+        market_id=910001,
+        outcome_id=9100011,
+        topic="Sports",
+        prompt=good_prompt,
+        sub=bad_sub,
+        active=True,
+        tags={"source": "daily_stock"},
+        version=1,
+    )
+
+    class _FakeDB:
+        def __init__(self):
+            self.step = 0
+
+        async def execute(self, *_args, **_kwargs):
+            self.step += 1
+            return SimpleNamespace(all=lambda: [(bad_card, good_market), (good_card_bad_sub, good_market)])
+
+        async def scalars(self, *_args, **_kwargs):
+            self.step += 1
+            if self.step == 2:
+                return SimpleNamespace(all=lambda: [good_outcome])
+            return SimpleNamespace(all=lambda: [])
+
+        async def scalar(self, *_args, **_kwargs):
+            return None
+
+    async def _no_withheld(_db, _markets):
+        return {910001: set()}
+
+    monkeypatch.setattr(bank_mod, "set_committed_value", lambda obj, key, val: setattr(obj, key, val))
+    monkeypatch.setattr(bank_mod, "withheld_price_outcome_ids_for_markets", _no_withheld)
+    monkeypatch.setattr(bank_mod, "_market_route_outcome_percents", lambda *_a, **_kw: {9100011: 35})
+    monkeypatch.setattr(bank_mod, "_blocked_daily_market_ids_today_and_ahead", lambda *_a, **_kw: _async_set())
+
+    async def _async_set():
+        return set()
+
+    served = await bank_mod.load_served_rodeo_cards(_FakeDB(), now_utc=now, limit=20)
+    assert [c["id"] for c in served["cards"]] == ["srv-8102"]
+    assert served["cards"][0]["sub"] == ""
+
+    # Daily pack card builder refuses a no-words prompt
+    refusals: list[str] = []
+    res_bad_daily = guess_daily.resolve_card_from_markets(
+        {
+            "id": "e1",
+            "kind": "side",
+            "topic": "Sports",
+            "emoji": "🏆",
+            "prompt": bad_prompt,
+            "short": "Harbor Owls",
+            "context": "Context line.",
+            "extras": ["🏆", "🦉"],
+            "source": {"market_id": 910001, "outcome_name": "Yes"},
+        },
+        {},
+        now,
+        day_seed="2025-01-10",
+        refusal_reasons_out=refusals,
+    )
+    assert res_bad_daily is None
+    assert "card_no_words:e1" in refusals
+
+    # First-screen examples refuse a no-words clause and pick the next valid entry
+    cfg = {
+        "groups": [
+            {
+                "entries": [
+                    {"market_id": 910001, "outcome": "Yes", "clause": bad_prompt},
+                    {"market_id": 910001, "outcome": "Yes", "clause": "Owls win the cup"},
+                ]
+            },
+            {"entries": [{"market_id": 910002, "outcome": "Yes", "clause": "Eagles win"}]},
+            {"entries": [{"market_id": 910003, "outcome": "Yes", "clause": "Comets win"}]},
+        ]
+    }
+    details = {
+        910001: {
+            "id": 910001,
+            "status": "open",
+            "outcomes": [{"id": 1, "name": "Yes", "probability": 0.35, "last_updated": now.isoformat()}],
+        },
+        910002: {
+            "id": 910002,
+            "status": "open",
+            "outcomes": [{"id": 2, "name": "Yes", "probability": 0.45, "last_updated": now.isoformat()}],
+        },
+        910003: {
+            "id": 910003,
+            "status": "open",
+            "outcomes": [{"id": 3, "name": "Yes", "probability": 0.55, "last_updated": now.isoformat()}],
+        },
+    }
+    examples = await guess_examples.resolve_first_screen_examples(
+        None,
+        today_pt=date(2025, 1, 10),
+        now=now,
+        config=cfg,
+        schedule={"days": {}},
+        market_details=details,
+    )
+    assert len(examples) == 3
+    assert examples[0]["clause"] == "Owls win the cup"
+
+
+@pytest.mark.asyncio
+async def test_call378_item11_rodeo_bank_excludes_today_and_scheduled_ahead_daily_markets(
+    monkeypatch,
+):
+    """Call 378 #11: markets behind today's Daily or any scheduled day ahead are excluded; others stay."""
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    from app.utils import guess_daily
+
+    now = datetime(2025, 1, 10, 18, 0, tzinfo=timezone.utc)
+    fake_schedule = {
+        "days": {
+            "2025-01-10": {
+                "step_cards": {
+                    "easy": [
+                        {
+                            "id": "e1",
+                            "kind": "versus",
+                            "a": {"source": {"market_id": 920001, "outcome_name": "Yes"}},
+                            "b": {"source": {"market_id": 920002, "outcome_name": "Yes"}},
+                        }
+                    ]
+                }
+            },
+            "2025-01-12": {
+                "spares": {
+                    "hard": [
+                        {
+                            "id": "sh1",
+                            "kind": "chance",
+                            "source": {"market_id": 920003, "outcome_name": "Yes"},
+                        }
+                    ]
+                }
+            },
+        }
+    }
+    monkeypatch.setattr(guess_daily, "load_daily_schedule", lambda *_a, **_kw: fake_schedule)
+
+    m_today_leg_b = SimpleNamespace(
+        id=920002, name="Leg B", status="open", volume_24h=1000.0, sport=None, event_id=None, resolution_date=None
+    )
+    m_ahead_spare = SimpleNamespace(
+        id=920003, name="Ahead Spare", status="open", volume_24h=1000.0, sport=None, event_id=None, resolution_date=None
+    )
+    m_free = SimpleNamespace(
+        id=920004,
+        name="Harbor Owls win 2027 cup",
+        status="open",
+        volume_24h=1000.0,
+        sport=None,
+        event_id=None,
+        resolution_date=datetime(2027, 6, 1, 0, 0, tzinfo=timezone.utc),
+    )
+    outcomes = [
+        SimpleNamespace(id=9200021, market_id=920002, name="Yes", current_probability=0.4),
+        SimpleNamespace(id=9200031, market_id=920003, name="Yes", current_probability=0.4),
+        SimpleNamespace(id=9200041, market_id=920004, name="Yes", current_probability=0.4),
+    ]
+    c_leg_b = SimpleNamespace(
+        id=8202, market_id=920002, outcome_id=9200021, topic="Sports", prompt="Harbor City wins game", sub="Sub", active=True, tags={"source": "daily_stock"}, version=1
+    )
+    c_ahead = SimpleNamespace(
+        id=8203, market_id=920003, outcome_id=9200031, topic="Sports", prompt="Meadowlark FC wins cup", sub="Sub", active=True, tags={"source": "daily_stock"}, version=1
+    )
+    c_free = SimpleNamespace(
+        id=8204, market_id=920004, outcome_id=9200041, topic="Sports", prompt="Harbor Owls win the 2027 cup", sub="Valid second line", active=True, tags={"source": "daily_stock"}, version=1
+    )
+
+    class _FakeDB:
+        def __init__(self):
+            self.scalar_calls = 0
+
+        async def execute(self, *_args, **_kwargs):
+            return SimpleNamespace(
+                all=lambda: [(c_leg_b, m_today_leg_b), (c_ahead, m_ahead_spare), (c_free, m_free)],
+                scalars=lambda: SimpleNamespace(all=lambda: []),
+            )
+
+        async def scalars(self, *_args, **_kwargs):
+            self.scalar_calls += 1
+            if self.scalar_calls == 1:
+                return SimpleNamespace(all=lambda: outcomes)
+            return SimpleNamespace(all=lambda: [])
+
+        async def scalar(self, *_args, **_kwargs):
+            return None
+
+    async def _no_withheld(_db, _markets):
+        return {920002: set(), 920003: set(), 920004: set()}
+
+    monkeypatch.setattr(bank_mod, "set_committed_value", lambda obj, key, val: setattr(obj, key, val))
+    monkeypatch.setattr(bank_mod, "withheld_price_outcome_ids_for_markets", _no_withheld)
+    monkeypatch.setattr(bank_mod, "_market_route_outcome_percents", lambda *_a, **_kw: {9200021: 40, 9200031: 40, 9200041: 40})
+
+    served = await bank_mod.load_served_rodeo_cards(_FakeDB(), now_utc=now, limit=20)
+    assert [c["id"] for c in served["cards"]] == ["srv-8204"]

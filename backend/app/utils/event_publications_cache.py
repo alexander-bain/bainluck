@@ -13,10 +13,17 @@ import asyncio
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import datetime
+import json
 import logging
 import time
-from typing import Optional
+from typing import Any, Optional
 import zlib
+
+try:
+    import orjson as _orjson
+except ImportError:  # pragma: no cover
+    _orjson = None
 
 from fastapi import Response
 
@@ -26,12 +33,14 @@ logger = logging.getLogger(__name__)
 
 LIVE_TTL = 45.0
 FINISHED_TTL = 300.0
-FINISHED_STALE_GRACE = 1500.0
+FINISHED_STALE_GRACE = 6 * 3600.0
 
 MAX_BYTES = 16 * 1024 * 1024
 MAX_STALE_BYTES = 16 * 1024 * 1024
+MAX_PREFIX_BYTES = 8 * 1024 * 1024
 MAX_ENTRY_BYTES = 2 * 1024 * 1024
 MAX_RAW_ENTRY_BYTES = 8 * 1024 * 1024
+TAIL_SAFETY_ROWS = 16
 
 _COMPRESS_THRESHOLD_BYTES = 16 * 1024
 _COMPRESS_MAGIC = b"ZLB1"
@@ -50,12 +59,32 @@ class _StaleEntry:
     refresh_after: float = 0.0
 
 
+@dataclass(slots=True)
+class _PrefixEntry:
+    served_event_id: int
+    safe_rev: int
+    prefix_raw_count: int
+    last_recorded_at: Optional[datetime]
+    stored_vertices: bytes
+
+
+@dataclass(slots=True)
+class PrefixSnapshot:
+    served_event_id: int
+    safe_rev: int
+    prefix_raw_count: int
+    last_recorded_at: Optional[datetime]
+    vertices: list[dict[str, Any]]
+
+
 # event_id -> (stored_at, ttl, stored_bytes)
 _entries: "OrderedDict[int, tuple[float, float, bytes]]" = OrderedDict()
 _total_bytes = 0
 
 _stale_entries: "OrderedDict[int, _StaleEntry]" = OrderedDict()
 _stale_total_bytes = 0
+_prefixes: "OrderedDict[int, _PrefixEntry]" = OrderedDict()
+_prefix_total_bytes = 0
 _refreshing: set[int] = set()
 _fresh_builds: dict[int, tuple[float, asyncio.Future[bytes]]] = {}
 
@@ -88,6 +117,67 @@ def _drop_stale(key: int) -> None:
     entry = _stale_entries.pop(key, None)
     if entry is not None:
         _stale_total_bytes -= len(entry.stored)
+
+
+def drop_prefix(key: int) -> None:
+    global _prefix_total_bytes
+    entry = _prefixes.pop(int(key), None)
+    if entry is not None:
+        _prefix_total_bytes -= len(entry.stored_vertices)
+
+
+def read_prefix(key: int, *, served_event_id: int) -> Optional[PrefixSnapshot]:
+    eid = int(key)
+    entry = _prefixes.get(eid)
+    if entry is None:
+        return None
+    if entry.served_event_id != int(served_event_id):
+        drop_prefix(eid)
+        return None
+    _prefixes.move_to_end(eid)
+    raw = _decode_stored(entry.stored_vertices)
+    vertices = _orjson.loads(raw) if _orjson is not None else json.loads(raw.decode("utf-8"))
+    return PrefixSnapshot(
+        served_event_id=entry.served_event_id,
+        safe_rev=entry.safe_rev,
+        prefix_raw_count=entry.prefix_raw_count,
+        last_recorded_at=entry.last_recorded_at,
+        vertices=vertices,
+    )
+
+
+def write_prefix(
+    key: int,
+    *,
+    served_event_id: int,
+    safe_rev: int,
+    prefix_raw_count: int,
+    last_recorded_at: Optional[datetime],
+    vertices: list[dict[str, Any]],
+) -> None:
+    global _prefix_total_bytes
+    raw = (
+        _orjson.dumps(vertices)
+        if _orjson is not None
+        else json.dumps(vertices, separators=(",", ":")).encode("utf-8")
+    )
+    if len(raw) > MAX_RAW_ENTRY_BYTES:
+        return
+    stored = _encode_stored(raw)
+    if len(stored) > MAX_ENTRY_BYTES:
+        return
+    eid = int(key)
+    drop_prefix(eid)
+    _prefixes[eid] = _PrefixEntry(
+        served_event_id=int(served_event_id),
+        safe_rev=int(safe_rev),
+        prefix_raw_count=int(prefix_raw_count),
+        last_recorded_at=last_recorded_at,
+        stored_vertices=stored,
+    )
+    _prefix_total_bytes += len(stored)
+    while _prefix_total_bytes > MAX_PREFIX_BYTES and _prefixes:
+        drop_prefix(next(iter(_prefixes)))
 
 
 def _write_stale(key: int, serve_until: float, stored: bytes) -> None:
@@ -293,10 +383,12 @@ def total_bytes() -> int:
 
 
 def _reset_for_tests() -> None:
-    global _total_bytes, _stale_total_bytes
+    global _total_bytes, _stale_total_bytes, _prefix_total_bytes
     _entries.clear()
     _total_bytes = 0
     _stale_entries.clear()
     _stale_total_bytes = 0
+    _prefixes.clear()
+    _prefix_total_bytes = 0
     _refreshing.clear()
     _fresh_builds.clear()

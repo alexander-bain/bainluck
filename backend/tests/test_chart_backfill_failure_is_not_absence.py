@@ -82,10 +82,10 @@ class _Response:
         return self._payload
 
 
-def _service_whose_clob(*, get):
+def _service_whose_data(*, get):
     service = PolymarketAPIService()
-    service.clob_client = MagicMock()
-    service.clob_client.get = AsyncMock(side_effect=get)
+    service.data_client = MagicMock()
+    service.data_client.get = AsyncMock(side_effect=get)
     return service
 
 
@@ -95,9 +95,9 @@ async def test_a_transport_failure_raises_rather_than_reading_as_no_history():
     import httpx
 
     async def boom(*_a, **_k):
-        raise httpx.ConnectTimeout("clob.polymarket.com timed out")
+        raise httpx.ConnectTimeout("data-api.polymarket.com timed out")
 
-    service = _service_whose_clob(get=boom)
+    service = _service_whose_data(get=boom)
     with pytest.raises(_unavailable()):
         await service.get_prices_history(token_id="tok", fidelity=1)
 
@@ -113,7 +113,7 @@ async def test_an_http_error_status_raises_too():
             ),
         )
 
-    service = _service_whose_clob(get=rate_limited)
+    service = _service_whose_data(get=rate_limited)
     with pytest.raises(_unavailable()):
         await service.get_prices_history(token_id="tok", fidelity=1)
 
@@ -122,9 +122,9 @@ async def test_a_body_that_is_not_the_documented_shape_raises():
     """A 200 we cannot read is not an answer either."""
 
     async def nonsense(*_a, **_k):
-        return _Response({"history": "not a list"})
+        return _Response({"data": "not a list"})
 
-    service = _service_whose_clob(get=nonsense)
+    service = _service_whose_data(get=nonsense)
     with pytest.raises(_unavailable()):
         await service.get_prices_history(token_id="tok", fidelity=1)
 
@@ -135,17 +135,20 @@ async def test_a_real_empty_answer_is_still_an_empty_list():
     replaced one conflation with another."""
 
     async def empty(*_a, **_k):
-        return _Response({"history": []})
+        return _Response({"data": [], "pagination": {"has_more": False, "next_cursor": None}})
 
-    service = _service_whose_clob(get=empty)
+    service = _service_whose_data(get=empty)
     assert await service.get_prices_history(token_id="tok", fidelity=1) == []
 
 
 async def test_a_real_series_still_comes_back():
     async def series(*_a, **_k):
-        return _Response({"history": [{"t": 1, "p": 0.5}]})
+        return _Response({
+            "data": [{"timestamp": 1, "price": 0.5}],
+            "pagination": {"has_more": False, "next_cursor": None},
+        })
 
-    service = _service_whose_clob(get=series)
+    service = _service_whose_data(get=series)
     assert await service.get_prices_history(token_id="tok", fidelity=1) == [
         {"t": 1, "p": 0.5}
     ]

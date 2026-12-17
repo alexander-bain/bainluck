@@ -422,14 +422,9 @@ d("#4135 — the app names a source or draws none", () => {
     }
 
     /**
-     * The two survivors, each a decision with its reason, in the KNOWN_SURVIVOR
-     * idiom above — an EXACT set, so deleting one without saying so is red.
-     *
-     * `DiscoverLabelingView` is the internal labeling surface. Its whole row is
-     * machine vocabulary on purpose (`stratum`, `archetype`, `qualityClass`,
-     * `score`), read by whoever is grading the feed, and no reader reaches it.
-     * Notice 34 is about a READER's screen; naming these keys would make the tool
-     * worse at its only job.
+     * Remaining survivor in the KNOWN_SURVIVOR idiom above — an EXACT set, so
+     * deleting one without saying so is red (`Views/DiscoverLabelingView.swift`
+     * was removed under Call 373 part 2).
      *
      * `MyStuffView`'s `"unknown"` is not drawn at all: `srcName` is a grouping key
      * for the dedup below it and a lookup into `sourceColors`. The badge that view
@@ -437,7 +432,6 @@ d("#4135 — the app names a source or draws none", () => {
      * teaching the next person to route a dictionary key through a label map.
      */
     const INVENTED_SOURCE_SURVIVORS = [
-      'Views/DiscoverLabelingView.swift — pill(item.source ?? "unknown")',
       'Views/MyStuffView.swift — let srcName = item.source ?? "unknown"',
     ];
 

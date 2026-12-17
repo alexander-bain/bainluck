@@ -27,8 +27,13 @@ import { admitSearchCollection } from "@/lib/discover/collectionFeed";
 import { familyShownIds } from "@/components/searchFamilyDisplay";
 import CategoryBrowser from "@/components/CategoryBrowser";
 import LoadingState from "@/components/LoadingState";
-import ErrorState from "@/components/ErrorState";
+import SearchErrorFallback, {
+  SearchRefreshErrorBanner,
+  type MaybeSearchApiError,
+} from "@/components/SearchErrorFallback";
 import SearchDegradedState from "@/components/SearchDegradedState";
+import SearchTypeChoices from "@/components/SearchTypeChoices";
+import { classifySearchTypeChoices, hasSearchTeamPage, type SearchResultKind } from "@/lib/searchTypeChoices";
 import { searchAnswerState } from "@/lib/searchAnswerState";
 import LeagueChips from "@/components/LeagueChips";
 import { END_OF_FEED_CATEGORIES } from "@/components/discover/EndOfFeedCard";
@@ -325,13 +330,22 @@ function SearchContent() {
   }, [query, track]);
 
   const [results, setResults] = useState<SearchResponse | null>(null);
+  const resultsRef = useRef<SearchResponse | null>(null);
+  resultsRef.current = results;
   const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<MaybeSearchApiError>(null);
+  const [refreshError, setRefreshError] = useState<MaybeSearchApiError>(null);
   const [refreshTick, setRefreshTick] = useState(0);
   const prevRefreshTickRef = useRef(0);
+  const prevSearchKeyRef = useRef<string | null>(null);
   const [isRefreshingNumbers, setIsRefreshingNumbers] = useState(false);
   const [suggestions, setSuggestions] = useState<SearchSuggestion[]>([]);
   const [suggestionsSettled, setSuggestionsSettled] = useState(false);
+  const [selectedResultType, setSelectedResultType] = useState<SearchResultKind | null>(null);
+
+  useEffect(() => {
+    setSelectedResultType(null);
+  }, [query, sportFilter, currentPage]);
 
   const isZeroState = !query || query.length < 2;
   const { isLoading: categoriesLoading } = useSWR(
@@ -373,18 +387,25 @@ function SearchContent() {
 
   useEffect(() => {
     if (!query || query.length < 2) {
+      prevSearchKeyRef.current = null;
       setResults(null);
+      setError(null);
+      setRefreshError(null);
       setIsLoading(false);
       setIsRefreshingNumbers(false);
       return;
     }
 
-    const isRefresh = refreshTick > prevRefreshTickRef.current;
+    const searchKey = `${query}\0${sportFilter ?? ""}\0${currentPage}`;
+    const isRefresh = refreshTick > prevRefreshTickRef.current && prevSearchKeyRef.current === searchKey;
     prevRefreshTickRef.current = refreshTick;
+    prevSearchKeyRef.current = searchKey;
     if (!isRefresh) {
+      setResults(null);
       setIsLoading(true);
     }
     setError(null);
+    setRefreshError(null);
 
     // Ignore-flag guard (L2-198): the results query is driven by the URL `q`
     // param, which changes rapidly as the user re-searches. Without this, a slow
@@ -407,6 +428,7 @@ function SearchContent() {
       .then((data) => {
         if (ignore) return;
         setResults(data);
+        setRefreshError(null);
         setIsLoading(false);
         setIsRefreshingNumbers(false);
         const eventCount = data.results?.length ?? 0;
@@ -435,7 +457,15 @@ function SearchContent() {
       })
       .catch((err) => {
         if (ignore) return;
-        setError(err.message);
+        const nextErr =
+          err && typeof err === "object"
+            ? (err as MaybeSearchApiError)
+            : { message: String(err) };
+        if (isRefresh && resultsRef.current !== null) {
+          setRefreshError(nextErr);
+        } else {
+          setError(nextErr);
+        }
         setIsLoading(false);
         setIsRefreshingNumbers(false);
       });
@@ -509,14 +539,19 @@ function SearchContent() {
 
   if (error) {
     return (
-      <ErrorState
-        message={error}
-        onRetry={() => window.location.reload()}
+      <SearchErrorFallback
+        error={error}
+        onRetry={() => {
+          setIsLoading(true);
+          setError(null);
+          setRefreshTick((t) => t + 1);
+        }}
       />
     );
   }
 
-  const hasTeams = results?.teams && results.teams.length > 0;
+  const linkedTeams = (results?.teams ?? []).filter((team) => hasSearchTeamPage(team));
+  const hasTeams = linkedTeams.length > 0;
   const hasFutures = results?.futures && results.futures.length > 0;
   const hasEvents = results?.results && results.results.length > 0;
   const collections = (results?.collections ?? []).flatMap((card) => {
@@ -600,6 +635,12 @@ function SearchContent() {
             </button>
           </div>
 
+          <SearchRefreshErrorBanner
+            error={refreshError}
+            onRetry={triggerNumberSearchRefresh}
+            isRetrying={isRefreshingNumbers}
+          />
+
           <div
             className="rounded-card border border-surface-border bg-surface-card p-5 text-sm text-text-secondary"
             data-testid="number-search-empty"
@@ -633,22 +674,203 @@ function SearchContent() {
     );
   }
 
-  const teamQuery = results.teams.some((team) => team.query_names_team === true);
-  const teamsSection = hasTeams && (
-    <section className="mb-8" aria-label="Teams">
-      <SectionHeader title="Teams" count={results.teams.length} />
+  const futuresDisplayCount = families.length + flatFutures.length;
+  const teamQuery = linkedTeams.some((team) => team.query_names_team === true);
+  const totalCount = linkedTeams.length
+    + (results.pagination?.total_results ?? 0)
+    + futuresDisplayCount
+    + eventConcepts.length
+    + collections.length;
+
+  const rawTypeChoices = classifySearchTypeChoices({
+    query,
+    teams: linkedTeams,
+    events: liveEvents,
+    eventsTotalCount: results.pagination?.total_results,
+    futures: liveFutures,
+    families,
+    eventConcepts,
+    collections,
+  });
+  const typeChoices = numberSearchSummary
+    ? { mode: "single-type" as const, groups: rawTypeChoices.groups, uniqueExactHit: null }
+    : rawTypeChoices;
+  const activeTypeFilter =
+    typeChoices.mode === "labeled-choices" &&
+    selectedResultType &&
+    typeChoices.groups.some((group) => group.kind === selectedResultType)
+      ? selectedResultType
+      : null;
+  const showCollectionsSection =
+    hasCollections && (!activeTypeFilter || activeTypeFilter === "collection");
+  const showEventConceptsSection =
+    hasEventConcepts && (!activeTypeFilter || activeTypeFilter === "event_concept");
+  const showTeamsSection =
+    hasTeams && (!activeTypeFilter || activeTypeFilter === "team");
+  const showEventsSection =
+    hasEvents && (!activeTypeFilter || activeTypeFilter === "event");
+  const showFuturesSection =
+    (hasFamilies || hasFlatFutures) && (!activeTypeFilter || activeTypeFilter === "futures");
+  const exactHitKind =
+    typeChoices.mode === "exact-hit" ? typeChoices.uniqueExactHit?.kind ?? null : null;
+
+  const teamsSectionNode = showTeamsSection && (
+    <section className="mb-8" aria-label="Teams" data-testid="search-section-team">
+      <SectionHeader title="Teams" count={linkedTeams.length} />
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-        {results.teams.map((team) => (
+        {linkedTeams.map((team) => (
           <SearchTeamCard key={team.id} team={team} sports={results.sports} />
         ))}
       </div>
     </section>
   );
 
-  const totalCount = (results.teams?.length ?? 0)
-    + (results.pagination?.total_results ?? 0)
-    + (results.futures?.length ?? 0)
-    + collections.length;
+  const collectionsSectionNode = showCollectionsSection && (
+    <section className="mb-8" aria-label="Collections" data-testid="search-section-collection">
+      <SectionHeader title="Collections" count={collections.length} />
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+        {collections.map((entry) => <DiscoverCollectionCard key={entry.slug} entry={entry} />)}
+      </div>
+    </section>
+  );
+
+  const eventConceptsSectionNode = showEventConceptsSection && (
+    <section className="mb-8" aria-label="Events" data-testid="search-section-event_concept">
+      <SectionHeader title="Events" count={eventConcepts.length} />
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+        {eventConcepts.map((ec, index) => (
+          <Link
+            key={ec.key}
+            href={eventPath(ec.key)}
+            onClick={() => {
+              track("search_result_click", { query, result_type: "event_concept", result_id: ec.key, position: index, surface: "search" });
+              markSearchDestination({ query, result_type: "event_concept", result_id: ec.key, rank: index });
+            }}
+            className="flex items-center justify-between gap-2 rounded-card border border-surface-border bg-surface-card px-4 py-3 shadow-card hover:border-text-muted transition-colors group"
+          >
+            <div className="min-w-0">
+              <div className="text-[11px] uppercase tracking-wide text-text-muted">{ec.domain}</div>
+              <div className="text-sm font-semibold text-text-primary truncate group-hover:text-accent-brand transition-colors">
+                {ec.name}
+              </div>
+            </div>
+            <span className="text-text-muted group-hover:text-accent-brand transition-colors" aria-hidden="true">→</span>
+          </Link>
+        ))}
+      </div>
+    </section>
+  );
+
+  const eventsSectionNode = showEventsSection && (
+    <section className="mb-8" aria-label="Games" data-testid="search-section-event">
+      <SectionHeader
+        title={typeChoices.mode === "labeled-choices" ? "Games" : (results.game_set?.title ?? "Games")}
+        count={results.pagination.total_results}
+      />
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        {liveEvents.map((event, index) => (
+          <div key={event.id} onClick={() => {
+            track('search_result_click', {
+              query: query,
+              result_type: 'event',
+              result_id: event.id,
+              position: index,
+              surface: 'search',
+            });
+            markSearchDestination({ query, result_type: 'event', result_id: event.id, rank: index });
+          }}>
+            <EventCard
+              event={event}
+              showSport={!sportFilter}
+              sourceSection="search_results"
+              positionIndex={index}
+              isPinned={isPinned(event.id)}
+              onPinToggle={togglePin}
+              pinDisabled={isMaxReached}
+              hostCue={hostCues.get(event.id) ?? null}
+            />
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+
+  const futuresSectionNode = showFuturesSection && (
+    <div data-testid="search-section-futures">
+      {/* #993 L2-42: composed topical families (backend-composed) render first */}
+      {hasFamilies && (
+        <section className="mb-8" aria-label="Markets">
+          <SectionHeader
+            title={typeChoices.mode === "labeled-choices" ? "Markets" : "Answers"}
+            count={families.length}
+          />
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {families.map((family) => (
+              <SearchFamilyCard
+                key={family.family_key}
+                family={family}
+                onRowClick={(result_type, result_id) => {
+                  track('search_result_click', {
+                    query: query,
+                    result_type,
+                    result_id,
+                    position: 0,
+                    surface: 'search',
+                  });
+                  markSearchDestination({ query, result_type, result_id, rank: 0 });
+                }}
+              />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Futures & Markets section (flat — family-shown markets filtered out) */}
+      {hasFlatFutures && (
+        <section className="mb-8" aria-label="Markets">
+          <SectionHeader
+            title={typeChoices.mode === "labeled-choices" ? "Markets" : "Futures & Markets"}
+            count={flatFutures.length}
+          />
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {flatFutures.map((market, index) => {
+              const cardReason = numberSearchMeta ? formatNumberSearchCardBadge(market) : null;
+              return (
+                <div key={market.id} onClick={() => {
+                  track('search_result_click', {
+                    query: query,
+                    result_type: 'futures',
+                    result_id: market.id,
+                    position: index,
+                    surface: 'search',
+                  });
+                  markSearchDestination({ query, result_type: 'futures', result_id: market.id, rank: index });
+                }}>
+                  {cardReason && (
+                    <div
+                      className="mb-1.5 inline-flex items-center rounded-full border border-surface-border bg-surface-elevated px-2.5 py-0.5 text-xs font-semibold text-text-secondary tabular-nums"
+                      data-testid={`number-search-card-badge-${market.id}`}
+                    >
+                      {cardReason}
+                    </div>
+                  )}
+                  <FuturesCard
+                    market={market}
+                    showSport={!sportFilter}
+                    isPinned={isFuturesPinned(market.id)}
+                    onPinToggle={toggleFuturesPin}
+                    pinDisabled={isFuturesMaxReached}
+                    games={results.results}
+                    readsOpenFieldOuts
+                  />
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+    </div>
+  );
 
   return (
     <div>
@@ -665,9 +887,10 @@ function SearchContent() {
         </h1>
         <p className="text-text-secondary mt-1">
           {totalCount} result{totalCount !== 1 ? "s" : ""}
-          {hasTeams && ` · ${results.teams.length} team${results.teams.length !== 1 ? "s" : ""}`}
+          {hasTeams && ` · ${linkedTeams.length} team${linkedTeams.length !== 1 ? "s" : ""}`}
           {hasEvents && ` · ${results.pagination.total_results} game${results.pagination.total_results !== 1 ? "s" : ""}`}
-          {hasFutures && ` · ${results.futures.length} market${results.futures.length !== 1 ? "s" : ""}`}
+          {hasFutures && futuresDisplayCount > 0 && ` · ${futuresDisplayCount} market${futuresDisplayCount !== 1 ? "s" : ""}`}
+          {hasEventConcepts && ` · ${eventConcepts.length} event${eventConcepts.length !== 1 ? "s" : ""}`}
           {hasCollections && ` · ${collections.length} collection${collections.length !== 1 ? "s" : ""}`}
         </p>
       </div>
@@ -693,6 +916,12 @@ function SearchContent() {
           </button>
         </div>
       )}
+
+      <SearchRefreshErrorBanner
+        error={refreshError}
+        onRetry={triggerNumberSearchRefresh}
+        isRetrying={isRefreshingNumbers}
+      />
 
       {/* Fuzzy correction banner */}
       {results.did_you_mean && (
@@ -738,145 +967,25 @@ function SearchContent() {
         </div>
       )}
 
-      {teamQuery && teamsSection}
+      <SearchTypeChoices
+        decision={typeChoices}
+        query={query}
+        totalCount={totalCount}
+        selectedType={activeTypeFilter}
+        onSelectType={setSelectedResultType}
+      />
 
-      {hasCollections && (
-        <section className="mb-8" aria-label="Collections">
-          <SectionHeader title="Collections" count={collections.length} />
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {collections.map((entry) => <DiscoverCollectionCard key={entry.slug} entry={entry} />)}
-          </div>
-        </section>
-      )}
+      {exactHitKind === "collection" && collectionsSectionNode}
+      {exactHitKind === "event_concept" && eventConceptsSectionNode}
+      {(exactHitKind === "team" || (!exactHitKind && teamQuery)) && teamsSectionNode}
+      {exactHitKind === "event" && eventsSectionNode}
+      {exactHitKind === "futures" && futuresSectionNode}
 
-      {/* Events section — tournament concept pages, first-class above markets (L2-65) */}
-      {hasEventConcepts && (
-        <section className="mb-8">
-          <SectionHeader title="Events" count={eventConcepts.length} />
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {eventConcepts.map((ec, index) => (
-              <Link
-                key={ec.key}
-                href={eventPath(ec.key)}
-                onClick={() => {
-                  track("search_result_click", { query, result_type: "event_concept", result_id: ec.key, position: index, surface: "search" });
-                  markSearchDestination({ query, result_type: "event_concept", result_id: ec.key, rank: index });
-                }}
-                className="flex items-center justify-between gap-2 rounded-card border border-surface-border bg-surface-card px-4 py-3 shadow-card hover:border-text-muted transition-colors group"
-              >
-                <div className="min-w-0">
-                  <div className="text-[11px] uppercase tracking-wide text-text-muted">{ec.domain}</div>
-                  <div className="text-sm font-semibold text-text-primary truncate group-hover:text-accent-brand transition-colors">
-                    {ec.name}
-                  </div>
-                </div>
-                <span className="text-text-muted group-hover:text-accent-brand transition-colors" aria-hidden="true">→</span>
-              </Link>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {!teamQuery && teamsSection}
-
-      {/* Games section */}
-      {hasEvents && (
-        <section className="mb-8">
-          <SectionHeader title={results.game_set?.title ?? "Games"} count={results.pagination.total_results} />
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {liveEvents.map((event, index) => (
-              <div key={event.id} onClick={() => {
-                track('search_result_click', {
-                  query: query,
-                  result_type: 'event',
-                  result_id: event.id,
-                  position: index,
-                  surface: 'search',
-                });
-                markSearchDestination({ query, result_type: 'event', result_id: event.id, rank: index });
-              }}>
-                <EventCard
-                  event={event}
-                  showSport={!sportFilter}
-                  sourceSection="search_results"
-                  positionIndex={index}
-                  isPinned={isPinned(event.id)}
-                  onPinToggle={togglePin}
-                  pinDisabled={isMaxReached}
-                  hostCue={hostCues.get(event.id) ?? null}
-                />
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* #993 L2-42: composed topical families (backend-composed) render first */}
-      {hasFamilies && (
-        <section className="mb-8">
-          <SectionHeader title="Answers" count={families.length} />
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {families.map((family) => (
-              <SearchFamilyCard
-                key={family.family_key}
-                family={family}
-                onRowClick={(result_type, result_id) => {
-                  track('search_result_click', {
-                    query: query,
-                    result_type,
-                    result_id,
-                    position: 0,
-                    surface: 'search',
-                  });
-                  markSearchDestination({ query, result_type, result_id, rank: 0 });
-                }}
-              />
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* Futures & Markets section (flat — family-shown markets filtered out) */}
-      {hasFlatFutures && (
-        <section className="mb-8">
-          <SectionHeader title="Futures & Markets" count={flatFutures.length} />
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {flatFutures.map((market, index) => {
-              const cardReason = numberSearchMeta ? formatNumberSearchCardBadge(market) : null;
-              return (
-                <div key={market.id} onClick={() => {
-                  track('search_result_click', {
-                    query: query,
-                    result_type: 'futures',
-                    result_id: market.id,
-                    position: index,
-                    surface: 'search',
-                  });
-                  markSearchDestination({ query, result_type: 'futures', result_id: market.id, rank: index });
-                }}>
-                  {cardReason && (
-                    <div
-                      className="mb-1.5 inline-flex items-center rounded-full border border-surface-border bg-surface-elevated px-2.5 py-0.5 text-xs font-semibold text-text-secondary tabular-nums"
-                      data-testid={`number-search-card-badge-${market.id}`}
-                    >
-                      {cardReason}
-                    </div>
-                  )}
-                  <FuturesCard
-                    market={market}
-                    showSport={!sportFilter}
-                    isPinned={isFuturesPinned(market.id)}
-                    onPinToggle={toggleFuturesPin}
-                    pinDisabled={isFuturesMaxReached}
-                    games={results.results}
-                    readsOpenFieldOuts
-                  />
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      )}
+      {exactHitKind !== "collection" && collectionsSectionNode}
+      {exactHitKind !== "event_concept" && eventConceptsSectionNode}
+      {exactHitKind !== "team" && !(!exactHitKind && teamQuery) && teamsSectionNode}
+      {exactHitKind !== "event" && eventsSectionNode}
+      {exactHitKind !== "futures" && futuresSectionNode}
 
       {/* Pagination */}
       {results.pagination.total_pages > 1 && (

@@ -8,7 +8,12 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import ContainerGradeAnswerPanel, {
+  useScrollTopOnCardChange,
+} from "@/components/ranking/ContainerGradeAnswerPanel";
+import GradeUsedForNotice from "@/components/ranking/GradeUsedForNotice";
 import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
+import { resolveWhoIsGrading } from "@/lib/ranking/whoIsGrading";
 import {
   KitContainerPageView,
   type KitContainerPageSpec,
@@ -24,12 +29,21 @@ import {
   type ContainerGradeEntry,
 } from "@/lib/ranking/blindDeckGrade363a";
 import {
+  filterUsableDeckItems,
+  formatHeldBackNoWordsNotice,
+  isPlaceholderCardText,
+} from "@/lib/ranking/noWordsRule";
+import {
   buildContainerV2JudgmentPayload,
   CONTAINERS_V2_DRAFT_STORAGE_KEY,
   CONTAINERS_V2_SURFACE,
   restoreContainerV2Grades,
   type SavedContainerV2JudgmentRow,
 } from "@/lib/ranking/containersV2Grade12221";
+import {
+  resolveGradingPostReviewer,
+  scopedDraftStorageKey,
+} from "@/lib/ranking/reviewerIdentity";
 
 export default function GradeContainersV2Page() {
   usePageTracking({ pageType: "admin_grade" });
@@ -49,16 +63,19 @@ export default function GradeContainersV2Page() {
 }
 
 function ContainersV2Session() {
-  const { secret, clearSecret } = useAdminAuth();
+  const { secret, mode, email, displayName, accessLevel, clearSecret } = useAdminAuth();
 
   const [pages, setPages] = useState<KitContainerPageSpec[]>([]);
+  const [heldBackCount, setHeldBackCount] = useState(0);
   const [deckStatus, setDeckStatus] = useState<"ready" | "not_built_yet" | "error" | null>(null);
   const [deckId, setDeckId] = useState<string | null>(null);
-  const [reviewer, setReviewer] = useState<string>("alex");
+  const [reviewer, setReviewer] = useState<string>("");
+  const [graderDisplay, setGraderDisplay] = useState<string>("");
   const [snapshotAt, setSnapshotAt] = useState<string | null>(null);
   const [coveragePartial, setCoveragePartial] = useState(false);
   const [loading, setLoading] = useState(true);
   const [index, setIndex] = useState(0);
+  useScrollTopOnCardChange(index);
   const [surfaceScheme, setSurfaceScheme] = useState<"light" | "dark">("light");
   const [grades, setGrades] = useState<Record<string, ContainerGradeEntry>>({});
   const [noteInput, setNoteInput] = useState("");
@@ -71,7 +88,12 @@ function ContainersV2Session() {
   const storageBase = deckId
     ? `${CONTAINERS_V2_DRAFT_STORAGE_KEY}:${deckId}`
     : CONTAINERS_V2_DRAFT_STORAGE_KEY;
-  const storageKey = reviewer !== "alex" ? `${storageBase}:${reviewer}` : storageBase;
+  const storageKey = scopedDraftStorageKey(storageBase, {
+    mode,
+    accessLevel,
+    email,
+    explicitReviewer: reviewer,
+  });
 
   useEffect(() => {
     if (!secret) return;
@@ -82,8 +104,19 @@ function ContainersV2Session() {
     const searchParams =
       typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
     const requestedDeckId = searchParams?.get("deck_id")?.trim() || null;
-    const resolvedReviewer = searchParams?.get("reviewer")?.trim() || "alex";
+    const explicitReviewer = searchParams?.get("reviewer")?.trim() || null;
+    const resolvedReviewer =
+      resolveGradingPostReviewer({ mode, accessLevel, email, explicitReviewer }) || "";
     setReviewer(resolvedReviewer);
+    const allowExplicitDisplay = accessLevel === "owner" || mode === "secret";
+    setGraderDisplay(
+      resolveWhoIsGrading({
+        mode,
+        displayName,
+        email,
+        explicitName: allowExplicitDisplay ? explicitReviewer : null,
+      }),
+    );
     const previewEndpoint = requestedDeckId
       ? `/api/containers/preview/kit-pages?deck_id=${encodeURIComponent(requestedDeckId)}`
       : "/api/containers/preview/kit-pages";
@@ -105,35 +138,46 @@ function ContainersV2Session() {
           setLoading(false);
           return;
         }
-        const resolvedPages = previewRes.pages || [];
+        const rawPages = previewRes.pages || [];
+        const { usable: resolvedPages, heldBackCount: heldCount } = filterUsableDeckItems(
+          rawPages,
+          (p) => isPlaceholderCardText(p.title),
+        );
         const resolvedDeckId = previewRes.deck_id ?? null;
         setPages(resolvedPages);
+        setHeldBackCount(heldCount);
         setDeckId(resolvedDeckId);
-        setDeckStatus(previewRes.status || (resolvedPages.length > 0 ? "ready" : "not_built_yet"));
+        setDeckStatus(previewRes.status || (rawPages.length > 0 ? "ready" : "not_built_yet"));
         setSnapshotAt(previewRes.snapshot_captured_at || null);
         setCoveragePartial(Boolean(previewRes.coverage_partial));
 
         const baseDraftKey = resolvedDeckId
           ? `${CONTAINERS_V2_DRAFT_STORAGE_KEY}:${resolvedDeckId}`
           : CONTAINERS_V2_DRAFT_STORAGE_KEY;
-        const activeDraftKey =
-          resolvedReviewer !== "alex" ? `${baseDraftKey}:${resolvedReviewer}` : baseDraftKey;
+        const activeDraftKey = scopedDraftStorageKey(baseDraftKey, {
+          mode,
+          accessLevel,
+          email,
+          explicitReviewer,
+        });
         let localDraft: Record<string, ContainerGradeEntry> = {};
-        try {
-          const raw = localStorage.getItem(activeDraftKey);
-          if (raw) {
-            const parsed = JSON.parse(raw) as Record<string, ContainerGradeEntry>;
-            if (parsed && typeof parsed === "object") {
-              localDraft = parsed;
+        if (activeDraftKey) {
+          try {
+            const raw = localStorage.getItem(activeDraftKey);
+            if (raw) {
+              const parsed = JSON.parse(raw) as Record<string, ContainerGradeEntry>;
+              if (parsed && typeof parsed === "object") {
+                localDraft = parsed;
+              }
             }
+          } catch {
+            // storage unavailable
           }
-        } catch {
-          // storage unavailable
         }
         const restored = restoreContainerV2Grades(judgmentsRes.judgments || [], {
           deckId: resolvedDeckId,
           pages: resolvedPages,
-          reviewer: resolvedReviewer,
+          reviewerContext: { mode, accessLevel, email, explicitReviewer },
         });
         setGrades({ ...localDraft, ...restored });
         setLoading(false);
@@ -152,7 +196,7 @@ function ContainersV2Session() {
     return () => {
       cancelled = true;
     };
-  }, [secret, clearSecret]);
+  }, [secret, mode, accessLevel, displayName, email, clearSecret]);
 
   const currentPage = pages[index] ?? pages[0] ?? null;
   const currentSlug = currentPage?.slug ?? "";
@@ -169,10 +213,12 @@ function ContainersV2Session() {
       setFrozenSha(null);
       return;
     }
-    try {
-      localStorage.setItem(storageKey, JSON.stringify(grades));
-    } catch {
-      // ignore
+    if (storageKey) {
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(grades));
+      } catch {
+        // ignore
+      }
     }
     const gradedNow = pages.filter((p) => Boolean(grades[p.slug])).length;
     if (pages.length > 0 && gradedNow === pages.length) {
@@ -199,8 +245,10 @@ function ContainersV2Session() {
 
   const gradedCount = counts.Keep + counts.Fix + counts.Drop;
 
+  const pageLacksWords = Boolean(currentPage && isPlaceholderCardText(currentPage.title));
+
   const submitGrade = async (grade: ContainerGrade) => {
-    if (!currentPage || saving) return;
+    if (!currentPage || saving || pageLacksWords) return;
     setSaving(true);
     setErrorMsg(null);
     setStatusMsg(null);
@@ -262,16 +310,21 @@ function ContainersV2Session() {
             <span>Decision 386: A · Preview only</span>
           </div>
           <h1 className="mt-1.5 text-lg font-bold text-text-primary">
-            Container pages v2 (#12221)
+            Collections pages v2 (#12221)
           </h1>
           <p className="mt-1 text-xs leading-relaxed text-text-secondary">
             Keep, Fix or Drop each page, with a note.
           </p>
-          {(snapshotAt || deckId || reviewer !== "alex") && (
+          {formatHeldBackNoWordsNotice(heldBackCount, "card") && (
+            <p data-testid="containers-v2-held-back-notice" className="mt-1.5 text-xs font-medium text-text-secondary">
+              {formatHeldBackNoWordsNotice(heldBackCount, "card")}
+            </p>
+          )}
+          {(snapshotAt || deckId || graderDisplay) && (
             <p className="mt-1 text-[11px] font-medium text-text-muted">
               {snapshotAt ? `Snapshot: ${snapshotAt}` : "Snapshot: pending"}
               {deckId ? ` · Deck ${deckId}` : ""}
-              {reviewer !== "alex" ? ` · Grader: ${reviewer}` : ""}
+              {graderDisplay ? ` · Grader: ${graderDisplay}` : ""}
             </p>
           )}
           {coveragePartial && (
@@ -356,7 +409,7 @@ function ContainersV2Session() {
           </div>
         )}
 
-        {!loading && !errorMsg && (deckStatus === "not_built_yet" || pages.length === 0) && (
+        {!loading && !errorMsg && (deckStatus === "not_built_yet" || (pages.length === 0 && heldBackCount === 0)) && (
           <div
             data-testid="deck-status-not-built"
             className="rounded-xl border border-surface-border bg-surface-card p-6 text-center text-sm text-text-secondary"
@@ -367,7 +420,7 @@ function ContainersV2Session() {
 
         {!loading && currentPage && (
           <section className="space-y-3">
-            <div className="rounded-xl border border-surface-border bg-surface-card p-3 space-y-2.5">
+            <div className="rounded-xl border border-surface-border bg-surface-card p-3 space-y-2">
               <div className="flex items-center justify-between text-xs font-semibold text-text-secondary">
                 <span data-testid="current-page-meta">
                   Page {index + 1} of {pages.length} · {currentPage.slug}
@@ -379,52 +432,7 @@ function ContainersV2Session() {
                 )}
               </div>
 
-              <input
-                type="text"
-                data-testid="grade-note-input"
-                value={noteInput}
-                onChange={(e) => setNoteInput(e.target.value)}
-                placeholder="Note (optional: what to fix or why drop)"
-                className="w-full rounded-lg border border-surface-border bg-surface-elevated px-3 py-2 text-sm text-text-primary placeholder:text-text-muted focus:border-accent-brand focus:outline-none"
-              />
-
-              <div className="grid grid-cols-3 gap-2">
-                {(["Keep", "Fix", "Drop"] as const).map((grade) => {
-                  const isCurrent = grades[currentPage.slug]?.grade === grade;
-                  const tone =
-                    grade === "Keep"
-                      ? isCurrent
-                        ? "border-accent-brand bg-accent-brand text-text-inverse"
-                        : "border-accent-brand/40 bg-accent-brand/10 text-accent-brand hover:bg-accent-brand/20"
-                      : grade === "Fix"
-                        ? isCurrent
-                          ? "border-accent-warning bg-accent-warning text-text-inverse"
-                          : "border-accent-warning/40 bg-accent-warning/10 text-accent-warning hover:bg-accent-warning/20"
-                        : isCurrent
-                          ? "border-accent-danger bg-accent-danger text-text-inverse"
-                          : "border-accent-danger/40 bg-accent-danger/10 text-accent-danger hover:bg-accent-danger/20";
-                  return (
-                    <button
-                      key={grade}
-                      type="button"
-                      data-testid={`grade-btn-${grade}`}
-                      disabled={saving}
-                      onClick={() => void submitGrade(grade)}
-                      className={`min-h-[44px] rounded-xl border px-3 py-2 text-sm font-bold transition disabled:opacity-50 ${tone}`}
-                    >
-                      {grade}
-                    </button>
-                  );
-                })}
-              </div>
-
-              {statusMsg && (
-                <div data-testid="grade-save-status" className="text-xs font-medium text-accent-brand">
-                  {statusMsg}
-                </div>
-              )}
-
-              <div className="flex items-center justify-between pt-1 text-xs">
+              <div className="flex items-center justify-between text-xs">
                 <button
                   type="button"
                   disabled={index === 0}
@@ -462,10 +470,28 @@ function ContainersV2Session() {
                 >
                   {copiedSha ? "Copied SHA-256" : "Copy SHA-256"}
                 </button>
+                <GradeUsedForNotice surface="containers_v2" />
               </div>
             )}
 
             <KitContainerPageView page={currentPage} surfaceScheme={surfaceScheme} showDebugMeta={false} />
+
+            <ContainerGradeAnswerPanel
+              currentGrade={grades[currentPage.slug]?.grade}
+              noteInput={noteInput}
+              onNoteChange={setNoteInput}
+              saving={saving}
+              answersDisabled={pageLacksWords}
+              noWordsMessage={
+                pageLacksWords ? "This page has no usable words and cannot be graded." : null
+              }
+              onSubmit={(grade) => void submitGrade(grade)}
+              statusMsg={statusMsg}
+              useBrandTones={true}
+              noteTestId="grade-note-input"
+              buttonTestIdPrefix="grade-btn-"
+              statusTestId="grade-save-status"
+            />
           </section>
         )}
       </div>

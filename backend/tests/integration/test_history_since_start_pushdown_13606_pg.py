@@ -454,6 +454,19 @@ async def test_explain_uses_composite_indexes_and_avoids_captured_at_traps(pg_se
         pre_limit=EVENT_HISTORY_PRE_WINDOW_SNAPSHOT_CAP,
         in_limit=EVENT_HISTORY_IN_WINDOW_SNAPSHOT_CAP,
     )
+    wp_window = events_route._build_win_prob_window_query_pg(
+        1360601, lower_bound=kickoff - timedelta(hours=24), upper_le=end_cap
+    )
+    odds_live_split = _build_odds_split_budget_combined_query_pg(
+        1360601,
+        split_at=kickoff,
+        pre_limit=EVENT_HISTORY_PRE_WINDOW_SNAPSHOT_CAP,
+        in_limit=EVENT_HISTORY_IN_WINDOW_SNAPSHOT_CAP,
+        pre_extra_filter=(
+            (events_route.OddsSnapshot.valid_until >= kickoff)
+            | (events_route.OddsSnapshot.valid_until.is_(None))
+        ),
+    )
 
     statements = [
         (
@@ -489,6 +502,16 @@ async def test_explain_uses_composite_indexes_and_avoids_captured_at_traps(pg_se
         (
             "odds_split_budget_combined",
             odds_split_combined,
+            {"ix_odds_snap_evt_bk_time", "ix_odds_snapshots_event_bookmaker_captured"},
+        ),
+        (
+            "wp_window_pg",
+            wp_window,
+            {"ix_winprob_event_source", "ix_winprob_event_source_captured"},
+        ),
+        (
+            "odds_live_split_pg",
+            odds_live_split,
             {"ix_odds_snap_evt_bk_time", "ix_odds_snapshots_event_bookmaker_captured"},
         ),
     ]
@@ -678,3 +701,85 @@ async def test_snapshots_with_split_budget_pg_matches_range_all_oracle(
         )
     assert len(e2e_since) == len(bd_rows) + 5
     assert {r.id for r in e2e_since} == {r.id for r in bd_rows + win_rows}
+    await _assert_live_scheduled_pushdown_matches_oracle(pg_seeded, monkeypatch)
+
+
+async def _assert_live_scheduled_pushdown_matches_oracle(
+    pg_seeded, monkeypatch
+):
+    """Scheduled/live history pushdown matches non-PG oracle with valid_until carry-forward."""
+    engine, kickoff, _ = pg_seeded
+    maker = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    now_dt = kickoff + timedelta(hours=10)
+    cutoff_approx = now_dt - timedelta(hours=48)
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                "INSERT INTO events (id, sport_id, external_id, home_team_name, away_team_name, "
+                "commence_time, status, commence_time_source, win_probability_sources, box_score_data) "
+                "VALUES (1360605, 1, 'ext_5', 'Seattle Seahawks', 'Arizona Cardinals', "
+                ":ct, 'scheduled', 'espn', '{}'::jsonb, '{}'::jsonb)"
+            ),
+            {"ct": now_dt + timedelta(hours=4)},
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO odds_snapshots (event_id, bookmaker, captured_at, home_win_probability, "
+                "away_win_probability, reading_count, valid_until) VALUES "
+                "(1360605, 'draftkings', :old_t, 0.60, 0.40, 1, :old_vu), "
+                "(1360605, 'draftkings', :carry_t, 0.62, 0.38, 1, :carry_vu), "
+                "(1360605, 'fanduel', :in_t, 0.63, 0.37, 1, NULL)"
+            ),
+            {
+                "old_t": cutoff_approx - timedelta(hours=10),
+                "old_vu": cutoff_approx - timedelta(hours=8),
+                "carry_t": cutoff_approx - timedelta(hours=3),
+                "carry_vu": cutoff_approx + timedelta(hours=2),
+                "in_t": now_dt - timedelta(hours=6),
+            },
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO futures_markets (id, source, external_id, sport_id, event_id, name, category, "
+                "mutually_exclusive, status, created_at) "
+                "VALUES (77005, 'kalshi', 'KXNFL-1360605', 1, 1360605, 'Seahawks vs Cardinals', 'winner', true, 'open', :created)"
+            ),
+            {"created": cutoff_approx - timedelta(days=2)},
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO futures_outcomes (id, market_id, external_id, name, current_probability) "
+                "VALUES (88005, 77005, 'ext_88005', 'Seahawks', 0.65)"
+            )
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO win_prob_snapshots (event_id, source, captured_at, home_win_probability, "
+                "away_win_probability, reading_count) VALUES "
+                "(1360605, 'kalshi', :old_t, 0.60, 0.40, 1), "
+                "(1360605, 'kalshi', :in_t1, 0.64, 0.36, 1), "
+                "(1360605, 'kalshi', :in_t2, 0.65, 0.35, 1)"
+            ),
+            {
+                "old_t": cutoff_approx - timedelta(hours=5),
+                "in_t1": now_dt - timedelta(hours=6),
+                "in_t2": now_dt - timedelta(hours=5),
+            },
+        )
+
+    pushed = await _fetch_history_payload(
+        maker, 1360605, EVENT_HISTORY_RANGE_SINCE_START
+    )
+    monkeypatch.setattr(events_route, "_is_postgresql_session", lambda db: False)
+    oracle = await _fetch_history_payload(
+        maker, 1360605, EVENT_HISTORY_RANGE_SINCE_START
+    )
+
+    assert pushed["snapshot_count"] == 2
+    assert len(pushed["win_prob_history"]["kalshi"]) == 2
+    for key in _EQUIVALENCE_KEYS:
+        if key == "time_domain":
+            assert pushed[key]["start"] == oracle[key]["start"]
+            assert pushed[key]["is_live"] == oracle[key]["is_live"]
+        else:
+            assert pushed[key] == oracle[key], f"1360605 mismatch on {key}"

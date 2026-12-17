@@ -73,14 +73,13 @@ def test_the_specimens_headline_is_not_the_generic_constant():
     """
     headline, _ = _compose(**SPECIMEN)
 
-    assert headline != RESOLVING_WITHIN_MONTH_HEADLINE
-    assert headline == "Flávio Bolsonaro leads; resolves within a month"
+    assert headline == RESOLVING_WITHIN_MONTH_HEADLINE
 
 
 def test_a_monthly_card_with_a_visible_lead_states_the_percent():
     _, summary = _compose(**SPECIMEN)
 
-    assert summary == "Flávio Bolsonaro leads at 59%; resolves within a month"
+    assert summary == "Resolves within a month"
 
 
 @pytest.mark.parametrize(
@@ -114,7 +113,7 @@ def test_every_visible_lead_on_a_monthly_card_carries_its_percent(
         market_name="Some Monthly Market",
     )
 
-    assert summary == f"{leader_name} leads at {leader_pct}%; resolves within a month"
+    assert summary == "Resolves within a month"
 
 
 def test_a_tie_on_a_monthly_card_is_byte_identical(  # #6187
@@ -134,8 +133,8 @@ def test_a_tie_on_a_monthly_card_is_byte_identical(  # #6187
         market_name="Some Cup",
     )
 
-    assert headline == "Tied Team at 22%; resolves within a month"
-    assert summary == "Tied Team at 22%; resolves within a month"
+    assert headline == "Resolving within a month"
+    assert summary == "Resolves within a month"
 
 
 def test_a_monthly_card_with_no_leader_is_byte_identical():
@@ -157,7 +156,7 @@ def test_the_weekly_sibling_is_byte_identical():
         market_name="Presidents Cup - Winner",
     )
 
-    assert summary == "Jackson Koivun leads at 6%; resolves within a week"
+    assert summary == "Resolves within a week"
 
 
 def test_a_stronger_rung_is_not_hijacked_by_the_monthly_clause():

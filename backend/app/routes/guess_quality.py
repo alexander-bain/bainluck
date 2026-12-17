@@ -296,3 +296,16 @@ async def get_guess_admin_quality(
         "rodeo_bank": rodeo_bank,
         **table,
     }
+
+
+@router.get("/why-not-card", dependencies=[Depends(admin_account_identity)])
+async def get_guess_why_not_card(
+    request: Request,
+    market_id: int = Query(..., ge=1),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Read-only step-by-step Daily & Rodeo eligibility check for one market (Call 389, #15676)."""
+    from app.utils.guess_why_not_card import diagnose_market_why_not_card
+
+    _check_admin_secret(None, request=request, allow_readonly=True)
+    return await diagnose_market_why_not_card(db, int(market_id))

@@ -224,6 +224,7 @@ describe("the served deck, read card by card", () => {
       prompt: "A made-up team wins made-up cup number 1",
       sub: "Thirty made-up teams play for cup 1. The final is in June.",
       answer: 12,
+      marketId: "900001",
     });
     expect(deck?.readAt).toBe(READ_AT);
   });
@@ -498,7 +499,7 @@ describe("the promises the pages made on their starter bank still hold on it", (
     expect(text).toContain("Who is playing?");
     expect(text).toContain(NOT_BETTING);
     expect(text).toContain("No clock");
-    expect(text).toContain("Pure Luck plays too, with a random guess on each card.");
+    expect(text).toContain("Pure Luck plays too: a random whole number from 0 to 100 on every card, and it never sees the answer.");
     expect(byTestId(host, "showdown-start")).toBeDefined();
     expect(findBannedCopy(text, ALL_COPY_BANS)).toEqual([]);
   });

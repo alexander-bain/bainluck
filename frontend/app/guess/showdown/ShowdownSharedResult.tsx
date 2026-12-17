@@ -22,7 +22,7 @@ import { createShowdownRematch, type ShowdownSubmittedRoundView } from "@/lib/gu
 import { buildOutgoingShareUrl } from "@/lib/share";
 
 import { LineChart, type ChartSeries } from "../GameCharts";
-import PureLuckFace from "../PureLuckFace";
+import PureLuckFace, { type PureLuckPose, showdownLuckResultPose } from "../PureLuckFace";
 
 export const SHOWDOWN_LINES = [
   "text-emerald-600",
@@ -58,7 +58,7 @@ export function ShowdownSliderList({
           <div key={`luck-${i}`} className="flex items-center justify-between border-t border-surface-border pt-2">
             <span className="text-base font-black text-text-secondary">{seat.name}</span>
             <span className="inline-flex items-center" data-testid="showdown-luck-picking">
-              <PureLuckFace pose="picking" size={28} />
+              <PureLuckFace pose="picking" size={40} />
             </span>
           </div>
         ) : (
@@ -172,6 +172,7 @@ export function ShowdownBoard({
   beforeSecond,
   said,
   cardsRemain,
+  pureLuckPose = "idle",
 }: {
   title: string;
   seats: Seat[];
@@ -181,6 +182,7 @@ export function ShowdownBoard({
   beforeSecond: number[] | null;
   said: number[] | null;
   cardsRemain: boolean;
+  pureLuckPose?: PureLuckPose;
 }) {
   const rows = standingsByCards(seats);
   const showSecond = cardsRemain && seats.length >= 3;
@@ -198,7 +200,7 @@ export function ShowdownBoard({
         <colgroup>
           <col />
           {said && <col className="w-[56px] sm:w-20" />}
-          <col className="w-[48px] sm:w-16" />
+          <col className="w-[56px] sm:w-20" />
           {cardsRemain && <col className="w-[62px] sm:w-20" />}
           {showSecond && <col className="w-[62px] sm:w-20" />}
         </colgroup>
@@ -241,7 +243,14 @@ export function ShowdownBoard({
                   style={{ overflowWrap: "anywhere" }}
                   className={`py-1.5 pr-1 font-black ${row.isLuck ? "text-text-secondary" : "text-text-primary"}`}
                 >
-                  {row.name}
+                  {row.isLuck ? (
+                    <span className="inline-flex items-center gap-1.5">
+                      <PureLuckFace pose={pureLuckPose} size={22} />
+                      <span>{row.name}</span>
+                    </span>
+                  ) : (
+                    row.name
+                  )}
                 </td>
                 {said && (
                   <td className="py-1.5 pl-1 text-right whitespace-nowrap">
@@ -252,7 +261,7 @@ export function ShowdownBoard({
                   </td>
                 )}
                 <td className="py-1.5 pl-1 text-right font-bold whitespace-nowrap">
-                  {row.cardsWon}
+                  {row.cardsWon} won
                   {hasPlayedCards && (
                     <span className="block text-xs font-normal text-text-secondary whitespace-nowrap">
                       miss {row.totalMiss}
@@ -296,6 +305,45 @@ export function ShowdownBoard({
           })}
         </tbody>
       </table>
+      {hasPlayedCards && (
+        <p className="border-t border-surface-border pt-2 text-xs text-text-secondary" data-testid="showdown-miss-rule">
+          Smaller miss is better: closest wins each card, and lower total miss breaks ties.
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** Build unsmoothed per-seat win-chance series starting before card 1 through every played card. */
+export function buildShowdownChanceSeries(history: number[][], seats: Seat[]): ChartSeries[] {
+  if (history.length <= 1 || seats.length === 0) return [];
+  const ordered = standingsByCards(seats);
+  return ordered.map((row) => {
+    const seat = seats[row.seat];
+    return {
+      name: seat.name,
+      values: history.map((snap) => snap[row.seat] ?? 0),
+      color: seat.isLuck ? SHOWDOWN_HOUSE_LINE : SHOWDOWN_LINES[row.seat % SHOWDOWN_LINES.length],
+      dashed: seat.isLuck,
+    };
+  });
+}
+
+export function ShowdownChanceChart({ series }: { series: ChartSeries[] }) {
+  if (series.length === 0) return null;
+  const len = series[0].values.length;
+  return (
+    <div data-testid="showdown-end-chart">
+      <LineChart
+        title="Chance of winning, card by card"
+        note="Our estimate before card 1 and after each card."
+        series={series}
+        yMax={100}
+        yLabel={(v) => `${Math.round(v)}%`}
+        roundAt={0}
+        xTicks={len >= 11 ? [0, 5, len - 1] : undefined}
+        xLabel={(i) => (i === 0 ? "start" : `card ${i}`)}
+      />
     </div>
   );
 }
@@ -331,6 +379,19 @@ export function ShowdownSharedResult({
   const luckTookMostCards = luckStanding !== null && luckStanding.cardsWon === topCardsWon;
   const bestHumans = bestHumanByCards(seats);
   const waitingForFriend = round.seats.length < 2;
+  const viewerSeatIdx =
+    typeof round.viewer_seat === "number" && round.viewer_seat > 0
+      ? round.seats.findIndex((s) => s.seat_number === round.viewer_seat)
+      : -1;
+  const viewerDidPlay = viewerSeatIdx >= 0 || seatToken.trim().length > 0;
+  const playerRowForLuck =
+    viewerSeatIdx >= 0
+      ? finalRows.find((r) => r.seat === viewerSeatIdx) ?? bestHumans[0] ?? null
+      : bestHumans[0] ?? null;
+  const finalLuckPose: PureLuckPose =
+    viewerDidPlay && luckStanding && playerRowForLuck
+      ? showdownLuckResultPose(playerRowForLuck, luckStanding)
+      : "idle";
 
   const shareUrl = useMemo(() => {
     const path = round.share_path || `/guess/showdown/r/${round.round_code}`;
@@ -342,20 +403,10 @@ export function ShowdownSharedResult({
     });
   }, [round.round_code, round.share_path]);
 
-  const chanceSeries = useMemo<ChartSeries[]>(() => {
-    const perCard = history.slice(1);
-    if (perCard.length === 0) return [];
-    const ordered = standingsByCards(seats);
-    return ordered.map((row) => {
-      const seat = seats[row.seat];
-      return {
-        name: seat.name,
-        values: perCard.map((snap) => snap[row.seat] ?? 0),
-        color: seat.isLuck ? SHOWDOWN_HOUSE_LINE : SHOWDOWN_LINES[row.seat % SHOWDOWN_LINES.length],
-        dashed: seat.isLuck,
-      };
-    });
-  }, [history, seats]);
+  const chanceSeries = useMemo<ChartSeries[]>(
+    () => buildShowdownChanceSeries(history, seats),
+    [history, seats],
+  );
 
   const handleSendToFriend = useCallback(async () => {
     const canNativeShare =
@@ -525,7 +576,7 @@ export function ShowdownSharedResult({
               {refreshing ? "Refreshing..." : "Refresh results"}
             </button>
             {refreshError && (
-              <p role="status" className="text-sm font-semibold text-accent-danger" data-testid="showdown-check-error">
+              <p role="status" className="text-sm font-semibold text-accent-danger break-words [overflow-wrap:anywhere]" data-testid="showdown-check-error">
                 {refreshError}
               </p>
             )}
@@ -575,26 +626,10 @@ export function ShowdownSharedResult({
         beforeSecond={null}
         said={null}
         cardsRemain={false}
+        pureLuckPose={finalLuckPose}
       />
 
-      {chanceSeries.length > 0 && (
-        <div data-testid="showdown-end-chart">
-          <LineChart
-            title="Chance of winning, card by card"
-            note="Our estimate after each card, from the cards played so far."
-            series={chanceSeries}
-            yMax={100}
-            yLabel={(v) => `${Math.round(v)}%`}
-            roundAt={0}
-            xTicks={
-              chanceSeries[0].values.length >= 10
-                ? [0, 4, chanceSeries[0].values.length - 1]
-                : undefined
-            }
-            xLabel={(i) => `card ${i + 1}`}
-          />
-        </div>
-      )}
+      <ShowdownChanceChart series={chanceSeries} />
 
       <div className={`${SHOWDOWN_PANEL} space-y-3`} data-testid="showdown-card-breakdown">
         <p className="text-sm font-black uppercase tracking-wide text-text-secondary">Card by card</p>

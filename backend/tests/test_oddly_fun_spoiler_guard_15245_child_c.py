@@ -40,7 +40,7 @@ def _side_tmpl(cid: str, mid: int, prompt: str, outcome_name: str = "Yes", *, to
         "extras": ["🎶", "✨"],
         "prompt": prompt,
         "short": prompt[:40],
-        "context": "Invented test context line one. Second sentence stays neutral.",
+        "context": "Invented test context line one. Follow-up sentence stays neutral.",
         "source": {"market_id": mid, "outcome_name": outcome_name},
     }
 
@@ -54,7 +54,7 @@ def _four_tmpl(cid: str, mid: int, prompt: str, outcome_name: str, slot: int, *,
         "extras": ["🏆", "🌟"],
         "prompt": prompt,
         "short": prompt[:40],
-        "context": "Invented test context line one. Second sentence stays neutral.",
+        "context": "Invented test context line one. Follow-up sentence stays neutral.",
         "source": {"market_id": mid, "outcome_name": outcome_name},
         "answer_slot": slot,
     }
@@ -71,7 +71,7 @@ def _leader_tmpl(cid: str, mid: int, prompt: str, outcome_names: list[str], *, t
         "market_id": mid,
         "prompt": prompt,
         "short": prompt[:40],
-        "context": "Invented test context line one. Second sentence stays neutral.",
+        "context": "Invented test context line one. Follow-up sentence stays neutral.",
         "options": [
             {"outcome_name": nm, "label": nm, "short": nm.split()[-1], "emoji": emojis[i % len(emojis)]}
             for i, nm in enumerate(outcome_names)
@@ -88,7 +88,7 @@ def _chance_tmpl(cid: str, mid: int, prompt: str, outcome_name: str, *, topic: s
         "extras": ["🎬", "🌠"],
         "prompt": prompt,
         "short": prompt[:40],
-        "context": "Invented test context line one. Second sentence stays neutral.",
+        "context": "Invented test context line one. Follow-up sentence stays neutral.",
         "roastHigh": "{n} said {g}%. Bold call.",
         "roastLow": "{n} said {g}%. Careful guess.",
         "source": {"market_id": mid, "outcome_name": outcome_name},

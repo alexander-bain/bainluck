@@ -165,6 +165,7 @@ logger = logging.getLogger(__name__)
 #: of what is stored ever changes, bump it rather than teaching the reader to
 #: understand two shapes.
 CACHE_PREFIX = "bainluck:season_markets:v1:"
+SERIES_CACHE_PREFIX = "bainluck:series_markets:v1:"
 
 #: How long a NON-EMPTY discovery stays fresh. See the module docstring.
 TTL_FOUND = 300
@@ -173,6 +174,10 @@ TTL_FOUND = 300
 #: `TTL_FOUND`, so a sport whose markets have just been ingested recovers in a
 #: minute rather than five.
 TTL_EMPTY = 60
+
+#: Shared TTL for sport-level series presence (`_sport_has_open_series_markets`).
+TTL_SERIES_FOUND = 300
+TTL_SERIES_EMPTY = 180
 
 #: In-process L1 shield against Redis LRU evictions (`evicted-keys` on Heroku
 #: Redis) while staying strictly inside `TTL_FOUND`/`TTL_EMPTY` (and inside
@@ -269,6 +274,65 @@ def cache_key(sport_key: str, event_is_finished: bool) -> str:
     """
     shape = "final" if event_is_finished else "live"
     return f"{CACHE_PREFIX}{sport_key}:{shape}"
+
+
+def series_cache_key(
+    sport_key: str,
+    event_is_finished: bool,
+    compatible_sport_ids: tuple[int, ...] = (),
+) -> str:
+    """The Redis key for one `(sport, finishedness, compatible_ids)` series check."""
+    shape = "final" if event_is_finished else "live"
+    compat = ",".join(str(sid) for sid in sorted(compatible_sport_ids))
+    return f"{SERIES_CACHE_PREFIX}{sport_key}:{shape}:{compat}"
+
+
+def read_series(
+    sport_key: str,
+    event_is_finished: bool,
+    compatible_sport_ids: tuple[int, ...] = (),
+    rc=None,
+) -> bool | None:
+    """Read cached series-market presence (`True`/`False`), or `None` on miss."""
+    client = rc if rc is not None else _client()
+    if client is None:
+        return None
+    key = series_cache_key(sport_key, event_is_finished, compatible_sport_ids)
+    try:
+        raw = client.get(key)
+    except Exception:
+        logger.warning(
+            "series-market discovery: read failed for %s — reader will probe",
+            sport_key,
+        )
+        return None
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8", errors="ignore")
+    if raw == "1":
+        return True
+    if raw == "0":
+        return False
+    return None
+
+
+def write_series(
+    sport_key: str,
+    event_is_finished: bool,
+    has_series: bool,
+    compatible_sport_ids: tuple[int, ...] = (),
+    rc=None,
+) -> bool:
+    """Persist series-market presence in Redis (`TTL_SERIES_FOUND`/`TTL_SERIES_EMPTY`)."""
+    client = rc if rc is not None else _client()
+    if client is not None:
+        key = series_cache_key(sport_key, event_is_finished, compatible_sport_ids)
+        ttl = TTL_SERIES_FOUND if has_series else TTL_SERIES_EMPTY
+        try:
+            client.setex(key, ttl, "1" if has_series else "0")
+            return True
+        except Exception:
+            logger.warning("series-market discovery: write failed for %s", sport_key)
+    return False
 
 
 def _client():
@@ -428,34 +492,21 @@ def build_task_name(sport_key: str, event_is_finished: bool) -> str:
     return f"season_markets:{shape}:{sport_key}"
 
 
-async def claim_or_await(
-    sport_key: str,
-    event_is_finished: bool,
-    rc=None,
+async def _claim_or_await_slot(
+    task: str,
+    read_fn,
     *,
+    label: str,
+    sport_key: str,
+    rc=None,
     max_wait_seconds: float | None = None,
     sleep=asyncio.sleep,
     clock=time.monotonic,
 ):
-    """After a MISS: take the slot's build lease, or wait for whoever holds it.
-
-    Returns `(market_ids, lease)`:
-
-    * `(ids, None)`  — a peer published while we waited. Use `ids` (possibly
-      `[]`, a real answer — gotcha #53) and do not run the query.
-    * `(None, lease)` — we hold the lease. Run the query, publish, then pass
-      the lease to `release_build` in a `finally`.
-    * `(None, None)` — fail open: no Redis, a lease error, or the wait bound
-      ran out. Run the query exactly as before this lease existed.
-
-    Call it ONLY on a genuine miss. A slot that was read and then rejected
-    (the competition-scope re-check in the route) must not come here: the
-    re-read below would hand back the rejected ids.
-    """
+    """Shared single-flight lease claim / waiter loop for discovery slots."""
     client = rc if rc is not None else await asyncio.to_thread(_client)
     if client is None:
         return None, None
-    task = build_task_name(sport_key, event_is_finished)
     wait_bound = (
         BUILD_LEASE_TTL_SECONDS
         if max_wait_seconds is None
@@ -468,25 +519,21 @@ async def claim_or_await(
         )
         if lease.acquired:
             if lease.token is None:
-                # `redis_unavailable`: acquire failed open, there is no lease.
                 return None, None
-            # A peer can publish and release between our miss and our claim.
-            # One GET here saves a whole scan.
-            market_ids = await asyncio.to_thread(read, sport_key, event_is_finished, rc=client)
-            if market_ids is not None:
+            cached = await asyncio.to_thread(read_fn, client)
+            if cached is not None:
                 await asyncio.to_thread(_single_flight.release, lease, rc=client)
-                return market_ids, None
+                return cached, None
             return None, lease
-        # A peer is building. Wait for its answer while its lease stands.
         while True:
             poll_started = clock()
-            market_ids = await asyncio.to_thread(read, sport_key, event_is_finished, rc=client)
-            if market_ids is not None:
-                return market_ids, None
+            cached = await asyncio.to_thread(read_fn, client)
+            if cached is not None:
+                return cached, None
             if clock() >= deadline:
                 logger.warning(
-                    "season-market discovery: waited %.1fs for a peer's %s build "
-                    "and got nothing — running it here",
+                    "%s: waited %.1fs for a peer's %s build and got nothing — running it here",
+                    label,
                     wait_bound,
                     sport_key,
                 )
@@ -497,20 +544,66 @@ async def claim_or_await(
                 return None, None
             poll_seconds = clock() - poll_started
             if poll_seconds > POLL_REDIS_BUDGET_SECONDS:
-                # Slow without erroring: polling on would stall every request
-                # on this worker. Stop using Redis and run the query here.
                 logger.warning(
-                    "season-market discovery: one poll for %s took %.3fs "
-                    "(budget %ss) — Redis is slow, running the build here",
+                    "%s: one poll for %s took %.3fs (budget %ss) — Redis is slow, running the build here",
+                    label,
                     sport_key,
                     poll_seconds,
                     POLL_REDIS_BUDGET_SECONDS,
                 )
                 return None, None
             if not held:
-                # The holder ended without publishing. Try to take over.
                 break
             await sleep(PEER_POLL_SECONDS)
+
+
+async def claim_or_await(
+    sport_key: str,
+    event_is_finished: bool,
+    rc=None,
+    *,
+    max_wait_seconds: float | None = None,
+    sleep=asyncio.sleep,
+    clock=time.monotonic,
+):
+    """After a MISS: take the slot's build lease, or wait for whoever holds it."""
+    return await _claim_or_await_slot(
+        build_task_name(sport_key, event_is_finished),
+        lambda c: read(sport_key, event_is_finished, rc=c),
+        label="season-market discovery",
+        sport_key=sport_key,
+        rc=rc,
+        max_wait_seconds=max_wait_seconds,
+        sleep=sleep,
+        clock=clock,
+    )
+
+
+async def claim_or_await_series(
+    sport_key: str,
+    event_is_finished: bool,
+    compatible_sport_ids: tuple[int, ...] = (),
+    rc=None,
+    *,
+    max_wait_seconds: float | None = None,
+    sleep=asyncio.sleep,
+    clock=time.monotonic,
+):
+    """After a series-presence MISS: claim lease or await peer result."""
+    compat_tuple = tuple(sorted(compatible_sport_ids))
+    shape = "final" if event_is_finished else "live"
+    compat_tag = ",".join(str(sid) for sid in compat_tuple)
+    task = f"series_markets:{shape}:{sport_key}:{compat_tag}"
+    return await _claim_or_await_slot(
+        task,
+        lambda c: read_series(sport_key, event_is_finished, compat_tuple, rc=c),
+        label="series-market discovery",
+        sport_key=sport_key,
+        rc=rc,
+        max_wait_seconds=max_wait_seconds,
+        sleep=sleep,
+        clock=clock,
+    )
 
 
 def release_build(lease, rc=None) -> bool:

@@ -5,6 +5,7 @@ import EvalsSection from "@/components/evals/EvalsSection";
 import ExamSection from "@/components/evals/ExamSection";
 import ForwardRecordSection from "@/components/evals/ForwardRecordSection";
 import GapList from "@/components/evals/GapList";
+import LadderSection from "@/components/evals/LadderSection";
 import NeedsListSection from "@/components/evals/NeedsListSection";
 import ReadingGuide from "@/components/evals/ReadingGuide";
 import RelationReportCard from "@/components/evals/RelationReportCard";
@@ -17,6 +18,9 @@ import TopScreen from "@/components/evals/TopScreen";
 import { BreakagesPicture, Chapter, ChecksPicture, ExamPicture, KindsPicture, OddsExample, ReviewerPicture } from "@/components/evals/Topics";
 import Watchers from "@/components/evals/Watchers";
 import { useForwardRecord } from "@/components/evals/useForwardRecord";
+import { useEvalsGroupings } from "@/components/evals/useEvalsGroupings";
+import { useEvalsLadderGrades } from "@/components/evals/useEvalsLadderGrades";
+import { useEvalsSearch } from "@/components/evals/useEvalsSearch";
 import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
 import {
   CONFUSION_COPY,
@@ -109,12 +113,20 @@ export default function EvalsPage() {
   useScrollDepth({ pageType: "evals" });
   useEngagementTime({ pageType: "evals" });
   const forward = useForwardRecord();
+  const ladderGradesState = useEvalsLadderGrades();
+  const searchEvalState = useEvalsSearch();
+  const groupingsState = useEvalsGroupings();
 
   return (
     <div className="max-w-6xl mx-auto space-y-8 pb-12" data-testid="evals-page">
       <TopScreen forward={forward} study={REVIEWER_STUDY} results={REVIEWER_RESULTS} watchers={WATCHERS} board={SCOREBOARD} />
 
-      <NeedsListSection exam={EXAM} siblingExam={SIBLING_EXAM} board={SCOREBOARD} />
+      <NeedsListSection exam={EXAM} siblingExam={SIBLING_EXAM} board={SCOREBOARD} groupingsState={groupingsState} />
+
+      <LadderSection
+        ladderGradesState={ladderGradesState}
+        searchEvalState={searchEvalState}
+      />
 
       {/* The story, one chapter per step of the stack, in plain words with at
           most a picture each (Alex, Nov 6, 2:04 PM). Every record behind the

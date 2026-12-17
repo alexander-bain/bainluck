@@ -2,9 +2,11 @@
  * Pure state/helper module for the #11996 (506: A) phone-first unified labeling page.
  */
 
+import { isPlaceholderCardText } from "@/lib/text/noWordsRule";
 import { normalizeGraderName } from "@/lib/ranking/gradeSession";
 
 export type QuestionKind =
+  | "assigned_card"
   | "claim_truth"
   | "compare_pair"
   | "keep_fix_drop"
@@ -23,7 +25,7 @@ export interface ReaderCardRow {
   display_value?: string | null;
 }
 
-export type ReaderCardLayout = "binary" | "rows" | "bare";
+export type ReaderCardLayout = "binary" | "rows" | "bars" | "bare";
 
 export interface ClaimTruthCardData {
   market_id: number;
@@ -39,6 +41,7 @@ export interface ClaimTruthCardData {
 
 export interface ComparePairSide {
   label: string;
+  source?: string;
   category?: string;
   eyebrow_date?: string;
   title: string;
@@ -51,6 +54,7 @@ export interface ComparePairSide {
 }
 
 export interface ComparePairCardData {
+  layout?: "fun_pair";
   context_line?: string;
   card_a: ComparePairSide;
   card_b: ComparePairSide;
@@ -78,7 +82,27 @@ export interface UnifiedLabelItem {
   kind: QuestionKind;
   prompt: string;
   choices?: LabelChoiceSpec[];
+  prior_answer?: string | null;
+  saved_answer?: string | null;
+  owner_answer?: string | null;
   card: ClaimTruthCardData | ComparePairCardData | KeepFixDropCardData;
+}
+
+/** Match the server's visible-text check even when a cached card predates it. */
+export function hasLabelText(value: unknown): value is string {
+  return typeof value === "string" && !isPlaceholderCardText(value);
+}
+
+export function hasCardWords(item: UnifiedLabelItem | UnifiedLabelExample): boolean {
+  const { card } = item;
+  if (!card) return false;
+  if (item.kind === "compare_pair") {
+    return "card_a" in card && [card.card_a, card.card_b].every(
+      (side) => hasLabelText(side?.title) || hasLabelText(side?.headline),
+    );
+  }
+  return "title" in card && (hasLabelText(card.title) ||
+    ("headline" in card && hasLabelText(card.headline)));
 }
 
 export interface UnifiedLabelExample {
@@ -92,13 +116,29 @@ export interface UnifiedLabelExample {
   explanation: string;
 }
 
+export interface InboxSlot {
+  title?: string;
+  finished?: boolean;
+  id: string;
+  place: number;
+  start_here: boolean;
+  record_only: boolean;
+}
+
 export interface UnifiedBatchSummaryOption {
+  place?: number;
+  start_here?: boolean;
+  record_only?: boolean;
+  answered_count?: number;
+  skipped_count?: number;
+  check_score?: CheckScoreSummary;
   batch_id: string;
   surface: string;
   question_kind: QuestionKind;
   title: string;
   short_label: string;
   intro: string;
+  used_for?: string | null;
   example_count: number;
   total_items: number;
   completed_count: number;
@@ -110,6 +150,40 @@ export interface CheckScoreSummary {
   accuracy_pct: number | null;
 }
 
+function validChecks(score: CheckScoreSummary, answers: number) {
+  const { checks_correct: right, checks_total: checked } = score;
+  return Number.isSafeInteger(right) && Number.isSafeInteger(checked) &&
+    right >= 0 && right <= checked && checked <= answers;
+}
+
+// Ordinary sets have no skip breakdown. Show their own check score, without
+// counting preference votes or mixing these checks into assigned reviews.
+export function inboxBreakdown(row: UnifiedBatchSummaryOption): string | null {
+  const { completed_count: completed, total_items: total, check_score: score } = row;
+  if (!Number.isSafeInteger(completed) || !Number.isSafeInteger(total) || completed <= 0) return null;
+  if (row.batch_id.startsWith("label-cu-")) return assignedBreakdown(row, completed, total);
+  if (!score || completed !== total || !validChecks(score, completed) || !score.checks_total) return null;
+  return `${score.checks_correct} of ${score.checks_total} checks right`;
+}
+
+// One completion can be an answer or a skip. Only answered facts have a score.
+export function assignedBreakdown(
+  row: Pick<UnifiedBatchSummaryOption, "answered_count" | "skipped_count" | "check_score">,
+  completed: number,
+  total: number,
+): string | null {
+  const { answered_count: answers, skipped_count: skips, check_score: score } = row;
+  if (answers == null || skips == null || !Number.isSafeInteger(answers) || !Number.isSafeInteger(skips) ||
+      answers < 0 || skips < 0 || answers + skips !== completed || completed > total) return null;
+  const parts = [`${answers} answered`, `${skips} skipped`];
+  if (score != null) {
+    const { checks_correct: right, checks_total: checked } = score;
+    if (!validChecks(score, answers) || completed !== total) return null;
+    if (checked > 0) parts.push(`${right} of ${checked} checks right`);
+  }
+  return parts.join(" · ");
+}
+
 export interface AnswerCheckFeedback {
   is_check: boolean;
   check_kind?: "planted" | "known_clean" | null;
@@ -119,6 +193,7 @@ export interface AnswerCheckFeedback {
 }
 
 export interface UnifiedLabelAnswerResponse {
+  earning_detail?: import("@/components/admin/LabelEarnings").EarningDetail | null;
   status: string;
   batch_id: string;
   surface: string;
@@ -132,7 +207,16 @@ export interface UnifiedLabelAnswerResponse {
   daily_streak?: number;
 }
 
+export interface FlaggedChange {
+  title: string;
+  day: string;
+  action: "fix" | "drop";
+  change: "changed" | "removed";
+}
+
 export interface UnifiedBatchListResponse {
+  inbox_order?: InboxSlot[];
+  flagged_changes?: FlaggedChange[];
   grader: string | null;
   daily_status_message?: string | null;
   daily_streak?: number;
@@ -142,12 +226,14 @@ export interface UnifiedBatchListResponse {
 }
 
 export interface UnifiedBatchDetailResponse {
+  flagged_changes?: FlaggedChange[];
   batch_id: string;
   surface: string;
   question_kind: QuestionKind;
   title: string;
   short_label: string;
   intro: string;
+  used_for?: string | null;
   instructions: string[];
   choices: LabelChoiceSpec[];
   examples: UnifiedLabelExample[];
@@ -191,10 +277,14 @@ export interface LabelerSummaryRow extends CheckPerformance {
 }
 
 export interface UnifiedLabelSummaryResponse {
+  answered_count?: number;
+  skipped_count?: number;
+  flagged_changes?: FlaggedChange[];
   batch_id: string;
   surface: string;
   question_kind: QuestionKind;
   title: string;
+  used_for?: string | null;
   total_items: number;
   grader: string | null;
   grader_expert: boolean;
@@ -207,6 +297,7 @@ export interface UnifiedLabelSummaryResponse {
   check_performance: CheckPerformance;
   check_score?: CheckScoreSummary;
   daily_streak?: number;
+  flagged_resolved_message?: string | null;
   helper_rows_kept_apart: boolean;
   labelers?: LabelerSummaryRow[];
   expert_labeler_count: number;
@@ -305,13 +396,19 @@ export interface OwnerLabelResultsResponse {
 
 export const GRADER_NAME_STORAGE_KEY = "bainluck_unified_label_grader";
 export const EXAMPLES_DONE_STORAGE_KEY = "bainluck_unified_label_examples_done";
+export const GUIDE_SEEN_STORAGE_KEY = "bainluck_unified_label_guide_seen";
+
+export function guideSeenStorageKey(batchId: string, graderName: string): string {
+  const norm = normalizeLabelerName(graderName).toLowerCase() || "default";
+  return `${batchId}::${norm}`;
+}
 
 export function normalizeLabelerName(raw: string): string {
   return normalizeGraderName(raw);
 }
 
-export function batchesPath(): string {
-  return "/api/admin/ranking/label/batches";
+export function batchesPath(withInbox = false): string {
+  return "/api/admin/ranking/label/batches" + (withInbox ? "?cu_inbox=1" : "");
 }
 
 export function batchDetailPath(batchId: string, includeCompleted = false): string {
@@ -380,9 +477,11 @@ export function formatPlainCheckResultLines(checks: CheckPerformance): string[] 
   const lines: string[] = [];
   if (checks.planted_seen > 0) {
     lines.push(
-      `You caught ${checks.planted_caught} of the ${checks.planted_seen} planted ${
-        checks.planted_seen === 1 ? "mistake" : "mistakes"
-      }.`,
+      checks.planted_seen === 1 && checks.planted_caught === 1
+        ? "You caught the 1 planted mistake."
+        : `You caught ${checks.planted_caught} of the ${checks.planted_seen} planted ${
+            checks.planted_seen === 1 ? "mistake" : "mistakes"
+          }.`,
     );
   }
   if (checks.false_alarms > 0) {
@@ -416,12 +515,37 @@ export function markExamplesCompleted(batchId: string): void {
   }
 }
 
+export function readSeenGuideMap(): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem(GUIDE_SEEN_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return typeof parsed === "object" && parsed !== null ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function markGuideSeen(batchId: string, graderName: string): void {
+  try {
+    const current = readSeenGuideMap();
+    current[guideSeenStorageKey(batchId, graderName)] = true;
+    localStorage.setItem(GUIDE_SEEN_STORAGE_KEY, JSON.stringify(current));
+  } catch {
+    // localStorage unavailable
+  }
+}
+
 export function formatAnswerLabel(raw: string): string {
   switch (raw.toLowerCase()) {
+    case "great":
+      return "Great";
     case "keep":
       return "Keep";
     case "fix":
       return "Fix";
+    case "dull":
+      return "Dull";
     case "drop":
       return "Drop";
     case "shareable":
@@ -461,8 +585,11 @@ export function answerBadgeClass(raw: string): string {
   if (norm === "fix" || norm === "cant_tell" || norm === "interesting" || norm === "fine") {
     return "border-accent-warning/40 bg-accent-warning/10 text-accent-warning";
   }
-  if (norm === "keep" || norm === "true" || norm === "shareable" || norm === "amazing") {
+  if (norm === "great" || norm === "keep" || norm === "true" || norm === "shareable" || norm === "amazing") {
     return "border-accent-success/40 bg-accent-success/10 text-accent-success";
+  }
+  if (norm === "dull") {
+    return "border-surface-border bg-surface-elevated text-text-secondary-strong";
   }
   return "border-surface-border bg-surface-elevated text-text-primary";
 }

@@ -1726,6 +1726,7 @@ def refresh_shown_futures_prices(self):
             polymarket_budget=0,
             **_shown_refresh_windows(),
             threshold_label_per_run=0,
+            game_market_limit=0,
         ),
     )
 
@@ -6646,7 +6647,7 @@ def discover_fun_scout_watchdog(self):
     time_limit=360,
     name="app.tasks.propose_uncovered_containers",
 )
-def propose_uncovered_containers(self, max_proposals: int = 5):
+def propose_uncovered_containers(self, max_proposals: int = 22):
     """Build nightly preview-only Kit container pages in Redis (#12221, Decision 386: A)."""
     from app.tasks.container_proposer import (
         propose_uncovered_containers as _run_propose_uncovered_containers,
@@ -8761,6 +8762,13 @@ def guess_daily_maintenance(self):
     """Sweep >30d /guess editions & group entries and pre-freeze today's PT pack (#12619, 443: A)."""
     from app.tasks.guess_daily import run_guess_daily_maintenance
     return _tracked_run("guess_daily_maintenance", run_guess_daily_maintenance())
+
+
+@celery_app.task(bind=True, soft_time_limit=120, time_limit=180, name="app.tasks.precheck_tomorrow_guess_daily")
+def precheck_tomorrow_guess_daily(self):
+    """Verify tomorrow's PT /guess set against live markets the night before and alert on any short step."""
+    from app.tasks.guess_daily import run_precheck_tomorrow_guess_daily
+    return _tracked_run("precheck_tomorrow_guess_daily", run_precheck_tomorrow_guess_daily())
 
 
 @celery_app.task(bind=True, soft_time_limit=3600, time_limit=3660, name="app.tasks.write_guess_daily_cards")
@@ -11659,6 +11667,12 @@ celery_app.conf.beat_schedule = {
         "task": "app.tasks.write_guess_daily_cards",
         "schedule": crontab(minute=7, hour=3),
         "options": {"queue": "heavy"},
+    },
+    # #15141 (c7737226608 item 3): night-before live-market build check for tomorrow's PT /guess pack (7:25 PM & 9:25 PM PT).
+    "precheck-tomorrow-guess-daily": {
+        "task": "app.tasks.precheck_tomorrow_guess_daily",
+        "schedule": crontab(minute=25, hour="3,5"),
+        "options": {"queue": "background"},
     },
     # #14564 / 606: A — compute tomorrow's return forecast weights at 03:15 UTC and grade prior forecast at 15:15 UTC.
     "compute-guess-return-forecast": {

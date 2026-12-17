@@ -8,6 +8,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import GradeUsedForNotice from "@/components/ranking/GradeUsedForNotice";
 import Link from "next/link";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
@@ -29,6 +30,11 @@ import {
   type BlindFormsPublicDeck,
   type PileBucket,
 } from "@/lib/ranking/blindDeckGrade363a";
+import {
+  matchesGradingReviewerRow,
+  resolveGradingPostReviewer,
+  scopedDraftStorageKey,
+} from "@/lib/ranking/reviewerIdentity";
 
 const FORMS_DECK = formsDeckRaw as BlindFormsPublicDeck;
 const LEGACY_DRAFT_STORAGE_KEY = "bainluck_363a_forms_pile_draft_v1";
@@ -37,6 +43,7 @@ const RESET_AFTER_STORAGE_KEY = `bainluck_363a_forms_reset_after_v3_${FORMS_DECK
 
 interface SavedJudgmentRow {
   surface?: string;
+  reviewer?: string | null;
   label?: string;
   label_metadata?: {
     ui_version?: number;
@@ -114,7 +121,14 @@ function WorkedExampleBox() {
 }
 
 function FormsPileSortSession() {
-  const { secret, clearSecret } = useAdminAuth();
+  const { secret, mode, email, accessLevel, clearSecret } = useAdminAuth();
+  const reviewerCtx = useMemo(
+    () => ({ mode, accessLevel, email }),
+    [mode, accessLevel, email],
+  );
+  const draftStorageKey = scopedDraftStorageKey(DRAFT_STORAGE_KEY, reviewerCtx);
+  const resetAfterStorageKey = scopedDraftStorageKey(RESET_AFTER_STORAGE_KEY, reviewerCtx);
+  const postReviewer = resolveGradingPostReviewer(reviewerCtx);
   const orderedForms = useMemo(
     () => shuffleBlindForms(FORMS_DECK.forms, FORMS_DECK.seed),
     [],
@@ -143,21 +157,25 @@ function FormsPileSortSession() {
     try {
       // Clear any pre-fix draft state from Alex's earlier broken session.
       localStorage.removeItem(LEGACY_DRAFT_STORAGE_KEY);
-      const storedReset = localStorage.getItem(RESET_AFTER_STORAGE_KEY);
-      if (storedReset) setResetAfterIso(storedReset);
+      if (resetAfterStorageKey) {
+        const storedReset = localStorage.getItem(resetAfterStorageKey);
+        if (storedReset) setResetAfterIso(storedReset);
+      }
 
-      const saved = localStorage.getItem(DRAFT_STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved) as { piles?: PileBucket[]; savedAt?: string };
-        if (Array.isArray(parsed.piles) && parsed.piles.length > 0) {
-          setPiles(parsed.piles);
-          if (parsed.savedAt) setSavedAt(parsed.savedAt);
+      if (draftStorageKey) {
+        const saved = localStorage.getItem(draftStorageKey);
+        if (saved) {
+          const parsed = JSON.parse(saved) as { piles?: PileBucket[]; savedAt?: string };
+          if (Array.isArray(parsed.piles) && parsed.piles.length > 0) {
+            setPiles(parsed.piles);
+            if (parsed.savedAt) setSavedAt(parsed.savedAt);
+          }
         }
       }
     } catch {
       // storage unavailable
     }
-  }, []);
+  }, [draftStorageKey, resetAfterStorageKey]);
 
   useEffect(() => {
     if (!secret) return;
@@ -165,18 +183,22 @@ function FormsPileSortSession() {
     (async () => {
       try {
         let activeResetAfter = resetAfterIso;
-        try {
-          activeResetAfter = localStorage.getItem(RESET_AFTER_STORAGE_KEY) || resetAfterIso;
-        } catch {
-          // ignore
+        if (resetAfterStorageKey) {
+          try {
+            activeResetAfter = localStorage.getItem(resetAfterStorageKey) || resetAfterIso;
+          } catch {
+            // ignore
+          }
         }
         const res = await adminFetchJSON<{ judgments?: SavedJudgmentRow[] }>(
           "/api/admin/ranking-judgments?surface=grade_forms_deck&limit=20",
           secret,
         );
         if (cancelled) return;
-        const latest = (res.judgments || []).find((j) =>
-          isPostFixFormsJudgmentRow(j, activeResetAfter, FORMS_DECK.deck_id),
+        const latest = (res.judgments || []).find(
+          (j) =>
+            matchesGradingReviewerRow(j.reviewer, reviewerCtx) &&
+            isPostFixFormsJudgmentRow(j, activeResetAfter, FORMS_DECK.deck_id),
         );
         if (latest?.label_metadata?.piles && latest.label_metadata.piles.length > 0) {
           setPiles(latest.label_metadata.piles);
@@ -189,7 +211,7 @@ function FormsPileSortSession() {
     return () => {
       cancelled = true;
     };
-  }, [secret, resetAfterIso]);
+  }, [secret, resetAfterIso, resetAfterStorageKey, reviewerCtx]);
 
   const cardToPile = useMemo(() => buildCardToPileMap(piles), [piles]);
   const unsortedCards = useMemo(
@@ -204,10 +226,12 @@ function FormsPileSortSession() {
   const allPlaced = sortedCount === orderedForms.length && orderedForms.length > 0;
 
   useEffect(() => {
-    try {
-      localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify({ piles, savedAt }));
-    } catch {
-      // ignore
+    if (draftStorageKey) {
+      try {
+        localStorage.setItem(draftStorageKey, JSON.stringify({ piles, savedAt }));
+      } catch {
+        // ignore
+      }
     }
     const cleanForHash = pruneEmptyPilesForSave(piles);
     const payload = JSON.stringify({
@@ -216,7 +240,7 @@ function FormsPileSortSession() {
       piles: cleanForHash.map((p) => ({ pile_id: p.pile_id, item_ids: p.item_ids })),
     });
     void computeSha256Hex(payload).then((hex) => setPilesSha256(hex));
-  }, [piles, savedAt]);
+  }, [piles, savedAt, draftStorageKey]);
 
   const selectNextUnsorted = useCallback(
     (nextPiles: PileBucket[]) => {
@@ -275,8 +299,8 @@ function FormsPileSortSession() {
     setResetAfterIso(freshTs);
     try {
       localStorage.removeItem(LEGACY_DRAFT_STORAGE_KEY);
-      localStorage.setItem(RESET_AFTER_STORAGE_KEY, freshTs);
-      localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify({ piles: initial, savedAt: null }));
+      if (resetAfterStorageKey) localStorage.setItem(resetAfterStorageKey, freshTs);
+      if (draftStorageKey) localStorage.setItem(draftStorageKey, JSON.stringify({ piles: initial, savedAt: null }));
     } catch {
       // ignore storage failure
     }
@@ -299,7 +323,7 @@ function FormsPileSortSession() {
           item_type: "forms_pile_sort",
           market_name: FORMS_DECK.deck_id,
           label: allPlaced ? "complete" : "draft",
-          reviewer: "alex",
+          ...(postReviewer ? { reviewer: postReviewer } : {}),
           notes: `${sortedCount}/${orderedForms.length} cards in ${finalPiles.length} piles`,
           label_metadata: {
             ui_version: 2,
@@ -482,6 +506,7 @@ function FormsPileSortSession() {
                 <p className="text-xs text-text-secondary">
                   Review your piles or use Save in the top bar of Your piles.
                 </p>
+                <GradeUsedForNotice surface="forms" className="mt-3 text-left" />
               </div>
             ) : (
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-1">

@@ -1,8 +1,10 @@
 "use client";
 
+import EvalsRefreshNotice from "@/components/evals/EvalsRefreshNotice";
 import Figure from "@/components/evals/Figure";
 import RepoRefLink from "@/components/evals/RepoRefLink";
 import TruthChip from "@/components/evals/TruthChip";
+import type { EvalsGroupingsState } from "@/components/evals/useEvalsGroupings";
 import { NEEDS_LIST_COPY as COPY, STORY_COPY } from "@/lib/evals/copy";
 import { libraryTruth, type Scoreboard } from "@/lib/evals/scoreboard";
 import {
@@ -12,7 +14,7 @@ import {
 import { CARD_QUALITY_14_NIGHTS } from "@/lib/evals/cardQuality";
 import { KALSHI_NBA_COVERAGE } from "@/lib/evals/sourceCoverage";
 import { SPEED_LOG_SAMPLE } from "@/lib/evals/speed";
-import { issueRef, pacificDayLabel } from "@/lib/evals/truth";
+import { issueRef, pacificDayLabel, type FigureTruth } from "@/lib/evals/truth";
 import { examTruth, PASSES, type TwinExam } from "@/lib/evals/twinExam";
 
 function UnmeasuredLine({ issues }: { issues: readonly number[] }) {
@@ -115,35 +117,132 @@ function MatchingStatus({
   );
 }
 
-function GroupingsStatus({ siblingExam }: { siblingExam: SiblingFamilyExam | null }) {
+const GROUPINGS_EVALS_SOURCE = {
+  label: "Live Keep/Kill grades of proposed groupings",
+  href: "https://api.bainluck.com/api/evals/groupings",
+} as const;
+
+function GroupingsStatus({
+  siblingExam,
+  groupingsState,
+}: {
+  siblingExam: SiblingFamilyExam | null;
+  groupingsState?: EvalsGroupingsState;
+}) {
   const gate = siblingExam?.gates.find((g) => g.id === "card_vs_single_member")?.observed ?? null;
-  if (!siblingExam || !gate) {
-    return <UnmeasuredLine issues={[14077]} />;
+  const hasExam = Boolean(siblingExam && gate);
+  const liveReady = groupingsState?.status === "ready";
+  if (!hasExam && !liveReady && groupingsState?.status !== "unavailable") {
+    return <UnmeasuredLine issues={[14077, 14353]} />;
   }
-  const truth = siblingFamilyExamTruth(siblingExam);
-  const measuredDay = pacificDayLabel(`${siblingExam.asOf}T12:00:00Z`) ?? siblingExam.asOf;
+  const examTruth = siblingExam ? siblingFamilyExamTruth(siblingExam) : null;
+  const measuredDay = siblingExam
+    ? pacificDayLabel(`${siblingExam.asOf}T12:00:00Z`) ?? siblingExam.asOf
+    : null;
+  const liveTruth: FigureTruth | null = liveReady
+    ? {
+        kind: groupingsState.refreshError ? "last_run" : "live",
+        asOf: groupingsState.data.as_of,
+        source: GROUPINGS_EVALS_SOURCE,
+      }
+    : null;
+  const liveDay = liveReady
+    ? pacificDayLabel(groupingsState.data.as_of) ?? groupingsState.data.as_of
+    : null;
+  const keepPct = liveReady ? Math.round(groupingsState.data.keep_rate * 100) : 0;
+
   return (
-    <div
-      data-truth-scope={truth.kind}
-      className="flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-text-secondary"
-    >
-      <span className="font-semibold text-text-primary">{COPY.todayLabel}</span>
-      <span>
-        {COPY.groupingsExamBefore}{" "}
-        <Figure truth={truth} value={String(gate.k)} className="font-semibold text-text-primary">
-          {String(gate.k)}
-        </Figure>{" "}
-        {COPY.matchingExamOf}{" "}
-        <Figure truth={truth} value={String(gate.n)} className="font-semibold text-text-primary">
-          {String(gate.n)}
-        </Figure>{" "}
-        {COPY.groupingsExamAfter}
-      </span>
-      <time dateTime={siblingExam.asOf} className="text-micro text-text-secondary">
-        {measuredDay}
-      </time>
-      <TruthChip truth={truth} />
-      <RepoRefLink repoRef={issueRef(14077)} />
+    <div className="space-y-1.5 text-caption text-text-secondary">
+      {hasExam && siblingExam && gate && examTruth && measuredDay && (
+        <div
+          data-truth-scope={examTruth.kind}
+          className="flex flex-wrap items-center gap-x-2 gap-y-1"
+        >
+          <span className="font-semibold text-text-primary">{COPY.todayLabel}</span>
+          <span>
+            {COPY.groupingsExamBefore}{" "}
+            <Figure truth={examTruth} value={String(gate.k)} className="font-semibold text-text-primary">
+              {String(gate.k)}
+            </Figure>{" "}
+            {COPY.matchingExamOf}{" "}
+            <Figure truth={examTruth} value={String(gate.n)} className="font-semibold text-text-primary">
+              {String(gate.n)}
+            </Figure>{" "}
+            {COPY.groupingsExamAfter}
+          </span>
+          <time dateTime={siblingExam.asOf} className="text-micro text-text-secondary">
+            {measuredDay}
+          </time>
+          <TruthChip truth={examTruth} />
+          <RepoRefLink repoRef={issueRef(14077)} />
+        </div>
+      )}
+      {liveReady && liveTruth && liveDay ? (
+        <div
+          data-truth-scope={liveTruth.kind}
+          className="flex flex-wrap items-center gap-x-2 gap-y-1"
+        >
+          <span className="font-semibold text-text-primary">Owner Keep/Kill:</span>
+          <span>
+            <Figure
+              truth={liveTruth}
+              value={String(groupingsState.data.keep)}
+              className="font-semibold text-text-primary"
+            >
+              {String(groupingsState.data.keep)}
+            </Figure>{" "}
+            kept of{" "}
+            <Figure
+              truth={liveTruth}
+              value={String(groupingsState.data.total)}
+              className="font-semibold text-text-primary"
+            >
+              {String(groupingsState.data.total)}
+            </Figure>{" "}
+            proposed groupings (
+            <Figure
+              truth={liveTruth}
+              value={`${keepPct}%`}
+              className="font-semibold text-text-primary"
+            >
+              {`${keepPct}%`}
+            </Figure>
+            )
+          </span>
+          <time dateTime={groupingsState.data.as_of} className="text-micro text-text-secondary">
+            {liveDay}
+          </time>
+          <TruthChip truth={liveTruth} />
+          <RepoRefLink repoRef={issueRef(14353)} />
+          {groupingsState.refreshError && groupingsState.onRetry && (
+            <div className="basis-full pt-1">
+              <EvalsRefreshNotice
+                message={groupingsState.refreshError}
+                onRetry={groupingsState.onRetry}
+                testId="evals-groupings-retry"
+              />
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="font-semibold text-text-primary">Owner Keep/Kill:</span>
+          <span>
+            {groupingsState?.status === "loading" ? "loading…" : "not available"}
+          </span>
+          {groupingsState?.status === "unavailable" && groupingsState.reason === "error" && groupingsState.onRetry && (
+            <button
+              type="button"
+              onClick={groupingsState.onRetry}
+              data-testid="evals-groupings-retry"
+              className="inline-flex min-h-[44px] items-center rounded-lg border border-surface-border bg-surface-elevated px-3 text-caption font-semibold text-text-primary hover:bg-surface-border transition-colors"
+            >
+              Try again
+            </button>
+          )}
+          <RepoRefLink repoRef={issueRef(14353)} />
+        </div>
+      )}
     </div>
   );
 }
@@ -248,7 +347,6 @@ function SpeedStatus() {
   const groups = [
     { label: COPY.speedDiscoverLabel, group: sample.discover },
     { label: COPY.speedSearchLabel, group: sample.search },
-    { label: COPY.speedSportsLabel, group: sample.sports },
     { label: COPY.speedRelatedMarketsLabel, group: sample.relatedMarkets },
   ] as const;
 
@@ -327,10 +425,12 @@ export default function NeedsListSection({
   exam,
   siblingExam,
   board,
+  groupingsState,
 }: {
   exam: TwinExam | null;
   siblingExam: SiblingFamilyExam | null;
   board: Scoreboard | null;
+  groupingsState?: EvalsGroupingsState;
 }) {
   const rows = [
     {
@@ -356,7 +456,7 @@ export default function NeedsListSection({
     {
       id: "grouping-creativity",
       ...COPY.items.groupings,
-      status: <GroupingsStatus siblingExam={siblingExam} />,
+      status: <GroupingsStatus siblingExam={siblingExam} groupingsState={groupingsState} />,
     },
     {
       id: "matching",

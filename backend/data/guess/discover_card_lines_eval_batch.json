@@ -1,0 +1,3141 @@
+{
+  "batch_id": "label-card-lines-pair-v1",
+  "items": [
+    {
+      "item_key": "cl2l-001",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Which country will take 1st place in the World Happiness Report 2027?",
+        "headline": "Resolution is set for April 1, 2027, based on the report's top-ranked country.",
+        "source": "",
+        "category": "Politics",
+        "date_line": "2027-04-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Finland",
+            "percent": 92,
+            "display_value": null
+          },
+          {
+            "label": "Denmark",
+            "percent": 3,
+            "display_value": null
+          },
+          {
+            "label": "Iceland",
+            "percent": 3,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Finland",
+          "Denmark",
+          "Iceland"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-002",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Will Blue Origin land on the moon before SpaceX?",
+        "headline": "Yes is up 3 points since Feb 18",
+        "source": "",
+        "category": "Tech",
+        "date_line": "2030-01-01",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 71,
+            "display_value": null
+          },
+          {
+            "label": "No",
+            "percent": 29,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-003",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Ship traffic through the Panama Canal week of December 14?",
+        "headline": "Resolves within a week",
+        "source": "",
+        "category": "Economics",
+        "date_line": "2026-12-21",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "180+",
+            "percent": 97,
+            "display_value": null
+          },
+          {
+            "label": "185+",
+            "percent": 95,
+            "display_value": null
+          },
+          {
+            "label": "190+",
+            "percent": 84,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "180+",
+          "185+",
+          "190+"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-004",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Which game will win Labor of Love at the Steam Awards?",
+        "headline": "This market settles by February 1, 2027.",
+        "source": "",
+        "category": "Entertainment",
+        "date_line": "2027-02-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Dota 2",
+            "percent": 34,
+            "display_value": null
+          },
+          {
+            "label": "Rust",
+            "percent": 13,
+            "display_value": null
+          },
+          {
+            "label": "Helldivers 2",
+            "percent": 13,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Dota 2",
+          "Rust",
+          "Helldivers 2"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-005",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "When will nuclear fusion be achieved?",
+        "headline": "Before 2030 has slipped 11 points since Feb 18, and the market resolves Jan 1, 2040.",
+        "source": "",
+        "category": "Geopolitics",
+        "date_line": "2040-01-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Before 2040",
+            "percent": 62,
+            "display_value": null
+          },
+          {
+            "label": "Before 2035",
+            "percent": 56,
+            "display_value": null
+          },
+          {
+            "label": "Before 2030",
+            "percent": 39,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Before 2040",
+          "Before 2035",
+          "Before 2030"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-006",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Which movie will be the highest grossing of 2026?",
+        "headline": "Resolves January 8, 2027, leaving under a month for the box office race to finish.",
+        "source": "",
+        "category": "Entertainment",
+        "date_line": "2027-01-08",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Spider-Man: Brand New Day",
+            "percent": 88,
+            "display_value": null
+          },
+          {
+            "label": "Avengers: Doomsday",
+            "percent": 12,
+            "display_value": null
+          },
+          {
+            "label": "The Devil Wears Prada 2",
+            "percent": 0,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Spider-Man: Brand New Day",
+          "Avengers: Doomsday",
+          "The Devil Wears Prada 2"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-007",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "What Rotten Tomatoes score will \"Avengers: Doomsday\" get?",
+        "headline": "The answer is due within a week, with the market settling on December 21.",
+        "source": "",
+        "category": "Entertainment",
+        "date_line": "2026-12-21",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "65+",
+            "percent": 31,
+            "display_value": null
+          },
+          {
+            "label": "70+",
+            "percent": 15,
+            "display_value": null
+          },
+          {
+            "label": "75+",
+            "percent": 8,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "65+",
+          "70+",
+          "75+"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-008",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Will the LA28 Olympics run as scheduled?",
+        "headline": "Yes has climbed 9 points since Jul 22, with the market set to settle July 26, 2028.",
+        "source": "",
+        "category": "Culture",
+        "date_line": "2028-07-26",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 90,
+            "display_value": null
+          },
+          {
+            "label": "No",
+            "percent": 10,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-009",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Which countries will Trump make new trade deals with before 2027?",
+        "headline": "Resolves within a month",
+        "source": "",
+        "category": "Economics",
+        "date_line": "2027-01-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Israel",
+            "percent": 5,
+            "display_value": null
+          },
+          {
+            "label": "Russia",
+            "percent": 4,
+            "display_value": null
+          },
+          {
+            "label": "Taiwan",
+            "percent": 3,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Israel",
+          "Russia",
+          "Taiwan"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-010",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Venezuela leader end of 2026?",
+        "headline": "Resolves within a month",
+        "source": "",
+        "category": "Politics",
+        "date_line": "2027-01-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Nicolás Maduro",
+            "percent": 84,
+            "display_value": null
+          },
+          {
+            "label": "Delcy Rodríguez",
+            "percent": 12,
+            "display_value": null
+          },
+          {
+            "label": "No Head of State",
+            "percent": 0,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Nicolás Maduro",
+          "Delcy Rodríguez",
+          "No Head of State"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-011",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Which movie has biggest opening weekend in 2026?",
+        "headline": null,
+        "source": "",
+        "category": "Entertainment",
+        "date_line": "2027-02-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Avengers: Doomsday",
+            "percent": 95,
+            "display_value": null
+          },
+          {
+            "label": "Spider-Man: Brand New Day",
+            "percent": 5,
+            "display_value": null
+          },
+          {
+            "label": "Dune: Messiah",
+            "percent": 0,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Avengers: Doomsday",
+          "Spider-Man: Brand New Day",
+          "Dune: Messiah"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-012",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Stagecoach 2027: Headliner(s)",
+        "headline": "Garth Brooks up 61 points since Aug 18",
+        "source": "",
+        "category": "Entertainment",
+        "date_line": "2027-12-31",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Garth Brooks",
+            "percent": 86,
+            "display_value": null
+          },
+          {
+            "label": "Luke Bryan",
+            "percent": 7,
+            "display_value": null
+          },
+          {
+            "label": "Stella Lefty",
+            "percent": 3,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Garth Brooks",
+          "Luke Bryan",
+          "Stella Lefty"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-013",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "How high will Meta (META) stock finish the week of December 14?",
+        "headline": "Resolves December 18 at the end of the trading week, so the answer lands within a week.",
+        "source": "",
+        "category": "Economics",
+        "date_line": "2026-12-18",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "$630",
+            "percent": 83,
+            "display_value": null
+          },
+          {
+            "label": "$640",
+            "percent": 74,
+            "display_value": null
+          },
+          {
+            "label": "$650",
+            "percent": 63,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "$630",
+          "$640",
+          "$650"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-014",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "How high will severe drought peak in Minas Gerais during the coffee growing season?",
+        "headline": "Each option is a range for the peak severe drought level; market resolves May 1, 2027.",
+        "source": "",
+        "category": "Weather",
+        "date_line": "2027-05-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Under 5%",
+            "percent": 48,
+            "display_value": null
+          },
+          {
+            "label": "60% or more",
+            "percent": 16,
+            "display_value": null
+          },
+          {
+            "label": "5% to 19.99%",
+            "percent": 13,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Under 5%",
+          "60% or more",
+          "5% to 19.99%"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-015",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Who will be the next General Secretary of the Chinese Communist Party?",
+        "headline": "This long-range market resolves on January 1, 2028.",
+        "source": "",
+        "category": "Geopolitics",
+        "date_line": "2028-01-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Xi Jinping",
+            "percent": 86,
+            "display_value": null
+          },
+          {
+            "label": "Li Qiang",
+            "percent": 12,
+            "display_value": null
+          },
+          {
+            "label": "Ding Xuexiang",
+            "percent": 1,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Xi Jinping",
+          "Li Qiang",
+          "Ding Xuexiang"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-016",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Who will win the 2027 FIFA Women's World Cup?",
+        "headline": "Resolves July 26, 2027, once the tournament has crowned its champion.",
+        "source": "",
+        "category": "Soccer",
+        "date_line": "2027-07-26",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Spain",
+            "percent": 23,
+            "display_value": null
+          },
+          {
+            "label": "United States",
+            "percent": 16,
+            "display_value": null
+          },
+          {
+            "label": "Brazil",
+            "percent": 8,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Spain",
+          "United States",
+          "Brazil"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-017",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Will SpaceX land anything successfully on Mars before 2030?",
+        "headline": "Yes is down 9 points since Feb 18",
+        "source": "",
+        "category": "Tech",
+        "date_line": "2030-01-01",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 21,
+            "display_value": null
+          },
+          {
+            "label": "No",
+            "percent": 79,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-018",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Will NU sell $250M in bonds for the Big Red Rebuild?",
+        "headline": "Yes is down 41 points since Aug 18",
+        "source": "",
+        "category": "Politics",
+        "date_line": "2028-01-01",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 28,
+            "display_value": null
+          },
+          {
+            "label": "No",
+            "percent": 72,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-019",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Which party will win the Kolkata Municipal Election?",
+        "headline": "This market wraps up by December 31, 2026, now less than a month away.",
+        "source": "",
+        "category": "Politics",
+        "date_line": "2026-12-31",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Bharatiya Janata Party (BJP)",
+            "percent": 88,
+            "display_value": null
+          },
+          {
+            "label": "All India Trinamool Congress (AITC)",
+            "percent": 4,
+            "display_value": null
+          },
+          {
+            "label": "Nationalist Congress Party (NCP)",
+            "percent": 3,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Bharatiya Janata Party (BJP)",
+          "All India Trinamool Congress (AITC)",
+          "Nationalist Congress Party (NCP)"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-020",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "How big will the \"Avengers: Doomsday\" opening weekend box office be?",
+        "headline": "The answer comes by December 20, less than a week away.",
+        "source": "",
+        "category": "Entertainment",
+        "date_line": "2026-12-20",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "400m+",
+            "percent": 81,
+            "display_value": null
+          },
+          {
+            "label": "360m-400m",
+            "percent": 15,
+            "display_value": null
+          },
+          {
+            "label": "340m-360m",
+            "percent": 2,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "400m+",
+          "360m-400m",
+          "340m-360m"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-021",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "MLB World Series Champion 2027",
+        "headline": null,
+        "source": "",
+        "category": "Baseball",
+        "date_line": "2027-11-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Los Angeles Dodgers",
+            "percent": 15,
+            "display_value": null
+          },
+          {
+            "label": "Milwaukee Brewers",
+            "percent": 12,
+            "display_value": null
+          },
+          {
+            "label": "Chicago White Sox",
+            "percent": 11,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Los Angeles Dodgers",
+          "Milwaukee Brewers",
+          "Chicago White Sox"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-022",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Which country will be the 2027 World Juniors hockey champion?",
+        "headline": "Settles once the tournament crowns a winner, with resolution due by January 20, 2027.",
+        "source": "",
+        "category": "Hockey",
+        "date_line": "2027-01-20",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Canada",
+            "percent": 44,
+            "display_value": null
+          },
+          {
+            "label": "United States",
+            "percent": 23,
+            "display_value": null
+          },
+          {
+            "label": "Czechia",
+            "percent": 10,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Canada",
+          "United States",
+          "Czechia"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-023",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Where will Canada's annual inflation land in 2026?",
+        "headline": "This market resolves on January 19, 2027.",
+        "source": "",
+        "category": "Economics",
+        "date_line": "2027-01-19",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "2.0–2.4%",
+            "percent": 57,
+            "display_value": null
+          },
+          {
+            "label": "2.5–2.9%",
+            "percent": 29,
+            "display_value": null
+          },
+          {
+            "label": "3.0-3.4%",
+            "percent": 7,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "2.0–2.4%",
+          "2.5–2.9%",
+          "3.0-3.4%"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-024",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Which country will be the next to send humans to the Moon?",
+        "headline": null,
+        "source": "",
+        "category": "Tech",
+        "date_line": "2031-01-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "United States",
+            "percent": 58,
+            "display_value": null
+          },
+          {
+            "label": "China",
+            "percent": 37,
+            "display_value": null
+          },
+          {
+            "label": "European Space Agency",
+            "percent": 3,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "United States",
+          "China",
+          "European Space Agency"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-025",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Will the Detroit Tigers reach the World Series in the 2027 MLB Playoffs?",
+        "headline": "Detroit's odds have slid 20 points since Nov 3, and the market resolves by Oct 22, 2027.",
+        "source": "",
+        "category": "Baseball",
+        "date_line": "2027-10-22",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 10,
+            "display_value": null
+          },
+          {
+            "label": "No",
+            "percent": 90,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-026",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Who will be crowned 2030 FIFA World Cup champion?",
+        "headline": "A long-range call with no runaway favorite, settling by January 15, 2031.",
+        "source": "",
+        "category": "Soccer",
+        "date_line": "2031-01-15",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Spain",
+            "percent": 17,
+            "display_value": null
+          },
+          {
+            "label": "France",
+            "percent": 14,
+            "display_value": null
+          },
+          {
+            "label": "England",
+            "percent": 9,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Spain",
+          "France",
+          "England"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-027",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Which country will win Eurovision 2027?",
+        "headline": "Still a wide-open field with no clear favorite, and the market settles by May 16, 2027.",
+        "source": "",
+        "category": "Entertainment",
+        "date_line": "2027-05-16",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Italy",
+            "percent": 12,
+            "display_value": null
+          },
+          {
+            "label": "Israel",
+            "percent": 10,
+            "display_value": null
+          },
+          {
+            "label": "Sweden",
+            "percent": 8,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Italy",
+          "Israel",
+          "Sweden"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-028",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Will Missouri manufacturing employment rise YoY?",
+        "headline": "Yes is up 57 points since Aug 18",
+        "source": "",
+        "category": "Economics",
+        "date_line": "2027-04-30",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 87,
+            "display_value": null
+          },
+          {
+            "label": "No",
+            "percent": 13,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-029",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Which team will win the NFL Super Bowl?",
+        "headline": "The 49ers have jumped 19 points since Feb 15.",
+        "source": "",
+        "category": "NFL",
+        "date_line": "Open",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "San Francisco 49ers",
+            "percent": 23,
+            "display_value": null
+          },
+          {
+            "label": "Buffalo Bills",
+            "percent": 14,
+            "display_value": null
+          },
+          {
+            "label": "Chicago Bears",
+            "percent": 10,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "San Francisco 49ers",
+          "Buffalo Bills",
+          "Chicago Bears"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-030",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Next Pirates of the Caribbean film: Will Johnny Depp be cast?",
+        "headline": "Yes is up 32 points since Feb 18",
+        "source": "",
+        "category": "Entertainment",
+        "date_line": "2035-01-01",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 81,
+            "display_value": null
+          },
+          {
+            "label": "No",
+            "percent": 19,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-031",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Starship launches humans to Mars before 2030?",
+        "headline": "Yes is down 5 points since Feb 18",
+        "source": "",
+        "category": "Tech",
+        "date_line": "2030-01-01",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 11,
+            "display_value": null
+          },
+          {
+            "label": "No",
+            "percent": 89,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-032",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "2028 U.S. presidential election",
+        "headline": null,
+        "source": "",
+        "category": "Politics",
+        "date_line": "Open",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Jon Ossoff",
+            "percent": 16,
+            "display_value": null
+          },
+          {
+            "label": "Marco Rubio",
+            "percent": 10,
+            "display_value": null
+          },
+          {
+            "label": "JD Vance",
+            "percent": 9,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Jon Ossoff",
+          "Marco Rubio",
+          "JD Vance"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-033",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "What month will GTA VI launch on PC?",
+        "headline": "Resolves April 1, 2027, so any PC launch after March falls into a single catch-all option.",
+        "source": "",
+        "category": "Entertainment",
+        "date_line": "2027-04-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "After March 2027",
+            "percent": 82,
+            "display_value": null
+          },
+          {
+            "label": "March 2027",
+            "percent": 9,
+            "display_value": null
+          },
+          {
+            "label": "January 2027",
+            "percent": 5,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "After March 2027",
+          "March 2027",
+          "January 2027"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-034",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Cuban regime falls?",
+        "headline": null,
+        "source": "",
+        "category": "Geopolitics",
+        "date_line": "2028-01-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "December 31, 2027",
+            "percent": 28,
+            "display_value": null
+          },
+          {
+            "label": "June 30, 2027",
+            "percent": 19,
+            "display_value": null
+          },
+          {
+            "label": "December 31, 2026",
+            "percent": 3,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "December 31, 2027",
+          "June 30, 2027",
+          "December 31, 2026"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-035",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Next Chancellor of Germany before 2030?",
+        "headline": null,
+        "source": "",
+        "category": "Politics",
+        "date_line": "2030-01-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Markus Söder",
+            "percent": 24,
+            "display_value": null
+          },
+          {
+            "label": "No Next Chancellor before 2030",
+            "percent": 20,
+            "display_value": null
+          },
+          {
+            "label": "Boris Pistorius",
+            "percent": 14,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Markus Söder",
+          "No Next Chancellor before 2030",
+          "Boris Pistorius"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-036",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Will a major meteor strike hit Earth before 2030?",
+        "headline": "Yes has slipped 4 points since Feb 18, with the market set to resolve on Jan 1, 2030.",
+        "source": "",
+        "category": "Tech",
+        "date_line": "2030-01-01",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 50,
+            "display_value": null
+          },
+          {
+            "label": "No",
+            "percent": 50,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-037",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Will Robert Downey Jr. be back as Iron Man for Marvel this year?",
+        "headline": "Yes has jumped 41 points since Feb 18, and the market settles on Jan 1, 2027.",
+        "source": "",
+        "category": "Entertainment",
+        "date_line": "2027-01-01",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 79,
+            "display_value": null
+          },
+          {
+            "label": "No",
+            "percent": 21,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-038",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Will Trump create a $5,000 dividend by March 31, 2027?",
+        "headline": "Yes has slipped 7 points since Sep 10, with the market settling April 1, 2027.",
+        "source": "",
+        "category": "Politics",
+        "date_line": "2027-04-01",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 4,
+            "display_value": null
+          },
+          {
+            "label": "No",
+            "percent": 96,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-039",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Who will win the next French presidential election?",
+        "headline": "This multi-candidate market is scheduled to resolve on April 19, 2027.",
+        "source": "",
+        "category": "Politics",
+        "date_line": "2027-04-19",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Marine Le Pen",
+            "percent": 44,
+            "display_value": null
+          },
+          {
+            "label": "David Lisnard",
+            "percent": 31,
+            "display_value": null
+          },
+          {
+            "label": "Jean-Luc Mélenchon",
+            "percent": 10,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Marine Le Pen",
+          "David Lisnard",
+          "Jean-Luc Mélenchon"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-040",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Next Governing Mayor of Berlin?",
+        "headline": "Stefan Evers down 33 points since Aug 18",
+        "source": "",
+        "category": "Politics",
+        "date_line": "2027-10-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Elif Eralp",
+            "percent": 94,
+            "display_value": null
+          },
+          {
+            "label": "Stefan Evers",
+            "percent": 6,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Elif Eralp",
+          "Stefan Evers"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-041",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Next General Secretary of the Chinese Communist Party?",
+        "headline": null,
+        "source": "",
+        "category": "Geopolitics",
+        "date_line": "2028-01-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Xi Jinping",
+            "percent": 86,
+            "display_value": null
+          },
+          {
+            "label": "Li Qiang",
+            "percent": 12,
+            "display_value": null
+          },
+          {
+            "label": "Ding Xuexiang",
+            "percent": 1,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Xi Jinping",
+          "Li Qiang",
+          "Ding Xuexiang"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-042",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Will Johnny Depp be cast in the next Pirates of the Caribbean film?",
+        "headline": "Yes has jumped 32 points since Feb 18, and the market runs until Jan 1, 2035.",
+        "source": "",
+        "category": "Entertainment",
+        "date_line": "2035-01-01",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 81,
+            "display_value": null
+          },
+          {
+            "label": "No",
+            "percent": 19,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-043",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Will NU sell $250M in bonds to fund the Big Red Rebuild?",
+        "headline": "Yes has dropped 41 points since Aug 18, and the market resolves Jan 1, 2028.",
+        "source": "",
+        "category": "Politics",
+        "date_line": "2028-01-01",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 28,
+            "display_value": null
+          },
+          {
+            "label": "No",
+            "percent": 72,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-044",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Will Detroit Tigers advance to the World Series in the 2027 MLB Playoffs?",
+        "headline": "Yes is down 20 points since Nov 3",
+        "source": "",
+        "category": "Baseball",
+        "date_line": "2027-10-22",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 10,
+            "display_value": null
+          },
+          {
+            "label": "No",
+            "percent": 90,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-045",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "When will nuclear fusion be achieved?",
+        "headline": "Before 2030 down 11 points since Feb 18",
+        "source": "",
+        "category": "Geopolitics",
+        "date_line": "2040-01-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Before 2040",
+            "percent": 62,
+            "display_value": null
+          },
+          {
+            "label": "Before 2035",
+            "percent": 56,
+            "display_value": null
+          },
+          {
+            "label": "Before 2030",
+            "percent": 39,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Before 2040",
+          "Before 2035",
+          "Before 2030"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-046",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Who will be Venezuela's leader at the end of 2026?",
+        "headline": "Resolves on January 1, 2027, so the answer arrives within a month.",
+        "source": "",
+        "category": "Politics",
+        "date_line": "2027-01-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Nicolás Maduro",
+            "percent": 84,
+            "display_value": null
+          },
+          {
+            "label": "Delcy Rodríguez",
+            "percent": 12,
+            "display_value": null
+          },
+          {
+            "label": "No Head of State",
+            "percent": 0,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Nicolás Maduro",
+          "Delcy Rodríguez",
+          "No Head of State"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-047",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "\"Avengers: Doomsday\" Opening Weekend Box Office",
+        "headline": "Resolves within a week",
+        "source": "",
+        "category": "Entertainment",
+        "date_line": "2026-12-20",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "400m+",
+            "percent": 81,
+            "display_value": null
+          },
+          {
+            "label": "360m-400m",
+            "percent": 15,
+            "display_value": null
+          },
+          {
+            "label": "340m-360m",
+            "percent": 2,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "400m+",
+          "360m-400m",
+          "340m-360m"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-048",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Which country will be the next to send humans to the Moon?",
+        "headline": "This market is set to resolve on January 1, 2031.",
+        "source": "",
+        "category": "Tech",
+        "date_line": "2031-01-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "United States",
+            "percent": 58,
+            "display_value": null
+          },
+          {
+            "label": "China",
+            "percent": 37,
+            "display_value": null
+          },
+          {
+            "label": "European Space Agency",
+            "percent": 3,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "United States",
+          "China",
+          "European Space Agency"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-049",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "GTA VI on PC in what month?",
+        "headline": null,
+        "source": "",
+        "category": "Entertainment",
+        "date_line": "2027-04-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "After March 2027",
+            "percent": 82,
+            "display_value": null
+          },
+          {
+            "label": "March 2027",
+            "percent": 9,
+            "display_value": null
+          },
+          {
+            "label": "January 2027",
+            "percent": 5,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "After March 2027",
+          "March 2027",
+          "January 2027"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-050",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Will Starship launch humans to Mars before 2030?",
+        "headline": "Yes has slipped 5 points since Feb 18.",
+        "source": "",
+        "category": "Tech",
+        "date_line": "2030-01-01",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 11,
+            "display_value": null
+          },
+          {
+            "label": "No",
+            "percent": 89,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-051",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "How many ships will pass through the Panama Canal the week of December 14?",
+        "headline": "Settles on December 21, within a week, based on the canal's weekly ship count.",
+        "source": "",
+        "category": "Economics",
+        "date_line": "2026-12-21",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "180+",
+            "percent": 97,
+            "display_value": null
+          },
+          {
+            "label": "185+",
+            "percent": 95,
+            "display_value": null
+          },
+          {
+            "label": "190+",
+            "percent": 84,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "180+",
+          "185+",
+          "190+"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-052",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Will Missouri manufacturing jobs rise year over year?",
+        "headline": "Yes has jumped 57 points since Aug 18, and the market settles April 30, 2027.",
+        "source": "",
+        "category": "Economics",
+        "date_line": "2027-04-30",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 87,
+            "display_value": null
+          },
+          {
+            "label": "No",
+            "percent": 13,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-053",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "LA28 Olympics run as scheduled?",
+        "headline": "Yes is up 9 points since Jul 22",
+        "source": "",
+        "category": "Culture",
+        "date_line": "2028-07-26",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 90,
+            "display_value": null
+          },
+          {
+            "label": "No",
+            "percent": 10,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-054",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Canada Annual Inflation 2026",
+        "headline": null,
+        "source": "",
+        "category": "Economics",
+        "date_line": "2027-01-19",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "2.0–2.4%",
+            "percent": 57,
+            "display_value": null
+          },
+          {
+            "label": "2.5–2.9%",
+            "percent": 29,
+            "display_value": null
+          },
+          {
+            "label": "3.0-3.4%",
+            "percent": 7,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "2.0–2.4%",
+          "2.5–2.9%",
+          "3.0-3.4%"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-055",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "World Happiness Report 2027: 1st place",
+        "headline": null,
+        "source": "",
+        "category": "Politics",
+        "date_line": "2027-04-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Finland",
+            "percent": 92,
+            "display_value": null
+          },
+          {
+            "label": "Denmark",
+            "percent": 3,
+            "display_value": null
+          },
+          {
+            "label": "Iceland",
+            "percent": 3,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Finland",
+          "Denmark",
+          "Iceland"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-056",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "2030 FIFA World Cup Champion",
+        "headline": null,
+        "source": "",
+        "category": "Soccer",
+        "date_line": "2031-01-15",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Spain",
+            "percent": 17,
+            "display_value": null
+          },
+          {
+            "label": "France",
+            "percent": 14,
+            "display_value": null
+          },
+          {
+            "label": "England",
+            "percent": 9,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Spain",
+          "France",
+          "England"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-057",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Who will headline Stagecoach 2027?",
+        "headline": "Garth Brooks has jumped 61 points since Aug 18.",
+        "source": "",
+        "category": "Entertainment",
+        "date_line": "2027-12-31",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Garth Brooks",
+            "percent": 86,
+            "display_value": null
+          },
+          {
+            "label": "Luke Bryan",
+            "percent": 7,
+            "display_value": null
+          },
+          {
+            "label": "Stella Lefty",
+            "percent": 3,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Garth Brooks",
+          "Luke Bryan",
+          "Stella Lefty"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-058",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Will a major meteor strike hit Earth before 2030?",
+        "headline": "Yes is down 4 points since Feb 18",
+        "source": "",
+        "category": "Tech",
+        "date_line": "2030-01-01",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 50,
+            "display_value": null
+          },
+          {
+            "label": "No",
+            "percent": 50,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-059",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Who will be the 2027 MLB World Series champion?",
+        "headline": "No runaway favorite in a wide-open field, with resolution set for November 1, 2027.",
+        "source": "",
+        "category": "Baseball",
+        "date_line": "2027-11-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Los Angeles Dodgers",
+            "percent": 15,
+            "display_value": null
+          },
+          {
+            "label": "Milwaukee Brewers",
+            "percent": 12,
+            "display_value": null
+          },
+          {
+            "label": "Chicago White Sox",
+            "percent": 11,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Los Angeles Dodgers",
+          "Milwaukee Brewers",
+          "Chicago White Sox"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-060",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Which countries will Trump strike new trade deals with before 2027?",
+        "headline": "Less than a month remains for any new deal to count before the January 1 cutoff.",
+        "source": "",
+        "category": "Economics",
+        "date_line": "2027-01-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Israel",
+            "percent": 5,
+            "display_value": null
+          },
+          {
+            "label": "Russia",
+            "percent": 4,
+            "display_value": null
+          },
+          {
+            "label": "Taiwan",
+            "percent": 3,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Israel",
+          "Russia",
+          "Taiwan"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-061",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "\"Avengers: Doomsday\" Rotten Tomatoes Score?",
+        "headline": "Resolves within a week",
+        "source": "",
+        "category": "Entertainment",
+        "date_line": "2026-12-21",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "65+",
+            "percent": 31,
+            "display_value": null
+          },
+          {
+            "label": "70+",
+            "percent": 15,
+            "display_value": null
+          },
+          {
+            "label": "75+",
+            "percent": 8,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "65+",
+          "70+",
+          "75+"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-062",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Eurovision Winner 2027",
+        "headline": null,
+        "source": "",
+        "category": "Entertainment",
+        "date_line": "2027-05-16",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Italy",
+            "percent": 12,
+            "display_value": null
+          },
+          {
+            "label": "Israel",
+            "percent": 10,
+            "display_value": null
+          },
+          {
+            "label": "Sweden",
+            "percent": 8,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Italy",
+          "Israel",
+          "Sweden"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-063",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Will SpaceX successfully land anything on Mars before 2030?",
+        "headline": "Yes has slipped 9 points since Feb 18, with the market resolving Jan 1, 2030.",
+        "source": "",
+        "category": "Tech",
+        "date_line": "2030-01-01",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 21,
+            "display_value": null
+          },
+          {
+            "label": "No",
+            "percent": 79,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-064",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "How high will Meta (META) finish the week of December 14?",
+        "headline": "Resolves within a week",
+        "source": "",
+        "category": "Economics",
+        "date_line": "2026-12-18",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "$630",
+            "percent": 83,
+            "display_value": null
+          },
+          {
+            "label": "$640",
+            "percent": 74,
+            "display_value": null
+          },
+          {
+            "label": "$650",
+            "percent": 63,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "$630",
+          "$640",
+          "$650"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-065",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Will Blue Origin land on the moon before SpaceX?",
+        "headline": "Yes is up 3 points since Feb 18, and the market resolves by Jan 1, 2030.",
+        "source": "",
+        "category": "Tech",
+        "date_line": "2030-01-01",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 71,
+            "display_value": null
+          },
+          {
+            "label": "No",
+            "percent": 29,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-066",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Which movie will have the biggest opening weekend in 2026?",
+        "headline": "Final call comes Feb. 1, 2027, once the full 2026 release calendar has played out.",
+        "source": "",
+        "category": "Entertainment",
+        "date_line": "2027-02-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Avengers: Doomsday",
+            "percent": 95,
+            "display_value": null
+          },
+          {
+            "label": "Spider-Man: Brand New Day",
+            "percent": 5,
+            "display_value": null
+          },
+          {
+            "label": "Dune: Messiah",
+            "percent": 0,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Avengers: Doomsday",
+          "Spider-Man: Brand New Day",
+          "Dune: Messiah"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-067",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Kolkata Municipal Election Winner",
+        "headline": "Resolves within a month",
+        "source": "",
+        "category": "Politics",
+        "date_line": "2026-12-31",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Bharatiya Janata Party (BJP)",
+            "percent": 88,
+            "display_value": null
+          },
+          {
+            "label": "All India Trinamool Congress (AITC)",
+            "percent": 4,
+            "display_value": null
+          },
+          {
+            "label": "Nationalist Congress Party (NCP)",
+            "percent": 3,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Bharatiya Janata Party (BJP)",
+          "All India Trinamool Congress (AITC)",
+          "Nationalist Congress Party (NCP)"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-068",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Highest grossing movie in 2026?",
+        "headline": "Resolves within a month",
+        "source": "",
+        "category": "Entertainment",
+        "date_line": "2027-01-08",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Spider-Man: Brand New Day",
+            "percent": 88,
+            "display_value": null
+          },
+          {
+            "label": "Avengers: Doomsday",
+            "percent": 12,
+            "display_value": null
+          },
+          {
+            "label": "The Devil Wears Prada 2",
+            "percent": 0,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Spider-Man: Brand New Day",
+          "Avengers: Doomsday",
+          "The Devil Wears Prada 2"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-069",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Will Trump create a $5,000 dividend by March 31, 2027?",
+        "headline": "Yes is down 7 points since Sep 10",
+        "source": "",
+        "category": "Politics",
+        "date_line": "2027-04-01",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 4,
+            "display_value": null
+          },
+          {
+            "label": "No",
+            "percent": 96,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-070",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Will the Cuban regime fall, and by when?",
+        "headline": "Each option is a deadline for the regime to fall, with the market settling on January 1, 2028.",
+        "source": "",
+        "category": "Geopolitics",
+        "date_line": "2028-01-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "December 31, 2027",
+            "percent": 28,
+            "display_value": null
+          },
+          {
+            "label": "June 30, 2027",
+            "percent": 19,
+            "display_value": null
+          },
+          {
+            "label": "December 31, 2026",
+            "percent": 3,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "December 31, 2027",
+          "June 30, 2027",
+          "December 31, 2026"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-071",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Marvel: Robert Downey Jr. back as Iron Man this year?",
+        "headline": "Yes is up 41 points since Feb 18",
+        "source": "",
+        "category": "Entertainment",
+        "date_line": "2027-01-01",
+        "layout": "binary",
+        "preview_rows": [
+          {
+            "label": "Yes",
+            "percent": 79,
+            "display_value": null
+          },
+          {
+            "label": "No",
+            "percent": 21,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Yes",
+          "No"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-072",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Who will win the 2028 U.S. presidential election?",
+        "headline": "Most of the odds sit with candidates outside the top three, so this race is still wide open.",
+        "source": "",
+        "category": "Politics",
+        "date_line": "Open",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Jon Ossoff",
+            "percent": 16,
+            "display_value": null
+          },
+          {
+            "label": "Marco Rubio",
+            "percent": 10,
+            "display_value": null
+          },
+          {
+            "label": "JD Vance",
+            "percent": 9,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Jon Ossoff",
+          "Marco Rubio",
+          "JD Vance"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-073",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Who will be the next Chancellor of Germany before 2030?",
+        "headline": "Settles January 1, 2030, and 'no new chancellor' wins if nobody new takes the job before then.",
+        "source": "",
+        "category": "Politics",
+        "date_line": "2030-01-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Markus Söder",
+            "percent": 24,
+            "display_value": null
+          },
+          {
+            "label": "No Next Chancellor before 2030",
+            "percent": 20,
+            "display_value": null
+          },
+          {
+            "label": "Boris Pistorius",
+            "percent": 14,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Markus Söder",
+          "No Next Chancellor before 2030",
+          "Boris Pistorius"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-074",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Next French Presidential Election",
+        "headline": null,
+        "source": "",
+        "category": "Politics",
+        "date_line": "2027-04-19",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Marine Le Pen",
+            "percent": 44,
+            "display_value": null
+          },
+          {
+            "label": "David Lisnard",
+            "percent": 31,
+            "display_value": null
+          },
+          {
+            "label": "Jean-Luc Mélenchon",
+            "percent": 10,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Marine Le Pen",
+          "David Lisnard",
+          "Jean-Luc Mélenchon"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-075",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Who will be the next Governing Mayor of Berlin?",
+        "headline": "Stefan Evers has dropped 33 points since Aug 18, and the market resolves by Oct 1, 2027.",
+        "source": "",
+        "category": "Politics",
+        "date_line": "2027-10-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Elif Eralp",
+            "percent": 94,
+            "display_value": null
+          },
+          {
+            "label": "Stefan Evers",
+            "percent": 6,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Elif Eralp",
+          "Stefan Evers"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-076",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "World Juniors: 2027 Champion",
+        "headline": null,
+        "source": "",
+        "category": "Hockey",
+        "date_line": "2027-01-20",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Canada",
+            "percent": 44,
+            "display_value": null
+          },
+          {
+            "label": "United States",
+            "percent": 23,
+            "display_value": null
+          },
+          {
+            "label": "Czechia",
+            "percent": 10,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Canada",
+          "United States",
+          "Czechia"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-077",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Steam Awards: Labor of Love Winner",
+        "headline": null,
+        "source": "",
+        "category": "Entertainment",
+        "date_line": "2027-02-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Dota 2",
+            "percent": 34,
+            "display_value": null
+          },
+          {
+            "label": "Rust",
+            "percent": 13,
+            "display_value": null
+          },
+          {
+            "label": "Helldivers 2",
+            "percent": 13,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Dota 2",
+          "Rust",
+          "Helldivers 2"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-078",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "Peak Severe Drought in Minas Gerais during the Coffee Growing Season?",
+        "headline": null,
+        "source": "",
+        "category": "Weather",
+        "date_line": "2027-05-01",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Under 5%",
+            "percent": 48,
+            "display_value": null
+          },
+          {
+            "label": "60% or more",
+            "percent": 16,
+            "display_value": null
+          },
+          {
+            "label": "5% to 19.99%",
+            "percent": 13,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Under 5%",
+          "60% or more",
+          "5% to 19.99%"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-079",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "NFL Super Bowl Winner",
+        "headline": "San Francisco 49ers up 19 points since Feb 15",
+        "source": "",
+        "category": "NFL",
+        "date_line": "Open",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "San Francisco 49ers",
+            "percent": 23,
+            "display_value": null
+          },
+          {
+            "label": "Buffalo Bills",
+            "percent": 14,
+            "display_value": null
+          },
+          {
+            "label": "Chicago Bears",
+            "percent": 10,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "San Francisco 49ers",
+          "Buffalo Bills",
+          "Chicago Bears"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    },
+    {
+      "item_key": "cl2l-080",
+      "kind": "keep_fix_drop",
+      "prompt": "Keep, fix, dull, or drop this Discover card?",
+      "card": {
+        "title": "FIFA Women's World Cup 2027 Winner",
+        "headline": null,
+        "source": "",
+        "category": "Soccer",
+        "date_line": "2027-07-26",
+        "layout": "rows",
+        "preview_rows": [
+          {
+            "label": "Spain",
+            "percent": 23,
+            "display_value": null
+          },
+          {
+            "label": "United States",
+            "percent": 16,
+            "display_value": null
+          },
+          {
+            "label": "Brazil",
+            "percent": 8,
+            "display_value": null
+          }
+        ],
+        "footer_note": null,
+        "probability_text": null,
+        "outcomes": [
+          "Spain",
+          "United States",
+          "Brazil"
+        ],
+        "issue_context": "",
+        "what_to_check": [
+          "Is the name clear and accurate? If there is a second line, is it true and worth reading?"
+        ]
+      }
+    }
+  ]
+}

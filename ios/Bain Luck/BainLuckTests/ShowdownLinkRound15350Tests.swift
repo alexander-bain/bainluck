@@ -885,7 +885,13 @@ final class ShowdownLinkRound15350Tests: XCTestCase {
         wait(for: [makerResultSeed], timeout: 3.0)
 
         let makerShot = try renderLinkScreen(makerResultVM, fileName: "15350-result-maker-390.png")
-        XCTAssertTrue(makerShot.ocr.contains("Devon wins with 8 of 10 cards"), makerShot.ocr)
+        let normalizedMakerOCR = makerShot.ocr
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        XCTAssertTrue(normalizedMakerOCR.contains("Devon wins with 8 of 10 cards"), makerShot.ocr)
+        XCTAssertTrue(makerShot.ocr.contains("won"), makerShot.ocr)
+        XCTAssertTrue(makerShot.ocr.contains("Smaller miss is better: closest wins each card"), makerShot.ocr)
         XCTAssertTrue(makerShot.ocr.contains("Rematch"), makerShot.ocr)
 
         // 4. Result on Friend's side (viewer_seat = 2) + AX5 readability check
@@ -936,4 +942,34 @@ final class ShowdownLinkRound15350Tests: XCTestCase {
         XCTAssertTrue(ax5Shot.ocr.contains("Devon"), ax5Shot.ocr)
     }
     #endif
+
+    func testItem7RefusesPlayableLinkRoundContainingCardWithoutWords15868() async {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = ShowdownLinkStore15350(defaults: defaults)
+        var cards = Self.makePublicCards(withAnswers: false)
+        cards[4] = ShowdownLinkPublicCard15350(
+            id: "fx-bad",
+            cardId: 599,
+            prompt: "<empty>",
+            sub: "TBD",
+            topic: "Sports",
+            emoji: "🎯",
+            answer: nil
+        )
+        let creation = ShowdownLinkRoundCreateResponse15350(
+            roundCode: "badCard1",
+            sharePath: "/guess/showdown/r/badCard1",
+            cards: cards,
+            createdAt: "2026-12-15T10:00:00Z",
+            expiresAt: "2026-12-22T10:00:00Z"
+        )
+        let vm = ShowdownLinkRoundViewModel15350(
+            preloadedCreation: creation,
+            initialNickname: "Maya",
+            store: store
+        )
+        XCTAssertEqual(vm.phase, .failed(ShowdownLinkCopy15350.unavailableMessage))
+        XCTAssertTrue(vm.cards.isEmpty)
+    }
 }

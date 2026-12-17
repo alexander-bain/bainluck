@@ -1,7 +1,7 @@
 import type { FigureTruth } from "@/lib/evals/truth";
 
 export interface SpeedReadGroup {
-  key: "discover" | "search" | "sports" | "relatedMarkets";
+  key: "discover" | "search" | "relatedMarkets";
   overTwoSec: number;
   reads: number;
   sharePct: number | null;
@@ -23,12 +23,6 @@ export const SPEED_LOG_SAMPLE = {
     overTwoSec: 1,
     reads: 325,
     sharePct: 0.3,
-  } satisfies SpeedReadGroup,
-  sports: {
-    key: "sports",
-    overTwoSec: 14,
-    reads: 174,
-    sharePct: 8.0,
   } satisfies SpeedReadGroup,
   relatedMarkets: {
     key: "relatedMarkets",

@@ -134,9 +134,10 @@ def test_the_three_strings_that_were_on_page_one_are_not_producible():
     served = dict(multi_source)
     assert served["headline"] != "Tracked by 2 sources"
     assert "across 2 sources" not in served["reason"]
-    # It still says the useful half: who leads, and at what.
-    assert "Luiz Inácio Lula da Silva" in served["reason"]
-    assert "52%" in served["reason"]
+    # Call 383 (822: A): stationary card says nothing rather than restating leader%.
+    assert served["reason"] == ""
+    assert served["headline"] == ""
+    assert served["context_summary"] == ""
 
     shakeup = dict(
         _every_generator_output(

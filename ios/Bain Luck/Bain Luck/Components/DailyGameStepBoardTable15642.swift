@@ -17,7 +17,24 @@ struct DailyGameStepBoardRowModel15642: Identifiable {
         let board: DailyGameBoardReportKind15010
         let groupCode: String?
         let entryId: Int
+        let nickname: String
         let controller: DailyGameBoardReportController15010
+
+        init(
+            day: String,
+            board: DailyGameBoardReportKind15010,
+            groupCode: String?,
+            entryId: Int,
+            nickname: String = "",
+            controller: DailyGameBoardReportController15010
+        ) {
+            self.day = day
+            self.board = board
+            self.groupCode = groupCode
+            self.entryId = entryId
+            self.nickname = nickname
+            self.controller = controller
+        }
     }
 
     let id: String
@@ -33,11 +50,13 @@ struct DailyGameStepBoardRowModel15642: Identifiable {
     let totalPoints: Int
     let accessibilityId: String
     let reportConfig: ReportConfig?
+    var pureLuckPose: PureLuckPose716A = .idle
 
     static func pureLuck(
         from pack: DailyGamePack12619,
         id: String = "pure-luck",
         pillBadge: String? = nil,
+        playerScore: Int? = nil,
         accessibilityId: String = "dailyGame.groupBoard.pureLuckRow"
     ) -> DailyGameStepBoardRowModel15642 {
         let coinGuesses = DailyGameWinChanceA9.coinEntry(for: pack).guesses
@@ -50,6 +69,9 @@ struct DailyGameStepBoardRowModel15642: Identifiable {
             labels.append(parts.isTapStep ? parts.scoreText : "\(parts.points)")
             total += parts.points
         }
+        let resolvedPose = playerScore.map {
+            PureLuckPose716A.finalResultPose(playerScore: $0, pureLuckScore: total)
+        } ?? .idle
         return DailyGameStepBoardRowModel15642(
             id: id,
             displayName: DailyGameCopy12619.pureLuckName,
@@ -63,7 +85,8 @@ struct DailyGameStepBoardRowModel15642: Identifiable {
             stepLabels: labels,
             totalPoints: total,
             accessibilityId: accessibilityId,
-            reportConfig: nil
+            reportConfig: nil,
+            pureLuckPose: resolvedPose
         )
     }
 }
@@ -203,41 +226,21 @@ struct DailyGameStepBoardTable15642: View {
         if showExpandedActionRow, let cfg = row.reportConfig, let state = reportState {
             HStack(spacing: 8) {
                 if isMenuOpen && state == .idle {
-                    Button(DailyGameCopy12619.boardReportButton) {
-                        openMenuEntryId = nil
-                        cfg.controller.beginConfirm(entryId: cfg.entryId, day: cfg.day)
-                    }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(DS.textPrimary)
-                    .buttonStyle(.plain)
-                    .padding(.horizontal, 10)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .background(DS.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(DS.border, lineWidth: 1))
-                    .contentShape(Rectangle())
-                    .accessibilityLabel("\(DailyGameCopy12619.boardReportButton) name")
-                    .accessibilityIdentifier("dailyGame.boardReport.trigger.\(cfg.entryId)")
-
-                    Button {
-                        openMenuEntryId = nil
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(DS.textSecondaryReadable)
-                    }
-                    .buttonStyle(.plain)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
-                    .accessibilityLabel("Close row actions")
-                    .accessibilityIdentifier("dailyGame.boardReport.menuClose.\(cfg.entryId)")
+                    DailyGameBoardRowActionMenu15642(
+                        controller: cfg.controller,
+                        day: cfg.day,
+                        entryId: cfg.entryId,
+                        nickname: cfg.nickname.isEmpty ? row.displayName : cfg.nickname,
+                        onDismiss: { openMenuEntryId = nil }
+                    )
                 } else {
                     DailyGameBoardReportControl15010(
                         controller: cfg.controller,
                         day: cfg.day,
                         board: cfg.board,
                         groupCode: cfg.groupCode,
-                        entryId: cfg.entryId
+                        entryId: cfg.entryId,
+                        nickname: cfg.nickname.isEmpty ? row.displayName : cfg.nickname
                     )
                 }
                 Spacer(minLength: 0)
@@ -256,7 +259,7 @@ struct DailyGameStepBoardTable15642: View {
         HStack(alignment: .center, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 if row.isHouse {
-                    PureLuckFaceView716A(pose: .idle, size: 16)
+                    PureLuckFaceView716A(pose: row.pureLuckPose, size: 22)
                         .alignmentGuide(.firstTextBaseline) { d in d[VerticalAlignment.bottom] - 2 }
                 } else if row.showCrown {
                     Image(systemName: "crown.fill")
@@ -354,7 +357,7 @@ struct DailyGameStepBoardTable15642: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 if row.isHouse {
-                    PureLuckFaceView716A(pose: .idle, size: 18)
+                    PureLuckFaceView716A(pose: row.pureLuckPose, size: 24)
                 } else if row.showCrown {
                     Image(systemName: "crown.fill")
                         .font(.subheadline)
@@ -401,7 +404,8 @@ struct DailyGameStepBoardTable15642: View {
                     day: cfg.day,
                     board: cfg.board,
                     groupCode: cfg.groupCode,
-                    entryId: cfg.entryId
+                    entryId: cfg.entryId,
+                    nickname: cfg.nickname.isEmpty ? row.displayName : cfg.nickname
                 )
             }
         }

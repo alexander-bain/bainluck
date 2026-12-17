@@ -33,6 +33,7 @@ from app.dependencies.auth import get_current_user, get_optional_user
 from app.models.models import (
     GuessCardRating,
     GuessCardUserRating,
+    BugReport,
     GuessDailyEdition,
     GuessGroupEntry,
     GuessReturnCount,
@@ -1214,6 +1215,7 @@ async def get_public_guess_board(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=25, ge=1, le=100),
     entry_id: Optional[int] = Query(default=None),
+    typed_names: bool = Query(default=False),
     db: AsyncSession = Depends(get_db_rw),
 ):
     """Return one PT day's paged public board across visible games (1-min cached)."""
@@ -1272,7 +1274,7 @@ async def get_public_guess_board(
 
     response.headers["Cache-Control"] = (
         "private, no-store"
-        if entry_id is not None
+        if (entry_id is not None or typed_names)
         else f"public, max-age={_PUBLIC_BOARD_CACHE_TTL_S}"
     )
     return slice_public_board_page(
@@ -1280,6 +1282,7 @@ async def get_public_guess_board(
         page=page,
         page_size=page_size,
         entry_id=entry_id,
+        include_typed_names=typed_names,
     )
 
 
@@ -1558,6 +1561,89 @@ async def rename_guess_group_entry(
     }
 
 
+_REPORT_WINDOW_S = 3600
+_REPORT_LIMIT = 5
+
+
+async def _enforce_report_burst_limit(request: Request) -> None:
+    now_s = int(time.time())
+    salt = await _get_daily_rate_limit_salt(now_s)
+    bucket = _ephemeral_client_bucket(request, salt)
+    report_count = await _hit_window(f"rpt:{bucket}", _REPORT_WINDOW_S, now_s)
+    if report_count > _REPORT_LIMIT:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many reports sent from here right now. Please try again later.",
+        )
+
+
+class ReportGuessEntryRequest(BaseModel):
+    day: date
+    group_code: Optional[str] = Field(default=None, max_length=24)
+    reason: Optional[str] = Field(default=None, max_length=200)
+
+
+@router.post("/entries/{entry_id}/report")
+async def report_guess_entry(
+    entry_id: int,
+    body: ReportGuessEntryRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db_rw),
+):
+    """Hide a reported board entry at once (807: A, #15642) and log to admin BugReport."""
+    await _enforce_report_burst_limit(request)
+
+    clean_group: Optional[str] = None
+    if body.group_code is not None and body.group_code.strip():
+        try:
+            clean_group = validate_group_code(body.group_code.strip())
+        except GuessInvalidGroupCodeError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    entry = await db.scalar(
+        select(GuessGroupEntry).where(GuessGroupEntry.id == entry_id)
+    )
+    if entry is None or entry.day_pt != body.day:
+        raise HTTPException(status_code=404, detail="Entry not found on that board.")
+    if clean_group is not None and entry.group_code != clean_group:
+        raise HTTPException(status_code=404, detail="Entry not found on that board.")
+
+    if entry.hidden_at is not None:
+        return {
+            "status": "reported",
+            "entry_id": int(entry.id),
+            "day": entry.day_pt.isoformat(),
+        }
+
+    entry.hidden_at = datetime.now(timezone.utc)
+    clean_reason = (body.reason or "").strip()
+    db.add(
+        BugReport(
+            category="guess_board_report",
+            status="new",
+            description=(
+                f"Board entry {int(entry.id)} ({entry.day_pt.isoformat()}) reported"
+                + (f": {clean_reason}" if clean_reason else "")
+            ),
+            app_state={
+                "kind": "guess_board_name_report",
+                "entry_id": int(entry.id),
+                "day_pt": entry.day_pt.isoformat(),
+                "reported_name": entry.nickname,
+                "reason": clean_reason or None,
+                "already_hidden": False,
+            },
+        )
+    )
+    await db.commit()
+    await _invalidate_public_board_cache(entry.day_pt.isoformat())
+    return {
+        "status": "reported",
+        "entry_id": int(entry.id),
+        "day": entry.day_pt.isoformat(),
+    }
+
+
 @router.post(
     "/admin/entries/{entry_id}/hide",
     dependencies=[Depends(admin_account_identity)],
@@ -1602,6 +1688,8 @@ async def unhide_guess_entry(
     )
     if entry is None:
         raise HTTPException(status_code=404, detail="Entry not found.")
+    if entry.hidden_non_restorable:
+        raise HTTPException(status_code=409, detail="Entry cannot be restored.")
     if entry.hidden_at is not None:
         entry.hidden_at = None
         await db.commit()
@@ -1639,6 +1727,10 @@ async def list_hidden_guess_entries(
             .where(
                 GuessGroupEntry.day_pt == target_day,
                 GuessGroupEntry.hidden_at.is_not(None),
+                or_(
+                    GuessGroupEntry.hidden_non_restorable.is_(None),
+                    GuessGroupEntry.hidden_non_restorable.is_(False),
+                ),
             )
             .order_by(GuessGroupEntry.hidden_at.desc(), GuessGroupEntry.id.desc())
         )

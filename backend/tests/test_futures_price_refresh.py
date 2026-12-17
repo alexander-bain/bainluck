@@ -228,6 +228,13 @@ class TestSelectionPredicate:
             # (and re-price) a retired market on every rotation.
             "task._THRESHOLD_LABEL_CANDIDATE_SQL":
                 fpr._THRESHOLD_LABEL_CANDIDATE_SQL.text,
+            # Call 393 (#15843): the fourteenth & fifteenth. Game-market arm
+            # selects today..+2 Daily and active Rodeo markets, and its 12h
+            # census measures remaining stale live game markets.
+            "task._GAME_MARKET_CANDIDATE_SQL":
+                fpr._GAME_MARKET_CANDIDATE_SQL.text,
+            "task._GAME_MARKET_STALE_CENSUS_SQL":
+                fpr._GAME_MARKET_STALE_CENSUS_SQL.text,
         }
         for name, sql in askers.items():
             assert shared in _normalise(sql), f"{name} does not compose LIVE_MARKET_SQL"
@@ -307,7 +314,10 @@ class TestSelectionPredicate:
         #
         # 12 -> 13 for #9543's threshold-label arm
         # (`_THRESHOLD_LABEL_CANDIDATE_SQL`), enrolled above before this moved.
-        enrolled = 13
+        #
+        # 13 -> 15 for Call 393 (#15843): `_GAME_MARKET_CANDIDATE_SQL` and
+        # `_GAME_MARKET_STALE_CENSUS_SQL`, both enrolled above.
+        enrolled = 15
         # SITES THAT ARE NOT ASKERS, ACCOUNTED SEPARATELY RATHER THAN FOLDED IN.
         # An asker is a statement that selects live markets; the dictionary
         # enrols those by name. Two interpolation sites are neither:
@@ -348,14 +358,15 @@ class TestSelectionPredicate:
         # interpolation and the module carries the result. Assert on the source:
         # there is no module-level constant to read for this one.
         assert "{LIVE_MARKET_SQL}" in _MODULE_SRC
-        assert _MODULE_SRC.count("{LIVE_MARKET_SQL}") == 10, (
+        assert _MODULE_SRC.count("{LIVE_MARKET_SQL}") == 12, (
             "all THREE pool branches (#5781 added liquid_pool), the by-id "
             "selector, the reachability census, #4253's reach arm "
             "(_KALSHI_UNREACHED_FROZEN_SQL), #8718's in-play arm "
             "(_IN_PLAY_CANDIDATE_SQL), #4983's condition-twin lookup "
             "(CONDITION_TWIN_MARKETS_SQL), #9220's Series card arm "
-            "(_SERIES_CARD_CANDIDATE_SQL) and #9543's threshold-label arm "
-            "(_THRESHOLD_LABEL_CANDIDATE_SQL)"
+            "(_SERIES_CARD_CANDIDATE_SQL), #9543's threshold-label arm "
+            "(_THRESHOLD_LABEL_CANDIDATE_SQL), and Call 393's game-market arm "
+            "(_GAME_MARKET_CANDIDATE_SQL + _GAME_MARKET_STALE_CENSUS_SQL)"
         )
         # #3315: the census now composes the whole ELIGIBLE POOL, not just the
         # liveness clause. A census that kept the liveness bounds but not the

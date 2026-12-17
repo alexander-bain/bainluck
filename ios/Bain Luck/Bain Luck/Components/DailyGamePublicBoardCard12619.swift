@@ -64,6 +64,20 @@ struct DailyGamePublicBoardCard12619: View {
         )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dailyGame.publicBoardCard")
+        .onChange(of: reportController.lastReportSuccess15642) { _, event in
+            guard let event,
+                  case .loaded(let board) = vm.state,
+                  board.day == event.day else {
+                return
+            }
+            Task {
+                await vm.load(
+                    day: board.day,
+                    page: vm.currentPage,
+                    entryId: currentPlayerEntryId
+                )
+            }
+        }
     }
 
     @ViewBuilder
@@ -170,6 +184,7 @@ struct DailyGamePublicBoardCard12619: View {
                     return !reportController.isEntryHidden(
                         entryId: entry.entryId,
                         day: board.day,
+                        nickname: entry.nickname,
                         isCurrentPlayer: isMine,
                         isHouseRow: false
                     )
@@ -184,8 +199,9 @@ struct DailyGamePublicBoardCard12619: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("dailyGame.publicBoard.reportConfirmed")
             }
+            DailyGameBoardBlockedBar15642(controller: reportController, board: .publicBoard)
             if rows.isEmpty {
-                Text(DailyGameCopy12619.publicBoardEmpty)
+                Text(allRows.isEmpty ? DailyGameCopy12619.publicBoardEmpty : DailyGameCopy12619.boardAllRowsHidden)
                     .font(.subheadline)
                     .foregroundStyle(DS.textSecondaryReadable)
                     .fixedSize(horizontal: false, vertical: true)
@@ -221,6 +237,7 @@ struct DailyGamePublicBoardCard12619: View {
                                     board: .publicBoard,
                                     groupCode: nil,
                                     entryId: entry.entryId,
+                                    nickname: entry.nickname,
                                     controller: reportController
                                 )
                                 : nil

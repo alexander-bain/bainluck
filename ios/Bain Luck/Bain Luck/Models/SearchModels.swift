@@ -40,6 +40,9 @@ nonisolated struct SearchResponse: Decodable, Sendable {
     /// Optional top-level `collections` producer cards (#9653). The shared
     /// decoder tolerates missing/null lists and isolates malformed siblings.
     let collectionDiscovery: ContainerDiscoveryResponse?
+    /// #12417: the server's one best answer (search answer contract v0, #12290).
+    /// Absent, null, or malformed all read as nil so the door falls back to lists.
+    var answer: SearchAnswer12417? = nil
 }
 
 extension SearchResponse {
@@ -60,13 +63,82 @@ extension SearchResponse {
         // Optional/new collection data must never make an ordinary answer fail.
         // This reads the SAME response envelope; it performs no network request.
         collectionDiscovery = try? ContainerDiscoveryResponse(from: decoder)
+        answer = (try? c.decodeIfPresent(SearchAnswer12417.self, forKey: .answer)) ?? nil
     }
 
     private enum CodingKeys: String, CodingKey {
         case query, teams, eventConcepts, results, futures, futuresFamilies
-        case pagination, sports, filters, didYouMean, degraded, numberSearch
+        case pagination, sports, filters, didYouMean, degraded, numberSearch, answer
     }
 }
+
+/// #12417: `answer` on `GET /api/events/search`, contract v0 (#12290).
+nonisolated struct SearchAnswer12417: Decodable, Sendable {
+    nonisolated enum Kind: String, Decodable, Sendable {
+        case game, outcome, market, set
+    }
+
+    nonisolated struct Outcome: Decodable, Sendable {
+        let id: Int
+        let name: String
+        let probability: Double?
+    }
+
+    nonisolated struct AnswerSet: Decodable, Sendable {
+        let slug: String?
+        let title: String?
+        let href: String?
+        /// The set's games, in order.
+        let items: [SearchEvent]
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            slug = try? c.decodeIfPresent(String.self, forKey: .slug)
+            title = try? c.decodeIfPresent(String.self, forKey: .title)
+            href = try? c.decodeIfPresent(String.self, forKey: .href)
+            // One malformed game must not cost the reader the others.
+            var rows = try c.nestedUnkeyedContainer(forKey: .items)
+            var decoded: [SearchEvent] = []
+            while !rows.isAtEnd {
+                if let row = try? rows.decode(SearchEvent.self) { decoded.append(row) }
+                else { _ = try? rows.decode(SkipRow12417.self) }
+            }
+            items = decoded
+        }
+
+        private enum CodingKeys: String, CodingKey { case slug, title, href, items }
+    }
+
+    let kind: Kind
+    let understood: String?
+    let exact: Bool
+    let game: SearchEvent?
+    let market: SearchFuturesMarket?
+    let outcome: Outcome?
+    let set: AnswerSet?
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try c.decode(Kind.self, forKey: .kind)
+        understood = try? c.decodeIfPresent(String.self, forKey: .understood)
+        exact = ((try? c.decodeIfPresent(Bool.self, forKey: .exact)) ?? nil) ?? false
+        game = (try? c.decodeIfPresent(SearchEvent.self, forKey: .game)) ?? nil
+        if let row = (try? c.decodeIfPresent(SearchFuturesMarket.self, forKey: .market)) ?? nil {
+            market = row
+        } else {
+            market = ((try? c.decodeIfPresent(SearchFuturesFamily.self, forKey: .market)) ?? nil)?.headline
+        }
+        outcome = (try? c.decodeIfPresent(Outcome.self, forKey: .outcome)) ?? nil
+        set = (try? c.decodeIfPresent(AnswerSet.self, forKey: .set)) ?? nil
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case kind, understood, exact, game, market, outcome, set
+    }
+}
+
+/// Advances past one row that does not decode.
+nonisolated struct SkipRow12417: Decodable {}
 
 nonisolated struct SearchNumberSearchMeta15578: Decodable, Equatable, Sendable {
     let kind: String
@@ -473,6 +545,24 @@ nonisolated struct TypeaheadResponse: Decodable, Sendable {
     let suggestions: [TypeaheadSuggestion]
     let query: String
     let didYouMean: String?
+}
+
+/// Lightweight catalog title completion returned by `GET /api/events/search/completions` (`840: D`).
+nonisolated struct SearchCompletion840D: Decodable, Identifiable, Equatable, Sendable {
+    let text: String
+    let type: String
+    let sportKey: String?
+    let teamSlug: String?
+    let eventId: Int?
+    let marketId: Int?
+
+    var id: String { "\(type)-\(text)-\(teamSlug ?? "")-\(eventId ?? 0)-\(marketId ?? 0)" }
+}
+
+/// Response from `GET /api/events/search/completions` (`840: D`).
+nonisolated struct SearchCompletionsResponse840D: Decodable, Equatable, Sendable {
+    let query: String
+    let completions: [SearchCompletion840D]
 }
 
 /// Trending search queries for search discovery.

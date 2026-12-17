@@ -44,7 +44,7 @@ export default function ErrorState({
         {title && (
           <p className="text-text-primary text-base font-semibold mb-1">{title}</p>
         )}
-        <p className="text-text-secondary text-sm">{message}</p>
+        <p className="text-text-secondary text-sm break-words [overflow-wrap:anywhere]">{message}</p>
         {onRetry && (
           <button
             onClick={onRetry}

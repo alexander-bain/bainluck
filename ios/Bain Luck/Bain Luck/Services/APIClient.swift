@@ -1298,6 +1298,11 @@ actor APIClient {
         return try await fetch("/api/events/typeahead", query: ["q": query])
     }
 
+    /// Fetches lightweight catalog title completions while typing from two characters (`840: D`).
+    func fetchSearchCompletions(query: String) async throws -> SearchCompletionsResponse840D {
+        return try await fetch("/api/events/search/completions", query: ["q": query])
+    }
+
     /// Fetches cached trending search suggestions for the search UI.
     func fetchTrendingSearches() async throws -> TrendingSearchesResponse {
         return try await fetch("/api/events/search/trending", cacheTTL: 300)
@@ -1959,15 +1964,19 @@ actor APIClient {
     }
 
     /// Lists today's daily Discover labeling batch and allowed 506: A batches (#14562).
-    func fetchUnifiedLabelBatches14562(grader: String? = nil) async throws -> UnifiedBatchListResponse14562 {
-        var query: [String: String] = [:]
+    func fetchUnifiedLabelBatches14562(grader: String? = nil, searchesLeft: Int? = nil) async throws -> UnifiedBatchListResponse14562 {
+        var query = ["cu_inbox": "1"]
+        if let searchesLeft {
+            query[searchesLeft > 0 ? "waiting_links" : "finished_links"] = "searches"
+        }
         if let grader, !grader.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             query["grader"] = grader
         }
         return try await fetch(
             "/api/admin/ranking/label/batches",
             query: query,
-            cacheTTL: nil
+            cacheTTL: nil,
+            requiresNetwork: true
         )
     }
 
@@ -1988,13 +1997,72 @@ actor APIClient {
         return try await fetch(
             "/api/admin/ranking/label/batch/\(escaped)",
             query: query,
-            cacheTTL: nil
+            cacheTTL: nil,
+            requiresNetwork: true
         )
     }
 
     /// Saves one Keep / Fix / Drop (or comparison / claim check) answer to `/api/admin/ranking/label/answers`.
     func submitUnifiedLabelAnswer14562(_ body: UnifiedLabelAnswerRequest14562) async throws -> UnifiedLabelAnswerResponse14562 {
         return try await postEncodable("/api/admin/ranking/label/answers", body: body)
+    }
+
+    func fetchLabelAssignmentSummary(batchId: String) async throws -> LabelAssignmentSummary {
+        try await fetch("/api/admin/ranking/label/summary", query: ["batch_id": batchId],
+                        cacheTTL: nil, requiresNetwork: true)
+    }
+
+    // Drawing a round is an explicit owner action. The counts read never draws a card.
+    private static let discoverRoundPath = "/api/admin/ranking-judgments/discover-round"
+
+    func fetchOwnerDiscoverRound() async throws -> OwnerDiscoverRound {
+        try await fetch(Self.discoverRoundPath, requiresNetwork: true)
+    }
+
+    func fetchOwnerDiscoverCounts() async throws -> OwnerDiscoverCounts {
+        try await fetch(Self.discoverRoundPath + "/counts", requiresNetwork: true)
+    }
+
+    func gradeOwnerDiscoverCard(_ grade: OwnerDiscoverGrade) async throws -> OwnerDiscoverReceipt {
+        try await postEncodable(Self.discoverRoundPath, body: grade)
+    }
+
+    /// The owner's existing Search grading deck. This call never sends a query.
+    func fetchOwnerSearchSet() async throws -> OwnerSearchSet {
+        try await fetch("/api/admin/ranking/search-eval", cacheTTL: nil, requiresNetwork: true)
+    }
+
+    func gradeOwnerSearch(_ grade: OwnerSearchGrade) async throws -> OwnerSearchReceipt {
+        try await postEncodable("/api/admin/ranking/search-eval/grade", body: grade)
+    }
+
+    /// Personal progress must never come from a previous account's local cache.
+    func fetchLabelReviewProgress() async throws -> LabelReviewProgress {
+        try await fetch("/api/admin/ranking/label/progress", cacheTTL: nil, requiresNetwork: true)
+    }
+
+    func saveLabelPlan(_ request: LabelPlanRequest) async throws -> LabelTermsResponse {
+        try await submitPrivateLabelUpdate("/api/admin/ranking/label/plan", request)
+    }
+
+    func confirmLabelCatch(_ request: LabelCatchRequest) async throws -> LabelTermsResponse {
+        try await submitPrivateLabelUpdate("/api/admin/ranking/label/catch", request)
+    }
+
+    private func submitPrivateLabelUpdate<Body: Encodable & Sendable>(
+        _ path: String, _ body: Body
+    ) async throws -> LabelTermsResponse {
+        do {
+            return try await postEncodable(path, body: body)
+        } catch APIError.httpError(let code, _) {
+            throw APIError.httpError(statusCode: code, body: nil)
+        } catch {
+            throw URLError(.badServerResponse)
+        }
+    }
+
+    func recordLabelBalancePaid(_ receipt: LabelSettlementRequest) async throws -> LabelSettlementResponse {
+        try await postEncodable("/api/admin/ranking/label/paid", body: receipt)
     }
 
     // MARK: - Bug Reports
@@ -2162,6 +2230,19 @@ actor APIClient {
             DailyGameGroupEntryRename15642(entryKey: entryKey, nickname: nickname)
         )
         return try await performGroupBoardRequest12619(request)
+    }
+
+    /// Reports one board entry (`POST /api/guess/entries/{entry_id}/report`, Call 366 `807: A`),
+    /// hiding it on served boards immediately and logging to admin moderation.
+    func reportDailyGameBoardEntry15642(
+        entryId: Int,
+        day: String,
+        groupCode: String? = nil
+    ) async throws -> DailyGameGuessEntryReportResponse15642 {
+        try await postEncodable(
+            "/api/guess/entries/\(entryId)/report",
+            body: DailyGameGuessEntryReportRequest15642(day: day, groupCode: groupCode)
+        )
     }
 
     private func performGroupBoardRequest12619(
@@ -2359,6 +2440,7 @@ actor APIClient {
         var items: [URLQueryItem] = [
             URLQueryItem(name: "page", value: String(max(1, page))),
             URLQueryItem(name: "page_size", value: String(max(1, min(100, pageSize)))),
+            URLQueryItem(name: "typed_names", value: "true"),
         ]
         if let day, !day.isEmpty {
             items.insert(URLQueryItem(name: "day", value: day), at: 0)

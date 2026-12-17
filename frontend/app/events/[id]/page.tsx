@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import dynamic from "next/dynamic";
+import { preloadableDynamic } from "@/lib/preloadDynamic";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import useSWR from "swr";
@@ -94,43 +95,43 @@ import {
 import EventPageHeadline199 from "@/components/event/EventPageHeadline199";
 import { isEndedWithoutReportedResult, resolveEventPageHeadline199 } from "@/lib/eventPageHeadline199";
 import FinalGameWinnerQuote from "@/components/event/FinalGameWinnerQuote";
+import GamePlayCardPlaceholder from "@/components/event/GamePlayCardPlaceholder";
 const ChartSkeleton = () => <div className="animate-pulse min-h-[412px] bg-surface-card rounded-xl" />;
-const OddsChart = dynamic(() => import("@/components/OddsChart"), { ssr: false, loading: ChartSkeleton });
-const ScoreDifferentialChart = dynamic(() => import("@/components/ScoreDifferentialChart"), { ssr: false, loading: ChartSkeleton });
+const OddsChart = preloadableDynamic(() => import("@/components/OddsChart"), { loading: ChartSkeleton });
+const ScoreDifferentialChart = preloadableDynamic(() => import("@/components/ScoreDifferentialChart"), { loading: ChartSkeleton });
 // #10539: mounted only on the page's own admission decision, so a skeleton holds its place while it loads.
-const ProjectedFinalPointsModule = dynamic(() => import("@/components/event/ProjectedFinalPointsModule"), { ssr: false, loading: ChartSkeleton });
-const BookmakerTable = dynamic(() => import("@/components/BookmakerTable"), { ssr: false });
-const RelatedFutures = dynamic(() => import("@/components/RelatedFutures"), { ssr: false });
-const GamePlayCard = dynamic(() => import("@/components/GamePlayCard"), { ssr: false });
-const SeriesProbability = dynamic(() => import("@/components/SeriesProbability"), { ssr: false });
-const DuringPlayerPropsMatrix = dynamic(() => import("@/components/DuringPlayerPropsMatrix"), { ssr: false, loading: ChartSkeleton });
-const PlayerPropsDashboard = dynamic(() => import("@/components/PlayerPropsDashboard"), { ssr: false, loading: ChartSkeleton });
+const ProjectedFinalPointsModule = preloadableDynamic(() => import("@/components/event/ProjectedFinalPointsModule"), { loading: ChartSkeleton });
+const BookmakerTable = preloadableDynamic(() => import("@/components/BookmakerTable"));
+const RelatedFutures = preloadableDynamic(() => import("@/components/RelatedFutures"));
+const GamePlayCard = preloadableDynamic(() => import("@/components/GamePlayCard"), { loading: GamePlayCardPlaceholder });
+const SeriesProbability = preloadableDynamic(() => import("@/components/SeriesProbability"));
+const DuringPlayerPropsMatrix = preloadableDynamic(() => import("@/components/DuringPlayerPropsMatrix"), { loading: ChartSkeleton });
+const PlayerPropsDashboard = preloadableDynamic(() => import("@/components/PlayerPropsDashboard"), { loading: ChartSkeleton });
 // UX-P098: the rail LEADS the props body, so it is a static import — a dynamic
 // one would paint a skeleton in the one slot the page is supposed to answer first.
 import PropDivergenceRail from "@/components/PropDivergenceRail";
 import OriginBackControl from "@/components/OriginBackControl";
 import ReminderStoryAnswerCard from "@/components/ReminderStoryAnswerCard";
 import { gameOrigin } from "@/lib/futuresReturnOrigin";
-const SpecialEventMarkets = dynamic(() => import("@/components/SpecialEventMarkets"), { ssr: false });
-const MarketBrowser = dynamic(() => import("@/components/event/MarketBrowser"), { ssr: false });
-const GameLineBrowser = dynamic(() => import("@/components/event/GameLineBrowser"), { ssr: false });
-const QuestionCatalog = dynamic(() => import("@/components/event/QuestionCatalog"), { ssr: false });
+const SpecialEventMarkets = preloadableDynamic(() => import("@/components/SpecialEventMarkets"));
+const MarketBrowser = preloadableDynamic(() => import("@/components/event/MarketBrowser"));
+const GameLineBrowser = preloadableDynamic(() => import("@/components/event/GameLineBrowser"));
+const QuestionCatalog = preloadableDynamic(() => import("@/components/event/QuestionCatalog"));
 // #10346 pilot: three supported takeaways, only with ?highlights=preview on an event we hold evidence for.
-const EventHighlightsPreview = dynamic(() => import("@/components/event/EventHighlightsPreview"), { ssr: false });
+const EventHighlightsPreview = preloadableDynamic(() => import("@/components/event/EventHighlightsPreview"));
 import { ALL_MARKETS_ANCHOR_ID, HIGHLIGHTS_PREVIEW_PARAM, highlightsPreviewFor } from "@/lib/eventHighlightsPreview";
-const MarketMapSection = dynamic(() => import("@/components/MarketMapSection"), { ssr: false, loading: ChartSkeleton });
+const MarketMapSection = preloadableDynamic(() => import("@/components/MarketMapSection"), { loading: ChartSkeleton });
 // UX-P152: the tournament's sections OF this page. Dynamic and below the fold —
 // 94 events on the whole site render it and none of them should pay for it in
 // the initial bundle.
-const TournamentExtensions = dynamic(() => import("@/components/event/TournamentExtensions"), { ssr: false });
+const TournamentExtensions = preloadableDynamic(() => import("@/components/event/TournamentExtensions"));
 /* #2448: the way back UP the container. Same SWR key as the sections below, so
    the two are one request. Renders nothing off-tournament. */
-const TournamentBackLink = dynamic(
-  () => import("@/components/event/TournamentExtensions").then((m) => m.TournamentBackLink),
-  { ssr: false }
+const TournamentBackLink = preloadableDynamic(
+  () => import("@/components/event/TournamentExtensions").then((m) => m.TournamentBackLink)
 );
 // L2-118 Phase 1: the archetype-agnostic props body (SCRIPT / DIVERGENCE / WHAT HIT).
-const PropsSection = dynamic(() => import("@/components/event/PropsSection"), { ssr: false });
+const PropsSection = preloadableDynamic(() => import("@/components/event/PropsSection"));
 import type { PropMark } from "@/components/event/PropsSection";
 
 const BELOW_HERO_DYNAMIC_COMPONENTS = [
@@ -160,6 +161,7 @@ import ErrorBoundary from "@/components/ErrorBoundary";
 import SectionErrorBoundary from "@/components/SectionErrorBoundary";
 import ErrorMessage from "@/components/ErrorMessage";
 import { describeLoadFailure } from "@/lib/loadFailure";
+import EventLoadFailureLinks, { nonDuplicateEventMessage } from "@/components/event/EventLoadFailureCard";
 import Tooltip from "@/components/Tooltip";
 import RelatedByTag from "@/components/RelatedByTag";
 import { getLeagueDisplay } from "@/lib/sportCategories";
@@ -1353,11 +1355,18 @@ export default function EventPage({ params }: EventPageProps) {
       Object.values(historyData.bookmaker_history ?? {}).some(
         (points) => Array.isArray(points) && points.length > 0,
       ));
+  /* #14341 Call 365:
+     - When `has_price_history === false`, we know before `/history` returns that
+       nothing will arrive, so on a begun game we suppress the chart card from first
+       paint (no 642 pt mount-then-delete jump).
+     - When `has_price_history === true`, hold the chart card seat at full height;
+       even if `/history` later resolves empty, keep the card and let `OddsChart`
+       show one plain line inside the seat instead of collapsing 642 pt. */
   const hasNoPriceHistoryAtAll =
-    !historyLoading &&
-    !historyError &&
-    !!historyData &&
-    !historyHoldsASeries;
+    !historyHoldsASeries &&
+    event?.has_price_history !== true &&
+    (event?.has_price_history === false ||
+      (!historyLoading && !historyError && !!historyData));
   /* #8800: A FAILED REFRESH IS NOT A MISSING CHART. SWR keeps the last good
      body when a refetch fails, but the chart card used to test the error first,
      so one failed 32-second poll on a live game swapped a drawn chart for
@@ -2321,14 +2330,17 @@ export default function EventPage({ params }: EventPageProps) {
   if (!event) {
     const failure = describeLoadFailure(eventError, "event");
     return (
-      <ErrorMessage
-        title={failure.title}
-        message={failure.message}
-        onRetry={failure.retryable ? () => refreshEvent() : undefined}
-        // #5857: a retired fixture (410) and a missing one (404) are answers,
-        // not failures, and this card used to paint both in danger red.
-        tone={failure.tone}
-      />
+      <div className="space-y-4" data-testid="event-error-state">
+        <ErrorMessage
+          title={failure.title}
+          message={nonDuplicateEventMessage(failure)}
+          onRetry={failure.retryable ? () => refreshEvent() : undefined}
+          // #5857: a retired fixture (410) and a missing one (404) are answers,
+          // not failures, and this card used to paint both in danger red.
+          tone={failure.tone}
+        />
+        <EventLoadFailureLinks />
+      </div>
     );
   }
 
@@ -3385,8 +3397,8 @@ export default function EventPage({ params }: EventPageProps) {
         {/* Chart Header — v2: title + freshness. `relative`: the status's tap
             details hang from this row (#10200). */}
         <div className="relative px-4 sm:px-5 py-3 flex items-center justify-between">
-          <div className="flex min-w-0 items-center gap-3">
-            <h2 className="shrink-0 text-[13px] font-semibold text-text-primary">Win Probability</h2>
+          <div className="flex min-w-0 min-h-[36px] items-start gap-3">
+            <h2 className="shrink-0 pt-px text-[13px] font-semibold text-text-primary">Win Probability</h2>
             {/* #10200 — the page's one freshness answer now lives here, beside
                 the chart it describes: a state, never a ticker (#8336). */}
             {connectionStatusVisible && connectionStatus(true, connectionStatusQuiet)}
@@ -3495,36 +3507,40 @@ export default function EventPage({ params }: EventPageProps) {
             />
           )}
           {/* Game Play Card — shows score/period/play as user hovers the chart */}
-          {!endedWithoutResult && (effectivelyLive || isFinished || hasStarted) && historyData ? (
-            <GamePlayCard
-              activePoint={activeChartPoint}
-              homeTeam={event.home_team}
-              awayTeam={event.away_team}
-              homeTeamColor={effectiveHomePrimary}
-              awayTeamColor={effectiveAwayPrimary}
-              awayTeamSecondaryColor={resolvedAwaySecondary || event.away_team_data?.secondary_color || undefined}
-              homeTeamLogo={event.home_team_data?.logo_small || undefined}
-              awayTeamLogo={event.away_team_data?.logo_small || undefined}
-              lastPoint={restingChartPoint}
-              /* #6238 — the same single derivation the hero reads, handed to
-                 the readout below the chart. On `/events/15305024` (2–2 final)
-                 this card printed `Citizen 1% — Steelers 99%` two cards above
-                 its own "Tie — Won" markets row. */
-              awayWithheld={awaySlotWithheld}
-              /* #6684 — this badge read `Bottom 8th 0:00` on every live MLB
-                 game. The KEY, not a derived boolean: `trustedLiveClock` holds
-                 the other three rules about painting ESPN's clock and holds
-                 this one too. See the prop's own note. */
-              sportKey={event.sport || undefined}
-              /* #9441 — a finished soccer page rested on `—`: its history has
-                 no period, so only the final score can say the game is over. */
-              restingFinalScore={
-                isFinished && event.home_score != null && event.away_score != null
-                  ? { home: event.home_score, away: event.away_score }
-                  : null
-              }
-            />
-          ) : null}
+          {!endedWithoutResult && (effectivelyLive || isFinished || hasStarted) && (
+            historyData ? (
+              <GamePlayCard
+                activePoint={activeChartPoint}
+                homeTeam={event.home_team}
+                awayTeam={event.away_team}
+                homeTeamColor={effectiveHomePrimary}
+                awayTeamColor={effectiveAwayPrimary}
+                awayTeamSecondaryColor={resolvedAwaySecondary || event.away_team_data?.secondary_color || undefined}
+                homeTeamLogo={event.home_team_data?.logo_small || undefined}
+                awayTeamLogo={event.away_team_data?.logo_small || undefined}
+                lastPoint={restingChartPoint}
+                /* #6238 — the same single derivation the hero reads, handed to
+                   the readout below the chart. On `/events/15305024` (2–2 final)
+                   this card printed `Citizen 1% — Steelers 99%` two cards above
+                   its own "Tie — Won" markets row. */
+                awayWithheld={awaySlotWithheld}
+                /* #6684 — this badge read `Bottom 8th 0:00` on every live MLB
+                   game. The KEY, not a derived boolean: `trustedLiveClock` holds
+                   the other three rules about painting ESPN's clock and holds
+                   this one too. See the prop's own note. */
+                sportKey={event.sport || undefined}
+                /* #9441 — a finished soccer page rested on `—`: its history has
+                   no period, so only the final score can say the game is over. */
+                restingFinalScore={
+                  isFinished && event.home_score != null && event.away_score != null
+                    ? { home: event.home_score, away: event.away_score }
+                    : null
+                }
+              />
+            ) : historyLoading ? (
+              <GamePlayCardPlaceholder />
+            ) : null
+          )}
         </div>
 
         {/* Chart footer: the per-sportsbook table's disclosure.

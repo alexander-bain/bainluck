@@ -4,13 +4,15 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useOptionalAuthContext } from "@/components/AuthProvider";
-import { GuessApiError } from "@/lib/guess/api";
+import { GuessApiError, readerSafeBoardError } from "@/lib/guess/api";
 import { trackGuessShowdownFinish, trackGuessShowdownStart } from "@/lib/guess/analytics";
+import { cleanRodeoCardSub } from "@/lib/guess/rodeo";
 import {
   MAX_NAME_LENGTH,
   placeChancesByCards,
   PURE_LUCK,
   PURE_LUCK_GUESS,
+  PURE_LUCK_SETUP_LINE,
   type Seat,
   seatName,
   seededShowdownChanceRandom,
@@ -40,6 +42,70 @@ import {
 } from "../../ShowdownSharedResult";
 
 type LinkPhase = "loading" | "error" | "setup" | "play" | "final";
+
+interface ShowdownLinkErrorView {
+  title: string;
+  message: string;
+  canRetry: boolean;
+}
+
+function isRawTransportMessage(msg: string): boolean {
+  const trimmed = msg.trim();
+  return (
+    /^(failed to fetch|load failed|networkerror|fetch failed|the internet connection appears to be offline|request timeout|request failed after \d+ attempts|abort|syntaxerror|typeerror|referenceerror|rangeerror)/i.test(
+      trimmed,
+    ) ||
+    /\/api\/|https?:\/\/|unexpected token|not valid json|unexpected end of json|json\.parse|cannot read propert|undefined is not|null is not/i.test(
+      trimmed,
+    ) ||
+    /\S{24,}/.test(trimmed) ||
+    /\b(traceback|exception|sql|postgres|stack|errno|internal server|bad gateway|proxy)\b/i.test(
+      trimmed,
+    )
+  );
+}
+
+function describeShowdownLinkError(status: number | null, detail: string | null): ShowdownLinkErrorView {
+  const rawDetail = detail?.trim() || null;
+  const cleanDetail = rawDetail && !isRawTransportMessage(rawDetail) ? rawDetail : null;
+  if (status === 410) {
+    return {
+      title: "Round expired",
+      message: "That Showdown link has expired. Start a fresh Showdown to play ten cards.",
+      canRetry: false,
+    };
+  }
+  if (status === 404) {
+    return {
+      title: "Round not found",
+      message: "That Showdown link could not be found or is no longer open. Start a fresh Showdown to play ten cards.",
+      canRetry: false,
+    };
+  }
+  if (status === 429) {
+    return {
+      title: "Too many requests",
+      message: "Too many requests from here right now. Wait a moment and try again, or start a fresh Showdown.",
+      canRetry: true,
+    };
+  }
+  if (status !== null) {
+    return {
+      title: "Could not open round",
+      message: "Could not open this Showdown round right now.",
+      canRetry: true,
+    };
+  }
+  return {
+    title: "Could not open round",
+    message:
+      cleanDetail === "This Showdown round has no cards ready right now." ||
+      cleanDetail === "Could not refresh these Showdown results right now. Try again."
+        ? cleanDetail
+        : "Could not open this Showdown round right now.",
+    canRetry: true,
+  };
+}
 
 export default function ShowdownLinkRound({
   initialRoundCode,
@@ -101,7 +167,23 @@ export default function ShowdownLinkRound({
     try {
       const view = await fetchShowdownRound(code, storedToken, controller.signal);
       if (seq !== loadSeqRef.current || ownerKey !== currentAuthKeyRef.current) return;
-      if ("viewer_seat" in view && typeof view.viewer_seat === "number") {
+      const isSubmittedView = "viewer_seat" in view && typeof view.viewer_seat === "number";
+      const hasValidCards = Array.isArray(view.cards) && view.cards.length > 0;
+      const hasValidSeats = !isSubmittedView || (Array.isArray(view.seats) && view.seats.length > 0);
+      if (!hasValidCards || !hasValidSeats) {
+        if (quiet) {
+          throw new Error("Could not refresh these Showdown results right now. Try again.");
+        }
+        setOpenRound(null);
+        setSubmittedRound(null);
+        setErrorStatus(null);
+        setErrorDetail(
+          hasValidCards
+            ? "Could not open this Showdown round right now."
+            : "This Showdown round has no cards ready right now.",
+        );
+        setPhase("error");
+      } else if (isSubmittedView) {
         setSubmittedRound(view);
         setOpenRound(null);
         setPhase("final");
@@ -113,17 +195,15 @@ export default function ShowdownLinkRound({
     } catch (err) {
       if (seq !== loadSeqRef.current || ownerKey !== currentAuthKeyRef.current) return;
       if (err instanceof Error && err.name === "AbortError") return;
+      const status = err instanceof GuessApiError ? err.status : null;
+      const rawMessage = err instanceof Error && err.message ? err.message : null;
       if (!quiet) {
-        const status = err instanceof GuessApiError ? err.status : null;
         setErrorStatus(status);
-        setErrorDetail(
-          err instanceof Error && err.message
-            ? err.message
-            : "Could not open this Showdown round right now.",
-        );
+        setErrorDetail(rawMessage ?? "Could not open this Showdown round right now.");
         setPhase("error");
       } else {
-        throw err;
+        const cleanRefresh = describeShowdownLinkError(status, rawMessage).message;
+        throw new Error(cleanRefresh);
       }
     } finally {
       if (seq === loadSeqRef.current && ownerKey === currentAuthKeyRef.current) {
@@ -240,7 +320,6 @@ export default function ShowdownLinkRound({
     const requestAuthKey = authUserKey;
     const token = seatTokenRef.current ?? newShowdownToken("st");
     seatTokenRef.current = token;
-    saveShowdownSeatToken(openRound.round_code, token, requestAuthKey);
     setSubmitting(true);
     setNameNeedsChange(false);
     try {
@@ -250,6 +329,7 @@ export default function ShowdownLinkRound({
         seatToken: token,
       });
       if (requestAuthKey !== currentAuthKeyRef.current) return;
+      saveShowdownSeatToken(openRound.round_code, token, requestAuthKey);
       setSubmittedRound(completed);
       setOpenRound(null);
       setPhase("final");
@@ -262,14 +342,12 @@ export default function ShowdownLinkRound({
       if (typeof window !== "undefined") window.scrollTo(0, 0);
     } catch (err) {
       if (requestAuthKey !== currentAuthKeyRef.current) return;
-      const msg =
-        err instanceof Error && err.message
-          ? err.message
-          : "Could not save your guesses right now. Try again.";
       const isNameRefusal =
-        (err instanceof GuessApiError && err.status === 422) || /name|nickname/i.test(msg);
+        err instanceof GuessApiError && err.reason === "nickname_refused";
       if (isNameRefusal) setNameNeedsChange(true);
-      setSubmitError(msg);
+      setSubmitError(
+        readerSafeBoardError(err, "Could not save your guesses right now. Try again."),
+      );
     } finally {
       if (requestAuthKey === currentAuthKeyRef.current) {
         setSubmitting(false);
@@ -295,33 +373,36 @@ export default function ShowdownLinkRound({
         </div>
       )}
 
-      {phase === "error" && (
-        <div className={`${SHOWDOWN_PANEL} space-y-3`} data-testid="showdown-link-error">
-          <h2 className="text-xl font-black text-text-primary">
-            {errorStatus === 410 ? "Round expired" : errorStatus === 404 ? "Round not found" : "Could not open round"}
-          </h2>
-          <p className="text-base text-text-secondary">
-            {errorDetail ?? "Could not open this Showdown round right now."}
-          </p>
-          {errorStatus !== 404 && errorStatus !== 410 && (
-            <button
-              type="button"
-              className={SHOWDOWN_QUIET}
-              onClick={() => void loadRound(activeCode)}
-              data-testid="showdown-link-retry"
+      {phase === "error" && (() => {
+        const errorView = describeShowdownLinkError(errorStatus, errorDetail);
+        return (
+          <div className={`${SHOWDOWN_PANEL} min-w-0 space-y-3`} data-testid="showdown-link-error" role="alert">
+            <h2 className="text-xl font-black text-text-primary break-words [overflow-wrap:anywhere]">
+              {errorView.title}
+            </h2>
+            <p className="text-base text-text-secondary break-words [overflow-wrap:anywhere]" data-testid="showdown-link-error-detail">
+              {errorView.message}
+            </p>
+            {errorView.canRetry && (
+              <button
+                type="button"
+                className={SHOWDOWN_QUIET}
+                onClick={() => void loadRound(activeCode)}
+                data-testid="showdown-link-retry"
+              >
+                Try again
+              </button>
+            )}
+            <Link
+              href="/guess/showdown"
+              className={`${SHOWDOWN_PRIMARY} flex items-center justify-center`}
+              data-testid="showdown-link-new"
             >
-              Try again
-            </button>
-          )}
-          <Link
-            href="/guess/showdown"
-            className={`${SHOWDOWN_PRIMARY} flex items-center justify-center`}
-            data-testid="showdown-link-new"
-          >
-            Start a fresh Showdown
-          </Link>
-        </div>
-      )}
+              Start a fresh Showdown
+            </Link>
+          </div>
+        );
+      })()}
 
       {phase === "setup" && openRound && (
         <div className={`${SHOWDOWN_PANEL} space-y-3`} data-testid="showdown-link-setup">
@@ -340,7 +421,7 @@ export default function ShowdownLinkRound({
           <ul className="list-disc space-y-1 pl-5 text-base text-text-primary">
             <li>No sign-in needed.</li>
             <li>Everyone&apos;s guesses stay hidden until you finish all ten cards.</li>
-            <li>{PURE_LUCK} plays too, with a random guess on each card.</li>
+            <li>{PURE_LUCK_SETUP_LINE}</li>
           </ul>
           {openRound.seats_remaining <= 0 ? (
             <>
@@ -394,7 +475,7 @@ export default function ShowdownLinkRound({
               {card.topic}
             </span>
             <h2 className="text-2xl font-black leading-tight text-text-primary">{card.prompt}</h2>
-            <p className="text-base text-text-secondary">{card.sub}</p>
+            <p className="text-base text-text-secondary">{cleanRodeoCardSub(card.sub)}</p>
             <p className="text-base font-bold text-text-primary">
               What chance does the world give this?
             </p>

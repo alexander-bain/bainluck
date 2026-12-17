@@ -88,10 +88,6 @@ const SWIFT_TEST = join(
   REPO_ROOT,
   "ios/Bain Luck/BainLuckTests/LabelingNudgeContractTests.swift"
 );
-const SWIFT_VIEW = join(
-  REPO_ROOT,
-  "ios/Bain Luck/Bain Luck/Views/DiscoverLabelingView.swift"
-);
 const SWIFT_NOTIFICATIONS = join(
   REPO_ROOT,
   "ios/Bain Luck/Bain Luck/Services/NotificationManager.swift"
@@ -117,32 +113,9 @@ const iosPresent = existsSync(SWIFT_TEST);
     );
   });
 
-  it("the view draws the contract's tags, in the contract's order", () => {
-    // A grep, and it is honest about being one: it proves the literals are
-    // PRESENT and ordered, not that they are rendered. What proves they are
-    // rendered is the Swift suite, which the native gate runs.
-    const src = readFileSync(SWIFT_VIEW, "utf8");
-    const declAt = src.indexOf("private let badReasons");
-    expect(declAt).toBeGreaterThan(-1);
-    // Slice from the `= [` that opens the LITERAL, not from the first `]` in the
-    // declaration — the type annotation `[(tag: String, title: String)]` closes a
-    // bracket before the array does, and slicing on that yielded an empty block
-    // and a test that would have passed against a view with no chips at all.
-    const literalAt = src.indexOf("= [", declAt);
-    expect(literalAt).toBeGreaterThan(-1);
-    const block = src.slice(literalAt, src.indexOf("\n    ]", literalAt));
-    const rows = [...block.matchAll(/\("([a-z_]+)",\s*"([^"]+)"\)/g)].map((m) => ({
-      tag: m[1],
-      display: m[2],
-    }));
-    // Guards the slice itself: an empty match set must fail loudly rather than
-    // silently comparing [] against [] if the contract were ever emptied.
-    expect(rows.length).toBe(6);
-
-    expect(rows).toEqual(
-      contract.chips.map((c) => ({ tag: c.tag, display: c.display }))
-    );
-  });
+  // Call 373 part 2 removed `DiscoverLabelingView.swift` in favor of the unified
+  // labeling inbox (`DailyLabelingView14562`), so the standalone iOS chip-view
+  // grep no longer applies while `LabelingNudgeContractTests` and notifications remain checked.
 
   it("the notification identifiers match the ones the server sends", () => {
     const src = readFileSync(SWIFT_NOTIFICATIONS, "utf8");

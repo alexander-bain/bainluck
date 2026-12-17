@@ -9,6 +9,10 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
+import ContainerGradeAnswerPanel, {
+  useScrollTopOnCardChange,
+} from "@/components/ranking/ContainerGradeAnswerPanel";
+import GradeUsedForNotice from "@/components/ranking/GradeUsedForNotice";
 import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import setsV2DeckRaw from "@/data/fun_scout_blind_40_deck_v2_2026_11_23.json";
 import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
@@ -19,6 +23,16 @@ import {
   type ContainerGrade,
   type ContainerGradeEntry,
 } from "@/lib/ranking/blindDeckGrade363a";
+import {
+  matchesGradingReviewerRow,
+  resolveGradingPostReviewer,
+  scopedDraftStorageKey,
+} from "@/lib/ranking/reviewerIdentity";
+import {
+  filterUsableDeckItems,
+  formatHeldBackNoWordsNotice,
+  isPlaceholderCardText,
+} from "@/lib/ranking/noWordsRule";
 
 interface BlindSetMemberV2 {
   market_id: number;
@@ -49,6 +63,7 @@ interface BlindSetsV2Deck {
 
 interface SavedSetJudgmentRow {
   market_name?: string;
+  reviewer?: string | null;
   label?: string;
   notes?: string | null;
   created_at?: string;
@@ -80,11 +95,22 @@ export default function GradeSetsV2DeckPage() {
   );
 }
 
-function SetsV2DeckSession() {
-  const { secret, clearSecret } = useAdminAuth();
-  const cards = SETS_V2_DECK.cards;
+function SetsV2DeckSession({ deck = SETS_V2_DECK }: { deck?: BlindSetsV2Deck }) {
+  const { secret, mode, email, accessLevel, clearSecret } = useAdminAuth();
+  const reviewerCtx = useMemo(
+    () => ({ mode, accessLevel, email }),
+    [mode, accessLevel, email],
+  );
+  const draftStorageKey = scopedDraftStorageKey(SETS_V2_DRAFT_SLOT, reviewerCtx);
+  const postReviewer = resolveGradingPostReviewer(reviewerCtx);
+  const { usable: cards, heldBackCount } = useMemo(
+    () => filterUsableDeckItems(deck.cards, (c) => isPlaceholderCardText(c.title)),
+    [deck.cards],
+  );
+  const heldBackNotice = formatHeldBackNoWordsNotice(heldBackCount, "card");
 
   const [index, setIndex] = useState(0);
+  useScrollTopOnCardChange(index);
   const [grades, setGrades] = useState<Record<string, ContainerGradeEntry>>({});
   const [noteInput, setNoteInput] = useState("");
   const [saving, setSaving] = useState(false);
@@ -94,8 +120,9 @@ function SetsV2DeckSession() {
   const [copiedSha, setCopiedSha] = useState(false);
 
   useEffect(() => {
+    if (!draftStorageKey) return;
     try {
-      const raw = localStorage.getItem(SETS_V2_DRAFT_SLOT);
+      const raw = localStorage.getItem(draftStorageKey);
       if (raw) {
         const parsed = JSON.parse(raw) as Record<string, ContainerGradeEntry>;
         if (parsed && typeof parsed === "object") {
@@ -105,7 +132,7 @@ function SetsV2DeckSession() {
     } catch {
       // storage unavailable
     }
-  }, []);
+  }, [draftStorageKey]);
 
   useEffect(() => {
     if (!secret) return;
@@ -119,6 +146,7 @@ function SetsV2DeckSession() {
         if (cancelled) return;
         const restored: Record<string, ContainerGradeEntry> = {};
         for (const row of res.judgments || []) {
+          if (!matchesGradingReviewerRow(row.reviewer, reviewerCtx)) continue;
           const itemId = row.label_metadata?.item_id || row.market_name;
           const grade = (row.label_metadata?.grade || row.label) as ContainerGrade | undefined;
           if (!itemId || !grade || !["Keep", "Fix", "Drop"].includes(grade) || restored[itemId]) {
@@ -140,9 +168,9 @@ function SetsV2DeckSession() {
     return () => {
       cancelled = true;
     };
-  }, [secret]);
+  }, [secret, reviewerCtx]);
 
-  const currentCard = cards[index] ?? cards[0];
+  const currentCard = cards[index] ?? cards[0] ?? null;
 
   useEffect(() => {
     if (!currentCard) return;
@@ -152,19 +180,21 @@ function SetsV2DeckSession() {
   }, [currentCard, grades]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(SETS_V2_DRAFT_SLOT, JSON.stringify(grades));
-    } catch {
-      // ignore
+    if (draftStorageKey) {
+      try {
+        localStorage.setItem(draftStorageKey, JSON.stringify(grades));
+      } catch {
+        // ignore
+      }
     }
     const gradedCountNow = cards.filter((c) => Boolean(grades[c.card_id])).length;
     if (gradedCountNow === cards.length && cards.length > 0) {
-      const canonical = canonicalContainerGradesString(SETS_V2_DECK.deck_id, grades);
+      const canonical = canonicalContainerGradesString(deck.deck_id, grades);
       void computeSha256Hex(canonical).then((hex) => setFrozenSha(hex));
     } else {
       setFrozenSha(null);
     }
-  }, [grades, cards]);
+  }, [grades, cards, deck.deck_id, draftStorageKey]);
 
   const counts = useMemo(() => {
     const out: Record<ContainerGrade, number> = { Keep: 0, Fix: 0, Drop: 0 };
@@ -177,8 +207,10 @@ function SetsV2DeckSession() {
 
   const gradedCount = counts.Keep + counts.Fix + counts.Drop;
 
+  const cardLacksWords = Boolean(currentCard && isPlaceholderCardText(currentCard.title));
+
   const submitGrade = async (grade: ContainerGrade) => {
-    if (!currentCard || saving) return;
+    if (!currentCard || saving || cardLacksWords) return;
     setSaving(true);
     setErrorMsg(null);
     setStatusMsg(null);
@@ -194,10 +226,10 @@ function SetsV2DeckSession() {
           market_name: currentCard.card_id,
           label: grade,
           notes: trimmedNote || null,
-          reviewer: "alex",
+          ...(postReviewer ? { reviewer: postReviewer } : {}),
           label_metadata: {
-            deck_id: SETS_V2_DECK.deck_id,
-            seed: SETS_V2_DECK.seed,
+            deck_id: deck.deck_id,
+            seed: deck.seed,
             item_id: currentCard.card_id,
             grade,
             note: trimmedNote,
@@ -248,14 +280,19 @@ function SetsV2DeckSession() {
             <Link href="/grade" className="font-semibold text-accent-brand hover:underline">
               ← Grade home
             </Link>
-            <span>Seed {SETS_V2_DECK.seed}</span>
+            <span>Seed {deck.seed}</span>
           </div>
           <h1 className="mt-1.5 text-lg font-bold text-text-primary">
             Sets blind 40 v2 (#13544)
           </h1>
+          {heldBackNotice && (
+            <p data-testid="sets-v2-held-back-notice" className="mt-1.5 text-xs font-medium text-text-secondary">
+              {heldBackNotice}
+            </p>
+          )}
           <div className="mt-2 flex items-center justify-between text-xs font-semibold">
             <span className="text-accent-brand">
-              Set {index + 1} of {cards.length} ({currentCard.card_id})
+              {currentCard ? `Set ${index + 1} of ${cards.length} (${currentCard.card_id})` : `0 of ${cards.length}`}
             </span>
             <span className="text-text-secondary">
               {gradedCount}/{cards.length} · Keep {counts.Keep} · Fix {counts.Fix} · Drop {counts.Drop}
@@ -303,94 +340,81 @@ function SetsV2DeckSession() {
             >
               {copiedSha ? "Copied SHA-256" : "Copy SHA-256"}
             </button>
+            <GradeUsedForNotice surface="sets_v2" />
           </section>
         )}
 
-        <section className="rounded-xl border border-surface-border bg-surface-card p-3.5 space-y-2.5">
-          <div className="flex items-center justify-between text-xs text-text-muted">
-            <span>
-              Current grade:{" "}
-              <strong className="text-text-primary">
-                {grades[currentCard.card_id]?.grade || "Not graded yet"}
-              </strong>
-            </span>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                disabled={index === 0}
-                onClick={() => setIndex((i) => Math.max(0, i - 1))}
-                className="font-semibold text-accent-brand disabled:opacity-35"
-              >
-                ← Prev
-              </button>
-              <button
-                type="button"
-                disabled={index + 1 >= cards.length}
-                onClick={() => setIndex((i) => Math.min(cards.length - 1, i + 1))}
-                className="font-semibold text-accent-brand disabled:opacity-35"
-              >
-                Next →
-              </button>
-            </div>
-          </div>
+        {currentCard ? (
+          <>
+            <section className="rounded-xl border border-surface-border bg-surface-card p-3">
+              <div className="flex items-center justify-between text-xs text-text-muted">
+                <span>
+                  Current grade:{" "}
+                  <strong className="text-text-primary">
+                    {grades[currentCard.card_id]?.grade || "Not graded yet"}
+                  </strong>
+                </span>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={index === 0}
+                    onClick={() => setIndex((i) => Math.max(0, i - 1))}
+                    className="font-semibold text-accent-brand disabled:opacity-35"
+                  >
+                    ← Prev
+                  </button>
+                  <button
+                    type="button"
+                    disabled={index + 1 >= cards.length}
+                    onClick={() => setIndex((i) => Math.min(cards.length - 1, i + 1))}
+                    className="font-semibold text-accent-brand disabled:opacity-35"
+                  >
+                    Next →
+                  </button>
+                </div>
+              </div>
+            </section>
 
-          <input
-            type="text"
-            value={noteInput}
-            onChange={(e) => setNoteInput(e.target.value)}
-            maxLength={300}
-            placeholder="Note (optional: what to fix or why drop)"
-            className="w-full rounded-lg border border-surface-border bg-surface-base px-3 py-2 text-xs text-text-primary placeholder:text-text-muted"
-          />
+            <article className="rounded-xl border border-surface-border bg-surface-card p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-wide">
+                <span className="text-accent-brand">{currentCard.kicker}</span>
+                <span className="rounded border border-surface-border bg-surface-elevated px-2 py-0.5 text-[10px] font-semibold text-text-secondary">
+                  {currentCard.look}
+                </span>
+              </div>
+              <h2 className="text-base font-bold leading-snug text-text-primary">
+                {currentCard.title}
+              </h2>
+              <p className="text-xs leading-relaxed text-text-secondary">
+                {currentCard.summary}
+              </p>
+              <ul className="divide-y divide-surface-border/70 border-t border-surface-border pt-2">
+                {currentCard.members.map((member) => (
+                  <li
+                    key={member.market_id}
+                    className="py-2 text-xs font-medium leading-snug text-text-primary"
+                  >
+                    {member.title}
+                  </li>
+                ))}
+              </ul>
+            </article>
 
-          <div className="grid grid-cols-3 gap-2">
-            {(["Keep", "Fix", "Drop"] as const).map((option) => {
-              const selected = grades[currentCard.card_id]?.grade === option;
-              return (
-                <button
-                  key={option}
-                  type="button"
-                  disabled={saving}
-                  onClick={() => void submitGrade(option)}
-                  className={`rounded-lg border py-2.5 text-sm font-bold disabled:opacity-50 ${
-                    selected
-                      ? "border-accent-brand bg-accent-brand text-text-inverse"
-                      : "border-surface-border bg-surface-elevated text-text-primary hover:border-accent-brand"
-                  }`}
-                >
-                  {option}
-                </button>
-              );
-            })}
-          </div>
-          {statusMsg && <p className="text-xs font-medium text-accent-live">{statusMsg}</p>}
-          {errorMsg && <p className="text-xs font-medium text-accent-danger">{errorMsg}</p>}
-        </section>
-
-        <article className="rounded-xl border border-surface-border bg-surface-card p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-wide">
-            <span className="text-accent-brand">{currentCard.kicker}</span>
-            <span className="rounded border border-surface-border bg-surface-elevated px-2 py-0.5 text-[10px] font-semibold text-text-secondary">
-              {currentCard.look}
-            </span>
-          </div>
-          <h2 className="text-base font-bold leading-snug text-text-primary">
-            {currentCard.title}
-          </h2>
-          <p className="text-xs leading-relaxed text-text-secondary">
-            {currentCard.summary}
-          </p>
-          <ul className="divide-y divide-surface-border/70 border-t border-surface-border pt-2">
-            {currentCard.members.map((member) => (
-              <li
-                key={member.market_id}
-                className="py-2 text-xs font-medium leading-snug text-text-primary"
-              >
-                {member.title}
-              </li>
-            ))}
-          </ul>
-        </article>
+            <ContainerGradeAnswerPanel
+              currentGrade={grades[currentCard.card_id]?.grade}
+              noteInput={noteInput}
+              onNoteChange={setNoteInput}
+              saving={saving}
+              answersDisabled={cardLacksWords}
+              noWordsMessage={
+                cardLacksWords ? "This card has no usable words and cannot be graded." : null
+              }
+              onSubmit={(option) => void submitGrade(option)}
+              statusMsg={statusMsg}
+              errorMsg={errorMsg}
+            />
+          </>
+        ) : null}
       </div>
     </main>
   );

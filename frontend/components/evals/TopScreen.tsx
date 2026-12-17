@@ -3,6 +3,7 @@
 import { AlarmSmoke, Bug, FileCheck } from "lucide-react";
 import type { ReactNode } from "react";
 
+import EvalsRefreshNotice from "@/components/evals/EvalsRefreshNotice";
 import Figure, { Exhibit, PlannedContext } from "@/components/evals/Figure";
 import RepoRefLink from "@/components/evals/RepoRefLink";
 import TruthChip from "@/components/evals/TruthChip";
@@ -83,12 +84,23 @@ function TruthCard({ state }: { state: ForwardRecordState }) {
   if (!ready || !curve) {
     return (
       <Card id="truth" title={COPY.truthTitle}>
-        <p
-          className={`text-caption text-text-secondary${state.status === "loading" ? " min-h-[178px] md:min-h-[202px] lg:min-h-[186px] xl:min-h-[181px]" : ""}`}
-          data-top-status={state.status}
+        <div
+          className={state.status === "loading" ? "min-h-[178px] md:min-h-[202px] lg:min-h-[186px] xl:min-h-[181px]" : "space-y-2"}
         >
-          {state.status === "loading" ? COPY.truthLoading : COPY.truthUnavailable}
-        </p>
+          <p className="text-caption text-text-secondary" data-top-status={state.status}>
+            {state.status === "loading" ? COPY.truthLoading : COPY.truthUnavailable}
+          </p>
+          {state.status === "unavailable" && state.reason === "error" && state.onRetry && (
+            <button
+              type="button"
+              onClick={state.onRetry}
+              data-testid="evals-top-truth-retry"
+              className="min-h-[44px] rounded-xl border border-surface-border bg-surface-elevated px-3 text-caption font-semibold text-text-primary hover:bg-surface-border transition-colors"
+            >
+              Try again
+            </button>
+          )}
+        </div>
       </Card>
     );
   }
@@ -116,6 +128,13 @@ function TruthCard({ state }: { state: ForwardRecordState }) {
         </>
       }
     >
+      {ready.refreshError && ready.onRetry && (
+        <EvalsRefreshNotice
+          message={ready.refreshError}
+          onRetry={ready.onRetry}
+          testId="evals-top-truth-retry"
+        />
+      )}
       <Exhibit truth={truth} label={COPY.truthChartLabel}>
         {/* The exhibit around it carries the label, so the drawing itself is not announced twice. */}
         <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-auto" aria-hidden="true">

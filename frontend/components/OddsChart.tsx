@@ -3182,16 +3182,21 @@ export default function OddsChart({
   // before kickoff: zero post-start points on every odds series, so "Since
   // Start" drew an empty grid while its own pill sat DISABLED.
   if (endedWithoutResult && !chartEndTime) {
-    return <p className="py-8 text-center text-sm text-text-muted">No recent probability</p>;
+    return (
+      <div className="min-h-[412px] flex items-center justify-center">
+        <p className="text-center text-sm text-text-muted">No recent probability</p>
+      </div>
+    );
   }
   if (chartData.length === 0 || !drawnExtent) {
     if (nothingToDrawInLiveWindow) {
       // Data exists but all pre-start — the effect above resets the filter.
-      return null; // Will re-render with "all" data
+      // Hold the chart height while the reset renders so sections below don't jump.
+      return <div className="min-h-[412px]" aria-hidden="true" />;
     }
     const isPreGame = eventStatus === "scheduled";
     return (
-      <div className="h-64 flex flex-col items-center justify-center bg-surface-elevated rounded-lg text-text-muted gap-2">
+      <div className="min-h-[412px] flex flex-col items-center justify-center bg-surface-elevated rounded-lg text-text-muted gap-2">
         {isPreGame ? (
           <>
             <svg width="48" height="48" viewBox="0 0 48 48" fill="none" className="opacity-30">

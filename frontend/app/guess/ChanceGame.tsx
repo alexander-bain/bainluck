@@ -94,6 +94,8 @@ import {
   saveCardVote,
   submitCardRating,
   submitGroupEntry,
+  typedNamesNoticeScope,
+  typedNamesVisibilitySentence,
   type AdminHiddenEntry,
   type CardDownReason,
   type CardRatingTarget,
@@ -139,7 +141,7 @@ import {
   type ReminderEmailStatus,
 } from "./BackTomorrowChecklist";
 import CardRatingBar from "./CardRatingBar";
-import PureLuckFace, { type PureLuckPose } from "./PureLuckFace";
+import PureLuckFace, { pureLuckResultPose, type PureLuckPose } from "./PureLuckFace";
 import ResultsMoreWaysPanel from "./ResultsMoreWaysPanel";
 import ScoreCurveCard from "./ScoreCurveCard";
 import SignedInStatsPanel, { formatTodayRankLabel } from "./SignedInStatsPanel";
@@ -184,28 +186,36 @@ import {
   saveOrQueueGuessGame,
 } from "@/lib/guess/sync";
 import {
+  addBlockedBoardName,
   clearGame,
+  clearLeftFailedGroup,
+  clearPendingGroup,
+  clearLastPlayerNameIfMatches,
   hasAnsweredBetCheck,
   hasAnsweredSendNameAsk,
+  loadBlockedBoardNames,
   loadGame,
   loadGuessLastSignedIn,
   loadLastPlayerName,
+  loadLeftFailedGroup,
   loadOrCreateDeviceDefaultPlayerName,
   loadOwnBoardEntryIds,
-  loadReportedBoardEntryIds,
   loadSavedDailySubmission,
   markSendNameAskAnswered,
+  normalizeBlockedBoardName,
   pickAvailableDefaultBoardName,
+  removeBlockedBoardName,
   saveBetCheckAnswer,
   saveGame,
   saveGuessLastSignedIn,
   saveLastPlayerName,
+  saveLeftFailedGroup,
   saveOwnBoardEntryId,
-  saveReportedBoardEntryId,
   saveSavedDailySubmission,
   buildDailySubmissionFingerprint,
   withSavedGroupBoardEntry,
   type Phase,
+  type RefusedBoardName,
   type SavedGame,
   type SavedGroupBoardEntry,
 } from "@/lib/guess/storage";
@@ -843,11 +853,85 @@ interface BoardReportTarget {
 interface BoardReportProps {
   reportedEntryIds: Set<number>;
   confirmTarget: BoardReportTarget | null;
+  confirmedBoard: "group" | "public" | null;
   busy: boolean;
   error: string | null;
   onRequestReport: (target: BoardReportTarget) => void;
   onConfirmReport: () => void;
   onCancelReport: () => void;
+}
+
+interface BoardBlockProps {
+  blockedNames: string[];
+  blockedKeySet: Set<string>;
+  onBlockName: (name: string) => void;
+  onUnblockName: (name: string) => void;
+}
+
+function BlockedNamesUndoStrip({
+  names,
+  onUnblock,
+  testIdPrefix,
+}: {
+  names: string[];
+  onUnblock: (name: string) => void;
+  testIdPrefix: string;
+}) {
+  const [showNames, setShowNames] = useState(false);
+  if (names.length === 0) return null;
+  const label =
+    names.length === 1
+      ? "1 name hidden on this device."
+      : `${names.length} names hidden on this device.`;
+  return (
+    <div
+      className="mt-2 rounded-2xl border border-surface-border bg-surface-elevated px-3 py-2"
+      data-testid={`${testIdPrefix}-blocked-strip`}
+      role="status"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs font-semibold text-text-secondary">{label}</span>
+        {names.length === 1 ? (
+          <button
+            type="button"
+            onClick={() => onUnblock(names[0])}
+            data-testid={`${testIdPrefix}-unblock`}
+            className="inline-flex min-h-[44px] items-center rounded-xl border border-surface-border bg-surface-card px-3 text-xs font-bold text-text-primary hover:bg-surface-hover active:scale-95"
+          >
+            Unblock
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setShowNames((v) => !v)}
+            data-testid={`${testIdPrefix}-unblock-toggle`}
+            className="inline-flex min-h-[44px] items-center rounded-xl border border-surface-border bg-surface-card px-3 text-xs font-bold text-text-primary hover:bg-surface-hover active:scale-95"
+          >
+            {showNames ? "Hide" : "Manage"}
+          </button>
+        )}
+      </div>
+      {names.length > 1 && showNames && (
+        <div className="mt-2 flex flex-wrap gap-2">
+          {names.map((name) => {
+            const key = normalizeBlockedBoardName(name);
+            return (
+              <button
+                key={key}
+                type="button"
+                onClick={() => onUnblock(name)}
+                data-testid={`${testIdPrefix}-unblock-${key}`}
+                aria-label={`Unblock ${name}`}
+                className="inline-flex min-h-[44px] items-center rounded-xl border border-surface-border bg-surface-card px-2.5 text-xs font-bold text-text-primary hover:bg-surface-hover active:scale-95"
+              >
+                Unblock {name}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function BoardReportConfirmStrip({
@@ -928,19 +1012,43 @@ function StepTable({
   pack,
   rows,
   shown,
+  pureLuckPose = "idle",
   adminModeration,
   boardReport,
+  boardBlock,
+  hiddenBlockedNames = [],
 }: {
   pack: GamePack;
   rows: StepRow[];
   shown: number;
+  pureLuckPose?: PureLuckPose;
   adminModeration?: BoardAdminModerationProps;
   boardReport?: BoardReportProps;
+  boardBlock?: BoardBlockProps;
+  hiddenBlockedNames?: string[];
 }) {
   const steps = pack.steps.slice(0, shown);
-  const [openMenuEntryId, setOpenMenuEntryId] = useState<number | null>(null);
+  const [openMenuKey, setOpenMenuKey] = useState<string | null>(null);
   const confirmHere = adminModeration?.confirmTarget?.board === "group" ? adminModeration.confirmTarget : null;
   const reportConfirmHere = boardReport?.confirmTarget?.board === "group" ? boardReport.confirmTarget : null;
+  const visibleRows: StepRow[] = [];
+  const mergedHiddenNames = [...hiddenBlockedNames];
+  const hiddenSeenKeys = new Set(hiddenBlockedNames.map((n) => normalizeBlockedBoardName(n)).filter(Boolean));
+  for (const row of rows) {
+    const isMineRow = !row.earlier && !row.isHouse;
+    const nameKey = normalizeBlockedBoardName(row.name);
+    if (!row.isHouse && !isMineRow && row.entryId !== null && boardReport?.reportedEntryIds.has(row.entryId)) {
+      continue;
+    }
+    if (!row.isHouse && !isMineRow && nameKey && boardBlock?.blockedKeySet.has(nameKey)) {
+      if (!hiddenSeenKeys.has(nameKey)) {
+        hiddenSeenKeys.add(nameKey);
+        mergedHiddenNames.push(row.name.trim());
+      }
+      continue;
+    }
+    visibleRows.push(row);
+  }
   return (
     <div className="rounded-3xl border-2 border-surface-border bg-surface-card p-2.5 sm:p-4 overflow-x-auto" data-testid="step-table">
       {confirmHere && adminModeration && (
@@ -965,6 +1073,15 @@ function StepTable({
           />
         </div>
       )}
+      {boardReport?.confirmedBoard === "group" && (
+        <p
+          className="mb-2 rounded-2xl border border-surface-border bg-surface-elevated px-3 py-2 text-xs font-semibold text-text-primary"
+          role="status"
+          data-testid="group-board-report-confirmed"
+        >
+          Reported and hidden.
+        </p>
+      )}
       <table className="w-full text-left">
         <thead>
           <tr className="text-xs font-bold min-[390px]:font-black min-[390px]:uppercase tracking-normal min-[390px]:tracking-wide text-text-secondary">
@@ -978,14 +1095,18 @@ function StepTable({
           </tr>
         </thead>
         <tbody>
-          {rows.map((row, rowIdx) => {
+          {visibleRows.map((row, rowIdx) => {
             const isMineRow = !row.earlier && !row.isHouse;
             const entryId = row.entryId;
+            const menuKey = entryId !== null ? `id:${entryId}` : `row:${rowIdx}:${normalizeBlockedBoardName(row.name)}`;
+            const rowTestKey = entryId !== null ? String(entryId) : String(rowIdx);
             const hasReported = Boolean(boardReport && entryId !== null && boardReport.reportedEntryIds.has(entryId));
             const canReportRow = Boolean(boardReport && !row.isHouse && entryId !== null && !row.isMine && !hasReported);
             const canHideRow = Boolean(adminModeration && !row.isHouse && entryId !== null && !row.isMine);
-            const showRowMenu = entryId !== null && (canReportRow || canHideRow);
-            const menuOpen = showRowMenu && openMenuEntryId === entryId;
+            const nameKey = normalizeBlockedBoardName(row.name);
+            const canBlockRow = Boolean(boardBlock && !row.isHouse && !isMineRow && !row.isMine && nameKey && nameKey !== "you");
+            const showRowMenu = canBlockRow || (entryId !== null && (canReportRow || canHideRow));
+            const menuOpen = showRowMenu && openMenuKey === menuKey;
             return (
               <tr
                 key={row.isHouse ? "house-row" : row.entryId !== null ? `entry-${row.entryId}` : `player-${row.name}-${rowIdx}`}
@@ -998,7 +1119,7 @@ function StepTable({
                   <div className="min-w-0">
                     <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                       {row.isHouse ? (
-                        <PureLuckFace pose="idle" size={22} />
+                        <PureLuckFace pose={pureLuckPose} size={22} />
                       ) : (
                         <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${row.dot}`} aria-hidden="true" />
                       )}
@@ -1019,8 +1140,8 @@ function StepTable({
                       className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl px-1.5 text-sm font-black text-text-secondary hover:bg-surface-elevated hover:text-text-primary active:scale-95"
                       aria-label={`More options for ${row.name}`}
                       aria-expanded={menuOpen}
-                      data-testid={`group-row-menu-${entryId}`}
-                      onClick={() => setOpenMenuEntryId((prev) => (prev === entryId ? null : entryId))}
+                      data-testid={`group-row-menu-${rowTestKey}`}
+                      onClick={() => setOpenMenuKey((prev) => (prev === menuKey ? null : menuKey))}
                     >
                       ⋯
                     </button>
@@ -1035,20 +1156,35 @@ function StepTable({
                     Reported. Thank you.
                   </p>
                 )}
-                {menuOpen && entryId !== null && (
+                {menuOpen && (
                   <div
                     role="menu"
-                    data-testid={`group-row-menu-panel-${entryId}`}
+                    data-testid={`group-row-menu-panel-${rowTestKey}`}
                     className="mt-1 inline-flex flex-nowrap items-center gap-1 whitespace-nowrap rounded-2xl border border-surface-border bg-surface-card p-1"
                   >
-                    {canReportRow && (
+                    {canBlockRow && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl px-2.5 text-xs font-bold text-text-secondary-strong hover:bg-surface-elevated hover:text-text-primary active:scale-95"
+                        aria-label={`Block ${row.name}`}
+                        onClick={() => {
+                          setOpenMenuKey(null);
+                          boardBlock!.onBlockName(row.name);
+                        }}
+                        data-testid={`group-block-${rowTestKey}`}
+                      >
+                        Block
+                      </button>
+                    )}
+                    {canReportRow && entryId !== null && (
                       <button
                         type="button"
                         role="menuitem"
                         className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl px-2.5 text-xs font-bold text-text-secondary-strong hover:bg-surface-elevated hover:text-text-primary active:scale-95"
                         aria-label={`Report ${row.name}`}
                         onClick={() => {
-                          setOpenMenuEntryId(null);
+                          setOpenMenuKey(null);
                           boardReport!.onRequestReport({
                             board: "group",
                             entryId,
@@ -1060,13 +1196,13 @@ function StepTable({
                         Report
                       </button>
                     )}
-                    {canHideRow && (
+                    {canHideRow && entryId !== null && (
                       <button
                         type="button"
                         role="menuitem"
                         className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-surface-border px-2.5 text-xs font-bold text-text-secondary hover:bg-surface-elevated hover:text-text-primary active:scale-95"
                         onClick={() => {
-                          setOpenMenuEntryId(null);
+                          setOpenMenuKey(null);
                           adminModeration!.onRequestHide({
                             board: "group",
                             entryId,
@@ -1105,8 +1241,15 @@ function StepTable({
       </table>
       <p className="mt-2 text-sm text-text-secondary">
         The time is how long you took to decide. It is not part of the score.
-        {rows.some((row) => row.chance !== null) && " The chance to win is our estimate, from the cards so far."}
+        {visibleRows.some((row) => row.chance !== null) && " The chance to win is our estimate, from the cards so far."}
       </p>
+      {boardBlock && (
+        <BlockedNamesUndoStrip
+          names={mergedHiddenNames}
+          onUnblock={boardBlock.onUnblockName}
+          testIdPrefix="group"
+        />
+      )}
     </div>
   );
 }
@@ -1292,15 +1435,121 @@ function RatingDeliveryStatus({ day }: { day: string }) {
   );
 }
 
-function BoardErrorBanner({ message, canRetry, onRetry }: { message: string; canRetry: boolean; onRetry: () => void }) {
+interface BoardErrorState {
+  title: string;
+  message: string;
+  canRetry: boolean;
+  showDailyLink: boolean;
+}
+
+function toInitialBoardError(raw: string | null): BoardErrorState | null {
+  if (!raw) return null;
+  return {
+    title: "Could not load the group board.",
+    message: raw,
+    canRetry: true,
+    showDailyLink: true,
+  };
+}
+
+function describeGroupBoardError(err: unknown): BoardErrorState {
+  if (err instanceof GuessApiError && err.status === 404) {
+    return {
+      title: "Group not found.",
+      message: "That group link could not be found. Play today's cards to start a fresh group board.",
+      canRetry: false,
+      showDailyLink: true,
+    };
+  }
+  if (err instanceof GuessApiError && err.status === 410) {
+    return {
+      title: "Group expired.",
+      message: "That group link has expired. Play today's cards to start a fresh group board.",
+      canRetry: false,
+      showDailyLink: true,
+    };
+  }
+  if (err instanceof GuessApiError && err.status === 429) {
+    return {
+      title: "Too many requests.",
+      message: "Too many requests from here right now. Wait a moment and try again.",
+      canRetry: true,
+      showDailyLink: true,
+    };
+  }
+  return {
+    title: "Could not load the group board.",
+    message: "Could not load the group board right now.",
+    canRetry: true,
+    showDailyLink: true,
+  };
+}
+
+interface PublicBoardErrorState {
+  message: string;
+  canRetry: boolean;
+}
+
+function describePublicBoardError(err: unknown, dayPossessive: string): PublicBoardErrorState {
+  if (err instanceof GuessApiError && err.status === 404) {
+    return {
+      message: "This board could not be found.",
+      canRetry: false,
+    };
+  }
+  if (err instanceof GuessApiError && err.status === 410) {
+    return {
+      message: "This board is no longer open.",
+      canRetry: false,
+    };
+  }
+  if (err instanceof GuessApiError && err.status === 429) {
+    return {
+      message: "Too many requests from here right now. Wait a moment and try again.",
+      canRetry: true,
+    };
+  }
+  return {
+    message: `Could not load ${dayPossessive} board right now.`,
+    canRetry: true,
+  };
+}
+
+function BoardErrorBanner({
+  error,
+  canRetry,
+  onRetry,
+  onLeaveGroup,
+}: {
+  error: BoardErrorState;
+  canRetry: boolean;
+  onRetry: () => void;
+  onLeaveGroup?: () => void;
+}) {
   return (
     <div className={PANEL} data-testid="board-error" role="alert">
-      <div className="text-sm font-black text-text-primary">Could not load the group board.</div>
-      <p className="mt-1 text-sm text-text-secondary">{message}</p>
-      {canRetry && (
-        <button type="button" className={`${QUIET} mt-3`} onClick={onRetry} data-testid="board-retry">
-          Try again
-        </button>
+      <div className="text-sm font-black text-text-primary break-words [overflow-wrap:anywhere]" data-testid="board-error-title">
+        {error.title}
+      </div>
+      <p className="mt-1 text-sm text-text-secondary break-words [overflow-wrap:anywhere]">{error.message}</p>
+      {(canRetry || (error.showDailyLink && onLeaveGroup)) && (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          {canRetry && (
+            <button type="button" className={QUIET} onClick={onRetry} data-testid="board-retry">
+              Try again
+            </button>
+          )}
+          {error.showDailyLink && onLeaveGroup && (
+            <button
+              type="button"
+              className={QUIET}
+              onClick={onLeaveGroup}
+              data-testid="board-error-daily-link"
+            >
+              Play today&apos;s cards
+            </button>
+          )}
+        </div>
       )}
     </div>
   );
@@ -1315,6 +1564,7 @@ function PublicBoardPanel({
   myEntryIds,
   primaryEntryId,
   herePlayerCount,
+  playerScoreForLuck = null,
   onPageChange,
   onRetry,
   onSendChallenge,
@@ -1322,16 +1572,18 @@ function PublicBoardPanel({
   checklistOpen = false,
   adminModeration,
   boardReport,
+  boardBlock,
   groupEntryIds,
 }: {
   pack: GamePack;
   isToday: boolean;
   board: PublicBoardResponse | null;
   loading: boolean;
-  error: string | null;
+  error: PublicBoardErrorState | null;
   myEntryIds: Set<number>;
   primaryEntryId: number | null;
   herePlayerCount: number;
+  playerScoreForLuck?: number | null;
   onPageChange: (nextPage: number) => void;
   onRetry: () => void;
   onSendChallenge?: () => void;
@@ -1339,6 +1591,7 @@ function PublicBoardPanel({
   checklistOpen?: boolean;
   adminModeration?: BoardAdminModerationProps;
   boardReport?: BoardReportProps;
+  boardBlock?: BoardBlockProps;
   groupEntryIds?: Set<number>;
 }) {
   const [openMenuEntryId, setOpenMenuEntryId] = useState<number | null>(null);
@@ -1383,12 +1636,22 @@ function PublicBoardPanel({
     }
     return null;
   }, [readyBoard, isSoloBoard, multiHere, myRankedEntries]);
-  const visibleBoardRows = useMemo(() => {
-    if (!readyBoard) return [];
+  const { visibleBoardRows, hiddenBlockedNames } = useMemo(() => {
+    if (!readyBoard) {
+      return {
+        visibleBoardRows: [] as Array<
+          | { kind: "human"; entry: PublicBoardResponse["entries"][number] }
+          | { kind: "pure_luck"; entry: NonNullable<PublicBoardResponse["pure_luck"]> }
+        >,
+        hiddenBlockedNames: [] as string[],
+      };
+    }
     const items: Array<
       | { kind: "human"; entry: PublicBoardResponse["entries"][number] }
       | { kind: "pure_luck"; entry: NonNullable<PublicBoardResponse["pure_luck"]> }
     > = [];
+    const hiddenNames: string[] = [];
+    const hiddenKeys = new Set<string>();
     const pureLuck = readyBoard.pure_luck ?? null;
     const entries = readyBoard.entries;
     const isLastPage = readyBoard.page >= readyBoard.total_pages;
@@ -1401,6 +1664,18 @@ function PublicBoardPanel({
     );
     let inserted = false;
     for (const entry of entries) {
+      const isMine = effectiveMyEntryIds.has(entry.entry_id);
+      if (!isMine && boardReport?.reportedEntryIds.has(entry.entry_id)) {
+        continue;
+      }
+      const nameKey = normalizeBlockedBoardName(entry.nickname);
+      if (!isMine && nameKey && boardBlock?.blockedKeySet.has(nameKey)) {
+        if (!hiddenKeys.has(nameKey)) {
+          hiddenKeys.add(nameKey);
+          hiddenNames.push(entry.nickname.trim());
+        }
+        continue;
+      }
       if (
         includePureLuck &&
         !inserted &&
@@ -1415,8 +1690,8 @@ function PublicBoardPanel({
     if (includePureLuck && !inserted && pureLuck) {
       items.push({ kind: "pure_luck", entry: pureLuck });
     }
-    return items;
-  }, [readyBoard]);
+    return { visibleBoardRows: items, hiddenBlockedNames: hiddenNames };
+  }, [readyBoard, effectiveMyEntryIds, boardBlock, boardReport]);
   return (
     <section className="rounded-3xl border-2 border-surface-border bg-surface-card p-2.5 sm:p-4 space-y-2.5" data-testid="public-board">
       <div className="flex items-baseline justify-between gap-2">
@@ -1447,6 +1722,15 @@ function PublicBoardPanel({
           onCancel={boardReport.onCancelReport}
         />
       )}
+      {boardReport?.confirmedBoard === "public" && (
+        <p
+          className="rounded-2xl border border-surface-border bg-surface-elevated px-3 py-2 text-xs font-semibold text-text-primary"
+          role="status"
+          data-testid="public-board-report-confirmed"
+        >
+          Reported and hidden.
+        </p>
+      )}
 
       {placeSummary && (
         <p
@@ -1459,10 +1743,12 @@ function PublicBoardPanel({
 
       {error && (
         <div className="space-y-2" data-testid="public-board-error">
-          <p className="text-sm text-text-secondary">{error}</p>
-          <button type="button" className={QUIET} onClick={onRetry} data-testid="public-board-retry">
-            Try again
-          </button>
+          <p className="text-sm text-text-secondary break-words [overflow-wrap:anywhere]">{error.message}</p>
+          {error.canRetry && (
+            <button type="button" className={QUIET} onClick={onRetry} data-testid="public-board-retry">
+              Try again
+            </button>
+          )}
         </div>
       )}
 
@@ -1473,9 +1759,34 @@ function PublicBoardPanel({
       )}
 
       {readyBoard && readyBoard.entries.length === 0 && !readyBoard.pure_luck && (
-        <p className="text-sm text-text-secondary" data-testid="public-board-empty">
-          No finished games saved on {dayPossessive} public board yet.
-        </p>
+        <div className="space-y-2.5" data-testid="public-board-empty">
+          <p className="text-sm text-text-secondary">
+            No finished games saved on {dayPossessive} public board yet.
+          </p>
+          {(onSendChallenge || isToday) && (
+            <div className="flex flex-wrap items-center gap-2">
+              {onSendChallenge && (
+                <button
+                  type="button"
+                  className={QUIET}
+                  onClick={onSendChallenge}
+                  data-testid="public-board-empty-challenge"
+                >
+                  {challengeCopied ? "Link copied" : "Send to a friend"}
+                </button>
+              )}
+              {isToday && (
+                <a
+                  href="/guess/rodeo"
+                  className={`inline-flex items-center justify-center ${QUIET}`}
+                  data-testid="public-board-empty-rodeo"
+                >
+                  Play the Rodeo
+                </a>
+              )}
+            </div>
+          )}
+        </div>
       )}
 
       {readyBoard && isSoloBoard ? (
@@ -1526,7 +1837,14 @@ function PublicBoardPanel({
                             data-testid="public-board-pure-luck-pill"
                             className="inline-flex shrink-0 items-center gap-1 rounded-full border border-surface-border bg-surface-card py-0.5 pl-1 pr-2 text-xs font-bold uppercase tracking-wide text-text-secondary"
                           >
-                            <PureLuckFace pose="idle" size={22} />
+                            <PureLuckFace
+                              pose={
+                                playerScoreForLuck !== null && playerScoreForLuck !== undefined
+                                  ? pureLuckResultPose(playerScoreForLuck, pl.points)
+                                  : "idle"
+                              }
+                              size={22}
+                            />
                             <span>Random</span>
                           </span>
                         </span>
@@ -1560,7 +1878,9 @@ function PublicBoardPanel({
                 const hasReported = Boolean(boardReport && boardReport.reportedEntryIds.has(entry.entry_id));
                 const canReportRow = Boolean(boardReport && !isMine && !hasReported);
                 const canHideRow = Boolean(adminModeration && !isMine);
-                const showRowMenu = canReportRow || canHideRow;
+                const nameKey = normalizeBlockedBoardName(entry.nickname);
+                const canBlockRow = Boolean(boardBlock && !isMine && nameKey && nameKey !== "you");
+                const showRowMenu = canReportRow || canHideRow || canBlockRow;
                 const menuOpen = showRowMenu && openMenuEntryId === entry.entry_id;
                 return (
                   <tr
@@ -1632,6 +1952,21 @@ function PublicBoardPanel({
                           data-testid={`public-row-menu-panel-${entry.entry_id}`}
                           className="mt-1 inline-flex flex-nowrap items-center gap-1 whitespace-nowrap rounded-2xl border border-surface-border bg-surface-card p-1"
                         >
+                          {canBlockRow && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl px-2.5 text-xs font-bold text-text-secondary-strong hover:bg-surface-elevated hover:text-text-primary active:scale-95"
+                              aria-label={`Block ${entry.nickname}`}
+                              onClick={() => {
+                                setOpenMenuEntryId(null);
+                                boardBlock!.onBlockName(entry.nickname);
+                              }}
+                              data-testid={`public-block-${entry.entry_id}`}
+                            >
+                              Block
+                            </button>
+                          )}
                           {canReportRow && (
                             <button
                               type="button"
@@ -1696,6 +2031,14 @@ function PublicBoardPanel({
           </table>
         </div>
         )
+      )}
+
+      {boardBlock && (
+        <BlockedNamesUndoStrip
+          names={hiddenBlockedNames}
+          onUnblock={boardBlock.onUnblockName}
+          testIdPrefix="public"
+        />
       )}
 
       {readyBoard && readyBoard.total_pages > 1 && (
@@ -1907,6 +2250,9 @@ export default function ChanceGame({
   showDailyEmailReminder?: boolean;
 }) {
   const isDesktop = useIsDesktopGuess();
+  const boardVisibilityNotice = isLegacyPack
+    ? null
+    : typedNamesVisibilitySentence(typedNamesNoticeScope(pack.id, isToday));
   const [hydrated, setHydrated] = useState(!autoStartFromDoor);
   const autoStartedRef = useRef(false);
   const [game, setGame] = useState<Game>(FRESH);
@@ -1917,17 +2263,21 @@ export default function ChanceGame({
   const [draftState, setDraftState] = useState<{ at: string; value: number | null }>({ at: "", value: null });
   const [canShare, setCanShare] = useState(false);
   const [groupCode, setGroupCode] = useState<string | null>(initialGroupCode);
+  const [suppressAutoSubmitAfterExit, setSuppressAutoSubmitAfterExit] = useState(false);
+  const suppressAutoSubmitAfterExitRef = useRef(false);
+  suppressAutoSubmitAfterExitRef.current = suppressAutoSubmitAfterExit;
   const [joinedGroups, setJoinedGroups] = useState<string[]>([]);
   const [groupEntries, setGroupEntries] = useState<Record<string, SavedGroupBoardEntry>>({});
   const [pendingJoinBoard, setPendingJoinBoard] = useState<boolean>(false);
   const [storedEntries, setStoredEntries] = useState<PlayerEntry[]>([]);
   const [savedEntryIds, setSavedEntryIds] = useState<Record<string, number>>({});
   const [boardLoading, setBoardLoading] = useState<boolean>(Boolean(initialGroupCode && !isLegacyPack));
-  const [boardError, setBoardError] = useState<string | null>(initialGroupError);
+  const [boardError, setBoardError] = useState<BoardErrorState | null>(() => toInitialBoardError(initialGroupError));
   const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "conflict" | "error">("idle");
   const [saveError, setSaveError] = useState<string | null>(null);
   const [conflictName, setConflictName] = useState("");
   const [conflictOldName, setConflictOldName] = useState("");
+  const [refusedBoardName, setRefusedBoardName] = useState<RefusedBoardName | null>(null);
   const [boardNameDraft, setBoardNameDraft] = useState("");
   const [boardNickname, setBoardNickname] = useState<string | null>(null);
   const [boardEntryId, setBoardEntryId] = useState<number | null>(null);
@@ -1940,9 +2290,13 @@ export default function ChanceGame({
   const [sendNamePromptOpen, setSendNamePromptOpen] = useState(false);
   const [sendNameDraft, setSendNameDraft] = useState("");
   const [sendNameError, setSendNameError] = useState<string | null>(null);
+  const [sendNameBusyHint, setSendNameBusyHint] = useState(false);
+  useEffect(() => {
+    if (!renameBusy || !sendNamePromptOpen) setSendNameBusyHint(false);
+  }, [renameBusy, sendNamePromptOpen]);
   const [publicBoard, setPublicBoard] = useState<PublicBoardResponse | null>(null);
   const [publicBoardLoading, setPublicBoardLoading] = useState(false);
-  const [publicBoardError, setPublicBoardError] = useState<string | null>(null);
+  const [publicBoardError, setPublicBoardError] = useState<PublicBoardErrorState | null>(null);
   const [publicPage, setPublicPage] = useState(1);
   const [publicRefreshTick, setPublicRefreshTick] = useState(0);
   const [showStartBoard, setShowStartBoard] = useState(false);
@@ -1954,15 +2308,21 @@ export default function ChanceGame({
   const [hideBusy, setHideBusy] = useState(false);
   const [unhideBusyId, setUnhideBusyId] = useState<number | null>(null);
   const [moderationError, setModerationError] = useState<string | null>(null);
-  const [reportedEntryIds, setReportedEntryIds] = useState<number[]>(() =>
-    isLegacyPack ? [] : loadReportedBoardEntryIds(pack.id),
-  );
+  const [reportedEntryIds, setReportedEntryIds] = useState<number[]>([]);
   const [ownBoardEntryIds, setOwnBoardEntryIds] = useState<number[]>(() =>
     isLegacyPack ? [] : loadOwnBoardEntryIds(pack.id),
   );
   const [pendingReport, setPendingReport] = useState<BoardReportTarget | null>(null);
+  const [reportConfirmedBoard, setReportConfirmedBoard] = useState<"group" | "public" | null>(null);
   const [reportBusy, setReportBusy] = useState(false);
   const [reportError, setReportError] = useState<string | null>(null);
+  const [blockedNames, setBlockedNames] = useState<string[]>(() =>
+    isLegacyPack ? [] : loadBlockedBoardNames(),
+  );
+  const blockedNameKeySet = useMemo(
+    () => new Set(blockedNames.map((n) => normalizeBlockedBoardName(n)).filter(Boolean)),
+    [blockedNames],
+  );
   const [cardVotes, setCardVotes] = useState<Record<string, CardRatingVote>>({});
   const [cardDownReasons, setCardDownReasons] = useState<Record<string, CardDownReason>>({});
   const [dismissedDownCards, setDismissedDownCards] = useState<Record<string, boolean>>({});
@@ -2419,13 +2779,44 @@ export default function ChanceGame({
         setStoredEntries(resp.entries.map((entry) => groupEntryToPlayerEntry(pack, entry)));
         recordSavedEntryIds(resp.entries);
       } catch (err) {
-        setBoardError(readerSafeBoardError(err, "Could not load the group board right now."));
+        setBoardError(describeGroupBoardError(err));
       } finally {
         setBoardLoading(false);
       }
     },
     [pack, isLegacyPack, recordSavedEntryIds],
   );
+
+  const leaveFailedGroup = useCallback(() => {
+    const leavingCode = groupCodeRef.current ?? initialGroupCode ?? "__left__";
+    const suppress = gameRef.current.phase === "results";
+    clearPendingGroup(pack.id);
+    if (!isLegacyPack) {
+      saveLeftFailedGroup(pack.id, leavingCode, suppress);
+    }
+    suppressAutoSubmitAfterExitRef.current = suppress;
+    setSuppressAutoSubmitAfterExit(suppress);
+    groupCodeRef.current = null;
+    setGroupCode(null);
+    setPendingJoinBoard(false);
+    setStoredEntries([]);
+    setBoardError(null);
+    setBoardLoading(false);
+    if (typeof window !== "undefined" && window.history?.replaceState) {
+      try {
+        const nextParams = new URLSearchParams(window.location.search);
+        nextParams.delete("group");
+        const nextSearch = nextParams.toString();
+        window.history.replaceState(
+          null,
+          "",
+          `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}${window.location.hash}`,
+        );
+      } catch {
+        // Restricted history environments still exit the failed group cleanly in state.
+      }
+    }
+  }, [initialGroupCode, isLegacyPack, pack.id]);
 
   // Read the link, the group board, and anything kept on this phone synchronously before first paint.
   useIsomorphicLayoutEffect(() => {
@@ -2448,8 +2839,19 @@ export default function ChanceGame({
     const urlSender = initialGroupCode ? validSender : null;
     const urlSenderEntryId = initialGroupCode ? validSenderEntryId : null;
     const local = loadGame(pack);
-    const restoredGroupEntries = local?.groupEntries ?? {};
-    const priorJoined = Array.from(new Set([...(local?.joinedGroups ?? []), ...Object.keys(restoredGroupEntries)]));
+    const leftFailed = !isLegacyPack ? loadLeftFailedGroup(pack.id) : null;
+    const effectiveLocalGroupCode =
+      local?.groupCode && leftFailed?.code && local.groupCode === leftFailed.code
+        ? null
+        : (local?.groupCode ?? null);
+    const effectiveLocal = local ? { ...local, groupCode: effectiveLocalGroupCode } : null;
+    const suppressAfterExit = Boolean(
+      !initialGroupCode && leftFailed?.suppressAutoSubmit && effectiveLocal?.phase === "results",
+    );
+    suppressAutoSubmitAfterExitRef.current = suppressAfterExit;
+    setSuppressAutoSubmitAfterExit(suppressAfterExit);
+    const restoredGroupEntries = effectiveLocal?.groupEntries ?? {};
+    const priorJoined = Array.from(new Set([...(effectiveLocal?.joinedGroups ?? []), ...Object.keys(restoredGroupEntries)]));
     setJoinedGroups(priorJoined);
     joinedGroupsRef.current = priorJoined;
     setGroupEntries(restoredGroupEntries);
@@ -2457,30 +2859,31 @@ export default function ChanceGame({
     setShowStartBoard(false);
     setSendNameAsked(hasAnsweredSendNameAsk());
 
-    if (local) {
+    if (effectiveLocal) {
       rememberOwnEntryIdsRef.current([
-        local.boardEntryId,
+        effectiveLocal.boardEntryId,
         ...Object.values(restoredGroupEntries).map((e) => e.entryId),
-        ...local.here.map((p) => p.entryId),
-        ...local.link.map((p) => p.entryId),
+        ...effectiveLocal.here.map((p) => p.entryId),
+        ...effectiveLocal.link.map((p) => p.entryId),
       ]);
     }
-    if (local && local.phase !== "home") {
-      const extra = mergeFromLink([...local.here, ...local.link], fromLink);
-      const localLinks = [...local.link, ...extra];
-      const visit = evaluateGroupVisitOnResults(isLegacyPack, local, initialGroupCode);
+    if (effectiveLocal && effectiveLocal.phase !== "home") {
+      const extra = mergeFromLink([...effectiveLocal.here, ...effectiveLocal.link], fromLink);
+      const localLinks = [...effectiveLocal.link, ...extra];
+      const visit = evaluateGroupVisitOnResults(isLegacyPack, effectiveLocal, initialGroupCode);
       if (visit.restoreResults) {
-        const targetGroupCode = initialGroupCode ?? local.groupCode ?? null;
+        const targetGroupCode = initialGroupCode ?? effectiveLocalGroupCode ?? null;
         const targetGroupMeta = targetGroupCode ? restoredGroupEntries[targetGroupCode] : undefined;
         const matchesSingleGroupFallback =
-          Boolean(targetGroupCode) && (!local.groupCode || local.groupCode === targetGroupCode);
+          Boolean(targetGroupCode) && (!effectiveLocalGroupCode || effectiveLocalGroupCode === targetGroupCode);
         const restoredNick =
-          targetGroupMeta?.nickname ?? (matchesSingleGroupFallback ? (local.boardNickname ?? null) : null);
+          targetGroupMeta?.nickname ?? (matchesSingleGroupFallback ? (effectiveLocal.boardNickname ?? null) : null);
         const restoredEntryId =
-          targetGroupMeta?.entryId ?? (matchesSingleGroupFallback ? (local.boardEntryId ?? null) : null);
+          targetGroupMeta?.entryId ?? (matchesSingleGroupFallback ? (effectiveLocal.boardEntryId ?? null) : null);
         const restoredEntryKey =
-          targetGroupMeta?.entryKey ?? (matchesSingleGroupFallback ? (local.boardEntryKey ?? null) : null);
-        setGame({ phase: "results", index: local.index, turn: local.turn, here: local.here, link: localLinks });
+          targetGroupMeta?.entryKey ?? (matchesSingleGroupFallback ? (effectiveLocal.boardEntryKey ?? null) : null);
+        setGame({ phase: "results", index: effectiveLocal.index, turn: effectiveLocal.turn, here: effectiveLocal.here, link: localLinks });
+        setRefusedBoardName(effectiveLocal.refusedBoardName ?? null);
         setPendingJoinBoard(visit.needsAddTap);
         setBoardNickname(restoredNick);
         boardNicknameRef.current = restoredNick;
@@ -2496,23 +2899,23 @@ export default function ChanceGame({
             ...(nickKey ? { [nickKey]: restoredEntryId } : {}),
           }));
         }
-        const nextSenderName = urlSender ?? (urlSenderEntryId ? null : (local.linkSenderName ?? null));
+        const nextSenderName = urlSender ?? (urlSenderEntryId ? null : (effectiveLocal.linkSenderName ?? null));
         const nextSenderEntryId =
           urlSenderEntryId ??
-          (urlSender && urlSender !== local.linkSenderName ? null : (local.linkSenderEntryId ?? null));
+          (urlSender && urlSender !== effectiveLocal.linkSenderName ? null : (effectiveLocal.linkSenderEntryId ?? null));
         setLinkSenderName(nextSenderName);
         setLinkSenderEntryId(nextSenderEntryId);
-        if (!initialGroupCode && local.groupCode) {
-          setGroupCode(local.groupCode);
-          replaceGroupShareAddress(local.groupCode, pack.id, !isTodayRef.current);
-          void loadBoard(local.groupCode);
+        if (!initialGroupCode && effectiveLocalGroupCode) {
+          setGroupCode(effectiveLocalGroupCode);
+          replaceGroupShareAddress(effectiveLocalGroupCode, pack.id, !isTodayRef.current);
+          void loadBoard(effectiveLocalGroupCode);
         }
       } else {
-        setSaved({ ...local, link: localLinks });
-        const nextSenderName = urlSender ?? (urlSenderEntryId ? null : (local.linkSenderName ?? null));
+        setSaved({ ...effectiveLocal, link: localLinks });
+        const nextSenderName = urlSender ?? (urlSenderEntryId ? null : (effectiveLocal.linkSenderName ?? null));
         const nextSenderEntryId =
           urlSenderEntryId ??
-          (urlSender && urlSender !== local.linkSenderName ? null : (local.linkSenderEntryId ?? null));
+          (urlSender && urlSender !== effectiveLocal.linkSenderName ? null : (effectiveLocal.linkSenderEntryId ?? null));
         setLinkSenderName(nextSenderName);
         setLinkSenderEntryId(nextSenderEntryId);
         setGame((g) => ({ ...g, link: fromLink }));
@@ -2521,6 +2924,9 @@ export default function ChanceGame({
       setLinkSenderName(urlSender);
       setLinkSenderEntryId(urlSenderEntryId);
       if (autoStartFromDoor && !initialGroupCode && fromLink.length === 0) {
+        if (!isLegacyPack) clearLeftFailedGroup(pack.id);
+        suppressAutoSubmitAfterExitRef.current = false;
+        setSuppressAutoSubmitAfterExit(false);
         setBetCheckAnswer(null);
         setBetCheckStage(hasAnsweredBetCheck() ? "hidden" : "ask");
         if (!autoStartedRef.current) {
@@ -2568,6 +2974,7 @@ export default function ChanceGame({
           groupCode: pendingJoinBoard ? (joinedGroups[0] ?? null) : groupCode,
           joinedGroups,
           groupEntries,
+          ...(refusedBoardName ? { refusedBoardName } : {}),
           boardNickname,
           boardEntryId,
           boardEntryKey,
@@ -2579,7 +2986,7 @@ export default function ChanceGame({
     } else {
       setBrowserSaved(false);
     }
-  }, [game, pack.id, groupCode, joinedGroups, groupEntries, pendingJoinBoard, boardNickname, boardEntryId, boardEntryKey, linkSenderName, linkSenderEntryId]);
+  }, [game, pack.id, groupCode, joinedGroups, groupEntries, refusedBoardName, pendingJoinBoard, boardNickname, boardEntryId, boardEntryKey, linkSenderName, linkSenderEntryId]);
 
   const card: PackCard = pack.cards[Math.min(game.index, total - 1)];
   const step = stepOf(pack, Math.min(game.index, total - 1));
@@ -2739,16 +3146,36 @@ export default function ChanceGame({
     hiddenIdSet,
     savedEntryIds,
   ]);
-  const coinOn = people.length <= 2;
-  const board = useMemo(() => (coinOn ? [...people, coin] : people), [coinOn, people, coin]);
+  const { visiblePeople, hiddenGroupBlockedNames } = useMemo(() => {
+    if (isLegacyPack || blockedNameKeySet.size === 0) {
+      return { visiblePeople: people, hiddenGroupBlockedNames: [] as string[] };
+    }
+    const kept: PlayerEntry[] = [];
+    const hiddenNames: string[] = [];
+    const hiddenKeys = new Set<string>();
+    for (const p of people) {
+      const nameKey = normalizeBlockedBoardName(p.name);
+      if (p.from !== "here" && p.from !== "house" && nameKey && blockedNameKeySet.has(nameKey)) {
+        if (!hiddenKeys.has(nameKey)) {
+          hiddenKeys.add(nameKey);
+          hiddenNames.push(p.name.trim());
+        }
+        continue;
+      }
+      kept.push(p);
+    }
+    return { visiblePeople: kept, hiddenGroupBlockedNames: hiddenNames };
+  }, [people, isLegacyPack, blockedNameKeySet]);
+  const coinOn = visiblePeople.length <= 2;
+  const board = useMemo(() => (coinOn ? [...visiblePeople, coin] : visiblePeople), [coinOn, visiblePeople, coin]);
   const done = game.phase === "play" || game.phase === "home" ? game.index : game.phase === "results" ? total : game.index + 1;
 
   const dotOf = useCallback(
     (name: string) => {
-      const i = people.findIndex((p) => p.name === name);
+      const i = visiblePeople.findIndex((p) => p.name === name);
       return i < 0 ? HOUSE_DOT : DOTS[i % DOTS.length];
     },
-    [people],
+    [visiblePeople],
   );
 
   const chances = useMemo(() => winChances(pack, board, done), [pack, board, done]);
@@ -2829,9 +3256,9 @@ export default function ChanceGame({
 
   const line: RoastLine | null = useMemo(() => {
     if (game.phase !== "reveal") return null;
-    const history = roastHistory(pack, game.index, people, coinOn ? coin : null);
+    const history = roastHistory(pack, game.index, visiblePeople, coinOn ? coin : null);
     return history[game.index] ?? null;
-  }, [pack, game.phase, game.index, people, coinOn, coin]);
+  }, [pack, game.phase, game.index, visiblePeople, coinOn, coin]);
 
   // A slider starts in the middle and a tap card with nothing tapped. The guess
   // being made belongs to one card and one turn, so a new card or a new player
@@ -2852,7 +3279,7 @@ export default function ChanceGame({
 
   const addName = useCallback(() => {
     const clean = cleanDraftName(nameDraft);
-    if (!clean || names.length >= MAX_HERE) return;
+    if (!clean || (!isLegacyPack && !isAllowedNicknameChars(nameDraft)) || names.length >= MAX_HERE) return;
     const taken = new Set(
       [...names, ...storedEntries.map((p) => p.name), ...game.link.map((p) => p.name), COIN_NAME, TOGETHER_NAME].map((n) => n.toLowerCase()),
     );
@@ -2865,7 +3292,7 @@ export default function ChanceGame({
         : [...all, nextName],
     );
     setNameDraft("");
-  }, [cleanDraftName, nameDraft, names, storedEntries, game.link]);
+  }, [cleanDraftName, isLegacyPack, nameDraft, names, storedEntries, game.link]);
 
   const firstNameSuggestion = useMemo(() => {
     if (!auth?.isAuthenticated || !auth.user?.displayName || names.length >= MAX_HERE) {
@@ -2900,7 +3327,7 @@ export default function ChanceGame({
 
   const start = useCallback(() => {
     const pending = cleanDraftName(nameDraft);
-    if (!isLegacyPack && nameDraft.trim().length > 0 && !pending) return;
+    if (!isLegacyPack && nameDraft.trim().length > 0 && (!pending || !isAllowedNicknameChars(nameDraft))) return;
     const taken = new Set(
       [...names, ...storedEntries.map((p) => p.name), ...game.link.map((p) => p.name), COIN_NAME, TOGETHER_NAME, "you"].map((n) => n.toLowerCase()),
     );
@@ -2911,6 +3338,7 @@ export default function ChanceGame({
     }
     if (effectiveReturnStage === "first_return") setSettledOnHomeThisVisit(true);
     setNameDraft("");
+    setRefusedBoardName(null);
     setBoardNameDraft("");
     setBoardNickname(null);
     boardNicknameRef.current = null;
@@ -2927,6 +3355,9 @@ export default function ChanceGame({
     setShowStartBoard(false);
     setPublicPage(1);
     setPendingJoinBoard(false);
+    if (!isLegacyPack) clearLeftFailedGroup(pack.id);
+    suppressAutoSubmitAfterExitRef.current = false;
+    setSuppressAutoSubmitAfterExit(false);
     setSaveStatus("idle");
     setSaveError(null);
     if (!hasAnsweredBetCheck()) {
@@ -2954,6 +3385,11 @@ export default function ChanceGame({
     setShowStartBoard(false);
     setPublicPage(1);
     setPendingJoinBoard(false);
+    if (saved.phase !== "results") {
+      if (!isLegacyPack) clearLeftFailedGroup(pack.id);
+      suppressAutoSubmitAfterExitRef.current = false;
+      setSuppressAutoSubmitAfterExit(false);
+    }
     if (saved.phase === "play" && saved.index === 0 && !hasAnsweredBetCheck()) {
       setBetCheckAnswer(null);
       setBetCheckStage("ask");
@@ -3149,6 +3585,9 @@ export default function ChanceGame({
         recordFunnelStep("G", "easy_finished", { flushImmediately: true });
       }
       if (game.index + 1 >= total) {
+        if (!isLegacyPack) clearLeftFailedGroup(pack.id);
+        suppressAutoSubmitAfterExitRef.current = false;
+        setSuppressAutoSubmitAfterExit(false);
         recordAllFifteenFinished();
       }
       setGame((g) => {
@@ -3164,6 +3603,9 @@ export default function ChanceGame({
 
   const leaveRound = useCallback(() => {
     if (game.index + 1 >= total) {
+      if (!isLegacyPack) clearLeftFailedGroup(pack.id);
+      suppressAutoSubmitAfterExitRef.current = false;
+      setSuppressAutoSubmitAfterExit(false);
       recordAllFifteenFinished();
     }
     setGame((g) => {
@@ -3192,7 +3634,11 @@ export default function ChanceGame({
   }, [game.phase, pack.id, isLegacyPack]);
 
   const submitFinishedPlayers = useCallback(
-    async (code: string, herePlayers: PlayerEntry[]) => {
+    async (
+      code: string,
+      herePlayers: PlayerEntry[],
+      conflictReplacement?: { oldName: string; newName: string },
+    ) => {
       if (saveInFlightRef.current) return;
       const complete = herePlayers.filter(
         (p) => p.guesses.length === pack.cards.length && p.guesses.every((g) => typeof g === "number"),
@@ -3223,10 +3669,12 @@ export default function ChanceGame({
       let adoptedUnnamed: { entry: PlayerEntry; answers: number[]; roundedTimes: number[] } | null = null;
 
       const unsaved = complete.filter((p) => {
-        const key = p.name.toLowerCase();
+        const isConflictTarget = Boolean(conflictReplacement && p.name === conflictReplacement.oldName);
+        const targetName = isConflictTarget ? conflictReplacement!.newName : p.name;
+        const key = targetName.toLowerCase();
         const perGroupKey = `${code}:${key}`;
         if (savedKeysRef.current.has(perGroupKey)) return false;
-        const isUnnamed = key === "you";
+        const isUnnamed = p.name.trim().toLowerCase() === "you";
         const effectiveEntryId = isUnnamed
           ? (codeSavedEntry?.entryId ?? (groupCodeRef.current === code ? boardEntryIdRef.current : null))
           : p.entryId;
@@ -3249,7 +3697,7 @@ export default function ChanceGame({
               (effectiveNickname && s.name.toLowerCase() === effectiveNickname.toLowerCase())
             : s.name.toLowerCase() === key,
         );
-        if (alreadyStored && alreadyStored.guesses.every((val, idx) => val === p.guesses[idx])) {
+        if (!isConflictTarget && alreadyStored && alreadyStored.guesses.every((val, idx) => val === p.guesses[idx])) {
           savedKeysRef.current.add(perGroupKey);
           return false;
         }
@@ -3345,7 +3793,8 @@ export default function ChanceGame({
       setSaveError(null);
       try {
         for (const player of unsaved) {
-          const isUnnamed = player.name.trim().toLowerCase() === "you";
+          const isReplacement = Boolean(conflictReplacement && player.name === conflictReplacement.oldName);
+          const isUnnamed = !isReplacement && player.name.trim().toLowerCase() === "you";
           const roundedTimes = pack.steps.map((_, s) =>
             Math.max(0, Math.min(pack.perRound * MAX_CARD_SECONDS, Math.round(player.times[s] ?? 0))),
           );
@@ -3469,41 +3918,82 @@ export default function ChanceGame({
             continue;
           }
 
+          const isReplacementTarget = Boolean(conflictReplacement && player.name === conflictReplacement.oldName);
+          const submittedNick = isReplacementTarget ? conflictReplacement!.newName : player.name;
+          const submittedKey = submittedNick.trim().toLowerCase();
           try {
             const resp = await submitGroupEntry(code, {
               day: pack.id,
-              nickname: player.name,
+              nickname: submittedNick,
               answers,
               step_times: roundedTimes,
             });
             setStoredEntries(resp.entries.map((entry) => groupEntryToPlayerEntry(pack, entry)));
             recordSavedEntryIds(resp.entries);
-            if (typeof resp.entry_id === "number" && resp.entry_id > 0) {
-              const savedEntryId = resp.entry_id;
-              const savedKey = player.name.trim().toLowerCase();
+            const savedEntryId = typeof resp.entry_id === "number" && resp.entry_id > 0 ? resp.entry_id : null;
+            if (savedEntryId) {
               saveSavedDailySubmission(pack.id, {
                 fingerprint: buildDailySubmissionFingerprint(answers, roundedTimes),
                 groupCode: code,
                 entryId: savedEntryId,
-                nickname: player.name,
+                nickname: submittedNick,
               });
               rememberOwnEntryIds([savedEntryId]);
               setSavedEntryIds((prev) =>
-                prev[savedKey] === savedEntryId ? prev : { ...prev, [savedKey]: savedEntryId },
+                prev[submittedKey] === savedEntryId ? prev : { ...prev, [submittedKey]: savedEntryId },
               );
+            }
+            if (isReplacementTarget) {
+              saveLastPlayerName(submittedNick);
+              setConflictOldName("");
+              setConflictName("");
+              setRefusedBoardName(null);
+              const oldKey = player.name.trim().toLowerCase();
               setGame((g) => ({
                 ...g,
                 here: g.here.map((p) =>
-                  p.name.trim().toLowerCase() === savedKey ? { ...p, entryId: savedEntryId } : p,
+                  p.name.trim().toLowerCase() === oldKey
+                    ? { ...p, name: submittedNick, entryId: savedEntryId ?? p.entryId }
+                    : p,
+                ),
+              }));
+            } else if (savedEntryId) {
+              setRefusedBoardName(null);
+              setGame((g) => ({
+                ...g,
+                here: g.here.map((p) =>
+                  p.name.trim().toLowerCase() === submittedKey ? { ...p, entryId: savedEntryId } : p,
                 ),
               }));
             }
-            savedKeysRef.current.add(`${code}:${player.name.toLowerCase()}`);
+            savedKeysRef.current.add(`${code}:${submittedKey}`);
           } catch (err) {
-            if (err instanceof GuessApiError && (err.status === 409 || err.reason === "nickname_refused")) {
+            if (err instanceof GuessApiError && (err.status === 409 || (err.status < 500 && err.reason === "nickname_refused"))) {
+              clearLastPlayerNameIfMatches(player.name);
+              const safeConflictError = readerSafeBoardError(
+                err,
+                "Pick another name to put this score on the board.",
+              );
+              const fallbackName =
+                !isReplacementTarget &&
+                !gameRef.current.here.some(
+                  (p) => p !== player && p.name.trim().toLowerCase() === "you",
+                )
+                  ? "You"
+                  : player.name;
+              if (!isReplacementTarget && fallbackName !== player.name) {
+                const refusedKey = player.name.trim().toLowerCase();
+                setGame((g) => ({
+                  ...g,
+                  here: g.here.map((p) =>
+                    p.name.trim().toLowerCase() === refusedKey ? { ...p, name: fallbackName } : p,
+                  ),
+                }));
+              }
+              setRefusedBoardName({ groupCode: code, name: fallbackName, error: safeConflictError });
               setSaveStatus("conflict");
-              setSaveError(err.message);
-              setConflictOldName(player.name);
+              setSaveError(safeConflictError);
+              setConflictOldName(fallbackName);
               setConflictName("");
             } else {
               setSaveStatus("error");
@@ -3555,7 +4045,7 @@ export default function ChanceGame({
       })
       .catch((err) => {
         if (!cancelled) {
-          setPublicBoardError(readerSafeBoardError(err, `Could not load ${dayPossessive} board right now.`));
+          setPublicBoardError(describePublicBoardError(err, dayPossessive));
         }
       })
       .finally(() => {
@@ -3635,11 +4125,35 @@ export default function ChanceGame({
   );
 
   useEffect(() => {
-    setReportedEntryIds(isLegacyPack ? [] : loadReportedBoardEntryIds(pack.id));
+    setReportedEntryIds([]);
     setOwnBoardEntryIds(isLegacyPack ? [] : loadOwnBoardEntryIds(pack.id));
+    setBlockedNames(isLegacyPack ? [] : loadBlockedBoardNames());
     setPendingReport(null);
+    setReportConfirmedBoard(null);
     setReportError(null);
   }, [pack.id, isLegacyPack]);
+
+  const handleBlockName = useCallback(
+    (name: string) => {
+      if (isLegacyPack) return;
+      const updated = addBlockedBoardName(name);
+      setBlockedNames(updated);
+      const blockedKey = normalizeBlockedBoardName(name);
+      if (pendingReport && normalizeBlockedBoardName(pendingReport.nickname) === blockedKey) {
+        setPendingReport(null);
+        setReportError(null);
+      }
+    },
+    [isLegacyPack, pendingReport],
+  );
+
+  const handleUnblockName = useCallback(
+    (name: string) => {
+      if (isLegacyPack) return;
+      setBlockedNames(removeBlockedBoardName(name));
+    },
+    [isLegacyPack],
+  );
 
   const reportedEntryIdSet = useMemo(() => new Set(reportedEntryIds), [reportedEntryIds]);
 
@@ -3648,21 +4162,26 @@ export default function ChanceGame({
     setReportBusy(true);
     setReportError(null);
     try {
+      const target = pendingReport;
       await reportGuessBoardName({
         day: pack.id,
-        board: pendingReport.board,
-        entryId: pendingReport.entryId,
-        groupCode: pendingReport.board === "group" ? groupCode : null,
+        board: target.board,
+        entryId: target.entryId,
+        groupCode: target.board === "group" ? groupCode : null,
       });
-      const updated = saveReportedBoardEntryId(pack.id, pendingReport.entryId);
-      setReportedEntryIds(updated);
+      setReportedEntryIds((prev) => (prev.includes(target.entryId) ? prev : [...prev, target.entryId]));
+      setReportConfirmedBoard(target.board);
       setPendingReport(null);
+      setPublicRefreshTick((prev) => prev + 1);
+      if (groupCode) {
+        void loadBoard(groupCode);
+      }
     } catch (err) {
       setReportError(readerSafeBoardError(err, "Could not send that report right now. Try again."));
     } finally {
       setReportBusy(false);
     }
-  }, [pendingReport, pack.id, groupCode]);
+  }, [pendingReport, pack.id, groupCode, loadBoard]);
 
   // If the stored board already contains this phone's identical answers, no add button is needed.
   useEffect(() => {
@@ -3993,6 +4512,7 @@ export default function ChanceGame({
   // `Player NNNN` nickname, so we avoid collisions with names already on that board.
   useEffect(() => {
     if (isLegacyPack || hydratedFromAccount || game.phase !== "results" || pendingJoinBoard) return;
+    if (suppressAutoSubmitAfterExit || suppressAutoSubmitAfterExitRef.current) return;
     if (initialGroupCode && boardLoading) return;
     if (groupCode && (joinedGroups.includes(groupCode) || Boolean(groupEntries[groupCode]))) {
       return;
@@ -4057,6 +4577,24 @@ export default function ChanceGame({
       setGroupCode(code);
       replaceGroupShareAddress(code, pack.id, !isToday);
     }
+    const refusedForGroup =
+      refusedBoardName &&
+      refusedBoardName.groupCode === code &&
+      game.here.some(
+        (p) =>
+          p.name.trim().toLowerCase() === refusedBoardName.name.trim().toLowerCase() &&
+          !savedEntryIds[p.name.trim().toLowerCase()],
+      )
+        ? refusedBoardName
+        : null;
+    if (refusedForGroup) {
+      const key = `${code}:${game.here.map((p) => p.name).join(",")}`;
+      autoSubmittedRef.current = key;
+      setSaveStatus("conflict");
+      setConflictOldName(refusedForGroup.name);
+      setSaveError(refusedForGroup.error || "Pick another name to put this score on the board.");
+      return;
+    }
     const key = `${code}:${game.here.map((p) => p.name).join(",")}`;
     if (autoSubmittedRef.current === key) return;
     autoSubmittedRef.current = key;
@@ -4068,8 +4606,11 @@ export default function ChanceGame({
     game.phase,
     game.here,
     groupCode,
+    suppressAutoSubmitAfterExit,
     joinedGroups,
     groupEntries,
+    refusedBoardName,
+    savedEntryIds,
     pendingJoinBoard,
     initialGroupCode,
     boardLoading,
@@ -4083,7 +4624,12 @@ export default function ChanceGame({
       options?: { optimisticLocal?: boolean; onError?: (message: string) => void },
     ): Promise<boolean> => {
       const nextName = cleanDraftName(rawName);
-      if (!nextName || nextName.toLowerCase() === "you") return false;
+      if (!nextName || nextName.toLowerCase() === "you" || (!isLegacyPack && !isAllowedNicknameChars(rawName))) {
+        if (!isLegacyPack && rawName.trim().length > 0 && !isAllowedNicknameChars(rawName)) {
+          options?.onError?.("Letters, numbers, spaces, periods, apostrophes, and hyphens only.");
+        }
+        return false;
+      }
       const targetGroup = groupCode;
       const targetEntryId = boardEntryId;
       const targetEntryKey = boardEntryKey;
@@ -4156,25 +4702,31 @@ export default function ChanceGame({
 
   const renameConflictAndSave = useCallback(() => {
     const nextName = cleanDraftName(conflictName);
-    if (!nextName || !conflictOldName) return;
+    if (!nextName || !conflictOldName || !groupCode || (!isLegacyPack && !isAllowedNicknameChars(conflictName))) return;
+    if (saveInFlightRef.current) return;
     const taken = new Set(
       [...storedEntries.map((p) => p.name), ...game.link.map((p) => p.name), COIN_NAME, TOGETHER_NAME].map((n) =>
         n.toLowerCase(),
       ),
     );
     const safeName = taken.has(nextName.toLowerCase()) ? uniqueName(nextName, taken) : nextName;
-    saveLastPlayerName(safeName);
-    autoSubmittedRef.current = null;
     setPendingJoinBoard(false);
-    setSaveStatus("idle");
     setSaveError(null);
-    setConflictOldName("");
-    setConflictName("");
-    setGame((g) => ({
-      ...g,
-      here: g.here.map((p) => (p.name === conflictOldName ? { ...p, name: safeName } : p)),
-    }));
-  }, [cleanDraftName, conflictName, conflictOldName, storedEntries, game.link]);
+    void submitFinishedPlayers(groupCode, game.here, {
+      oldName: conflictOldName,
+      newName: safeName,
+    });
+  }, [
+    cleanDraftName,
+    conflictName,
+    conflictOldName,
+    groupCode,
+    isLegacyPack,
+    storedEntries,
+    game.here,
+    game.link,
+    submitFinishedPlayers,
+  ]);
 
   const retrySave = useCallback(() => {
     if (!groupCode || saveInFlightRef.current) return;
@@ -4291,10 +4843,12 @@ export default function ChanceGame({
         ? {
             reportedEntryIds: reportedEntryIdSet,
             confirmTarget: pendingReport,
+            confirmedBoard: reportConfirmedBoard,
             busy: reportBusy,
             error: reportError,
             onRequestReport: (target) => {
               setReportError(null);
+              setReportConfirmedBoard(null);
               setPendingReport(target);
             },
             onConfirmReport: () => void handleConfirmReport(),
@@ -4304,7 +4858,28 @@ export default function ChanceGame({
             },
           }
         : undefined,
-    [isLegacyPack, reportedEntryIdSet, pendingReport, reportBusy, reportError, handleConfirmReport],
+    [
+      isLegacyPack,
+      reportedEntryIdSet,
+      pendingReport,
+      reportConfirmedBoard,
+      reportBusy,
+      reportError,
+      handleConfirmReport,
+    ],
+  );
+
+  const boardBlock = useMemo<BoardBlockProps | undefined>(
+    () =>
+      !isLegacyPack
+        ? {
+            blockedNames,
+            blockedKeySet: blockedNameKeySet,
+            onBlockName: handleBlockName,
+            onUnblockName: handleUnblockName,
+          }
+        : undefined,
+    [isLegacyPack, blockedNames, blockedNameKeySet, handleBlockName, handleUnblockName],
   );
 
   // ---- screens -------------------------------------------------------------
@@ -4314,7 +4889,7 @@ export default function ChanceGame({
   }
 
   if (game.phase === "home") {
-    const earlier = people.filter((p) => p.from !== "here").map((p) => p.name);
+    const earlier = visiblePeople.filter((p) => p.from !== "here").map((p) => p.name);
     return (
       <div className="px-1 pb-4 lg:px-6">
         <div
@@ -4334,11 +4909,12 @@ export default function ChanceGame({
 
           {boardError && (
             <BoardErrorBanner
-              message={boardError}
-              canRetry={Boolean(groupCode)}
+              error={boardError}
+              canRetry={Boolean(groupCode) && boardError.canRetry}
               onRetry={() => {
                 if (groupCode) void loadBoard(groupCode);
               }}
+              onLeaveGroup={leaveFailedGroup}
             />
           )}
 
@@ -4420,7 +4996,7 @@ export default function ChanceGame({
                       type="button"
                       className={PRIMARY}
                       onClick={start}
-                      disabled={names.length === 0 && !isLegacyPack && nameDraft.trim().length > 0 && !isAllowedNicknameChars(nameDraft)}
+                      disabled={!isLegacyPack && nameDraft.trim().length > 0 && !isAllowedNicknameChars(nameDraft)}
                       data-testid="start-button"
                     >
                       Start
@@ -4475,7 +5051,7 @@ export default function ChanceGame({
                           Use {firstNameSuggestion}
                         </button>
                       )}
-                      <button type="button" className={QUIET} onClick={addName} disabled={!cleanDraftName(nameDraft) || names.length >= MAX_HERE} data-testid="add-name-button">
+                      <button type="button" className={QUIET} onClick={addName} disabled={!cleanDraftName(nameDraft) || (!isLegacyPack && !isAllowedNicknameChars(nameDraft)) || names.length >= MAX_HERE} data-testid="add-name-button">
                         Add
                       </button>
                     </div>
@@ -4484,13 +5060,9 @@ export default function ChanceGame({
                         ? isDesktop
                           ? "One name to play alone. Add more to take turns."
                           : "One name to play alone. Add more to pass one phone around."
-                        : groupCode
-                          ? isDesktop
-                            ? "Finishing adds your score to this group's board. A nickname is fine. Add more names to take turns."
-                            : "Finishing adds your score to this group's board. A nickname is fine. Add more names to pass one phone around."
-                          : isDesktop
-                            ? "A nickname is fine. Add more names to take turns."
-                            : "A nickname is fine. Add more names to pass one phone around."}
+                        : `${groupCode ? "Finishing adds your score to this group's board. " : ""}${
+                            boardVisibilityNotice ? `${boardVisibilityNotice} Up to 12 characters.` : "A nickname is fine."
+                          } Add more names to ${isDesktop ? "take turns." : "pass one phone around."}`}
                     </p>
                     {!isLegacyPack && nameDraft.trim().length > 0 && !isAllowedNicknameChars(nameDraft) && (
                       <p className="mt-1 text-xs font-semibold text-accent-danger" data-testid="name-char-hint">
@@ -4563,6 +5135,7 @@ export default function ChanceGame({
                         onRetry={() => setPublicRefreshTick((t) => t + 1)}
                         adminModeration={boardAdminModeration}
                         boardReport={boardReport}
+                        boardBlock={boardBlock}
                       />
                       {adminToken && (
                         <AdminHiddenPanel
@@ -4601,8 +5174,8 @@ export default function ChanceGame({
                 {FULL_POINTS} for dead on, and less the further off you are.
               </span>
             </li>
-            <li className="flex items-start gap-2 lg:rounded-2xl lg:border-2 lg:border-surface-border lg:bg-surface-card lg:p-4">
-              <PureLuckFace pose="idle" size={24} />
+            <li className="flex items-start gap-2.5 lg:rounded-2xl lg:border-2 lg:border-surface-border lg:bg-surface-card lg:p-4">
+              <PureLuckFace pose="idle" size={40} />
               <span>Pure Luck plays too. It picks at random on every card. Beat it.</span>
             </li>
             <li className="flex gap-2 lg:rounded-2xl lg:border-2 lg:border-surface-border lg:bg-surface-card lg:p-4">
@@ -4689,7 +5262,7 @@ export default function ChanceGame({
       );
     }
     const who = game.here[game.turn];
-    const earlier = people.filter((p) => p.from !== "here" && p.guesses[game.index] !== null).map((p) => p.name);
+    const earlier = visiblePeople.filter((p) => p.from !== "here" && p.guesses[game.index] !== null).map((p) => p.name);
     // A tap card has nothing to lock in until something is tapped.
     const action = ready ? `lock in ${guessLabel(card, draft)}` : "tap your answer";
     const lockLabel = game.here.length > 1 ? `${who.name}: ${action}` : `${action.charAt(0).toUpperCase()}${action.slice(1)}`;
@@ -4698,17 +5271,18 @@ export default function ChanceGame({
         <div className="mx-auto max-w-md space-y-2">
           {boardError && (
             <BoardErrorBanner
-              message={boardError}
-              canRetry={Boolean(groupCode)}
+              error={boardError}
+              canRetry={Boolean(groupCode) && boardError.canRetry}
               onRetry={() => {
                 if (groupCode) void loadBoard(groupCode);
               }}
+              onLeaveGroup={leaveFailedGroup}
             />
           )}
           <GameBoardWithGraphs
             rows={rows}
             pack={pack}
-            people={people}
+            people={visiblePeople}
             board={board}
             done={done}
             canToggle={game.index > 0}
@@ -4740,7 +5314,7 @@ export default function ChanceGame({
                   className="flex items-center gap-2 text-sm font-normal text-text-primary"
                   data-testid="pure-luck-intro"
                 >
-                  <PureLuckFace pose="idle" size={24} />
+                  <PureLuckFace pose="idle" size={40} />
                   <span>You&apos;re up against Pure Luck, which picks at random. Beat it.</span>
                 </p>
               )}
@@ -4809,7 +5383,7 @@ export default function ChanceGame({
     const lastOfGame = game.index + 1 >= total;
     const lastOfRound = (game.index + 1) % pack.perRound === 0;
     const nextWord = lastOfGame ? `See ${dayPossessive} result` : lastOfRound ? `See how ${pack.steps[step].name} went` : "Next card";
-    const answered = people.filter((p) => p.guesses[game.index] !== null);
+    const answered = visiblePeople.filter((p) => p.guesses[game.index] !== null);
     const note = isTap(card)
       ? tapNote(
           answered.map((p) => p.name),
@@ -4833,17 +5407,18 @@ export default function ChanceGame({
         <div className="mx-auto max-w-md space-y-2">
           {boardError && (
             <BoardErrorBanner
-              message={boardError}
-              canRetry={Boolean(groupCode)}
+              error={boardError}
+              canRetry={Boolean(groupCode) && boardError.canRetry}
               onRetry={() => {
                 if (groupCode) void loadBoard(groupCode);
               }}
+              onLeaveGroup={leaveFailedGroup}
             />
           )}
           <GameBoardWithGraphs
             rows={rows}
             pack={pack}
-            people={people}
+            people={visiblePeople}
             board={board}
             done={done}
             canToggle={game.index > 0}
@@ -4982,11 +5557,12 @@ export default function ChanceGame({
           <Header pack={pack} right="" />
           {boardError && (
             <BoardErrorBanner
-              message={boardError}
-              canRetry={Boolean(groupCode)}
+              error={boardError}
+              canRetry={Boolean(groupCode) && boardError.canRetry}
               onRetry={() => {
                 if (groupCode) void loadBoard(groupCode);
               }}
+              onLeaveGroup={leaveFailedGroup}
             />
           )}
           <CardProgressMarks
@@ -5018,7 +5594,7 @@ export default function ChanceGame({
             </p>
           )}
           {!last && (() => {
-            const chartData = buildChartData(pack, people, board, game.index + 1, ownEntryIdSet);
+            const chartData = buildChartData(pack, visiblePeople, board, game.index + 1, ownEntryIdSet);
             return (
               <div className="space-y-3" data-testid="step-end-graphs">
                 <GameChartsPair
@@ -5063,13 +5639,13 @@ export default function ChanceGame({
     return entry.name;
   });
   const coinPoints = totalPoints(pack, coin);
-  const report = togetherReport(pack, people);
-  const wins = topicWins(pack, people);
-  const byStep = stepWins(pack, people);
-  const solo = people.length === 1;
+  const report = togetherReport(pack, visiblePeople);
+  const wins = topicWins(pack, visiblePeople);
+  const byStep = stepWins(pack, visiblePeople);
+  const solo = visiblePeople.length === 1;
   const me = game.here[0];
 
-  const { pointSeries, chanceSeries, topPoints } = buildChartData(pack, people, board, total, ownEntryIdSet);
+  const { pointSeries, chanceSeries, topPoints } = buildChartData(pack, visiblePeople, board, total, ownEntryIdSet);
 
   const challengeScore = me
     ? totalPoints(pack, me)
@@ -5164,7 +5740,7 @@ export default function ChanceGame({
       ? `Together you scored ${together}. That is better than any one of you.`
       : report.beat === 0
         ? `Together you scored ${together}. Every one of you did better alone.`
-        : `Together you scored ${together}. That beats ${report.beat} of the ${people.length} of you.`;
+        : `Together you scored ${together}. That beats ${report.beat} of the ${visiblePeople.length} of you.`;
   const coinLine =
     together > report.coin
       ? `Pure Luck scored ${report.coin}. Together you beat it by ${together - report.coin}.`
@@ -5192,10 +5768,14 @@ export default function ChanceGame({
       !accountMatchedOwnNames.has(cleanUrlInviteSender) &&
       !(boardNickname && cleanUrlInviteSender === boardNickname.trim().toLowerCase()) &&
       !urlSenderMatchesAccountName &&
-      !hydratedFromAccount
+      !hydratedFromAccount &&
+      !blockedNameKeySet.has(cleanUrlInviteSender)
         ? inviteSenderFromUrl
         : null;
-    const otherPeople = people.filter((p) => p.from !== "here" && p.from !== "house");
+    const otherPeople = visiblePeople.filter((p) => p.from !== "here" && p.from !== "house");
+    const visibleLinks = game.link.filter(
+      (l) => !blockedNameKeySet.has(normalizeBlockedBoardName(l.name)),
+    );
     const cleanLinkSender = linkSenderName?.trim().toLowerCase() ?? null;
     const linkSenderIsSelf = Boolean(
       (linkSenderEntryId !== null && ownEntryIdSet.has(linkSenderEntryId)) ||
@@ -5205,7 +5785,11 @@ export default function ChanceGame({
             (auth?.user?.displayName &&
               cleanLinkSender === cleanDailyNickname(auth.user.displayName).toLowerCase()))),
     );
-    const hasNamedInviteSender = Boolean((linkSenderName || linkSenderEntryId !== null) && !linkSenderIsSelf);
+    const hasNamedInviteSender = Boolean(
+      (linkSenderName || linkSenderEntryId !== null) &&
+        !linkSenderIsSelf &&
+        !(cleanLinkSender && blockedNameKeySet.has(cleanLinkSender)),
+    );
     const matchedInviteSender =
       linkSenderEntryId !== null
         ? (otherPeople.find((p) => p.entryId === linkSenderEntryId) ??
@@ -5225,11 +5809,11 @@ export default function ChanceGame({
       game.here.length === 1 && me
         ? hasNamedInviteSender
           ? matchedInviteSender
-          : (game.link[0] ?? null)
+          : (visibleLinks[0] ?? null)
         : null;
     const inviteSenderName = hasNamedInviteSender
       ? (matchedInviteSender?.name ?? safeUrlInviteSender)
-      : (senderEntry?.name ?? game.link[0]?.name ?? otherPeople[0]?.name ?? safeUrlInviteSender);
+      : (senderEntry?.name ?? visibleLinks[0]?.name ?? otherPeople[0]?.name ?? safeUrlInviteSender);
     const handleSendChallenge = async () => {
       setManualChallengeLink(undefined);
       let method: "native_share" | "copy" | null = null;
@@ -5306,11 +5890,12 @@ export default function ChanceGame({
         />
         {boardError && (
           <BoardErrorBanner
-            message={boardError}
-            canRetry={Boolean(groupCode)}
+            error={boardError}
+            canRetry={Boolean(groupCode) && boardError.canRetry}
             onRetry={() => {
               if (groupCode) void loadBoard(groupCode);
             }}
+            onLeaveGroup={leaveFailedGroup}
           />
         )}
         {!isLegacyPack && pendingJoinBoard && groupCode && (
@@ -5344,25 +5929,32 @@ export default function ChanceGame({
             <div className="text-sm font-black text-text-primary">Could not save to the group board.</div>
             <p className="mt-1 text-sm text-text-secondary">{saveError}</p>
             {saveStatus === "conflict" ? (
-              <div className="mt-3 flex gap-2">
-                <input
-                  value={conflictName}
-                  onChange={(e) => setConflictName(e.target.value)}
-                  maxLength={12}
-                  placeholder="Pick another nickname"
-                  data-testid="conflict-name-input"
-                  className="min-h-[44px] min-w-0 flex-1 rounded-2xl border-2 border-surface-border bg-surface-card px-3 text-sm font-bold text-text-primary placeholder:text-text-muted"
-                />
-                <button
-                  type="button"
-                  onClick={renameConflictAndSave}
-                  disabled={!cleanDraftName(conflictName)}
-                  data-testid="conflict-save-button"
-                  className={QUIET}
-                >
-                  Save name
-                </button>
-              </div>
+              <>
+                {boardVisibilityNotice && (
+                  <p className="mt-1 text-xs text-text-secondary" data-testid="conflict-board-notice">
+                    {boardVisibilityNotice} Up to 12 characters.
+                  </p>
+                )}
+                <div className="mt-3 flex gap-2">
+                  <input
+                    value={conflictName}
+                    onChange={(e) => setConflictName(e.target.value)}
+                    maxLength={12}
+                    placeholder="Pick another nickname"
+                    data-testid="conflict-name-input"
+                    className="min-h-[44px] min-w-0 flex-1 rounded-2xl border-2 border-surface-border bg-surface-card px-3 text-sm font-bold text-text-primary placeholder:text-text-muted"
+                  />
+                  <button
+                    type="button"
+                    onClick={renameConflictAndSave}
+                    disabled={!cleanDraftName(conflictName) || !isAllowedNicknameChars(conflictName)}
+                    data-testid="conflict-save-button"
+                    className={QUIET}
+                  >
+                    Save name
+                  </button>
+                </div>
+              </>
             ) : (
               <button
                 type="button"
@@ -5419,7 +6011,7 @@ export default function ChanceGame({
                   ? `Pure Luck beat you by ${coinPoints - myTotal}. It happens to the best.`
                   : "You tied Pure Luck.";
             return (
-              <div className="text-center">
+              <div className="min-h-[176px] text-center" data-testid="results-hero-summary">
                 {myTotal > coinPoints ? (
                   <div className="text-5xl" aria-hidden="true">
                     🏆
@@ -5427,7 +6019,7 @@ export default function ChanceGame({
                 ) : (
                   <div className="flex justify-center">
                     <PureLuckFace
-                      pose={myTotal < coinPoints ? "right" : "idle"}
+                      pose={myTotal < coinPoints ? "ooh" : "idle"}
                       size={56}
                     />
                   </div>
@@ -5445,11 +6037,11 @@ export default function ChanceGame({
             );
           }
           return (
-            <div className="text-center">
+            <div className="min-h-[176px] text-center" data-testid="results-hero-summary">
               {firstPlaceEntries.some((e) => e.from === "house") ? (
                 <div className="flex justify-center">
                   <PureLuckFace
-                    pose={firstPlaceEntries.length === 1 && firstPlaceEntries[0].from === "house" ? "right" : "idle"}
+                    pose={firstPlaceEntries.length === 1 && firstPlaceEntries[0].from === "house" ? "ooh" : "idle"}
                     size={56}
                   />
                 </div>
@@ -5511,12 +6103,20 @@ export default function ChanceGame({
               setSendNamePromptOpen(true);
             }}
             renderNameAsk={({ shareWith }) => {
-              const submitSendName = () => {
+              const submitSendName = async () => {
+                if (renameBusy) {
+                  setSendNameBusyHint(true);
+                  return;
+                }
                 const nextName = cleanDraftName(sendNameDraft);
-                if (!nextName || nextName.toLowerCase() === "you") {
+                if (!nextName || nextName.toLowerCase() === "you" || (!isLegacyPack && !isAllowedNicknameChars(sendNameDraft))) {
                   setSendNameError("Letters, numbers, spaces, periods, apostrophes, and hyphens only.");
                   return;
                 }
+                const saved = await commitUnnamedPlayerName(nextName, {
+                  onError: (msg) => setSendNameError(msg),
+                });
+                if (!saved) return;
                 const nextUrl = buildChallengeShareUrl(nextName);
                 const nextText = buildChallengeShareText();
                 setSendNamePromptOpen(false);
@@ -5526,10 +6126,6 @@ export default function ChanceGame({
                   tap_target: "send_name_save",
                   has_group: Boolean(groupCode),
                   is_legacy_pack: isLegacyPack,
-                });
-                void commitUnnamedPlayerName(nextName, {
-                  optimisticLocal: true,
-                  onError: (msg) => setRenameError(msg),
                 });
                 shareWith(nextUrl, nextText);
               };
@@ -5542,7 +6138,9 @@ export default function ChanceGame({
                     What should we call you?
                   </p>
                   <p className="mt-0.5 text-xs text-text-secondary">
-                    Your friend sees this on the invite and the group board.
+                    {boardVisibilityNotice
+                      ? `Your friend sees this on the invite. ${boardVisibilityNotice}`
+                      : "Your friend sees this on the invite and the group board."}
                   </p>
                   <input
                     value={sendNameDraft}
@@ -5551,11 +6149,12 @@ export default function ChanceGame({
                       if (sendNameError) setSendNameError(null);
                     }}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter") submitSendName();
+                      if (e.key === "Enter") void submitSendName();
                     }}
                     maxLength={12}
                     autoComplete="given-name"
                     aria-label="Your name"
+                    aria-busy={renameBusy || undefined}
                     placeholder="Your name"
                     data-testid="send-name-input"
                     className="mt-2 min-h-[44px] w-full rounded-2xl border-2 border-surface-border bg-surface-card px-3 text-sm font-bold text-text-primary placeholder:text-text-muted"
@@ -5565,18 +6164,25 @@ export default function ChanceGame({
                       {sendNameError ?? "Letters, numbers, spaces, periods, apostrophes, and hyphens only."}
                     </p>
                   ) : null}
+                  {renameBusy && sendNameBusyHint ? (
+                    <p className="mt-1 text-xs font-semibold text-text-secondary" role="status" data-testid="send-name-busy">
+                      Saving…
+                    </p>
+                  ) : null}
                   <div className="mt-2 flex gap-2">
                     <button
                       type="button"
                       data-testid="send-name-save"
                       disabled={
+                        renameBusy ||
                         !cleanDraftName(sendNameDraft) ||
-                        cleanDraftName(sendNameDraft).toLowerCase() === "you"
+                        cleanDraftName(sendNameDraft).toLowerCase() === "you" ||
+                        (!isLegacyPack && !isAllowedNicknameChars(sendNameDraft))
                       }
-                      onClick={submitSendName}
+                      onClick={() => void submitSendName()}
                       className="min-h-[44px] flex-1 rounded-2xl bg-text-primary px-4 text-sm font-black text-surface-deep disabled:opacity-40"
                     >
-                      Save and send
+                      {renameBusy ? "Saving…" : "Save and send"}
                     </button>
                     <button
                       type="button"
@@ -5650,8 +6256,11 @@ export default function ChanceGame({
           pack={pack}
           rows={stepRows}
           shown={pack.steps.length}
+          pureLuckPose={game.here.length > 0 ? pureLuckResultPose(challengeScore, coinPoints) : "idle"}
           adminModeration={boardAdminModeration}
           boardReport={boardReport}
+          boardBlock={boardBlock}
+          hiddenBlockedNames={hiddenGroupBlockedNames}
         />
 
         {!isLegacyPack && (
@@ -5697,7 +6306,9 @@ export default function ChanceGame({
               You are on this group&apos;s board as {boardNickname}
             </p>
             <p className="mt-0.5 text-xs text-text-secondary">
-              {isToday ? "Today's public board" : `${dayPossessive} public board`} assigns a separate name.
+              {boardVisibilityNotice
+                ? `${boardVisibilityNotice} Up to 12 characters.`
+                : `${dayPossessive} public board assigns a separate name.`}
             </p>
             <div className="mt-2 flex gap-2">
               <input
@@ -5721,7 +6332,8 @@ export default function ChanceGame({
                 disabled={
                   renameBusy ||
                   !cleanDraftName(boardNameDraft) ||
-                  cleanDraftName(boardNameDraft).toLowerCase() === "you"
+                  cleanDraftName(boardNameDraft).toLowerCase() === "you" ||
+                  !isAllowedNicknameChars(boardNameDraft)
                 }
                 data-testid="board-save-button"
                 className="min-h-[44px] rounded-2xl bg-text-primary px-4 text-sm font-black text-surface-deep disabled:opacity-40"
@@ -6117,6 +6729,7 @@ export default function ChanceGame({
                   myEntryIds={myEntryIds}
                   primaryEntryId={primaryEntryId}
                   herePlayerCount={game.here.length}
+                  playerScoreForLuck={game.here.length > 0 ? challengeScore : null}
                   onPageChange={(nextPage) => setPublicPage(nextPage)}
                   onRetry={() => setPublicRefreshTick((t) => t + 1)}
                   onSendChallenge={() => {
@@ -6129,9 +6742,18 @@ export default function ChanceGame({
                   }
                   adminModeration={boardAdminModeration}
                   boardReport={boardReport}
+                  boardBlock={boardBlock}
                   groupEntryIds={groupHumanEntryIds}
                 />
               </div>
+            )}
+
+            {!isLegacyPack && blockedNames.length > 0 && (
+              <BlockedNamesUndoStrip
+                names={blockedNames}
+                onUnblock={handleUnblockName}
+                testIdPrefix="device"
+              />
             )}
           </div>
         </details>

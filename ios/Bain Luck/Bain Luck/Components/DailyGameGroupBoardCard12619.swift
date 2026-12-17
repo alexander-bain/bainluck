@@ -1,8 +1,10 @@
 import SwiftUI
 
 /// Renders a daily game group's standings (`GET /api/guess/groups/{group_code}`) with honest
-/// loading and failed-read states and AX5 stacking (`#12619` Slice 2).
+/// loading and failed-read states and AX5 stacking (`#12619` Slice 2, `#14341`).
 struct DailyGameGroupBoardCard12619: View {
+    static let minStateContentHeight: CGFloat = 296
+    static let axStateContentHeight: CGFloat = 440
     @ObservedObject var vm: DailyGameGroupBoardViewModel12619
     let groupCode: String
     let day: String?
@@ -21,6 +23,9 @@ struct DailyGameGroupBoardCard12619: View {
     let stepNames: [String]
     let pureLuckRow: DailyGameStepBoardRowModel15642?
     let selfFallbackSteps: ([Int?], [String])?
+    let isSubmittingAutoScore: Bool
+    let isAutoScoreSubmitFailed: Bool
+    let sentScoreReadFailedNote: String?
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var friendInputText: String = ""
@@ -45,7 +50,10 @@ struct DailyGameGroupBoardCard12619: View {
         isChecklistOpen: Bool = false,
         stepNames: [String] = ["Easy", "Medium", "Hard"],
         pureLuckRow: DailyGameStepBoardRowModel15642? = nil,
-        selfFallbackSteps: ([Int?], [String])? = nil
+        selfFallbackSteps: ([Int?], [String])? = nil,
+        isSubmittingAutoScore: Bool = false,
+        isAutoScoreSubmitFailed: Bool = false,
+        sentScoreReadFailedNote: String? = nil
     ) {
         self.vm = vm
         self.groupCode = groupCode
@@ -65,6 +73,9 @@ struct DailyGameGroupBoardCard12619: View {
         self.stepNames = stepNames
         self.pureLuckRow = pureLuckRow
         self.selfFallbackSteps = selfFallbackSteps
+        self.isSubmittingAutoScore = isSubmittingAutoScore
+        self.isAutoScoreSubmitFailed = isAutoScoreSubmitFailed
+        self.sentScoreReadFailedNote = sentScoreReadFailedNote
     }
 
     var body: some View {
@@ -75,37 +86,75 @@ struct DailyGameGroupBoardCard12619: View {
                     .foregroundStyle(DS.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
 
-                if vm.isRefreshing {
-                    HStack(spacing: 6) {
-                        ProgressView()
-                            .controlSize(.small)
-                        Text("Refreshing…")
+                ZStack(alignment: .leading) {
+                    Text("Updated 12:00 PM")
+                        .font(.caption)
+                        .lineLimit(1)
+                        .hidden()
+                        .accessibilityHidden(true)
+                    if vm.isRefreshing {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("Refreshing…")
+                                .font(.caption)
+                                .foregroundStyle(DS.textSecondaryReadable)
+                        }
+                        .accessibilityIdentifier("dailyGame12619.groupBoard.refreshing")
+                    } else if let refreshError = vm.refreshError {
+                        Text(refreshError)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(DS.danger)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("dailyGame12619.groupBoard.refreshError")
+                    } else if let refreshedAt = vm.lastRefreshedAt {
+                        Text("Updated \(Self.updatedTimeText(refreshedAt))")
                             .font(.caption)
                             .foregroundStyle(DS.textSecondaryReadable)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.6)
+                            .accessibilityIdentifier("dailyGame12619.groupBoard.refreshedAt")
                     }
-                    .accessibilityIdentifier("dailyGame12619.groupBoard.refreshing")
-                } else if let refreshError = vm.refreshError {
-                    Text(refreshError)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(DS.danger)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("dailyGame12619.groupBoard.refreshError")
-                } else if let refreshedAt = vm.lastRefreshedAt {
-                    Text("Updated \(Self.updatedTimeText(refreshedAt))")
-                        .font(.caption)
-                        .foregroundStyle(DS.textSecondaryReadable)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.6)
-                        .accessibilityIdentifier("dailyGame12619.groupBoard.refreshedAt")
                 }
             }
 
-            stateContent
+            let viewportHeight = dynamicTypeSize.isAccessibilitySize
+                ? Self.axStateContentHeight
+                : Self.minStateContentHeight
+            ScrollView(.vertical, showsIndicators: true) {
+                stateContent
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+            }
+            .frame(
+                maxWidth: .infinity,
+                minHeight: viewportHeight,
+                maxHeight: viewportHeight,
+                alignment: .topLeading
+            )
 
-            if let currentName = currentPlayerNickname?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !currentName.isEmpty,
-               let onChangeName {
-                currentPlayerNameBar(currentName: currentName, onChangeName: onChangeName)
+            let trimmedName = currentPlayerNickname?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let addScoreInsideNameSlot = (onChangeName != nil) && trimmedName.isEmpty && (onAddScore != nil && addScoreTitle != nil)
+            if let onChangeName {
+                let isWaitingOnName: Bool = isSubmittingAutoScore || isAutoScoreSubmitFailed || {
+                    switch vm.state {
+                    case .idle, .loading:
+                        return true
+                    case .loaded, .failed:
+                        return false
+                    }
+                }()
+                if !trimmedName.isEmpty || isWaitingOnName || addScoreInsideNameSlot {
+                    ZStack(alignment: .topLeading) {
+                        currentPlayerNameBar(currentName: "Player 0000", onChangeName: {})
+                            .hidden()
+                            .accessibilityHidden(true)
+                        if !trimmedName.isEmpty {
+                            currentPlayerNameBar(currentName: trimmedName, onChangeName: onChangeName)
+                        } else if let onAddScore, let addScoreTitle {
+                            addScoreButton(title: addScoreTitle, action: onAddScore)
+                        }
+                    }
+                }
             }
 
             if let submissionError = vm.submissionError {
@@ -115,14 +164,8 @@ struct DailyGameGroupBoardCard12619: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            if let onAddScore, let addScoreTitle {
-                Button(addScoreTitle) {
-                    onAddScore()
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(DS.blueReadable)
-                .disabled(vm.isSubmitting)
-                .accessibilityIdentifier("dailyGame12619.groupBoard.addScore")
+            if !addScoreInsideNameSlot, let onAddScore, let addScoreTitle {
+                addScoreButton(title: addScoreTitle, action: onAddScore)
             }
 
             if let onJoinFriendInput {
@@ -138,6 +181,16 @@ struct DailyGameGroupBoardCard12619: View {
                 .stroke(DS.border, lineWidth: 1)
         )
         .accessibilityIdentifier("dailyGame12619.groupBoard")
+        .onChange(of: reportController.lastReportSuccess15642) { _, event in
+            guard let event,
+                  case .loaded(let board) = vm.state,
+                  board.day == event.day else {
+                return
+            }
+            Task {
+                await vm.load(groupCode: groupCode, day: day)
+            }
+        }
     }
 
     private static func updatedTimeText(_ date: Date) -> String {
@@ -194,6 +247,7 @@ struct DailyGameGroupBoardCard12619: View {
                         board: .group,
                         groupCode: groupCode,
                         entryId: entry.entryId,
+                        nickname: entry.nickname,
                         controller: reportController
                     )
                     : nil
@@ -215,6 +269,13 @@ struct DailyGameGroupBoardCard12619: View {
 
         case .failed(let message):
             VStack(alignment: .leading, spacing: 8) {
+                if let sentScoreReadFailedNote {
+                    Text(sentScoreReadFailedNote)
+                        .font(.caption)
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("dailyGame12619.boardSentReadFailedNote")
+                }
                 Text(message)
                     .font(.subheadline)
                     .foregroundStyle(DS.textSecondaryReadable)
@@ -227,20 +288,23 @@ struct DailyGameGroupBoardCard12619: View {
             }
 
         case .loaded(let response):
-            let allRows = DailyGameGroupBoardLogic12619.annotatedRows(
+            let rows = reportController.visibleGroupRows(
                 from: response.entries,
+                day: response.day,
                 currentPlayerEntryId: currentPlayerEntryId,
                 currentPlayerNickname: currentPlayerNickname,
                 senderNickname: senderNickname
             )
-            let rows = allRows.filter { row in
-                !reportController.isEntryHidden(
-                    entryId: row.ranked.entry.entryId,
+            let builtRows = response.entries.isEmpty
+                ? []
+                : Self.tableRows15642(
+                    rows: rows,
                     day: response.day,
-                    isCurrentPlayer: row.isSelf,
-                    isHouseRow: false
+                    groupCode: response.groupCode,
+                    reportController: reportController,
+                    pureLuckRow: pureLuckRow,
+                    selfFallbackSteps: selfFallbackSteps
                 )
-            }
             if reportController.hasConfirmedReport(
                 board: .group,
                 groupCode: response.groupCode,
@@ -252,29 +316,21 @@ struct DailyGameGroupBoardCard12619: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("dailyGame12619.groupBoard.reportConfirmed")
             }
-            if rows.isEmpty {
-                Text("No scores on this group board yet.")
+            DailyGameBoardBlockedBar15642(controller: reportController, board: .group)
+            if builtRows.isEmpty {
+                Text(response.entries.isEmpty ? "No scores on this group board yet." : DailyGameCopy12619.boardAllRowsHidden)
                     .font(.subheadline)
                     .foregroundStyle(DS.textSecondaryReadable)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 VStack(alignment: .leading, spacing: 10) {
-                    let builtRows = Self.tableRows15642(
-                        rows: rows,
-                        day: response.day,
-                        groupCode: response.groupCode,
-                        reportController: reportController,
-                        pureLuckRow: pureLuckRow,
-                        selfFallbackSteps: selfFallbackSteps
-                    )
-
                     DailyGameStepBoardTable15642(
                         columnTitle: DailyGameCopy12619.groupBoardHeading,
                         stepNames: stepNames,
                         rows: builtRows
                     )
 
-                    if allRows.count == 1 {
+                    if rows.count == 1 {
                         if isChecklistOpen {
                             Text(DailyGameCopy12619.soloBoardWaitingLine)
                                 .font(.subheadline)
@@ -335,6 +391,14 @@ struct DailyGameGroupBoardCard12619: View {
             }
         }
         .padding(.top, 2)
+    }
+
+    private func addScoreButton(title: String, action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .buttonStyle(.borderedProminent)
+            .tint(DS.blueReadable)
+            .disabled(vm.isSubmitting)
+            .accessibilityIdentifier("dailyGame12619.groupBoard.addScore")
     }
 
     private func changeNameButton(onChangeName: @escaping () -> Void) -> some View {

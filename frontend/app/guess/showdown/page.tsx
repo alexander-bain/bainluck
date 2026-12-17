@@ -15,7 +15,15 @@ import { useOptionalAuthContext } from "@/components/AuthProvider";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import { trackGuessShowdownFinish, trackGuessShowdownStart } from "@/lib/guess/analytics";
 import { isServedRodeoCardId } from "@/lib/guess/api";
-import { RODEO_TOPICS, type RodeoCard, type RodeoTopic } from "@/lib/guess/rodeo";
+import {
+  cleanRodeoCardSub,
+  hasRodeoCardWords,
+  RODEO_TOPICS,
+  sanitizeRodeoBank,
+  type RodeoCard,
+  type RodeoTopic,
+} from "@/lib/guess/rodeo";
+import { RODEO_BANK } from "@/lib/guess/rodeoBank";
 import { useRodeoDeck } from "@/lib/guess/rodeoServed";
 import { loadRodeo, loadShowdownSeen, saveShowdownSeen } from "@/lib/guess/rodeoStorage";
 import {
@@ -45,6 +53,7 @@ import {
   placeChancesByCards,
   PURE_LUCK,
   PURE_LUCK_GUESS,
+  PURE_LUCK_SETUP_LINE,
   type Seat,
   seatName,
   seededShowdownChanceRandom,
@@ -57,16 +66,17 @@ import {
 } from "@/lib/guess/showdown";
 
 import CardRatingBar from "../CardRatingBar";
-import { LineChart, type ChartSeries } from "../GameCharts";
+import type { ChartSeries } from "../GameCharts";
+import { showdownLuckResultPose } from "../PureLuckFace";
 import SignInGate from "../SignInGate";
 import {
   buildServerRoundState,
-  SHOWDOWN_HOUSE_LINE,
-  SHOWDOWN_LINES,
+  buildShowdownChanceSeries,
   SHOWDOWN_PANEL,
   SHOWDOWN_PRIMARY,
   SHOWDOWN_QUIET,
   ShowdownBoard,
+  ShowdownChanceChart,
   ShowdownSharedResult,
   ShowdownSliderList,
 } from "./ShowdownSharedResult";
@@ -84,23 +94,27 @@ function toPublicRodeoCard(card: ShowdownPublicCard): RodeoCard {
     id: card.id,
     topic,
     prompt: card.prompt,
-    sub: card.sub,
+    sub: cleanRodeoCardSub(card.sub),
     answer: PURE_LUCK_GUESS,
   };
 }
 
 /** The game itself, on one deck for the whole visit. */
 function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: string; served: boolean }) {
+  const playableBank = useMemo(() => {
+    const valid = sanitizeRodeoBank(bank);
+    return valid.length > 0 ? valid : sanitizeRodeoBank(RODEO_BANK);
+  }, [bank]);
   const auth = useOptionalAuthContext();
   const authUserKey = auth?.user?.uid ?? null;
-  const freshAnswers = useMemo(() => bank.map((c) => c.answer), [bank]);
-  const [saved] = useState(() => loadShowdownRound(authUserKey));
+  const freshAnswers = useMemo(() => playableBank.map((c) => c.answer), [playableBank]);
+  const [saved] = useState(() => loadShowdownRound(authUserKey, playableBank));
   const [answers, setAnswers] = useState(saved?.answers ?? freshAnswers);
   const [roundSource, setRoundSource] = useState(() => ({
     readLabel: saved?.readLabel ?? readLabel,
     served: saved?.served ?? served,
   }));
-  const bankIds = useMemo(() => bank.map((c) => c.id), [bank]);
+  const bankIds = useMemo(() => playableBank.map((c) => c.id), [playableBank]);
   const ratingDay = useMemo(() => pacificTodayPackId(), []);
 
   const [phase, setPhase] = useState<Phase>(saved?.phase ?? "setup");
@@ -222,7 +236,7 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
 
   const [seen, setSeen] = useState<string[]>([]);
   useEffect(() => {
-    const remembered = [...loadShowdownSeen(), ...loadRodeo().plays.map((p) => p.cardId)];
+    const remembered = [...loadRodeo().plays.map((p) => p.cardId), ...loadShowdownSeen()];
     if (remembered.length > 0) setSeen((now) => [...remembered, ...now]);
   }, []);
 
@@ -249,7 +263,7 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
         ...names.map((name) => ({ name, misses: [], isLuck: false })),
         { name: PURE_LUCK, misses: [], isLuck: true },
       ];
-      const dealt = dealRound(bankIds, seen).map((i) => bank[i]);
+      const dealt = dealRound(playableBank, seen).map((i) => playableBank[i]);
       const drawnLuck = drawPureLuckRound(SHOWDOWN_CARDS);
       setServerRound(null);
       setFinalServerRound(null);
@@ -281,7 +295,7 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
       trackGuessShowdownStart({ player_count: typed.length });
       if (typeof window !== "undefined") window.scrollTo(0, 0);
     },
-    [bank, bankIds, freshAnswers, names, readLabel, rememberShownCard, seen, served, typed.length],
+    [freshAnswers, names, playableBank, readLabel, rememberShownCard, seen, served, typed.length],
   );
 
   const start = useCallback(() => {
@@ -300,6 +314,9 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
     setSubmitError(null);
     try {
       const created = await createShowdownRound(nextRoundId);
+      if (created.cards.length !== SHOWDOWN_CARDS || created.cards.some((c) => !hasRodeoCardWords(c))) {
+        throw new Error("Served round held a card without words.");
+      }
       const fresh: Seat[] = [
         ...names.map((name) => ({ name, misses: [], isLuck: false })),
         { name: PURE_LUCK, misses: [], isLuck: true },
@@ -520,18 +537,7 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
   const bestHumans = phase === "final" && !finalServerRound ? bestHumanByCards(seats) : [];
   const chanceSeries = useMemo<ChartSeries[]>(() => {
     if (phase !== "final" || finalServerRound || seats.length === 0) return [];
-    const perCard = history.slice(1);
-    if (perCard.length === 0) return [];
-    const ordered = standingsByCards(seats);
-    return ordered.map((row) => {
-      const seat = seats[row.seat];
-      return {
-        name: seat.name,
-        values: perCard.map((snap) => snap[row.seat] ?? 0),
-        color: seat.isLuck ? SHOWDOWN_HOUSE_LINE : SHOWDOWN_LINES[row.seat % SHOWDOWN_LINES.length],
-        dashed: seat.isLuck,
-      };
-    });
+    return buildShowdownChanceSeries(history, seats);
   }, [finalServerRound, history, phase, seats]);
 
   if (activeLinkRoundCode) {
@@ -552,7 +558,7 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
           </p>
           <ul className="list-disc space-y-1 pl-5 text-base text-text-primary">
             <li>All ten cards always play.</li>
-            <li>{PURE_LUCK} plays too, with a random guess on each card.</li>
+            <li>{PURE_LUCK_SETUP_LINE}</li>
             <li>Take your time. Talk it out.</li>
           </ul>
           <p className="text-base font-bold text-text-primary">Who is playing?</p>
@@ -813,25 +819,14 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
             beforeSecond={null}
             said={null}
             cardsRemain={false}
+            pureLuckPose={(() => {
+              const rows = standingsByCards(seats);
+              const luckRow = rows.find((r) => r.isLuck);
+              const topHuman = rows.find((r) => !r.isLuck);
+              return luckRow && topHuman ? showdownLuckResultPose(topHuman, luckRow) : "idle";
+            })()}
           />
-          {chanceSeries.length > 0 && (
-            <div data-testid="showdown-end-chart">
-              <LineChart
-                title="Chance of winning, card by card"
-                note="Our estimate after each card, from the cards played so far."
-                series={chanceSeries}
-                yMax={100}
-                yLabel={(v) => `${Math.round(v)}%`}
-                roundAt={0}
-                xTicks={
-                  chanceSeries[0].values.length >= 10
-                    ? [0, 4, chanceSeries[0].values.length - 1]
-                    : undefined
-                }
-                xLabel={(i) => `card ${i + 1}`}
-              />
-            </div>
-          )}
+          <ShowdownChanceChart series={chanceSeries} />
         </>
       )}
 

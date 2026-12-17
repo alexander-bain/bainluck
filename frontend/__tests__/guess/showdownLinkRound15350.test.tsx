@@ -779,7 +779,11 @@ describe("#15350 Step 4 website Showdown by link", () => {
         const parsed = JSON.parse(String(init?.body ?? "{}"));
         submissions.push({ nickname: parsed.nickname, guesses: parsed.guesses });
         if (parsed.nickname === "Pure Luck") {
-          return { ok: false, status: 422, json: async () => ({ detail: "Choose another name." }) } as Response;
+          return {
+            ok: false,
+            status: 422,
+            json: async () => ({ detail: "Choose another name.", reason: "nickname_refused" }),
+          } as Response;
         }
         return {
           ok: true,
@@ -990,4 +994,180 @@ describe("#15350 Step 4 website Showdown by link", () => {
       root.unmount();
     });
   });
+
+  test.each([
+    {
+      label: "1. reserved name (422 nickname_refused)",
+      status: 422,
+      body: { detail: "Please pick another nickname.", reason: "nickname_refused" },
+      expectedText: "Please pick another nickname.",
+      expectsNameField: true,
+      retryName: "Cedar",
+    },
+    {
+      label: "2. 409 round_full",
+      status: 409,
+      body: { detail: "This Showdown round already has 6 players.", reason: "round_full" },
+      expectedText: "This Showdown round already has 6 players.",
+      expectsNameField: false,
+    },
+    {
+      label: "3. 409 seat_already_submitted",
+      status: 409,
+      body: { detail: "This seat has already submitted guesses for this round.", reason: "seat_already_submitted" },
+      expectedText: "This seat has already submitted guesses for this round.",
+      expectsNameField: false,
+    },
+    {
+      label: "4. 409 seat_not_claimed",
+      status: 409,
+      body: { detail: "Seat could not be claimed; please retry.", reason: "seat_not_claimed" },
+      expectedText: "Seat could not be claimed; please retry.",
+      expectsNameField: false,
+    },
+    {
+      label: "5. explicit nickname_refused with 409",
+      status: 409,
+      body: { detail: "Please choose another nickname.", reason: "nickname_refused" },
+      expectedText: "Please choose another nickname.",
+      expectsNameField: true,
+      retryName: "Birch",
+    },
+    {
+      label: "6. other 422 mentioning field name without nickname_refused",
+      status: 422,
+      body: { detail: "Invalid name formatting could not be saved right now.", reason: "validation_error" },
+      expectedText: "Could not save your guesses right now. Try again.",
+      expectsNameField: false,
+    },
+    {
+      label: "7. 422 missing seat_token",
+      status: 422,
+      body: { detail: "A valid seat_token is required to submit guesses.", reason: "seat_token_required" },
+      expectedText: "Could not save your guesses right now. Try again.",
+      expectsNameField: false,
+    },
+    {
+      label: "8. 503 unavailable",
+      status: 503,
+      body: { detail: "Try again in a moment." },
+      expectedText: "Could not save your guesses right now. Try again.",
+      expectsNameField: false,
+    },
+  ])(
+    "Checker #15642 8-run table: $label",
+    async ({ status, body, expectedText, expectsNameField, retryName }) => {
+      window.localStorage.clear();
+      let failOnce = true;
+      const submissions: Array<{ nickname: string; guesses: number[] }> = [];
+
+      global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (url.endsWith("/api/guess/showdown/rounds/table123456") && method === "GET") {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              round_code: "table123456",
+              share_path: "/guess/showdown/r/table123456",
+              created_at: "2024-11-15T10:00:00Z",
+              expires_at: "2024-11-22T10:00:00Z",
+              seat_count: 1,
+              seats_remaining: 5,
+              cards: PUBLIC_CARDS,
+              seats: [{ seat_number: 1, nickname: "Maya", submitted_at: "2024-11-15T10:02:00Z" }],
+            }),
+          } as Response;
+        }
+        if (url.endsWith("/api/guess/showdown/rounds/table123456/entries") && method === "POST") {
+          const parsed = JSON.parse(String(init?.body ?? "{}")) as { nickname: string; guesses: number[] };
+          submissions.push({ nickname: parsed.nickname, guesses: parsed.guesses });
+          if (failOnce) {
+            failOnce = false;
+            return { ok: false, status, json: async () => body } as Response;
+          }
+          return {
+            ok: true,
+            status: 200,
+            json: async () =>
+              makeSubmittedView({
+                roundCode: "table123456",
+                viewerSeat: 2,
+                seats: [
+                  { seat_number: 1, nickname: "Maya", guesses: Array(10).fill(50), submitted_at: "2024-11-15T10:02:00Z" },
+                  { seat_number: 2, nickname: parsed.nickname, guesses: parsed.guesses, submitted_at: "2024-11-15T10:05:00Z" },
+                ],
+              }),
+          } as Response;
+        }
+        throw new Error(`Unexpected fetch: ${method} ${url}`);
+      }) as jest.Mock;
+
+      const root = createRoot(host);
+      await act(async () => {
+        root.render(<ShowdownLinkRound initialRoundCode="table123456" />);
+      });
+      await flushMicrotasks();
+
+      const setupName = host.querySelector("#showdown-link-name") as HTMLInputElement;
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+        setter?.call(setupName, "Devon");
+        setupName.dispatchEvent(new Event("input", { bubbles: true }));
+        setupName.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      await act(async () => {
+        (host.querySelector('[data-testid="showdown-link-start"]') as HTMLButtonElement).click();
+      });
+
+      await act(async () => {
+        (host.querySelector('[data-testid="showdown-step-up-0"]') as HTMLButtonElement).click();
+      });
+      for (let card = 1; card <= 9; card += 1) {
+        await act(async () => {
+          (host.querySelector('[data-testid="showdown-next-card"]') as HTMLButtonElement).click();
+        });
+      }
+      await act(async () => {
+        (host.querySelector('[data-testid="showdown-submit"]') as HTMLButtonElement).click();
+      });
+      await flushMicrotasks();
+
+      const errEl = host.querySelector('[data-testid="showdown-submit-error"]');
+      expect(errEl?.textContent).toContain(expectedText);
+      expect(window.localStorage.length).toBe(0);
+
+      const retryNameEl = host.querySelector('[data-testid="showdown-retry-name"]') as HTMLInputElement | null;
+      if (expectsNameField) {
+        expect(retryNameEl).not.toBeNull();
+        await act(async () => {
+          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+          setter?.call(retryNameEl!, retryName!);
+          retryNameEl!.dispatchEvent(new Event("input", { bubbles: true }));
+          retryNameEl!.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+      } else {
+        expect(retryNameEl).toBeNull();
+      }
+
+      await act(async () => {
+        (host.querySelector('[data-testid="showdown-submit"]') as HTMLButtonElement).click();
+      });
+      await flushMicrotasks();
+
+      expect(submissions).toHaveLength(2);
+      expect(submissions[1].guesses).toEqual(submissions[0].guesses);
+      expect(submissions[1].guesses[0]).toBe(51);
+      expect(submissions[1].nickname).toBe(expectsNameField ? retryName : "Devon");
+      expect(host.querySelector('[data-testid="showdown-final"]')).not.toBeNull();
+      expect(
+        window.localStorage.getItem("bainluck:guess:showdown-seat-token:v2:guest:table123456")?.length,
+      ).toBeGreaterThanOrEqual(16);
+
+      await act(async () => {
+        root.unmount();
+      });
+    },
+  );
 });
