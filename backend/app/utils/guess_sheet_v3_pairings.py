@@ -625,7 +625,7 @@ def validate_sheet_v3_pair_card(
     faults.extend(pairing_field_differences(ctx))
     group = classify_pairing_group(ctx)
     if enforce_relation_classification:
-        if group is None:
+        if group is None or group not in PAIRING_GROUP_IDS:
             faults.append("pair_no_valid_relation")
         else:
             faults.extend(_check_group_refusals(group, ctx))
