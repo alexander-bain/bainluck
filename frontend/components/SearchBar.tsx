@@ -192,7 +192,10 @@ export default function SearchBar({
     if (lastQueryRef.current !== query) {
       lastQueryRef.current = query;
       gate.cancel();
+      setSuggestions((prev) => (prev.length === 0 ? prev : []));
       setCompletions((prev) => (prev.length === 0 ? prev : []));
+      setDidYouMean((prev) => (prev === null ? prev : null));
+      setSuggestError(false);
     }
     if (debounceRef.current) clearTimeout(debounceRef.current);
     debounceRef.current = setTimeout(() => {
