@@ -21,6 +21,7 @@ import LabelProgress, { FlagUpdates, LocalLabelProgress } from "@/components/adm
 import { useVisibleLabelTime } from "@/lib/ranking/useVisibleLabelTime";
 import { useLocalInbox, type LocalInbox } from "@/lib/ranking/localSearchLabel";
 import { adminFetch, adminFetchJSON, isAdminAuthError } from "@/lib/adminFetch";
+import { describeLoadFailure } from "@/lib/loadFailure";
 import { setDiscoverLearningGate } from "@/lib/discoverInteractions";
 import { handleGradeDeckReadError, saveWithOneRetry } from "@/lib/ranking/gradeSession";
 import {
@@ -188,6 +189,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [batchesError, setBatchesError] = useState(false);
+  const [batchesErrorStatus, setBatchesErrorStatus] = useState<number | null>(null);
   const [probeAttempt, setProbeAttempt] = useState(0);
   const [searchEvalCounts, setSearchEvalCounts] = useState<{
     total: number;
@@ -290,12 +292,21 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         });
         setError(null);
         setBatchesError(false);
+        setBatchesErrorStatus(null);
       } catch (e: unknown) {
         setBatchesError(true);
         if (isAdminAuthError(e)) {
+          setBatchesErrorStatus(null);
           clearSecret({ rejected: true });
         } else {
-          setError("Could not load labeling sets right now.");
+          const status = (e as { status?: number } | null | undefined)?.status;
+          setBatchesErrorStatus(typeof status === "number" ? status : null);
+          if (status === 404 || status === 410) {
+            const desc = describeLoadFailure({ status }, "labeling set");
+            setError(`${desc.title}. ${desc.message}`);
+          } else {
+            setError("Could not load labeling sets right now.");
+          }
         }
       } finally {
         setLoading(false);
@@ -991,23 +1002,37 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               </p>
             )}
           </div>
-          {batchesError && (
-            <div
-              role="alert"
-              data-testid="label-inbox-error"
-              className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-status-loss/40 bg-surface-elevated p-3 text-xs text-text-primary"
-            >
-              <span>{error || "Could not load labeling sets right now."}</span>
-              <button
-                type="button"
-                onClick={() => void loadBatches(listGrader)}
-                data-testid="label-inbox-retry"
-                className="min-h-[44px] rounded-lg border border-surface-border bg-surface-card px-3 font-semibold text-accent-brand"
+          {batchesError && (() => {
+            const isMissingOrGone = batchesErrorStatus === 404 || batchesErrorStatus === 410;
+            return (
+              <div
+                role={isMissingOrGone ? "status" : "alert"}
+                data-testid="label-inbox-error"
+                className={`mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3 text-xs text-text-primary ${
+                  isMissingOrGone ? "border-surface-border bg-surface-deep" : "border-status-loss/40 bg-surface-elevated"
+                }`}
               >
-                Try again
-              </button>
-            </div>
-          )}
+                <span>{error || "Could not load labeling sets right now."}</span>
+                {isMissingOrGone ? (
+                  <Link
+                    href="/grade"
+                    className="inline-flex min-h-[44px] items-center rounded-lg border border-surface-border bg-surface-card px-3 font-semibold text-accent-brand"
+                  >
+                    Back to grading
+                  </Link>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void loadBatches(listGrader)}
+                    data-testid="label-inbox-retry"
+                    className="min-h-[44px] rounded-lg border border-surface-border bg-surface-card px-3 font-semibold text-accent-brand"
+                  >
+                    Try again
+                  </button>
+                )}
+              </div>
+            );
+          })()}
           {(otherGradingFailedCount > 0 || searchEvalFailed) && (() => {
             const totalProbeFailures = otherGradingFailedCount + (searchEvalFailed ? 1 : 0);
             return (
