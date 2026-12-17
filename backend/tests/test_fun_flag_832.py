@@ -1084,3 +1084,187 @@ async def test_call399_why_not_card_matches_writer_pool_on_late_and_limit_cutoff
             only_market_ids={910},
         )
         assert unflagged_late_cands == []
+
+
+@pytest.mark.asyncio
+async def test_849a_owner_great_skips_category_label_only(monkeypatch) -> None:
+    """849: A — owner Great skips only category-label check; market word checks & ungraded stay enforced."""
+    from datetime import date
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.models.models import (
+        Base,
+        FuturesMarket,
+        FuturesOutcome,
+        GuessDailyEdition,
+        GuessRodeoCard,
+        RankingGrade,
+    )
+    from app.utils import guess_daily, guess_daily_writer, guess_why_not_card
+
+    # 1. Direct unit check on is_disallowed_daily_subject
+    assert guess_daily_writer.is_disallowed_daily_subject(
+        "Will the city council approve the bridge budget?",
+        category="politics",
+        skip_category_label=True,
+    ) is False
+    assert guess_daily_writer.is_disallowed_daily_subject(
+        "Will the primary election turnout exceed 60%?",
+        category="politics",
+        skip_category_label=True,
+    ) is True
+    assert guess_daily_writer.is_disallowed_daily_subject(
+        "Will the city council approve the bridge budget?",
+        category="politics",
+        skip_category_label=False,
+    ) is True
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(
+        engine,
+        tables=[
+            FuturesMarket.__table__,
+            FuturesOutcome.__table__,
+            GuessDailyEdition.__table__,
+            GuessRodeoCard.__table__,
+            RankingGrade.__table__,
+        ],
+    )
+    Session = sessionmaker(bind=engine)
+    now = datetime(2024, 6, 10, 12, 0, tzinfo=timezone.utc)
+    res_dt = datetime(2024, 6, 15, 12, 0, tzinfo=timezone.utc)
+
+    with Session() as s:
+        markets = [
+            FuturesMarket(
+                id=1201,
+                source="kalshi",
+                external_id="KX-POL-1201",
+                name="Will the city council approve the bridge budget?",
+                status="open",
+                volume_24h=900.0,
+                llm_sport_category="economics",
+                category="politics",
+                market_type="binary",
+                resolution_date=res_dt,
+            ),
+            FuturesMarket(
+                id=1202,
+                source="kalshi",
+                external_id="KX-POL-1202",
+                name="Will the primary election turnout exceed 60%?",
+                status="open",
+                volume_24h=950.0,
+                llm_sport_category="economics",
+                category="politics",
+                market_type="binary",
+                resolution_date=res_dt,
+            ),
+            FuturesMarket(
+                id=1203,
+                source="kalshi",
+                external_id="KX-POL-1203",
+                name="Will the city council approve the park budget?",
+                status="open",
+                volume_24h=980.0,
+                llm_sport_category="economics",
+                category="politics",
+                market_type="binary",
+                resolution_date=res_dt,
+            ),
+        ]
+        for m in markets:
+            s.add(m)
+            s.add(
+                FuturesOutcome(
+                    market_id=m.id,
+                    external_id=f"{m.external_id}-yes",
+                    name="Yes",
+                    current_probability=0.52,
+                    last_updated=now,
+                )
+            )
+            s.add(
+                FuturesOutcome(
+                    market_id=m.id,
+                    external_id=f"{m.external_id}-no",
+                    name="No",
+                    current_probability=0.48,
+                    last_updated=now,
+                )
+            )
+        for mid, ext in ((1201, "KX-POL-1201"), (1202, "KX-POL-1202")):
+            s.add(
+                RankingGrade(
+                    id=mid,
+                    slate_id="label-fun-or-not-v1",
+                    surface="label_triage",
+                    grader="owner",
+                    expert=True,
+                    position=mid,
+                    item_key=f"fun:kalshi:{ext}",
+                    grade="great",
+                    graded_at=now,
+                )
+            )
+        s.commit()
+
+        class _AsyncSessionShim:
+            def get_bind(self):
+                return engine
+
+            async def execute(self, stmt):
+                return s.execute(stmt)
+
+            async def scalars(self, stmt):
+                return s.scalars(stmt)
+
+        async def _fake_details(_db, mids):
+            return {
+                int(mid): {
+                    "id": int(mid),
+                    "name": next(m.name for m in markets if m.id == int(mid)),
+                    "status": "open",
+                    "category": "politics",
+                    "llm_sport_category": "economics",
+                    "resolution_date": res_dt.isoformat(),
+                    "outcomes": [
+                        {
+                            "id": int(mid) * 10 + 1,
+                            "name": "Yes",
+                            "probability": 0.52,
+                            "current_probability": 0.52,
+                            "last_updated": now.isoformat(),
+                        },
+                        {
+                            "id": int(mid) * 10 + 2,
+                            "name": "No",
+                            "probability": 0.48,
+                            "current_probability": 0.48,
+                            "last_updated": now.isoformat(),
+                        },
+                    ],
+                }
+                for mid in mids
+            }
+
+        monkeypatch.setattr(guess_daily, "load_site_market_details", _fake_details)
+
+        cands, _ = await guess_daily_writer.load_candidate_markets_for_writer(
+            _AsyncSessionShim(), reference_time=now, target_day=date(2024, 6, 11)
+        )
+        kept_ids = {int(c["id"]) for c in cands}
+        assert 1201 in kept_ids
+        assert 1202 not in kept_ids
+        assert 1203 not in kept_ids
+
+        r1201 = await guess_why_not_card.diagnose_market_why_not_card(_AsyncSessionShim(), 1201, now_utc=now)
+        r1202 = await guess_why_not_card.diagnose_market_why_not_card(_AsyncSessionShim(), 1202, now_utc=now)
+        r1203 = await guess_why_not_card.diagnose_market_why_not_card(_AsyncSessionShim(), 1203, now_utc=now)
+        assert r1201["daily"]["eligible"] is True
+        assert r1201["daily"]["steps"]["content_rules"]["status"] == "passed"
+        assert r1202["daily"]["eligible"] is False
+        assert r1202["daily"]["steps"]["content_rules"]["reason"] == "disallowed_daily_subject"
+        assert r1203["daily"]["eligible"] is False
+        assert r1203["daily"]["steps"]["content_rules"]["reason"] == "disallowed_daily_subject"
+
