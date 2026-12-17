@@ -800,7 +800,12 @@ def _context_lines(template: Mapping[str, Any]) -> list[str]:
     ]
 
 
-def _context_names_partial_options(template: Mapping[str, Any], line: str) -> bool:
+def _context_names_partial_options(
+    template: Mapping[str, Any],
+    line: str,
+    *,
+    market_details: Optional[Mapping[int, Mapping[str, Any]]] = None,
+) -> bool:
     """Return True on leader/versus when `line` names one/some options and omits others."""
     kind = str(template.get("kind") or "").strip()
     if kind not in ("leader", "versus"):
@@ -809,46 +814,256 @@ def _context_names_partial_options(template: Mapping[str, Any], line: str) -> bo
     if len(options) < 2:
         return False
 
-    low_line = str(line or "").casefold()
+    raw_line = str(line or "")
+    low_line = raw_line.casefold()
     if not low_line.strip():
         return False
 
+    def _fold_option_tokens(toks: set[str]) -> set[str]:
+        out = set(_fold_plural_variants(toks))
+        for tok in list(out):
+            if tok == "retire":
+                out.add("retirement")
+            elif tok == "retirement":
+                out.add("retire")
+            elif tok == "announce":
+                out.add("announcement")
+            elif tok == "announcement":
+                out.add("announce")
+            elif tok == "nominate":
+                out.add("nomination")
+            elif tok == "nomination":
+                out.add("nominate")
+            elif tok == "confirm":
+                out.add("confirmation")
+            elif tok == "confirmation":
+                out.add("confirm")
+        return out
+
+    line_tokens = _fold_option_tokens(set(re.findall(r"[a-z0-9]+", low_line)))
+    line_upper_tokens = set(re.findall(r"\b[A-Z]{2,6}\b", raw_line))
+    common_short_words = (
+        _STOP_WORDS
+        | _OPTION_GENERIC_TOKENS
+        | _FACTUAL_STOP_WORDS
+        | _CONTEXT_FRAMING_STOP_WORDS
+        | {"in", "on", "at", "to", "of", "by", "as", "is", "it", "no", "so", "do", "go", "up", "am", "an", "if", "ok", "tv", "pm", "way", "top", "end", "low", "big", "old", "new", "far", "out", "off", "own", "use", "win", "won", "run", "hit", "set", "pay", "tax", "ban", "job", "man", "men", "war", "get", "got", "all", "any", "one", "two", "six", "ten", "now", "can", "may", "day"}
+    )
+
+    def _collect_opt_phrases_and_tokens(
+        raw: str,
+        phrases: list[str],
+        toks: set[str],
+        upper_toks: set[str],
+        *,
+        from_market_text: bool = False,
+    ) -> None:
+        cleaned_phrase = " ".join(raw.casefold().split())
+        if not from_market_text and len(cleaned_phrase) >= 3 and cleaned_phrase not in _OPTION_GENERIC_TOKENS:
+            phrases.append(cleaned_phrase)
+        for m_tok in re.finditer(r"\b([A-Za-z0-9]+)\b", raw):
+            tok_raw = m_tok.group(1)
+            tok = tok_raw.casefold()
+            if tok in _STOP_WORDS or tok in _OPTION_GENERIC_TOKENS:
+                continue
+            if len(tok) == 2 and tok_raw.isupper() and tok not in common_short_words:
+                upper_toks.add(tok_raw)
+                continue
+            if from_market_text:
+                # From option market titles/subtitles take capitalized name words and stems, not lowercase stat/unit nouns.
+                is_cap_name = tok_raw[0].isupper() and m_tok.start() > 0
+                is_stem = any(tok.startswith(p) for p in ("retire", "announc", "nominat", "confirm"))
+                if (len(tok) >= 4 and (is_cap_name or is_stem)) or (len(tok) >= 3 and tok_raw.isupper() and tok not in common_short_words):
+                    if tok_raw.isupper():
+                        upper_toks.add(tok_raw)
+                    else:
+                        toks.add(tok)
+                continue
+            if len(tok) >= 4 or (
+                len(tok) == 3
+                and tok not in common_short_words
+                and (tok_raw.isupper() or (tok_raw[0].isupper() and m_tok.start() > 0))
+            ):
+                if len(tok) <= 3 and tok_raw.isupper():
+                    upper_toks.add(tok_raw)
+                else:
+                    toks.add(tok)
+        for cap_m in re.finditer(
+            r"\b[A-Z][A-Za-z'’-]+(?:\s+(?:(?:of|the|and|for|in|on|at)\s+)?[A-Z][A-Za-z'’-]+){1,5}\b",
+            raw,
+        ):
+            cap_str = cap_m.group(0)
+            if from_market_text:
+                low_cap = " ".join(cap_str.casefold().split())
+                if len(low_cap) >= 5 and low_cap not in _OPTION_GENERIC_TOKENS:
+                    phrases.append(low_cap)
+            initials = "".join(w[0].upper() for w in cap_str.split() if w and w[0].isupper())
+            if 2 <= len(initials) <= 6 and initials.casefold() not in common_short_words:
+                upper_toks.add(initials)
+
     option_phrases: list[list[str]] = []
     option_tokens: list[set[str]] = []
+    option_label_only_tokens: list[set[str]] = []
+    option_upper_tokens: list[set[str]] = []
+    option_bonus_phrases: list[list[str]] = []
+    top_mid = template.get("market_id")
     for opt in options:
         phrases: list[str] = []
         toks: set[str] = set()
+        upper_toks: set[str] = set()
+        bonus: list[str] = []
         for key in ("label", "short", "outcome_name"):
             raw = str(opt.get(key) or "").strip()
             if not raw or raw.casefold() in _YES_NO_OUTCOMES:
                 continue
-            cleaned_phrase = " ".join(raw.casefold().split())
-            if len(cleaned_phrase) >= 3 and cleaned_phrase not in _OPTION_GENERIC_TOKENS:
-                phrases.append(cleaned_phrase)
-            for tok in re.findall(r"[a-z0-9]{4,}", raw.casefold()):
-                if tok not in _STOP_WORDS and tok not in _OPTION_GENERIC_TOKENS:
-                    toks.add(tok)
+            _collect_opt_phrases_and_tokens(raw, phrases, toks, upper_toks, from_market_text=False)
+        label_only = set(toks)
+        if market_details is not None:
+            omid = opt.get("market_id")
+            if omid is not None and (top_mid is None or int(omid) != int(top_mid)):
+                det = market_details.get(int(omid))
+                if isinstance(det, Mapping):
+                    for dkey in ("name", "subtitle", "yes_sub_title", "no_sub_title"):
+                        draw = str(det.get(dkey) or "").strip()
+                        if draw:
+                            _collect_opt_phrases_and_tokens(draw, phrases, toks, upper_toks, from_market_text=True)
+                    rules_txt = str(det.get("rules") or "").strip()
+                    if rules_txt:
+                        for aw_m in re.finditer(
+                            r"\b([A-Z][A-Za-z'’-]+(?:\s+[A-Z][A-Za-z'’-]+){1,3}\s+(?:Award|Trophy|Cup|Medal|Prize))\b",
+                            rules_txt,
+                        ):
+                            bonus.append(aw_m.group(1).casefold())
         option_phrases.append(phrases)
-        option_tokens.append(toks)
+        option_tokens.append(_fold_option_tokens(toks))
+        option_label_only_tokens.append(label_only)
+        option_upper_tokens.append(upper_toks)
+        option_bonus_phrases.append(bonus)
 
     phrase_counts: dict[str, int] = {}
     for plist in option_phrases:
         for p in set(plist):
             phrase_counts[p] = phrase_counts.get(p, 0) + 1
+    bonus_counts: dict[str, int] = {}
+    for blist in option_bonus_phrases:
+        for bp in set(blist):
+            bonus_counts[bp] = bonus_counts.get(bp, 0) + 1
     token_counts: dict[str, int] = {}
     for tset in option_tokens:
         for t in tset:
             token_counts[t] = token_counts.get(t, 0) + 1
+    upper_counts: dict[str, int] = {}
+    for uset in option_upper_tokens:
+        for u in uset:
+            upper_counts[u] = upper_counts.get(u, 0) + 1
 
     matched_options = 0
+    matched_indices: list[int] = []
     for idx in range(len(options)):
         unique_phrases = [p for p in set(option_phrases[idx]) if phrase_counts.get(p, 0) == 1]
+        unique_bonus = [bp for bp in set(option_bonus_phrases[idx]) if bonus_counts.get(bp, 0) == 1]
         unique_tokens = [t for t in option_tokens[idx] if token_counts.get(t, 0) == 1]
-        hit = any(re.search(rf"\b{re.escape(p)}\b", low_line) for p in unique_phrases) or any(
-            re.search(rf"\b{re.escape(t)}\b", low_line) for t in unique_tokens
+        unique_upper = [u for u in option_upper_tokens[idx] if upper_counts.get(u, 0) == 1]
+        compound_label_tokens = [
+            t for t in option_label_only_tokens[idx]
+            if len(t) >= 6 and token_counts.get(t, 0) == 1 and t not in common_short_words
+        ]
+        _allowed_prefixes = ("pre", "non", "sub", "mid", "semi", "micro", "over", "under")
+        hit = (
+            any(re.search(rf"\b{re.escape(p)}\b", low_line) for p in unique_phrases + unique_bonus)
+            or any(t in line_tokens for t in unique_tokens)
+            or any(
+                f"{pref}{ct}" in line_tokens
+                for ct in compound_label_tokens
+                for pref in _allowed_prefixes
+            )
+            or any(u in line_upper_tokens for u in unique_upper)
         )
         if hit:
             matched_options += 1
+            matched_indices.append(idx)
+
+    if matched_options == 1 and kind == "versus" and len(options) == 2:
+        # Only waive via symmetric phrasing when the non-named side receives something checkable
+        # in the tail itself: a number (digit or number word), a date with a day/year, or a word
+        # grounded in the unnamed side's own market data (never generic verbs/filler or dismissals).
+        hatch_stop = common_short_words | {
+            "is", "are", "was", "were", "be", "been", "being", "am",
+            "has", "have", "had", "do", "does", "did",
+            "will", "would", "can", "could", "may", "might", "shall", "should", "must",
+            "the", "a", "an", "of", "in", "on", "at", "by", "for", "with", "to", "as",
+            "it", "its", "this", "that", "these", "those", "them", "they", "their",
+            "he", "him", "his", "she", "her", "hers", "we", "us", "our", "you", "your",
+            "still", "yet", "soon", "now", "then", "just", "only", "also", "even", "here", "there",
+            "market", "markets", "resolves", "resolve", "resolved", "settlement", "settle", "settles",
+            "outcome", "outcomes", "official", "officially", "event", "events", "winner", "winners",
+            "date", "dates", "period", "rule", "rules", "time", "close", "closes", "closed",
+            "open", "opens", "opened", "yes", "no",
+        }
+        matched_idx = matched_indices[0]
+        unmatched_idx = 1 - matched_idx
+        unmatched_opt = options[unmatched_idx]
+        unmatched_market_tokens: set[str] = set()
+        if market_details is not None:
+            umid = unmatched_opt.get("market_id")
+            udet = market_details.get(int(umid)) if umid is not None else None
+            if isinstance(udet, Mapping):
+                matched_mid = options[matched_idx].get("market_id")
+                mdet = market_details.get(int(matched_mid)) if matched_mid is not None else None
+                matched_side_words: set[str] = set(option_tokens[matched_idx])
+                if isinstance(mdet, Mapping):
+                    for mk in ("name", "subtitle", "yes_sub_title", "no_sub_title", "description", "rules", "rules_primary"):
+                        matched_side_words.update(re.findall(r"[a-z]{4,}", str(mdet.get(mk) or "").casefold()))
+                for uk in ("name", "subtitle", "yes_sub_title", "no_sub_title", "description", "rules", "rules_primary"):
+                    for utok in re.findall(r"[a-z]{4,}", str(udet.get(uk) or "").casefold()):
+                        if utok not in hatch_stop and utok not in matched_side_words:
+                            unmatched_market_tokens.add(utok)
+                unmatched_market_tokens = _fold_option_tokens(unmatched_market_tokens)
+
+        _sym_clause_pat = re.compile(
+            r"\b(?:the\s+other(?:\s+side)?|the\s+latter|respectively|both\s+sides|either\s+side|each\s+option)\b",
+            re.IGNORECASE,
+        )
+        for raw_cl in re.split(r"[.;!?]+|\b(?:while|whereas|and|but)\b", raw_line, flags=re.IGNORECASE):
+            cl = raw_cl.casefold()
+            m_sym = _sym_clause_pat.search(cl)
+            if not m_sym:
+                continue
+            if re.search(
+                r"\b(?:not|never|neither|nor|ignores?|ignoring|ignored|excludes?|excluding|excluded|"
+                r"skips?|skipping|skipped|omits?|omitting|omitted|rather\s+than|without|nothing\s+(?:on|for))\b[^.]{0,25}"
+                r"\b(?:the\s+other(?:\s+side)?|the\s+latter)\b",
+                cl,
+            ):
+                continue
+            tail = cl[m_sym.end():].strip()
+            if re.search(
+                r"\b(?:is|are|was|were|stays?|remains?)\s+(?:not\b|no\b|nothing\b|an?\s+afterthought\b|left\s+out|omitted|ignored|skipped|excluded|absent|unmentioned)|"
+                r"\b(?:has|have|had|with)\s+(?:no|nothing)\b|"
+                r"^(?:no|not|nothing|none)\b",
+                tail,
+            ):
+                continue
+            if re.search(r"\bno\b|\bnothing\b", tail):
+                continue
+            check_span = tail if m_sym.group(0) != "respectively" else (tail or cl)
+            has_number_word = any(
+                w in _NUMBER_WORD_TO_DIGIT and w not in ("one", "single")
+                for w in re.findall(r"[a-z]+", check_span)
+            )
+            has_dated_month = bool(
+                re.search(
+                    r"\b(?:january|february|march|april|may|june|july|august|september|october|november|december|"
+                    r"jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\.?\s+\d{1,4}\b",
+                    check_span,
+                )
+            )
+            tail_folded = _fold_option_tokens(
+                {x for x in re.findall(r"[a-z]{4,}", check_span) if x not in hatch_stop}
+            )
+            has_grounded_word = bool(unmatched_market_tokens and (tail_folded & unmatched_market_tokens))
+            if re.search(r"\d", check_span) or has_number_word or has_dated_month or has_grounded_word:
+                return False
 
     return 0 < matched_options < len(options)
 
@@ -3238,7 +3453,7 @@ def validate_written_card(
             return _reject("context_date_only_fallback")
         if has_context_lean_language(line):
             return _reject("context_gives_away_lean")
-        if _context_names_partial_options(template, line):
+        if _context_names_partial_options(template, line, market_details=market_details):
             return _reject("context_names_partial_options")
 
     ref_mids = _referenced_market_ids(template)

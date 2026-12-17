@@ -137,6 +137,141 @@ def test_leader_and_versus_context_naming_only_one_option_is_turned_away_14989()
     )
     assert r_ld == ["context_names_partial_options"]
 
+    # Call 409 v2 17: both sides get an explanation using market title/short-name/stem/other-side phrasing
+    # and unique rules Award phrases, while partial overlap via a 3-letter stop word still refuses.
+    details[900002]["name"] = "Does Northbay Film win the Technical Guild Trophy?"
+    details[900002]["rules"] = "Awarded by the Technical Guild Committee for Harbor Craft."
+    details[900003]["name"] = "Does Alden Station win the Television Guild Trophy?"
+    details[900003]["rules"] = "Awarded by the Television Critics Association for Drama Merit."
+    for symmetric_line in (
+        "Northbay Film holds nine technical guild nods while Television rules count seven nods.",
+        "Northbay Film holds nine nods while Drama Merit criteria govern the second race.",
+        "Northbay Film holds nine technical guild nods while the other side holds seven.",
+    ):
+        assert validate_written_card(
+            dict(versus_card, context=symmetric_line),
+            expected_step="easy",
+            market_details=details,
+            reference_time=now,
+            day_seed=(now.date() + timedelta(days=1)).isoformat(),
+            played_fps=set(),
+        ), symmetric_line
+
+    # Concrete number word ("seven"), date with day/year ("May 2027"), and market-grounded word count via hatch,
+    # while bare modal/pronoun/vague-predicate hatches refuse:
+    from app.utils.guess_daily_writer import _context_names_partial_options
+
+    assert not _context_names_partial_options(
+        versus_card,
+        "Dune holds nine technical guild nods while the other opens in May 2027.",
+        market_details=details,
+    )
+    assert not _context_names_partial_options(
+        versus_card,
+        "Dune holds nine technical guild nods while the other counts seven.",
+        market_details=details,
+    )
+    assert not _context_names_partial_options(
+        versus_card,
+        "Dune holds nine technical guild nods while the other targets television merit.",
+        market_details=details,
+    )
+    assert not _context_names_partial_options(
+        dict(
+            versus_card,
+            options=[
+                {**versus_card["options"][0], "label": "Northbay passes test", "short": "Northbay passes"},
+                {**versus_card["options"][1], "label": "Studio hits target", "short": "Studio hits target"},
+            ],
+        ),
+        "Northbay opens spring testing while each microstudio schedules fall reviews.",
+        market_details=details,
+    )
+    assert _context_names_partial_options(
+        dict(
+            versus_card,
+            options=[
+                {**versus_card["options"][0], "label": "Northbay passes test", "short": "Northbay passes"},
+                {**versus_card["options"][1], "label": "Studio hits target", "short": "Studio hits target"},
+            ],
+        ),
+        "Northbay opens spring testing while each studioland review wraps up.",
+        market_details=details,
+    )
+    assert _context_names_partial_options(
+        dict(
+            versus_card,
+            options=[
+                {**versus_card["options"][0], "label": "Northbay passes test", "short": "Northbay passes"},
+                {**versus_card["options"][1], "label": "Studio hits target", "short": "Studio hits target"},
+            ],
+        ),
+        "Northbay opens spring testing while each xstudio review wraps up.",
+        market_details=details,
+    )
+
+    # All Reviewer 2 one-sided checks (including bare-verb/modal/may/pronoun/vague/no/each-option hatches) must refuse:
+    for one_sided_line in (
+        "Northbay Film holds nine nods, ignoring the other side.",
+        "Northbay Film holds nine nods and the other side is omitted.",
+        "Northbay Film holds nine nods before the second half.",
+        "Northbay holds nine yards in the game.",
+        "Northbay holds nine cs marks today.",
+        "Northbay enters with one extra pad.",
+        "Northbay Film holds nine nods while the other side could still win.",
+        "Northbay Film holds nine nods while the other may win.",
+        "Northbay Film holds nine nods while the latter could take it.",
+        "Northbay Film holds nine nods while the latter takes it.",
+        "Northbay Film holds nine nods while the latter keeps steady gains.",
+        "Northbay Film holds nine nods while the latter gets a late boost.",
+        "Northbay Film holds nine nods while the latter makes big waves.",
+        "Northbay Film holds nine nods while the latter has no answer.",
+        "Northbay Film holds nine nods while the latter is an afterthought.",
+        "Northbay Film holds nine nods and each option is open.",
+        "Northbay Film holds nine nods for both sides.",
+    ):
+        r_one: list[str] = []
+        assert not validate_written_card(
+            dict(
+                versus_card,
+                options=[
+                    {**versus_card["options"][0], "label": "Northbay Film CS", "short": "Northbay Film CS"},
+                    {**versus_card["options"][1], "label": "Alden Station pad", "short": "Alden Station pad"},
+                ],
+                context=one_sided_line,
+            ),
+            expected_step="easy",
+            market_details={
+                900002: {**details[900002], "name": "Does Northbay Film win?"},
+                900003: {**details[900003], "name": "Will Alden Station hit 100 yards?"},
+            },
+            reference_time=now,
+            day_seed=(now.date() + timedelta(days=1)).isoformat(),
+            played_fps=set(),
+            reasons_out=r_one,
+        ), one_sided_line
+        assert r_one == ["context_names_partial_options"], (one_sided_line, r_one)
+
+    # Uppercase non-word initials ("NF" vs "AC") pass when both sides are named case-sensitively.
+    assert validate_written_card(
+        dict(
+            versus_card,
+            options=[
+                {**versus_card["options"][0], "label": "Northbay Film", "short": "Northbay Film"},
+                {**versus_card["options"][1], "label": "Alden Crest", "short": "Alden Crest"},
+            ],
+            context="NF holds nine nods while AC holds seven nods.",
+        ),
+        expected_step="easy",
+        market_details={
+            900002: {**details[900002], "name": "Does Northbay Film win?", "description": "Northbay Film (NF) holds nine technical guild nods."},
+            900003: {**details[900003], "name": "Does Alden Crest win?", "description": "Alden Crest (AC) holds seven nods."},
+        },
+        reference_time=now,
+        day_seed=(now.date() + timedelta(days=1)).isoformat(),
+        played_fps=set(),
+    )
+
 
 @pytest.mark.parametrize(
     ("field", "text"),
