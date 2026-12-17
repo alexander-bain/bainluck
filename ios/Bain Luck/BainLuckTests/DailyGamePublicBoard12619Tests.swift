@@ -633,6 +633,79 @@ final class DailyGamePublicBoard12619Tests: XCTestCase {
         }
     }
 
+    func testPureLuckPublicBoardPoseMatchesPlayerWinLossTieAtLargeAndAX5() async throws {
+        func makeBoard(mePoints: Int?, pureLuckPoints: Int = 124) -> DailyGamePublicBoardResponse12619 {
+            let meEntry = mePoints.map {
+                DailyGamePublicBoardEntry12619(
+                    entryId: 102,
+                    rank: 2,
+                    nickname: "Devon",
+                    points: $0,
+                    stepPoints: [30, 30, max(0, $0 - 60)],
+                    stepLabels: ["3 of 5", "3 of 5", "\(max(0, $0 - 60)) pts"],
+                    totalTimeSeconds: 44
+                )
+            }
+            return DailyGamePublicBoardResponse12619(
+                day: "2026-12-08",
+                editionCode: "ED-TEST",
+                totalCount: 2,
+                page: 1,
+                pageSize: 20,
+                totalPages: 1,
+                entries: [
+                    DailyGamePublicBoardEntry12619(entryId: 101, rank: 1, nickname: "Maya", points: 165, stepPoints: [50, 50, 65], stepLabels: ["5 of 5", "5 of 5", "65 pts"], totalTimeSeconds: 40),
+                    meEntry ?? DailyGamePublicBoardEntry12619(entryId: 103, rank: 2, nickname: "Riley", points: 90, stepPoints: [30, 30, 30], stepLabels: ["3 of 5", "3 of 5", "30 pts"], totalTimeSeconds: 50),
+                ],
+                me: meEntry,
+                pureLuck: DailyGamePublicBoardPureLuck12619(
+                    nickname: "Pure Luck",
+                    isPureLuck: true,
+                    rank: 3,
+                    points: pureLuckPoints,
+                    stepPoints: [40, 50, 34],
+                    stepLabels: ["4 of 5", "2 of 5", "34 pts"],
+                    totalTimeSeconds: 0
+                )
+            )
+        }
+
+        let cases: [(name: String, mePoints: Int?, fallbackScore: Int?, size: DynamicTypeSize, cat: UIContentSizeCategory, expectedLabel: String, forbidden: [String])] = [
+            ("win-large-22pt", 140, nil, .large, .large, PureLuckPose716A.grumpy.accessibilityLabel, [PureLuckPose716A.ooh.accessibilityLabel]),
+            ("win-ax5-24pt", 140, nil, .accessibility5, .accessibilityExtraExtraExtraLarge, PureLuckPose716A.grumpy.accessibilityLabel, [PureLuckPose716A.ooh.accessibilityLabel]),
+            ("win-fallback-score", nil, 140, .large, .large, PureLuckPose716A.grumpy.accessibilityLabel, [PureLuckPose716A.ooh.accessibilityLabel]),
+            ("loss-large-22pt", 95, nil, .large, .large, PureLuckPose716A.ooh.accessibilityLabel, [PureLuckPose716A.grumpy.accessibilityLabel]),
+            ("tie-large-22pt", 124, nil, .large, .large, PureLuckPose716A.idle.accessibilityLabel, [PureLuckPose716A.grumpy.accessibilityLabel, PureLuckPose716A.ooh.accessibilityLabel]),
+            ("preplay-no-score", nil, nil, .large, .large, PureLuckPose716A.idle.accessibilityLabel, [PureLuckPose716A.grumpy.accessibilityLabel, PureLuckPose716A.ooh.accessibilityLabel]),
+        ]
+
+        for c in cases {
+            let board = makeBoard(mePoints: c.mePoints)
+            let vm = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in board })
+            await vm.load(day: "2026-12-08", page: 1, entryId: c.mePoints != nil ? 102 : nil)
+            let rendered = Self.renderPhoneFittingView(
+                DailyGamePublicBoardCard12619(
+                    vm: vm,
+                    currentPlayerEntryId: c.mePoints != nil ? 102 : nil,
+                    onPageChange: { _ in },
+                    onRetry: {},
+                    playerScore: c.fallbackScore
+                )
+                .padding(16)
+                .background(DS.surface),
+                width: 390,
+                style: .light,
+                dynamicType: c.size,
+                contentSize: c.cat
+            )
+            let joined = rendered.strings.joined(separator: " | ")
+            XCTAssertTrue(rendered.strings.contains(c.expectedLabel), "Case \(c.name) missing '\(c.expectedLabel)' in: \(joined)")
+            for bad in c.forbidden {
+                XCTAssertFalse(rendered.strings.contains(bad), "Case \(c.name) unexpectedly showed '\(bad)' in: \(joined)")
+            }
+        }
+    }
+
     private static func renderPhoneFittingView<V: View>(
         _ view: V,
         width: CGFloat,
