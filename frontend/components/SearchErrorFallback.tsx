@@ -10,10 +10,36 @@ export type MaybeSearchApiError = {
   message?: string;
 } | null | undefined;
 
+const SAFE_500_SEARCH_MESSAGE = "The server had a problem. Try again in a moment.";
+
+function describeSearchFailure(error: MaybeSearchApiError) {
+  const status = error?.status;
+  const rawMsg = typeof error?.message === "string" ? error.message.trim() : "";
+  const isKnownTransportWrapper =
+    /^Request timeout:/i.test(rawMsg) ||
+    /^Request failed after \d+ attempts:/i.test(rawMsg);
+
+  if (typeof status === "number" && status >= 500) {
+    if (isKnownTransportWrapper) {
+      return describeLoadFailure(error, "search");
+    }
+    return {
+      ...describeLoadFailure({ status }, "search"),
+      message: SAFE_500_SEARCH_MESSAGE,
+    };
+  }
+
+  if (typeof status !== "number" && !isKnownTransportWrapper) {
+    return describeLoadFailure(undefined, "search");
+  }
+
+  return describeLoadFailure(error, "search");
+}
+
 /**
  * Full-section search failure fallback (#15847).
- * Uses `describeLoadFailure` so 500/429/network failures show an explicit
- * failure heading (never "No results" and never bare unheaded server strings)
+ * Uses `describeSearchFailure` so 500/429/network failures show an explicit
+ * failure heading (never "No results", never raw server exceptions or machine codes)
  * plus a clean retry button and browse links.
  */
 export default function SearchErrorFallback({
@@ -23,7 +49,7 @@ export default function SearchErrorFallback({
   error: MaybeSearchApiError;
   onRetry?: () => void;
 }) {
-  const failure = describeLoadFailure(error, "search");
+  const failure = describeSearchFailure(error);
   return (
     <div data-testid="search-error-state" className="max-w-3xl mx-auto">
       <ErrorState
@@ -67,7 +93,7 @@ export function SearchRefreshErrorBanner({
   isRetrying?: boolean;
 }) {
   if (!error) return null;
-  const failure = describeLoadFailure(error, "search");
+  const failure = describeSearchFailure(error);
   return (
     <div
       role="alert"
