@@ -16,6 +16,14 @@ jest.mock("@/hooks", () => ({
   useEngagementTime: () => {},
 }));
 
+beforeAll(() => {
+  jest.useFakeTimers({ now: new Date(Date.UTC(2026, 11, 17, 12, 0, 0)) });
+});
+
+afterAll(() => {
+  jest.useRealTimers();
+});
+
 import GradeContainersDeckPage from "@/app/grade/containers/page";
 import GradeFormsDeckPage from "@/app/grade/forms/page";
 import ScreensPage from "@/app/grade/screens/page";
