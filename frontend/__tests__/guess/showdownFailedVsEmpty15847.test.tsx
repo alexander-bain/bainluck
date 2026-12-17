@@ -226,5 +226,12 @@ describe("Showdown (/guess/showdown) — failed vs truly empty served-deck state
       messages.push(msg);
     }
     expect(new Set(messages).size).toBe(3);
+
+    const rateMsg = readerSafeRoundActionError(
+      new GuessApiError(429, "raw detail: internal trace"),
+      "Could not start a rematch right now. Try again.",
+    );
+    expect(rateMsg).toContain("Too many requests");
+    expect(rateMsg).not.toContain("raw detail");
   });
 });
