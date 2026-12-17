@@ -21538,7 +21538,6 @@ async def list_events(
     Returns events with their current win probabilities.
     Memory-optimized: only fetches latest odds snapshot per event.
     """
-    import asyncio
     from app.utils.events_list_cache import (
         EventsListBuildAbandoned,
         FOLLOWER_WAIT_TIMEOUT_S,
