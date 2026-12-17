@@ -10,6 +10,7 @@ trail of evaluated top candidates and refusals (Condition 2).
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import re
 from typing import Any, Iterable, Mapping, Sequence
@@ -211,6 +212,133 @@ def normalize_market_record(row: Any) -> dict[str, Any]:
             data["max_movement_24h"] = max(moves)
 
     return data
+
+
+@dataclass(frozen=True)
+class QuestionKindSpec:
+    """Declarative specification for a cross-event question-kind collection."""
+
+    kind: str
+    slug: str
+    title: str
+    kicker: str
+    include_re: re.Pattern[str]
+    exclude_re: re.Pattern[str] | None = None
+
+
+QUESTION_KIND_SPECS: tuple[QuestionKindSpec, ...] = (
+    QuestionKindSpec(
+        kind="release_delays",
+        slug="release-delays",
+        title="Release Delays",
+        kicker="ENTERTAINMENT & TECH",
+        include_re=re.compile(
+            r"\b(?:delay(?:ed|s)?|postpon(?:ed|e|es)|pushed\s+back)\b",
+            re.IGNORECASE,
+        ),
+        exclude_re=re.compile(
+            r"\b(?:weather|rain|flight|train|election|primary|vote|voting)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    QuestionKindSpec(
+        kind="casting",
+        slug="casting-outlook",
+        title="Casting",
+        kicker="ENTERTAINMENT",
+        include_re=re.compile(
+            r"\b(?:cast\s+(?:as|in|for|to\s+play)|best\s+casting|play\s+(?:the\s+next\s+)?james\s+bond|next\s+james\s+bond)\b",
+            re.IGNORECASE,
+        ),
+        exclude_re=re.compile(r"\b(?:forecast|weather|vote|ballot)\b", re.IGNORECASE),
+    ),
+    QuestionKindSpec(
+        kind="stat_leaders",
+        slug="stat-leaders",
+        title="Stat Leaders",
+        kicker="SPORTS",
+        include_re=re.compile(
+            r"\b(?:stat\s+leader|points?\s+leader|yards?\s+leader|goals?\s+leader|assists?\s+leader|"
+            r"rebounds?\s+leader|touchdowns?\s+leader|home\s+runs?\s+leader|scoring\s+leader|"
+            r"rushing\s+leader|passing\s+leader|receiving\s+leader|"
+            r"most\s+(?:points|goals|assists|rebounds|yards|touchdowns|home\s+runs|strikeouts|sacks|steals|blocks))\b",
+            re.IGNORECASE,
+        ),
+    ),
+    QuestionKindSpec(
+        kind="league_champions",
+        slug="league-champions",
+        title="League Champions",
+        kicker="SPORTS",
+        include_re=re.compile(
+            r"\b(?:champion(?:ship)?|super\s+bowl|world\s+series|stanley\s+cup|nba\s+finals|"
+            r"champions\s+league|premier\s+league|mls\s+cup|world\s+cup|ncaa\s+tournament|"
+            r"win\s+(?:the\s+)?(?:title|finals|cup))\b",
+            re.IGNORECASE,
+        ),
+        exclude_re=re.compile(
+            r"\b(?:matchup|conference\s+to\s+win|exact|mvp|seeded|seed|bracket)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    QuestionKindSpec(
+        kind="award_winners",
+        slug="award-winners",
+        title="Award Winners",
+        kicker="ENTERTAINMENT",
+        include_re=re.compile(
+            r"\b(?:oscar(?:s)?|academy\s+award|grammy(?:s)?|emmy(?:s)?|golden\s+globe(?:s)?|"
+            r"tony\s+award|bafta|best\s+picture|best\s+actor|best\s+actress|album\s+of\s+the\s+year)\b",
+            re.IGNORECASE,
+        ),
+        exclude_re=re.compile(r"\b(?:best\s+casting|nomination|nominations)\b", re.IGNORECASE),
+    ),
+    QuestionKindSpec(
+        kind="ipo_and_launches",
+        slug="public-offerings",
+        title="Public Offerings",
+        kicker="TECH",
+        include_re=re.compile(
+            r"\b(?:ipo|go\s+public|publicly\s+traded|initial\s+public\s+offering)\b",
+            re.IGNORECASE,
+        ),
+    ),
+)
+
+QUESTION_KIND_BY_KEY: dict[str, QuestionKindSpec] = {
+    spec.kind: spec for spec in QUESTION_KIND_SPECS
+}
+QUESTION_KIND_BY_SLUG: dict[str, QuestionKindSpec] = {
+    spec.slug: spec for spec in QUESTION_KIND_SPECS
+}
+
+
+def classify_question_kind(market: Mapping[str, Any]) -> QuestionKindSpec | None:
+    """Return the first matching cross-event QuestionKindSpec for `market`, or None."""
+    title = str(market.get("name") or market.get("title") or "").strip()
+    if not title:
+        return None
+    for spec in QUESTION_KIND_SPECS:
+        if not spec.include_re.search(title):
+            continue
+        if spec.exclude_re is not None and spec.exclude_re.search(title):
+            continue
+        return spec
+    return None
+
+
+def _distinct_event_key(market: Mapping[str, Any]) -> str:
+    """Return a coarse event/subject key to verify a question-kind spans multiple events."""
+    gid = str(market.get("group_id") or "").strip()
+    if gid:
+        return gid
+    ev = str(market.get("event_title") or "").strip().lower()
+    if ev:
+        return ev
+    stem = _generic_stem_key(market)
+    if stem is not None:
+        return f"stem:{stem[0]}"
+    return f"market:{market.get('id')}"
 
 
 def _generic_stem_key(market: Mapping[str, Any]) -> tuple[str, str] | None:
@@ -572,6 +700,37 @@ def discover_candidate_families(
             first_created_at=first_dt,
         ))
 
+    # Third pass: cross-event question-kind families (e.g. release_delays, casting,
+    # stat_leaders, league_champions) across uncovered eligible markets spanning >= 3 events.
+    kind_buckets: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for mid_int in sorted(eligible_ids):
+        if mid_int in covered_ids:
+            continue
+        m = normalized[mid_int]
+        spec = classify_question_kind(m)
+        if spec is not None:
+            kind_buckets[spec.kind].append(m)
+
+    min_distinct_events = min(3, max(1, int(min_markets)))
+    for kind_key, rows in sorted(kind_buckets.items()):
+        if len(rows) < min_markets:
+            continue
+        distinct_events = {_distinct_event_key(r) for r in rows}
+        if len(distinct_events) < min_distinct_events:
+            continue
+        spec = QUESTION_KIND_BY_KEY[kind_key]
+        members = tuple(sorted(int(r["id"]) for r in rows))
+        first_dt = min((_parse_iso_dt(r.get("created_at")) or ref_now) for r in rows)
+        candidates.append(
+            Family(
+                kind="question_kind",
+                key=spec.kind,
+                label=spec.title,
+                member_ids=members,
+                first_created_at=first_dt,
+            )
+        )
+
     return candidates, normalized
 
 
@@ -618,6 +777,7 @@ def score_family_interest(
 
     kicker_low = resolve_kicker(members, default="markets").lower()
     mix_bonus = _CATEGORY_MIX_BONUS.get(kicker_low, 4.0)
+    cross_event_bonus = 18.0 if family.kind == "question_kind" else 0.0
 
     dismissed = {str(k).strip().lower() for k in dismissed_keys if k}
     dismiss_penalty = (
@@ -626,7 +786,15 @@ def score_family_interest(
         else 0.0
     )
 
-    total = base_mean + cross_venue_bonus + move_bonus + catalyst_bonus + mix_bonus + dismiss_penalty
+    total = (
+        base_mean
+        + cross_venue_bonus
+        + move_bonus
+        + catalyst_bonus
+        + mix_bonus
+        + cross_event_bonus
+        + dismiss_penalty
+    )
     return round(max(0.0, total), 2)
 
 
@@ -785,3 +953,105 @@ def propose_top_containers(
         "ranked_audit": audit,
         "unlinked_twins": unlinked_twins,
     }
+
+
+def build_live_kept_collections(
+    markets: Iterable[Any],
+    *,
+    kept_keys: Iterable[str] = (),
+    now: datetime | None = None,
+    min_markets: int = 5,
+) -> dict[str, Any]:
+    """Refill every owner-kept question-kind collection from tonight's open markets."""
+    ref_now = _parse_iso_dt(now) or datetime.now(timezone.utc)
+    kept_set = {str(k).strip().lower() for k in kept_keys if str(k).strip()}
+    if not kept_set:
+        return {
+            "kit_page_version": 1,
+            "status": "empty",
+            "refilled_at": ref_now.isoformat(),
+            "count": 0,
+            "collections": [],
+        }
+
+    # Match kept specs by kind, slug, or roundup:machinery-{slug}
+    active_specs = [
+        spec
+        for spec in QUESTION_KIND_SPECS
+        if spec.kind.lower() in kept_set
+        or spec.slug.lower() in kept_set
+        or f"roundup:machinery-{spec.slug.lower()}" in kept_set
+    ]
+    if not active_specs:
+        return {
+            "kit_page_version": 1,
+            "status": "empty",
+            "refilled_at": ref_now.isoformat(),
+            "count": 0,
+            "collections": [],
+        }
+
+    by_kind: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    active_kinds = {s.kind for s in active_specs}
+    for raw in markets:
+        m = normalize_market_record(raw)
+        if m.get("id") is None:
+            continue
+        title_str = str(m.get("name") or m.get("title") or "")
+        desc_str = str(m.get("description") or "") if m.get("description") else None
+        if not _passes_scout_taste_and_harm(title_str, desc_str):
+            continue
+        if (
+            str(m.get("category") or "").lower() == "game_prop"
+            or m.get("event_id") is not None
+            or re.search(r"\bvs\.?\s+", title_str, re.IGNORECASE)
+        ):
+            continue
+        if is_settled_market(m, ref_now):
+            continue
+        spec = classify_question_kind(m)
+        if spec is not None and spec.kind in active_kinds:
+            by_kind[spec.kind].append(m)
+
+    collections: list[dict[str, Any]] = []
+    for spec in active_specs:
+        members = by_kind.get(spec.kind, [])
+        if len(members) < min_markets:
+            continue
+        fam = Family(
+            kind="question_kind",
+            key=spec.kind,
+            label=spec.title,
+            member_ids=tuple(sorted(int(m["id"]) for m in members)),
+            first_created_at=ref_now,
+        )
+        outcome = propose_container_page_for_family(
+            spec.title,
+            members,
+            now=ref_now,
+            kicker=spec.kicker,
+            family_fingerprint=fam.fingerprint,
+        )
+        if not outcome.get("accepted"):
+            continue
+        page = dict(outcome["page"])
+        page["state"] = "live"
+        page["kind"] = "question_kind"
+        page["question_kind"] = spec.kind
+        page["refilled_at"] = ref_now.isoformat()
+        page["interest_score"] = score_family_interest(
+            fam,
+            {int(m["id"]): m for m in members},
+            now=ref_now,
+        )
+        collections.append(page)
+
+    collections.sort(key=lambda p: (-float(p.get("interest_score") or 0.0), str(p.get("slug") or "")))
+    return {
+        "kit_page_version": 1,
+        "status": "live" if collections else "empty",
+        "refilled_at": ref_now.isoformat(),
+        "count": len(collections),
+        "collections": collections,
+    }
+

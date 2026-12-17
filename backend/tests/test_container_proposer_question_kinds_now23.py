@@ -1,0 +1,182 @@
+"""Tests for NOW 2.3 (#14353): cross-event question-kind clustering & nightly live refill."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import json
+from typing import Any
+
+import pytest
+
+
+def _make_market(
+    mid: int,
+    name: str,
+    *,
+    category: str = "entertainment",
+    group_id: str | None = None,
+    event_title: str | None = None,
+    prob: float = 0.42,
+    volume: float = 1500.0,
+    res_days: int = 90,
+    now: datetime,
+) -> dict[str, Any]:
+    return {
+        "id": mid,
+        "source": "kalshi" if mid % 2 == 0 else "polymarket",
+        "external_id": f"EXT-{mid}",
+        "group_id": group_id or f"grp-{mid}",
+        "event_title": event_title or name,
+        "name": name,
+        "status": "open",
+        "category": category,
+        "llm_sport_category": category,
+        "volume_24h": volume,
+        "resolution_date": (now + timedelta(days=res_days)).isoformat(),
+        "created_at": (now - timedelta(days=2)).isoformat(),
+        "market_type": "binary",
+        "outcomes": [
+            {"id": mid * 10 + 1, "name": "Yes", "current_probability": prob, "probability_change_24h": 0.04},
+            {"id": mid * 10 + 2, "name": "No", "current_probability": 1.0 - prob, "probability_change_24h": -0.04},
+        ],
+    }
+
+
+def test_question_kind_clustering_proposes_four_owner_kinds_across_events() -> None:
+    from app.utils.container_proposer import propose_top_containers
+
+    now = datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)
+    markets = [
+        # 1. release_delays (7 distinct events across 3 disjoint sections)
+        _make_market(101, "Will GTA 6 be delayed past 2026?", category="tech", prob=0.35, res_days=10, now=now),
+        _make_market(102, "Will Avengers: Doomsday be delayed?", category="entertainment", prob=0.32, res_days=15, now=now),
+        _make_market(103, "Will the next iPhone release be delayed?", category="tech", prob=0.08, res_days=90, now=now),
+        _make_market(104, "Will Dune: Part Three be postponed?", category="entertainment", prob=0.11, res_days=90, now=now),
+        _make_market(105, "Will Hollow Knight Silksong be pushed back?", category="tech", prob=0.45, res_days=90, now=now),
+        _make_market(106, "Will The Batman Part II be delayed?", category="entertainment", prob=0.06, res_days=90, now=now),
+        _make_market(107, "Will Half-Life 3 release be delayed?", category="tech", prob=0.55, res_days=90, now=now),
+        # 2. casting (7 distinct events)
+        _make_market(201, "Who will be cast as the next James Bond?", category="entertainment", prob=0.28, res_days=10, now=now),
+        _make_market(202, "Will Florence Pugh be cast in the new Batman film?", category="entertainment", prob=0.31, res_days=15, now=now),
+        _make_market(203, "Oscars 2027: Best Casting Winner", category="entertainment", prob=0.40, res_days=90, now=now),
+        _make_market(204, "Who will be cast to play Snape in the HBO series?", category="entertainment", prob=0.13, res_days=90, now=now),
+        _make_market(205, "Next James Bond film: Actress cast as Bond lead", category="entertainment", prob=0.09, res_days=90, now=now),
+        _make_market(206, "Will Jenna Ortega be cast in Beetlejuice 3?", category="entertainment", prob=0.07, res_days=90, now=now),
+        _make_market(207, "Who will be cast as Wolverine in the MCU?", category="entertainment", prob=0.48, res_days=90, now=now),
+        # 3. stat_leaders (7 distinct events)
+        _make_market(301, "NBA Points Leader 2026-27", category="sports", prob=0.38, res_days=10, now=now),
+        _make_market(302, "NFL Passing Yards Leader 2026", category="sports", prob=0.32, res_days=15, now=now),
+        _make_market(303, "NFL Rushing Touchdowns Leader 2026", category="sports", prob=0.07, res_days=90, now=now),
+        _make_market(304, "UEFA Champions League: Most Goals 2026-27", category="sports", prob=0.13, res_days=90, now=now),
+        _make_market(305, "NHL Goals Leader 2026-27", category="sports", prob=0.41, res_days=90, now=now),
+        _make_market(306, "MLB Home Runs Leader 2026", category="sports", prob=0.09, res_days=90, now=now),
+        _make_market(307, "NBA Assists Leader 2026-27", category="sports", prob=0.51, res_days=90, now=now),
+        # 4. league_champions (7 distinct events)
+        _make_market(401, "NBA: 2027 Champion", category="sports", prob=0.27, res_days=10, now=now),
+        _make_market(402, "EPL: 2027 Champion", category="sports", prob=0.44, res_days=15, now=now),
+        _make_market(403, "2027 Super Bowl Champion", category="sports", prob=0.11, res_days=90, now=now),
+        _make_market(404, "2027 Stanley Cup Champion", category="sports", prob=0.09, res_days=90, now=now),
+        _make_market(405, "UEFA Champions League: 2027 Champion", category="sports", prob=0.35, res_days=90, now=now),
+        _make_market(406, "2027 World Series Champion", category="sports", prob=0.07, res_days=90, now=now),
+        _make_market(407, "2027 MLS Cup Champion", category="sports", prob=0.52, res_days=90, now=now),
+    ]
+
+    res = propose_top_containers(markets, now=now, max_proposals=22, min_markets=5)
+    slugs = {p["slug"] for p in res["pages"]}
+    assert {"release-delays", "casting-outlook", "stat-leaders", "league-champions"} <= slugs
+
+
+def test_question_kind_requires_multiple_distinct_events() -> None:
+    from app.utils.container_proposer import discover_candidate_families
+
+    now = datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)
+    # 5 markets all sharing the same group_id (single event) -> not a cross-event question_kind
+    single_event = [
+        _make_market(500 + i, f"Will GTA 6 be delayed past month {i}?", group_id="poly:single-event", prob=0.2 + 0.1 * i, now=now)
+        for i in range(5)
+    ]
+    families, _ = discover_candidate_families(single_event, now=now, min_markets=5)
+    qk = [f for f in families if f.kind == "question_kind"]
+    assert qk == []
+
+
+@pytest.mark.asyncio
+async def test_kept_kinds_go_live_and_refill_nightly_via_redis_and_route(monkeypatch) -> None:
+    from app.routes.containers import get_live_kept_collections
+    from app.tasks.container_proposer import (
+        CONTAINER_LIVE_COLLECTIONS_REDIS_KEY,
+        CONTAINER_PREVIEWS_REDIS_KEY,
+        run_nightly_container_proposer,
+    )
+    from fastapi import Response
+
+    class _FakeRedis:
+        def __init__(self) -> None:
+            self.store: dict[str, str] = {}
+
+        def get(self, key: str) -> str | None:
+            return self.store.get(key)
+
+        def set(self, key: str, val: str, ex: int | None = None) -> None:
+            self.store[key] = val
+
+    fake_redis = _FakeRedis()
+    now_night1 = datetime(2026, 12, 17, 8, 0, tzinfo=timezone.utc)
+    night1_markets = [
+        _make_market(101, "Will GTA 6 be delayed past 2026?", category="tech", prob=0.35, res_days=10, now=now_night1),
+        _make_market(102, "Will Avengers: Doomsday be delayed?", category="entertainment", prob=0.32, res_days=15, now=now_night1),
+        _make_market(103, "Will the next iPhone release be delayed?", category="tech", prob=0.08, res_days=90, now=now_night1),
+        _make_market(104, "Will Dune: Part Three be postponed?", category="entertainment", prob=0.11, res_days=90, now=now_night1),
+        _make_market(105, "Will Hollow Knight Silksong be pushed back?", category="tech", prob=0.45, res_days=90, now=now_night1),
+        _make_market(106, "Will The Batman Part II be delayed?", category="entertainment", prob=0.06, res_days=90, now=now_night1),
+        _make_market(107, "Will Half-Life 3 release be delayed?", category="tech", prob=0.55, res_days=90, now=now_night1),
+    ]
+
+    res1 = await run_nightly_container_proposer(
+        markets=night1_markets,
+        covered_ids=set(),
+        covered_public_set_names=(),
+        answered_keys={"release-delays"},
+        kept_keys={"release-delays"},
+        now=now_night1,
+        redis_client=fake_redis,
+    )
+    assert res1["live_collections_count"] == 1
+    live1 = json.loads(fake_redis.store[CONTAINER_LIVE_COLLECTIONS_REDIS_KEY])
+    assert live1["status"] == "live"
+    assert live1["collections"][0]["slug"] == "release-delays"
+    assert live1["collections"][0]["state"] == "live"
+    assert 108 not in live1["collections"][0]["covered_market_ids"]
+    # Kept kind is excluded from pending previews
+    previews1 = json.loads(fake_redis.store[CONTAINER_PREVIEWS_REDIS_KEY])
+    assert all(p["slug"] != "release-delays" for p in previews1["pages"])
+
+    # Night 2: a new release-delay market arrives -> nightly run refills the live collection
+    now_night2 = datetime(2026, 12, 18, 8, 0, tzinfo=timezone.utc)
+    night2_markets = night1_markets + [
+        _make_market(108, "Will Elder Scrolls 6 be delayed past 2028?", category="tech", prob=0.61, now=now_night2),
+    ]
+    res2 = await run_nightly_container_proposer(
+        markets=night2_markets,
+        covered_ids=set(),
+        covered_public_set_names=(),
+        answered_keys={"release-delays"},
+        kept_keys={"release-delays"},
+        now=now_night2,
+        redis_client=fake_redis,
+    )
+    assert res2["live_collections_count"] == 1
+    live2 = json.loads(fake_redis.store[CONTAINER_LIVE_COLLECTIONS_REDIS_KEY])
+    assert 108 in live2["collections"][0]["covered_market_ids"]
+    assert live2["collections"][0]["refilled_at"] == now_night2.isoformat()
+
+    # Live route serves the refilled collection
+    import app.tasks.redis_state as redis_state
+
+    monkeypatch.setattr(redis_state, "get_redis_client", lambda: fake_redis)
+    resp = Response()
+    route_payload = await get_live_kept_collections(resp)
+    assert route_payload["status"] == "live"
+    assert route_payload["count"] == 1
+    assert route_payload["collections"][0]["slug"] == "release-delays"
+    assert 108 in route_payload["collections"][0]["covered_market_ids"]

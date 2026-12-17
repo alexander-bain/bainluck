@@ -551,6 +551,34 @@ async def get_discoverable_containers(
     return {"collections": read.collections}
 
 
+@router.get("/collections/live")
+async def get_live_kept_collections(response: Response) -> dict:
+    """Return live owner-kept question-kind collections refilled nightly from Redis."""
+    from app.tasks.container_proposer import CONTAINER_LIVE_COLLECTIONS_REDIS_KEY
+    from app.tasks.redis_state import get_redis_client
+
+    response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
+    empty = {
+        "kit_page_version": 1,
+        "status": "empty",
+        "refilled_at": None,
+        "count": 0,
+        "collections": [],
+    }
+    try:
+        rc = get_redis_client()
+        raw = rc.get(CONTAINER_LIVE_COLLECTIONS_REDIS_KEY) if rc is not None else None
+        if not raw:
+            return empty
+        payload = json.loads(raw)
+        if not isinstance(payload, dict):
+            return empty
+        return payload
+    except Exception:
+        logger.warning("Failed to read live kept collections from Redis", exc_info=True)
+        return empty
+
+
 @router.get("/sets")
 async def get_container_sets(
     response: Response,
