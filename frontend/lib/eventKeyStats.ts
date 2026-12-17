@@ -2400,24 +2400,24 @@ export function computeLastChartPoint(
 ): ActiveChartPoint | null {
   if (!historyData) return null;
 
-  const espn = historyData.espn_history;
+  const espn = Array.isArray(historyData.espn_history) ? historyData.espn_history : null;
   const lastEspn = espn?.length ? espn[espn.length - 1] : null;
 
   const wpHistory = historyData.win_prob_history;
   let lastWp: { home_probability: number | null; timestamp: string } | null =
     null;
-  if (wpHistory) {
+  if (wpHistory && typeof wpHistory === "object" && !Array.isArray(wpHistory)) {
     for (const pts of Object.values(wpHistory)) {
-      if (pts.length) {
+      if (Array.isArray(pts) && pts.length) {
         const last = pts[pts.length - 1];
-        if (!lastWp || last.timestamp > lastWp.timestamp) {
+        if (last?.timestamp && (!lastWp || last.timestamp > lastWp.timestamp)) {
           lastWp = last;
         }
       }
     }
   }
 
-  const hist = historyData.history;
+  const hist = Array.isArray(historyData.history) ? historyData.history : null;
   const lastHist = hist?.length ? hist[hist.length - 1] : null;
 
   // L2-174 Item 1 — THE READOUT INVERSION. The resting readout must agree with
