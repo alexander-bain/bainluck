@@ -4049,10 +4049,26 @@ export default function ChanceGame({
     setPublicBoardError(null);
     fetchPublicBoard(pack.id, publicPage, 20, publicBoardRequestEntryId)
       .then((res) => {
+        const hasBadEntry =
+          Array.isArray(res?.entries) &&
+          res.entries.some((entry) => {
+            if (!entry || typeof entry !== "object") return true;
+            return typeof (entry as { nickname?: unknown }).nickname !== "string";
+          });
+        const countZeroMismatch =
+          publicPage === 1 &&
+          typeof res?.total_count === "number" &&
+          res.total_count > 0 &&
+          Array.isArray(res.entries) &&
+          res.entries.length === 0 &&
+          !res.pure_luck &&
+          !res.me;
         if (
           !res ||
           typeof res.total_count !== "number" ||
-          !Array.isArray(res.entries)
+          !Array.isArray(res.entries) ||
+          hasBadEntry ||
+          countZeroMismatch
         ) {
           throw new Error("Unreadable public board response.");
         }
