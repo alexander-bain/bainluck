@@ -42,6 +42,7 @@ struct DailyGameView12619: View {
     @ScaledMetric(relativeTo: .subheadline) private var revealRowMarkSize: CGFloat = 18
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+    @Environment(\.firstRunChecklistStore364A) private var checklistStore364A
     @State private var reminderSchedulingFailed: Bool
     @State private var isReminderBusy = false
     @State private var isSignInBusy = false
@@ -97,6 +98,7 @@ struct DailyGameView12619: View {
     @State private var showPrePlayBoardSheet = false
     @State private var showInPlayGraphsCall218 = false
     @State private var heldGroupSlotKey: String? = nil
+    @State private var heldGroupHeadlineSlotKey: String? = nil
     @State private var heldSoloContextSlotKey: String? = nil
     @State private var heldKeptNoteSlotKey: String? = nil
     @State private var deferredLateCrownOfferSlotKey: String? = nil
@@ -1812,9 +1814,10 @@ struct DailyGameView12619: View {
         let hasKnownMultiPlayerToday = activeGroupBoardCode.map {
             groupStore.hasKnownMultiPlayerGroup(groupCode: $0, dayPT: activeGroupDayKey)
         } ?? false
-        let hasStoredSenderForActiveGroup = activeGroupBoardCode.flatMap {
+        let storedSenderNickname = activeGroupBoardCode.flatMap {
             boardReportController.visibleSenderNickname(groupStore.senderNickname(forGroupCode: $0))
-        } != nil
+        }
+        let hasStoredSenderForActiveGroup = storedSenderNickname != nil
         let boardAlreadyLoaded = {
             if case .loaded = groupBoardVM.state { return true }
             return false
@@ -1826,15 +1829,33 @@ struct DailyGameView12619: View {
         let summaryHoldSlotKey = "\(pack.id)|\(activeGroupBoardCode ?? "")"
         let keepTopHoldSlot = isInMultiPlayerGroup
             && heldGroupSlotKey == summaryHoldSlotKey
+        let reservedGroupHeadlineSample: String? = {
+            guard activeGroupBoardCode != nil, (!isInMultiPlayerGroup || heldGroupHeadlineSlotKey == summaryHoldSlotKey) else {
+                return nil
+            }
+            if let storedSenderNickname {
+                return "\(storedSenderNickname) beat you, 100 to 100."
+            }
+            return "Pure Luck won your group."
+        }()
 
         return VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(resolvedFinishedHeadline(isTodaysDaily: vm.isShowingTodaysDaily))
-                    .font(.title2.weight(.bold))
-                    .foregroundStyle(DS.textPrimary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(minHeight: dynamicTypeSize.isAccessibilitySize ? nil : 56, alignment: .topLeading)
-                    .accessibilityIdentifier("dailyGame12619.finishedHeadline")
+                ZStack(alignment: .topLeading) {
+                    if let reservedGroupHeadlineSample {
+                        Text(reservedGroupHeadlineSample)
+                            .font(.title2.weight(.bold))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .hidden()
+                            .accessibilityHidden(true)
+                    }
+                    Text(resolvedFinishedHeadline(isTodaysDaily: vm.isShowingTodaysDaily))
+                        .font(.title2.weight(.bold))
+                        .foregroundStyle(DS.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(minHeight: dynamicTypeSize.isAccessibilitySize ? nil : 56, alignment: .topLeading)
+                .accessibilityIdentifier("dailyGame12619.finishedHeadline")
 
                 let totalsSummaryRow = HStack(alignment: .center, spacing: 10) {
                     let finishedLuckPose = PureLuckPose716A.finalResultPose(
@@ -1898,6 +1919,9 @@ struct DailyGameView12619: View {
                 .onAppear {
                     if activeGroupBoardCode != nil && !startsAsKnownMultiPlayerGroup {
                         heldGroupSlotKey = summaryHoldSlotKey
+                    }
+                    if activeGroupBoardCode != nil && !isInMultiPlayerGroup {
+                        heldGroupHeadlineSlotKey = summaryHoldSlotKey
                     }
                     if isPostingFinishedScore || isPublicBoardLoading || (activeGroupBoardCode != nil && isGroupBoardLoading) {
                         heldSoloContextSlotKey = summaryDayHoldSlotKey
@@ -2294,7 +2318,8 @@ struct DailyGameView12619: View {
                             },
                             reportController: boardReportController,
                             isToday: vm.isShowingTodaysDaily,
-                            groupEntryIds: groupIds
+                            groupEntryIds: groupIds,
+                            playerScore: vm.totalPoints
                         )
                         .id("dailyGame12619.everyoneTodayAnchor")
                     }
@@ -4642,6 +4667,7 @@ struct DailyGameView12619: View {
 private struct FirstReturnReceipt15395: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+    @Environment(\.firstRunChecklistStore364A) private var checklistStore364A
     let day: String
     @State private var line: String?
 
@@ -4677,6 +4703,7 @@ struct DailyGameTabHost12619: View {
     @EnvironmentObject private var navCoordinator: NavigationCoordinator
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+    @Environment(\.firstRunChecklistStore364A) private var checklistStore364A
     @State private var notificationAuthStatus15236: UNAuthorizationStatus
 
     @MainActor
@@ -4799,6 +4826,9 @@ struct DailyGameTabHost12619: View {
             }
         }
         .onChange(of: vm.isPlayedToday) { _, played in
+            if played {
+                checklistStore364A.syncPlayedTodayState(isPlayedToday: true)
+            }
             Task { await syncBadgeState(playedToday: played) }
         }
         .sheet(item: $navCoordinator.linkedEarlierBoard) { board in

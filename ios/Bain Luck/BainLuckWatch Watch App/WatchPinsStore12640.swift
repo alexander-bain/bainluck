@@ -218,6 +218,14 @@ final class WatchPinsStore12640: ObservableObject {
 
     func selectFuture(_ marketID: Int, outcomeID: Int? = nil) {
         guard let market = futuresByID[marketID] else { return }
+        if market.isSettled {
+            guard let winner = market.winningOutcome else { return }
+            selectedTarget = .future(marketID: marketID, outcomeID: winner.id)
+            saveCachesToDefaults()
+            saveSelectedTarget()
+            republishSelectedFaceSnapshot(forceReload: true)
+            return
+        }
         let wireOutcome = wireItems.first { $0.kind == .future && $0.id == marketID }?.outcomeId
         guard let resolved = market.resolvedOutcome(
             chosenOutcomeID: outcomeID ?? chosenOutcomes[marketID],
@@ -329,7 +337,9 @@ final class WatchPinsStore12640: ObservableObject {
                     selectedTarget = nil
                 }
             case .future(let marketID, _):
-                if let market = fetchedFutures[marketID], market.pricedOutcomes.isEmpty {
+                let wireOutcome = wireItems.first { $0.kind == .future && $0.id == marketID }?.outcomeId
+                if let market = fetchedFutures[marketID],
+                   !market.isAdmittedToWatchPins(chosenOutcomeID: chosenOutcomes[marketID], wireOutcomeID: wireOutcome) {
                     selectedTarget = nil
                 }
             }
@@ -393,6 +403,30 @@ final class WatchPinsStore12640: ObservableObject {
                     snapshot: nil
                 )
             }
+            if market.isSettled {
+                if let winner = market.winningOutcome {
+                    let rawObs = winner.effectiveObservedAt ?? market.updatedAt ?? savedAt
+                    let observed = min(rawObs, savedAt)
+                    if let snap = WatchComplicationProjection.settledFutureSnapshot(
+                        marketID: market.id,
+                        marketTitle: market.name,
+                        winnerName: winner.name,
+                        observedAt: observed,
+                        savedAt: savedAt
+                    ) {
+                        return .ready(snap)
+                    }
+                }
+                return .unavailable(
+                    WatchFaceStatusPayload13339(
+                        targetID: marketID,
+                        title: title.isEmpty ? "Chosen market" : title,
+                        reason: .finalEnded,
+                        updatedAt: savedAt
+                    ),
+                    snapshot: nil
+                )
+            }
             let wireOutcome = wireItems.first { $0.kind == .future && $0.id == marketID }?.outcomeId
             guard let outcome = market.resolvedOutcome(
                 chosenOutcomeID: explicitOutcomeID ?? chosenOutcomes[marketID],
@@ -409,6 +443,17 @@ final class WatchPinsStore12640: ObservableObject {
                     snapshot: nil
                 )
             }
+            let runnerUps: [WatchFutureComplicationFacts15195.RunnerUp] = market
+                .runnerUpOutcomes(excluding: outcome.id, limit: 2)
+                .compactMap { item in
+                    guard let fmt = item.formattedProbability else { return nil }
+                    return WatchFutureComplicationFacts15195.RunnerUp(
+                        name: item.name,
+                        percent: fmt.rounded,
+                        subOnePercent: fmt.subOne ? true : nil,
+                        aboveNinetyNinePercent: fmt.aboveNinetyNine ? true : nil
+                    )
+                }
             let rawObs = outcome.effectiveObservedAt ?? market.updatedAt ?? savedAt
             let observed = min(rawObs, savedAt)
             if let snap = WatchComplicationProjection.futureSnapshot(
@@ -417,7 +462,8 @@ final class WatchPinsStore12640: ObservableObject {
                 outcomeName: outcome.name,
                 probability: prob,
                 observedAt: observed,
-                savedAt: savedAt
+                savedAt: savedAt,
+                runnerUps: runnerUps
             ) {
                 return .ready(snap)
             }

@@ -535,7 +535,10 @@ async def test_call399_daily_pool_puts_fun_ahead_and_caps_1_per_topic_3_total(mo
             async def execute(self, stmt):
                 return s.execute(stmt)
 
+        loaded_detail_ids: list[int] = []
+
         async def _fake_details(db, mids, **_kw):
+            loaded_detail_ids.extend(int(m) for m in mids)
             return {
                 int(mid): {
                     "id": int(mid),
@@ -679,7 +682,10 @@ async def test_call399_why_not_card_matches_writer_pool_on_kind_interleave_and_s
             async def scalars(self, stmt):
                 return s.scalars(stmt)
 
+        loaded_detail_ids: list[int] = []
+
         async def _fake_details(db, mids, **_kw):
+            loaded_detail_ids.extend(int(m) for m in mids)
             return {
                 int(mid): {
                     "id": int(mid),
@@ -750,3 +756,331 @@ async def test_call399_why_not_card_matches_writer_pool_on_kind_interleave_and_s
         assert r801["daily"]["steps"]["already_a_card"]["reason"] == "played_in_past_daily"
         assert r802["daily"]["steps"]["volume_rank"]["status"] == "passed"
         assert r802["daily"]["steps"]["already_a_card"]["status"] == "passed"
+
+        # Case 4: Unflagged open market 901 is NOT loaded when why-not-card evaluates fun cap
+        s.add(
+            FuturesMarket(
+                id=901,
+                source="kalshi",
+                external_id="KX-BASK-901",
+                name="Unflagged basketball market",
+                status="open",
+                volume_24h=99999.0,
+                llm_sport_category="basketball",
+                category="basketball",
+                market_type="binary",
+                resolution_date=res_dt,
+            )
+        )
+        s.add(
+            FuturesOutcome(
+                market_id=901,
+                external_id="KX-BASK-901-yes",
+                name="Yes",
+                current_probability=0.45,
+                last_updated=now,
+            )
+        )
+        s.commit()
+        loaded_detail_ids.clear()
+        r802_scoped = await guess_why_not_card.diagnose_market_why_not_card(_AsyncSessionShim(), 802, now_utc=now)
+        assert r802_scoped["daily"]["steps"]["volume_rank"]["status"] == "passed"
+        assert 901 not in loaded_detail_ids
+
+
+@pytest.mark.asyncio
+async def test_call399_why_not_card_matches_writer_pool_on_late_and_limit_cutoffs(monkeypatch):
+    from datetime import date, timedelta
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.models.models import (
+        Base,
+        FuturesMarket,
+        FuturesOutcome,
+        GuessDailyEdition,
+        GuessRodeoCard,
+        RankingGrade,
+    )
+    from app.utils import guess_daily, guess_daily_writer, guess_why_not_card
+
+    now = datetime(2024, 6, 10, 12, 0, tzinfo=timezone.utc)
+    res_dt = datetime(2024, 6, 20, 12, 0, tzinfo=timezone.utc)
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(
+        engine,
+        tables=[
+            FuturesMarket.__table__,
+            FuturesOutcome.__table__,
+            GuessDailyEdition.__table__,
+            GuessRodeoCard.__table__,
+            RankingGrade.__table__,
+        ],
+    )
+    SessionLocal = sessionmaker(bind=engine)
+    with SessionLocal() as s:
+        # 41 unflagged basketball markets (ids 1001..1041, volumes 40,000..39,960)
+        for idx in range(41):
+            mid = 1001 + idx
+            s.add(
+                FuturesMarket(
+                    id=mid,
+                    source="kalshi",
+                    external_id=f"KX-BASK-{mid}",
+                    name=f"Unflagged basketball team {mid}",
+                    status="open",
+                    volume_24h=40000.0 - idx,
+                    llm_sport_category="basketball",
+                    category="basketball",
+                    market_type="binary",
+                    resolution_date=res_dt,
+                )
+            )
+            s.add(
+                FuturesOutcome(
+                    market_id=mid,
+                    external_id=f"KX-BASK-{mid}-yes",
+                    name="Yes",
+                    current_probability=0.45,
+                    last_updated=now,
+                )
+            )
+
+        flagged_specs = [
+            (901, "KX-BASK-901", "Top volume flagged basketball", "basketball", 90000.0),
+            (960, "KX-BASK-960", "Late flagged basketball 960", "basketball", 100.0),
+            (970, "KX-BASK-970", "Late flagged basketball 970", "basketball", 50.0),
+            (971, "KX-BASK-971", "Late flagged basketball 971", "basketball", 200.0),
+        ]
+        for mid, ext, name, cat, vol in flagged_specs:
+            s.add(
+                FuturesMarket(
+                    id=mid,
+                    source="kalshi",
+                    external_id=ext,
+                    name=name,
+                    status="open",
+                    volume_24h=vol,
+                    llm_sport_category=cat,
+                    category=cat,
+                    market_type="binary",
+                    resolution_date=res_dt,
+                )
+            )
+            s.add(
+                FuturesOutcome(
+                    market_id=mid,
+                    external_id=f"{ext}-yes",
+                    name="Yes",
+                    current_probability=0.45,
+                    last_updated=now,
+                )
+            )
+            s.add(
+                RankingGrade(
+                    id=mid,
+                    slate_id="label-fun-or-not-v1",
+                    surface="label_triage",
+                    grader="owner",
+                    expert=True,
+                    position=mid,
+                    item_key=f"fun:kalshi:{ext}",
+                    grade="great",
+                    graded_at=now,
+                )
+            )
+        s.commit()
+
+        class _AsyncSessionShim:
+            def get_bind(self):
+                return engine
+
+            async def execute(self, stmt):
+                return s.execute(stmt)
+
+            async def scalars(self, stmt):
+                return s.scalars(stmt)
+
+        loaded_detail_ids: list[int] = []
+
+        async def _fake_details(db, mids, **_kw):
+            loaded_detail_ids.extend(int(m) for m in mids)
+            return {
+                int(mid): {
+                    "id": int(mid),
+                    "name": f"Market {mid}",
+                    "status": "open",
+                    "outcomes": [{"id": mid * 10, "name": "Yes", "current_probability": 0.45}],
+                }
+                for mid in mids
+            }
+
+        monkeypatch.setattr(guess_daily, "load_site_market_details", _fake_details)
+        monkeypatch.setattr(
+            guess_daily_writer,
+            "filter_candidate_pool_for_day",
+            lambda cands, **_kw: list(cands),
+        )
+
+        # Case 5: 901 (top volume) vs 960 (rank 43 behind 41 unflagged) -> writer keeps 960
+        s.query(FuturesMarket).filter(FuturesMarket.id.in_([970, 971])).update({"status": "closed"})
+        s.commit()
+        cands5, _ = await guess_daily_writer.load_candidate_markets_for_writer(
+            _AsyncSessionShim(), reference_time=now, target_day=date(2024, 6, 11)
+        )
+        kept5_fun = {int(c["id"]) for c in cands5 if int(c["id"]) in {901, 960}}
+        assert kept5_fun == {960}
+        loaded_detail_ids.clear()
+        r901 = await guess_why_not_card.diagnose_market_why_not_card(_AsyncSessionShim(), 901, now_utc=now)
+        r960 = await guess_why_not_card.diagnose_market_why_not_card(_AsyncSessionShim(), 960, now_utc=now)
+        assert r901["daily"]["steps"]["volume_rank"]["status"] == "dropped"
+        assert r901["daily"]["steps"]["volume_rank"]["reason"] == "fun_flag_per_topic_cap"
+        assert r960["daily"]["steps"]["volume_rank"]["status"] == "passed"
+        assert r960["daily"]["steps"]["volume_rank"]["reason"] == "skipped_cut_fun_flag"
+        assert r960["daily"]["steps"]["already_a_card"]["status"] == "passed"
+        assert all(mid < 1001 for mid in loaded_detail_ids)
+
+        # Case 6: 970 (lower id) and 971 (higher volume), both behind 41 unflagged -> writer keeps 970
+        s.query(FuturesMarket).filter(FuturesMarket.id.in_([901, 960])).update({"status": "closed"})
+        s.query(FuturesMarket).filter(FuturesMarket.id.in_([970, 971])).update({"status": "open"})
+        s.commit()
+        cands6, _ = await guess_daily_writer.load_candidate_markets_for_writer(
+            _AsyncSessionShim(), reference_time=now, target_day=date(2024, 6, 11)
+        )
+        kept6_fun = {int(c["id"]) for c in cands6 if int(c["id"]) in {970, 971}}
+        assert kept6_fun == {970}
+        r970 = await guess_why_not_card.diagnose_market_why_not_card(_AsyncSessionShim(), 970, now_utc=now)
+        r971 = await guess_why_not_card.diagnose_market_why_not_card(_AsyncSessionShim(), 971, now_utc=now)
+        assert r970["daily"]["steps"]["volume_rank"]["status"] == "passed"
+        assert r970["daily"]["steps"]["volume_rank"]["reason"] == "skipped_cut_fun_flag"
+        assert r970["daily"]["steps"]["already_a_card"]["status"] == "passed"
+        assert r971["daily"]["steps"]["volume_rank"]["status"] == "dropped"
+        assert r971["daily"]["steps"]["volume_rank"]["reason"] == "fun_flag_per_topic_cap"
+
+        # Case 7: 1,500-row limit cutoff: 40 kinds x 39 unflagged rows (1,560 total, all _rn <= 39).
+        # Flagged 901 is updated to golf at _rn=1 (within 1,500); flagged 980 is in golf at _rn=40 (<= 40, but past 1,500).
+        s.query(FuturesMarket).filter(FuturesMarket.id.in_([970, 971])).update({"status": "closed"})
+        s.query(FuturesMarket).filter(FuturesMarket.id == 901).update(
+            {"status": "open", "llm_sport_category": "golf", "category": "golf"}
+        )
+        next_mid = 2000
+        for kind_idx in range(40):
+            kind_name = f"zz_sport_{kind_idx:02d}"
+            for row_idx in range(39):
+                next_mid += 1
+                s.add(
+                    FuturesMarket(
+                        id=next_mid,
+                        source="kalshi",
+                        external_id=f"KX-ZZ-{next_mid}",
+                        name=f"Filler sports {next_mid}",
+                        status="open",
+                        volume_24h=30000.0 - row_idx,
+                        llm_sport_category=kind_name,
+                        category=kind_name,
+                        market_type="binary",
+                        resolution_date=res_dt,
+                    )
+                )
+        s.add(
+            FuturesMarket(
+                id=980,
+                source="kalshi",
+                external_id="KX-GOLF-980",
+                name="Golf flagged past 1500 limit",
+                status="open",
+                volume_24h=100.0,
+                llm_sport_category="golf",
+                category="golf",
+                market_type="binary",
+                resolution_date=res_dt,
+            )
+        )
+        s.add(
+            FuturesOutcome(
+                market_id=980,
+                external_id="KX-GOLF-980-yes",
+                name="Yes",
+                current_probability=0.45,
+                last_updated=now,
+            )
+        )
+        s.add(
+            RankingGrade(
+                id=980,
+                slate_id="label-fun-or-not-v1",
+                surface="label_triage",
+                grader="owner",
+                expert=True,
+                position=980,
+                item_key="fun:kalshi:KX-GOLF-980",
+                grade="great",
+                graded_at=now,
+            )
+        )
+        # Put 38 unflagged golf markets ahead of 980 (plus flagged 901 at rank 1 = 39 ahead),
+        # so 980 is place 40 (<= cut 40, past 1,500-row limit)
+        for g_idx in range(38):
+            next_mid += 1
+            s.add(
+                FuturesMarket(
+                    id=next_mid,
+                    source="kalshi",
+                    external_id=f"KX-GOLF-{next_mid}",
+                    name=f"Unflagged golf {next_mid}",
+                    status="open",
+                    volume_24h=35000.0 - g_idx,
+                    llm_sport_category="golf",
+                    category="golf",
+                    market_type="binary",
+                    resolution_date=res_dt,
+                )
+            )
+        s.commit()
+
+        cands7, _ = await guess_daily_writer.load_candidate_markets_for_writer(
+            _AsyncSessionShim(), reference_time=now, target_day=date(2024, 6, 11)
+        )
+        kept7_fun = {int(c["id"]) for c in cands7 if int(c["id"]) in {901, 980}}
+        assert kept7_fun == {980}
+        loaded_detail_ids.clear()
+        r901_lim = await guess_why_not_card.diagnose_market_why_not_card(_AsyncSessionShim(), 901, now_utc=now)
+        r980_lim = await guess_why_not_card.diagnose_market_why_not_card(_AsyncSessionShim(), 980, now_utc=now)
+        assert r901_lim["daily"]["steps"]["volume_rank"]["status"] == "dropped"
+        assert r901_lim["daily"]["steps"]["volume_rank"]["reason"] == "fun_flag_per_topic_cap"
+        assert r980_lim["daily"]["steps"]["volume_rank"]["status"] == "passed"
+        assert r980_lim["daily"]["steps"]["volume_rank"]["place"] == 40
+        assert r980_lim["daily"]["steps"]["already_a_card"]["status"] == "passed"
+        assert all(mid < 1001 for mid in loaded_detail_ids)
+
+        # Unflagged market past the per-kind cut is not returned when scoped via only_market_ids
+        s.add(
+            FuturesMarket(
+                id=910,
+                source="kalshi",
+                external_id="KX-BASK-910",
+                name="Unflagged late basketball 910",
+                status="open",
+                volume_24h=1.0,
+                llm_sport_category="basketball",
+                category="basketball",
+                market_type="binary",
+                resolution_date=res_dt,
+            )
+        )
+        s.add(
+            FuturesOutcome(
+                market_id=910,
+                external_id="KX-BASK-910-yes",
+                name="Yes",
+                current_probability=0.45,
+                last_updated=now,
+            )
+        )
+        s.commit()
+        unflagged_late_cands, _ = await guess_daily_writer.load_candidate_markets_for_writer(
+            _AsyncSessionShim(),
+            reference_time=now,
+            target_day=date(2024, 6, 11),
+            only_market_ids={910},
+        )
+        assert unflagged_late_cands == []

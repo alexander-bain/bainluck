@@ -121,6 +121,8 @@ from app.utils.recent_line_readings import (
     withhold_pinned_handicap_projection as _withhold_pinned_handicap_projection,
 )
 from app.utils.pregame_projection import (
+    REASON_READ_FAILED as _PREGAME_REASON_READ_FAILED,
+    UNAVAILABLE_KEY as _PREGAME_UNAVAILABLE_KEY,
     attach_pregame_projection,
     read_pregame_projections,
 )
@@ -21467,6 +21469,37 @@ async def debug_ei_status(db: AsyncSession = Depends(get_db)):
     }
 
 
+async def _rebuild_events_list_cache(
+    *,
+    sport: Optional[str],
+    status: Optional[str],
+    days: int,
+    past_days: int,
+    limit: int,
+    offset: int,
+    league_page: bool,
+) -> None:
+    """Refresh ``GET /api/events`` behind a stale serve using its own session."""
+    from app.services.database import async_session_maker
+    from app.utils.events_list_cache import reset_force_refresh, set_force_refresh
+
+    token = set_force_refresh(True)
+    try:
+        async with async_session_maker() as session:
+            await list_events(
+                sport=sport,
+                status=status,
+                days=days,
+                past_days=past_days,
+                limit=limit,
+                offset=offset,
+                db=session,
+                league_page=league_page,
+            )
+    finally:
+        reset_force_refresh(token)
+
+
 @router.get("")
 async def list_events(
     sport: Optional[str] = Query(None, description="Filter by sport key"),
@@ -21505,435 +21538,562 @@ async def list_events(
     Returns events with their current win probabilities.
     Memory-optimized: only fetches latest odds snapshot per event.
     """
-    # Build query with explicit join to Sport for reliable filtering
-    query = (
-        select(Event)
-        .join(Sport, Event.sport_id == Sport.id)
+    from app.utils.events_list_cache import (
+        EventsListBuildAbandoned,
+        FOLLOWER_WAIT_TIMEOUT_S,
+        _unwrap_param_default,
+        events_list_response_key,
+        is_cacheable_db,
+        publish_cached_entry,
+        read_cached_entry,
+        should_force_refresh,
+        ttl_policy_for_events,
     )
+    from app.utils.request_cache import begin_build, capture_soft_read_failures, finish_build
 
-    conditions = []
+    sport = _unwrap_param_default(sport)
+    status = _unwrap_param_default(status)
+    days = _unwrap_param_default(days)
+    limit = _unwrap_param_default(limit)
+    offset = _unwrap_param_default(offset)
 
-    if sport:
-        conditions.append(Sport.key == sport)
-
-    if status:
-        conditions.append(Event.status == status)
-    else:
-        # Default: every state the list is meant to reach. See
-        # `EVENT_LIST_DEFAULT_STATUSES` for why `suspended` is in it.
-        conditions.append(Event.status.in_(EVENT_LIST_DEFAULT_STATUSES))
-
-    # Date range - but always include live games regardless of start time
-    now = datetime.now(timezone.utc)
-    end_date = now + timedelta(days=days)
-    # Include completed events from yesterday and today
-    yesterday_start = (now - timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
-    # #3246 — the RESULTS floor, which the caller sizes. `past_days=1` computes
-    # `yesterday_start` to the microsecond, so the default is this route's
-    # long-standing behaviour and nothing changes for a caller that omits it.
-    # Truncated the same way deliberately: "results since a date" is the
-    # question a reader is asking, not "results in the last N×24 hours".
-    finished_start = (now - timedelta(days=past_days)).replace(
-        hour=0, minute=0, second=0, microsecond=0
-    )
-
-    conditions.append(
-        event_list_window_condition(
-            now=now,
-            end_date=end_date,
-            recent_start=yesterday_start,
-            finished_start=finished_start,
+    cacheable = is_cacheable_db(db)
+    force_refresh = should_force_refresh()
+    resp_key = (
+        events_list_response_key(
+            sport=sport,
+            status=status,
+            days=days,
+            past_days=past_days,
+            limit=limit,
+            offset=offset,
+            league_page=league_page,
         )
+        if cacheable
+        else None
     )
+    cache_key = resp_key
 
-    # #5918 — THE ID-ANCHORED BELT, which this route was the last list surface
-    # to be missing. The name-keyed fold below cannot group a pair that spells
-    # one side two ways: `_squash("RC Celta de Vigo")` is `rcceltadevigo` and
-    # `_squash("Celta Vigo")` is `celtavigo`, so `/api/events?sport=
-    # soccer_spain_la_liga` served BOTH rows of one fixture on production at
-    # 2026-09-13 16:5xZ — `15310518 Malaga CF @ RC Celta de Vigo` (suspended)
-    # and `15298077 Málaga @ Celta Vigo` (completed), same 12:00Z minute — while
-    # `15310518` had carried `provenance:duplicate-of:15298077` all along. A pair
-    # whose names ARE equal never needed the tag; the tag exists for exactly the
-    # population the name key cannot see, and twelve other queries in this file
-    # already carry this predicate.
-    #
-    # 🔴 THE FILTER ALONE WOULD BE A REGRESSION, AND THE FOLD BELOW IS WHY IT IS
-    # NOT. `twin_identity_rank` elects on score-then-anchor, so the row that gets
-    # TAGGED is routinely the one holding the prices — hiding it without carrying
-    # its numbers across trades two cards for one blank one ("the blend is the
-    # product"). This route already folds the tagged row's
-    # `win_probability_sources` (#3937) and, from this change, its opening line
-    # too (#5853's `merge_opening_line`), so the surviving card gains what the
-    # suppressed one held instead of losing it.
-    #
-    # The canonical is not assumed to be on the page — measured. Over every
-    # tagged row inside this route's own window and status set (production
-    # 2026-09-13 16:4xZ): 4 tagged, 0 with a missing canonical row, 0 with the
-    # canonical outside the window, 0 with the canonical outside the status set.
-    # A hypothetical orphan degrades to one missing card, which is why the
-    # measurement is stated rather than the invariant assumed.
-    conditions.append(not_a_proven_duplicate())
-
-    # #3016 — THE BLANK-CARD BELT, and this route is the last list surface to be
-    # missing it. `not_a_blank_card` shipped for #4794 and search has carried it
-    # since; the league lists never adopted it, so the predicate that made
-    # `/search?q=Galatasaray` readable has been sitting one import away from the
-    # endpoint that draws `/sports/{key}`. That is the whole change: a call site,
-    # not a new rule. The unwidened predicate, exactly as search spends it.
-    #
-    # What a reader sees today, measured on production 2026-09-13 21:4xZ at
-    # 390px: `/sports/soccer_other` opens on `Live & Paused 186` and is 21,792px
-    # of cards carrying two club names, the words "No result reported", and
-    # nothing else — no score, no probability, no kick-off time. The oldest is
-    # two days past its own kickoff. That page has no real content underneath;
-    # it is blank cards top to bottom.
-    #
-    # REACH AND THE CONTROL, over this route's own window and status set (same
-    # instant, `sql_fingerprint` 2e7a5e91df29c41d / c63c79322a1c0cd7):
-    #
-    #     route serves            2,628 rows
-    #     suppressed                932
-    #     of those, carrying an
-    #       opening line              0     <- the control that decides this
-    #     with `completed_at`         0
-    #     with an `espn_id`           0
-    #
-    # The opening-line count is the one that matters and it is the reason this
-    # is safe to spend here. `_has_no_probability_sources` tests the JSONB bag
-    # and nothing else, so a row with an empty bag AND a populated
-    # `opening_home_probability` would render a pre-match percentage and would
-    # still be suppressed — a real card lost. There are zero such rows. The
-    # number is stated rather than the invariant assumed, because it is a
-    # measurement about today's data and not a property of the predicate.
-    #
-    # 🔴 THIS IS NOT THE `_EMPTY_SOURCE_BAGS` WIDENING, WHICH IS REFUTED.
-    # The other half of #3016's remainder is rows whose bag is non-empty but
-    # holds only `statpal_injuries`-style metadata; widening the emptiness test
-    # to reach them blanks 452 of 462 rows that serve a real pre-match line
-    # (recorded on #3016, comment 5655941692). That fix stays unbuilt and this
-    # one does not depend on it. The under-reach is deliberate and is the
-    # module docstring's own argument.
-    #
-    # WHAT THIS DOES NOT REACH, said plainly rather than left to be discovered:
-    # a row still wearing `scheduled` hours past its own kickoff renders blank
-    # too, and the frontend's `startedWithoutResult` files it under the same
-    # "Live & Paused" heading. `TERMINAL_STATUSES` deliberately excludes it — a
-    # scheduled row may yet be played, and suppressing it would empty the front
-    # door instead of cleaning it. Those rows stay, and #3016 stays open for
-    # them.
-    #
-    # A page that empties entirely is the honest outcome and the frontend is
-    # built for it: `buildLeagueSections` omits a section with no members rather
-    # than drawing `Live & Paused 0`, the page has a real empty state
-    # (`data-empty-state-name="league-no-upcoming-events"`), and when a window
-    # comes back empty it retries on the wider off-season horizon. Five small
-    # league pages (cricket_other, esports_other, aussierules_aflw,
-    # rugbyleague_nrlw, cricket_test_match) hold nothing BUT blank cards today
-    # and will take that path.
-    conditions.append(not_a_blank_card(now))
-
-    if conditions:
-        query = query.where(and_(*conditions))
-
-    if league_page:
-        # Keep the old 200-row window. Order its IDs before running any odds
-        # and chart enrichment so live and upcoming fixtures reach page one.
-        window = (
-            query.with_only_columns(Event.id)
-            .order_by(Event.commence_time, Event.id)
-            .limit(200)
-            .subquery()
-        )
+    async def _compute_payload(*, publish_cache: bool) -> dict[str, object]:
+        # Build query with explicit join to Sport for reliable filtering
         query = (
             select(Event)
-            .join(window, Event.id == window.c.id)
             .join(Sport, Event.sport_id == Sport.id)
-            .order_by(live_scheduled_settled_order(now), Event.commence_time, Event.id)
-        )
-        limit = min(limit, 50)
-    else:
-        query = query.order_by(Event.commence_time)
-    query = query.options(contains_eager(Event.sport)).limit(limit).offset(offset)
-
-    result = await db.execute(query)
-    events = result.scalars().all()
-    raw_page_count = len(events)
-
-    # One game, one card — the list half of #4100. `/api/feed` folded twin rows
-    # at `ac6eb2c1`; this route did not, so `?sport=baseball_mlb&limit=60`
-    # answered with 18 duplicated fixtures in a 60-row page (measured on
-    # production 2026-09-09 04:33Z), including the very Cardinals pair the feed
-    # had just stopped showing. Same helper, same reasoning:
-    # `app/utils/event_twin_fold.py` carries it, and ruling 048 is why the
-    # registry correctly refuses to merge these rows — each twin is anchored to
-    # a DIFFERENT provider's game id, so neither is the blend.
-    #
-    # The fold sits above the enrichment stages rather than beside the response
-    # so that the odds query, the time-series metrics and
-    # `folded_probability_sources_batch` all see one row per fixture — they run
-    # over `event_ids`, so folding first also buys back the work the dropped
-    # rows would have cost.
-    #
-    # ORDERING, and what it costs: the fold runs AFTER the DB `limit`, so a
-    # caller asking for 60 can receive fewer, and `count` reports what is
-    # actually in `events`. That is deliberate. Over-fetching and truncating
-    # back to `limit` would make page one consume more raw rows than `limit`,
-    # so `offset=limit` would re-serve rows page one had already shown —
-    # offset pagination and post-query filtering cannot both be right without a
-    # cursor. Folding after the limit keeps `offset` in raw-row space, so no row
-    # is ever skipped or repeated; only the page size varies. No caller pays
-    # for ordinary league reads. Smaller calls use the raw offset in
-    # `next_offset`, so a fold cannot make the app skip a game.
-    # (A twin pair straddling a page boundary survives as one row on each page.
-    # Invisible within a page, and it goes away with #2693, not with a cursor.)
-    #
-    # `set_committed_value` delivers the union onto the hydrated row without
-    # marking it dirty, so no later flush can persist a serve-time blend into
-    # `events` — a plain assignment would be a write waiting for a commit
-    # (gotcha #4's neighbourhood).
-    #
-    # Gotcha #42 applied to a whole stage: the fold improves the page, it is
-    # never a precondition for having one. If it raises, the unfolded page is
-    # served — today's bug — rather than nothing.
-    #
-    # ── #6568 acceptance 2: ten of this route's thirty boxing rows were dated
-    # ── by a settlement backstop rather than by the contest ───────────────────
-    #
-    # Measured on production 2026-09-16, `?sport=boxing_boxing&status=scheduled
-    # &days=14`: 30 rows, and **all ten** events of the #6568 cohort were in
-    # them — four September 3 fights sitting at the top of the list under
-    # September 17, and two September 5 fights under September 19. The stored
-    # hour on each is byte-identical to its attached Kalshi contract's
-    # expiration instant, which is the ~14-day settlement backstop Kalshi hangs
-    # on a combat card (gotcha #14), not a start.
-    #
-    # Here for the same reason it is in `search_events` above: the correction
-    # needs the event's Kalshi markets, so it needs a query, so the synchronous
-    # `fold_twin_events` cannot host it however well that is where the kick-off
-    # recovery it partners already lives (#5905). Before the fold, so the fold's
-    # commence-MINUTE key is never computed on a fabricated minute.
-    #
-    # NOTHING IS DROPPED, AND THIS ROUTE HAS ALREADY RULED THAT QUESTION —
-    # against dropping, forty lines above, in its own words:
-    #
-    #     "a row still wearing `scheduled` hours past its own kickoff renders
-    #      blank too ... `TERMINAL_STATUSES` deliberately excludes it — a
-    #      scheduled row may yet be played, and suppressing it would empty the
-    #      front door instead of cleaning it. Those rows stay, and #3016 stays
-    #      open for them."
-    #
-    # I checked that predicate rather than assuming it: `not_a_blank_card`
-    # requires `status IN TERMINAL_STATUSES`, and every row in this cohort is
-    # `scheduled`, so the route's existing suppression does not reach them and
-    # a drop here would be a NEW policy against a decision this route already
-    # took. A corrected row joins the population #3016 (open) owns — a
-    # scheduled row past its own kickoff — instead of being a scheduled row in
-    # the FUTURE that will never arrive. That is strictly one lie fewer.
-    #
-    # The list does not shrink and no reader loses a fixture: all 30 rows are
-    # still served, ten of them now dated by the venue's own ticker.
-    try:
-        await recover_kalshi_expiration_starts(db, events)
-    except Exception:  # noqa: BLE001 — the same bargain as the fold below
-        # `sport` is a query parameter and is deliberately not interpolated
-        # (notice 32, `py/log-injection`); the traceback names the route.
-        logger.exception(
-            "events list: kalshi expiration recovery failed; "
-            "serving the stored kick-offs"
         )
 
-    async def _list_post_fold(curr_events: list) -> list:
+        conditions = []
+
+        if sport:
+            conditions.append(Sport.key == sport)
+
+        if status:
+            conditions.append(Event.status == status)
+        else:
+            # Default: every state the list is meant to reach. See
+            # `EVENT_LIST_DEFAULT_STATUSES` for why `suspended` is in it.
+            conditions.append(Event.status.in_(EVENT_LIST_DEFAULT_STATUSES))
+
+        # Date range - but always include live games regardless of start time
+        now = datetime.now(timezone.utc)
+        end_date = now + timedelta(days=days)
+        # Include completed events from yesterday and today
+        yesterday_start = (now - timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        # #3246 — the RESULTS floor, which the caller sizes. `past_days=1` computes
+        # `yesterday_start` to the microsecond, so the default is this route's
+        # long-standing behaviour and nothing changes for a caller that omits it.
+        # Truncated the same way deliberately: "results since a date" is the
+        # question a reader is asking, not "results in the last N×24 hours".
+        finished_start = (now - timedelta(days=past_days)).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+
+        conditions.append(
+            event_list_window_condition(
+                now=now,
+                end_date=end_date,
+                recent_start=yesterday_start,
+                finished_start=finished_start,
+            )
+        )
+
+        # #5918 — THE ID-ANCHORED BELT, which this route was the last list surface
+        # to be missing. The name-keyed fold below cannot group a pair that spells
+        # one side two ways: `_squash("RC Celta de Vigo")` is `rcceltadevigo` and
+        # `_squash("Celta Vigo")` is `celtavigo`, so `/api/events?sport=
+        # soccer_spain_la_liga` served BOTH rows of one fixture on production at
+        # 2026-09-13 16:5xZ — `15310518 Malaga CF @ RC Celta de Vigo` (suspended)
+        # and `15298077 Málaga @ Celta Vigo` (completed), same 12:00Z minute — while
+        # `15310518` had carried `provenance:duplicate-of:15298077` all along. A pair
+        # whose names ARE equal never needed the tag; the tag exists for exactly the
+        # population the name key cannot see, and twelve other queries in this file
+        # already carry this predicate.
+        #
+        # 🔴 THE FILTER ALONE WOULD BE A REGRESSION, AND THE FOLD BELOW IS WHY IT IS
+        # NOT. `twin_identity_rank` elects on score-then-anchor, so the row that gets
+        # TAGGED is routinely the one holding the prices — hiding it without carrying
+        # its numbers across trades two cards for one blank one ("the blend is the
+        # product"). This route already folds the tagged row's
+        # `win_probability_sources` (#3937) and, from this change, its opening line
+        # too (#5853's `merge_opening_line`), so the surviving card gains what the
+        # suppressed one held instead of losing it.
+        #
+        # The canonical is not assumed to be on the page — measured. Over every
+        # tagged row inside this route's own window and status set (production
+        # 2026-09-13 16:4xZ): 4 tagged, 0 with a missing canonical row, 0 with the
+        # canonical outside the window, 0 with the canonical outside the status set.
+        # A hypothetical orphan degrades to one missing card, which is why the
+        # measurement is stated rather than the invariant assumed.
+        conditions.append(not_a_proven_duplicate())
+
+        # #3016 — THE BLANK-CARD BELT, and this route is the last list surface to be
+        # missing it. `not_a_blank_card` shipped for #4794 and search has carried it
+        # since; the league lists never adopted it, so the predicate that made
+        # `/search?q=Galatasaray` readable has been sitting one import away from the
+        # endpoint that draws `/sports/{key}`. That is the whole change: a call site,
+        # not a new rule. The unwidened predicate, exactly as search spends it.
+        #
+        # What a reader sees today, measured on production 2026-09-13 21:4xZ at
+        # 390px: `/sports/soccer_other` opens on `Live & Paused 186` and is 21,792px
+        # of cards carrying two club names, the words "No result reported", and
+        # nothing else — no score, no probability, no kick-off time. The oldest is
+        # two days past its own kickoff. That page has no real content underneath;
+        # it is blank cards top to bottom.
+        #
+        # REACH AND THE CONTROL, over this route's own window and status set (same
+        # instant, `sql_fingerprint` 2e7a5e91df29c41d / c63c79322a1c0cd7):
+        #
+        #     route serves            2,628 rows
+        #     suppressed                932
+        #     of those, carrying an
+        #       opening line              0     <- the control that decides this
+        #     with `completed_at`         0
+        #     with an `espn_id`           0
+        #
+        # The opening-line count is the one that matters and it is the reason this
+        # is safe to spend here. `_has_no_probability_sources` tests the JSONB bag
+        # and nothing else, so a row with an empty bag AND a populated
+        # `opening_home_probability` would render a pre-match percentage and would
+        # still be suppressed — a real card lost. There are zero such rows. The
+        # number is stated rather than the invariant assumed, because it is a
+        # measurement about today's data and not a property of the predicate.
+        #
+        # 🔴 THIS IS NOT THE `_EMPTY_SOURCE_BAGS` WIDENING, WHICH IS REFUTED.
+        # The other half of #3016's remainder is rows whose bag is non-empty but
+        # holds only `statpal_injuries`-style metadata; widening the emptiness test
+        # to reach them blanks 452 of 462 rows that serve a real pre-match line
+        # (recorded on #3016, comment 5655941692). That fix stays unbuilt and this
+        # one does not depend on it. The under-reach is deliberate and is the
+        # module docstring's own argument.
+        #
+        # WHAT THIS DOES NOT REACH, said plainly rather than left to be discovered:
+        # a row still wearing `scheduled` hours past its own kickoff renders blank
+        # too, and the frontend's `startedWithoutResult` files it under the same
+        # "Live & Paused" heading. `TERMINAL_STATUSES` deliberately excludes it — a
+        # scheduled row may yet be played, and suppressing it would empty the front
+        # door instead of cleaning it. Those rows stay, and #3016 stays open for
+        # them.
+        #
+        # A page that empties entirely is the honest outcome and the frontend is
+        # built for it: `buildLeagueSections` omits a section with no members rather
+        # than drawing `Live & Paused 0`, the page has a real empty state
+        # (`data-empty-state-name="league-no-upcoming-events"`), and when a window
+        # comes back empty it retries on the wider off-season horizon. Five small
+        # league pages (cricket_other, esports_other, aussierules_aflw,
+        # rugbyleague_nrlw, cricket_test_match) hold nothing BUT blank cards today
+        # and will take that path.
+        conditions.append(not_a_blank_card(now))
+
+        if conditions:
+            query = query.where(and_(*conditions))
+
+        if league_page:
+            # Keep the old 200-row window. Order its IDs before running any odds
+            # and chart enrichment so live and upcoming fixtures reach page one.
+            window = (
+                query.with_only_columns(Event.id)
+                .order_by(Event.commence_time, Event.id)
+                .limit(200)
+                .subquery()
+            )
+            query = (
+                select(Event)
+                .join(window, Event.id == window.c.id)
+                .join(Sport, Event.sport_id == Sport.id)
+                .order_by(live_scheduled_settled_order(now), Event.commence_time, Event.id)
+            )
+            effective_limit = min(limit, 50)
+        else:
+            query = query.order_by(Event.commence_time)
+            effective_limit = limit
+        query = query.options(contains_eager(Event.sport)).limit(effective_limit).offset(offset)
+
+        result = await db.execute(query)
+        events = result.scalars().all()
+        raw_page_count = len(events)
+
+        # One game, one card — the list half of #4100. `/api/feed` folded twin rows
+        # at `ac6eb2c1`; this route did not, so `?sport=baseball_mlb&limit=60`
+        # answered with 18 duplicated fixtures in a 60-row page (measured on
+        # production 2026-09-09 04:33Z), including the very Cardinals pair the feed
+        # had just stopped showing. Same helper, same reasoning:
+        # `app/utils/event_twin_fold.py` carries it, and ruling 048 is why the
+        # registry correctly refuses to merge these rows — each twin is anchored to
+        # a DIFFERENT provider's game id, so neither is the blend.
+        #
+        # The fold sits above the enrichment stages rather than beside the response
+        # so that the odds query, the time-series metrics and
+        # `folded_probability_sources_batch` all see one row per fixture — they run
+        # over `event_ids`, so folding first also buys back the work the dropped
+        # rows would have cost.
+        #
+        # ORDERING, and what it costs: the fold runs AFTER the DB `limit`, so a
+        # caller asking for 60 can receive fewer, and `count` reports what is
+        # actually in `events`. That is deliberate. Over-fetching and truncating
+        # back to `limit` would make page one consume more raw rows than `limit`,
+        # so `offset=limit` would re-serve rows page one had already shown —
+        # offset pagination and post-query filtering cannot both be right without a
+        # cursor. Folding after the limit keeps `offset` in raw-row space, so no row
+        # is ever skipped or repeated; only the page size varies. No caller pays
+        # for ordinary league reads. Smaller calls use the raw offset in
+        # `next_offset`, so a fold cannot make the app skip a game.
+        # (A twin pair straddling a page boundary survives as one row on each page.
+        # Invisible within a page, and it goes away with #2693, not with a cursor.)
+        #
+        # `set_committed_value` delivers the union onto the hydrated row without
+        # marking it dirty, so no later flush can persist a serve-time blend into
+        # `events` — a plain assignment would be a write waiting for a commit
+        # (gotcha #4's neighbourhood).
+        #
+        # Gotcha #42 applied to a whole stage: the fold improves the page, it is
+        # never a precondition for having one. If it raises, the unfolded page is
+        # served — today's bug — rather than nothing.
+        #
+        # ── #6568 acceptance 2: ten of this route's thirty boxing rows were dated
+        # ── by a settlement backstop rather than by the contest ───────────────────
+        #
+        # Measured on production 2026-09-16, `?sport=boxing_boxing&status=scheduled
+        # &days=14`: 30 rows, and **all ten** events of the #6568 cohort were in
+        # them — four September 3 fights sitting at the top of the list under
+        # September 17, and two September 5 fights under September 19. The stored
+        # hour on each is byte-identical to its attached Kalshi contract's
+        # expiration instant, which is the ~14-day settlement backstop Kalshi hangs
+        # on a combat card (gotcha #14), not a start.
+        #
+        # Here for the same reason it is in `search_events` above: the correction
+        # needs the event's Kalshi markets, so it needs a query, so the synchronous
+        # `fold_twin_events` cannot host it however well that is where the kick-off
+        # recovery it partners already lives (#5905). Before the fold, so the fold's
+        # commence-MINUTE key is never computed on a fabricated minute.
+        #
+        # NOTHING IS DROPPED, AND THIS ROUTE HAS ALREADY RULED THAT QUESTION —
+        # against dropping, forty lines above, in its own words:
+        #
+        #     "a row still wearing `scheduled` hours past its own kickoff renders
+        #      blank too ... `TERMINAL_STATUSES` deliberately excludes it — a
+        #      scheduled row may yet be played, and suppressing it would empty the
+        #      front door instead of cleaning it. Those rows stay, and #3016 stays
+        #      open for them."
+        #
+        # I checked that predicate rather than assuming it: `not_a_blank_card`
+        # requires `status IN TERMINAL_STATUSES`, and every row in this cohort is
+        # `scheduled`, so the route's existing suppression does not reach them and
+        # a drop here would be a NEW policy against a decision this route already
+        # took. A corrected row joins the population #3016 (open) owns — a
+        # scheduled row past its own kickoff — instead of being a scheduled row in
+        # the FUTURE that will never arrive. That is strictly one lie fewer.
+        #
+        # The list does not shrink and no reader loses a fixture: all 30 rows are
+        # still served, ten of them now dated by the venue's own ticker.
         try:
-            _drained = await market_born_duplicates_on_page(db, curr_events)
-            if _drained:
-                curr_events = [e for e in curr_events if e.id not in _drained]
-                logger.info(
-                    "events list market-born drain: %d ghost row(s) suppressed (%s)",
-                    len(_drained),
-                    list(_drained.items())[:20],
-                )
-        except Exception:
+            await recover_kalshi_expiration_starts(db, events)
+        except Exception:  # noqa: BLE001 — the same bargain as the fold below
+            # `sport` is a query parameter and is deliberately not interpolated
+            # (notice 32, `py/log-injection`); the traceback names the route.
             logger.exception(
-                "events list market-born drain failed; serving the undrained page"
+                "events list: kalshi expiration recovery failed; "
+                "serving the stored kick-offs"
             )
 
-        try:
-            _refuted = await same_instant_refuted_on_page(db, curr_events)
-            if _refuted:
-                curr_events = [e for e in curr_events if e.id not in _refuted]
-                logger.info(
-                    "events list same-instant refutation: %d listing(s) suppressed (%s)",
-                    len(_refuted),
-                    list(_refuted.items())[:20],
+        async def _list_post_fold(curr_events: list) -> list:
+            try:
+                _drained = await market_born_duplicates_on_page(db, curr_events)
+                if _drained:
+                    curr_events = [e for e in curr_events if e.id not in _drained]
+                    logger.info(
+                        "events list market-born drain: %d ghost row(s) suppressed (%s)",
+                        len(_drained),
+                        list(_drained.items())[:20],
+                    )
+            except Exception:
+                logger.exception(
+                    "events list market-born drain failed; serving the undrained page"
                 )
-        except Exception:
-            logger.exception(
-                "events list same-instant refutation failed; serving the page"
+
+            try:
+                _refuted = await same_instant_refuted_on_page(db, curr_events)
+                if _refuted:
+                    curr_events = [e for e in curr_events if e.id not in _refuted]
+                    logger.info(
+                        "events list same-instant refutation: %d listing(s) suppressed (%s)",
+                        len(_refuted),
+                        list(_refuted.items())[:20],
+                    )
+            except Exception:
+                logger.exception(
+                    "events list same-instant refutation failed; serving the page"
+                )
+            return curr_events
+
+        from app.utils.unified_game_read import load_unified_game_reads
+
+        _unified_list = await load_unified_game_reads(
+            db,
+            events,
+            sport_key=sport,
+            collapse_in_page=True,
+            include_same_league_external=True,
+            include_odds=True,
+            include_live_projections=True,
+            include_recent_projections=True,
+            post_fold_filter_fn=_list_post_fold,
+            fold_fn=fold_twin_events,
+            fold_card_fn=folded_card_numbers_batch,
+            odds_query_fn=latest_odds_per_bookmaker_query,
+            fault_tolerant_external=True,
+            now=datetime.now(timezone.utc),
+        )
+        events = _unified_list.events
+        if _unified_list.fold_result.dropped_ids:
+            logger.info(
+                "events list twin fold: %d duplicate event rows collapsed, %d rows "
+                "gained a venue (dropped=%s)",
+                _unified_list.fold_result.folded_count,
+                len(_unified_list.fold_result.merged_sources),
+                _unified_list.fold_result.dropped_ids[:20],
             )
-        return curr_events
 
-    from app.utils.unified_game_read import load_unified_game_reads
+        folded_map = _unified_list.folded_card_map
+        _prematch_absorbed_ids: dict[int, list[int]] = {
+            eid: list(read.absorbed_ids)
+            for eid, read in _unified_list.by_id.items()
+            if read.absorbed_ids
+        }
 
-    _unified_list = await load_unified_game_reads(
-        db,
-        events,
-        sport_key=sport,
-        collapse_in_page=True,
-        include_same_league_external=True,
-        include_odds=True,
-        include_live_projections=True,
-        include_recent_projections=True,
-        post_fold_filter_fn=_list_post_fold,
-        fold_fn=fold_twin_events,
-        fold_card_fn=folded_card_numbers_batch,
-        odds_query_fn=latest_odds_per_bookmaker_query,
-        fault_tolerant_external=True,
-        now=datetime.now(timezone.utc),
-    )
-    events = _unified_list.events
-    if _unified_list.fold_result.dropped_ids:
-        logger.info(
-            "events list twin fold: %d duplicate event rows collapsed, %d rows "
-            "gained a venue (dropped=%s)",
-            _unified_list.fold_result.folded_count,
-            len(_unified_list.fold_result.merged_sources),
-            _unified_list.fold_result.dropped_ids[:20],
+        # Load GEI percentiles for formatting
+        gei_percentiles = await _load_gei_percentiles(db)
+
+        # Build team lookup for colors/logos (single batch query for all teams)
+        all_team_names = []
+        for e in events:
+            all_team_names.extend([e.home_team_name, e.away_team_name])
+        team_lookup = await _build_team_lookup(db, list(set(all_team_names)))
+
+        # Level 2: Compute time-series metrics for live events
+        # Batch-query aggregated probabilities for all live event IDs
+        live_event_ids = [e.id for e in events if e.status == "live"]
+        ts_metrics_map: dict[int, object] = {}
+        if live_event_ids:
+            try:
+                # Get median home_probability per 60-second time bucket per event
+                # This reuses the same aggregation strategy as Pulse
+                from sqlalchemy import text
+                ts_query = text("""
+                    WITH bucketed AS (
+                        SELECT
+                            event_id,
+                            date_trunc('minute', captured_at) AS bucket,
+                            percentile_cont(0.5) WITHIN GROUP (ORDER BY home_win_probability) AS median_prob,
+                            MIN(captured_at) AS bucket_time
+                        FROM odds_snapshots
+                        WHERE event_id = ANY(:event_ids)
+                          AND home_win_probability IS NOT NULL
+                        GROUP BY event_id, date_trunc('minute', captured_at)
+                        ORDER BY event_id, bucket
+                    )
+                    SELECT event_id, median_prob, bucket_time
+                    FROM bucketed
+                """)
+                ts_result = await db.execute(ts_query, {"event_ids": live_event_ids})
+                ts_rows = ts_result.fetchall()
+
+                # Group by event_id
+                from collections import defaultdict as _defaultdict
+                event_buckets: dict[int, list] = _defaultdict(list)
+                for row in ts_rows:
+                    event_buckets[row.event_id].append((float(row.median_prob), row.bucket_time))
+
+                # Compute metrics for each event
+                for eid, buckets in event_buckets.items():
+                    if len(buckets) >= 3:
+                        probs = [b[0] for b in buckets]
+                        timestamps = [b[1] for b in buckets]
+                        ts_metrics_map[eid] = compute_time_series_metrics(probs, timestamps)
+            except Exception:
+                # Time-series metrics are a bonus — don't fail the whole endpoint
+                pass
+
+        formatted = []
+        for e in events:
+            _read = _unified_list.by_id.get(e.id)
+            formatted.append(
+                _format_event_with_aggregated_odds(
+                    e,
+                    _read.odds_data if _read is not None else None,
+                    gei_percentiles,
+                    team_lookup=team_lookup,
+                    time_series_metrics=ts_metrics_map.get(e.id),
+                    folded_sources=_read.folded_sources if _read is not None else None,
+                    folded_opening=_read.folded_opening if _read is not None else None,
+                    three_way_books=_read.three_way_books if _read is not None else None,
+                )
+            )
+
+        # ── #7092: this list stops denying a result the venue already named ──
+        #
+        # #6739 put the venue's verdict on the league rails and this route was the
+        # door the page actually reads: `/sports/{key}` fetches
+        # `/api/events?sport=…`, not `/api/leagues/{sport_key}`. So the fix landed
+        # one route over from the surface in its own screenshot. Measured on
+        # production 2026-09-19 01:26Z, `/sports/tennis_atp` at phone width, the
+        # first two cards under "Live & Paused" read "No result reported · Sep 18"
+        # while `15314463` and `15314462` each held a positive venue grade — the
+        # identical pair of sentences #6739 removed one route away.
+        #
+        # THE GATE SIZES THIS, NOT THE PAGE, which is the question a 500-row route
+        # has to answer before it adopts a rail's helper. Measured the same hour:
+        # `/api/events?limit=500` served 457 rows, 31 were askable (7%), and those
+        # 31 ids returned 5 rows in 9.7 ms; `?sport=soccer_other` served 305 rows
+        # of which 3 were askable. Every row carrying a score and every fixture
+        # still ahead of its kickoff is refused before a statement is issued, so
+        # the ordinary page pays nothing at all.
+        with capture_soft_read_failures() as _soft_read_failures:
+            await attach_venue_settlement(db, events, formatted, now)
+
+            await attach_settled_prematch_odds(
+                db, events, formatted, folded_map,
+                absorbed_ids=_prematch_absorbed_ids,
+                timeout_ms=card_projection_read_timeout_ms(None), surface="events list",
+            )
+
+        # #11296: a final row's pregame projected score and its score's period, the
+        # same object search and the event page serve. `/sports/{key}` reads this
+        # route, not `/api/leagues/{sport_key}`, so without it the league page's
+        # finished cards could never print the band their own event page prints.
+        # Asked by the status the card PRINTS, after the venue pass, exactly as
+        # search does. One statement for the page; unsettled rows and unsupported
+        # sports are refused before it. This route has no request deadline and
+        # serves up to 500 rows, so the read carries the feed's server-side cap: a
+        # read that reaches it answers `read_failed` and costs the page nothing else.
+        _served_status = {f.get("id"): f.get("status") for f in formatted}
+        _projections = await read_pregame_projections(
+            db, events, loaded_sport_key,
+            status_of=lambda e: _served_status.get(e.id),
+            timeout_ms=card_projection_read_timeout_ms(None),
+        )
+        for _formatted in formatted:
+            attach_pregame_projection(_formatted, _projections.get(_formatted.get("id")))
+
+        # #3016: the games on now, then the games still to play, then the games
+        # behind us. Read off the SERVED rows, after the venue pass, and after the
+        # `limit`, so the page holds the same rows it always did. Only the order
+        # changes; `app/utils/event_list_order.py` says why not in SQL.
+        payload: dict[str, object] = {
+            "events": in_reader_order(formatted),
+            "count": len(events),
+        }
+        if league_page:
+            next_offset = offset + raw_page_count
+            payload["next_offset"] = next_offset if raw_page_count == effective_limit and next_offset < 200 else None
+
+        if publish_cache:
+            batch_complete = (not events) or bool(
+                getattr(_unified_list, "complete", True)
+                and getattr(_unified_list, "odds_complete", True)
+            )
+            projections_ok = not any(
+                isinstance(ans, dict)
+                and ans.get(_PREGAME_UNAVAILABLE_KEY) == _PREGAME_REASON_READ_FAILED
+                for ans in (_projections or {}).values()
+            )
+            if batch_complete and projections_ok and not _soft_read_failures:
+                key = cache_key or events_list_response_key(
+                    sport=sport,
+                    status=status,
+                    days=days,
+                    past_days=past_days,
+                    limit=limit,
+                    offset=offset,
+                    league_page=league_page,
+                )
+                fresh_ttl_s, stale_ttl_s = ttl_policy_for_events(
+                    payload["events"],  # type: ignore[arg-type]
+                    now=now,
+                )
+                publish_cached_entry(
+                    key,
+                    payload,
+                    fresh_ttl_s=fresh_ttl_s,
+                    stale_ttl_s=stale_ttl_s,
+                )
+        return payload
+
+    if not cacheable:
+        return await _compute_payload(publish_cache=False)
+
+    if force_refresh:
+        return await _compute_payload(publish_cache=True)
+
+    assert resp_key is not None
+
+    def _schedule_refresh() -> None:
+        _serve_stale_and_refresh(
+            f"events_list:{resp_key}",
+            lambda: _rebuild_events_list_cache(
+                sport=sport,
+                status=status,
+                days=days,
+                past_days=past_days,
+                limit=limit,
+                offset=offset,
+                league_page=league_page,
+            ),
         )
 
-    folded_map = _unified_list.folded_card_map
-    _prematch_absorbed_ids: dict[int, list[int]] = {
-        eid: list(read.absorbed_ids)
-        for eid, read in _unified_list.by_id.items()
-        if read.absorbed_ids
-    }
+    for _sf_attempt in range(2):
+        cached = await read_cached_entry(resp_key, on_stale=_schedule_refresh)
+        if cached is not None:
+            return cached
 
-    # Load GEI percentiles for formatting
-    gei_percentiles = await _load_gei_percentiles(db)
+        sf_key = f"sf:{resp_key}"
+        is_leader, fut = begin_build(sf_key)
+        if is_leader:
+            try:
+                built = await _compute_payload(publish_cache=True)
+                finish_build(sf_key, fut, result=built)
+                return built
+            except Exception as exc:
+                finish_build(sf_key, fut, exc=exc)
+                if fut.done() and not fut.cancelled():
+                    fut.exception()
+                raise
+            except BaseException:
+                finish_build(sf_key, fut, exc=EventsListBuildAbandoned())
+                if fut.done() and not fut.cancelled():
+                    fut.exception()
+                raise
 
-    # Build team lookup for colors/logos (single batch query for all teams)
-    all_team_names = []
-    for e in events:
-        all_team_names.extend([e.home_team_name, e.away_team_name])
-    team_lookup = await _build_team_lookup(db, list(set(all_team_names)))
-
-    # Level 2: Compute time-series metrics for live events
-    # Batch-query aggregated probabilities for all live event IDs
-    live_event_ids = [e.id for e in events if e.status == "live"]
-    ts_metrics_map: dict[int, object] = {}
-    if live_event_ids:
         try:
-            # Get median home_probability per 60-second time bucket per event
-            # This reuses the same aggregation strategy as Pulse
-            from sqlalchemy import text
-            ts_query = text("""
-                WITH bucketed AS (
-                    SELECT
-                        event_id,
-                        date_trunc('minute', captured_at) AS bucket,
-                        percentile_cont(0.5) WITHIN GROUP (ORDER BY home_win_probability) AS median_prob,
-                        MIN(captured_at) AS bucket_time
-                    FROM odds_snapshots
-                    WHERE event_id = ANY(:event_ids)
-                      AND home_win_probability IS NOT NULL
-                    GROUP BY event_id, date_trunc('minute', captured_at)
-                    ORDER BY event_id, bucket
-                )
-                SELECT event_id, median_prob, bucket_time
-                FROM bucketed
-            """)
-            ts_result = await db.execute(ts_query, {"event_ids": live_event_ids})
-            ts_rows = ts_result.fetchall()
-
-            # Group by event_id
-            from collections import defaultdict as _defaultdict
-            event_buckets: dict[int, list] = _defaultdict(list)
-            for row in ts_rows:
-                event_buckets[row.event_id].append((float(row.median_prob), row.bucket_time))
-
-            # Compute metrics for each event
-            for eid, buckets in event_buckets.items():
-                if len(buckets) >= 3:
-                    probs = [b[0] for b in buckets]
-                    timestamps = [b[1] for b in buckets]
-                    ts_metrics_map[eid] = compute_time_series_metrics(probs, timestamps)
-        except Exception:
-            # Time-series metrics are a bonus — don't fail the whole endpoint
-            pass
-
-    formatted = []
-    for e in events:
-        _read = _unified_list.by_id.get(e.id)
-        formatted.append(
-            _format_event_with_aggregated_odds(
-                e,
-                _read.odds_data if _read is not None else None,
-                gei_percentiles,
-                team_lookup=team_lookup,
-                time_series_metrics=ts_metrics_map.get(e.id),
-                folded_sources=_read.folded_sources if _read is not None else None,
-                folded_opening=_read.folded_opening if _read is not None else None,
-                three_way_books=_read.three_way_books if _read is not None else None,
+            return await asyncio.wait_for(
+                asyncio.shield(fut), timeout=FOLLOWER_WAIT_TIMEOUT_S
             )
-        )
+        except asyncio.CancelledError:
+            raise
+        except EventsListBuildAbandoned:
+            continue
+        except Exception:
+            break
 
-    # ── #7092: this list stops denying a result the venue already named ──
-    #
-    # #6739 put the venue's verdict on the league rails and this route was the
-    # door the page actually reads: `/sports/{key}` fetches
-    # `/api/events?sport=…`, not `/api/leagues/{sport_key}`. So the fix landed
-    # one route over from the surface in its own screenshot. Measured on
-    # production 2026-09-19 01:26Z, `/sports/tennis_atp` at phone width, the
-    # first two cards under "Live & Paused" read "No result reported · Sep 18"
-    # while `15314463` and `15314462` each held a positive venue grade — the
-    # identical pair of sentences #6739 removed one route away.
-    #
-    # THE GATE SIZES THIS, NOT THE PAGE, which is the question a 500-row route
-    # has to answer before it adopts a rail's helper. Measured the same hour:
-    # `/api/events?limit=500` served 457 rows, 31 were askable (7%), and those
-    # 31 ids returned 5 rows in 9.7 ms; `?sport=soccer_other` served 305 rows
-    # of which 3 were askable. Every row carrying a score and every fixture
-    # still ahead of its kickoff is refused before a statement is issued, so
-    # the ordinary page pays nothing at all.
-    await attach_venue_settlement(db, events, formatted, now)
-
-    await attach_settled_prematch_odds(
-        db, events, formatted, folded_map,
-        absorbed_ids=_prematch_absorbed_ids,
-        timeout_ms=card_projection_read_timeout_ms(None), surface="events list",
-    )
-
-    # #11296: a final row's pregame projected score and its score's period, the
-    # same object search and the event page serve. `/sports/{key}` reads this
-    # route, not `/api/leagues/{sport_key}`, so without it the league page's
-    # finished cards could never print the band their own event page prints.
-    # Asked by the status the card PRINTS, after the venue pass, exactly as
-    # search does. One statement for the page; unsettled rows and unsupported
-    # sports are refused before it. This route has no request deadline and
-    # serves up to 500 rows, so the read carries the feed's server-side cap: a
-    # read that reaches it answers `read_failed` and costs the page nothing else.
-    _served_status = {f.get("id"): f.get("status") for f in formatted}
-    _projections = await read_pregame_projections(
-        db, events, loaded_sport_key,
-        status_of=lambda e: _served_status.get(e.id),
-        timeout_ms=card_projection_read_timeout_ms(None),
-    )
-    for _formatted in formatted:
-        attach_pregame_projection(_formatted, _projections.get(_formatted.get("id")))
-
-    # #3016: the games on now, then the games still to play, then the games
-    # behind us. Read off the SERVED rows, after the venue pass, and after the
-    # `limit`, so the page holds the same rows it always did. Only the order
-    # changes; `app/utils/event_list_order.py` says why not in SQL.
-    payload: dict[str, object] = {
-        "events": in_reader_order(formatted),
-        "count": len(events),
-    }
-    if league_page:
-        next_offset = offset + raw_page_count
-        payload["next_offset"] = next_offset if raw_page_count == limit and next_offset < 200 else None
-    return payload
-
+    return await _compute_payload(publish_cache=True)
 
 @router.get("/live")
 async def list_live_events(db: AsyncSession = Depends(get_db)):

@@ -17,7 +17,7 @@ extension WatchComplicationSnapshot {
                 return .scheduled(commenceTime: rect.commenceTime, startIsTbd: false)
             case .finalResult:
                 return .finalResult(observedAt: rect.observedAt)
-            case .futureForecast:
+            case .futureForecast, .futureSettled:
                 return .other
             }
         }

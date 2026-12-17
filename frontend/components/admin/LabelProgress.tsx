@@ -182,8 +182,8 @@ function BalanceLine({ title, value }: { title: string; value: Amount }) {
   );
 }
 
-function Review({ review, helper = false, owner = false, practice = false }: {
-  review: ReviewSummary; helper?: boolean; owner?: boolean; practice?: boolean;
+function Review({ review, helper = false, owner = false, practice = false, payNotSetUp = false }: {
+  review: ReviewSummary; helper?: boolean; owner?: boolean; practice?: boolean; payNotSetUp?: boolean;
 }) {
   const e = review.earnings;
   const detail = review.earning_detail;
@@ -234,7 +234,9 @@ function Review({ review, helper = false, owner = false, practice = false }: {
       {!practice && (!owner || helper) && <div className="border-t border-surface-border pt-3">
         <h3 className="font-semibold">Earnings</h3>
         {!e ? (
-          <p className="mt-1 text-xs text-text-secondary-strong">Earnings are unavailable.</p>
+          <p className="mt-1 text-xs text-text-secondary-strong">
+            {payNotSetUp ? "Pay not set up yet." : "Earnings are unavailable."}
+          </p>
         ) : (
           <>
             <div className="mt-2 rounded-lg bg-surface-elevated px-3 py-2">
@@ -398,6 +400,7 @@ export default function LabelProgress({ expanded = false, onEarnings }: {
   const [notice, setNotice] = useState("");
   const [revision, setRevision] = useState(0);
   const [open, setOpen] = useState(expanded);
+  const [helpersOpen, setHelpersOpen] = useState(expanded);
   const owner = accessLevel === "owner";
   const latestRead = useMemo(() => async (signal: AbortSignal) => {
     const data = await adminFetchJSON<Progress>("/api/admin/ranking/label/progress", secret, {
@@ -467,8 +470,16 @@ export default function LabelProgress({ expanded = false, onEarnings }: {
     setNotice(message);
     setRevision((v) => v + 1);
   };
-  return (
-    <section aria-label="Your progress" className="mb-3 rounded-xl border border-surface-border bg-surface-card px-4 text-text-primary shadow-sm">
+  const payNotSetUp = Boolean(owner && current?.plan_editor && current.plan_editor.values === null);
+  const showHelpersCard = Boolean(owner && current && (current.helpers.length > 0 || current.plan_editor !== undefined));
+  const refreshButton = (
+    <button type="button" disabled={!!action} onClick={() => refresh("")}
+      className="mt-2 min-h-11 w-full rounded-lg border border-surface-border text-sm font-semibold disabled:opacity-50">
+      Refresh progress
+    </button>
+  );
+  const statusBanner = (
+    <>
       {notice && <p role="status" className="pt-3 text-sm font-semibold">{notice}</p>}
       {current && action && <p role="status" className="pt-3 text-sm font-semibold">
         {action.kind === "settings"
@@ -476,73 +487,93 @@ export default function LabelProgress({ expanded = false, onEarnings }: {
           : action.kind === "catch" ? "Confirming a catch. Please wait before making other changes."
           : "Confirm or cancel the payment record before making other changes."}
       </p>}
-      {current ? (
-        <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
-          <summary className="min-h-16 cursor-pointer py-3 text-sm font-semibold">
-            {owner && current.helpers.length ? "Helper balances and your progress" : "Your progress"}
-            <span className="ml-2 text-xs font-normal text-text-secondary-strong">
-              {current.personal.facts.total > 0
-                ? `${current.personal.facts.correct} of ${current.personal.facts.total} facts correct`
-                : "No checks yet"}
-              {owner && current.personal.pending > 0 && ` · ${current.personal.pending} waiting for a second look`}
-              {!owner && !onEarnings && current.personal.earnings &&
-                ` · ${money(current.personal.earnings.since_payment)} ${current.personal.earnings.last_paid_at ? "since last payment" : "unpaid"}`}
-            </span>
-          </summary>
-          <div className="pb-3">
-            <p className="mb-3 text-xs text-text-secondary-strong">
-              We check facts. Your opinions don’t have a right or wrong answer. All times Pacific.
-            </p>
-            {owner && current.plan_editor !== undefined && (
-              current.plan_editor && validPlanEditor(current.plan_editor)
-                ? <LabelPlanEditor key={current.plan_editor.revision} editor={current.plan_editor} onRefresh={refresh}
-                    blocked={!!action && action.row !== -1} onChange={(dirty) => begin(-1, "settings", dirty)} />
-                : <p role="status" className="mb-3 text-sm">Shared pay settings unavailable.</p>
-            )}
-            {owner && current.helpers.length > 0 && (
-              <div className="mt-3 border-t border-surface-border pt-3">
-                <h3 className="mb-2 text-sm font-semibold">Helper balances</h3>
-                {current.helpers.map((helper, i) => (
-                  <details key={i} className="border-t border-surface-border pb-2">
-                    <summary className="cursor-pointer py-3 text-sm font-medium [overflow-wrap:anywhere]">
-                      {helper.label}
-                      <span className="ml-2 text-xs font-semibold tabular-nums">
-                        {helper.earning_detail ? `${money(helper.earning_detail.since_payment)} ${helper.earning_detail.provisional ? "estimated " : ""}since last payment` :
-                          helper.earnings ? `${money(helper.earnings.unpaid)} ${helper.earnings.last_paid_at ? "since last payment" : "unpaid"}` : "Balance unavailable"}
-                      </span>
-                      {action?.row === i && <span className="ml-2 text-xs font-semibold">
-                        {action.kind === "settings" ? "Unsaved changes" : action.kind === "catch" ? "Confirming catch" : "Awaiting confirmation"}
-                      </span>}
-                    </summary>
-                    {helper.earning_detail && <OwnerBreakdown detail={helper.earning_detail} hourly={helper.hourly} />}
-                    {helper.catches && <ReviewCatches catches={helper.catches} blocked={!!action}
-                      onStart={() => begin(i, "catch", true)} onRefresh={refresh} />}
-                    <RecordPayment helper={helper} onRefresh={refresh} blocked={!!action}
-                      confirm={action?.row === i && action.kind === "payment"}
-                      onConfirm={(active) => begin(i, "payment", active)} />
-                    <details className="mt-2">
-                      <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">Review activity and earnings</summary>
-                      <Review review={helper} helper owner={owner} />
-                    </details>
-                  </details>
-                ))}
-                <h3 className="mb-2 border-t border-surface-border pt-3 text-sm font-semibold">Your progress</h3>
-              </div>
-            )}
-            <Review review={current.personal} owner={owner} />
-            <button type="button" disabled={!!action} onClick={() => refresh("")}
-              className="mt-2 min-h-11 w-full rounded-lg border border-surface-border text-sm font-semibold disabled:opacity-50">
-              Refresh progress
-            </button>
-          </div>
-        </details>
-      ) : (
-        <div role="status" className="flex min-h-16 flex-wrap items-center justify-between gap-x-3 py-3 text-sm">
-          {current === undefined ? "Checking your progress…" : (
-            <>Progress unavailable.<button type="button" className="min-h-11 font-semibold" onClick={() => refresh("")}>Try again</button></>
-          )}
-        </div>
+    </>
+  );
+  const helpersList = current && owner ? (
+    <>
+      {current.plan_editor !== undefined && (
+        current.plan_editor && validPlanEditor(current.plan_editor)
+          ? <LabelPlanEditor key={current.plan_editor.revision} editor={current.plan_editor} onRefresh={refresh}
+              blocked={!!action && action.row !== -1} onChange={(dirty) => begin(-1, "settings", dirty)} />
+          : <p role="status" className="mb-3 text-sm">Shared pay settings unavailable.</p>
       )}
-    </section>
+      {current.helpers.map((helper, i) => (
+        <details key={i} className="border-t border-surface-border pb-2">
+          <summary className="cursor-pointer py-3 text-sm font-medium [overflow-wrap:anywhere]">
+            {helper.label}
+            <span className="ml-2 text-xs font-semibold tabular-nums">
+              {helper.earning_detail ? `${money(helper.earning_detail.since_payment)} ${helper.earning_detail.provisional ? "estimated " : ""}since last payment` :
+                helper.earnings ? `${money(helper.earnings.unpaid)} ${helper.earnings.last_paid_at ? "since last payment" : "unpaid"}` :
+                payNotSetUp ? "Pay not set up yet" : "Balance unavailable"}
+            </span>
+            {action?.row === i && <span className="ml-2 text-xs font-semibold">
+              {action.kind === "settings" ? "Unsaved changes" : action.kind === "catch" ? "Confirming catch" : "Awaiting confirmation"}
+            </span>}
+          </summary>
+          {helper.earning_detail && <OwnerBreakdown detail={helper.earning_detail} hourly={helper.hourly} />}
+          {helper.catches && <ReviewCatches catches={helper.catches} blocked={!!action}
+            onStart={() => begin(i, "catch", true)} onRefresh={refresh} />}
+          <RecordPayment helper={helper} onRefresh={refresh} blocked={!!action}
+            confirm={action?.row === i && action.kind === "payment"}
+            onConfirm={(active) => begin(i, "payment", active)} />
+          <details className="mt-2">
+            <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">Review activity and earnings</summary>
+            <Review review={helper} helper owner={owner} payNotSetUp={payNotSetUp} />
+          </details>
+        </details>
+      ))}
+    </>
+  ) : null;
+
+  return (
+    <>
+      {showHelpersCard && current && (
+        <section aria-label="Helper balances" data-testid="helper-balances-card" className="mb-3 rounded-xl border border-surface-border bg-surface-card px-4 text-text-primary shadow-sm">
+          {statusBanner}
+          <details open={helpersOpen} onToggle={(event) => setHelpersOpen(event.currentTarget.open)}>
+            <summary className="min-h-16 cursor-pointer py-3 text-sm font-semibold">
+              Helper balances
+              <span className="ml-2 text-xs font-normal text-text-secondary-strong">
+                {current.helpers.length === 1 ? "1 helper" : `${current.helpers.length} helpers`}
+              </span>
+            </summary>
+            <div className="pb-3">
+              {helpersList}
+            </div>
+          </details>
+        </section>
+      )}
+      <section aria-label="Your progress" data-testid="your-progress-card" className="mb-3 rounded-xl border border-surface-border bg-surface-card px-4 text-text-primary shadow-sm">
+        {!showHelpersCard && statusBanner}
+        {current ? (
+          <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
+            <summary className="min-h-16 cursor-pointer py-3 text-sm font-semibold">
+              Your progress
+              <span className="ml-2 text-xs font-normal text-text-secondary-strong">
+                {current.personal.facts.total > 0
+                  ? `${current.personal.facts.correct} of ${current.personal.facts.total} facts correct`
+                  : "No checks yet"}
+                {owner && current.personal.pending > 0 && ` · ${current.personal.pending} waiting for a second look`}
+                {!owner && !onEarnings && current.personal.earnings &&
+                  ` · ${money(current.personal.earnings.since_payment)} ${current.personal.earnings.last_paid_at ? "since last payment" : "unpaid"}`}
+              </span>
+            </summary>
+            <div className="pb-3">
+              <p className="mb-3 text-xs text-text-secondary-strong">
+                We check facts. Your opinions don’t have a right or wrong answer. All times Pacific.
+              </p>
+              <Review review={current.personal} owner={owner} />
+              {refreshButton}
+            </div>
+          </details>
+        ) : (
+          <div role="status" className="flex min-h-16 flex-wrap items-center justify-between gap-x-3 py-3 text-sm">
+            {current === undefined ? "Checking your progress…" : (
+              <>Progress unavailable.<button type="button" className="min-h-11 font-semibold" onClick={() => refresh("")}>Try again</button></>
+            )}
+          </div>
+        )}
+      </section>
+    </>
   );
 }
