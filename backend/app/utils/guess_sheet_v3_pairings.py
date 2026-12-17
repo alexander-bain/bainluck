@@ -14,7 +14,7 @@ Pure stdlib module (no database, network, LLM, or app imports) implementing:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 import re
 from typing import Any, Mapping, Optional, Sequence
 
@@ -124,6 +124,23 @@ def _parse_iso_day(val: Any) -> Optional[date]:
         return date.fromisoformat(m.group(1))
     except ValueError:
         return None
+
+
+def _parse_iso_dt(val: Any) -> Optional[datetime]:
+    if val is None:
+        return None
+    if isinstance(val, datetime):
+        return val.astimezone(timezone.utc) if val.tzinfo else val.replace(tzinfo=timezone.utc)
+    if isinstance(val, date):
+        return None
+    s = str(val).strip()
+    if not s or len(s) <= 10:
+        return None
+    try:
+        parsed = datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed.astimezone(timezone.utc) if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
 # --- Relation-group classification & refusal patterns ---------------------------------------
@@ -412,6 +429,8 @@ _REAL_TIME_LIMIT_RE = re.compile(
     r"opening\s+(?:day|week|weekend)|first\s+(?:half|quarter|week|month)|"
     r"regular\s+season|playoffs?|postseason|spring|summer|fall|autumn|winter"
     r")"
+    r"|(?:three-day\s+)?(?:opening|closing)\s+(?:day|week|weekend)(?:\s+of\s+\d{4})?"
+    r"|(?:nominations?|shortlisted?|wins?|win)\s+(?:[\w'’-]+\s+){0,4}?(?:at|for|in)\s+(?:the\s+)?\d{4}\s+[A-Za-z0-9'’-]+(?:\s+[A-Za-z0-9'’-]+){0,3}\s+(?:Awards?|Ceremony|Games?|Championships?|Tour|Finals?|Cup|Show)"
     r"|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
     r"aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
     r"\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s*\d{4})?"
@@ -472,8 +491,15 @@ def pairing_field_differences(ctx: PairingContext) -> list[str]:
     d_a = _parse_iso_day(ctx.deadline_a)
     d_b = _parse_iso_day(ctx.deadline_b)
     if d_a is not None and d_b is not None and d_a != d_b:
-        # 1-day UTC/provider settlement skew on the same event window is not a hidden asymmetry.
-        same_day_skew = abs((d_a - d_b).days) <= 1
+        dt_a = _parse_iso_dt(ctx.deadline_a)
+        dt_b = _parse_iso_dt(ctx.deadline_b)
+        # Only a true <=24h UTC/provider rollover (e.g. Dec 31 23:59Z vs Jan 1 04:59Z) is skew;
+        # a 38h postponement buffer across days is a real cutoff difference.
+        same_day_skew = (
+            dt_a is not None
+            and dt_b is not None
+            and abs(dt_a - dt_b) <= timedelta(hours=24)
+        )
         a_shown = _cutoff_stated(d_a, d_b, side_text=side_a_text or clue_and_labels, shared_text=clue_and_labels)
         b_shown = _cutoff_stated(d_b, d_a, side_text=side_b_text or clue_and_labels, shared_text=clue_and_labels)
         limits_a = _side_time_limits(side_a_text)

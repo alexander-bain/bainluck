@@ -1243,11 +1243,22 @@ def _check_date_grounding_for_text(
         return "deadline_unverified_no_end_date"
 
     mentioned_month_days = _extract_mentioned_month_days(text)
+    before_years = {
+        int(m.group(1))
+        for m in re.finditer(r"\b(?:before|prior\s+to)\s+(20\d{2})\b", text, re.IGNORECASE)
+    }
+    supported_years_for_text = set(supported_years)
+    for by in before_years:
+        if (by - 1) in supported_years and (
+            (end_d is not None and end_d == date(by - 1, 12, 31))
+            or (12, 31) in supported_month_days
+        ):
+            supported_years_for_text.add(by)
     if end_d is None:
-        if any(y not in supported_years for y in years) or any(m not in supported_months for m in months):
+        if any(y not in supported_years_for_text for y in years) or any(m not in supported_months for m in months):
             return "deadline_unverified_no_end_date"
     else:
-        if any(y not in supported_years for y in years) or any(m not in supported_months for m in months):
+        if any(y not in supported_years_for_text for y in years) or any(m not in supported_months for m in months):
             return "deadline_mismatch_end_date"
 
     prev_d = (end_d - timedelta(days=1)) if end_d is not None else None
