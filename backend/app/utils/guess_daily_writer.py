@@ -1667,6 +1667,54 @@ _NON_ENTITY_TITLE_WORDS: frozenset[str] = frozenset(
         "nfl",
         "nhl",
         "mlb",
+        "tv",
+        "ai",
+        "pm",
+        "am",
+        "et",
+        "pt",
+        "ct",
+        "mt",
+        "est",
+        "pst",
+        "cst",
+        "mst",
+        "edt",
+        "pdt",
+        "cdt",
+        "mdt",
+        "utc",
+        "gmt",
+        "ot",
+        "ko",
+        "tko",
+        "q1",
+        "q2",
+        "q3",
+        "q4",
+        "ceo",
+        "cfo",
+        "coo",
+        "cto",
+        "eg",
+        "ie",
+        "etc",
+        "vs",
+        "ok",
+        "quarter",
+        "semifinal",
+        "semifinals",
+        "final",
+        "playoff",
+        "playoffs",
+        "postseason",
+        "regular",
+        "series",
+        "round",
+        "rounds",
+        "category",
+        "example",
+        "examples",
     }
 )
 _PRESENT_FACT_CLAIM_RE = re.compile(
@@ -1728,6 +1776,7 @@ _NUMBER_WORD_TO_DIGIT: dict[str, str] = {
     "ninety": "90",
     "hundred": "100",
     "thousand": "1000",
+    "dozen": "12",
     "twice": "2",
     "thrice": "3",
 }
@@ -1742,6 +1791,16 @@ _ORDINAL_DIGIT_TO_WORD: dict[str, str] = {
     "8th": "eighth",
     "9th": "ninth",
     "10th": "tenth",
+    "11th": "eleventh",
+    "12th": "twelfth",
+    "13th": "thirteenth",
+    "14th": "fourteenth",
+    "15th": "fifteenth",
+    "16th": "sixteenth",
+    "17th": "seventeenth",
+    "18th": "eighteenth",
+    "19th": "nineteenth",
+    "20th": "twentieth",
 }
 _MULTIPLIER_OR_SCALE_NUMBER_WORDS: frozenset[str] = frozenset(
     {
@@ -1798,7 +1857,6 @@ _CLAIM_UNIT_TOKENS: frozenset[str] = frozenset(
         "kelvin",
         "percent",
         "percentage",
-        "basis",
         "bps",
         "inch",
         "inches",
@@ -1857,45 +1915,15 @@ _CLAIM_UNIT_TOKENS: frozenset[str] = frozenset(
         "megawatts",
         "gigawatt",
         "gigawatts",
-        "point",
-        "points",
-        "pts",
-        "vote",
-        "votes",
-        "seat",
-        "seats",
-        "delegate",
-        "delegates",
-        "share",
-        "shares",
-        "goal",
-        "goals",
-        "touchdown",
-        "touchdowns",
-        "inning",
-        "innings",
-        "episode",
-        "episodes",
-        "chapter",
-        "chapters",
-        "week",
-        "weeks",
-        "hour",
-        "hours",
-        "minute",
-        "minutes",
-        "seconds",
-        "decade",
-        "decades",
-        "century",
-        "centuries",
     }
 )
 _QUANTITY_PAIRED_UNIT_WORDS = (
     "year|years|month|months|day|days|season|seasons|game|games|match|matches|round|rounds|"
     "title|titles|medal|medals|trophy|trophies|award|awards|win|wins|run|runs|hit|hits|"
     "appearance|appearances|nomination|nominations|film|films|album|albums|"
-    "vote|votes|point|points|goal|goals|seat|seats|week|weeks|hour|hours|minute|minutes|second|seconds|"
+    "vote|votes|point|points|pts|goal|goals|seat|seats|delegate|delegates|share|shares|"
+    "touchdown|touchdowns|inning|innings|episode|episodes|chapter|chapters|"
+    "week|weeks|hour|hours|minute|minutes|second|seconds|decade|decades|century|centuries|"
     "degree|degrees|percent|dollar|dollars|mile|miles"
 )
 _SECOND_TIME_UNIT_RE = re.compile(
@@ -2022,16 +2050,70 @@ _NON_RESULT_PRE_OUTCOME_WORDS: frozenset[str] = frozenset(
         "count",
         "wins",
         "win",
+        "winning",
         "hosts",
         "host",
+        "hosting",
         "plays",
         "play",
+        "playing",
         "reaches",
         "reach",
+        "reaching",
         "enters",
         "enter",
+        "entering",
         "makes",
         "make",
+        "making",
+        "takes",
+        "take",
+        "taking",
+        "earns",
+        "earn",
+        "earning",
+        "lifts",
+        "lift",
+        "lifting",
+        "captures",
+        "capture",
+        "capturing",
+        "claims",
+        "claim",
+        "claiming",
+        "secures",
+        "secure",
+        "securing",
+        "keeps",
+        "keep",
+        "keeping",
+        "retains",
+        "retain",
+        "retaining",
+        "holds",
+        "hold",
+        "holding",
+        "loses",
+        "lose",
+        "losing",
+        "misses",
+        "miss",
+        "missing",
+        "splits",
+        "split",
+        "splitting",
+        "shares",
+        "share",
+        "sharing",
+        "grabs",
+        "grab",
+        "grabbing",
+        "clinches",
+        "clinch",
+        "clinching",
+        "awards",
+        "award",
+        "awarding",
     }
 )
 _OUTCOME_NOUN_OBJECT_RE = re.compile(
@@ -2083,38 +2165,116 @@ def _augment_tokens_from_symbols_and_numbers(
     corpus_tokens: set[str],
     supported_numbers: set[str],
 ) -> None:
-    """Fold currency/temperature/percent symbols and digit/word equivalents into grounding sets."""
+    """Fold unit aliases, compact magnitude numbers, short names, and digit/word equivalents."""
     src = str(text or "")
-    if re.search(r"°\s*[Ff]|℉", src):
+    masked_src = _ABBREV_DOT_MASK_RE.sub(lambda m: m.group(0).replace(".", "\x00"), src)
+    if re.search(r"°\s*[Ff]|℉|\b\d+(?:\.\d+)?\s*[Ff]\b|\bfahrenheit\b", src, re.I):
         corpus_tokens.update({"f", "fahrenheit", "degree", "degrees"})
-    if re.search(r"°\s*[Cc]|℃", src):
+    if re.search(r"°\s*[Cc]|℃|\b\d+(?:\.\d+)?\s*[Cc]\b|\bcelsius\b", src, re.I):
         corpus_tokens.update({"c", "celsius", "degree", "degrees"})
     if "°" in src:
         corpus_tokens.update({"degree", "degrees"})
-    if "%" in src:
+    if "%" in src or "percent" in corpus_tokens or "percentage" in corpus_tokens:
         corpus_tokens.update({"percent", "percentage"})
-    if "$" in src:
+    if "$" in src or "dollar" in corpus_tokens or "dollars" in corpus_tokens:
         corpus_tokens.update({"dollar", "dollars"})
-    if "€" in src:
+    if "¢" in src or "cent" in corpus_tokens or "cents" in corpus_tokens:
+        corpus_tokens.update({"cent", "cents"})
+    if "€" in src or "euro" in corpus_tokens or "euros" in corpus_tokens:
         corpus_tokens.update({"euro", "euros"})
-    if "£" in src:
+    if "£" in src or "pound" in corpus_tokens or "pounds" in corpus_tokens:
         corpus_tokens.update({"pound", "pounds"})
-    for pat, aliases in (
-        (r"\bU\.S\.A\.?", ("usa", "us", "u.s.a", "u.s")),
-        (r"\bU\.S\.?", ("us", "u.s")),
-        (r"\bU\.K\.?", ("uk", "u.k")),
-        (r"\bE\.U\.?", ("eu", "e.u")),
-        (r"\bU\.N\.?", ("un", "u.n")),
-        (r"\bD\.C\.?", ("dc", "d.c")),
+    for num_unit_m in re.finditer(
+        r"(?<![A-Za-z0-9.\x00])(\d+(?:,\d{3})*(?:\.\d+)?)\s*"
+        r"(k|m|b|t|bps|km|mm|cm|kg|lbs?|oz|ft|yd|mi|mph|hrs?|mins?|pts|[fc])(?![A-Za-z0-9])",
+        masked_src,
+        re.IGNORECASE,
     ):
-        if re.search(pat, src):
+        supported_numbers.add(num_unit_m.group(1).replace(",", ""))
+        suffix = num_unit_m.group(2).casefold()
+        corpus_tokens.add(suffix)
+        if suffix == "k":
+            corpus_tokens.add("thousand")
+        elif suffix == "m":
+            if re.search(r"[\$€£]", masked_src[max(0, num_unit_m.start() - 2) : num_unit_m.start()]):
+                corpus_tokens.add("million")
+            else:
+                corpus_tokens.update({"meter", "meters", "metre", "metres"})
+        elif suffix == "b":
+            corpus_tokens.add("billion")
+        elif suffix == "t":
+            corpus_tokens.add("trillion")
+
+    if "bps" in corpus_tokens or ("basis" in corpus_tokens and ({"point", "points"} & corpus_tokens)):
+        corpus_tokens.update({"bps", "basis", "point", "points", "pts"})
+    if "mph" in corpus_tokens or (
+        ({"mile", "miles"} & corpus_tokens) and ({"hour", "hours"} & corpus_tokens)
+    ):
+        corpus_tokens.update({"mph", "mile", "miles", "hour", "hours"})
+    for alias_group in (
+        ("km", "kilometer", "kilometers", "kilometre", "kilometres"),
+        ("cm", "centimeter", "centimeters", "centimetre", "centimetres"),
+        ("mm", "millimeter", "millimeters", "millimetre", "millimetres"),
+        ("ft", "foot", "feet"),
+        ("yd", "yard", "yards"),
+        ("mi", "mile", "miles"),
+        ("lb", "lbs", "pound", "pounds"),
+        ("kg", "kilogram", "kilograms"),
+        ("oz", "ounce", "ounces"),
+        ("pts", "pt", "point", "points"),
+        ("hr", "hrs", "hour", "hours"),
+        ("min", "mins", "minute", "minutes"),
+        ("sec", "secs", "second", "seconds"),
+        ("gal", "gallon", "gallons"),
+    ):
+        if corpus_tokens & set(alias_group):
+            corpus_tokens.update(alias_group)
+    if re.search(r"\b\d+(?:\.\d+)?\s*in\.?(?![A-Za-z])", masked_src, re.I) or (
+        {"inch", "inches"} & corpus_tokens
+    ):
+        corpus_tokens.update({"inch", "inches"})
+
+    for pat, aliases in (
+        (r"\bU\.S\.A\.?|\bUnited\s+States\b|\bUSA\b", ("usa", "us", "u.s.a", "u.s", "united", "states")),
+        (r"\bU\.S\.?|\bUS\b", ("us", "u.s", "united", "states")),
+        (r"\bU\.K\.?|\bUnited\s+Kingdom\b|\bUK\b", ("uk", "u.k", "united", "kingdom")),
+        (r"\bE\.U\.?|\bEuropean\s+Union\b|\bEU\b", ("eu", "e.u", "european", "union")),
+        (r"\bU\.N\.?|\bUnited\s+Nations\b|\bUN\b", ("un", "u.n", "united", "nations")),
+        (r"\bD\.C\.?|\bDistrict\s+of\s+Columbia\b|\bWashington,?\s+D\.?C\.?\b", ("dc", "d.c", "district", "columbia")),
+        (r"\bNew\s+York\s+City\b", ("nyc", "ny")),
+        (r"\bLos\s+Angeles\b", ("la",)),
+        (r"\bSan\s+Francisco\b", ("sf",)),
+        (r"\bFederal\s+Reserve\b", ("fed",)),
+    ):
+        if re.search(pat, src, re.I if "United" in pat or "District" in pat or "New" in pat or "Los" in pat or "San" in pat or "Federal" in pat else 0):
             corpus_tokens.update(aliases)
+
+    # Derive acronyms from multi-word Title Case entities already present in supplied facts.
+    for cap_m in re.finditer(
+        r"\b[A-Z][A-Za-z'’-]+(?:\s+(?:(?:of|the|and|for|in|on|at)\s+)?[A-Z][A-Za-z'’-]+){1,6}\b",
+        src,
+    ):
+        words = cap_m.group(0).split()
+        cap_seq = [w for w in words if w and w[0].isupper()]
+        while cap_seq and cap_seq[0].casefold() in (
+            _FACTUAL_STOP_WORDS | _CONTEXT_FRAMING_STOP_WORDS | {"will", "does", "did", "do"}
+        ):
+            cap_seq = cap_seq[1:]
+        if 2 <= len(cap_seq) <= 6:
+            corpus_tokens.add("".join(w[0].lower() for w in cap_seq))
+
     for hyph in re.findall(r"\b[A-Za-z]+-[A-Za-z-]+\b", src):
         corpus_tokens.add(hyph.casefold())
     for apos in re.findall(r"\b[A-Za-z]+['’][A-Za-z]+\b", src):
         corpus_tokens.add(apos.replace("'", "").replace("’", "").casefold())
-    if "tie" in corpus_tokens or "ties" in corpus_tokens:
-        corpus_tokens.add("tied")
+    if {"tie", "ties", "tied", "draw", "draws", "drawn", "split", "splits"} & corpus_tokens:
+        corpus_tokens.update({"tie", "ties", "tied", "shared", "split"})
+    if {"consecutive", "straight", "back-to-back"} & corpus_tokens or re.search(r"\bin\s+a\s+row\b", src, re.I):
+        corpus_tokens.update({"consecutive", "straight", "back-to-back"})
+    if {"sole", "outright", "solo", "unshared"} & corpus_tokens:
+        corpus_tokens.update({"sole", "outright", "solo", "only"})
+    if {"no", "not", "excluding", "excludes", "except", "unless", "absent", "missing", "lacks"} & corpus_tokens:
+        corpus_tokens.add("without")
     for word, digit in _NUMBER_WORD_TO_DIGIT.items():
         if digit in supported_numbers:
             corpus_tokens.add(word)
@@ -2195,7 +2355,20 @@ def _card_supplied_fact_corpus(
         detail = market_details.get(mid)
         if not isinstance(detail, Mapping):
             continue
-        for key in ("name", "description", "group_title"):
+        for key in (
+            "name",
+            "description",
+            "group_title",
+            "subtitle",
+            "yes_sub_title",
+            "no_sub_title",
+            "event_title",
+            "series_title",
+            "short",
+            "sport",
+            "category",
+            "llm_sport_category",
+        ):
             if detail.get(key):
                 text_blobs.append(str(detail[key]))
         rules_text = _extract_market_rules_text(detail)
@@ -2209,7 +2382,17 @@ def _card_supplied_fact_corpus(
 
         meta = detail.get("market_metadata")
         if isinstance(meta, Mapping):
-            for key in ("event_title", "title", "subtitle", "description"):
+            for key in (
+                "event_title",
+                "title",
+                "subtitle",
+                "market_subtitle",
+                "series_title",
+                "description",
+                "category",
+                "league",
+                "sport",
+            ):
                 if meta.get(key):
                     text_blobs.append(str(meta[key]))
             text_blobs.extend(_extract_fact_text_entries(meta.get("facts")))
@@ -2478,7 +2661,8 @@ def _clause_grounding_gaps(
     first_word_seen = False
     for w_m in re.finditer(r"\b([A-Za-z][A-Za-z'’.-]*)", masked):
         raw_tok = w_m.group(1)
-        is_first = not first_word_seen
+        preceding = masked[max(0, w_m.start() - 4) : w_m.start()]
+        is_first = (not first_word_seen) or bool(re.search(r"[:;\u2014\u2013\"'(\[]\s*$", preceding))
         first_word_seen = True
         if "\x00" in raw_tok:
             continue

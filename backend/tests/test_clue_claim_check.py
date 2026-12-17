@@ -248,3 +248,73 @@ def test_reviewer2_team_name_contradiction_result_and_ordinary_limiters():
         )
         assert ok is False, bad_limiter
 
+
+def test_call409_v2_13_short_names_restated_units_and_ordinary_rewordings():
+    detail_units_and_names = _invented_market(
+        991005,
+        name="Does the National Weather Service confirm 25 bps cuts or $5M in United States aid?",
+        description=(
+            "Single decision without a tiebreaker: 10 miles per hour wind reading at 80F in District of Columbia. "
+            "Must post a 2nd consecutive gain with no replay."
+        ),
+        rules="Settled on National Weather Service midday logs; 12 months count toward the 100% window.",
+    )
+    prompt = "National Weather Service logs District of Columbia reading"
+    for valid_clue in (
+        # Short names / acronyms / geographic aliases expanded from market text
+        "The NWS tracks the United States bulletin in DC.",
+        "The U.S. reading in D.C. confirms what National Weather Service logged.",
+        # Restated units (bps <-> basis points, mph <-> miles per hour, 80F <-> degrees Fahrenheit, $5M <-> 5 million dollars)
+        "Moves by 25 basis points after the 80 degrees Fahrenheit wind threshold at 10 mph.",
+        "Needs 5 million dollars under the 100 percent window rule over a dozen months.",
+        # Ordinary rewordings (consecutive <-> straight, no replay <-> without replay, non-unit share/point/hours)
+        "A 2nd straight gain settles the rule without a replay; agencies share final hours on this point.",
+        # Generic non-name capitalized labels after punctuation / generic all-caps abbreviations
+        "Rule note: Regular PM readings on TV use the Q1 log.",
+    ):
+        ok, reasons = _validate_context(
+            detail_units_and_names,
+            valid_clue,
+            market_id=991005,
+            prompt=prompt,
+        )
+        assert ok is True, (valid_clue, reasons)
+
+    # Invented units / entities / wrong numbers must still be rejected.
+    for invalid_clue in (
+        "Measured at 80 degrees Celsius in DC.",
+        "Verified by NASA in DC.",
+        "Must hold 9 million dollars to settle.",
+    ):
+        ok, reasons = _validate_context(
+            detail_units_and_names,
+            invalid_clue,
+            market_id=991005,
+            prompt=prompt,
+        )
+        assert ok is False, (invalid_clue, reasons)
+        assert "context_ungrounded_fact" in reasons, (invalid_clue, reasons)
+
+    # Conditional/present pre-outcome rule phrasing passes while past completed claims refuse.
+    detail_trophy = _invented_market(
+        991006,
+        name="Will Cedar Rovers take the 2026 Harbor Trophy?",
+        description="Cedar Rovers earn the trophy by finishing ahead of the field.",
+    )
+    ok_rule, reasons_rule = _validate_context(
+        detail_trophy,
+        "Taking the cup requires clearing the semifinal; losing the final ends the run.",
+        market_id=991006,
+        prompt="Cedar Rovers take the 2026 Harbor Trophy",
+    )
+    assert ok_rule is True, reasons_rule
+
+    bad_past, reasons_past = _validate_context(
+        detail_trophy,
+        "Cedar Rovers took the 2026 Harbor Trophy.",
+        market_id=991006,
+        prompt="Cedar Rovers take the 2026 Harbor Trophy",
+    )
+    assert bad_past is False
+    assert "context_ungrounded_fact" in reasons_past
+
