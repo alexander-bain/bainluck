@@ -157,7 +157,21 @@ def test_leader_and_versus_context_naming_only_one_option_is_turned_away_14989()
             played_fps=set(),
         ), symmetric_line
 
-    # All Reviewer 2 one-sided checks (including bare-verb/modal/no/each-option hatches) must refuse:
+    # Concrete number word ("seven") and real month ("in May") count via hatch, while bare modal/pronoun hatches refuse:
+    from app.utils.guess_daily_writer import _context_names_partial_options
+
+    assert not _context_names_partial_options(
+        versus_card,
+        "Dune holds nine technical guild nods while the other opens in May.",
+        market_details=details,
+    )
+    assert not _context_names_partial_options(
+        versus_card,
+        "Dune holds nine technical guild nods while the other counts seven.",
+        market_details=details,
+    )
+
+    # All Reviewer 2 one-sided checks (including bare-verb/modal/may/pronoun/no/each-option hatches) must refuse:
     for one_sided_line in (
         "Northbay Film holds nine nods, ignoring the other side.",
         "Northbay Film holds nine nods and the other side is omitted.",
@@ -166,6 +180,9 @@ def test_leader_and_versus_context_naming_only_one_option_is_turned_away_14989()
         "Northbay holds nine cs marks today.",
         "Northbay enters with one extra pad.",
         "Northbay Film holds nine nods while the other side could still win.",
+        "Northbay Film holds nine nods while the other may win.",
+        "Northbay Film holds nine nods while the latter could take it.",
+        "Northbay Film holds nine nods while the latter takes it.",
         "Northbay Film holds nine nods while the latter has no answer.",
         "Northbay Film holds nine nods while the latter is an afterthought.",
         "Northbay Film holds nine nods and each option is open.",

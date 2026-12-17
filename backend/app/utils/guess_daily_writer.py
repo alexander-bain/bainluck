@@ -970,13 +970,34 @@ def _context_names_partial_options(
 
     if matched_options == 1 and kind == "versus" and len(options) == 2:
         # Only waive via symmetric phrasing when the non-named side receives a concrete fact
-        # (number, percentage, date, or non-dismissive predicate with substantive words) in the same clause,
-        # never when it is dismissed ("not the other", "the other is ignored") or bare ("second half").
-        for cl in re.split(r"[.;!?]+|\b(?:while|whereas|and|but)\b", low_line):
-            m_sym = re.search(
-                r"\b(?:the\s+other(?:\s+side)?|the\s+latter|respectively|both\s+sides|either\s+side|each\s+option)\b",
-                cl,
-            )
+        # (number/number word, real date, or finite non-dismissive predicate with a content noun) in the same clause,
+        # never when it is dismissed, modal ("may win"), or pronoun-only ("takes it").
+        hatch_stop = _STOP_WORDS | {
+            "is", "are", "was", "were", "be", "been", "being", "am",
+            "has", "have", "had", "do", "does", "did",
+            "will", "would", "can", "could", "may", "might", "shall", "should", "must",
+            "the", "a", "an", "of", "in", "on", "at", "by", "for", "with", "to", "as",
+            "it", "its", "this", "that", "these", "those", "them", "they", "their",
+            "he", "him", "his", "she", "her", "hers", "we", "us", "our", "you", "your",
+            "still", "yet", "soon", "now", "then", "just", "only", "also", "even", "here", "there",
+        }
+        _sym_clause_pat = re.compile(
+            r"\b(?:the\s+other(?:\s+side)?|the\s+latter|respectively|both\s+sides|either\s+side|each\s+option)\b",
+            re.IGNORECASE,
+        )
+        _fact_verb_pat = re.compile(
+            r"\b(?:"
+            r"holds|held|won|wins|earned|earns|leads|led|trailing|counts|counted|posted|"
+            r"scores|scored|needs|needed|requires|required|closes|closed|ends|ended|"
+            r"opens|opened|starts|started|dates|dated|takes|took|gets|got|sets|makes|made|"
+            r"runs|ran|plays|played|faces|faced|covers|covered|tracks|tracked|ranks|ranked|"
+            r"averaged|averages|peaked|peaks|topped|tops|depends|depended|hinges|relies|relied|"
+            r"focuses|targets|marks|marked|adds|added|brings|brought|puts|keeps|kept|gives|gave"
+            r")\b"
+        )
+        for raw_cl in re.split(r"[.;!?]+|\b(?:while|whereas|and|but)\b", raw_line, flags=re.IGNORECASE):
+            cl = raw_cl.casefold()
+            m_sym = _sym_clause_pat.search(cl)
             if not m_sym:
                 continue
             if re.search(
@@ -986,6 +1007,7 @@ def _context_names_partial_options(
                 cl,
             ):
                 continue
+            raw_tail = raw_cl[m_sym.end():].strip()
             tail = cl[m_sym.end():].strip()
             if re.search(
                 r"\b(?:is|are|was|were|stays?|remains?)\s+(?:not\b|no\b|nothing\b|an?\s+afterthought\b|left\s+out|omitted|ignored|skipped|excluded|absent|unmentioned)|"
@@ -996,32 +1018,34 @@ def _context_names_partial_options(
                 continue
             if re.search(r"\bno\b|\bnothing\b", tail):
                 continue
-            check_span = cl if m_sym.group(0) == "respectively" else tail
-            hatch_stop = _STOP_WORDS | {
-                "is", "are", "was", "were", "be", "been", "being", "am",
-                "has", "have", "had", "do", "does", "did",
-                "will", "would", "can", "could", "may", "might", "shall", "should",
-                "the", "a", "an", "of", "in", "on", "at", "by", "for", "with", "to", "as",
-            }
-            non_stop_tail = [x for x in re.findall(r"[a-z0-9]+", check_span) if x not in hatch_stop]
-            has_fact_verb = bool(
+            use_full_clause = m_sym.group(0) == "respectively"
+            raw_check_span = raw_cl if use_full_clause else raw_tail
+            check_span = cl if use_full_clause else tail
+            if re.search(r"\b(?:could|would|should|might|can|may|will|must)\b", check_span):
+                verb_matches: list[re.Match[str]] = []
+            else:
+                verb_matches = list(_fact_verb_pat.finditer(check_span))
+            verb_words = {m.group(0) for m in verb_matches}
+            content_tokens = [
+                x for x in re.findall(r"[a-z0-9]+", check_span) if x not in hatch_stop and x not in verb_words
+            ]
+            has_number_word = any(
+                w in _NUMBER_WORD_TO_DIGIT and w not in ("one", "single")
+                for w in re.findall(r"[a-z]+", check_span)
+            )
+            has_dated_month = bool(
                 re.search(
-                    r"\b(?:holds?|held|won|wins|earned?|earns|leads?|trailing|counts?|posted|scores?|scored|"
-                    r"needs?|requires?|closes|closed|ends|ended|opens|opened|starts|started|dates?|takes?|took|"
-                    r"gets?|sets?|makes?|runs?|plays?|faces?|covers?|tracks?|ranks?|averaged?|peaked?|topped|"
-                    r"depends?|hinges?|relies?|focuses?|targets?|marks?|adds?|brings?|puts?|keeps?|gives?)\b",
-                    check_span,
-                )
-            )
-            has_digit_or_date = bool(
-                re.search(r"\d", check_span)
-                or re.search(
                     r"\b(?:january|february|march|april|may|june|july|august|september|october|november|december|"
-                    r"jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\b",
+                    r"jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\.?\s+\d{1,4}\b",
                     check_span,
                 )
+                or re.search(
+                    r"\b(?:in|before|until|after|through|since|during|on|by)\s+"
+                    r"(?:January|February|March|April|May|June|July|August|September|October|November|December)\b",
+                    raw_check_span,
+                )
             )
-            if has_digit_or_date or (len(non_stop_tail) >= 2 and has_fact_verb):
+            if re.search(r"\d", check_span) or has_number_word or has_dated_month or (bool(verb_matches) and len(content_tokens) >= 1):
                 return False
 
     return 0 < matched_options < len(options)
