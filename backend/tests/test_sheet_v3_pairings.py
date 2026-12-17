@@ -256,11 +256,11 @@ def test_field_by_field_differences_and_r22_r23_gates():
     # genuinely hidden differing closing windows still refuse.
     for clear_ctx in (
         PairingContext(
-            claim_a="Tovi passes before 2025",
-            claim_b="Senn passes before 2026",
+            claim_a="Tovi passes before 2023",
+            claim_b="Senn passes before 2024",
             evidence="Compare the two multi-year cutoffs directly.",
-            deadline_a="2025-01-01",
-            deadline_b="2026-01-01",
+            deadline_a="2023-01-01",
+            deadline_b="2024-01-01",
         ),
         PairingContext(
             claim_a="Tovi ships in Jun 2024",
@@ -291,18 +291,18 @@ def test_field_by_field_differences_and_r22_r23_gates():
             deadline_b="2024-09-01T18:00:00+00:00",
         ),
         PairingContext(
-            claim_a="Norr opening weekend of 2025",
-            claim_b="Kestrel closing weekend of 2025",
+            claim_a="Norr opening weekend of 2024",
+            claim_b="Kestrel closing weekend of 2024",
             evidence="Opening weekend vs closing weekend window.",
-            deadline_a="2025-05-05",
-            deadline_b="2025-09-02",
+            deadline_a="2024-05-05",
+            deadline_b="2024-09-02",
         ),
         PairingContext(
-            claim_a="Norr receives a nomination at 2025 Harbor Awards",
-            claim_b="Kestrel wins at 2025 Harbor Awards",
+            claim_a="Norr receives a nomination at 2024 Harbor Awards",
+            claim_b="Kestrel wins at 2024 Harbor Awards",
             evidence="Nominations close earlier than award night.",
-            deadline_a="2025-01-15",
-            deadline_b="2025-03-02",
+            deadline_a="2024-01-15",
+            deadline_b="2024-03-02",
         ),
     ):
         assert pairing_field_differences(clear_ctx) == [], clear_ctx
@@ -320,13 +320,13 @@ def test_field_by_field_differences_and_r22_r23_gates():
     from datetime import datetime, timezone
     from tests.test_guess_daily_writer_14482 import _detail_for
 
-    now_r01 = datetime(2025, 6, 1, 12, 0, tzinfo=timezone.utc)
+    now_r01 = datetime(2023, 6, 1, 12, 0, tzinfo=timezone.utc)
     det_eoy = _detail_for(
         992001,
         [("Yes", 0.42), ("No", 0.58)],
-        stamp="2025-06-01T11:00:00+00:00",
-        name="Northbay Tunnel opens before 2026",
-        resolution_date="2025-12-31T23:59:00+00:00",
+        stamp="2023-06-01T11:00:00+00:00",
+        name="Northbay Tunnel opens before 2024",
+        resolution_date="2023-12-31T23:59:00+00:00",
     )
     assert validate_written_card(
         {
@@ -334,15 +334,15 @@ def test_field_by_field_differences_and_r22_r23_gates():
             "topic": "Odd stuff",
             "emoji": "🚇",
             "extras": ["🛤️", "⏳"],
-            "prompt": "Northbay Tunnel opens before 2026",
-            "short": "Northbay Tunnel opens in 2025",
-            "context": "End-of-year municipal schedule runs through December 31.",
+            "prompt": "Northbay Tunnel opens before 2024",
+            "short": "Northbay Tunnel opens in 2023",
+            "context": "End-of-year municipal schedule runs through December 31, 2023.",
             "source": {"market_id": 992001, "outcome_name": "Yes"},
         },
         expected_step="easy",
         market_details={992001: det_eoy},
         reference_time=now_r01,
-        day_seed="2025-06-02",
+        day_seed="2023-06-02",
         played_fps=set(),
     )
 
