@@ -98,6 +98,7 @@ struct DailyGameView12619: View {
     @State private var showPrePlayBoardSheet = false
     @State private var showInPlayGraphsCall218 = false
     @State private var heldGroupSlotKey: String? = nil
+    @State private var heldGroupHeadlineSlotKey: String? = nil
     @State private var heldSoloContextSlotKey: String? = nil
     @State private var heldKeptNoteSlotKey: String? = nil
     @State private var deferredLateCrownOfferSlotKey: String? = nil
@@ -1813,9 +1814,10 @@ struct DailyGameView12619: View {
         let hasKnownMultiPlayerToday = activeGroupBoardCode.map {
             groupStore.hasKnownMultiPlayerGroup(groupCode: $0, dayPT: activeGroupDayKey)
         } ?? false
-        let hasStoredSenderForActiveGroup = activeGroupBoardCode.flatMap {
+        let storedSenderNickname = activeGroupBoardCode.flatMap {
             boardReportController.visibleSenderNickname(groupStore.senderNickname(forGroupCode: $0))
-        } != nil
+        }
+        let hasStoredSenderForActiveGroup = storedSenderNickname != nil
         let boardAlreadyLoaded = {
             if case .loaded = groupBoardVM.state { return true }
             return false
@@ -1827,15 +1829,33 @@ struct DailyGameView12619: View {
         let summaryHoldSlotKey = "\(pack.id)|\(activeGroupBoardCode ?? "")"
         let keepTopHoldSlot = isInMultiPlayerGroup
             && heldGroupSlotKey == summaryHoldSlotKey
+        let reservedGroupHeadlineSample: String? = {
+            guard activeGroupBoardCode != nil, (!isInMultiPlayerGroup || heldGroupHeadlineSlotKey == summaryHoldSlotKey) else {
+                return nil
+            }
+            if let storedSenderNickname {
+                return "\(storedSenderNickname) beat you, 100 to 100."
+            }
+            return "Pure Luck won your group."
+        }()
 
         return VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(resolvedFinishedHeadline(isTodaysDaily: vm.isShowingTodaysDaily))
-                    .font(.title2.weight(.bold))
-                    .foregroundStyle(DS.textPrimary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(minHeight: dynamicTypeSize.isAccessibilitySize ? nil : 56, alignment: .topLeading)
-                    .accessibilityIdentifier("dailyGame12619.finishedHeadline")
+                ZStack(alignment: .topLeading) {
+                    if let reservedGroupHeadlineSample {
+                        Text(reservedGroupHeadlineSample)
+                            .font(.title2.weight(.bold))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .hidden()
+                            .accessibilityHidden(true)
+                    }
+                    Text(resolvedFinishedHeadline(isTodaysDaily: vm.isShowingTodaysDaily))
+                        .font(.title2.weight(.bold))
+                        .foregroundStyle(DS.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(minHeight: dynamicTypeSize.isAccessibilitySize ? nil : 56, alignment: .topLeading)
+                .accessibilityIdentifier("dailyGame12619.finishedHeadline")
 
                 let totalsSummaryRow = HStack(alignment: .center, spacing: 10) {
                     let finishedLuckPose = PureLuckPose716A.finalResultPose(
@@ -1899,6 +1919,9 @@ struct DailyGameView12619: View {
                 .onAppear {
                     if activeGroupBoardCode != nil && !startsAsKnownMultiPlayerGroup {
                         heldGroupSlotKey = summaryHoldSlotKey
+                    }
+                    if activeGroupBoardCode != nil && !isInMultiPlayerGroup {
+                        heldGroupHeadlineSlotKey = summaryHoldSlotKey
                     }
                     if isPostingFinishedScore || isPublicBoardLoading || (activeGroupBoardCode != nil && isGroupBoardLoading) {
                         heldSoloContextSlotKey = summaryDayHoldSlotKey
