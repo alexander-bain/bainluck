@@ -1056,6 +1056,42 @@ export default function EventPage({ params }: EventPageProps) {
   const quoteHistoryRangeRef = useRef(fullHistoryRequested);
   quoteHistoryRangeRef.current = fullHistoryRequested;
 
+  const hasInvalidHistoryItem = (arr: unknown): boolean =>
+    Array.isArray(arr) && arr.some((item) => !item || typeof item !== "object");
+  const hasInvalidHistorySeriesMap = (seriesMap: unknown): boolean =>
+    !!seriesMap &&
+    typeof seriesMap === "object" &&
+    !Array.isArray(seriesMap) &&
+    Object.values(seriesMap).some((points) => points !== null && hasInvalidHistoryItem(points));
+  const isMalformedHistoryPayload = (raw: unknown): boolean => {
+    if (raw === null) return true;
+    if (raw === undefined) return false;
+    if (typeof raw !== "object" || Array.isArray(raw)) return true;
+    const candidate = raw as {
+      history?: unknown;
+      score_history?: unknown;
+      espn_history?: unknown;
+      win_prob_history?: unknown;
+      aggregate_line?: unknown;
+      bookmaker_history?: unknown;
+    };
+    return (
+      (!Array.isArray(candidate.history) &&
+        !Array.isArray(candidate.score_history) &&
+        !Array.isArray(candidate.espn_history) &&
+        !Array.isArray(candidate.win_prob_history) &&
+        !Array.isArray(candidate.aggregate_line) &&
+        (!candidate.bookmaker_history || typeof candidate.bookmaker_history !== "object")) ||
+      hasInvalidHistoryItem(candidate.history) ||
+      hasInvalidHistoryItem(candidate.score_history) ||
+      hasInvalidHistoryItem(candidate.espn_history) ||
+      hasInvalidHistoryItem(candidate.win_prob_history) ||
+      hasInvalidHistoryItem(candidate.aggregate_line) ||
+      hasInvalidHistorySeriesMap(candidate.win_prob_history) ||
+      hasInvalidHistorySeriesMap(candidate.bookmaker_history)
+    );
+  };
+
   const {
     data: servedHistory,
     error: historyError,
@@ -1067,13 +1103,18 @@ export default function EventPage({ params }: EventPageProps) {
     // the document parks at parse time are one expression. Two builders that must stay equal is the
     // exact shape of the LAT-P171/P172 duplicate-fetch defect. #6948 puts the range on the same
     // footing — the boot parks `&range=since_start` from this same constant.
-    () =>
-      fetchEventHistory(
+    async () => {
+      const raw = await fetchEventHistory(
         eventId,
         EVENT_BOOT_HISTORY_HOURS,
         historyRangeParam(fullHistoryRequested),
         takeFreshRead(freshNextHistoryReadRef)
-      ),
+      );
+      if (isMalformedHistoryPayload(raw)) {
+        throw { status: 502, message: "History returned an unreadable response." };
+      }
+      return raw;
+    },
     {
       refreshInterval: isLive ? LIVE_REFRESH_INTERVAL : SCHEDULED_REFRESH_INTERVAL,
       // The key changes when the latch flips, and without this the chart would blank to its
@@ -1317,6 +1358,9 @@ export default function EventPage({ params }: EventPageProps) {
      `latestBlendPoint` fallback keep reading the merged array; only the chart's
      "is there a blend to draw" question is re-pointed. */
   const backendBlendServed = (servedHistory?.aggregate_line?.length ?? 0) > 0;
+  const historyMalformed =
+    (!historyLoading && !historyError && historyData === null) ||
+    (!!historyData && isMalformedHistoryPayload(historyData));
 
   /* ── #3612: A GAME THAT HAS BEGUN DOES NOT PROMISE THAT TRACKING WILL BEGIN ──
      No source has ever written a price for this event — no odds history, no
@@ -1354,28 +1398,6 @@ export default function EventPage({ params }: EventPageProps) {
      "tracking will begin" over a chart that would have drawn — and suppressing
      on the same test would have turned a wrong sentence into a missing chart,
      which is worse. The predicate below asks the question the chart asks. */
-  const hasInvalidHistoryItem = (arr: unknown): boolean =>
-    Array.isArray(arr) && arr.some((item) => !item || typeof item !== "object");
-  const hasInvalidHistorySeriesMap = (seriesMap: unknown): boolean =>
-    !!seriesMap &&
-    typeof seriesMap === "object" &&
-    !Array.isArray(seriesMap) &&
-    Object.values(seriesMap).some((points) => points !== null && hasInvalidHistoryItem(points));
-  const historyMalformed =
-    (!historyLoading && !historyError && historyData === null) ||
-    (!!historyData &&
-      (typeof historyData !== "object" ||
-        (!Array.isArray(historyData.history) &&
-          !Array.isArray(historyData.espn_history) &&
-          !Array.isArray(historyData.win_prob_history) &&
-          !Array.isArray(historyData.aggregate_line) &&
-          (!historyData.bookmaker_history || typeof historyData.bookmaker_history !== "object")) ||
-        hasInvalidHistoryItem(historyData.history) ||
-        hasInvalidHistoryItem(historyData.espn_history) ||
-        hasInvalidHistoryItem(historyData.win_prob_history) ||
-        hasInvalidHistoryItem(historyData.aggregate_line) ||
-        hasInvalidHistorySeriesMap(historyData.win_prob_history) ||
-        hasInvalidHistorySeriesMap(historyData.bookmaker_history)));
   const historyHoldsASeries =
     !historyMalformed &&
     !!historyData &&
@@ -1406,6 +1428,12 @@ export default function EventPage({ params }: EventPageProps) {
      a card with nothing to draw — the same five-series question as above — and
      keeps its Retry there; a curve we hold stays drawn through the failure. */
   const showHistoryError = (!!historyError || historyMalformed) && !historyHoldsASeries;
+  const historyFailureDescriptor = historyError
+    ? describeLoadFailure(
+        historyError as { status?: number; message?: string } | null | undefined,
+        "history",
+      )
+    : null;
   const eventHasBegun = hasStarted || !isPregameStatus(event?.status);
   const suppressWinProbabilityCard = hasNoPriceHistoryAtAll && eventHasBegun;
 
@@ -2954,7 +2982,7 @@ export default function EventPage({ params }: EventPageProps) {
   // here would open the card over nothing on a game with no played score.
   const hasScoreDiffData = (effectivelyLive || isFinished || hasStarted) && !heroScoreIsStoppageFiller && !!historyData && (
     (sportsbookProjectionDrawable(event?.sport || undefined) && (historyData.history ?? []).some(
-      (p) => p.projected_home_score != null && p.projected_away_score != null
+      (p) => !!p && typeof p === "object" && p.projected_home_score != null && p.projected_away_score != null
     )) ||
     drawsActualScore
   );
@@ -3464,23 +3492,29 @@ export default function EventPage({ params }: EventPageProps) {
             </div>
           ) : showHistoryError ? (
             <div
-              role="alert"
+              role={historyFailureDescriptor?.tone === "info" ? "status" : "alert"}
               data-testid="event-history-error"
               className="h-48 flex flex-col items-center justify-center text-sm text-text-secondary gap-2 text-center px-4"
             >
-              <span className="font-medium text-text-primary">Unable to load history</span>
+              <span className="font-medium text-text-primary">
+                {historyFailureDescriptor?.tone === "info"
+                  ? historyFailureDescriptor.title
+                  : "Unable to load history"}
+              </span>
               <span className="text-xs text-text-muted max-w-sm">
-                {historyError
-                  ? describeLoadFailure(historyError as { status?: number; message?: string } | null | undefined, "history").message
+                {historyFailureDescriptor
+                  ? historyFailureDescriptor.message
                   : "History data was unreadable. Try again in a moment."}
               </span>
-              <button
-                type="button"
-                onClick={() => void refreshHistory()}
-                className="min-h-[44px] px-3 text-xs font-medium text-accent-brand hover:underline mt-1"
-              >
-                Retry
-              </button>
+              {(historyMalformed || historyFailureDescriptor?.retryable !== false) && (
+                <button
+                  type="button"
+                  onClick={() => void refreshHistory()}
+                  className="min-h-[44px] px-3 text-xs font-medium text-accent-brand hover:underline mt-1"
+                >
+                  Retry
+                </button>
+              )}
             </div>
           ) : (
             /* #3612: THE PAGE NO LONGER KEEPS ITS OWN COPY OF THE EMPTY STATE.
