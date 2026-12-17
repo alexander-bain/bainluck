@@ -1032,14 +1032,14 @@ def test_call405_venue_first_then_affirmative_rule_text_and_42_unseen_contradict
     claim_shape_faults = daily_writer_sheet_v3_faults(
         {
             "kind": "side",
-            "prompt": "Karo hits target in May 2025",
+            "prompt": "Karo releases 5 films hitting target in May 2025",
             "context": affirmative_rules,
             "source": {"market_id": 11, "outcome_name": "Yes"},
             "payout_shape": "binary",
             "count_basis": "total",
             "date_basis": "publication",
         },
-        market_details={11: {"name": "Karo target", "description": "Standard target check.", "market_type": "claim"}},
+        market_details={11: {"name": "Karo films target", "description": "Standard target check.", "market_type": "claim"}},
     )
     assert claim_shape_faults == [
         "R10:payout_shape_unconfirmed",
@@ -1049,7 +1049,7 @@ def test_call405_venue_first_then_affirmative_rule_text_and_42_unseen_contradict
 
     # 2. Writer's own `context`/`sub` cannot satisfy (d) when venue `description`/`market_rules` is neutral.
     assert rodeo_writer_sheet_v3_faults(
-        "Karo hits target in May 2025",
+        "Karo releases 5 films hitting target in May 2025",
         affirmative_rules,
         market_rules="Pending venue schedule check.",
         payout_shape="binary",
@@ -1060,6 +1060,78 @@ def test_call405_venue_first_then_affirmative_rule_text_and_42_unseen_contradict
         "R19:count_basis_unconfirmed",
         "R20:date_basis_unconfirmed",
     ]
+
+    # 2b. Four ordinary card kinds (game winner, election, temperature threshold, award) pass with
+    # plain rule text + neutral fields OR `not_applicable` where no count/dated-content/threshold exists,
+    # and both Yes/No settlement phrasings confirm R10.
+    ordinary_cards = [
+        ("game", "Atlanta beats Miami in tonight's basketball game", "Plain factual note.", "Resolves strictly Yes or No upon settlement if Atlanta wins."),
+        ("election", "Jordan Park wins the 2024 Senate election", "Plain factual note.", "If Jordan Park is certified the election winner, the market resolves to Jordan Park."),
+        ("temp", "Miami high temperature exceeds 85 degrees on July 4, 2024", "July 3, 2024 high reached 83 degrees.", "Resolves strictly Yes or No upon settlement if the high exceeds 85F."),
+        ("temp_alt", "Miami high temperature exceeds 85 degrees on July 4, 2024", "July 3, 2024 high reached 83 degrees.", "Resolves Yes if the recorded high exceeds 85F; No otherwise."),
+        ("award", "Studio North wins Best Picture at the 2024 Oscars", "Plain factual note.", "Resolves Yes if Studio North wins Best Picture; No otherwise."),
+    ]
+    for kind_tag, ord_prompt, ord_sub, ord_rules in ordinary_cards:
+        assert rodeo_writer_sheet_v3_faults(
+            ord_prompt,
+            ord_sub,
+            market_rules=ord_rules,
+            payout_shape="binary",
+            count_basis="total",
+            date_basis="publication",
+        ) == [], (kind_tag, ord_prompt)
+        assert rodeo_writer_sheet_v3_faults(
+            ord_prompt,
+            ord_sub,
+            market_rules=ord_rules,
+            payout_shape="binary" if kind_tag.startswith("temp") else "not_applicable",
+            count_basis="not_applicable",
+            date_basis="not_applicable",
+        ) == [], (kind_tag, "not_applicable")
+
+    # `not_applicable` is refused whenever the claim actually carries that quantity.
+    assert sheet_v3_refusal_faults(
+        "High temperature exceeds 85 degrees on July 4, 2024",
+        "Resolves strictly Yes or No upon settlement if it exceeds 85F.",
+        payout_shape="not_applicable",
+        refusal_ids=("R10",),
+    ) == ["R10:payout_shape_missing"]
+    assert sheet_v3_refusal_faults(
+        "Entries top 400 in May 2025",
+        "Counts every entry across all gates.",
+        count_basis="not_applicable",
+        refusal_ids=("R19",),
+    ) == ["R19:count_basis_missing"]
+    assert sheet_v3_refusal_faults(
+        "Venn releases six episodes in May 2025",
+        "Timed by public release date.",
+        date_basis="not_applicable",
+        refusal_ids=("R20",),
+    ) == ["R20:date_basis_missing"]
+
+    # Unseen R20 contradictions refused on R20 alone (even with no R10/R19 applicability).
+    for r20_claim, r20_bad_rules in (
+        (
+            "Venn releases an album in May 2025",
+            "Tracks the date of creation rather than public release date.",
+        ),
+        (
+            "Venn releases a documentary in May 2025",
+            "Resolves strictly Yes or No upon settlement by studio wrap regardless of release date.",
+        ),
+        (
+            "Venn uploads a new video in May 2025",
+            "Resolves on the official public release date.",
+        ),
+    ):
+        r20_only = sheet_v3_refusal_faults(
+            r20_claim,
+            r20_bad_rules,
+            payout_shape="binary",
+            count_basis="not_applicable",
+            date_basis="publication" if "release" in r20_claim else "upload",
+        )
+        assert any(f.startswith("R20:") for f in r20_only), (r20_claim, r20_bad_rules, r20_only)
 
     # 3. 42 unseen contradiction cases (14 R10 + 14 R19 + 14 R20) where writer claims favorable
     # values ("binary" / "total" / "publication") against unseen rule paraphrases -> ALL 42/42 REFUSE.
@@ -1160,11 +1232,12 @@ def test_call405_venue_first_then_affirmative_rule_text_and_42_unseen_contradict
     )
     assert (r10_refused, r19_refused, r20_refused) == (14, 14, 14)
 
-    # 4. 30 neutral/silent texts with favorable writer claims refuse under (d) as *_unconfirmed.
+    # 4. 30 neutral/silent texts with favorable writer claims refuse under (d) as *_unconfirmed
+    # when the claim carries an amount/threshold (R10), count (R19), and dated content (R20).
     for rid, prefix in (("R10", "R10:payout_shape_unconfirmed"), ("R19", "R19:count_basis_unconfirmed"), ("R20", "R20:date_basis_unconfirmed")):
         for i in range(10):
             faults = sheet_v3_refusal_faults(
-                f"Neutral event {i} finishes in May 2025",
+                f"Karo releases {i + 5} films hitting target in May 2025",
                 f"Official schedule bulletin number {i} for May 2025.",
                 payout_shape="binary",
                 count_basis="total",

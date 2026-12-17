@@ -1103,8 +1103,10 @@ _NON_BINARY_MARKET_TYPES: dict[str, str] = {
 }
 
 _AFFIRMATIVE_BINARY_PAYOUT_RE = re.compile(
-    r"\b(?:resolves?|settles?|settled|pays?)\s+(?:to\s+|as\s+|at\s+)?[\"']?(?:yes|no)[\"']?\b|"
-    r"\b(?:resolves?|settles?)\s+(?:yes|no)\s+(?:if|when|unless|for|on)\b|"
+    r"\b(?:resolves?|settles?|settled|pays?)(?:\s+(?:strictly|only|simply|solely|exclusively|either|to|as|at|in))*\s+"
+    r"[\"']?(?:yes|no)[\"']?(?:\s*(?:/|or)\s*[\"']?(?:yes|no)[\"']?)?\b|"
+    r"\b(?:resolves?|settles?|settled|pays?)\b[^.?!]{0,50}\b[\"']?yes[\"']?\s*(?:/|or)\s*[\"']?no[\"']?\b|"
+    r"\byes\s*(?:/|or)\s*no\s+(?:settlement|resolution|payout|contract|basis|manner)\b|"
     r"\botherwise[^.?!]{0,40}\b(?:resolves?|settles?)\s+(?:to\s+|as\s+|at\s+)?[\"']?(?:yes|no)[\"']?\b|"
     r"\ball[\s-]+or[\s-]+nothing\b|"
     r"\bfixed\s+(?:yes[\s/]+no|binary)\s+(?:payout|settlement|contract)\b|"
@@ -1115,6 +1117,30 @@ _AFFIRMATIVE_BINARY_PAYOUT_RE = re.compile(
     r"\b(?:one\s+qualifying\s+(?:report|event|reading|result)\s+decides\s+it|issued\s+or\s+absent)\b",
     re.I,
 )
+_STANDALONE_CALENDAR_YEAR_RE = re.compile(
+    r"\b(?:19|20)\d{2}(?:\s*[-\u2013]\s*(?:\d{2}|\d{4}))?\b"
+)
+_R10_THRESHOLD_CLAIM_RE = re.compile(
+    r"\d|[%$\u00b0]|"
+    r"\b(?:above|below|over|under|at\s+least|at\s+most|more\s+than|fewer\s+than|less\s+than|"
+    r"exceeds?|exceeding|surpass\w*|reach(?:es|ing)?|hit(?:s|ting)?|top(?:s|ping)?|"
+    r"two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|dozen|"
+    r"between|threshold|cutoff|target|payout|pays?|settlement\s+amount|price|salary|gross|revenue|"
+    r"sales|box\s+office|margin|score|points?|goals?|yards?|temperature|degrees?|inches?|"
+    r"celsius|fahrenheit|percent(?:age)?|dollars?|cents?|million|billion|thousand)\b",
+    re.I,
+)
+_NOT_APPLICABLE_BASIS_TOKENS: frozenset[str] = frozenset({"not_applicable"})
+
+
+def _is_not_applicable_basis(raw: Optional[str]) -> bool:
+    return raw is not None and raw in _NOT_APPLICABLE_BASIS_TOKENS
+
+
+def _r10_requires_confirmation(ctx: SheetV3Context) -> bool:
+    """Confirm R10 binary payout wording only for amount or threshold payouts."""
+    stripped = _STANDALONE_CALENDAR_YEAR_RE.sub("", ctx.claim or "")
+    return bool(_R10_THRESHOLD_CLAIM_RE.search(stripped))
 
 
 def _venue_rule_text(ctx: SheetV3Context) -> str:
@@ -1200,7 +1226,8 @@ def _check_r10_binary(ctx: SheetV3Context) -> list[str]:
             return ["R10:binary_sliding_result"]
         return []
 
-    # Otherwise (d): check writer's claim, contradictions, and require affirmative venue text.
+    # Otherwise (d): check contradictions unconditionally, then require confirmation
+    # only when the claim is an amount or threshold payout.
     ev = f"{ctx.evidence} {ctx.market_rules}".strip()
     text_shape = _infer_payout_shape(ev)
     if text_shape == "joint":
@@ -1208,7 +1235,12 @@ def _check_r10_binary(ctx: SheetV3Context) -> list[str]:
     if text_shape != "binary":
         return ["R10:binary_sliding_result"]
 
+    requires_confirm = _r10_requires_confirmation(ctx)
     raw_writer = _first_attr_field(ctx, ("payout_shape",))
+    if raw_writer is not None and _is_not_applicable_basis(raw_writer):
+        if requires_confirm:
+            return ["R10:payout_shape_missing"]
+        return []
     if ctx.require_structured_basis and raw_writer is None:
         return ["R10:payout_shape_missing"]
     if raw_writer is not None:
@@ -1217,6 +1249,9 @@ def _check_r10_binary(ctx: SheetV3Context) -> list[str]:
             return ["R10:binary_unsupported_joint"]
         if writer_shape != "binary":
             return ["R10:binary_sliding_result"]
+
+    if not requires_confirm:
+        return []
 
     rule_text = _venue_rule_text(ctx)
     if (ctx.require_structured_basis or raw_writer is not None) and (
@@ -1414,12 +1449,49 @@ def _affirmatively_supports_count_basis(rule_text: str, expected_basis: str) -> 
     )
 
 
+_R19_COUNT_QUANTIFIER_RE = re.compile(
+    r"\b(?:how\s+many|number\s+of|count\s+of|tally\s+of|distinct|unique|individual|deduplicated|"
+    r"headcount|turnout|attendance|ridership|entries|visits|attendees|voters|passengers|"
+    r"subscribers|admissions|entrants|applicants|customers|accounts|devices|households|shipments|"
+    r"per\s+(?:person|visitor|guest|user|account|device|household|entrant|attendee)|"
+    r"total\s+(?:number\s+of|count|visits|entries|votes|seats|attendees|users|subscribers|"
+    r"passengers|customers|films|episodes|posts|songs|books|items|stores|locations|wins|goals|"
+    r"points|yards|runs|hits|people|voters|entrants|tickets|orders|transactions|downloads|streams|views))\b|"
+    r"\b(?:at\s+least|at\s+most|more\s+than|fewer\s+than|less\s+than|over|under|multiple|several|"
+    r"top|tops|reach(?:es)?|exceeds?|\d+|one|two|three|four|five|six|seven|eight|nine|ten|"
+    r"eleven|twelve|dozen|hundred|thousand|million|billion)\s+"
+    r"(?:[a-z]+\s+){0,2}"
+    r"(?!days?\b|weeks?\b|months?\b|years?\b|hours?\b|minutes?\b|seconds?\b|"
+    r"degrees?\b|dollars?\b|cents?\b|euros?\b|pounds?\b|percent\b|percentages?\b|"
+    r"celsius\b|fahrenheit\b|places?\b|seeds?\b)[a-z]{3,}s\b",
+    re.I,
+)
+
+
+def _r19_requires_confirmation(ctx: SheetV3Context, *, claim_basis_explicit: bool) -> bool:
+    """Confirm R19 count basis only for counts of people or things."""
+    if claim_basis_explicit:
+        return True
+    stripped = _STANDALONE_CALENDAR_YEAR_RE.sub("", ctx.claim or "")
+    if re.search(r"\b(?:distinct|unique|individual|different)\b", stripped, re.I):
+        return True
+    return bool(_R19_COUNT_QUANTIFIER_RE.search(stripped))
+
+
 def _check_r19_unit_scope(ctx: SheetV3Context) -> list[str]:
     text_claim = _infer_claim_count_basis(ctx.claim)
     raw_meta_claim = _first_meta_field(ctx, ("claim_count_basis",))
-    meta_claim = _CLAIM_COUNT_BASIS_MAP.get(raw_meta_claim, "unknown") if raw_meta_claim is not None else None
+    meta_claim = (
+        None
+        if raw_meta_claim is None or _is_not_applicable_basis(raw_meta_claim)
+        else _CLAIM_COUNT_BASIS_MAP.get(raw_meta_claim, "unknown")
+    )
     raw_writer_claim = _first_attr_field(ctx, ("claim_count_basis",))
-    writer_claim = _CLAIM_COUNT_BASIS_MAP.get(raw_writer_claim, "unknown") if raw_writer_claim is not None else None
+    writer_claim = (
+        None
+        if raw_writer_claim is None or _is_not_applicable_basis(raw_writer_claim)
+        else _CLAIM_COUNT_BASIS_MAP.get(raw_writer_claim, "unknown")
+    )
 
     # Source (c) first for claim/rule count basis.
     raw_meta_rule = _first_meta_field(ctx, ("count_basis", "unit_scope", "count_scope"))
@@ -1442,7 +1514,8 @@ def _check_r19_unit_scope(ctx: SheetV3Context) -> list[str]:
             return ["R19:unit_scope_wrong_unit"]
         return []
 
-    # Otherwise (d): check contradictions, writer claim, and require affirmative venue text.
+    # Otherwise (d): check contradictions unconditionally, then require confirmation
+    # only when the claim is a count of people or things.
     ev = f"{ctx.evidence} {ctx.market_rules}".strip()
     text_rule = _infer_rule_count_basis(ev)
     if text_rule == "incomplete":
@@ -1452,7 +1525,15 @@ def _check_r19_unit_scope(ctx: SheetV3Context) -> list[str]:
     if text_rule == "all_occurrences" and claim_basis == "unique":
         return ["R19:unit_scope_wrong_unit"]
 
+    requires_confirm = _r19_requires_confirmation(
+        ctx,
+        claim_basis_explicit=(meta_claim is not None or writer_claim is not None),
+    )
     raw_writer = _first_attr_field(ctx, ("count_basis",))
+    if raw_writer is not None and _is_not_applicable_basis(raw_writer):
+        if requires_confirm:
+            return ["R19:count_basis_missing"]
+        return []
     if ctx.require_structured_basis and raw_writer is None:
         return ["R19:count_basis_missing"]
     if raw_writer is not None:
@@ -1467,6 +1548,9 @@ def _check_r19_unit_scope(ctx: SheetV3Context) -> list[str]:
             return ["R19:unit_scope_wrong_unit"]
         if text_rule != "total" and writer_rule != text_rule:
             return ["R19:unit_scope_wrong_unit"]
+
+    if not requires_confirm:
+        return []
 
     rule_text = _venue_rule_text(ctx)
     if (ctx.require_structured_basis or raw_writer is not None) and not _affirmatively_supports_count_basis(
@@ -1529,30 +1613,78 @@ def _infer_claim_date_basis(claim: str) -> str:
     return "publication"
 
 
+_DATE_NEGATION_RE = re.compile(
+    r"\b(?:not|rather\s+than|instead\s+of|regardless\s+of|irrespective\s+of|"
+    r"apart\s+from|excluding|ignoring|without|unlike)\b[^.;,!?\n]+",
+    re.I,
+)
+_R20_DATED_CONTENT_RE = re.compile(
+    r"\b(?:views|streams|downloads|subscribers?|uploads?|uploaded|uploading|posts?|postings?|posted|"
+    r"releases?|released|releasing|publishes?|published|publishing|publications?|premieres?|premiered|"
+    r"aired|airing|airdate|broadcasts?|broadcasted|broadcasting|drops?|dropped|"
+    r"filmed|filming|recorded|recording|shot|taped|taping|written|drafted|created|submitted|"
+    r"manuscripts?|essays?|articles?|podcasts?|videos?|clips?|episodes?|albums?|songs?|tracks?|"
+    r"singles?|novels?|issues?)\b|"
+    r"\b(?:\d[\d,.]*\s*[kmb]?\s+|million\s+|thousand\s+)plays\b",
+    re.I,
+)
+
+
+def _strip_negated_date_clauses(text: str) -> str:
+    return _DATE_NEGATION_RE.sub("", text or "")
+
+
+def _r20_requires_confirmation(ctx: SheetV3Context, *, claim_basis_explicit: bool) -> bool:
+    """Confirm R20 date basis only for dated content (views, plays, releases)."""
+    if claim_basis_explicit:
+        return True
+    claim = ctx.claim or ""
+    if _infer_claim_date_basis(claim) != "publication":
+        return True
+    return bool(_R20_DATED_CONTENT_RE.search(claim))
+
+
 def _infer_ev_date_basis(ev: str) -> str:
+    cleaned = _strip_negated_date_clauses(ev)
     if re.search(
-        r"\b(?:uses?|counts?|graded?|measured?|based|dated?|timed?|taken|drawn|pulled|derived|logged|settled?|set|assigned|indexed|sorted|grouped)\s+"
-        r"(?:by|to|on|from|at|using|according\s+to)\s+(?:when\b[^.?!]{0,35})?"
-        r"(?:the\s+)?(?:filmed|recorded|shot|taped|produced|edited|filming|recording|shooting|production|wrap)\b|"
-        r"\b(?:filming|recording|shooting|production)\s+(?:day|date|schedule|timestamp)s?\b",
-        ev,
+        r"\b(?:uses?|counts?|graded?|measured?|based|dated?|timed?|taken|drawn|pulled|derived|logged|settled?|set|"
+        r"assigned|indexed|sorted|grouped|determined|governed|stamped|tracked|anchored|mapped|tied|linked)\s+"
+        r"(?:by|to|on|from|at|using|via|upon|according\s+to)\s+(?:when\b[^.?!]{0,45})?"
+        r"(?:the\s+)?(?:filmed|recorded|shot|taped|produced|edited|captured|filming|recording|shooting|taping|"
+        r"production|wrap|principal\s+photography|studio\s+(?:session|tracking|recording|taping))\b|"
+        r"\bdate\s+of\s+(?:the\s+)?(?:filming|recording|shooting|taping|production|capture|wrap|principal\s+photography)\b|"
+        r"\b(?:when|date)\s+(?:it|the\s+\w+|each\s+\w+)\s+(?:was|were|is|are)\s+"
+        r"(?:filmed|recorded|shot|taped|produced|edited|captured)\b|"
+        r"\b(?:filming|recording|shooting|taping|production|capture|studio\s+tracking|wrap|principal\s+photography)\s+"
+        r"(?:day|date|month|quarter|week|year|schedule|timestamp|time|morning|window)s?\b",
+        cleaned,
         re.I,
     ):
         return "production"
     if re.search(
-        r"\b(?:dated?|timed?|counted?|measured?|graded?|based|taken|pulled|derived|logged|settled?|set|assigned|indexed|sorted|grouped)\s+"
-        r"(?:by|to|on|from|at|using|according\s+to)\s+(?:when\b[^.?!]{0,45})?"
-        r"(?:the\s+)?(?:uploaded|upload)\b|\bupload\s+(?:day|date|time|timestamp)s?\b",
-        ev,
+        r"\b(?:uses?|counts?|dated?|timed?|measured?|graded?|based|taken|pulled|derived|logged|settled?|set|"
+        r"assigned|indexed|sorted|grouped|determined|governed|stamped|tracked|anchored|mapped|tied|linked)\s+"
+        r"(?:by|to|on|from|at|using|via|upon|according\s+to)\s+(?:when\b[^.?!]{0,45})?"
+        r"(?:the\s+)?(?:uploaded|upload(?:ing)?)\b|"
+        r"\bdate\s+of\s+(?:the\s+)?upload(?:ing)?\b|"
+        r"\b(?:when|date)\s+(?:it|the\s+\w+|each\s+\w+)\s+(?:was|were|is|are)\s+uploaded\b|"
+        r"\bupload(?:ing)?\s+(?:day|date|month|quarter|week|year|schedule|time|timestamp|window)s?\b",
+        cleaned,
         re.I,
     ):
         return "upload"
     if re.search(
-        r"\b(?:dated?|timed?|counted?|measured?|graded?|based|taken|pulled|derived|logged|settled?|set|assigned|indexed|sorted|grouped)\s+"
-        r"(?:by|to|on|from|at|using|according\s+to)\s+(?:when\b[^.?!]{0,45})?"
-        r"(?:the\s+)?(?:created|written|submitted|drafted|creation|submission|drafting)\b|"
-        r"\b(?:creation|submission)\s+(?:day|date|time|timestamp)s?\b",
-        ev,
+        r"\b(?:uses?|counts?|dated?|timed?|measured?|graded?|based|taken|pulled|derived|logged|settled?|set|"
+        r"assigned|indexed|sorted|grouped|determined|governed|stamped|tracked|anchored|mapped|tied|linked)\s+"
+        r"(?:by|to|on|from|at|using|via|upon|according\s+to)\s+(?:when\b[^.?!]{0,45})?"
+        r"(?:the\s+)?(?:created|written|submitted|drafted|authored|composed|completed|creation|writing|submission|"
+        r"drafting|authorship|manuscript|editorial\s+proof)\b|"
+        r"\bdate\s+of\s+(?:the\s+)?(?:creation|writing|drafting|submission|completion|composition|authorship|filing)\b|"
+        r"\b(?:when|date)\s+(?:it|the\s+\w+|each\s+\w+)\s+(?:was|were|is|are)\s+"
+        r"(?:created|written|submitted|drafted|authored|composed)\b|"
+        r"\b(?:creation|writing|drafting|submission|manuscript|pre-?print|galley|editorial\s+proof|copyright)\s+"
+        r"(?:day|date|month|quarter|week|year|schedule|time|timestamp|window)s?\b",
+        cleaned,
         re.I,
     ):
         return "creation"
@@ -1560,6 +1692,7 @@ def _infer_ev_date_basis(ev: str) -> str:
 
 
 def _has_explicit_pub_date_word(ev: str) -> bool:
+    cleaned = _strip_negated_date_clauses(ev)
     return bool(
         re.search(
             r"\b(?:publication|public\s+release|release|air(?:ed|ing)?|broadcast|newsstand|performance|finish|opening)\s+"
@@ -1569,7 +1702,7 @@ def _has_explicit_pub_date_word(ev: str) -> bool:
             r"\b(?:dated?|graded?|counted?|measured?|settled?|tracked?)\s+(?:by|on|from|using)\s+"
             r"(?:the\s+)?(?:official\s+|public\s+)?(?:publication|release|air(?:ing)?|broadcast|post(?:ing)?|performance|finish)\s+"
             r"(?:date|day|time|window)\b",
-            ev,
+            cleaned,
             re.I,
         )
     )
@@ -1606,9 +1739,17 @@ def _check_r20_publication(ctx: SheetV3Context) -> list[str]:
 
     text_claim = _infer_claim_date_basis(ctx.claim)
     raw_meta_claim = _first_meta_field(ctx, ("claim_date_basis",))
-    meta_claim = _DATE_BASIS_MAP.get(raw_meta_claim, "other") if raw_meta_claim is not None else None
+    meta_claim = (
+        None
+        if raw_meta_claim is None or _is_not_applicable_basis(raw_meta_claim)
+        else _DATE_BASIS_MAP.get(raw_meta_claim, "other")
+    )
     raw_writer_claim = _first_attr_field(ctx, ("claim_date_basis",))
-    writer_claim = _DATE_BASIS_MAP.get(raw_writer_claim, "other") if raw_writer_claim is not None else None
+    writer_claim = (
+        None
+        if raw_writer_claim is None or _is_not_applicable_basis(raw_writer_claim)
+        else _DATE_BASIS_MAP.get(raw_writer_claim, "other")
+    )
     if "other" in (meta_claim, writer_claim):
         return ["R20:publication_wrong_clock"]
     claim_basis = (
@@ -1625,12 +1766,23 @@ def _check_r20_publication(ctx: SheetV3Context) -> list[str]:
             return ["R20:publication_wrong_clock"]
         return []
 
-    # Otherwise (d): check contradictions, writer claim, and require affirmative venue text.
+    # Otherwise (d): check contradictions unconditionally, then require confirmation
+    # only for dated content (views, plays, releases).
     text_ev = _infer_ev_date_basis(ev)
     if text_ev != "publication" and text_ev != claim_basis:
         return ["R20:publication_wrong_clock"]
+    if text_ev == "publication" and claim_basis != "publication" and _has_explicit_pub_date_word(ev):
+        return ["R20:publication_wrong_clock"]
 
+    requires_confirm = _r20_requires_confirmation(
+        ctx,
+        claim_basis_explicit=(meta_claim is not None or writer_claim is not None),
+    )
     raw_writer = _first_attr_field(ctx, ("date_basis",))
+    if raw_writer is not None and _is_not_applicable_basis(raw_writer):
+        if requires_confirm:
+            return ["R20:date_basis_missing"]
+        return []
     if ctx.require_structured_basis and raw_writer is None:
         return ["R20:date_basis_missing"]
     if raw_writer is not None:
@@ -1639,6 +1791,9 @@ def _check_r20_publication(ctx: SheetV3Context) -> list[str]:
             return ["R20:publication_wrong_clock"]
         if text_ev != "publication" and writer_ev != text_ev:
             return ["R20:publication_wrong_clock"]
+
+    if not requires_confirm:
+        return []
 
     rule_text = _venue_rule_text(ctx)
     if (ctx.require_structured_basis or raw_writer is not None) and not _affirmatively_supports_date_basis(
