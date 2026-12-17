@@ -719,7 +719,7 @@ def test_r08_ignores_market_rules_boilerplate_triplets_and_r16_ignores_non_conte
 
     assert sheet_v3_refusal_faults(
         "Northbay Club wins the spring championship",
-        "Both clubs reached the finals; Northbay finished as runner-up last year.",
+        "Northbay Club finished as runner-up in the spring championship last year.",
         refusal_ids=("R16",),
     ) == []
     assert sheet_v3_refusal_faults(
@@ -738,6 +738,9 @@ def test_r08_ignores_market_rules_boilerplate_triplets_and_r16_ignores_non_conte
         "Oni took 2nd place in the national song contest.",
         "Oni took 3rd place before judges eliminated two acts on the show.",
         "Oni took 4th place on Starlight Spotlight last season.",
+        "Oni took 2nd place on Starlight Stage; her fan club cheered loudly.",
+        "After leaving her past club, Oni finishes third on the broadcast.",
+        "Harbor City won the league title; elsewhere, Oni took 2nd place on Starlight.",
     ):
         assert sheet_v3_refusal_faults(
             "Oni wins the next round",

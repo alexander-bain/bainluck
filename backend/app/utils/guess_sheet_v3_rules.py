@@ -1094,15 +1094,21 @@ def _check_r15_body(ctx: SheetV3Context) -> list[str]:
 
 
 _SPORTS_PLACING_CONTEXT_RE = re.compile(
-    r"\b(?:league|cup|division|tournament|championship|match(?:es)?|team|club|standings|"
+    r"\b(?:league|cup|division|tournament|championship|match(?:es)?|standings|"
     r"finals?|playoffs?|postseason|regular\s+season|pennant|seeded|seedings?|"
     r"world\s+series|super\s+bowl|stanley\s+cup|premier\s+league|champions\s+league|"
     r"la\s+liga|serie\s+a|bundesliga|ligue\s+1|nfl|nba|nhl|mlb|mls|wnba|ncaa|fifa|uefa|pga|atp|wta|f1|formula\s+1)\b",
     re.I,
 )
 _CAPITALIZED_SPORTS_OPEN_RE = re.compile(r"\b[A-Z][A-Za-z'’.-]+\s+Open\b")
-
-
+_PLACING_SIDE_CLUB_OR_TEAM_RE = re.compile(
+    r"(?<!fan\s)(?<!book\s)(?<!glee\s)(?<!drama\s)(?<!comedy\s)(?<!night\s)(?<!old\s)(?<!former\s)(?<!past\s)"
+    r"\b(?:(?:[A-Z][A-Za-z'’.-]+\s+)?(?:club|team))\b"
+    r"(?:\s+(?:also|later|had))?\s+"
+    r"(?:was|were|finished|finish(?:es)?|took|takes?|placed|places?|came\s+in)\b"
+    r"|\b(?:runner[-\s]?up|(?:2nd|3rd|4th|5th)\s+place)\s+(?:club|team)\b",
+    re.I,
+)
 _EXPLICIT_CONTESTANT_SHOW_RE = re.compile(
     r"\b(?:reality\s+show|talent\s+show|baking\s+show|bake[-\s]?off|cooking\s+show|"
     r"singing\s+(?:show|contest)|song\s+contest|masterchef|contestant|pageant)\b",
@@ -1110,17 +1116,30 @@ _EXPLICIT_CONTESTANT_SHOW_RE = re.compile(
 )
 
 
+def _placing_clause_window(text: str, start: int, end: int) -> str:
+    """Return the sentence/clause slice within ~6 words around `[start:end]`."""
+    clause_start = max((text.rfind(sep, 0, start) for sep in ",.;:?!\n"), default=-1) + 1
+    clause_end_candidates = [pos for sep in ",.;:?!\n" if (pos := text.find(sep, end)) != -1]
+    clause_end = min(clause_end_candidates) if clause_end_candidates else len(text)
+    before = text[clause_start:start]
+    after = text[end:clause_end]
+    before_words = re.findall(r"\S+\s*", before)[-6:]
+    after_words = re.findall(r"\s*\S+", after)[:6]
+    return "".join(before_words) + text[start:end] + "".join(after_words)
+
+
 def _check_r16_placing(ctx: SheetV3Context) -> list[str]:
     if _CONTESTANT_PLACING_RE.search(ctx.claim) and not _NON_CONTESTANT_HONOUR_RE.search(ctx.claim):
         return ["R16:contestant_placing"]
     combined = f"{ctx.claim} {ctx.evidence}"
-    if (
-        _CONTESTANT_PLACING_RE.search(ctx.evidence)
-        and not _NON_CONTESTANT_HONOUR_RE.search(combined)
-    ):
+    if _NON_CONTESTANT_HONOUR_RE.search(combined):
+        return []
+    for m in _CONTESTANT_PLACING_RE.finditer(ctx.evidence):
+        local_clause = _placing_clause_window(ctx.evidence, m.start(), m.end())
         has_sport_context = bool(
-            _SPORTS_PLACING_CONTEXT_RE.search(combined)
-            or _CAPITALIZED_SPORTS_OPEN_RE.search(combined)
+            _SPORTS_PLACING_CONTEXT_RE.search(local_clause)
+            or _CAPITALIZED_SPORTS_OPEN_RE.search(local_clause)
+            or _PLACING_SIDE_CLUB_OR_TEAM_RE.search(local_clause)
         )
         if not has_sport_context or _EXPLICIT_CONTESTANT_SHOW_RE.search(combined):
             return ["R16:contestant_placing"]
