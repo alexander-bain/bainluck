@@ -125,12 +125,17 @@ async def _daily_fun_cap_drop_reason(
     """Return Call 399 Daily cap drop reason by reading the Daily writer's own pool."""
     if not fun_ids or int(market_id) not in fun_ids:
         return None
-    from app.utils.guess_daily_writer import load_candidate_markets_for_writer
+    from app.utils.guess_daily_writer import (
+        collect_all_played_fingerprints,
+        load_candidate_markets_for_writer,
+    )
 
+    played_fps = await collect_all_played_fingerprints(db, target_day)
     cands, _details = await load_candidate_markets_for_writer(
         db,
         reference_time=now_utc,
         target_day=target_day,
+        played_fps=played_fps,
         per_kind_limit=daily_per_kind_limit,
     )
     kept_fun = {int(c["id"]): str(c.get("t") or "") for c in cands if int(c["id"]) in fun_ids}
@@ -368,6 +373,7 @@ async def diagnose_market_why_not_card(
                 daily_steps["topic"] = {"status": "passed", "topic": d_topic}
 
                 fun_ids = await load_fun_flagged_market_ids(db)
+                past_played = await _past_daily_market_ids(db, before_day_pt=cur_day_pt)
                 place, cut = await _daily_volume_rank(db, market, per_kind_cut=daily_per_kind_limit)
                 fun_cap_reason = (
                     await _daily_fun_cap_drop_reason(
@@ -379,7 +385,7 @@ async def diagnose_market_why_not_card(
                         target_day=target_day,
                         daily_per_kind_limit=daily_per_kind_limit,
                     )
-                    if int(market_id) in fun_ids
+                    if int(market_id) in fun_ids and int(market_id) not in past_played
                     else None
                 )
                 if fun_cap_reason is not None:
@@ -408,7 +414,6 @@ async def diagnose_market_why_not_card(
                 if daily_steps["volume_rank"]["status"] == "passed":
                     daily_steps["parked_or_refused"] = {"status": "not_applicable"}
 
-                    past_played = await _past_daily_market_ids(db, before_day_pt=cur_day_pt)
                     if int(market_id) in past_played:
                         daily_steps["already_a_card"] = {"status": "dropped", "reason": "played_in_past_daily"}
                     else:

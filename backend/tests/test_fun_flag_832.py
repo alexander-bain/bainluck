@@ -573,7 +573,14 @@ async def test_call399_why_not_card_matches_writer_pool_on_kind_interleave_and_s
     from datetime import date, timedelta
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
-    from app.models.models import Base, FuturesMarket, FuturesOutcome, GuessRodeoCard, RankingGrade
+    from app.models.models import (
+        Base,
+        FuturesMarket,
+        FuturesOutcome,
+        GuessDailyEdition,
+        GuessRodeoCard,
+        RankingGrade,
+    )
     from app.utils import guess_daily, guess_daily_writer, guess_why_not_card
 
     now = datetime(2024, 6, 10, 12, 0, tzinfo=timezone.utc)
@@ -585,6 +592,7 @@ async def test_call399_why_not_card_matches_writer_pool_on_kind_interleave_and_s
         tables=[
             FuturesMarket.__table__,
             FuturesOutcome.__table__,
+            GuessDailyEdition.__table__,
             GuessRodeoCard.__table__,
             RankingGrade.__table__,
         ],
@@ -596,11 +604,15 @@ async def test_call399_why_not_card_matches_writer_pool_on_kind_interleave_and_s
         #   Because kinds interleave alphabetically (basketball < golf), the writer keeps 602 and drops 601.
         # Case 2: Two flagged basketball markets where higher-volume 701 has a stale (>48h) price,
         #   so writer drops 701 for stale price and keeps 702.
+        # Case 3: Two flagged basketball markets where higher-volume 801 was played in a past Daily,
+        #   so writer skips 801 via played_fps and keeps 802.
         rows = [
             (601, "KX-GOLF-601", "Golfer wins the tournament", "golf", 50000.0, now),
             (602, "KX-BASK-602", "Basketball team wins the finals", "basketball", 1000.0, now),
             (701, "KX-BASK-701", "Stale basketball team wins series", "basketball", 90000.0, stale_dt),
             (702, "KX-BASK-702", "Fresh basketball team wins series", "basketball", 500.0, now),
+            (801, "KX-BASK-801", "Played basketball team wins series", "basketball", 60000.0, now),
+            (802, "KX-BASK-802", "Unplayed basketball team wins series", "basketball", 400.0, now),
         ]
         for mid, ext, name, cat, vol, price_dt in rows:
             s.add(
@@ -639,6 +651,22 @@ async def test_call399_why_not_card_matches_writer_pool_on_kind_interleave_and_s
                     graded_at=now,
                 )
             )
+        s.add(
+            GuessDailyEdition(
+                day_pt=date(2024, 6, 9),
+                edition_code="ED0609",
+                frozen_at=now - timedelta(days=1),
+                pack_json={
+                    "cards": [
+                        {
+                            "id": "card_801",
+                            "source": {"market_id": 801, "outcome_name": "Yes"},
+                        }
+                    ]
+                },
+                source_snapshot=[],
+            )
+        )
         s.commit()
 
         class _AsyncSessionShim:
@@ -647,6 +675,9 @@ async def test_call399_why_not_card_matches_writer_pool_on_kind_interleave_and_s
 
             async def execute(self, stmt):
                 return s.execute(stmt)
+
+            async def scalars(self, stmt):
+                return s.scalars(stmt)
 
         async def _fake_details(db, mids, **_kw):
             return {
@@ -659,19 +690,15 @@ async def test_call399_why_not_card_matches_writer_pool_on_kind_interleave_and_s
                 for mid in mids
             }
 
-        async def _no_past(*_a, **_kw):
-            return set()
-
         monkeypatch.setattr(guess_daily, "load_site_market_details", _fake_details)
         monkeypatch.setattr(
             guess_daily_writer,
             "filter_candidate_pool_for_day",
             lambda cands, **_kw: list(cands),
         )
-        monkeypatch.setattr(guess_why_not_card, "_past_daily_market_ids", _no_past)
 
         # Case 1: 601 & 602 only
-        s.query(FuturesMarket).filter(FuturesMarket.id.in_([701, 702])).update({"status": "closed"})
+        s.query(FuturesMarket).filter(FuturesMarket.id.in_([701, 702, 801, 802])).update({"status": "closed"})
         s.commit()
         cands1, _ = await guess_daily_writer.load_candidate_markets_for_writer(
             _AsyncSessionShim(), reference_time=now, target_day=date(2024, 6, 11)
@@ -701,3 +728,25 @@ async def test_call399_why_not_card_matches_writer_pool_on_kind_interleave_and_s
         assert r701["daily"]["steps"]["band_and_horizon"]["reason"] == "no_fresh_bounded_outcomes"
         assert r702["daily"]["steps"]["volume_rank"]["status"] == "passed"
         assert r702["daily"]["steps"]["already_a_card"]["status"] == "passed"
+
+        # Case 3: 801 (played in past Daily) & 802 (unplayed) only
+        s.query(FuturesMarket).filter(FuturesMarket.id.in_([701, 702])).update({"status": "closed"})
+        s.query(FuturesMarket).filter(FuturesMarket.id.in_([801, 802])).update({"status": "open"})
+        s.commit()
+        played_fps = await guess_daily_writer.collect_all_played_fingerprints(
+            _AsyncSessionShim(), date(2024, 6, 11)
+        )
+        cands3, _ = await guess_daily_writer.load_candidate_markets_for_writer(
+            _AsyncSessionShim(),
+            reference_time=now,
+            target_day=date(2024, 6, 11),
+            played_fps=played_fps,
+        )
+        kept3 = {int(c["id"]) for c in cands3}
+        assert kept3 == {802}
+        r801 = await guess_why_not_card.diagnose_market_why_not_card(_AsyncSessionShim(), 801, now_utc=now)
+        r802 = await guess_why_not_card.diagnose_market_why_not_card(_AsyncSessionShim(), 802, now_utc=now)
+        assert r801["daily"]["steps"]["already_a_card"]["status"] == "dropped"
+        assert r801["daily"]["steps"]["already_a_card"]["reason"] == "played_in_past_daily"
+        assert r802["daily"]["steps"]["volume_rank"]["status"] == "passed"
+        assert r802["daily"]["steps"]["already_a_card"]["status"] == "passed"
