@@ -43,6 +43,7 @@ permissions:
   pull-requests: read
   actions: read
   deployments: read
+  packages: read
 
 jobs:
   change-scope:
@@ -762,7 +763,10 @@ jobs:
 
     services:
       postgres:
-        image: mirror.gcr.io/library/postgres:15
+        image: ghcr.io/alexander-bain/bainluck/postgres:15
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -781,7 +785,10 @@ jobs:
       # fail-open behaviour is exactly what it was. Only the #7351 step names
       # this port.
       redis:
-        image: mirror.gcr.io/library/redis:7
+        image: ghcr.io/alexander-bain/bainluck/redis:7
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         ports:
           - 56379:6379
         options: >-
@@ -5240,7 +5247,10 @@ jobs:
         working-directory: backend
     services:
       postgres:
-        image: mirror.gcr.io/library/postgres:15
+        image: ghcr.io/alexander-bain/bainluck/postgres:15
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -5253,7 +5263,10 @@ jobs:
           --health-timeout 5s
           --health-retries 10
       redis:
-        image: mirror.gcr.io/library/redis:7
+        image: ghcr.io/alexander-bain/bainluck/redis:7
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         ports:
           - 56379:6379
         options: >-
