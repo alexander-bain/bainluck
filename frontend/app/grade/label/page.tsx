@@ -20,7 +20,7 @@ import { EarningsStrip, useCardEarnings, validEarning, type EarningsView } from 
 import LabelProgress, { FlagUpdates, LocalLabelProgress } from "@/components/admin/LabelProgress";
 import { useVisibleLabelTime } from "@/lib/ranking/useVisibleLabelTime";
 import { useLocalInbox, type LocalInbox } from "@/lib/ranking/localSearchLabel";
-import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
+import { adminFetch, adminFetchJSON, isAdminAuthError } from "@/lib/adminFetch";
 import { setDiscoverLearningGate } from "@/lib/discoverInteractions";
 import { handleGradeDeckReadError, saveWithOneRetry } from "@/lib/ranking/gradeSession";
 import {
@@ -248,7 +248,17 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           secret,
           labelRequestInit(isAccountLabeler ? null : graderName),
         );
-        if (!res || !Array.isArray(res.batches)) {
+        if (
+          !res ||
+          !Array.isArray(res.batches) ||
+          res.batches.some(
+            (b) =>
+              !b ||
+              typeof b !== "object" ||
+              typeof b.batch_id !== "string" ||
+              typeof b.total_items !== "number",
+          )
+        ) {
           throw new Error("Unexpected inbox payload");
         }
         const available = res.batches.filter((b) =>
@@ -282,10 +292,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         setBatchesError(false);
       } catch (e: unknown) {
         setBatchesError(true);
-        handleGradeDeckReadError(e, "Could not load labeling batches", {
-          clearSecret,
-          setError,
-        });
+        if (isAdminAuthError(e)) {
+          clearSecret({ rejected: true });
+        } else {
+          setError("Could not load labeling sets right now.");
+        }
       } finally {
         setLoading(false);
         setInitialBatchesLoaded(true);
