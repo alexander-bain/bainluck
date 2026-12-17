@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select, tuple_
+from sqlalchemy import func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.models import FuturesMarket
+from app.models.models import FuturesMarket, RankingGrade
 from app.utils.daily_label_set import is_placeholder_card_text
 from app.utils.outside_test_set import KEEP_FIX_DROP_CHOICES, KEEP_FIX_DROP_INSTRUCTIONS
 from app.utils.unified_labeling import (
@@ -19,12 +20,14 @@ from app.utils.unified_labeling import (
     _compare_card,
     _reader_card_side,
     _triage_card,
+    encode_label_grade,
 )
 
 FUN_SINGLES = "label-fun-or-not-v1"
 FUN_PAIRS = "label-fun-pairs-v1"
 FUN_ROUND_TWO = "label-fun-or-not-v2"
-FUN_BATCHES = (FUN_SINGLES, FUN_PAIRS, FUN_ROUND_TWO)
+FUN_SECOND_LOOK = "label-fun-or-not-second-look-v1"
+FUN_BATCHES = (FUN_SINGLES, FUN_PAIRS, FUN_ROUND_TWO, FUN_SECOND_LOOK)
 MANIFEST = Path(__file__).resolve().parents[2] / "data/labeling/fun_markets_832.json"
 ROUND_TWO_MANIFEST = MANIFEST.with_name("fun_markets_round_2.json")
 Market = tuple[str, str]
@@ -69,6 +72,7 @@ def _spec(batch_id: str, items: list[dict[str, Any]]) -> dict[str, Any]:
         FUN_PAIRS: "Fun pairings",
         FUN_SINGLES: "Fun or not",
         FUN_ROUND_TWO: "Fun or not · round 2",
+        FUN_SECOND_LOOK: "Fun or not · second look",
     }[batch_id]
     return {
         "batch_id": batch_id,
@@ -98,7 +102,58 @@ def _spec(batch_id: str, items: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-async def load_fun_specs(db: AsyncSession) -> dict[str, dict[str, Any]]:
+async def _round_one_keeps(db: AsyncSession, grader: str) -> set[str]:
+    """Filter after choosing the owner's latest answer. Never fold Great into Keep."""
+    ranked = (
+        select(
+            RankingGrade.item_key,
+            RankingGrade.grade,
+            func.row_number()
+            .over(
+                partition_by=RankingGrade.item_key,
+                order_by=(RankingGrade.graded_at.desc(), RankingGrade.id.desc()),
+            )
+            .label("recency"),
+        )
+        .where(
+            RankingGrade.grader == grader,
+            RankingGrade.expert.is_(True),
+            RankingGrade.surface == SURFACE_LABEL_TRIAGE,
+            RankingGrade.slate_id == FUN_SINGLES,
+        )
+        .subquery()
+    )
+    result = await db.execute(
+        select(ranked.c.item_key).where(
+            ranked.c.recency == 1,
+            ranked.c.grade == encode_label_grade(SURFACE_LABEL_TRIAGE, "keep"),
+        )
+    )
+    return set(result.scalars())
+
+
+def second_look_receipt(
+    spec: dict[str, Any], latest: Iterable[dict[str, Any]]
+) -> str | None:
+    """Only show totals in the owner's inbox once every offered card is answered."""
+    keys = {item["item_key"] for item in spec["real_items"]}
+    answers = {
+        row["item_key"]: row["grade"]
+        for row in latest
+        if row["expert"] and row["item_key"] in keys
+    }
+    if not keys or answers.keys() != keys:
+        return None
+    counts = Counter(answers.values())
+    return (
+        f"{counts['keep']} stayed Keep · {counts['great']} moved to Great · "
+        f"{counts['dull']} moved to Dull"
+    )
+
+
+async def load_fun_specs(
+    db: AsyncSession, *, owner_grader: str | None = None
+) -> dict[str, dict[str, Any]]:
     """One indexed lookup for all sets. Omit missing titles, never half a pair."""
     singles, pairs = fun_manifest()
     round_two = {
@@ -119,7 +174,9 @@ async def load_fun_specs(db: AsyncSession) -> dict[str, dict[str, Any]]:
         if not is_placeholder_card_text(name)
     }
 
-    def single_items(markets: Iterable[Market]) -> list[dict[str, Any]]:
+    def single_items(
+        markets: Iterable[Market], *, reminder: str | None = None
+    ) -> list[dict[str, Any]]:
         items = []
         for market in markets:
             if market not in titles:
@@ -133,6 +190,7 @@ async def load_fun_specs(db: AsyncSession) -> dict[str, dict[str, Any]]:
                 layout="bare",
                 preview_rows=[],
                 what_to_check=[],
+                footer_note=reminder,
             )
             item["prompt"] = "Would this be fun to play?"
             items.append(item)
@@ -162,8 +220,16 @@ async def load_fun_specs(db: AsyncSession) -> dict[str, dict[str, Any]]:
         )
         item["card"]["layout"] = "fun_pair"
         pair_items.append(item)
+    # Membership comes from round one only. A new answer must not move a card
+    # out of this set or shift the positions of the remaining cards.
+    kept = await _round_one_keeps(db, owner_grader) if owner_grader else set()
+    second_look = single_items(
+        (market for market in singles if fun_item_key(market) in kept),
+        reminder="You answered Keep in round 1.",
+    )
     return {
         FUN_SINGLES: _spec(FUN_SINGLES, single_items(singles)),
         FUN_PAIRS: _spec(FUN_PAIRS, pair_items),
         FUN_ROUND_TWO: _spec(FUN_ROUND_TWO, single_items(round_two)),
+        FUN_SECOND_LOOK: _spec(FUN_SECOND_LOOK, second_look),
     }

@@ -102,7 +102,13 @@ from app.utils.unified_labeling import (
     score_labeler_checks,
     summarize_batch_rows,
 )
-from app.utils.fun_label_batch import FUN_BATCHES, fun_reserved, load_fun_specs
+from app.utils.fun_label_batch import (
+    FUN_BATCHES,
+    FUN_SECOND_LOOK,
+    fun_reserved,
+    load_fun_specs,
+    second_look_receipt,
+)
 from app.utils.game_cards_label_batch import (
     BATCH_GAME_CARDS_TRIAGE,
     OWNER_GAME_CARDS_MAX_ITEMS,
@@ -4006,7 +4012,8 @@ async def _resolve_label_batch_spec(
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Return ``(spec, daily_spec_override_or_None)`` for static or daily batches."""
     if batch_id in FUN_BATCHES:
-        spec = (await load_fun_specs(db))[batch_id]
+        owner_grader = clean_grader if owner and batch_id == FUN_SECOND_LOOK else None
+        spec = (await load_fun_specs(db, owner_grader=owner_grader))[batch_id]
         return spec, spec
     if batch_id == BATCH_GAME_CARDS_TRIAGE:
         game_spec = await _load_cached_game_cards_triage_spec(
@@ -4368,7 +4375,15 @@ async def list_unified_label_batches(
     extra_specs: list[dict[str, Any]] = []
     access = account_access_level(request)
     if access == "owner":
-        fun = await load_fun_specs(db)
+        fun = await load_fun_specs(db, owner_grader=clean_grader)
+        second = fun[FUN_SECOND_LOOK]
+        if second["real_items"]:
+            receipt = second_look_receipt(
+                second,
+                latest_grades([r for r in all_triage_grade_rows if r.slate_id == FUN_SECOND_LOOK]),
+            )
+            if receipt:
+                second["used_for"] = receipt
         extra_specs.extend(spec for spec in fun.values() if spec["real_items"])
         rodeo_in_play_spec = await load_rodeo_in_play_spec(db)
         if rodeo_in_play_spec.get("real_items"):
