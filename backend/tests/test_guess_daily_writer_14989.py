@@ -374,12 +374,15 @@ def test_award_year_word_does_not_collide_rookie_vs_person_of_the_year_14989():
             name="Will Cooper Flagg win Rookie of the Year?",
             resolution_date=future_iso,
         ),
-        960002: _detail_for(
-            960002,
-            [("Yes", 0.41), ("No", 0.59)],
-            stamp=stamp,
-            name="Will Taylor Swift be named Time Person of the Year?",
-            resolution_date=future_iso,
+        960002: dict(
+            _detail_for(
+                960002,
+                [("Yes", 0.41), ("No", 0.59)],
+                stamp=stamp,
+                name="Will Taylor Swift be named Time Person of the Year?",
+                resolution_date=future_iso,
+            ),
+            description="The magazine announces its annual choice every December.",
         ),
         960003: _detail_for(
             960003,

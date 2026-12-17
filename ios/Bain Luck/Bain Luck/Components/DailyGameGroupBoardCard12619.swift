@@ -24,6 +24,7 @@ struct DailyGameGroupBoardCard12619: View {
     let pureLuckRow: DailyGameStepBoardRowModel15642?
     let selfFallbackSteps: ([Int?], [String])?
     let isSubmittingAutoScore: Bool
+    let isAutoScoreSubmitFailed: Bool
     let sentScoreReadFailedNote: String?
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -51,6 +52,7 @@ struct DailyGameGroupBoardCard12619: View {
         pureLuckRow: DailyGameStepBoardRowModel15642? = nil,
         selfFallbackSteps: ([Int?], [String])? = nil,
         isSubmittingAutoScore: Bool = false,
+        isAutoScoreSubmitFailed: Bool = false,
         sentScoreReadFailedNote: String? = nil
     ) {
         self.vm = vm
@@ -72,6 +74,7 @@ struct DailyGameGroupBoardCard12619: View {
         self.pureLuckRow = pureLuckRow
         self.selfFallbackSteps = selfFallbackSteps
         self.isSubmittingAutoScore = isSubmittingAutoScore
+        self.isAutoScoreSubmitFailed = isAutoScoreSubmitFailed
         self.sentScoreReadFailedNote = sentScoreReadFailedNote
     }
 
@@ -132,7 +135,7 @@ struct DailyGameGroupBoardCard12619: View {
             let trimmedName = currentPlayerNickname?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let addScoreInsideNameSlot = (onChangeName != nil) && trimmedName.isEmpty && (onAddScore != nil && addScoreTitle != nil)
             if let onChangeName {
-                let isWaitingOnName: Bool = isSubmittingAutoScore || {
+                let isWaitingOnName: Bool = isSubmittingAutoScore || isAutoScoreSubmitFailed || {
                     switch vm.state {
                     case .idle, .loading:
                         return true

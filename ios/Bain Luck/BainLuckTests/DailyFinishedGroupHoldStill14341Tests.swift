@@ -833,11 +833,22 @@ final class DailyFinishedGroupHoldStill14341Tests: XCTestCase {
     }
 
     func testFailedAutoScoreSubmitHoldsRatingButtonsAndCardsStill14341() async throws {
-        for size in [DynamicTypeSize.large, .accessibility3] {
-            let scenario = size == .accessibility3 ? "failed-auto-submit AX3" : "failed-auto-submit 390"
+        let cases: [(size: DynamicTypeSize, savedName: String?)] = [
+            (.large, nil),
+            (.accessibility3, nil),
+            (.large, "Maya"),
+            (.accessibility3, "Maya"),
+        ]
+        for testCase in cases {
+            let size = testCase.size
+            let nameLabel = testCase.savedName == nil ? "unnamed" : "saved-name"
+            let scenario = "failed-auto-submit \(nameLabel) \(size == .accessibility3 ? "AX3" : "390")"
             let edition = try makeEdition()
             let defaults = makeDefaults()
             let store = DailyGameGroupStore12619(defaults: defaults)
+            if let savedName = testCase.savedName {
+                store.saveBoardName(savedName)
+            }
             let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
 
             let submitGate = Gate()

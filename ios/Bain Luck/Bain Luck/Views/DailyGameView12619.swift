@@ -2042,6 +2042,7 @@ struct DailyGameView12619: View {
                     pureLuckRow: DailyGameStepBoardRowModel15642.pureLuck(from: pack),
                     selfFallbackSteps: selfStepBreakdown(pack: pack),
                     isSubmittingAutoScore: isPostingFinishedScore,
+                    isAutoScoreSubmitFailed: boardPostError != nil,
                     sentScoreReadFailedNote: (hasSentFinishedScoreToBoard && isActiveBoardReadFailed)
                         ? DailyGameCopy12619.boardSentReadFailedNote(
                             isTodaysDaily: vm.isShowingTodaysDaily,
@@ -2983,6 +2984,7 @@ struct DailyGameView12619: View {
 
     private func boardAddScoreTitle(for groupCode: String) -> String? {
         guard !isPostingFinishedScore,
+              boardPostError == nil,
               let dayPT = currentBoardDayPT,
               vm.restoredAccountGame?.metaJson?.groupCode != groupCode,
               !groupStore.hasSubmitted(groupCode: groupCode, dayPT: dayPT) else {
