@@ -33,7 +33,7 @@ import SearchErrorFallback, {
 } from "@/components/SearchErrorFallback";
 import SearchDegradedState from "@/components/SearchDegradedState";
 import SearchTypeChoices from "@/components/SearchTypeChoices";
-import { classifySearchTypeChoices, type SearchResultKind } from "@/lib/searchTypeChoices";
+import { classifySearchTypeChoices, hasSearchTeamPage, type SearchResultKind } from "@/lib/searchTypeChoices";
 import { searchAnswerState } from "@/lib/searchAnswerState";
 import LeagueChips from "@/components/LeagueChips";
 import { END_OF_FEED_CATEGORIES } from "@/components/discover/EndOfFeedCard";
@@ -550,7 +550,8 @@ function SearchContent() {
     );
   }
 
-  const hasTeams = results?.teams && results.teams.length > 0;
+  const linkedTeams = (results?.teams ?? []).filter((team) => hasSearchTeamPage(team));
+  const hasTeams = linkedTeams.length > 0;
   const hasFutures = results?.futures && results.futures.length > 0;
   const hasEvents = results?.results && results.results.length > 0;
   const collections = (results?.collections ?? []).flatMap((card) => {
@@ -674,8 +675,8 @@ function SearchContent() {
   }
 
   const futuresDisplayCount = families.length + flatFutures.length;
-  const teamQuery = results.teams.some((team) => team.query_names_team === true);
-  const totalCount = (results.teams?.length ?? 0)
+  const teamQuery = linkedTeams.some((team) => team.query_names_team === true);
+  const totalCount = linkedTeams.length
     + (results.pagination?.total_results ?? 0)
     + futuresDisplayCount
     + eventConcepts.length
@@ -683,7 +684,7 @@ function SearchContent() {
 
   const rawTypeChoices = classifySearchTypeChoices({
     query,
-    teams: results.teams ?? [],
+    teams: linkedTeams,
     events: liveEvents,
     eventsTotalCount: results.pagination?.total_results,
     futures: liveFutures,
@@ -715,9 +716,9 @@ function SearchContent() {
 
   const teamsSectionNode = showTeamsSection && (
     <section className="mb-8" aria-label="Teams" data-testid="search-section-team">
-      <SectionHeader title="Teams" count={results.teams.length} />
+      <SectionHeader title="Teams" count={linkedTeams.length} />
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-        {results.teams.map((team) => (
+        {linkedTeams.map((team) => (
           <SearchTeamCard key={team.id} team={team} sports={results.sports} />
         ))}
       </div>
@@ -886,7 +887,7 @@ function SearchContent() {
         </h1>
         <p className="text-text-secondary mt-1">
           {totalCount} result{totalCount !== 1 ? "s" : ""}
-          {hasTeams && ` · ${results.teams.length} team${results.teams.length !== 1 ? "s" : ""}`}
+          {hasTeams && ` · ${linkedTeams.length} team${linkedTeams.length !== 1 ? "s" : ""}`}
           {hasEvents && ` · ${results.pagination.total_results} game${results.pagination.total_results !== 1 ? "s" : ""}`}
           {hasFutures && futuresDisplayCount > 0 && ` · ${futuresDisplayCount} market${futuresDisplayCount !== 1 ? "s" : ""}`}
           {hasEventConcepts && ` · ${eventConcepts.length} event${eventConcepts.length !== 1 ? "s" : ""}`}
