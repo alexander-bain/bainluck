@@ -1056,6 +1056,42 @@ export default function EventPage({ params }: EventPageProps) {
   const quoteHistoryRangeRef = useRef(fullHistoryRequested);
   quoteHistoryRangeRef.current = fullHistoryRequested;
 
+  const hasInvalidHistoryItem = (arr: unknown): boolean =>
+    Array.isArray(arr) && arr.some((item) => !item || typeof item !== "object");
+  const hasInvalidHistorySeriesMap = (seriesMap: unknown): boolean =>
+    !!seriesMap &&
+    typeof seriesMap === "object" &&
+    !Array.isArray(seriesMap) &&
+    Object.values(seriesMap).some((points) => points !== null && hasInvalidHistoryItem(points));
+  const isMalformedHistoryPayload = (raw: unknown): boolean => {
+    if (raw === null) return true;
+    if (raw === undefined) return false;
+    if (typeof raw !== "object" || Array.isArray(raw)) return true;
+    const candidate = raw as {
+      history?: unknown;
+      score_history?: unknown;
+      espn_history?: unknown;
+      win_prob_history?: unknown;
+      aggregate_line?: unknown;
+      bookmaker_history?: unknown;
+    };
+    return (
+      (!Array.isArray(candidate.history) &&
+        !Array.isArray(candidate.score_history) &&
+        !Array.isArray(candidate.espn_history) &&
+        !Array.isArray(candidate.win_prob_history) &&
+        !Array.isArray(candidate.aggregate_line) &&
+        (!candidate.bookmaker_history || typeof candidate.bookmaker_history !== "object")) ||
+      hasInvalidHistoryItem(candidate.history) ||
+      hasInvalidHistoryItem(candidate.score_history) ||
+      hasInvalidHistoryItem(candidate.espn_history) ||
+      hasInvalidHistoryItem(candidate.win_prob_history) ||
+      hasInvalidHistoryItem(candidate.aggregate_line) ||
+      hasInvalidHistorySeriesMap(candidate.win_prob_history) ||
+      hasInvalidHistorySeriesMap(candidate.bookmaker_history)
+    );
+  };
+
   const {
     data: servedHistory,
     error: historyError,
@@ -1067,13 +1103,18 @@ export default function EventPage({ params }: EventPageProps) {
     // the document parks at parse time are one expression. Two builders that must stay equal is the
     // exact shape of the LAT-P171/P172 duplicate-fetch defect. #6948 puts the range on the same
     // footing — the boot parks `&range=since_start` from this same constant.
-    () =>
-      fetchEventHistory(
+    async () => {
+      const raw = await fetchEventHistory(
         eventId,
         EVENT_BOOT_HISTORY_HOURS,
         historyRangeParam(fullHistoryRequested),
         takeFreshRead(freshNextHistoryReadRef)
-      ),
+      );
+      if (isMalformedHistoryPayload(raw)) {
+        throw { status: 502, message: "History returned an unreadable response." };
+      }
+      return raw;
+    },
     {
       refreshInterval: isLive ? LIVE_REFRESH_INTERVAL : SCHEDULED_REFRESH_INTERVAL,
       // The key changes when the latch flips, and without this the chart would blank to its
@@ -1107,7 +1148,7 @@ export default function EventPage({ params }: EventPageProps) {
   // admits nothing new.
   const [sourceObservationVersion, setSourceObservationVersion] = useState(0);
   const admittedChartRef = useRef<AdmittedChartFrames | null>(null);
-  const rawHistoryData = useMemo(
+  const historyData = useMemo(
     () => {
       if (admittedChartRef.current?.eventId !== eventId) admittedChartRef.current = null;
       if (quoteEligible) admittedChartRef.current = admitCurrentSourceObservations(
@@ -1130,31 +1171,6 @@ export default function EventPage({ params }: EventPageProps) {
     },
     [servedHistory, event, quoteEligible, chartPoints, eventId, sourceObservationVersion],
   );
-  const hasInvalidHistoryItem = (arr: unknown): boolean =>
-    Array.isArray(arr) && arr.some((item) => !item || typeof item !== "object");
-  const hasInvalidHistorySeriesMap = (seriesMap: unknown): boolean =>
-    !!seriesMap &&
-    typeof seriesMap === "object" &&
-    !Array.isArray(seriesMap) &&
-    Object.values(seriesMap).some((points) => points !== null && hasInvalidHistoryItem(points));
-  const historyMalformed =
-    (!historyLoading && !historyError && rawHistoryData === null) ||
-    (!!rawHistoryData &&
-      (typeof rawHistoryData !== "object" ||
-        (!Array.isArray(rawHistoryData.history) &&
-          !Array.isArray(rawHistoryData.score_history) &&
-          !Array.isArray(rawHistoryData.espn_history) &&
-          !Array.isArray(rawHistoryData.win_prob_history) &&
-          !Array.isArray(rawHistoryData.aggregate_line) &&
-          (!rawHistoryData.bookmaker_history || typeof rawHistoryData.bookmaker_history !== "object")) ||
-        hasInvalidHistoryItem(rawHistoryData.history) ||
-        hasInvalidHistoryItem(rawHistoryData.score_history) ||
-        hasInvalidHistoryItem(rawHistoryData.espn_history) ||
-        hasInvalidHistoryItem(rawHistoryData.win_prob_history) ||
-        hasInvalidHistoryItem(rawHistoryData.aggregate_line) ||
-        hasInvalidHistorySeriesMap(rawHistoryData.win_prob_history) ||
-        hasInvalidHistorySeriesMap(rawHistoryData.bookmaker_history)));
-  const historyData = historyMalformed ? undefined : rawHistoryData;
 
   // UX-P051 (#1710) — which of ESPN's two clock fields the phase badge may
   // believe. `espn.period` is ESPN's status detail, and while ESPN still has the
@@ -1342,6 +1358,9 @@ export default function EventPage({ params }: EventPageProps) {
      `latestBlendPoint` fallback keep reading the merged array; only the chart's
      "is there a blend to draw" question is re-pointed. */
   const backendBlendServed = (servedHistory?.aggregate_line?.length ?? 0) > 0;
+  const historyMalformed =
+    (!historyLoading && !historyError && historyData === null) ||
+    (!!historyData && isMalformedHistoryPayload(historyData));
 
   /* ── #3612: A GAME THAT HAS BEGUN DOES NOT PROMISE THAT TRACKING WILL BEGIN ──
      No source has ever written a price for this event — no odds history, no
