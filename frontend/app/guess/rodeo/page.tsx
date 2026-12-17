@@ -561,6 +561,22 @@ function RodeoGame({
           </div>
         )}
 
+        {sourceState === "not_found" && (
+          <div
+            data-testid="rodeo-served-deck-not-found"
+            role="status"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border-2 border-surface-border bg-surface-card px-3 py-2 text-xs text-text-secondary"
+          >
+            <span>Live cards were not found. Showing starter cards instead.</span>
+            <Link
+              href="/guess"
+              className="inline-flex min-h-[44px] items-center font-bold text-accent-brand hover:underline"
+            >
+              Other ways to play
+            </Link>
+          </div>
+        )}
+
         {sourceState === "empty" && (
           <div
             data-testid="rodeo-served-deck-empty"

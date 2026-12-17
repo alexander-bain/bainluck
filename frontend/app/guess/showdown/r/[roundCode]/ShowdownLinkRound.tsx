@@ -107,6 +107,10 @@ function describeShowdownLinkError(status: number | null, detail: string | null)
   };
 }
 
+function isValidShowdownPercent(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100;
+}
+
 function hasValidCardList(cards: unknown, expectedCount: number, requireAnswer: boolean): boolean {
   if (!Array.isArray(cards) || cards.length !== expectedCount) return false;
   return cards.every((c) => {
@@ -114,7 +118,7 @@ function hasValidCardList(cards: unknown, expectedCount: number, requireAnswer: 
     const rec = c as Record<string, unknown>;
     if (typeof rec.id !== "string" || typeof rec.prompt !== "string") return false;
     if (requireAnswer) {
-      return typeof rec.answer === "number" && Number.isFinite(rec.answer);
+      return isValidShowdownPercent(rec.answer);
     }
     return true;
   });
@@ -124,26 +128,31 @@ function hasValidSubmittedRoundPayload(view: unknown, expectedCount: number): vi
   if (!view || typeof view !== "object") return false;
   const v = view as Record<string, unknown>;
   const viewerSeat = v.viewer_seat;
-  if (typeof viewerSeat !== "number" || !Number.isFinite(viewerSeat)) return false;
+  if (typeof viewerSeat !== "number" || !Number.isInteger(viewerSeat) || viewerSeat < 1) return false;
   if (!hasValidCardList(v.cards, expectedCount, true)) return false;
   if (
     !Array.isArray(v.luck_guesses) ||
     v.luck_guesses.length < expectedCount ||
-    !v.luck_guesses.slice(0, expectedCount).every((g) => typeof g === "number" && Number.isFinite(g))
+    !v.luck_guesses.slice(0, expectedCount).every(isValidShowdownPercent)
   ) {
     return false;
   }
   if (!Array.isArray(v.seats) || v.seats.length === 0) return false;
+  const seenSeats = new Set<number>();
   let hasViewerSeat = false;
   for (const s of v.seats) {
     if (!s || typeof s !== "object") return false;
     const seat = s as Record<string, unknown>;
-    if (typeof seat.seat_number !== "number" || !Number.isFinite(seat.seat_number)) return false;
+    if (typeof seat.seat_number !== "number" || !Number.isInteger(seat.seat_number) || seat.seat_number < 1) {
+      return false;
+    }
+    if (seenSeats.has(seat.seat_number)) return false;
+    seenSeats.add(seat.seat_number);
     if (typeof seat.nickname !== "string" || !seat.nickname.trim()) return false;
     if (
       !Array.isArray(seat.guesses) ||
       seat.guesses.length !== expectedCount ||
-      !seat.guesses.every((g) => typeof g === "number" && Number.isFinite(g))
+      !seat.guesses.every(isValidShowdownPercent)
     ) {
       return false;
     }
@@ -159,14 +168,16 @@ function hasValidOpenRoundPayload(view: unknown, expectedCount: number): view is
   if (typeof v.seat_count !== "number" || !Number.isFinite(v.seat_count)) return false;
   if (typeof v.seats_remaining !== "number" || !Number.isFinite(v.seats_remaining)) return false;
   if (!Array.isArray(v.seats)) return false;
+  const seenSeats = new Set<number>();
   return v.seats.every((s) => {
     if (!s || typeof s !== "object") return false;
     const seat = s as Record<string, unknown>;
-    return (
-      typeof seat.seat_number === "number" &&
-      Number.isFinite(seat.seat_number) &&
-      typeof seat.nickname === "string"
-    );
+    if (typeof seat.seat_number !== "number" || !Number.isInteger(seat.seat_number) || seat.seat_number < 1) {
+      return false;
+    }
+    if (seenSeats.has(seat.seat_number)) return false;
+    seenSeats.add(seat.seat_number);
+    return typeof seat.nickname === "string";
   });
 }
 
