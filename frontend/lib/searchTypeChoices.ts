@@ -61,7 +61,7 @@ export function normalizeSearchTitle(value: string): string {
 }
 
 /** Match `SearchTeamCard`'s render guard so null/unmapped `sport_key` rows never form a phantom `Teams` pill or count. */
-export function isRenderableSearchTeam(team: Pick<SearchTeam, "name" | "sport_key">): boolean {
+export function hasSearchTeamPage(team: Pick<SearchTeam, "name" | "sport_key">): boolean {
   return Boolean(buildTeamPageUrl(team.name, team.sport_key));
 }
 
@@ -99,7 +99,7 @@ export function classifySearchTypeChoices(input: {
   eventConcepts?: readonly SearchEventConcept[];
   collections?: readonly { slug: string; title?: string | null; name?: string | null }[];
 }): SearchTypeChoicesDecision {
-  const renderableTeams = input.teams.filter((team) => isRenderableSearchTeam(team));
+  const linkedTeams = input.teams.filter((team) => hasSearchTeamPage(team));
   const families = input.families ?? [];
   const eventConcepts = input.eventConcepts ?? [];
   const collections = input.collections ?? [];
@@ -120,7 +120,7 @@ export function classifySearchTypeChoices(input: {
   const counts: Record<SearchResultKind, number> = {
     collection: collections.length,
     event_concept: eventConcepts.length,
-    team: renderableTeams.length,
+    team: linkedTeams.length,
     event:
       input.events.length > 0
         ? Math.max(input.events.length, input.eventsTotalCount ?? 0)
@@ -159,7 +159,7 @@ export function classifySearchTypeChoices(input: {
         exactHits.push({ kind: "event_concept", title: ec.name });
       }
     }
-    for (const team of renderableTeams) {
+    for (const team of linkedTeams) {
       if (normalizeSearchTitle(team.name) === normQuery) {
         exactHits.push({ kind: "team", title: team.name });
       }

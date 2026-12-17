@@ -265,7 +265,7 @@ describe("840: D search labeled choices by type", () => {
     });
     expect(mixedWithValidTeam.mode).toBe("labeled-choices");
     expect(mixedWithValidTeam.groups.find((g) => g.kind === "team")?.count).toBe(1);
-    expect(SEARCH_PAGE_CODE).toContain("isRenderableSearchTeam(team)");
+    expect(SEARCH_PAGE_CODE).toContain("hasSearchTeamPage(team)");
   });
 
   it("keeps distinct non-Latin suffixes from collapsing into the same normalized title", () => {
