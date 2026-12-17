@@ -1093,17 +1093,21 @@ def _check_r15_body(ctx: SheetV3Context) -> list[str]:
     return []
 
 
+_CONTESTANT_SHOW_FORMAT_RE = re.compile(
+    r"\b(?:reality|talent|baking|bake[-\s]?off|cooking|masterchef|singing|dancing|idol|voice|"
+    r"contestant|pageant|show|contest|finale|judges?|eliminat(?:ed|ion)|voted\s+off|episodes?|auditions?)\b|"
+    r"(?<!world\s)(?<!championship\s)(?<!division\s)(?<!league\s)(?<!playoff\s)(?<!cup\s)(?<!test\s)(?<!ashes\s)\bseries\b",
+    re.I,
+)
+
+
 def _check_r16_placing(ctx: SheetV3Context) -> list[str]:
     if _CONTESTANT_PLACING_RE.search(ctx.claim) and not _NON_CONTESTANT_HONOUR_RE.search(ctx.claim):
         return ["R16:contestant_placing"]
     if (
         _CONTESTANT_PLACING_RE.search(ctx.evidence)
         and not _NON_CONTESTANT_HONOUR_RE.search(f"{ctx.claim} {ctx.evidence}")
-        and re.search(
-            r"\b(?:reality|talent|baking|cooking|singing|dancing|idol|voice|contestant|pageant)\b",
-            f"{ctx.claim} {ctx.evidence}",
-            re.I,
-        )
+        and _CONTESTANT_SHOW_FORMAT_RE.search(f"{ctx.claim} {ctx.evidence}")
     ):
         return ["R16:contestant_placing"]
     return []

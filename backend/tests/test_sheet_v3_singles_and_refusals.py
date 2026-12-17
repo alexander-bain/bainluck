@@ -723,7 +723,19 @@ def test_r08_ignores_market_rules_boilerplate_triplets_and_r16_ignores_non_conte
         refusal_ids=("R16",),
     ) == []
     assert sheet_v3_refusal_faults(
-        "Oni wins the voting round",
-        "Oni finishes third on a reality singing contest.",
+        "Harbor Sox wins the pennant",
+        "Club finished runner-up in last autumn's World Series.",
         refusal_ids=("R16",),
-    ) == ["R16:contestant_placing"]
+    ) == []
+    for ev_placing in (
+        "Oni finishes third on a reality singing contest.",
+        "Oni was runner-up on the holiday Bake Off.",
+        "Oni took 2nd place in the national song contest.",
+        "Oni took 3rd place before judges eliminated two acts on the show.",
+        "Oni took 4th place and was voted off in the finale of the competition series.",
+    ):
+        assert sheet_v3_refusal_faults(
+            "Oni wins the next round",
+            ev_placing,
+            refusal_ids=("R16",),
+        ) == ["R16:contestant_placing"]
