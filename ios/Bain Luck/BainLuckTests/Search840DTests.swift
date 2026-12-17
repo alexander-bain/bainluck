@@ -112,11 +112,11 @@ final class Search840DTests: XCTestCase {
 
         let decision = classify(response)
         XCTAssertEqual(decision.mode, .labeledChoices)
-        // Collections -> Events (concepts) -> Teams (only linked, #16071) -> Games (pagination total) -> Markets (families + flat)
+        // Collections -> Events (concepts) -> Teams (only linked, #16071) -> Games (rendered page count, not total_results) -> Markets (families + flat)
         XCTAssertEqual(decision.groups.map(\.kind), [.collection, .eventConcept, .team, .event, .futures])
         XCTAssertEqual(decision.groups.map(\.label), ["Collections", "Events", "Teams", "Games", "Markets"])
-        // #16053: Markets count = 1 family + 1 remaining flat future (8002); Games = max(1, 14); Teams = 1 (unlinked dropped)
-        XCTAssertEqual(decision.groups.map(\.count), [1, 1, 1, 14, 2])
+        // #16053: Markets count = 1 family + 1 remaining flat future (8002); Games = 1 rendered row (not total_results 14); Teams = 1 (unlinked dropped)
+        XCTAssertEqual(decision.groups.map(\.count), [1, 1, 1, 1, 2])
     }
 
     func testUnlinkedTeamAlongsideSoleGameDoesNotShowEmptyTeamsChoice16071() throws {
@@ -475,6 +475,10 @@ final class Search840DTests: XCTestCase {
                 "Wolves",
                 "Hawks",
                 "Tavora Cup Winner",
+            ],
+            forbidden: [
+                "Games (14)",
+                "All (16)",
             ]
         )
 
@@ -628,7 +632,6 @@ final class Search840DTests: XCTestCase {
             query: response.query,
             linkedTeams: linkedTeams,
             events: response.results,
-            eventsTotalCount: response.pagination?.totalResults,
             flatFutures: flatFutures,
             families: families,
             novelConcepts: concepts,
@@ -700,7 +703,8 @@ final class Search840DTests: XCTestCase {
               "outcome_count": 6
             }
           ],
-          "futures_families": []
+          "futures_families": [],
+          "pagination": { "page": 1, "per_page": 20, "total_results": 14, "total_pages": 1, "has_next": false, "has_prev": false }
         }
         """)
     }

@@ -118,7 +118,6 @@ enum SearchTypeChoices840D {
         query: String,
         linkedTeams: [SearchTeam],
         events: [SearchEvent],
-        eventsTotalCount: Int?,
         flatFutures: [SearchFuturesMarket],
         families: [SearchFuturesFamily],
         novelConcepts: [SearchEventConcept],
@@ -134,11 +133,14 @@ enum SearchTypeChoices840D {
             }
         }
 
+        // iOS SearchView loads and renders one page of `events`, so Games counts
+        // `events.count` (matching the Games section header and drawn rows) rather
+        // than `pagination.totalResults`.
         let counts: [Kind: Int] = [
             .collection: collections.count,
             .eventConcept: novelConcepts.count,
             .team: linkedTeams.count,
-            .event: events.isEmpty ? 0 : max(events.count, eventsTotalCount ?? 0),
+            .event: events.count,
             .futures: families.count + flatFutures.count,
         ]
 
