@@ -404,7 +404,7 @@ export default function EventPage({ params }: EventPageProps) {
   );
 
   const {
-    data: event,
+    data: servedEvent,
     error: eventError,
     isLoading: eventLoading,
     mutate: refreshEvent,
@@ -438,6 +438,13 @@ export default function EventPage({ params }: EventPageProps) {
       onSuccess: (stored) => { storedEventRef.current = stored; setLastRefresh(Date.now()); },
     }
   );
+  const event =
+    servedEvent &&
+    typeof servedEvent.id === "number" &&
+    typeof servedEvent.home_team === "string" &&
+    typeof servedEvent.away_team === "string"
+      ? servedEvent
+      : undefined;
   // #9051: a ref, so the push effect does not re-run — and re-apply its frame —
   // on every cache write.
   heldEventRef.current = event;
@@ -1347,6 +1354,14 @@ export default function EventPage({ params }: EventPageProps) {
      "tracking will begin" over a chart that would have drawn — and suppressing
      on the same test would have turned a wrong sentence into a missing chart,
      which is worse. The predicate below asks the question the chart asks. */
+  const historyMalformed =
+    !!historyData &&
+    (typeof historyData !== "object" ||
+      (!Array.isArray(historyData.history) &&
+        !Array.isArray(historyData.espn_history) &&
+        !Array.isArray(historyData.win_prob_history) &&
+        !Array.isArray(historyData.aggregate_line) &&
+        (!historyData.bookmaker_history || typeof historyData.bookmaker_history !== "object")));
   const historyHoldsASeries =
     !!historyData &&
     ((historyData.history?.length ?? 0) > 0 ||
@@ -1355,26 +1370,13 @@ export default function EventPage({ params }: EventPageProps) {
       Object.values(historyData.bookmaker_history ?? {}).some(
         (points) => Array.isArray(points) && points.length > 0,
       ));
-  /* #14341 Call 365:
-     - When `has_price_history === false`, we know before `/history` returns that
-       nothing will arrive, so on a begun game we suppress the chart card from first
-       paint (no 642 pt mount-then-delete jump).
-     - When `has_price_history === true`, hold the chart card seat at full height;
-       even if `/history` later resolves empty, keep the card and let `OddsChart`
-       show one plain line inside the seat instead of collapsing 642 pt. */
   const hasNoPriceHistoryAtAll =
     !historyHoldsASeries &&
+    !historyMalformed &&
     event?.has_price_history !== true &&
     (event?.has_price_history === false ||
       (!historyLoading && !historyError && !!historyData));
-  /* #8800: A FAILED REFRESH IS NOT A MISSING CHART. SWR keeps the last good
-     body when a refetch fails, but the chart card used to test the error first,
-     so one failed 32-second poll on a live game swapped a drawn chart for
-     "Unable to load history", the next good poll swapped it back, and the card's
-     height change jumped the page under the reader's thumb. The error box is for
-     a card with nothing to draw — the same five-series question as above — and
-     keeps its Retry there; a curve we hold stays drawn through the failure. */
-  const showHistoryError = !!historyError && !historyHoldsASeries;
+  const showHistoryError = (!!historyError || historyMalformed) && !historyHoldsASeries;
   const eventHasBegun = hasStarted || !isPregameStatus(event?.status);
   const suppressWinProbabilityCard = hasNoPriceHistoryAtAll && eventHasBegun;
 
@@ -1578,6 +1580,7 @@ export default function EventPage({ params }: EventPageProps) {
     data: eventNuggets,
     isLoading: eventNuggetsLoading,
     error: eventNuggetsError,
+    mutate: refreshEventNuggets,
   } = useSWR<EventNuggetsResponse>(
     ownerNuggets.shouldFetch && event ? ["event-nuggets", event.id] : null,
     () => fetchEventNuggets(event!.id, 12),
@@ -3431,14 +3434,19 @@ export default function EventPage({ params }: EventPageProps) {
               <LoadingSpinner size="sm" />
             </div>
           ) : showHistoryError ? (
-            <div className="h-48 flex flex-col items-center justify-center text-sm text-text-secondary gap-2">
-              <span>Unable to load history</span>
-              <span className="text-xs text-text-muted">
-                {historyError?.message || 'Unknown error'}
+            <div
+              role="alert"
+              data-testid="event-history-error"
+              className="h-48 flex flex-col items-center justify-center text-sm text-text-secondary gap-2 text-center px-4"
+            >
+              <span className="font-medium text-text-primary">Unable to load history</span>
+              <span className="text-xs text-text-muted max-w-sm">
+                {describeLoadFailure(historyError as { status?: number; message?: string } | null | undefined, "history").message}
               </span>
               <button
-                onClick={() => refreshHistory()}
-                className="text-xs text-blue-600 hover:underline mt-2"
+                type="button"
+                onClick={() => void refreshHistory()}
+                className="min-h-[44px] px-3 text-xs font-medium text-accent-brand hover:underline mt-1"
               >
                 Retry
               </button>
@@ -3750,6 +3758,7 @@ export default function EventPage({ params }: EventPageProps) {
             data={eventNuggets}
             isLoading={eventNuggetsLoading}
             error={eventNuggetsError}
+            onRetry={() => void refreshEventNuggets()}
             onOpenSection={ownerNuggets.openSection}
             fullListsOpen={ownerNuggets.listsOpen}
             onToggleFullLists={ownerNuggets.toggleLists}
