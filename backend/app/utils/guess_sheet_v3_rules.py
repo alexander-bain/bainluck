@@ -1033,9 +1033,14 @@ def _check_r09_band(ctx: SheetV3Context) -> list[str]:
 def _check_r10_binary(ctx: SheetV3Context) -> list[str]:
     ev = f"{ctx.evidence} {ctx.market_rules}".strip()
     if re.search(
-        r"\b(?:adds?|pays?|earns?|awards?|grants?|scales?)\s+(?:a\s+)?"
+        r"\b(?:payout|payment|settlement|reward|award|prize|return|share|amount)s?\b[^.?!]{0,45}"
+        r"\b(?:slides?|scales?|varies|rises?|falls?|grows?|changes?|adjusts?|moves?|depends?)\s+"
+        r"(?:proportionally\s+)?(?:with|by|for|per|on)\b|"
+        r"\b(?:slides?|scales?|varies|rises?|increases?|grows?|changes?)\s+"
+        r"(?:proportionally\s+)?(?:with|by|for|per)\s+(?:each|every|the|how)\b|"
+        r"\b(?:adds?|pays?(?:\s+out)?|earns?|awards?|grants?|scales?)\s+(?:a\s+)?"
         r"(?:fraction|share|portion|piece|percent(?:age)?|step|credit)\b|"
-        r"\b(?:scales?|varies|rises?|increases?|grows?|changes?)\s+(?:proportionally\s+)?(?:with|by|for|per)\s+(?:each|every|the)\b|"
+        r"\b(?:per|for\s+(?:each|every))\s+(?:additional\s+|extra\s+|incremental\s+)?\w+\s+(?:above|over|beyond|past)\b|"
         r"\b(?:per|for\s+(?:each|every))\s+(?:additional|extra|incremental)\s+\w+\b|"
         r"\bsliding\s+(?:fraction|scale|payout|payment|settlement|credit|award|basis|result)\b|"
         r"\b(?:pro[\s-]?rata|prorated)\b|"
@@ -1137,10 +1142,13 @@ def _check_r19_unit_scope(ctx: SheetV3Context) -> list[str]:
     ev = f"{ctx.evidence} {ctx.market_rules}".strip()
     ev_unique_entity = bool(
         re.search(
-            r"\b(?:counts?|count|logs?|records?|tracks?|treats?)\s+(?:each|every)\s+\w+\s+(?:once|a\s+single\s+time|one\s+time|at\s+most\s+once)\b|"
-            r"\b(?:each|every)\s+\w+\s+(?:is\s+|are\s+)?(?:(?:counted|logged|recorded|tracked|treated)\s+)?(?:only\s+)?(?:once|a\s+single\s+time|one\s+time|at\s+most\s+once)\b|"
-            r"\bdedup\w*\s+(?:per|by|to\s+unique)\s+\w+|"
-            r"\bunique\s+\w+\s+only\b",
+            r"\b(?:counts?|count|logs?|records?|tracks?|treats?|tall(?:y|ies))\s+(?:each|every)\s+\w+\s+"
+            r"(?:only\s+|just\s+|at\s+most\s+)?(?:once|a\s+single\s+time|one\s+time)\b|"
+            r"\b(?:each|every)\s+\w+\s+(?:is\s+|are\s+|gets?\s+)?(?:(?:counted|logged|recorded|tracked|treated|tallied|included)\s+)?"
+            r"(?:only\s+|just\s+|at\s+most\s+)?(?:once|a\s+single\s+time|one\s+time)\b|"
+            r"\b(?:once|one\s+(?:time|entry|count|visit|tall(?:y|ies)|vote|record|submission|pass)|a\s+single\s+(?:time|entry|count|visit|tally|vote|record))\s+per\s+\w+\b|"
+            r"\bdedup\w*\b|"
+            r"\b(?:unique|distinct)\s+\w+\s+only\b",
             ev,
             re.I,
         )
@@ -1165,17 +1173,33 @@ def _check_r19_unit_scope(ctx: SheetV3Context) -> list[str]:
 
 def _check_r20_publication(ctx: SheetV3Context) -> list[str]:
     ev = f"{ctx.evidence} {ctx.market_rules}".strip()
-    claim_asks_filming = bool(
+    claim_asks_production = bool(
         re.search(r"\b(?:filmed|recorded|shot|taped)\b|\bfilms?\s+(?:three|two|four|\d+|scenes)\b", ctx.claim, re.I)
     )
-    if not claim_asks_filming and re.search(
-        r"\b(?:uses?|counts?|graded?|measured?|based|dated?|timed?|taken|drawn|pulled|derived)\s+(?:by|on|from)\s+"
-        r"(?:when\s+(?:\w+\s+){0,2}(?:was|were)\s+|the\s+)?"
-        r"(?:filmed|recorded|shot|taped|produced|edited|filming|recording|shooting|production|wrap)\b|"
-        r"\b(?:filming|recording|shooting|production)\s+(?:day|date|schedule|timestamp)s?\b",
-        ev,
-        re.I,
-    ):
+    claim_asks_upload = bool(re.search(r"\bupload(?:s|ed|ing)?\b", ctx.claim, re.I))
+    has_wrong_production_clock = bool(
+        not claim_asks_production
+        and re.search(
+            r"\b(?:uses?|counts?|graded?|measured?|based|dated?|timed?|taken|drawn|pulled|derived|logged|settled?|set)\s+"
+            r"(?:by|to|on|from|at|using)\s+(?:when\b[^.?!]{0,35})?"
+            r"(?:the\s+)?(?:filmed|recorded|shot|taped|produced|edited|filming|recording|shooting|production|wrap)\b|"
+            r"\b(?:filming|recording|shooting|production)\s+(?:day|date|schedule|timestamp)s?\b",
+            ev,
+            re.I,
+        )
+    )
+    has_wrong_nonpub_clock = bool(
+        not claim_asks_upload
+        and re.search(
+            r"\b(?:dated?|timed?|counted?|measured?|graded?|based|taken|pulled|derived|logged|settled?|set)\s+"
+            r"(?:by|to|on|from|at|using)\s+(?:when\b[^.?!]{0,45})?"
+            r"(?:the\s+)?(?:uploaded|created|written|submitted|drafted|upload|creation|submission)\b|"
+            r"\b(?:upload|creation|submission)\s+(?:day|date|time|timestamp)s?\b",
+            ev,
+            re.I,
+        )
+    )
+    if has_wrong_production_clock or has_wrong_nonpub_clock:
         return ["R20:publication_wrong_clock"]
     if re.search(
         r"\b(?:same\s+\w+\s+(?:reported|uploaded|published|counted)\s+twice|counted\s+twice|"
