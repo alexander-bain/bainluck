@@ -901,10 +901,63 @@ async def test_owner_progress_lists_graded_admins_and_backfills_before_change_gr
             assert devon_row["earnings"] is not None
             assert devon_row["earnings"]["since_payment"]["cents"] > 0
             assert devon_row["earning_detail"]["counted"] == 1
+            assert devon_row["catches"] == []
             assert devon_row["settlement_id"]
 
             # Read-only guarantee: computing Devon's row writes nothing into stored books.
             assert stored.get(f"{service.ROOT}{admin_graded.id}") is None
+
+            # Recording a payment saves ONLY the payment (zero earnings/work rows saved).
+            paid_res = await c.post(
+                "paid",
+                headers=lead,
+                json={"settlement_id": devon_row["settlement_id"]},
+            )
+            assert paid_res.status_code == 200 and paid_res.json() == {"status": "ok"}
+            devon_book = stored[f"{service.ROOT}{admin_graded.id}"].payload
+            assert len(devon_book.get("payments") or []) == 1
+            assert not devon_book.get("work")
+            assert not devon_book.get("schedules")
+
+            reloaded = (await c.get("progress", headers=lead)).json()
+            devon_after_pay = reloaded["helpers"][1]
+            assert devon_after_pay["earnings"]["unpaid"]["cents"] == 0
+            assert devon_after_pay["earning_detail"]["ready"]["cents"] == 0
+            assert (
+                devon_after_pay["earnings"]["all_time"]["cents"]
+                == devon_row["earnings"]["since_payment"]["cents"]
+            )
+            assert devon_after_pay["settlement_id"] is None
+
+            # Future grades by a non-owner admin record no ledger work or earning_detail in submit().
+            from tests.test_daily_real_card_label_set_14562 import (
+                _AsyncSessionAdapter,
+            )
+
+            devon_task = task(901, "group")
+            async_db = _AsyncSessionAdapter(db)
+            batch_id = await service.enqueue(
+                async_db, admin_graded.id, [devon_task], reserved=set()
+            )
+            await service.commit_answer(async_db)
+            devon_enrolled, _ = await service.load(async_db, admin_graded.id)
+            devon_item_key = devon_enrolled["active"]["items"][0]["key"]
+            assert devon_item_key
+            ans_res = await c.post(
+                "answers",
+                headers={"Authorization": "Bearer devon"},
+                json={
+                    "batch_id": batch_id,
+                    "position": 1,
+                    "item_key": devon_item_key,
+                    "answer": "keep",
+                    "elapsed_ms": 1200,
+                },
+            )
+            assert ans_res.status_code == 200
+            assert "earning_detail" not in ans_res.json()
+            devon_book_after = stored[f"{service.ROOT}{admin_graded.id}"].payload
+            assert not devon_book_after.get("work")
 
             # Role stayed unchanged.
             db.refresh(admin_graded)

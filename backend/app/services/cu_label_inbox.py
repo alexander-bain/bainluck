@@ -72,13 +72,18 @@ async def save(
 ) -> None:
     # Serialize against account removal. A stale CAS upsert must not recreate a
     # deleted document, even if the answer arrived while deletion was in flight.
+    allowed_levels = (
+        ["labeler", "admin"]
+        if helper_only
+        else ["labeler", "owner", "admin"]
+    )
     actor = (
         await db.execute(
             select(User.id)
             .where(
                 User.id == uid,
                 User.deletion_retry_at.is_(None),
-                User.access_level == "labeler" if helper_only else User.access_level.in_(["labeler", "owner", "admin"]),
+                User.access_level.in_(allowed_levels),
             )
             .with_for_update(read=True)
         )
@@ -405,8 +410,13 @@ async def _hydrate_stored_grades(
     }
 
     changed = False
+    closed_day = (book.get("payments") or [{}])[-1].get("closed_day", "")
     for row in rows:
         if row.surface == inbox.PASS:
+            continue
+        row_day = _utc_dt(row.graded_at).astimezone(inbox.PT).date().isoformat()
+        if closed_day and row_day <= closed_day:
+            # Already settled through `closed_day` (`recorded_cents` carries the total).
             continue
         card = row.served_card_json if isinstance(row.served_card_json, dict) else {}
         kind: str | None = None
@@ -546,7 +556,13 @@ async def report(
                 not work_book["credits"] and ledger.applicable(plan, today)
             ):
                 earned = ledger.summary(work_book, other, label, today, True, current=plan)
-                earned["catches"] = await _pending_notes(db, other, earned["catches"])
+                if book.get("work"):
+                    earned["catches"] = await _pending_notes(db, other, earned["catches"])
+                else:
+                    # Past non-ledger grades stay read-only; no catch rows to confirm.
+                    earned["catches"] = []
+                    if isinstance(earned.get("earning_detail"), dict):
+                        earned["earning_detail"]["pending_catches"] = 0
                 summary.update(earned)
             helpers.append(summary)
     return dict(personal=personal, helpers=helpers, **extra)
@@ -595,16 +611,25 @@ async def save_terms(db: AsyncSession, request: Request, owner: int) -> dict:
 
 async def record_paid(db: AsyncSession, owner: int, receipt: str) -> dict[str, str]:
     now = utc_now()
+    today = now.astimezone(inbox.PT).date()
+    plan, _ = await read_plan(db)
     async for uid, label in helper_accounts(db):
         if uid == owner:
             continue
         book, version = await load(db, uid)
+        work_book = deepcopy(book)
+        await _hydrate_stored_grades(db, uid, work_book, plan, today)
         try:
-            settle = ledger.settle if book.get("work") else inbox.settle
-            changed = settle(book, uid, label, receipt, owner, now)
+            if work_book.get("work"):
+                changed = ledger.settle(
+                    work_book, uid, label, receipt, owner, now, current=plan
+                )
+            else:
+                changed = inbox.settle(work_book, uid, label, receipt, owner, now)
         except ValueError:
             continue
         if changed:
+            book.setdefault("payments", []).append(deepcopy(work_book["payments"][-1]))
             await save(db, uid, book, version, now, helper_only=True)
             await commit_answer(db)
         return {"status": "ok"}
@@ -796,11 +821,11 @@ async def _pending_notes(db, uid, cards):
 
 
 async def confirm_catch(db: AsyncSession, owner: int, receipt: str) -> dict:
-    now = utc_now()
     async for uid, _ in helper_accounts(db):
         if uid == owner:
             continue
         book, version = await load(db, uid)
+        now = utc_now()
         try:
             changed = ledger.confirm(book, uid, receipt, now)
         except ValueError:
