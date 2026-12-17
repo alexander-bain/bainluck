@@ -49,17 +49,17 @@ interface ShowdownLinkErrorView {
   canRetry: boolean;
 }
 
-function sameHeadlineText(a: string, b: string): boolean {
-  return a.trim().toLowerCase().replace(/[.!?]+$/, "") === b.trim().toLowerCase().replace(/[.!?]+$/, "");
-}
-
 function isRawTransportMessage(msg: string): boolean {
   const trimmed = msg.trim();
   return (
-    /^(failed to fetch|load failed|networkerror|fetch failed|the internet connection appears to be offline|request timeout|request failed after \d+ attempts|abort|syntaxerror)/i.test(
+    /^(failed to fetch|load failed|networkerror|fetch failed|the internet connection appears to be offline|request timeout|request failed after \d+ attempts|abort|syntaxerror|typeerror|referenceerror|rangeerror)/i.test(
       trimmed,
     ) ||
-    /\/api\/|https?:\/\/|unexpected token|not valid json|unexpected end of json|json\.parse/i.test(
+    /\/api\/|https?:\/\/|unexpected token|not valid json|unexpected end of json|json\.parse|cannot read propert|undefined is not|null is not/i.test(
+      trimmed,
+    ) ||
+    /\S{24,}/.test(trimmed) ||
+    /\b(traceback|exception|sql|postgres|stack|errno|internal server|bad gateway|proxy)\b/i.test(
       trimmed,
     )
   );
@@ -71,22 +71,14 @@ function describeShowdownLinkError(status: number | null, detail: string | null)
   if (status === 410) {
     return {
       title: "Round expired",
-      message:
-        cleanDetail && !sameHeadlineText(cleanDetail, "Round expired")
-          ? cleanDetail
-          : "That Showdown link has expired. Start a fresh Showdown to play ten cards.",
+      message: "That Showdown link has expired. Start a fresh Showdown to play ten cards.",
       canRetry: false,
     };
   }
   if (status === 404) {
     return {
       title: "Round not found",
-      message:
-        cleanDetail &&
-        !sameHeadlineText(cleanDetail, "Round not found") &&
-        !sameHeadlineText(cleanDetail, "Showdown round not found")
-          ? cleanDetail
-          : "That Showdown link could not be found or is no longer open. Start a fresh Showdown to play ten cards.",
+      message: "That Showdown link could not be found or is no longer open. Start a fresh Showdown to play ten cards.",
       canRetry: false,
     };
   }
@@ -97,10 +89,17 @@ function describeShowdownLinkError(status: number | null, detail: string | null)
       canRetry: true,
     };
   }
+  if (status !== null) {
+    return {
+      title: "Could not open round",
+      message: "Could not open this Showdown round right now.",
+      canRetry: true,
+    };
+  }
   return {
     title: "Could not open round",
     message:
-      cleanDetail && !sameHeadlineText(cleanDetail, "Could not open round")
+      cleanDetail === "This Showdown round has no cards ready right now."
         ? cleanDetail
         : "Could not open this Showdown round right now.",
     canRetry: true,

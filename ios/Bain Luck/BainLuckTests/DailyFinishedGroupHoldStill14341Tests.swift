@@ -831,4 +831,152 @@ final class DailyFinishedGroupHoldStill14341Tests: XCTestCase {
             "Solo player must settle with no blank crown placeholder gap"
         )
     }
+
+    func testFailedAutoScoreSubmitHoldsRatingButtonsAndCardsStill14341() async throws {
+        for size in [DynamicTypeSize.large, .accessibility3] {
+            let scenario = size == .accessibility3 ? "failed-auto-submit AX3" : "failed-auto-submit 390"
+            let edition = try makeEdition()
+            let defaults = makeDefaults()
+            let store = DailyGameGroupStore12619(defaults: defaults)
+            let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+
+            let submitGate = Gate()
+            var attempt = 0
+            let autoSender = DailyGameBoardAutoSenderCall211(
+                store: store,
+                tracker: tracker,
+                submitter: { code, submission in
+                    attempt += 1
+                    if attempt == 1 {
+                        await submitGate.wait()
+                        throw APIError.httpError(
+                            statusCode: 503,
+                            body: "Could not save your score automatically right now because the board service timed out."
+                        )
+                    }
+                    return DailyGameGroupBoardResponse12619(
+                        day: edition.day,
+                        editionCode: edition.editionCode,
+                        groupCode: code,
+                        entries: [
+                            DailyGameGroupBoardEntry12619(
+                                entryId: 401,
+                                nickname: submission.nickname ?? "Player 4821",
+                                points: 190,
+                                stepPoints: [40, 60, 90],
+                                stepLabels: ["40", "60", "90"],
+                                totalTimeSeconds: 30
+                            )
+                        ]
+                    )
+                },
+                playerNumberGenerator: { 4821 }
+            )
+            let groupVM = DailyGameGroupBoardViewModel12619(loader: { groupCode, _ in
+                DailyGameGroupBoardResponse12619(
+                    day: edition.day,
+                    editionCode: edition.editionCode,
+                    groupCode: groupCode,
+                    entries: []
+                )
+            })
+            let pubVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in
+                DailyGamePublicBoardResponse12619(
+                    day: edition.day,
+                    editionCode: edition.editionCode,
+                    steps: [
+                        DailyGamePublicBoardStep12619(name: "Easy"),
+                        DailyGamePublicBoardStep12619(name: "Medium"),
+                        DailyGamePublicBoardStep12619(name: "Hard"),
+                    ],
+                    totalCount: 1,
+                    page: 1,
+                    pageSize: 20,
+                    totalPages: 1,
+                    entries: [],
+                    me: DailyGamePublicBoardEntry12619(entryId: 401, rank: 1, nickname: "Player 4821", points: 190),
+                    pureLuck: DailyGamePublicBoardPureLuck12619(rank: 2, points: 120, stepPoints: [30, 30, 60], stepLabels: ["30", "30", "60"])
+                )
+            })
+
+            let gameVM = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
+            gameVM.seedForTesting(edition, startAtIndex: 2, answers: [0, 1, 64], phase: .finished)
+
+            let hosted = mount(
+                NavigationStack {
+                    DailyGameView12619(
+                        vm: gameVM,
+                        isSignedIn: false,
+                        playerName: nil,
+                        groupBoardVM: groupVM,
+                        groupStore: store,
+                        publicBoardVM: pubVM,
+                        boardAutoSender: autoSender
+                    )
+                },
+                width: 390,
+                height: size.isAccessibilitySize ? 4200 : 2600,
+                size: size
+            )
+            defer { hosted.tearDown() }
+
+            await hosted.layout(loops: 8)
+
+            let trackedIds = [
+                "dailyGame12619.finishedTotalsLine",
+                "dailyGame12619.pureLuckBeatSentence",
+                "dailyGame12619.nextCardsHoursLine",
+                "dailyGame12619.challengeHero",
+                "dailyGame12619.groupBoard",
+                "dailyGame12619.dayRankSlot",
+                "dailyGame12619.yourCardsPanel",
+                "dailyGame15642.statsSlot.signInAsk",
+                "dailyGame15642.comeBackAskCard",
+                "dailyGame15642.whatBainLuckIsCard",
+                "dailyGame12619.moreDetails",
+            ]
+            let beforeMap = rectsById(in: hosted.host.view)
+            var beforeRects: [String: CGRect] = [:]
+            for id in trackedIds {
+                beforeRects[id] = try XCTUnwrap(beforeMap[id], "[\(scenario)] Missing \(id) before failed submit")
+            }
+            let thumbBefore = try XCTUnwrap(
+                rectForLabel("Thumbs up Home opener", in: hosted.host.view),
+                "[\(scenario)] Missing first thumb before failed submit"
+            )
+
+            submitGate.open()
+            try? await Task.sleep(for: .milliseconds(300))
+            await hosted.layout()
+
+            let afterMap = rectsById(in: hosted.host.view)
+            for id in trackedIds {
+                let afterRect = try XCTUnwrap(afterMap[id], "[\(scenario)] Missing \(id) after failed submit")
+                let before = try XCTUnwrap(beforeRects[id])
+                if id == "dailyGame12619.dayRankSlot" {
+                    XCTAssertEqual(afterRect.midY, before.midY, accuracy: 1.0, "[\(scenario)] \(id) center shifted from \(before.midY) to \(afterRect.midY) on failed submit")
+                } else {
+                    XCTAssertEqual(afterRect.minY, before.minY, accuracy: 1.0, "[\(scenario)] \(id) shifted from \(before.minY) to \(afterRect.minY) on failed submit")
+                }
+            }
+            let thumbAfter = try XCTUnwrap(
+                rectForLabel("Thumbs up Home opener", in: hosted.host.view),
+                "[\(scenario)] Missing first thumb after failed submit"
+            )
+            XCTAssertEqual(
+                thumbAfter.minY,
+                thumbBefore.minY,
+                accuracy: 1.0,
+                "[\(scenario)] First rating button shifted from \(thumbBefore.minY) to \(thumbAfter.minY) on failed submit"
+            )
+
+            let renderedStrings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: hosted.host).joined(separator: " ")
+            XCTAssertTrue(renderedStrings.contains("Retry posting my score"), "[\(scenario)] Retry posting my score must remain available")
+            let retryRect = try XCTUnwrap(
+                rectForLabel("Retry posting my score", in: hosted.host.view),
+                "[\(scenario)] Retry posting my score frame must be present and fit 390 pt width"
+            )
+            XCTAssertLessThanOrEqual(retryRect.maxX, 390.0, "[\(scenario)] Retry posting my score must fit within 390 pt width")
+        }
+    }
 }

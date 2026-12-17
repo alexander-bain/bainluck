@@ -2191,6 +2191,10 @@ jobs:
       id: db_15024_guess_user_games_sync_pg
       if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: bash ../.github/scripts/run-pg-junit-gate.sh --label guesssync15024 --junit /tmp/guesssync15024-junit.xml --log /tmp/guesssync15024.txt --expected 2 -- tests/integration/test_guess_user_games_sync_15024_pg.py -v -rs -p no:cacheprovider
+    - name: "840: D search completions stage timeout savepoint isolation (real Postgres)"
+      id: db_840d_search_completions_pg
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
+      run: bash ../.github/scripts/run-pg-junit-gate.sh --label completions840d --junit /tmp/completions840d-junit.xml --log /tmp/completions840d.txt --expected 2 -- tests/integration/test_search_completions_pg_840d.py -v -rs -p no:cacheprovider
 
     - name: "#12252 shared tail \u2014 upload this attempt's 55-A retries for the flake sentinel"
       id: db_flaky_retries_upload
