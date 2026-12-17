@@ -11,7 +11,7 @@ jest.mock("@/hooks", () => ({
 import ChanceGame from "@/app/guess/ChanceGame";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { emptyEntry, fullGuess } from "@/lib/guess/engine";
-import { loadPendingGroup, saveGame, savePendingGroup } from "@/lib/guess/storage";
+import { buildDailySubmissionFingerprint, loadPendingGroup, saveGame, savePendingGroup, saveSavedDailySubmission } from "@/lib/guess/storage";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -261,4 +261,187 @@ describe("Daily results & group board failed/empty states (#15847 / #16043 follo
 
     await act(async () => root.unmount());
   });
+
+  it("exiting a failed group on a finished game (with or without receipt) never restores or submits to another group before or after reload", async () => {
+    for (const withReceipt of [true, false]) {
+      localStorage.clear();
+      const failedCode = withReceipt ? "failrcpt12" : "failnorcpt";
+      const entryA = {
+        ...emptyEntry(DAILY_PACK, "Maya", "here"),
+        entryId: 701,
+        guesses: DAILY_PACK.cards.map((c) => fullGuess(c)),
+      };
+      const answers = entryA.guesses.map((g) => (typeof g === "number" ? g : 0));
+      const roundedTimes = DAILY_PACK.steps.map(() => 1);
+      saveGame({
+        packId: DAILY_PACK.id,
+        phase: "results",
+        index: DAILY_PACK.cards.length - 1,
+        turn: 0,
+        here: [{ ...entryA, times: roundedTimes }],
+        link: [],
+        groupCode: failedCode,
+        joinedGroups: [failedCode],
+        groupEntries: {
+          [failedCode]: {
+            entryId: 701,
+            entryKey: null,
+            nickname: "Maya",
+            answers,
+          },
+        },
+        boardNickname: "Maya",
+        boardEntryId: 701,
+      });
+      if (withReceipt) {
+        saveSavedDailySubmission(DAILY_PACK.id, {
+          fingerprint: buildDailySubmissionFingerprint(answers, roundedTimes),
+          groupCode: failedCode,
+          entryId: 701,
+          nickname: "Maya",
+        });
+      }
+      savePendingGroup(DAILY_PACK.id, failedCode);
+      window.history.replaceState(null, "", `/guess?group=${failedCode}`);
+
+      const calls: string[] = [];
+      global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = (init?.method ?? "GET").toUpperCase();
+        calls.push(`${method} ${url}`);
+        if (url.includes(`/api/guess/groups/${failedCode}`)) {
+          return { ok: false, status: 500, json: async () => ({ detail: "Server error" }) };
+        }
+        if (url.includes("/api/guess/groups/")) {
+          return { ok: true, status: 200, json: async () => ({ group_code: "otherok123", entries: [] }) };
+        }
+        if (url.includes("/api/guess/board")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ day: DAILY_PACK.id, page: 1, page_size: 20, total_count: 0, total_pages: 1, entries: [], pure_luck: null }),
+          };
+        }
+        return { ok: true, status: 200, json: async () => ({}) };
+      }) as jest.Mock;
+
+      const root = createRoot(host);
+      await act(async () => {
+        root.render(<ChanceGame pack={DAILY_PACK} initialGroupCode={failedCode} />);
+      });
+      await flushMicrotasks();
+
+      const leaveBtn = host.querySelector('[data-testid="board-error-daily-link"]') as HTMLButtonElement | null;
+      expect(leaveBtn).not.toBeNull();
+      calls.length = 0;
+
+      await act(async () => {
+        leaveBtn?.click();
+      });
+      await flushMicrotasks();
+
+      expect(calls.filter((c) => c.includes("/api/guess/groups/"))).toEqual([]);
+      expect(window.location.search).toBe("");
+      await act(async () => root.unmount());
+
+      // Reload without ?group=: must stay out of failedCode and never generate/submit a new group
+      calls.length = 0;
+      const reloaded = createRoot(host);
+      await act(async () => {
+        reloaded.render(<ChanceGame pack={DAILY_PACK} initialGroupCode={null} />);
+      });
+      await flushMicrotasks();
+      expect(calls.filter((c) => c.includes("/api/guess/groups/"))).toEqual([]);
+      await act(async () => reloaded.unmount());
+
+      // Opening another group explicitly still works normally
+      window.history.replaceState(null, "", "/guess?group=otherok123");
+      const otherRoot = createRoot(host);
+      await act(async () => {
+        otherRoot.render(<ChanceGame pack={DAILY_PACK} initialGroupCode="otherok123" />);
+      });
+      await flushMicrotasks();
+      expect(calls.some((c) => c.includes("/api/guess/groups/otherok123"))).toBe(true);
+      await act(async () => otherRoot.unmount());
+    }
+  }, 15000);
+
+  it("public board 404/410 hide Try again and group 409/500 nickname_refused never echo raw text", async () => {
+    for (const [status, expectedMsg] of [
+      [404, "This board could not be found."],
+      [410, "This board is no longer open."],
+    ] as const) {
+      localStorage.clear();
+      const entryA = {
+        ...emptyEntry(DAILY_PACK, "Maya", "here"),
+        guesses: DAILY_PACK.cards.map((c) => fullGuess(c)),
+      };
+      saveGame({
+        packId: DAILY_PACK.id,
+        phase: "results",
+        index: DAILY_PACK.cards.length - 1,
+        turn: 0,
+        here: [entryA],
+        link: [],
+      });
+
+      global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/api/guess/board")) {
+          return { ok: false, status, json: async () => ({ detail: `Raw secret ${status} detail` }) };
+        }
+        return { ok: true, status: 200, json: async () => ({ entries: [] }) };
+      }) as jest.Mock;
+
+      const root = createRoot(host);
+      await act(async () => {
+        root.render(<ChanceGame pack={DAILY_PACK} />);
+      });
+      await flushMicrotasks();
+
+      const errBox = host.querySelector('[data-testid="public-board-error"]');
+      expect(errBox?.textContent).toContain(expectedMsg);
+      expect(errBox?.textContent).not.toContain(`Raw secret ${status}`);
+      expect(host.querySelector('[data-testid="public-board-retry"]')).toBeNull();
+      await act(async () => root.unmount());
+    }
+
+    for (const [status, body, expectConflict] of [
+      [409, { detail: "duplicate key violation raw_table_xyz" }, true],
+      [500, { detail: "Internal panic raw_500_stack", reason: "nickname_refused" }, false],
+    ] as const) {
+      localStorage.clear();
+      const entryA = {
+        ...emptyEntry(DAILY_PACK, "Devon", "here"),
+        guesses: DAILY_PACK.cards.map((c) => fullGuess(c)),
+      };
+      saveGame({
+        packId: DAILY_PACK.id,
+        phase: "results",
+        index: DAILY_PACK.cards.length - 1,
+        turn: 0,
+        here: [entryA],
+        link: [],
+      });
+
+      global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes("/api/guess/groups/") && url.endsWith("/entries") && init?.method === "POST") {
+          return { ok: false, status, json: async () => body };
+        }
+        return { ok: true, status: 200, json: async () => ({ day: DAILY_PACK.id, page: 1, page_size: 20, total_count: 0, total_pages: 1, entries: [], pure_luck: null }) };
+      }) as jest.Mock;
+
+      const root = createRoot(host);
+      await act(async () => {
+        root.render(<ChanceGame pack={DAILY_PACK} />);
+      });
+      await flushMicrotasks();
+
+      expect(host.textContent).not.toContain("raw_table_xyz");
+      expect(host.textContent).not.toContain("raw_500_stack");
+      expect(Boolean(host.querySelector('[data-testid="conflict-name-input"]'))).toBe(expectConflict);
+      await act(async () => root.unmount());
+    }
+  }, 15000);
 });

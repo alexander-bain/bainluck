@@ -332,6 +332,45 @@ export function clearPendingGroup(day: string): void {
   }
 }
 
+const LEFT_FAILED_GROUP_PREFIX = "bainluck_guess_left_group_";
+
+function leftFailedGroupSlotFor(day: string): string {
+  return `${LEFT_FAILED_GROUP_PREFIX}${day.trim()}`;
+}
+
+export function loadLeftFailedGroup(day: string): string | null {
+  const cleanDay = day.trim();
+  if (!cleanDay || typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(leftFailedGroupSlotFor(cleanDay));
+    const trimmed = raw?.trim() ?? "";
+    return trimmed ? trimmed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveLeftFailedGroup(day: string, groupCode: string): void {
+  const cleanDay = day.trim();
+  const cleanCode = groupCode.trim();
+  if (!cleanDay || !cleanCode || typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(leftFailedGroupSlotFor(cleanDay), cleanCode);
+  } catch {
+    // Ignore storage write errors.
+  }
+}
+
+export function clearLeftFailedGroup(day: string): void {
+  const cleanDay = day.trim();
+  if (!cleanDay || typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(leftFailedGroupSlotFor(cleanDay));
+  } catch {
+    // Ignore storage removal errors.
+  }
+}
+
 export function loadTodayPendingPlayHref(now: Date = new Date()): string {
   if (typeof window === "undefined") return "/guess/start";
   const todayDay = pacificTodayPackId(now);
