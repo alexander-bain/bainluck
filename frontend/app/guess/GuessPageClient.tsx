@@ -38,7 +38,21 @@ interface ResolvedEdition {
   earlierDayNotice: string | null;
   expiredDayNotice: string | null;
   fallbackNotice: string | null;
+  fallbackKind: "failed" | "empty" | null;
   betCheckYesPct: number | null;
+}
+
+function isReadablePackResponse(resp: unknown): boolean {
+  if (!resp || typeof resp !== "object") return false;
+  const pack = (resp as { pack?: unknown }).pack as { id?: unknown; cards?: unknown; steps?: unknown } | undefined;
+  return Boolean(
+    pack &&
+      typeof pack.id === "string" &&
+      pack.id.length > 0 &&
+      Array.isArray(pack.cards) &&
+      pack.cards.length > 0 &&
+      Array.isArray(pack.steps),
+  );
 }
 
 export default function GuessPage({
@@ -97,6 +111,7 @@ export default function GuessPage({
         earlierDayNotice: null,
         expiredDayNotice: null,
         fallbackNotice: null,
+        fallbackKind: null,
         betCheckYesPct: null,
       });
       return;
@@ -109,6 +124,9 @@ export default function GuessPage({
     try {
       const resp = await fetchTodayPack(rawDay, request.signal);
       if (activeRequest.current !== request) return;
+      if (!isReadablePackResponse(resp)) {
+        throw new Error("Today's cards were unreadable.");
+      }
       const isToday = resp.is_today !== false;
       if (validGroup) {
         savePendingGroup(resp.pack.id, validGroup);
@@ -151,6 +169,7 @@ export default function GuessPage({
         earlierDayNotice: earlierNotice,
         expiredDayNotice: null,
         fallbackNotice: null,
+        fallbackKind: null,
         betCheckYesPct: resp.bet_check_yes_pct ?? null,
       });
     } catch (err) {
@@ -159,6 +178,9 @@ export default function GuessPage({
         try {
           const todayResp = await fetchTodayPack(null, request.signal);
           if (activeRequest.current !== request) return;
+          if (!isReadablePackResponse(todayResp)) {
+            throw new Error("Today's cards were unreadable.");
+          }
           const openedLabel = formatDayLabel(todayResp.day || todayResp.pack.id);
           setEdition({
             pack: todayResp.pack,
@@ -172,6 +194,7 @@ export default function GuessPage({
               ? `That day's cards and board are not available. Here are today's cards. Playing ${openedLabel} Oddly Fun.`
               : "That day's cards and board are not available. Here are today's cards.",
             fallbackNotice: null,
+            fallbackKind: null,
             betCheckYesPct: todayResp.bet_check_yes_pct ?? null,
           });
           return;
@@ -187,6 +210,7 @@ export default function GuessPage({
             earlierDayNotice: null,
             expiredDayNotice: null,
             fallbackNotice: "That day's cards are gone. We couldn't load today's cards. You can play the latest set.",
+            fallbackKind: "failed",
             betCheckYesPct: null,
           });
           return;
@@ -205,6 +229,7 @@ export default function GuessPage({
         fallbackNotice: unscheduled
           ? "No new cards today. Here is the latest set."
           : "We couldn't load today's cards. You can play the latest set.",
+        fallbackKind: unscheduled ? "empty" : "failed",
         betCheckYesPct: null,
       });
     } finally {
@@ -245,18 +270,26 @@ export default function GuessPage({
       )}
       {edition?.fallbackNotice && (
         <div
-          className="mx-auto mb-4 max-w-md rounded-3xl border-2 border-surface-border bg-surface-card p-4"
+          className={
+            edition.fallbackKind === "failed"
+              ? "mx-auto mb-4 max-w-md rounded-3xl border-2 border-status-loss/40 bg-status-loss/5 p-4"
+              : "mx-auto mb-4 max-w-md rounded-3xl border-2 border-surface-border bg-surface-card p-4"
+          }
+          role={edition.fallbackKind === "failed" ? "alert" : "status"}
+          data-fallback-kind={edition.fallbackKind ?? undefined}
           data-testid="fallback-edition-banner"
         >
-          <p role="status" className="text-sm font-semibold text-text-primary">{edition.fallbackNotice}</p>
-          <button
-            type="button"
-            className="mt-2 min-h-11 rounded-full border-2 border-surface-border px-4 text-sm font-bold text-text-primary"
-            onClick={() => void loadEdition()}
-            data-testid="retry-live-button"
-          >
-            Try live cards again
-          </button>
+          <p className="text-sm font-semibold text-text-primary">{edition.fallbackNotice}</p>
+          {edition.fallbackKind === "failed" && (
+            <button
+              type="button"
+              className="mt-2 min-h-11 rounded-full border-2 border-surface-border bg-surface-card px-4 text-sm font-bold text-text-primary"
+              onClick={() => void loadEdition()}
+              data-testid="retry-live-button"
+            >
+              Try live cards again
+            </button>
+          )}
         </div>
       )}
       {edition ? (
