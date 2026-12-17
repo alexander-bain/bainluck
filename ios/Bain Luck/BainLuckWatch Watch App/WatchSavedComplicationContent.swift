@@ -181,25 +181,36 @@ struct WatchSavedComplicationContent: View {
     ) -> some View {
         let first = runnerUps[0]
         let firstPct = first.formattedPercent ?? ""
-        let firstShort = WatchRectangularReading.compactFutureOutcome(first.name, percentText: firstPct, limit: 13)
+        let firstWhole = WatchRectangularReading.wholeWordFutureOutcome(first.name, percentText: firstPct, limit: 13)
         if runnerUps.count >= 2 {
             let second = runnerUps[1]
             let secondPct = second.formattedPercent ?? ""
-            let secondShort = WatchRectangularReading.compactFutureOutcome(second.name, percentText: secondPct, limit: 13)
+            let secondWhole = WatchRectangularReading.wholeWordFutureOutcome(second.name, percentText: secondPct, limit: 13)
             ViewThatFits(in: .horizontal) {
                 Text("Next: \(first.name) \(firstPct) · \(second.name) \(secondPct)")
                     .font(.system(size: fontSize, weight: .medium).monospacedDigit())
                     .lineLimit(1)
-                Text("Next: \(firstShort) \(firstPct) · \(secondShort) \(secondPct)")
-                    .font(.system(size: fontSize, weight: .medium).monospacedDigit())
-                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                if let firstWhole, let secondWhole,
+                   firstWhole != first.name || secondWhole != second.name {
+                    Text("Next: \(firstWhole) \(firstPct) · \(secondWhole) \(secondPct)")
+                        .font(.system(size: fontSize, weight: .medium).monospacedDigit())
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
                 Text("Next: \(first.name) \(firstPct)")
                     .font(.system(size: fontSize, weight: .medium).monospacedDigit())
                     .lineLimit(1)
-                Text("Next: \(firstShort) \(firstPct)")
-                    .font(.system(size: fontSize, weight: .medium).monospacedDigit())
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                    .fixedSize(horizontal: true, vertical: false)
+                if let firstWhole, firstWhole != first.name {
+                    Text("Next: \(firstWhole) \(firstPct)")
+                        .font(.system(size: fontSize, weight: .medium).monospacedDigit())
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                // EmptyView produces zero LayoutSubviews in ViewThatFits; zero-sized Color.clear
+                // gives ViewThatFits an actual 0x0 fallback when no Next line fits untruncated.
+                Color.clear.frame(width: 0, height: 0)
             }
             .foregroundStyle(Color.white.opacity(0.90))
         } else {
@@ -207,10 +218,14 @@ struct WatchSavedComplicationContent: View {
                 Text("Next: \(first.name) \(firstPct)")
                     .font(.system(size: fontSize, weight: .medium).monospacedDigit())
                     .lineLimit(1)
-                Text("Next: \(firstShort) \(firstPct)")
-                    .font(.system(size: fontSize, weight: .medium).monospacedDigit())
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                    .fixedSize(horizontal: true, vertical: false)
+                if let firstWhole, firstWhole != first.name {
+                    Text("Next: \(firstWhole) \(firstPct)")
+                        .font(.system(size: fontSize, weight: .medium).monospacedDigit())
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                Color.clear.frame(width: 0, height: 0)
             }
             .foregroundStyle(Color.white.opacity(0.90))
         }
