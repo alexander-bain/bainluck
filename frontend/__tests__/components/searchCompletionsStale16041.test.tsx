@@ -200,4 +200,76 @@ describe("840: D follow-up (#16041) — stale completions cleared on query chang
       root.unmount();
     });
   });
+
+  it.each([
+    {
+      name: "SearchBar",
+      renderEl: () => <SearchBar />,
+      getInput: (container: HTMLElement) => container.querySelector("input") as HTMLInputElement,
+      getPortal: () => host,
+    },
+    {
+      name: "MobileSearchOverlay",
+      renderEl: () => <MobileSearchOverlay isOpen onClose={jest.fn()} />,
+      getInput: () => document.body.querySelector('input[type="text"], input:not([type]), input') as HTMLInputElement,
+      getPortal: () => document.body,
+    },
+  ])("$name clears old team suggestions as well as completions at 55ms on prefix switch or delete to 1 char (#16080 follow-up)", async ({ renderEl, getInput, getPortal }) => {
+    mockFetchTypeahead.mockResolvedValue({
+      suggestions: [{ type: "team", text: "Tavora FC", sport_key: "soccer_epl", team_slug: "tavora-fc" }],
+      collections: [],
+    });
+    mockFetchSearchCompletions.mockResolvedValue({
+      completions: [{ text: "Tavora Alpha", type: "futures", market_id: 101 }],
+    });
+
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(renderEl());
+    });
+    await flushMicrotasks();
+
+    const input = getInput(host);
+    await act(async () => {
+      setInputValue(input, "ta");
+    });
+    await act(async () => {
+      jest.advanceTimersByTime(250);
+    });
+    await flushMicrotasks();
+
+    const portal = getPortal();
+    expect(portal.textContent).toContain("Tavora FC");
+    expect(portal.textContent).toContain("Tavora Alpha");
+
+    // Prefix switch at 55ms: old team and completion must both disappear immediately
+    await act(async () => {
+      setInputValue(input, "xy");
+    });
+    await act(async () => {
+      jest.advanceTimersByTime(55);
+    });
+    expect(portal.textContent).not.toContain("Tavora FC");
+    expect(portal.textContent).not.toContain("Tavora Alpha");
+
+    // Wait for "xy" response, then delete back to 1 character and confirm old team disappears immediately at 55ms
+    await act(async () => {
+      jest.advanceTimersByTime(250);
+    });
+    await flushMicrotasks();
+    expect(portal.textContent).toContain("Tavora FC");
+
+    await act(async () => {
+      setInputValue(input, "x");
+    });
+    await act(async () => {
+      jest.advanceTimersByTime(55);
+    });
+    expect(portal.textContent).not.toContain("Tavora FC");
+    expect(portal.textContent).not.toContain("Tavora Alpha");
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
 });
