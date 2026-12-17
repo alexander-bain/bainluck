@@ -1017,8 +1017,9 @@ async def test_call399_why_not_card_matches_writer_pool_on_late_and_limit_cutoff
                 graded_at=now,
             )
         )
-        # Put 39 unflagged golf markets ahead of 980 so 980 is _rn=40 (<= 40, past 1500 limit)
-        for g_idx in range(39):
+        # Put 38 unflagged golf markets ahead of 980 (plus flagged 901 at rank 1 = 39 ahead),
+        # so 980 is place 40 (<= cut 40, past 1,500-row limit)
+        for g_idx in range(38):
             next_mid += 1
             s.add(
                 FuturesMarket(
@@ -1047,5 +1048,39 @@ async def test_call399_why_not_card_matches_writer_pool_on_late_and_limit_cutoff
         assert r901_lim["daily"]["steps"]["volume_rank"]["status"] == "dropped"
         assert r901_lim["daily"]["steps"]["volume_rank"]["reason"] == "fun_flag_per_topic_cap"
         assert r980_lim["daily"]["steps"]["volume_rank"]["status"] == "passed"
+        assert r980_lim["daily"]["steps"]["volume_rank"]["place"] == 40
         assert r980_lim["daily"]["steps"]["already_a_card"]["status"] == "passed"
         assert all(mid < 1001 for mid in loaded_detail_ids)
+
+        # Unflagged market past the per-kind cut is not returned when scoped via only_market_ids
+        s.add(
+            FuturesMarket(
+                id=910,
+                source="kalshi",
+                external_id="KX-BASK-910",
+                name="Unflagged late basketball 910",
+                status="open",
+                volume_24h=1.0,
+                llm_sport_category="basketball",
+                category="basketball",
+                market_type="binary",
+                resolution_date=res_dt,
+            )
+        )
+        s.add(
+            FuturesOutcome(
+                market_id=910,
+                external_id="KX-BASK-910-yes",
+                name="Yes",
+                current_probability=0.45,
+                last_updated=now,
+            )
+        )
+        s.commit()
+        unflagged_late_cands, _ = await guess_daily_writer.load_candidate_markets_for_writer(
+            _AsyncSessionShim(),
+            reference_time=now,
+            target_day=date(2024, 6, 11),
+            only_market_ids={910},
+        )
+        assert unflagged_late_cands == []

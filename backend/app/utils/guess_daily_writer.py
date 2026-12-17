@@ -3774,7 +3774,7 @@ async def load_candidate_markets_for_writer(
             ).all()
         )
         late_rows = sorted(
-            [r for r in scoped_rows if int(r.id) not in in_pool_rank],
+            [r for r in scoped_rows if int(r.id) not in in_pool_rank and int(r.id) in fun_ids],
             key=lambda r: int(r.id),
         )
         in_pool_rows = sorted(
