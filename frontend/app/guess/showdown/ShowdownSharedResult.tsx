@@ -22,7 +22,7 @@ import { createShowdownRematch, type ShowdownSubmittedRoundView } from "@/lib/gu
 import { buildOutgoingShareUrl } from "@/lib/share";
 
 import { LineChart, type ChartSeries } from "../GameCharts";
-import PureLuckFace from "../PureLuckFace";
+import PureLuckFace, { type PureLuckPose, showdownLuckResultPose } from "../PureLuckFace";
 
 export const SHOWDOWN_LINES = [
   "text-emerald-600",
@@ -58,7 +58,7 @@ export function ShowdownSliderList({
           <div key={`luck-${i}`} className="flex items-center justify-between border-t border-surface-border pt-2">
             <span className="text-base font-black text-text-secondary">{seat.name}</span>
             <span className="inline-flex items-center" data-testid="showdown-luck-picking">
-              <PureLuckFace pose="picking" size={28} />
+              <PureLuckFace pose="picking" size={40} />
             </span>
           </div>
         ) : (
@@ -172,6 +172,7 @@ export function ShowdownBoard({
   beforeSecond,
   said,
   cardsRemain,
+  pureLuckPose = "idle",
 }: {
   title: string;
   seats: Seat[];
@@ -181,6 +182,7 @@ export function ShowdownBoard({
   beforeSecond: number[] | null;
   said: number[] | null;
   cardsRemain: boolean;
+  pureLuckPose?: PureLuckPose;
 }) {
   const rows = standingsByCards(seats);
   const showSecond = cardsRemain && seats.length >= 3;
@@ -241,7 +243,14 @@ export function ShowdownBoard({
                   style={{ overflowWrap: "anywhere" }}
                   className={`py-1.5 pr-1 font-black ${row.isLuck ? "text-text-secondary" : "text-text-primary"}`}
                 >
-                  {row.name}
+                  {row.isLuck ? (
+                    <span className="inline-flex items-center gap-1.5">
+                      <PureLuckFace pose={pureLuckPose} size={22} />
+                      <span>{row.name}</span>
+                    </span>
+                  ) : (
+                    row.name
+                  )}
                 </td>
                 {said && (
                   <td className="py-1.5 pl-1 text-right whitespace-nowrap">
@@ -370,6 +379,19 @@ export function ShowdownSharedResult({
   const luckTookMostCards = luckStanding !== null && luckStanding.cardsWon === topCardsWon;
   const bestHumans = bestHumanByCards(seats);
   const waitingForFriend = round.seats.length < 2;
+  const viewerSeatIdx =
+    typeof round.viewer_seat === "number" && round.viewer_seat > 0
+      ? round.seats.findIndex((s) => s.seat_number === round.viewer_seat)
+      : -1;
+  const viewerDidPlay = viewerSeatIdx >= 0 || seatToken.trim().length > 0;
+  const playerRowForLuck =
+    viewerSeatIdx >= 0
+      ? finalRows.find((r) => r.seat === viewerSeatIdx) ?? bestHumans[0] ?? null
+      : bestHumans[0] ?? null;
+  const finalLuckPose: PureLuckPose =
+    viewerDidPlay && luckStanding && playerRowForLuck
+      ? showdownLuckResultPose(playerRowForLuck, luckStanding)
+      : "idle";
 
   const shareUrl = useMemo(() => {
     const path = round.share_path || `/guess/showdown/r/${round.round_code}`;
@@ -604,6 +626,7 @@ export function ShowdownSharedResult({
         beforeSecond={null}
         said={null}
         cardsRemain={false}
+        pureLuckPose={finalLuckPose}
       />
 
       <ShowdownChanceChart series={chanceSeries} />
