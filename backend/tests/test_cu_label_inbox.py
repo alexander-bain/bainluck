@@ -780,3 +780,155 @@ def test_returning_market_with_intervening_set_is_still_kept_out_of_opener_and_w
     inbox.assign(book, UID, pool, t3, reserved=set())
     assert book["active"]["items"][0]["task"]["refs"] == [12]
     assert "previous set" in inbox.spec(book)["intro"]
+
+
+@pytest.mark.asyncio
+async def test_owner_progress_lists_graded_admins_and_backfills_before_change_grades(monkeypatch):
+    from app.main import app
+    from app.models.models import RankingGrade, User
+    from app.routes import admin_ranking_eval as routes
+    from app.utils.durable_state import EnvelopeRead
+    from tests.test_label_ledger import schedule
+    from tests.test_daily_real_card_label_set_14562 import (
+        _install_auth_and_db,
+        _setup_db,
+    )
+
+    db, owner, helper_u, admin_graded = _setup_db()
+    owner.display_name = "Jordan"
+    helper_u.display_name = "Maya"
+    admin_graded.access_level = "admin"
+    admin_graded.display_name = "Devon"
+    admin_idle = User(
+        id=44,
+        firebase_uid="admin-idle-44",
+        email="sora@example.test",
+        display_name="Sora",
+        access_level="admin",
+    )
+    db.add(admin_idle)
+    db.commit()
+
+    prior = dict(app.dependency_overrides)
+    _install_auth_and_db(
+        monkeypatch,
+        db,
+        {
+            "maya": helper_u,
+            "devon": admin_graded,
+            "sora": admin_idle,
+            "jordan": owner,
+        },
+    )
+    stored = {}
+
+    async def read(_db, identity, **kwargs):
+        value = deepcopy(stored.get(identity))
+        return EnvelopeRead("ok" if value else "missing", "durable", envelope=value)
+
+    async def write(_db, env, expected_generation):
+        prev = stored.get(env.identity)
+        if expected_generation != (prev.generation if prev else None):
+            return {"status": "cas-miss"}
+        stored[env.identity] = deepcopy(env)
+        return {"status": "ok"}
+
+    async def no_game(_db):
+        return {}
+
+    monkeypatch.setattr(service, "read_snapshot", read)
+    monkeypatch.setattr(service, "publish_cas_snapshot_in_txn", write)
+    monkeypatch.setattr(routes, "load_game_cards_triage_spec", no_game)
+    monkeypatch.setattr(service, "utc_now", lambda: START + timedelta(days=1))
+
+    # Pre-existing grades created before this change (book["work"] is empty).
+    db.add(
+        RankingGrade(
+            slate_id="label-claim-v1",
+            surface="label_triage",
+            grader=f"user:{admin_graded.id}",
+            expert=True,
+            position=1,
+            item_key="triage-pre-1",
+            grade="interesting",
+            note="Check the closing year.",
+            served_card_json={"kind": "keep_fix_drop", "title": "Harbor Pier opening"},
+            graded_at=START,
+        )
+    )
+    db.add(
+        RankingGrade(
+            slate_id="label-claim-v1",
+            surface="label_triage",
+            grader=f"user:{owner.id}",
+            expert=True,
+            position=2,
+            item_key="owner-grade-1",
+            grade="shareable",
+            served_card_json={"kind": "keep_fix_drop", "title": "Owner card"},
+            graded_at=START,
+        )
+    )
+    db.commit()
+
+    lead = {"Authorization": "Bearer jordan"}
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://testserver" + ROOT + "/",
+        ) as c:
+            res = await c.get("progress", headers=lead)
+            assert res.status_code == 200
+            body = res.json()
+            assert body["plan_editor"]["values"] is None
+            labels = [h["label"] for h in body["helpers"]]
+            assert labels == [f"Maya · {helper_u.id}", f"Devon · {admin_graded.id}"]
+            assert all("Sora" not in lbl and "Jordan" not in lbl for lbl in labels)
+            assert body["helpers"][1]["earnings"] is None
+
+            # Save shared pay settings, then re-read progress: Devon's pre-change grade computes earnings and catch.
+            values = schedule("helper-panel")
+            plan_res = await c.post(
+                "plan",
+                headers=lead,
+                json={"revision": body["plan_editor"]["revision"], "values": values},
+            )
+            assert plan_res.status_code == 200
+
+            after = (await c.get("progress", headers=lead)).json()
+            devon_row = after["helpers"][1]
+            assert devon_row["label"] == f"Devon · {admin_graded.id}"
+            assert devon_row["earnings"] is not None
+            assert devon_row["earnings"]["since_payment"]["cents"] > 0
+            assert devon_row["earning_detail"]["counted"] == 1
+            assert len(devon_row["catches"]) == 1
+            assert devon_row["catches"][0]["note"] == "Check the closing year."
+            assert devon_row["settlement_id"]
+
+            # Confirm catch and record payment both succeed for admin helper without changing roles.
+            catch_res = await c.post(
+                "catch",
+                headers=lead,
+                json={"receipt": devon_row["catches"][0]["receipt"]},
+            )
+            assert catch_res.status_code == 200
+            after_catch = (await c.get("progress", headers=lead)).json()["helpers"][1]
+            paid_res = await c.post(
+                "paid",
+                headers=lead,
+                json={"settlement_id": after_catch["settlement_id"]},
+            )
+            assert paid_res.status_code == 200
+            final_devon = (await c.get("progress", headers=lead)).json()["helpers"][1]
+            # Yesterday's ready balance was settled to zero; today's provisional catch bonus awaits midnight Pacific.
+            assert final_devon["earning_detail"]["ready"]["cents"] == 0
+            assert final_devon["earnings"]["unpaid"]["cents"] < after_catch["earnings"]["unpaid"]["cents"]
+            assert final_devon["settlement_id"] is None
+
+            # Role stayed unchanged.
+            db.refresh(admin_graded)
+            assert admin_graded.access_level == "admin"
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(prior)
+        db.close()

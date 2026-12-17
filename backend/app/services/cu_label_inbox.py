@@ -7,11 +7,12 @@ Only owners can change shared settings. No client supplies an earned balance.
 from __future__ import annotations
 
 import hmac
+from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import HTTPException, Request
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import RankingGrade, User
@@ -24,7 +25,7 @@ from app.utils.ranking_grade_card import build_ranking_grade
 from app.utils import label_ledger as ledger
 from app.utils.durable_state import DurableEnvelope, generation_for
 from app.utils.label_batch_mixing import score_labeler_checks
-from app.utils.unified_labeling import build_batch_payload, summarize_batch_rows
+from app.utils.unified_labeling import build_batch_payload, decode_label_grade, summarize_batch_rows
 
 ROOT = inbox.ROOT
 SCHEMA = "cu-inbox/v1"
@@ -78,7 +79,7 @@ async def save(
                 User.id == uid,
                 User.deletion_retry_at.is_(None),
                 User.access_level.in_(
-                    ["labeler"] if helper_only else ["labeler", "owner", "admin"]
+                    ["labeler", "admin"] if helper_only else ["labeler", "owner", "admin"]
                 ),
             )
             .with_for_update(read=True)
@@ -276,7 +277,7 @@ async def submit(
         raise HTTPException(422, "Check the answer or reload the assignment.") from None
     extra = {}
     task = book["active"]["items"][body.position - 1]["task"]
-    if not expert and practice.catalog(request) is None:
+    if account_access_level(request) in {"labeler", "admin"} and practice.catalog(request) is None:
         plan, _ = await read_plan(db, saving=True)
         now = utc_now()
         day = now.astimezone(inbox.PT).date()
@@ -295,9 +296,10 @@ async def submit(
                     plan=plan,
                     elapsed_ms=body.elapsed_ms,
                 )
-            extra["earning_detail"] = ledger.summary(
-                book, uid, "You", day, False, current=plan
-            )["earning_detail"]
+            if not expert:
+                extra["earning_detail"] = ledger.summary(
+                    book, uid, "You", day, False, current=plan
+                )["earning_detail"]
     if new_grade is not None:
         surface, grade = new_grade
         row_item = book["active"]["items"][body.position - 1]
@@ -358,10 +360,149 @@ async def submit(
     )
 
 
+_SURFACE_TO_LEDGER_KIND = {
+    "label_triage": "triage",
+    "label_compare": "compare",
+    "label_claim": "claim",
+    "label_outside_100": "discover",
+    "discover": "discover",
+    "discover_groupings": "group",
+}
+
+
+def _utc_dt(value: Any) -> datetime:
+    if isinstance(value, datetime):
+        return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+    return utc_now()
+
+
+async def _hydrate_stored_grades(
+    db: AsyncSession,
+    uid: int,
+    book: dict,
+    plan: dict | None,
+    today: Any,
+) -> bool:
+    """Replay any stored RankingGrade rows missing from book['work'] (e.g. admin helpers prior to ledger recording)."""
+    if not ledger.applicable(plan, today):
+        return False
+    rows = (
+        await db.execute(select(RankingGrade).where(RankingGrade.grader == f"user:{uid}"))
+    ).scalars().all()
+    if not rows:
+        return False
+    rows = sorted(rows, key=lambda r: (_utc_dt(r.graded_at), r.id or 0))
+    known_ids = {r["id"] for r in book.get("work", ())} | {
+        r["id"] for r in book.get("credits", ())
+    }
+    signals_by_bkp = {
+        (sig.get("batch"), sig.get("key"), sig.get("position")): (cid, sig)
+        for cid, sig in (book.get("signals") or {}).items()
+    }
+    active = book.get("active") or {}
+    active_batch = active.get("batch")
+    active_by_bkp = {
+        (active_batch, item.get("key"), idx + 1): item.get("task")
+        for idx, item in enumerate(active.get("items") or [])
+    }
+
+    changed = False
+    for row in rows:
+        if row.surface == inbox.PASS:
+            continue
+        card = row.served_card_json if isinstance(row.served_card_json, dict) else {}
+        kind: str | None = None
+        identity: str | None = None
+        correct: bool | None = None
+        catch: dict | None = None
+
+        if row.surface in {inbox.SURFACE, inbox.PLAYED_UP, inbox.PLAYED_DOWN}:
+            bkp = (row.slate_id, row.item_key, row.position)
+            if bkp in signals_by_bkp:
+                cid, sig = signals_by_bkp[bkp]
+                purpose = sig.get("purpose")
+                kind = "identity" if purpose == "fact" else purpose
+                identity = cid
+            elif bkp in active_by_bkp and active_by_bkp[bkp]:
+                task = active_by_bkp[bkp]
+                purpose = task.get("purpose")
+                kind = "identity" if purpose == "fact" else purpose
+                identity = inbox.Exercise.model_validate(task).canonical_id()
+                if purpose == "fact" and task.get("refs"):
+                    correct = book.get("checks", {}).get(str(task["refs"][0]))
+            else:
+                if row.surface in {inbox.PLAYED_UP, inbox.PLAYED_DOWN}:
+                    kind = "played"
+                else:
+                    ck = card.get("kind")
+                    if ck == "compare_pair":
+                        layout = (card.get("card_b") or {}).get("layout")
+                        kind = "visual" if layout == "bars" else "search"
+                    elif ck == "claim_truth":
+                        kind = "identity"
+                        mid = card.get("market_id")
+                        if mid is not None:
+                            correct = book.get("checks", {}).get(str(mid))
+                    elif ck == "keep_fix_drop":
+                        kind = "group"
+                    elif ck == "assigned_card":
+                        kind = "lookup" if row.grade in ("fits", "nothing", "miss") else "words"
+                identity = inbox.fingerprint([row.surface, row.slate_id, row.item_key])
+        else:
+            card_kind = card.get("kind") if isinstance(card.get("kind"), str) else None
+            kind = ledger.BY_KIND.get(card_kind or "") or _SURFACE_TO_LEDGER_KIND.get(row.surface)
+            identity = inbox.fingerprint([row.surface, row.slate_id, row.item_key])
+            decoded = decode_label_grade(row.surface, row.grade, item_kind=card_kind)
+            if decoded in {"fix", "drop"} and row.note and row.note.strip() and row.id is not None:
+                catch = dict(grade=row.id, answer=decoded)
+            if card.get("check_kind") in {"planted", "known_clean"}:
+                facts = score_labeler_checks({row.item_key: decoded}, {row.item_key: card})
+                correct = bool(
+                    facts["planted_caught"]
+                    or (facts["known_clean_seen"] and not facts["false_alarms"])
+                )
+
+        if not kind or kind not in (plan or {}).get("rates", {}) or not identity or identity in known_ids:
+            continue
+        try:
+            if ledger.record(
+                book,
+                identity=identity,
+                kind=kind,
+                correct=correct,
+                now=_utc_dt(row.graded_at),
+                plan=plan,
+                elapsed_ms=None,
+                catch=catch,
+            ):
+                known_ids.add(identity)
+                changed = True
+        except ValueError:
+            continue
+    return changed
+
+
 async def helper_accounts(db: AsyncSession):
+    grader_rows = (
+        await db.execute(
+            select(RankingGrade.grader)
+            .where(RankingGrade.grader.like("user:%"))
+            .distinct()
+        )
+    ).scalars().all()
+    graded_uids = {int(g[5:]) for g in grader_rows if g[5:].isdigit()}
+    condition = (
+        or_(User.access_level == "labeler", User.id.in_(graded_uids))
+        if graded_uids
+        else User.access_level == "labeler"
+    )
     stmt = (
         select(User.id, User.display_name)
-        .where(User.access_level == "labeler", User.deletion_retry_at.is_(None))
+        .where(
+            User.deletion_retry_at.is_(None),
+            User.access_level != "owner",
+            condition,
+        )
         .order_by(User.id)
     )
     for uid, name in (await db.execute(stmt)).all():
@@ -401,10 +542,12 @@ async def report(
             book, version = await load(db, other)
             summary = inbox.progress(book, other, label, today, can_record=True)
             summary["terms_editor"] = terms.editor(other, label, book, version)
-            if book.get("work") or (
-                not book["credits"] and ledger.applicable(plan, today)
+            work_book = deepcopy(book)
+            await _hydrate_stored_grades(db, other, work_book, plan, today)
+            if work_book.get("work") or (
+                not work_book["credits"] and ledger.applicable(plan, today)
             ):
-                earned = ledger.summary(book, other, label, today, True, current=plan)
+                earned = ledger.summary(work_book, other, label, today, True, current=plan)
                 earned["catches"] = await _pending_notes(db, other, earned["catches"])
                 summary.update(earned)
             helpers.append(summary)
@@ -454,10 +597,13 @@ async def save_terms(db: AsyncSession, request: Request, owner: int) -> dict:
 
 async def record_paid(db: AsyncSession, owner: int, receipt: str) -> dict[str, str]:
     now = utc_now()
+    today = now.astimezone(inbox.PT).date()
+    plan, _ = await read_plan(db)
     async for uid, label in helper_accounts(db):
         if uid == owner:
             continue
         book, version = await load(db, uid)
+        await _hydrate_stored_grades(db, uid, book, plan, today)
         try:
             settle = ledger.settle if book.get("work") else inbox.settle
             changed = settle(book, uid, label, receipt, owner, now)
@@ -635,7 +781,6 @@ async def _pending_notes(db, uid, cards):
         await db.execute(
             select(RankingGrade.id, RankingGrade.note).where(
                 RankingGrade.grader == f"user:{uid}",
-                RankingGrade.expert.is_(False),
                 RankingGrade.id.in_([x["grade"] for x in cards]),
             )
         )
@@ -655,11 +800,14 @@ async def _pending_notes(db, uid, cards):
 
 
 async def confirm_catch(db: AsyncSession, owner: int, receipt: str) -> dict:
+    now = utc_now()
+    today = now.astimezone(inbox.PT).date()
+    plan, _ = await read_plan(db)
     async for uid, _ in helper_accounts(db):
         if uid == owner:
             continue
         book, version = await load(db, uid)
-        now = utc_now()
+        await _hydrate_stored_grades(db, uid, book, plan, today)
         try:
             changed = ledger.confirm(book, uid, receipt, now)
         except ValueError:
@@ -673,8 +821,9 @@ async def confirm_catch(db: AsyncSession, owner: int, receipt: str) -> dict:
 
 async def ordinary_credit(db, request, body, item, grade) -> dict:
     """Called only after validating the offered item. Both writes commit together."""
+    role = account_access_level(request)
     if (
-        account_access_level(request) != "labeler"
+        role not in {"labeler", "admin"}
         or practice.catalog(request) is not None
     ):
         return {}
@@ -701,6 +850,8 @@ async def ordinary_credit(db, request, body, item, grade) -> dict:
         answer = body.answer.strip().lower()
         kind = ledger.BY_KIND.get(item.get("kind"))
         if not kind or kind not in plan["rates"]:
+            if role != "labeler":
+                return {}
             # The validated answer still belongs on the grade, even when
             # bookkeeping has no mapping for a newly offered kind.
             receipt = ledger.summary(book, uid, "You", today, False, current=plan)
@@ -732,5 +883,7 @@ async def ordinary_credit(db, request, body, item, grade) -> dict:
             catch=catch,
         ):
             await save(db, uid, book, version, now, helper_only=True)
+    if role != "labeler":
+        return {}
     info = ledger.summary(book, uid, "You", today, False, current=plan)
     return {"earning_detail": info["earning_detail"]}
