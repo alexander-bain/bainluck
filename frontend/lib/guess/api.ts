@@ -206,37 +206,12 @@ export function formatOrdinal(n: number): string {
   }
 }
 
-function isSafeBoardErrorMessage(msg: string): boolean {
-  const trimmed = msg.trim();
-  if (!trimmed || trimmed.length > 140 || /[\r\n]|\S{36,}/.test(trimmed)) return false;
-  if (
-    /\/api\/|https?:\/\/|\b(?:typeerror|referenceerror|rangeerror|syntaxerror|traceback|exception|sqlalchemy|postgres|psycopg|stack|errno|constraint|duplicate key|violation|cannot read)\b|[a-z0-9]+_[a-z0-9_]+|[{}[\]<>]/i.test(
-      trimmed,
-    )
-  ) {
-    return false;
-  }
-  return true;
-}
-
 export function readerSafeBoardError(err: unknown, fallback: string): string {
-  if (err instanceof GuessApiError) {
-    const trimmed = err.message.trim();
-    if (err.status === 429) {
-      return isSafeBoardErrorMessage(trimmed)
-        ? trimmed
-        : "Too many requests from here right now. Wait a moment and try again.";
-    }
-    if (err.status === 409) {
-      return isSafeBoardErrorMessage(trimmed)
-        ? trimmed
-        : "That name is already on this board. Pick another name.";
-    }
-    if (err.status < 500 && err.reason === "nickname_refused") {
-      return isSafeBoardErrorMessage(trimmed)
-        ? trimmed
-        : "Pick another name to put this score on the board.";
-    }
+  if (
+    err instanceof GuessApiError &&
+    (err.status === 409 || err.status === 429 || err.reason === "nickname_refused")
+  ) {
+    return err.message;
   }
   return fallback;
 }
