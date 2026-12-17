@@ -127,10 +127,12 @@ describe("Search — failed vs truly empty states", () => {
     const h = host as unknown as FakeEl;
     expect(h.textContent).toContain("Couldn't load categories.");
     expect(h.textContent).not.toContain("No categories available");
+    expect(findAll(h, (el) => el["role"] === "alert").length).toBeGreaterThanOrEqual(1);
 
     const retry = findAll(h, (el) => el.tagName === "BUTTON" && (el.textContent ?? "").includes("Try again"))[0];
     await clickButton(retry);
     expect(h.textContent).toContain("No categories available right now.");
+    expect(findAll(h, (el) => el.tagName === "BUTTON" && (el.textContent ?? "").includes("Try again"))).toHaveLength(0);
 
     await act(async () => root.unmount());
   });
