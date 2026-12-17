@@ -252,6 +252,49 @@ def test_field_by_field_differences_and_r22_r23_gates():
     )
     assert pairing_field_differences(exposed_deadline) == []
 
+    # Call 409 R01: explicit real time limits / short dates / 1-day UTC skew pass without forcing close dates;
+    # genuinely hidden differing closing windows still refuse.
+    for clear_ctx in (
+        PairingContext(
+            claim_a="Tovi passes before 2025",
+            claim_b="Senn passes before 2026",
+            evidence="Compare the two multi-year cutoffs directly.",
+            deadline_a="2025-01-01",
+            deadline_b="2026-01-01",
+        ),
+        PairingContext(
+            claim_a="Tovi ships in Jun 2024",
+            claim_b="Senn ships in Jul 2024",
+            evidence="Both shipping notices must appear in Jun 2 or Jul 6 bulletins.",
+            deadline_a="2024-06-02",
+            deadline_b="2024-07-06",
+        ),
+        PairingContext(
+            claim_a="Tovi opens in Q1 2024",
+            claim_b="Senn opens in Q2 2024",
+            evidence="Quarter-by-quarter launch milestones.",
+            deadline_a="2024-04-15",
+            deadline_b="2024-07-15",
+        ),
+        PairingContext(
+            claim_a="Norr Harbor hosts the 2024 final",
+            claim_b="Kestrel Field hosts the 2024 final",
+            evidence="Midnight UTC rollover differs by one calendar day.",
+            deadline_a="2024-08-31",
+            deadline_b="2024-09-01",
+        ),
+    ):
+        assert pairing_field_differences(clear_ctx) == [], clear_ctx
+
+    still_hidden = PairingContext(
+        claim_a="Tovi passes in 2024",
+        claim_b="Senn passes in 2024",
+        evidence="Same year milestone.",
+        deadline_a="2024-06-02",
+        deadline_b="2024-12-31",
+    )
+    assert "R01:pair_deadline_difference_hidden" in pairing_field_differences(still_hidden)
+
     # R02: tie-rule asymmetry hidden -> refused; stated -> passes
     hidden_tie = PairingContext(
         claim_a="Pev vs Lio wins",

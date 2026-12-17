@@ -401,9 +401,70 @@ def _has_real_parallel_structure(ctx: PairingContext) -> bool:
     return bool(re.search(r"\bvs\b|\bversus\b", claims, re.I) or _RIVAL_OR_SAME_CONTEST_RE.search(f"{claims} {ev}"))
 
 
+_REAL_TIME_LIMIT_RE = re.compile(
+    r"\b(?:"
+    r"(?:before|by|through|until|in|during|for)\s+(?:the\s+)?(?:"
+    r"\d{4}(?:[-\u2013]\d{2,4})?\s+(?:regular\s+)?season|\d{4}|"
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
+    r"aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+    r"(?:\.?\s+\d{1,2}(?:st|nd|rd|th)?)?(?:,?\s*\d{4})?|"
+    r"q[1-4](?:\s+\d{4})?|"
+    r"opening\s+(?:day|week|weekend)|first\s+(?:half|quarter|week|month)|"
+    r"regular\s+season|playoffs?|postseason|spring|summer|fall|autumn|winter"
+    r")"
+    r"|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
+    r"aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+    r"\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s*\d{4})?"
+    r"|\d{1,2}/\d{1,2}(?:/\d{2,4})?"
+    r"|\d{4}-\d{2}-\d{2}"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def _side_time_limits(text: str) -> set[str]:
+    return {" ".join(m.group(0).casefold().split()) for m in _REAL_TIME_LIMIT_RE.finditer(text or "")}
+
+
+def _cutoff_stated(d: date, other: date, *, side_text: str, shared_text: str) -> bool:
+    month_full = d.strftime("%B").lower()
+    month_abbr = d.strftime("%b").lower()
+    month_forms = {month_full, month_abbr}
+    if month_abbr == "sep":
+        month_forms.add("sept")
+
+    target_texts = (side_text, shared_text)
+    for txt in target_texts:
+        if d.isoformat() in txt:
+            return True
+        if re.search(rf"(?<!\d)0?{d.month}/0?{d.day}(?:/(?:{d.year}|{d.year % 100:02d}))?(?!\d)", txt):
+            return True
+        for mf in month_forms:
+            if re.search(rf"\b{re.escape(mf)}\.?\s+{d.day}(?:st|nd|rd|th)?\b", txt):
+                return True
+            if re.search(rf"\b{d.day}(?:st|nd|rd|th)?\s+(?:of\s+)?{re.escape(mf)}\b", txt):
+                return True
+            if (d.year, d.month) != (other.year, other.month) and re.search(
+                rf"\b{re.escape(mf)}\.?\s+{d.year}\b", txt
+            ):
+                return True
+
+    if d.month != other.month:
+        if any(re.search(rf"\b{re.escape(mf)}\b", side_text or shared_text) for mf in month_forms):
+            return True
+    if d.year != other.year:
+        if re.search(rf"\b{d.year}\b", side_text) or re.search(
+            rf"\b(?:before|by|until|through|in)\s+(?:the\s+)?{d.year}\b", shared_text
+        ):
+            return True
+    return False
+
+
 def pairing_field_differences(ctx: PairingContext) -> list[str]:
     """Compare the two markets field by field and report hidden deadline/tie/proof asymmetries."""
     faults: list[str] = []
+    side_a_text = " ".join(p for p in (ctx.label_a, ctx.claim_a) if p).casefold()
+    side_b_text = " ".join(p for p in (ctx.label_b, ctx.claim_b) if p).casefold()
     clue_and_labels = " ".join(
         p for p in (ctx.evidence, ctx.label_a, ctx.label_b, ctx.claim_a, ctx.claim_b) if p
     ).casefold()
@@ -411,18 +472,14 @@ def pairing_field_differences(ctx: PairingContext) -> list[str]:
     d_a = _parse_iso_day(ctx.deadline_a)
     d_b = _parse_iso_day(ctx.deadline_b)
     if d_a is not None and d_b is not None and d_a != d_b:
-        # Both calendar cutoffs (day numbers, ISO dates, or distinct month+year) should appear in clue/labels.
-        def _cutoff_stated(d: date) -> bool:
-            month_name = d.strftime("%B").lower()
-            if f"{month_name} {d.day}" in clue_and_labels or d.isoformat() in clue_and_labels:
-                return True
-            if (d_a.year, d_a.month) != (d_b.year, d_b.month) and f"{month_name} {d.year}" in clue_and_labels:
-                return True
-            return False
-
-        a_shown = _cutoff_stated(d_a)
-        b_shown = _cutoff_stated(d_b)
-        if not (a_shown and b_shown):
+        # 1-day UTC/provider settlement skew on the same event window is not a hidden asymmetry.
+        same_day_skew = abs((d_a - d_b).days) <= 1
+        a_shown = _cutoff_stated(d_a, d_b, side_text=side_a_text or clue_and_labels, shared_text=clue_and_labels)
+        b_shown = _cutoff_stated(d_b, d_a, side_text=side_b_text or clue_and_labels, shared_text=clue_and_labels)
+        limits_a = _side_time_limits(side_a_text)
+        limits_b = _side_time_limits(side_b_text)
+        both_sides_state_distinct_limits = bool(limits_a and limits_b and limits_a != limits_b)
+        if not (same_day_skew or (a_shown and b_shown) or both_sides_state_distinct_limits):
             faults.append("R01:pair_deadline_difference_hidden")
 
     if ctx.tie_rule_a and ctx.tie_rule_b:
