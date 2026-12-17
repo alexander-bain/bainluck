@@ -377,6 +377,9 @@ async def test_picker_passes_over_disliked_kind_and_keeps_liked_kind_in_both_dir
                 "prompt": "Mapleton Lions win the championship",
                 "sub": "Settles on March 1, 2025.",
                 "sub_sources": [{"sentence": 1, "input": "resolution_date"}],
+                "payout_shape": "binary",
+                "count_basis": "total",
+                "date_basis": "publication",
             }
         )
         return SimpleNamespace(
@@ -521,6 +524,9 @@ async def test_picker_fallback_keeps_topic_populated_when_all_candidates_dislike
                 "prompt": "Mapleton Fresh Candidate wins the cup",
                 "sub": "Settles on March 1, 2025.",
                 "sub_sources": [{"sentence": 1, "input": "resolution_date"}],
+                "payout_shape": "binary",
+                "count_basis": "total",
+                "date_basis": "publication",
             }
         )
         return SimpleNamespace(
@@ -806,6 +812,9 @@ async def test_picker_floor_tops_up_topic_from_four_to_ten_least_disliked_first(
                 "prompt": f"Mapleton fresh pick {idx} wins title",
                 "sub": "Settles on March 1, 2025.",
                 "sub_sources": [{"sentence": 1, "input": "resolution_date"}],
+                "payout_shape": "binary",
+                "count_basis": "total",
+                "date_basis": "publication",
             }
         )
         return SimpleNamespace(
@@ -960,6 +969,9 @@ async def test_picker_floor_tops_up_deck_to_min_live_cards_least_disliked_first(
                 "prompt": f"Mapleton deck topup {_fake_chat.n} wins",
                 "sub": "Settles on March 1, 2025.",
                 "sub_sources": [{"sentence": 1, "input": "resolution_date"}],
+                "payout_shape": "binary",
+                "count_basis": "total",
+                "date_basis": "publication",
             }
         )
         return SimpleNamespace(

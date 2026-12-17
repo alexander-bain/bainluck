@@ -402,6 +402,9 @@ def test_award_year_word_does_not_collide_rookie_vs_person_of_the_year_14989():
         "short": "Flagg Rookie of the Year",
         "context": "Drafted first overall out of Duke in June.",
         "source": {"market_id": 960001, "outcome_name": "Yes"},
+        "payout_shape": "binary",
+        "count_basis": "total",
+        "date_basis": "publication",
     }
     person_card_a = {
         "kind": "side",
@@ -412,6 +415,9 @@ def test_award_year_word_does_not_collide_rookie_vs_person_of_the_year_14989():
         "short": "Person of the Year",
         "context": "The magazine announces its annual choice every December.",
         "source": {"market_id": 960002, "outcome_name": "Yes"},
+        "payout_shape": "binary",
+        "count_basis": "total",
+        "date_basis": "publication",
     }
     person_card_b = {
         "kind": "side",
@@ -422,6 +428,9 @@ def test_award_year_word_does_not_collide_rookie_vs_person_of_the_year_14989():
         "short": "Person of the Year",
         "context": "Editorial boards finalize the shortlist in late fall.",
         "source": {"market_id": 960003, "outcome_name": "Yes"},
+        "payout_shape": "binary",
+        "count_basis": "total",
+        "date_basis": "publication",
     }
 
     rookie_keys = _card_subject_keys(rookie_card, details)

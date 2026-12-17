@@ -374,6 +374,9 @@ def test_daily_and_rodeo_writers_enforce_sheet_v3_single_refusals():
             "short": "Ril hits 83,000 accounts",
             "context": "Public report counted 70,000 active accounts on January 10, 2025.",
             "source": {"market_id": 840001, "outcome_name": "Yes"},
+            "payout_shape": "binary",
+            "count_basis": "total",
+            "date_basis": "publication",
         },
         expected_step="easy",
         market_details=details,
@@ -395,6 +398,9 @@ def test_daily_and_rodeo_writers_enforce_sheet_v3_single_refusals():
             "short": "Arlo FC wins its cup",
             "context": "Final cup round settles in 2025.",
             "source": {"market_id": 840002, "outcome_name": "Yes"},
+            "payout_shape": "binary",
+            "count_basis": "total",
+            "date_basis": "publication",
         },
         expected_step="easy",
         market_details=details,
@@ -416,6 +422,9 @@ def test_daily_and_rodeo_writers_enforce_sheet_v3_single_refusals():
             "short": "Evi wins winter Quill outright",
             "context": "A tie has its own result in February 2025.",
             "source": {"market_id": 840003, "outcome_name": "Yes"},
+            "payout_shape": "binary",
+            "count_basis": "total",
+            "date_basis": "publication",
         },
         expected_step="easy",
         market_details=details,
@@ -426,11 +435,24 @@ def test_daily_and_rodeo_writers_enforce_sheet_v3_single_refusals():
     ), ok_reasons
 
     # Rodeo proposer gate exposes the exact same refusal checks.
-    assert rodeo_writer_sheet_v3_faults("Ril reaches 83,000 active accounts") == ["R11:usage_counter"]
-    assert rodeo_writer_sheet_v3_faults("Lemi fronts a racing game box") == ["R12:gaming"]
+    assert rodeo_writer_sheet_v3_faults(
+        "Ril reaches 83,000 active accounts",
+        payout_shape="binary",
+        count_basis="total",
+        date_basis="publication",
+    ) == ["R11:usage_counter"]
+    assert rodeo_writer_sheet_v3_faults(
+        "Lemi fronts a racing game box",
+        payout_shape="binary",
+        count_basis="total",
+        date_basis="publication",
+    ) == ["R12:gaming"]
     assert rodeo_writer_sheet_v3_faults(
         "Evi wins the winter Quill outright in 2025",
         "A tie has its own result.",
+        payout_shape="binary",
+        count_basis="total",
+        date_basis="publication",
     ) == []
 
 
@@ -766,12 +788,12 @@ def test_call403_structured_basis_fields_r10_r19_r20():
         )
         assert any(r.startswith(expected_prefix) for r in card_reasons), card_reasons
 
-        # Neutral card fields omitted -> metadata on the market still catches the fault.
+        # Neutral card fields omitted -> metadata on the market still enforces the fault.
         card_no_fields = {k: v for k, v in base_card.items() if k not in ("payout_shape", "count_basis", "date_basis")}
         meta_fail_details = {
             9901: {
                 **base_detail,
-                "market_metadata": bad_fields,
+                "market_metadata": {**base_detail["market_metadata"], **bad_fields},
             }
         }
         meta_reasons: list[str] = []
@@ -785,6 +807,19 @@ def test_call403_structured_basis_fields_r10_r19_r20():
             reasons_out=meta_reasons,
         )
         assert any(r.startswith(expected_prefix) for r in meta_reasons), meta_reasons
+
+        # Disagreement check: writer labels card favorably while market_metadata fails -> STILL refused.
+        disagree_reasons: list[str] = []
+        assert not validate_written_card(
+            dict(base_card),
+            expected_step="easy",
+            market_details=meta_fail_details,
+            reference_time=now,
+            day_seed="2025-05-15",
+            played_fps=set(),
+            reasons_out=disagree_reasons,
+        )
+        assert any(r.startswith(expected_prefix) for r in disagree_reasons), disagree_reasons
 
     # 3) Rodeo validation, proposal parser, and both writer prompts carry the structured keys.
     assert rodeo_writer_sheet_v3_faults(
@@ -828,3 +863,100 @@ def test_call403_structured_basis_fields_r10_r19_r20():
         now=datetime(2026, 5, 1, tzinfo=timezone.utc),
     )
     assert "payout_shape" in rodeo_prompt and "count_basis" in rodeo_prompt and "date_basis" in rodeo_prompt
+
+
+def test_call403_disagreement_and_missing_fields_refused():
+    from app.utils.guess_sheet_v3_rules import daily_writer_sheet_v3_faults
+
+    # 1. Writer-supplied favorable fields must NEVER override contradicting rule text.
+    assert "R10:binary_sliding_result" in sheet_v3_refusal_faults(
+        "Poro rain gauge passes 4 inches in May 2025",
+        "Payout scales linearly per inch above 2 inches.",
+        payout_shape="binary",
+        count_basis="total",
+        date_basis="publication",
+        refusal_ids=("R10",),
+    )
+    assert "R10:binary_unsupported_joint" in sheet_v3_refusal_faults(
+        "Poro rain gauge passes 4 inches in May 2025",
+        "Combined from two separate regional gauges.",
+        payout_shape="binary",
+        refusal_ids=("R10",),
+    )
+    assert "R19:unit_scope_wrong_unit" in sheet_v3_refusal_faults(
+        "Gate admissions top 386",
+        "The organisers count each household once.",
+        payout_shape="binary",
+        count_basis="total",
+        date_basis="publication",
+        refusal_ids=("R19",),
+    )
+    assert "R19:unit_scope_incomplete" in sheet_v3_refusal_faults(
+        "Pelo reaches 83 bundles",
+        "Only 2 of 3 depots reported this season.",
+        payout_shape="binary",
+        count_basis="total",
+        date_basis="publication",
+        refusal_ids=("R19",),
+    )
+    assert "R20:publication_wrong_clock" in sheet_v3_refusal_faults(
+        "Venn posts six films in spring",
+        "Uses a date taken from the recording.",
+        payout_shape="binary",
+        count_basis="total",
+        date_basis="publication",
+        refusal_ids=("R20",),
+    )
+
+    # 2. Writer gates refuse any card missing payout_shape, count_basis, or date_basis.
+    assert "R10:payout_shape_missing" in rodeo_writer_sheet_v3_faults(
+        "Karo posts four albums in May 2025",
+        "Official May 2025 slate.",
+        count_basis="total",
+        date_basis="publication",
+    )
+    assert "R19:count_basis_missing" in rodeo_writer_sheet_v3_faults(
+        "Karo posts four albums in May 2025",
+        "Official May 2025 slate.",
+        payout_shape="binary",
+        date_basis="publication",
+    )
+    assert "R20:date_basis_missing" in rodeo_writer_sheet_v3_faults(
+        "Karo posts four albums in May 2025",
+        "Official May 2025 slate.",
+        payout_shape="binary",
+        count_basis="total",
+    )
+    assert "R10:payout_shape_missing" in daily_writer_sheet_v3_faults(
+        {
+            "kind": "side",
+            "prompt": "Karo posts four albums in May 2025",
+            "context": "Official May 2025 slate.",
+            "source": {"market_id": 1, "outcome_name": "Yes"},
+            "count_basis": "total",
+            "date_basis": "publication",
+        },
+        market_details={1: {"name": "Karo posts four albums in May 2025"}},
+    )
+    assert "R20:date_basis_missing" in daily_writer_sheet_v3_faults(
+        {
+            "kind": "versus",
+            "prompt": "Which is more likely?",
+            "short": "A or B",
+            "context": "Official slate.",
+            "payout_shape": "binary",
+            "count_basis": "total",
+            "options": [
+                {"market_id": 1, "outcome_name": "Yes", "label": "A", "short": "A", "emoji": "🎵"},
+                {"market_id": 2, "outcome_name": "Yes", "label": "B", "short": "B", "emoji": "🎶"},
+            ],
+        },
+        market_details={1: {"name": "A"}, 2: {"name": "B"}},
+    )
+    assert "R19:count_basis_missing" in sheet_v3_refusal_faults(
+        "Karo posts four albums in May 2025",
+        "Official May 2025 slate.",
+        payout_shape="binary",
+        date_basis="publication",
+        require_structured_basis=True,
+    )

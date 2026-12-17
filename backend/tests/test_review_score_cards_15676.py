@@ -119,6 +119,9 @@ def test_form1_two_films_beating_threshold_passes_daily_and_blocks_scale_mismatc
                 "emoji": "🥖",
             },
         ],
+        "payout_shape": "binary",
+        "count_basis": "total",
+        "date_basis": "publication",
     }
     reasons: list[str] = []
     assert validate_written_card(
@@ -228,6 +231,9 @@ def test_form2_low_end_below_30_supports_no_complement_in_versus_and_four_film_l
                 "emoji": "🚀",
             },
         ],
+        "payout_shape": "binary",
+        "count_basis": "total",
+        "date_basis": "publication",
     }
     reasons: list[str] = []
     assert validate_written_card(
@@ -243,6 +249,9 @@ def test_form2_low_end_below_30_supports_no_complement_in_versus_and_four_film_l
     # 4-film low-end comparison as cross-market `leader` card
     leader_low = {
         "kind": "leader",
+        "payout_shape": "binary",
+        "count_basis": "total",
+        "date_basis": "publication",
         "topic": "Stars",
         "prompt": "Which film has the highest chance of scoring below 30?",
         "short": "Four films competing below 30 on RT",
@@ -466,6 +475,9 @@ def test_form3_sequel_requires_verified_prior_score_and_matches_daily_and_rodeo(
         "source": {"market_id": 9301, "outcome_name": "Yes"},
         "roastHigh": "{n} said {g}% for Starlight Voyager 2 on Tomatometer.",
         "roastLow": "{n} said {g}% on Starlight Voyager 2 Tomatometer score.",
+        "payout_shape": "binary",
+        "count_basis": "total",
+        "date_basis": "publication",
     }
     reasons: list[str] = []
     assert validate_written_card(

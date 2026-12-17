@@ -471,6 +471,9 @@ def test_daily_writer_and_reveal_enforce_sheet_v3_pairings_839a():
             {"market_id": 901, "outcome_name": "Yes", "label": "Lori wins Cup", "short": "Lori", "emoji": "🔥"},
             {"market_id": 902, "outcome_name": "Yes", "label": "Tem wins Cup", "short": "Tem", "emoji": "🌊"},
         ],
+        "payout_shape": "binary",
+        "count_basis": "total",
+        "date_basis": "publication",
     }
 
     reasons_diff: list[str] = []

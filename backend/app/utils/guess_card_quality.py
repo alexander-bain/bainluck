@@ -504,6 +504,7 @@ def score_day(
                     used_market_ids=seen_markets,
                     used_subject_keys=seen_subjects,
                     reasons_out=reasons,
+                    require_structured_basis=False,
                 )
                 seen_subjects.update(subjects)
                 if passed:

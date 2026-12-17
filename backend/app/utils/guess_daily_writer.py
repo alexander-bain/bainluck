@@ -2747,6 +2747,7 @@ def validate_written_card(
     reserved_stories: Optional[Any] = None,
     approved_pairs: Optional[frozenset[tuple[int, int]] | set[tuple[int, int]]] = None,
     enforce_pairing_groups: bool = False,
+    require_structured_basis: bool = True,
 ) -> bool:
     """Return True iff `template` passes zero-repeat, truth-grounding, copy, lean, subject, and live market checks."""
 
@@ -2917,6 +2918,7 @@ def validate_written_card(
     sheet_v3_errs = daily_writer_sheet_v3_faults(
         template,
         market_details=market_details,
+        require_structured_basis=require_structured_basis,
     )
     if sheet_v3_errs:
         return _reject(sheet_v3_errs[0])

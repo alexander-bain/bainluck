@@ -594,6 +594,9 @@ def test_count_ladder_middle_bracket_rejected_but_threshold_allowed_683a():
         "short": "SpaceX passes 140 launches",
         "context": "Launches include Falcon 9 and Falcon Heavy missions in calendar 2025.",
         "source": {"market_id": 970003, "outcome_name": "More than 140"},
+        "payout_shape": "binary",
+        "count_basis": "total",
+        "date_basis": "publication",
     }
     assert validate_written_card(
         threshold_card,
@@ -618,6 +621,9 @@ def test_count_ladder_middle_bracket_rejected_but_threshold_allowed_683a():
             {"outcome_name": "360-379", "label": "360 to 379 posts", "short": "360-379", "emoji": "3️⃣"},
             {"outcome_name": "380+", "label": "380 or more posts", "short": "380+", "emoji": "4️⃣"},
         ],
+        "payout_shape": "binary",
+        "count_basis": "total",
+        "date_basis": "publication",
     }
     assert validate_written_card(
         leader_ladder_card,
@@ -642,6 +648,9 @@ def test_count_ladder_middle_bracket_rejected_but_threshold_allowed_683a():
         "short": "Celtics win East",
         "context": "The conference finals determine who reaches the NBA Finals.",
         "source": {"market_id": 970004, "outcome_name": "Boston Celtics"},
+        "payout_shape": "binary",
+        "count_basis": "total",
+        "date_basis": "publication",
     }
     assert validate_written_card(
         season_card,
@@ -771,6 +780,9 @@ def test_esports_and_talent_show_contestant_placement_rejected_683a():
             "short": "Joe Henley wins The Voice",
             "context": "Coaches narrow the finalists ahead of viewer voting.",
             "source": {"market_id": 980004, "outcome_name": "Joe Henley"},
+            "payout_shape": "binary",
+            "count_basis": "total",
+            "date_basis": "publication",
         },
         expected_step="medium",
         market_details=details,
@@ -788,6 +800,9 @@ def test_esports_and_talent_show_contestant_placement_rejected_683a():
             "short": "Boston top two in the East",
             "context": "Two wins separate the top teams in the conference.",
             "source": {"market_id": 980005, "outcome_name": "Yes"},
+            "payout_shape": "binary",
+            "count_basis": "total",
+            "date_basis": "publication",
         },
         expected_step="easy",
         market_details=details,
@@ -890,6 +905,9 @@ def test_date_rule_allows_market_word_edition_684a():
         "emoji": "⛳",
         "extras": ["🏆", "⛳"],
         "source": {"market_id": 900001, "outcome_name": "Yes"},
+        "payout_shape": "binary",
+        "count_basis": "total",
+        "date_basis": "publication",
     }
     reasons: list[str] = []
     assert validate_written_card(
@@ -926,6 +944,9 @@ def test_date_rule_allows_market_word_month_over_jan1_resolution_684a():
         "emoji": "❄️",
         "extras": ["🌨️", "❄️"],
         "source": {"market_id": 900001, "outcome_name": "Yes"},
+        "payout_shape": "binary",
+        "count_basis": "total",
+        "date_basis": "publication",
     }
     reasons: list[str] = []
     assert validate_written_card(
@@ -958,6 +979,9 @@ def test_date_rule_allows_day_before_resolution_date_684a():
         "emoji": "🚀",
         "extras": ["📈", "🚀"],
         "source": {"market_id": 900001, "outcome_name": "Yes"},
+        "payout_shape": "binary",
+        "count_basis": "total",
+        "date_basis": "publication",
     }
     reasons: list[str] = []
     assert validate_written_card(
@@ -990,6 +1014,9 @@ def test_date_rule_refuses_wrong_year_on_2027_market_684a():
         "emoji": "⛳",
         "extras": ["🏆", "⛳"],
         "source": {"market_id": 900001, "outcome_name": "Yes"},
+        "payout_shape": "binary",
+        "count_basis": "total",
+        "date_basis": "publication",
     }
     reasons: list[str] = []
     assert not validate_written_card(
@@ -1383,9 +1410,9 @@ def test_three_league_champions_pass_and_same_person_refused_684a():
     details[910004] = dict(_detail_for(910004, [("Yes", 0.42), ("No", 0.58)], stamp=stamp, name="Will Taylor Swift win Album of the Year?"), description="Recording Academy members vote across four general fields.")
     details[910005] = _detail_for(910005, [("Yes", 0.38), ("No", 0.62)], stamp=stamp, name="Will Taylor Swift headline halftime?")
 
-    c1 = {"kind": "side", "topic": "Sports", "prompt": "Boston Celtics win the NBA championship", "short": "Celtics NBA champion", "context": "Five-game finals series decides the NBA crown.", "emoji": "🏀", "extras": ["🏆", "🏀"], "source": {"market_id": 910001, "outcome_name": "Yes"}}
-    c2 = {"kind": "side", "topic": "Sports", "prompt": "Edmonton Oilers win the Stanley Cup champion trophy", "short": "Oilers Stanley Cup champion", "context": "Best-of-seven series decides hockey's top trophy.", "emoji": "🏒", "extras": ["🏆", "🏒"], "source": {"market_id": 910002, "outcome_name": "Yes"}}
-    c3 = {"kind": "side", "topic": "Sports", "prompt": "Kansas City wins the Super Bowl championship", "short": "Kansas City football champion", "context": "Single elimination playoffs decide the pro football champion.", "emoji": "🏈", "extras": ["🏆", "🏈"], "source": {"market_id": 910003, "outcome_name": "Yes"}}
+    c1 = {"kind": "side", "topic": "Sports", "prompt": "Boston Celtics win the NBA championship", "short": "Celtics NBA champion", "context": "Five-game finals series decides the NBA crown.", "emoji": "🏀", "extras": ["🏆", "🏀"], "source": {"market_id": 910001, "outcome_name": "Yes"}, "payout_shape": "binary", "count_basis": "total", "date_basis": "publication"}
+    c2 = {"kind": "side", "topic": "Sports", "prompt": "Edmonton Oilers win the Stanley Cup champion trophy", "short": "Oilers Stanley Cup champion", "context": "Best-of-seven series decides hockey's top trophy.", "emoji": "🏒", "extras": ["🏆", "🏒"], "source": {"market_id": 910002, "outcome_name": "Yes"}, "payout_shape": "binary", "count_basis": "total", "date_basis": "publication"}
+    c3 = {"kind": "side", "topic": "Sports", "prompt": "Kansas City wins the Super Bowl championship", "short": "Kansas City football champion", "context": "Single elimination playoffs decide the pro football champion.", "emoji": "🏈", "extras": ["🏆", "🏈"], "source": {"market_id": 910003, "outcome_name": "Yes"}, "payout_shape": "binary", "count_basis": "total", "date_basis": "publication"}
 
     used_keys: set[str] = set()
     used_mids: set[int] = set()
@@ -1395,8 +1422,8 @@ def test_three_league_champions_pass_and_same_person_refused_684a():
         used_mids.add(mid)
         used_keys.update(_card_subject_keys(card, details))
 
-    p1 = {"kind": "side", "topic": "Stars", "prompt": "Taylor Swift wins Album of the Year", "short": "Swift wins Album", "context": "Recording Academy members vote across four general fields.", "emoji": "🎤", "extras": ["🎵", "🏆"], "source": {"market_id": 910004, "outcome_name": "Yes"}}
-    p2 = {"kind": "side", "topic": "Stars", "prompt": "Taylor Swift headlines halftime", "short": "Swift headlines show", "context": "Performer announcement typically arrives before autumn.", "emoji": "🎤", "extras": ["🎵", "🏟️"], "source": {"market_id": 910005, "outcome_name": "Yes"}}
+    p1 = {"kind": "side", "topic": "Stars", "prompt": "Taylor Swift wins Album of the Year", "short": "Swift wins Album", "context": "Recording Academy members vote across four general fields.", "emoji": "🎤", "extras": ["🎵", "🏆"], "source": {"market_id": 910004, "outcome_name": "Yes"}, "payout_shape": "binary", "count_basis": "total", "date_basis": "publication"}
+    p2 = {"kind": "side", "topic": "Stars", "prompt": "Taylor Swift headlines halftime", "short": "Swift headlines show", "context": "Performer announcement typically arrives before autumn.", "emoji": "🎤", "extras": ["🎵", "🏟️"], "source": {"market_id": 910005, "outcome_name": "Yes"}, "payout_shape": "binary", "count_basis": "total", "date_basis": "publication"}
     r_p1: list[str] = []
     assert validate_written_card(p1, expected_step="easy", market_details=details, reference_time=now, day_seed="2025-06-16", played_fps=set(), used_market_ids=used_mids, used_subject_keys=used_keys, reasons_out=r_p1), r_p1
     used_keys.update(_card_subject_keys(p1, details))
@@ -1435,6 +1462,9 @@ def test_versus_date_check_uses_per_option_market_and_union_for_shared_copy_684a
             {"market_id": 920001, "outcome_name": "Yes", "label": "Alpha launches before the 2026 season", "short": "Alpha before 2026", "emoji": "🚀"},
             {"market_id": 920002, "outcome_name": "Yes", "label": "Beta film tops box office by July 2026", "short": "Beta July 2026", "emoji": "🎬"},
         ],
+        "payout_shape": "binary",
+        "count_basis": "total",
+        "date_basis": "publication",
     }
     r_ok: list[str] = []
     assert validate_written_card(
@@ -1769,6 +1799,10 @@ async def test_hand_written_day_completes_through_real_evening_task_with_recordi
         }
         for m in range(19, 26)
     ]
+    for _c in (*easy_batch, *medium_batch, *hard_batch):
+        _c.setdefault("payout_shape", "binary")
+        _c.setdefault("count_basis", "total")
+        _c.setdefault("date_basis", "publication")
 
     def _transport(request):
         body = json.loads(request.content.decode("utf-8"))
@@ -1862,6 +1896,9 @@ def test_market_series_colon_prefix_and_league_labels_do_not_collide_684a():
         "emoji": "🏈",
         "extras": ["🏆", "🏈"],
         "source": {"market_id": 940001, "outcome_name": "Yes"},
+        "payout_shape": "binary",
+        "count_basis": "total",
+        "date_basis": "publication",
     }
     card_mvp = {
         "kind": "side",
@@ -1872,6 +1909,9 @@ def test_market_series_colon_prefix_and_league_labels_do_not_collide_684a():
         "emoji": "🏈",
         "extras": ["🏅", "🏈"],
         "source": {"market_id": 940002, "outcome_name": "Yes"},
+        "payout_shape": "binary",
+        "count_basis": "total",
+        "date_basis": "publication",
     }
     r_ok: list[str] = []
     assert validate_written_card(card_champ, expected_step="easy", market_details=details, reference_time=now, day_seed="2025-06-16", played_fps=set(), reasons_out=r_ok), r_ok
@@ -1900,6 +1940,9 @@ def test_market_series_colon_prefix_and_league_labels_do_not_collide_684a():
         "emoji": "🏈",
         "extras": ["🏆", "🏈"],
         "source": {"market_id": 940003, "outcome_name": "Yes"},
+        "payout_shape": "binary",
+        "count_basis": "total",
+        "date_basis": "publication",
     }
     r_dup: list[str] = []
     assert not validate_written_card(
@@ -1939,6 +1982,9 @@ def test_plural_and_count_threshold_outcome_grounding_684a():
         "emoji": "🏀",
         "extras": ["🏆", "🏀"],
         "source": {"market_id": 940010, "outcome_name": "1+ championships"},
+        "payout_shape": "binary",
+        "count_basis": "total",
+        "date_basis": "publication",
     }
     r_ok: list[str] = []
     assert validate_written_card(good_card, expected_step="easy", market_details=details, reference_time=now, day_seed="2025-06-16", played_fps=set(), reasons_out=r_ok), r_ok

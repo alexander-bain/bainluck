@@ -202,6 +202,8 @@ class _FakeCompletions:
         user_msg = kwargs["messages"][-1]["content"]
         self.calls.append({"messages": kwargs["messages"], "user": user_msg})
         payload = self._responder(user_msg)
+        if isinstance(payload, dict) and not payload.get("skip"):
+            payload = {"payout_shape": "binary", "count_basis": "total", "date_basis": "publication", **payload}
         return SimpleNamespace(
             content=[SimpleNamespace(type="text", text=json.dumps(payload))],
             usage=SimpleNamespace(input_tokens=80, output_tokens=20),
@@ -380,7 +382,13 @@ async def test_per_topic_cap_and_no_fallback_when_llm_fails_or_client_absent():
                         SimpleNamespace(
                             type="text",
                             text=json.dumps(
-                                {"prompt": "SpaceX lands Starship on orbit", "sub": "SpaceX tests Starship hardware toward orbital flight."}
+                                {
+                                    "prompt": "SpaceX lands Starship on orbit",
+                                    "sub": "SpaceX tests Starship hardware toward orbital flight.",
+                                    "payout_shape": "binary",
+                                    "count_basis": "total",
+                                    "date_basis": "publication",
+                                }
                             ),
                         )
                     ],
@@ -719,6 +727,9 @@ async def test_refresh_catches_soft_time_limit_outside_llm_errors_and_exits_part
                                 {
                                     "prompt": f"Outcome {self.calls} resolves cleanly",
                                     "sub": "Settlement follows official event reporting.",
+                                    "payout_shape": "binary",
+                                    "count_basis": "total",
+                                    "date_basis": "publication",
                                 }
                             ),
                         )

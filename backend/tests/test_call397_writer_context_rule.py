@@ -259,6 +259,9 @@ def test_daily_writer_validate_written_card_enforces_call397():
         "emoji": "❄️",
         "extras": ["🌨️", "⛄"],
         "source": {"market_id": 810001, "outcome_name": "Yes"},
+        "payout_shape": "binary",
+        "count_basis": "total",
+        "date_basis": "publication",
     }
     assert not validate_written_card(
         bad_measured,
@@ -315,6 +318,9 @@ def test_daily_writer_validate_written_card_enforces_call397():
         "emoji": "📈",
         "extras": ["📊", "🏦"],
         "source": {"market_id": 810002, "outcome_name": "Yes"},
+        "payout_shape": "binary",
+        "count_basis": "total",
+        "date_basis": "publication",
     }
     assert not validate_written_card(
         bad_band,
