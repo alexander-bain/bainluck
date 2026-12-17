@@ -167,14 +167,18 @@ function NumberSearchShortcuts({
 
 function SuggestionChips({ suggestions }: { suggestions: SearchSuggestion[] }) {
   const router = useRouter();
+  const safeSuggestions = suggestions.filter(
+    (s): s is SearchSuggestion =>
+      Boolean(s) && typeof s === "object" && typeof s.query === "string" && s.query.length > 0,
+  );
 
-  if (suggestions.length === 0) return null;
+  if (safeSuggestions.length === 0) return null;
 
   return (
     <div className="pt-6" data-testid="search-suggestions">
       <h2 className="text-sm font-medium text-text-secondary mb-3">Right now</h2>
       <div className="flex flex-wrap gap-2">
-        {suggestions.map((s, i) => (
+        {safeSuggestions.map((s, i) => (
           <button
             key={`${s.query}-${i}`}
             onClick={() => {
@@ -189,7 +193,7 @@ function SuggestionChips({ suggestions }: { suggestions: SearchSuggestion[] }) {
             className="px-3 py-2 rounded-full bg-surface-card border border-surface-border text-sm text-text-primary hover:border-text-primary hover:bg-surface-elevated transition-colors text-left"
           >
             <span className="font-medium">{s.query}</span>
-            <span className="text-text-secondary ml-1.5">{s.label}</span>
+            {s.label && <span className="text-text-secondary ml-1.5">{s.label}</span>}
           </button>
         ))}
       </div>
@@ -368,24 +372,43 @@ function SearchContent() {
   // so do its scheduled and live games.
   // Called before any early return; the input is memoised on the answer, since
   // a new array is a new answer and resets the live-price book.
-  const answerMarkets = useMemo(
-    () => searchAnswerMarkets(results?.futures ?? NO_FUTURES, results?.futures_families ?? NO_FAMILIES),
+  const rawFutures = useMemo(
+    () =>
+      (results?.futures ?? NO_FUTURES).filter(
+        (m): m is NonNullable<typeof m> => Boolean(m) && typeof m === "object" && typeof m.id === "number",
+      ),
     [results],
   );
-  const answerEvents = results?.results ?? NO_EVENTS;
+  const rawFamilies = useMemo(
+    () =>
+      (results?.futures_families ?? NO_FAMILIES).filter(
+        (f): f is NonNullable<typeof f> => Boolean(f) && typeof f === "object" && typeof f.family_key === "string",
+      ),
+    [results],
+  );
+  const answerMarkets = useMemo(
+    () => searchAnswerMarkets(rawFutures, rawFamilies),
+    [rawFutures, rawFamilies],
+  );
+  const answerEvents = useMemo(
+    () =>
+      (results?.results ?? NO_EVENTS).filter(
+        (e): e is NonNullable<typeof e> => Boolean(e) && typeof e === "object" && typeof e.id === "number",
+      ),
+    [results],
+  );
   const { patchMarket: patchLive, patchEvent } = useSearchPriceStream(answerMarkets, answerEvents);
   const liveEvents = useMemo(() => {
     const next = answerEvents.map(patchEvent);
     return next.every((e, i) => e === answerEvents[i]) ? answerEvents : next;
   }, [answerEvents, patchEvent]);
   const liveFutures = useMemo(() => {
-    const served = results?.futures ?? NO_FUTURES;
-    const next = served.map(patchLive);
-    return next.every((m, i) => m === served[i]) ? served : next;
-  }, [results, patchLive]);
+    const next = rawFutures.map(patchLive);
+    return next.every((m, i) => m === rawFutures[i]) ? rawFutures : next;
+  }, [rawFutures, patchLive]);
   const liveFamilies = useMemo(
-    () => patchSearchFamilies(results?.futures_families ?? NO_FAMILIES, patchLive),
-    [results, patchLive],
+    () => patchSearchFamilies(rawFamilies, patchLive),
+    [rawFamilies, patchLive],
   );
 
   useEffect(() => {
@@ -447,9 +470,9 @@ function SearchContent() {
         setRefreshError(null);
         setIsLoading(false);
         setIsRefreshingNumbers(false);
-        const eventCount = data.results?.length ?? 0;
-        const futuresCount = data.futures?.length ?? 0;
-        const collectionCount = (data.collections ?? []).filter((card) => admitSearchCollection(card)).length;
+        const eventCount = (data.results ?? []).filter((e) => Boolean(e) && typeof e === "object").length;
+        const futuresCount = (data.futures ?? []).filter((m) => Boolean(m) && typeof m === "object").length;
+        const collectionCount = (data.collections ?? []).filter((card) => Boolean(card) && admitSearchCollection(card)).length;
         track('search_submit', {
           query,
           results_count: eventCount,
@@ -586,11 +609,14 @@ function SearchContent() {
     );
   }
 
-  const linkedTeams = (results?.teams ?? []).filter((team) => hasSearchTeamPage(team));
+  const linkedTeams = (results?.teams ?? []).filter(
+    (team) => Boolean(team) && typeof team === "object" && hasSearchTeamPage(team),
+  );
   const hasTeams = linkedTeams.length > 0;
-  const hasFutures = results?.futures && results.futures.length > 0;
-  const hasEvents = results?.results && results.results.length > 0;
+  const hasFutures = liveFutures.length > 0;
+  const hasEvents = liveEvents.length > 0;
   const collections = (results?.collections ?? []).flatMap((card) => {
+    if (!card || typeof card !== "object") return [];
     const entry = admitSearchCollection(card);
     return entry ? [entry] : [];
   });
@@ -598,9 +624,11 @@ function SearchContent() {
   // #7529 — a split-squad home-and-home puts the same two clubs on this
   // page twice at the same minute; the cue is the only thing telling those
   // two cards apart. Empty map on every other query.
-  const hostCues = hostCuesForEvents(results?.results ?? []);
+  const hostCues = hostCuesForEvents(answerEvents);
   // #999 L2-65: event concepts (tournament pages) as first-class results.
-  const eventConcepts = results?.event_concepts ?? [];
+  const eventConcepts = (results?.event_concepts ?? []).filter(
+    (ec): ec is NonNullable<typeof ec> => Boolean(ec) && typeof ec === "object" && typeof ec.key === "string",
+  );
   const hasEventConcepts = eventConcepts.length > 0;
 
   // #993 L2-42: composed families render first; the market_ids shown inside a
@@ -932,7 +960,7 @@ function SearchContent() {
         <p className="text-text-secondary mt-1">
           {totalCount} result{totalCount !== 1 ? "s" : ""}
           {hasTeams && ` · ${linkedTeams.length} team${linkedTeams.length !== 1 ? "s" : ""}`}
-          {hasEvents && ` · ${results.pagination.total_results} game${results.pagination.total_results !== 1 ? "s" : ""}`}
+          {hasEvents && ` · ${results.pagination?.total_results ?? liveEvents.length} game${(results.pagination?.total_results ?? liveEvents.length) !== 1 ? "s" : ""}`}
           {hasFutures && futuresDisplayCount > 0 && ` · ${futuresDisplayCount} market${futuresDisplayCount !== 1 ? "s" : ""}`}
           {hasEventConcepts && ` · ${eventConcepts.length} event${eventConcepts.length !== 1 ? "s" : ""}`}
           {hasCollections && ` · ${collections.length} collection${collections.length !== 1 ? "s" : ""}`}
@@ -975,7 +1003,7 @@ function SearchContent() {
       )}
 
       {/* Sport filters */}
-      {results.sports.length > 1 && (
+      {(results.sports?.length ?? 0) > 1 && (
         <div className="mb-6 flex flex-wrap gap-2">
           <button
             onClick={() => setFilter(undefined)}
@@ -987,7 +1015,7 @@ function SearchContent() {
           >
             All
           </button>
-          {results.sports.map((sport) => (
+          {(results.sports ?? []).filter((s) => Boolean(s) && typeof s.key === "string").map((sport) => (
             <button
               key={sport.key}
               onClick={() => setFilter(sport.key)}
@@ -1032,7 +1060,7 @@ function SearchContent() {
       {exactHitKind !== "futures" && futuresSectionNode}
 
       {/* Pagination */}
-      {results.pagination.total_pages > 1 && (
+      {(results.pagination?.total_pages ?? 0) > 1 && (
         <div className="mt-8 flex justify-center gap-2">
           <button
             onClick={() => goToPage(currentPage - 1)}

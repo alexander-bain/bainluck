@@ -223,4 +223,76 @@ describe("Search — failed vs truly empty states", () => {
 
     await act(async () => root.unmount());
   });
+
+  it("CategoryBrowser: null reply shows retry error and category list without total omits count instead of crashing (#16097 Checker follow-up)", async () => {
+    mockCats
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ categories: [{ key: "politics", count: 4 }] });
+
+    const host = document.createElement("div");
+    const root: Root = createRoot(host);
+    await act(async () => {
+      root.render(
+        <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0, shouldRetryOnError: false }}>
+          <CategoryBrowser />
+        </SWRConfig>,
+      );
+    });
+    await flush();
+
+    const h = host as unknown as FakeEl;
+    expect(h.textContent).toContain("Couldn't load categories.");
+    expect(h.textContent).not.toContain("No categories available");
+
+    const retry = findAll(h, (el) => el.tagName === "BUTTON" && (el.textContent ?? "").includes("Try again"))[0];
+    await clickButton(retry);
+    expect(h.textContent).toContain("Browse by category");
+    expect(h.textContent).toContain("Politics");
+    expect(h.textContent).not.toContain("Couldn't load categories.");
+
+    await act(async () => root.unmount());
+  });
+
+  it("SearchPage: null entries in suggestions and search results do not crash the page (#16097 Checker follow-up)", async () => {
+    mockCats.mockResolvedValue({ total: 1, categories: [{ key: "politics", count: 1 }] });
+    mockSuggest.mockResolvedValueOnce({
+      suggestions: [null, { type: "query", query: "Oakridge", label: "City race" }],
+    });
+
+    const host1 = document.createElement("div");
+    const root1: Root = createRoot(host1);
+    await act(async () => {
+      root1.render(
+        <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0, shouldRetryOnError: false }}>
+          <SearchPage />
+        </SWRConfig>,
+      );
+    });
+    await flush();
+    expect((host1 as unknown as FakeEl).textContent).toContain("Oakridge");
+    await act(async () => root1.unmount());
+
+    mockParams = new URLSearchParams("q=Meadowlark");
+    mockSearch.mockResolvedValueOnce({
+      results: [null],
+      futures: [null],
+      teams: [null],
+      event_concepts: [null],
+      collections: [null],
+      pagination: { total_results: 0 },
+    });
+
+    const host2 = document.createElement("div");
+    const root2: Root = createRoot(host2);
+    await act(async () => {
+      root2.render(
+        <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0, shouldRetryOnError: false }}>
+          <SearchPage />
+        </SWRConfig>,
+      );
+    });
+    await flush();
+    expect((host2 as unknown as FakeEl).textContent).toContain('No results for "Meadowlark"');
+    await act(async () => root2.unmount());
+  });
 });
