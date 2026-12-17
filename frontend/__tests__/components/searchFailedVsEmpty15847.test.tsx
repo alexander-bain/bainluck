@@ -534,6 +534,8 @@ describe("Search — failed vs truly empty states (#16117 v2)", () => {
     expect(futuresProxy).toBeDefined();
     expect(futuresProxy?.["data-has-null-game"]).toBe("false");
     expect(h.textContent).toContain("1 game");
+    expect(h.textContent).toContain("2 results · 1 game · 1 market");
+    expect(h.textContent).not.toContain("Page ");
 
     await act(async () => root.unmount());
   });
