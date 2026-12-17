@@ -214,6 +214,43 @@ nonisolated struct WatchFutureDetail12640: Codable, Equatable, Sendable, Identif
         return normalized == "open" || normalized == "active"
     }
 
+    var isSettled: Bool {
+        let normalized = status?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "open"
+        if ["resolved", "settled", "finalized", "final", "closed"].contains(normalized) {
+            return true
+        }
+        return outcomes.contains { $0.isWinner == true }
+    }
+
+    var winningOutcome: WatchFutureOutcome12640? {
+        outcomes.first { $0.isWinner == true }
+    }
+
+    /// Outcomes sorted with the verified winner first, then remaining contenders by chance descending.
+    var orderedSettledOutcomes: [WatchFutureOutcome12640] {
+        outcomes.sorted { lhs, rhs in
+            let lw = lhs.isWinner == true
+            let rw = rhs.isWinner == true
+            if lw != rw { return lw }
+            let lp = lhs.probability ?? 0
+            let rp = rhs.probability ?? 0
+            if lp != rp { return lp > rp }
+            return lhs.id < rhs.id
+        }
+    }
+
+    func runnerUpOutcomes(excluding outcomeID: Int?, limit: Int = 2) -> [WatchFutureOutcome12640] {
+        let pool: [WatchFutureOutcome12640] = isSettled ? orderedSettledOutcomes : pricedOutcomes
+        return Array(pool.filter { $0.id != outcomeID }.prefix(max(0, limit)))
+    }
+
+    func isAdmittedToWatchPins(chosenOutcomeID: Int?, wireOutcomeID: Int? = nil) -> Bool {
+        if resolvedOutcome(chosenOutcomeID: chosenOutcomeID, wireOutcomeID: wireOutcomeID) != nil {
+            return true
+        }
+        return isSettled && winningOutcome != nil
+    }
+
     /// Only outcomes with a real open probability in (0, 1), sorted highest chance first.
     var pricedOutcomes: [WatchFutureOutcome12640] {
         guard isOpenForPricing else { return [] }
@@ -344,7 +381,7 @@ nonisolated enum WatchPinsOrdering12640 {
                 }
             case .future:
                 guard let market = futures[item.id],
-                      market.resolvedOutcome(chosenOutcomeID: chosenOutcomes[item.id], wireOutcomeID: item.outcomeId) != nil else {
+                      market.isAdmittedToWatchPins(chosenOutcomeID: chosenOutcomes[item.id], wireOutcomeID: item.outcomeId) else {
                     continue
                 }
                 entries.append(WatchPinnedOrderedEntry12640(
@@ -444,7 +481,7 @@ nonisolated enum WatchPinsOrdering12640 {
                 return !summary.isAdmittedToWatchPins
             case .future:
                 guard let market = futures[item.id] else { return false }
-                return market.resolvedOutcome(chosenOutcomeID: chosenOutcomes[item.id], wireOutcomeID: item.outcomeId) == nil
+                return !market.isAdmittedToWatchPins(chosenOutcomeID: chosenOutcomes[item.id], wireOutcomeID: item.outcomeId)
             }
         }
 
@@ -523,10 +560,10 @@ nonisolated enum WatchPinsOrdering12640 {
             case .event:
                 return events[item.id]?.isAdmittedToWatchPins != true
             case .future:
-                return futures[item.id]?.resolvedOutcome(
+                return futures[item.id]?.isAdmittedToWatchPins(
                     chosenOutcomeID: chosenOutcomes[item.id],
                     wireOutcomeID: item.outcomeId
-                ) == nil
+                ) != true
             }
         }.count
 
@@ -565,10 +602,10 @@ nonisolated enum WatchPinsOrdering12640 {
             case .event:
                 hasSavedAdmittedReading = events[item.id]?.isAdmittedToWatchPins == true
             case .future:
-                hasSavedAdmittedReading = futures[item.id]?.resolvedOutcome(
+                hasSavedAdmittedReading = futures[item.id]?.isAdmittedToWatchPins(
                     chosenOutcomeID: chosenOutcomes[item.id],
                     wireOutcomeID: item.outcomeId
-                ) != nil
+                ) == true
             }
             if !hasSavedAdmittedReading {
                 activeFailedKeys.insert(key)

@@ -582,7 +582,7 @@ extension WatchMatchupReading217 {
                 home: side(homeID, facts.homePrimary, facts.homeSecondary, score: h, winner: homeWon),
                 bigText: pregameText, bigOwnerLabel: abbr, bigIsHome: homeWon, smallLine: "Pregame · Final",
                 accessibilityText: spokenTextExpandingProbabilitySymbols("Final. \(name) \(max(h, a)), \(loser) \(min(h, a)). \(name) had \(pregameText) before the game. Open your game in Bain Luck."))
-        case .futureForecast:
+        case .futureForecast, .futureSettled:
             return nil
         }
     }
@@ -624,7 +624,7 @@ extension WatchMatchupReading217 {
             if let step = finalStepAside(for: snapshot, now: now), step > now {
                 dates.append(step)
             }
-        case .futureForecast:
+        case .futureForecast, .futureSettled:
             return nil
         }
         return Array(Set(dates)).sorted()

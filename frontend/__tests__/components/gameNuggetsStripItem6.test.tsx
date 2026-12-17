@@ -677,12 +677,32 @@ describe("Item 6 — owner-only ranked strip of 8 & Everything on this game (#13
         />,
       );
     });
+    const errRetry = jest.fn();
+    act(() => {
+      root.render(
+        <GameNuggetsStrip13511
+          error={new Error("network failed")}
+          onRetry={errRetry}
+          isLoading={false}
+          onOpenSection={onOpen}
+          fullListsOpen={false}
+          onToggleFullLists={onToggleAll}
+        />,
+      );
+    });
     expect(
-      host.querySelector('[data-testid="game-nuggets-empty"]')?.textContent,
+      host.querySelector('[data-testid="game-nuggets-error"]')?.textContent,
     ).toContain("Highlights could not be loaded right now.");
+    expect(host.querySelector('[data-testid="game-nuggets-empty"]')).toBeNull();
     expect(host.textContent).not.toContain(
       "No ranked highlights ready for this game yet.",
     );
+    const retryBtn = host.querySelector('[data-testid="game-nuggets-error"] button');
+    expect(retryBtn?.textContent).toContain("Try again");
+    act(() => {
+      retryBtn?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(errRetry).toHaveBeenCalledTimes(1);
     expect(
       host.querySelector('[data-testid="nuggets-toggle-full-lists"]'),
     ).toBeNull();

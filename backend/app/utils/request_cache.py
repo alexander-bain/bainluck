@@ -36,6 +36,8 @@ Design notes:
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
 import logging
 import os
 import time
@@ -422,3 +424,26 @@ def write_redis_lkg_text(key: str, ttl_seconds: int, value: str) -> None:
         schedule_background(coro)
     except Exception:
         coro.close()
+
+
+_SOFT_READ_FAILURES: contextvars.ContextVar[Optional[list[str]]] = (
+    contextvars.ContextVar("soft_read_failures", default=None)
+)
+
+
+@contextlib.contextmanager
+def capture_soft_read_failures():
+    """Collect optional-enrichment soft read failures inside a route build."""
+    failures: list[str] = []
+    token = _SOFT_READ_FAILURES.set(failures)
+    try:
+        yield failures
+    finally:
+        _SOFT_READ_FAILURES.reset(token)
+
+
+def mark_soft_read_failure(kind: str) -> None:
+    """Record a swallowed enrichment read failure when a caller is tracking."""
+    bucket = _SOFT_READ_FAILURES.get()
+    if bucket is not None:
+        bucket.append(kind)

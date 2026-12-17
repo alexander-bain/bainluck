@@ -314,14 +314,21 @@ def summary(
 
 
 def settle(
-    book: dict, uid: int, label: str, token: str, owner: int, now: datetime
+    book: dict,
+    uid: int,
+    label: str,
+    token: str,
+    owner: int,
+    now: datetime,
+    *,
+    current: dict | None = None,
 ) -> bool:
     if owner <= 0 or owner == uid or not token:
         raise ValueError("Invalid payment")
     if any(row["receipt"] == token for row in book["payments"]):
         return False
     day = _posting_day(book, now.astimezone(PT).date())
-    state = summary(book, uid, label, day, True)
+    state = summary(book, uid, label, day, True, current=current)
     if state["settlement_id"] != token:
         raise ValueError("Refresh before confirming")
     last = book["payments"][-1] if book["payments"] else {}

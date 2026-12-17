@@ -1170,4 +1170,109 @@ describe("#15350 Step 4 website Showdown by link", () => {
       });
     },
   );
+
+  test("rejects truncated cards (9 or 1) and refresh missing viewer_seat without losing the 10-card final round (#16075 follow-up)", async () => {
+    window.localStorage.setItem(
+      "bainluck:guess:showdown-seat-token:v2:guest:trunc123456",
+      "tok-maya-trunc-123456",
+    );
+    const fullView = makeSubmittedView({
+      roundCode: "trunc123456",
+      viewerSeat: 1,
+      seats: [
+        { seat_number: 1, nickname: "Maya", guesses: Array(10).fill(50), submitted_at: "2024-11-15T10:02:00Z" },
+      ],
+    });
+    let phaseReply: "full" | "nine" | "one" | "no_viewer_seat" = "full";
+    global.fetch = jest.fn(async () => {
+      if (phaseReply === "nine") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ...fullView, cards: ANSWERED_CARDS.slice(0, 9) }),
+        } as Response;
+      }
+      if (phaseReply === "one") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ...fullView, cards: ANSWERED_CARDS.slice(0, 1) }),
+        } as Response;
+      }
+      if (phaseReply === "no_viewer_seat") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => {
+            const { viewer_seat: _omitted, ...rest } = fullView;
+            return rest;
+          },
+        } as Response;
+      }
+      return { ok: true, status: 200, json: async () => fullView } as Response;
+    }) as jest.Mock;
+
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(<ShowdownLinkRound initialRoundCode="trunc123456" />);
+    });
+    await flushMicrotasks();
+
+    expect(host.querySelector('[data-testid="showdown-final"]')).not.toBeNull();
+    expect(host.querySelectorAll('[data-testid="showdown-card-breakdown"] > div > div').length).toBe(10);
+
+    for (const badMode of ["nine", "one", "no_viewer_seat"] as const) {
+      phaseReply = badMode;
+      await act(async () => {
+        (host.querySelector('[data-testid="showdown-check-friend"]') as HTMLButtonElement).click();
+      });
+      await flushMicrotasks();
+
+      expect(host.querySelector('[data-testid="showdown-final"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="showdown-link-setup"]')).toBeNull();
+      expect(host.querySelectorAll('[data-testid="showdown-card-breakdown"] > div > div').length).toBe(10);
+      expect(host.querySelector('[data-testid="showdown-check-error"]')?.textContent).toBe(
+        "Could not refresh these Showdown results right now. Try again.",
+      );
+    }
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  test("rejects initial open 200 reply when cards count is 9 or 1 instead of 10 (#16075 follow-up)", async () => {
+    window.localStorage.setItem(
+      "bainluck:guess:showdown-seat-token:v2:guest:truncopen12",
+      "tok-devon-open-12",
+    );
+    const fullView = makeSubmittedView({
+      roundCode: "truncopen12",
+      viewerSeat: 1,
+      seats: [
+        { seat_number: 1, nickname: "Devon", guesses: Array(10).fill(50), submitted_at: "2024-11-15T10:02:00Z" },
+      ],
+    });
+    global.fetch = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ ...fullView, cards: ANSWERED_CARDS.slice(0, 9) }),
+    })) as jest.Mock;
+
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(<ShowdownLinkRound initialRoundCode="truncopen12" />);
+    });
+    await flushMicrotasks();
+
+    expect(host.querySelector('[data-testid="showdown-link-error"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="showdown-final"]')).toBeNull();
+    expect(host.querySelector('[data-testid="showdown-link-error-detail"]')?.textContent).toBe(
+      "This Showdown round has no cards ready right now.",
+    );
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
 });
