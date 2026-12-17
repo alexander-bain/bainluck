@@ -3713,61 +3713,44 @@ async def load_candidate_markets_for_writer(
         ),
         else_=1,
     )
-    ranked = (
-        select(
-            FuturesMarket.id.label("id"),
-            FuturesMarket.name.label("name"),
-            FuturesMarket.llm_sport_category.label("llm_sport_category"),
-            FuturesMarket.category.label("category"),
-            FuturesMarket.market_type.label("market_type"),
-            FuturesMarket.resolution_date.label("resolution_date"),
-            FuturesMarket.volume_24h.label("volume_24h"),
-            FuturesMarket.description.label("description"),
-            FuturesMarket.market_metadata.label("market_metadata"),
-            kind_expr.label("_kind"),
-            maturity_expr.label("_maturity_rank"),
-            func.row_number()
-            .over(
-                partition_by=kind_expr,
-                order_by=[
-                    maturity_expr.asc(),
-                    FuturesMarket.volume_24h.desc().nullslast(),
-                    FuturesMarket.id.asc(),
-                ],
-            )
-            .label("_rn"),
-        )
-        .where(
-            FuturesMarket.status == "open",
-            *(
-                (FuturesMarket.id.in_(sorted(only_market_ids)),)
-                if only_market_ids is not None
-                else ()
-            ),
-        )
-        .subquery()
-    )
-    rows = list(
-        (
-            await db.execute(
-                select(ranked)
-                .where(ranked.c._rn <= int(per_kind_limit))
-                .order_by(
-                    ranked.c._rn.asc(),
-                    ranked.c._maturity_rank.asc(),
-                    ranked.c.volume_24h.desc().nullslast(),
-                    ranked.c.id.asc(),
+    if only_market_ids is not None:
+        id_ranked = (
+            select(
+                FuturesMarket.id.label("id"),
+                FuturesMarket.volume_24h.label("volume_24h"),
+                maturity_expr.label("_maturity_rank"),
+                func.row_number()
+                .over(
+                    partition_by=kind_expr,
+                    order_by=[
+                        maturity_expr.asc(),
+                        FuturesMarket.volume_24h.desc().nullslast(),
+                        FuturesMarket.id.asc(),
+                    ],
                 )
-                .limit(limit)
+                .label("_rn"),
             )
-        ).all()
-    )
-    if fun_ids:
-        seen_ids = {int(r.id) for r in rows}
-        scoped_fun_ids = (fun_ids & only_market_ids) if only_market_ids is not None else fun_ids
-        missing_fun_ids = scoped_fun_ids - seen_ids
-        if missing_fun_ids:
-            extra_rows = (
+            .where(FuturesMarket.status == "open")
+            .subquery()
+        )
+        in_pool_ids = list(
+            (
+                await db.execute(
+                    select(id_ranked.c.id)
+                    .where(id_ranked.c._rn <= int(per_kind_limit))
+                    .order_by(
+                        id_ranked.c._rn.asc(),
+                        id_ranked.c._maturity_rank.asc(),
+                        id_ranked.c.volume_24h.desc().nullslast(),
+                        id_ranked.c.id.asc(),
+                    )
+                    .limit(limit)
+                )
+            ).scalars().all()
+        )
+        in_pool_rank = {int(mid): idx for idx, mid in enumerate(in_pool_ids)}
+        scoped_rows = list(
+            (
                 await db.execute(
                     select(
                         FuturesMarket.id.label("id"),
@@ -3782,11 +3765,89 @@ async def load_candidate_markets_for_writer(
                         kind_expr.label("_kind"),
                         maturity_expr.label("_maturity_rank"),
                     )
-                    .where(FuturesMarket.status == "open", FuturesMarket.id.in_(missing_fun_ids))
-                    .order_by(FuturesMarket.id.asc())
+                    .where(
+                        FuturesMarket.status == "open",
+                        FuturesMarket.id.in_(sorted(only_market_ids)),
+                    )
                 )
             ).all()
-            rows = list(extra_rows) + rows
+        )
+        late_rows = sorted(
+            [r for r in scoped_rows if int(r.id) not in in_pool_rank],
+            key=lambda r: int(r.id),
+        )
+        in_pool_rows = sorted(
+            [r for r in scoped_rows if int(r.id) in in_pool_rank],
+            key=lambda r: in_pool_rank[int(r.id)],
+        )
+        rows = late_rows + in_pool_rows
+    else:
+        ranked = (
+            select(
+                FuturesMarket.id.label("id"),
+                FuturesMarket.name.label("name"),
+                FuturesMarket.llm_sport_category.label("llm_sport_category"),
+                FuturesMarket.category.label("category"),
+                FuturesMarket.market_type.label("market_type"),
+                FuturesMarket.resolution_date.label("resolution_date"),
+                FuturesMarket.volume_24h.label("volume_24h"),
+                FuturesMarket.description.label("description"),
+                FuturesMarket.market_metadata.label("market_metadata"),
+                kind_expr.label("_kind"),
+                maturity_expr.label("_maturity_rank"),
+                func.row_number()
+                .over(
+                    partition_by=kind_expr,
+                    order_by=[
+                        maturity_expr.asc(),
+                        FuturesMarket.volume_24h.desc().nullslast(),
+                        FuturesMarket.id.asc(),
+                    ],
+                )
+                .label("_rn"),
+            )
+            .where(FuturesMarket.status == "open")
+            .subquery()
+        )
+        rows = list(
+            (
+                await db.execute(
+                    select(ranked)
+                    .where(ranked.c._rn <= int(per_kind_limit))
+                    .order_by(
+                        ranked.c._rn.asc(),
+                        ranked.c._maturity_rank.asc(),
+                        ranked.c.volume_24h.desc().nullslast(),
+                        ranked.c.id.asc(),
+                    )
+                    .limit(limit)
+                )
+            ).all()
+        )
+        if fun_ids:
+            seen_ids = {int(r.id) for r in rows}
+            missing_fun_ids = fun_ids - seen_ids
+            if missing_fun_ids:
+                extra_rows = (
+                    await db.execute(
+                        select(
+                            FuturesMarket.id.label("id"),
+                            FuturesMarket.name.label("name"),
+                            FuturesMarket.llm_sport_category.label("llm_sport_category"),
+                            FuturesMarket.category.label("category"),
+                            FuturesMarket.market_type.label("market_type"),
+                            FuturesMarket.resolution_date.label("resolution_date"),
+                            FuturesMarket.volume_24h.label("volume_24h"),
+                            FuturesMarket.description.label("description"),
+                            FuturesMarket.market_metadata.label("market_metadata"),
+                            kind_expr.label("_kind"),
+                            maturity_expr.label("_maturity_rank"),
+                        )
+                        .where(FuturesMarket.status == "open", FuturesMarket.id.in_(missing_fun_ids))
+                        .order_by(FuturesMarket.id.asc())
+                    )
+                ).all()
+                rows = list(extra_rows) + rows
     if not rows:
         logger.info(
             "guess_daily_writer_pool day=%s pulled=0 pulled_by_kind={} survived_subject=0 survived_outcomes=0 survived_horizon=0 survived_detail=0 final=0 final_by_kind={}",
