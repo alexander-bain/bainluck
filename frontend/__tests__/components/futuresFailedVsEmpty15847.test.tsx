@@ -92,11 +92,11 @@ const MARKET = {
   status: "open",
   mutually_exclusive: true,
   source: "kalshi",
-  created_at: "2026-10-01T00:00:00+00:00",
-  updated_at: "2026-12-16T00:00:00+00:00",
+  created_at: "2025-10-01T00:00:00+00:00",
+  updated_at: "2025-11-15T00:00:00+00:00",
   outcomes: [
-    { id: 1, name: "Maya United", probability: 0.54, rank: 1, is_winner: false, last_updated: "2026-12-16T00:00:00+00:00" },
-    { id: 2, name: "Devon Athletic", probability: 0.31, rank: 2, is_winner: false, last_updated: "2026-12-16T00:00:00+00:00" },
+    { id: 1, name: "Maya United", probability: 0.54, rank: 1, is_winner: false, last_updated: "2025-11-15T00:00:00+00:00" },
+    { id: 2, name: "Devon Athletic", probability: 0.31, rank: 2, is_winner: false, last_updated: "2025-11-15T00:00:00+00:00" },
   ],
 };
 
