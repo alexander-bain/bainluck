@@ -401,3 +401,37 @@ test("opening a set while progress loads cannot replace a newer limit warning wi
   await act(async () => root.render(<LabelPage />));
   expect(strip()).toBeNull();
 });
+
+test("Call 407: owner helper card separates from Your progress and shows Pay not set up yet before settings exist", async () => {
+  mockRole = "owner";
+  const helperMaya = {
+    ...base,
+    label: "Maya",
+    facts: { total: 4, correct: 3 },
+    earnings: null,
+    settlement_id: null,
+    terms_editor: { revision: draftRevision, values: null },
+  };
+  read.mockResolvedValue({
+    personal: { ...base, label: "You", facts: { total: 10, correct: 9 }, pending: 2 },
+    helpers: [helperMaya],
+    plan_editor: { revision: draftRevision, kinds, values: null },
+  });
+  await mount();
+
+  const helperCard = host.querySelector('[data-testid="helper-balances-card"]');
+  const personalCard = host.querySelector('[data-testid="your-progress-card"]');
+  expect(helperCard).not.toBeNull();
+  expect(personalCard).not.toBeNull();
+  expect(helperCard?.textContent).toContain("Helper balances");
+  expect(helperCard?.textContent).not.toContain("Helper balances and your progress");
+  expect(helperCard?.textContent).not.toContain("Your progress");
+  expect(helperCard?.textContent).not.toContain("9 of 10 facts correct");
+  expect(helperCard?.textContent).toContain("Maya");
+  expect(helperCard?.textContent).toContain("Pay not set up yet");
+  expect(helperCard?.textContent).not.toContain("Balance unavailable");
+
+  expect(personalCard?.textContent).toContain("Your progress");
+  expect(personalCard?.textContent).toContain("9 of 10 facts correct");
+  expect(personalCard?.textContent).not.toContain("Maya");
+});

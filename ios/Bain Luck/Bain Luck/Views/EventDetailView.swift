@@ -726,7 +726,7 @@ struct EventDetailView: View {
                                             vm.publicationJourney, key: publicationTaskKey),
                                          expectsLegendWhileLoading: legendExpectation.blendSources,
                                          expectsThreeLineLegendWhileLoading: legendExpectation.threeLineSoccer,
-                                         holdFullSeatWhenEmpty: event.hasPriceHistory == true)
+                                         holdFullSeatWhenEmpty: event.hasPriceHistory == true || vm.suppressLateSegmentsAfterInitialTimeout)
                         }
                     }
                     // Bookmaker table (collapsible Sources panel)
@@ -738,7 +738,7 @@ struct EventDetailView: View {
                     // `sourcesToggle` already self-hiding, it was the last
                     // thing left in the card and read as stranded.
                     let evidenceNow = displayNow()
-                    if Self.hasAnyProbabilityEvidence(event: event, history: vm.history, now: evidenceNow) {
+                    if Self.hasAnyProbabilityEvidence(event: event, history: vm.history, now: evidenceNow, holdPastWaitBudget: vm.suppressLateSegmentsAfterInitialTimeout) {
                         NavigationLink(value: Route.eventModels(id: event.id)) {
                             Group {
                                 if dynamicTypeSize >= .xxxLarge {
@@ -3292,12 +3292,14 @@ struct EventDetailView: View {
     static func hasAnyProbabilityEvidence(
         event: EventDetail,
         history: EventHistoryResponse?,
-        now: Date = Date()
+        now: Date = Date(),
+        holdPastWaitBudget: Bool = false
     ) -> Bool {
         if !(event.winProbabilitySources ?? [:]).isEmpty { return true }
         if !(event.bookmakerOdds ?? []).isEmpty { return true }
         if shouldSuppressChartFromFirstPaint365(for: event, now: now) { return false }
         guard let history else { return true }
+        if holdPastWaitBudget { return true }
         if !(history.history ?? []).isEmpty { return true }
         if !(history.espnHistory ?? []).isEmpty { return true }
         if !(history.winProbHistory ?? [:]).isEmpty { return true }

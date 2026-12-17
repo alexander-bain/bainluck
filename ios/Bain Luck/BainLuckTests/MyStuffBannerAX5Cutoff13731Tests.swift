@@ -130,7 +130,8 @@ final class MyStuffBannerAX5Cutoff13731Tests: XCTestCase {
                     .replacingOccurrences(of: "heads-up", with: "headsup")
                 for token in [
                     "getting started",
-                    "1 of 5 done",
+                    "1 of 6 done",
+                    "play today's game",
                     "look anything up",
                     "follow what you care about",
                     "see what the world expects",

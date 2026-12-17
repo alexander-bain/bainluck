@@ -74,6 +74,7 @@ _SINGLE_FORM_CASES: list[tuple[str, str, str, bool]] = [
     ("S02", "Orra reaches Beacon before Pym", "First landing wins, a flyover misses", True),
     ("S02", "Lio wins her first cup", "Only this spring checked", False),
     ("S02", "Orra beats Pym", "Orra arrives by June 2, 2025", False),
+    ("S02", "Norr enters the top three while Kestrel beats Marlow's pace", "Top three on June 2, 2025 yearbook", True),
     # S03 sweep
     ("S03", "Miv takes both winter flags", "East and west finals in one season", True),
     ("S03", "Rill fills the top three", "All three songs on one June 2025 chart", True),
@@ -582,6 +583,7 @@ def test_reviewer2_s09_level_reads_r01_open_close_first_case_and_r05_enforcement
         ("R07", "Oak Hall vs Pine Hall gate attendance", "May 7, 2025 turnstiles recorded 410 visitors at Oak and 390 at Pine.", True),
         # R08: fresh paraphrased fails & near-miss passes
         ("R08", "City turnout tops 40 thousand", "Sources logged 38 and 42, so we used 40.", False),
+        ("R08", "City turnout tops 40 thousand", "Sources logged 38 and 42, with 40 as the combined tally.", False),
         ("R08", "City turnout tops 40 thousand", "Registry reports 39 while observers count 41 on the same roll.", False),
         ("R08", "Two bulletins agree on 17 wins", "Both outlets reprint the exact same wire release.", False),
         ("R08", "Inflation above 3% in December 2025", "October print was 2% and November print was 4%.", True),
@@ -615,6 +617,12 @@ def test_reviewer2_s09_level_reads_r01_open_close_first_case_and_r05_enforcement
         ("R18", "Toll fair tops 417 flags", "Settles using the preliminary midday count before closing.", False),
         ("R18", "Koro tops 63 jars", "Payout relies on a projected forecast of jars.", False),
         ("R18", "Koro tops 63 jars", "May 2, 2025 noon count was 41 jars so far; settles on the official closing ledger.", True),
+        ("R18", "Project Harbor clears 10 meters", "Completed film projects by local teams count; estimates do not count.", True),
+        ("R18", "Venn publishes The Forecast", "Counts published volumes only, excluding estimates or rough guesses.", True),
+        ("R18", "Northbay Billboard Charting", "Digitally projected displays count only if officially installed by opening night.", True),
+        ("R18", "Harbor gauge clears 12 feet", "Settles on the forecast once the evening log is read.", False),
+        ("R18", "Harbor gauge clears 12 feet", "Uses the official reading, except estimates substitute if closed.", False),
+        ("R18", "Harbor gauge clears 12 feet", "When no final tally exists, a preliminary projection decides it.", False),
         # R19: fresh paraphrased fails & near-miss pass
         ("R19", "Zera passes 386 entries", "Clerks count each household once at the gate.", False),
         ("R19", "Gate admissions top 386", "The organisers count each household once.", False),
@@ -648,6 +656,29 @@ def test_reviewer2_paraphrased_refusals_and_near_miss_passes(
         assert any(f.startswith(f"{refusal_id}:") for f in faults), (
             f"Expected {refusal_id} paraphrased fail for {claim!r} / {evidence!r}, got {faults}"
         )
+
+
+def test_g3_parallel_waiver_applies_only_when_claims_lack_creative_signal():
+    from app.utils.guess_sheet_v3_pairings import PairingContext, pairing_group_faults
+
+    rule_only_ctx = PairingContext(
+        claim_a="Kiro hits 10 wins",
+        claim_b="Pell hits 10 wins",
+        rules_a="Market credits official league tally.",
+        rules_b="Market credits official league tally.",
+    )
+    g_rule_only, f_rule_only = pairing_group_faults(rule_only_ctx)
+    assert g_rule_only in ("G2", "G5")
+    assert f_rule_only == []
+
+    claims_g3_ctx = PairingContext(
+        claim_a="Maren gets cast as lead in Blue Harbor",
+        claim_b="Toven gets cast as lead in Gold Coast",
+        evidence="Both studio award nominations remain unverified across separate films.",
+    )
+    g_claims_g3, f_claims_g3 = pairing_group_faults(claims_g3_ctx)
+    assert g_claims_g3 == "G3"
+    assert "G3:creative_link_missing" in f_claims_g3
 
 
 def test_r08_ignores_market_rules_boilerplate_triplets_and_r16_ignores_non_contest_background():

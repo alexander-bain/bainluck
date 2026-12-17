@@ -187,6 +187,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const discoverSkips = useRef(new Set<number>());
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [batchesError, setBatchesError] = useState(false);
+  const [probeAttempt, setProbeAttempt] = useState(0);
   const [searchEvalCounts, setSearchEvalCounts] = useState<{
     total: number;
     graded: number;
@@ -246,6 +248,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           secret,
           labelRequestInit(isAccountLabeler ? null : graderName),
         );
+        if (!res || !Array.isArray(res.batches)) {
+          throw new Error("Unexpected inbox payload");
+        }
         const available = res.batches.filter((b) =>
           b.total_items > 0 && (!local || b.batch_id.startsWith("label-cu-")),
         );
@@ -274,7 +279,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           return assigned?.batch_id ?? standard?.batch_id ?? available[0]?.batch_id ?? "";
         });
         setError(null);
+        setBatchesError(false);
       } catch (e: unknown) {
+        setBatchesError(true);
         handleGradeDeckReadError(e, "Could not load labeling batches", {
           clearSecret,
           setError,
@@ -349,7 +356,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [accessLevel, secret]);
+  }, [accessLevel, secret, probeAttempt]);
 
   useEffect(() => {
     if ((accessLevel !== "admin" && accessLevel !== "owner") || !secret) {
@@ -386,7 +393,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     return () => {
       cancelled = true;
     };
-  }, [accessLevel, secret, mode, displayName, email]);
+  }, [accessLevel, secret, mode, displayName, email, probeAttempt]);
 
   const loadSummary = useCallback(
     async (detail: UnifiedBatchDetailResponse, graderName: string) => {
@@ -963,29 +970,56 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           </p>
           <div className="mt-2 space-y-2" data-testid="label-inbox-waiting">
             {waitingRows.map(renderSlot)}
-            {(() => {
-              const totalProbeFailures = otherGradingFailedCount + (searchEvalFailed ? 1 : 0);
-              return (
-                <>
-                  {totalProbeFailures > 0 && (
-                    <p
-                      role="status"
-                      data-testid="label-inbox-probe-error"
-                      className="rounded-lg border border-accent-warning bg-accent-warning/10 p-3 text-xs text-text-primary"
-                    >
-                      Couldn&apos;t check {totalProbeFailures} other grading{" "}
-                      {totalProbeFailures === 1 ? "screen" : "screens"} right now.
-                    </p>
-                  )}
-                  {!waitingRows.length && !error && totalProbeFailures === 0 && (
-                    <p className="rounded-lg border border-surface-border bg-surface-deep p-3 text-xs text-text-secondary-strong">
-                      Nothing waiting right now.
-                    </p>
-                  )}
-                </>
-              );
-            })()}
+            {!waitingRows.length && !batchesError && !error && otherGradingFailedCount === 0 && !searchEvalFailed && (
+              <p
+                role="status"
+                data-testid="label-inbox-empty"
+                className="rounded-lg border border-surface-border bg-surface-deep p-3 text-xs text-text-secondary-strong"
+              >
+                Nothing waiting right now.
+              </p>
+            )}
           </div>
+          {batchesError && (
+            <div
+              role="alert"
+              data-testid="label-inbox-error"
+              className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-status-loss/40 bg-surface-elevated p-3 text-xs text-text-primary"
+            >
+              <span>{error || "Could not load labeling sets right now."}</span>
+              <button
+                type="button"
+                onClick={() => void loadBatches(listGrader)}
+                data-testid="label-inbox-retry"
+                className="min-h-[44px] rounded-lg border border-surface-border bg-surface-card px-3 font-semibold text-accent-brand"
+              >
+                Try again
+              </button>
+            </div>
+          )}
+          {(otherGradingFailedCount > 0 || searchEvalFailed) && (() => {
+            const totalProbeFailures = otherGradingFailedCount + (searchEvalFailed ? 1 : 0);
+            return (
+              <div
+                role="alert"
+                data-testid="label-inbox-probe-error"
+                className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-status-loss/40 bg-surface-elevated p-3 text-xs text-text-primary"
+              >
+                <span>
+                  Couldn&apos;t check {totalProbeFailures} other grading{" "}
+                  {totalProbeFailures === 1 ? "screen" : "screens"} right now.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setProbeAttempt((n) => n + 1)}
+                  data-testid="label-inbox-probe-retry"
+                  className="min-h-[44px] rounded-lg border border-surface-border bg-surface-card px-3 font-semibold text-accent-brand"
+                >
+                  Try again
+                </button>
+              </div>
+            );
+          })()}
 
           {searchRemaining === 0 && searchHeld > 0 && (
             <p role="status" data-testid="label-inbox-searches-row" className="mt-3 text-sm text-text-secondary-strong">
@@ -1082,7 +1116,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             );
           })()}
 
-          {error && <p className="mt-3 text-sm text-accent-danger">{error}</p>}
+          {error && !batchesError && <p className="mt-3 text-sm text-accent-danger">{error}</p>}
         </div>
       </Shell>
     );

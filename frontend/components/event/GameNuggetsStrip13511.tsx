@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { FailedReadNotice } from "@/components/FailedReadNotice";
 import { formatProbability, type EventNuggetsResponse } from "@/lib/api";
 import { renderedPercent } from "@/lib/renderedPercent";
 import {
@@ -17,6 +18,7 @@ interface GameNuggetsStrip13511Props {
   data?: EventNuggetsResponse;
   isLoading?: boolean;
   error?: unknown;
+  onRetry?: () => void;
   onOpenSection: (targetSection: string) => void;
   fullListsOpen: boolean;
   onToggleFullLists: () => void;
@@ -403,6 +405,7 @@ export default function GameNuggetsStrip13511({
   data,
   isLoading = false,
   error = null,
+  onRetry,
   onOpenSection,
   fullListsOpen,
   onToggleFullLists,
@@ -441,14 +444,23 @@ export default function GameNuggetsStrip13511({
         </div>
       )}
 
-      {!isLoading && nuggets.length === 0 && (
+      {!isLoading && Boolean(error) && nuggets.length === 0 && (
+        <div data-testid="game-nuggets-error">
+          <FailedReadNotice
+            compact
+            message="Highlights could not be loaded right now."
+            onRetry={onRetry}
+          />
+        </div>
+      )}
+
+      {!isLoading && !error && nuggets.length === 0 && (
         <div
           data-testid="game-nuggets-empty"
+          role="status"
           className="rounded-xl border border-surface-border bg-surface-card p-4 text-xs text-text-secondary"
         >
-          {error
-            ? "Highlights could not be loaded right now."
-            : "No ranked highlights ready for this game yet."}
+          No ranked highlights ready for this game yet.
         </div>
       )}
 

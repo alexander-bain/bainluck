@@ -246,11 +246,6 @@ function GameNuggetsGradeSession() {
   if (!grader) {
     return (
       <main className="mx-auto max-w-2xl px-4 py-8">
-        <div className="mb-4 text-xs text-text-muted">
-          <Link href="/grade/groupings" className="hover:underline">
-            ← Grouping grade deck
-          </Link>
-        </div>
         <h1 className="text-xl font-semibold text-text-primary">
           Game Page Nuggets Grading (#13511)
         </h1>

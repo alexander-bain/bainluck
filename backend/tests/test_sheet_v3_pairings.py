@@ -231,6 +231,26 @@ def test_g3_without_verified_link_and_unrelated_pair_are_refused():
         is None
     )
 
+    # Call 409 G3: parallel comparable G2 tests and two-part G5 event checks route to G2/G5, not G3.
+    g2_parallel, f2_parallel = pairing_group_faults(
+        PairingContext(
+            claim_a="Alden directs the winter drama",
+            claim_b="Bryn directs the spring comedy",
+            evidence="Both studio schedules close before opening night.",
+        )
+    )
+    assert g2_parallel == "G2"
+    assert f2_parallel == []
+
+    g5_occurrence, f5_occurrence = pairing_group_faults(
+        PairingContext(
+            claim_a="Opening aria is sung vs bell is heard",
+            evidence="Both signals occur during the same broadcast.",
+        )
+    )
+    assert g5_occurrence == "G5"
+    assert f5_occurrence == []
+
 
 def test_field_by_field_differences_and_r22_r23_gates():
     # R01: deadline asymmetry hidden -> refused; shown in both labels/clue -> passes
@@ -251,6 +271,152 @@ def test_field_by_field_differences_and_r22_r23_gates():
         deadline_b="2024-07-06",
     )
     assert pairing_field_differences(exposed_deadline) == []
+
+    # Call 409 R01: explicit real time limits / short dates / 1-day UTC skew pass without forcing close dates;
+    # genuinely hidden differing closing windows still refuse.
+    for clear_ctx in (
+        PairingContext(
+            claim_a="Tovi passes before 2023",
+            claim_b="Senn passes before 2024",
+            evidence="Compare the two multi-year cutoffs directly.",
+            deadline_a="2023-01-01",
+            deadline_b="2024-01-01",
+        ),
+        PairingContext(
+            claim_a="Tovi ships in Jun 2024",
+            claim_b="Senn ships in Jul 2024",
+            evidence="Both shipping notices must appear in Jun 2 or Jul 6 bulletins.",
+            deadline_a="2024-06-02",
+            deadline_b="2024-07-06",
+        ),
+        PairingContext(
+            claim_a="Tovi opens in Q1 2024",
+            claim_b="Senn opens in Q2 2024",
+            evidence="Quarter-by-quarter launch milestones.",
+            deadline_a="2024-04-15",
+            deadline_b="2024-07-15",
+        ),
+        PairingContext(
+            claim_a="Norr Harbor hosts the 2024 final",
+            claim_b="Kestrel Field hosts the 2024 final",
+            evidence="Midnight UTC rollover differs by 5 hours on the same US calendar day.",
+            deadline_a="2024-08-31T23:59:00+00:00",
+            deadline_b="2024-09-01T04:59:00+00:00",
+        ),
+        PairingContext(
+            claim_a="Norr closes before 2024",
+            claim_b="Kestrel closes by March 31, 2024",
+            evidence="Compare year-end and first-quarter cutoffs.",
+            deadline_a="2024-01-01T04:59:00+00:00",
+            deadline_b="2024-04-01T03:59:00+00:00",
+        ),
+    ):
+        assert pairing_field_differences(clear_ctx) == [], clear_ctx
+
+    # All 4 Reviewer 2 hidden-deadline failure shapes refuse:
+    for hidden_ctx in (
+        # 24h apart at the same local hour on consecutive calendar days (one includes an extra day)
+        PairingContext(
+            claim_a="Norr opens",
+            claim_b="Kestrel opens",
+            evidence="Timestamps 24h apart on consecutive local days.",
+            deadline_a="2024-08-31T20:00:00+00:00",
+            deadline_b="2024-09-01T20:00:00+00:00",
+        ),
+        # Bare fractions (3/4, 1/2) must never count as dates
+        PairingContext(
+            claim_a="Tovi wins 3/4 rounds",
+            claim_b="Senn wins 1/2 rounds",
+            evidence="Compare tournament round ratios.",
+            deadline_a="2024-06-02",
+            deadline_b="2024-09-05",
+        ),
+        # Past years or wrong-deadline side limits must not mask real deadline differences
+        PairingContext(
+            claim_a="Tovi champion in 2020",
+            claim_b="Senn champion in 2021",
+            evidence="Former champions compete this fall.",
+            deadline_a="2024-06-02",
+            deadline_b="2024-09-05",
+        ),
+        PairingContext(
+            claim_a="Tovi opens in March 2024",
+            claim_b="Senn opens in October 2024",
+            evidence="Mismatched months contradict real closing dates.",
+            deadline_a="2024-07-06",
+            deadline_b="2024-06-02",
+        ),
+    ):
+        assert "R01:pair_deadline_difference_hidden" in pairing_field_differences(hidden_ctx), hidden_ctx
+
+    from app.utils.guess_daily_writer import validate_written_card
+    from datetime import datetime, timezone
+    from tests.test_guess_daily_writer_14482 import _detail_for
+
+    now_r01 = datetime(2023, 6, 1, 12, 0, tzinfo=timezone.utc)
+    det_eoy = _detail_for(
+        992001,
+        [("Yes", 0.42), ("No", 0.58)],
+        stamp="2023-06-01T11:00:00+00:00",
+        name="Northbay Tunnel opens before 2024",
+        resolution_date="2023-12-31T23:59:00+00:00",
+    )
+    assert validate_written_card(
+        {
+            "kind": "side",
+            "topic": "Odd stuff",
+            "emoji": "🚇",
+            "extras": ["🛤️", "⏳"],
+            "prompt": "Northbay Tunnel opens before 2024",
+            "short": "Northbay Tunnel opens in 2023",
+            "context": "End-of-year municipal schedule runs through December 31, 2023.",
+            "source": {"market_id": 992001, "outcome_name": "Yes"},
+        },
+        expected_step="easy",
+        market_details={992001: det_eoy},
+        reference_time=now_r01,
+        day_seed="2023-06-02",
+        played_fps=set(),
+    )
+
+    # Mid-year resolution_date with an unrelated Dec 31 in rules must NOT ground "before next year".
+    det_midyear = _detail_for(
+        992002,
+        [("Yes", 0.42), ("No", 0.58)],
+        stamp="2023-06-01T11:00:00+00:00",
+        name="Northbay Tunnel opens this summer",
+        resolution_date="2023-07-15T23:59:00+00:00",
+    )
+    det_midyear["rules"] = "Preliminary filings reference December 31, 2023 baselines only."
+    r_midyear: list[str] = []
+    assert not validate_written_card(
+        {
+            "kind": "side",
+            "topic": "Odd stuff",
+            "emoji": "🚇",
+            "extras": ["🛤️", "⏳"],
+            "prompt": "Northbay Tunnel opens before 2024",
+            "short": "Northbay Tunnel opens before 2024",
+            "context": "Filing schedule follows standard summer notice periods.",
+            "source": {"market_id": 992002, "outcome_name": "Yes"},
+        },
+        expected_step="easy",
+        market_details={992002: det_midyear},
+        reference_time=now_r01,
+        day_seed="2023-06-02",
+        played_fps=set(),
+        reasons_out=r_midyear,
+    )
+    assert r_midyear == ["deadline_mismatch_end_date"]
+
+    still_hidden = PairingContext(
+        claim_a="Tovi passes in 2024",
+        claim_b="Senn passes in 2024",
+        evidence="Same year milestone.",
+        deadline_a="2024-06-02",
+        deadline_b="2024-12-31",
+    )
+    assert "R01:pair_deadline_difference_hidden" in pairing_field_differences(still_hidden)
 
     # R02: tie-rule asymmetry hidden -> refused; stated -> passes
     hidden_tie = PairingContext(

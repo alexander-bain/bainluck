@@ -14,7 +14,7 @@ Pure stdlib module (no database, network, LLM, or app imports) implementing:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 import re
 from typing import Any, Mapping, Optional, Sequence
 
@@ -124,6 +124,23 @@ def _parse_iso_day(val: Any) -> Optional[date]:
         return date.fromisoformat(m.group(1))
     except ValueError:
         return None
+
+
+def _parse_iso_dt(val: Any) -> Optional[datetime]:
+    if val is None:
+        return None
+    if isinstance(val, datetime):
+        return val.astimezone(timezone.utc) if val.tzinfo else val.replace(tzinfo=timezone.utc)
+    if isinstance(val, date):
+        return None
+    s = str(val).strip()
+    if not s or len(s) <= 10:
+        return None
+    try:
+        parsed = datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed.astimezone(timezone.utc) if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
 # --- Relation-group classification & refusal patterns ---------------------------------------
@@ -312,6 +329,13 @@ def _has_verified_creative_link(ctx: PairingContext) -> bool:
     return False
 
 
+_G3_STRONG_CROSS_WORK_RE = re.compile(
+    r"\b(?:spinoff|spin-off|side\s+story|parody|mock\s+\w+|shared\s+universe|"
+    r"same\s+cast|cameo|adapted\s+from)\b",
+    re.IGNORECASE,
+)
+
+
 def classify_pairing_group(ctx: PairingContext) -> Optional[str]:
     """Classify a two-market pair into G1..G8 strictly from claims + rules, or None."""
     all_text = f"{ctx.combined_claims} {ctx.combined_evidence}".strip()
@@ -329,13 +353,34 @@ def classify_pairing_group(ctx: PairingContext) -> Optional[str]:
     if _WEATHER_COND_RE.search(all_text) and _VENUE_EVENT_RE.search(all_text):
         return "G1"
 
-    # G3: Creative work links (checked before G2/G8; unverified G3 returns G3 for explicit refusal)
-    if (
-        _G3_CREATIVE_SIGNAL_RE.search(all_text) or _G3_ROLE_CAST_RE.search(all_text)
-    ) and not _G8_DISTINCTION_SIGNAL_RE.search(claims_only):
-        # Note: if both claims only describe two actors/creators without a shared work,
-        # creative link must still exist; keep G3 classification so caller refuses missing link.
-        return "G3"
+    # G3: Creative work links (checked before G2/G8; two-detail G5 occurrences and parallel
+    # comparable G2 tests without a cross-work link signal belong to G5/G2 rather than G3).
+    has_g3_signal = bool(_G3_CREATIVE_SIGNAL_RE.search(all_text) or _G3_ROLE_CAST_RE.search(all_text))
+    has_strong_g3 = bool(
+        _G3_STRONG_CROSS_WORK_RE.search(all_text)
+        or _G3_ROLE_CAST_RE.search(all_text)
+        or _G3_MISSING_LINK_RE.search(all_text)
+    )
+    has_g3_in_claims = bool(_G3_CREATIVE_SIGNAL_RE.search(claims_only))
+    has_g8_in_all = bool(_G8_DISTINCTION_SIGNAL_RE.search(all_text))
+    if _G5_OCCURRENCE_SIGNAL_RE.search(all_text) and not has_strong_g3 and not has_g3_in_claims:
+        return "G5"
+
+    if has_g3_signal and not _G8_DISTINCTION_SIGNAL_RE.search(claims_only):
+        is_parallel_g2 = False
+        if (
+            not has_strong_g3
+            and not (has_g3_in_claims and has_g8_in_all)
+            and (ctx.claim_b.strip() or _TWO_SUBJECT_COMP_RE.search(claims_only))
+        ):
+            if _PARALLEL_TWO_SUBJECT_VS_RE.search(claims_only) or (
+                ctx.claim_b.strip() and _has_real_parallel_structure(ctx)
+            ):
+                is_parallel_g2 = True
+        if not is_parallel_g2:
+            # Note: if both claims only describe two actors/creators without a shared work,
+            # creative link must still exist; keep G3 classification so caller refuses missing link.
+            return "G3"
 
     # G6: One result viewed two ways (audience/channel/area/period split)
     if _G6_VIEW_SIGNAL_RE.search(all_text):
@@ -353,8 +398,12 @@ def classify_pairing_group(ctx: PairingContext) -> Optional[str]:
     if _G5_OCCURRENCE_SIGNAL_RE.search(all_text):
         return "G5"
 
-    # G4: Two sequential/conditional steps in one story (not `SubjectA vs SubjectB <shared verb>`)
-    if not _PARALLEL_TWO_SUBJECT_VS_RE.search(claims_only) and _G4_STORY_SIGNAL_RE.search(all_text) and (
+    # G4: Two sequential/conditional steps in one story (not `SubjectA vs SubjectB` parallel claims)
+    has_parallel_two_claims = bool(
+        _PARALLEL_TWO_SUBJECT_VS_RE.search(claims_only)
+        or (ctx.claim_b.strip() and _has_real_parallel_structure(ctx) and not re.search(r"\bso\b", all_text, re.I))
+    )
+    if not has_parallel_two_claims and _G4_STORY_SIGNAL_RE.search(all_text) and (
         re.search(r"\bso\b|\bboth\b|\bstep\b|\brejoin|\bbuy|\bshortlist|\bnod|\bexit|\bflight|\bopen|\bair", all_text, re.I)
     ):
         return "G4"
@@ -401,9 +450,95 @@ def _has_real_parallel_structure(ctx: PairingContext) -> bool:
     return bool(re.search(r"\bvs\b|\bversus\b", claims, re.I) or _RIVAL_OR_SAME_CONTEST_RE.search(f"{claims} {ev}"))
 
 
+def _deadline_date_candidates(d: date, dt: Optional[datetime]) -> list[date]:
+    """Return the UTC date plus US local date when a cutoff timestamp crosses midnight UTC."""
+    candidates = [d]
+    if dt is not None:
+        for offset_h in (5, 8):
+            local_d = (dt - timedelta(hours=offset_h)).date()
+            if local_d not in candidates:
+                candidates.append(local_d)
+    return candidates
+
+
+def _quarter_bounds(year: int, q: int) -> tuple[date, date]:
+    start_month = (q - 1) * 3 + 1
+    end_month = start_month + 2
+    end_day = 31 if end_month in (3, 12) else 30
+    return date(year, start_month, 1), date(year, end_month, end_day)
+
+
+def _cutoff_stated(
+    d_utc: date,
+    dt: Optional[datetime],
+    other_candidates: Sequence[date],
+    *,
+    side_text: str,
+    shared_text: str,
+) -> bool:
+    candidates = _deadline_date_candidates(d_utc, dt)
+    for d in candidates:
+        month_full = d.strftime("%B").lower()
+        month_abbr = d.strftime("%b").lower()
+        month_forms = {month_full, month_abbr}
+        if month_abbr == "sep":
+            month_forms.add("sept")
+
+        for txt in (side_text, shared_text):
+            if d.isoformat() in txt:
+                return True
+            if re.search(rf"(?<!\d)0?{d.month}/0?{d.day}/(?:{d.year}|{d.year % 100:02d})(?!\d)", txt):
+                return True
+            for mf in month_forms:
+                if re.search(rf"\b{re.escape(mf)}\.?\s+{d.day}(?:st|nd|rd|th)?\b", txt):
+                    return True
+                if re.search(rf"\b{d.day}(?:st|nd|rd|th)?\s+(?:of\s+)?{re.escape(mf)}\b", txt):
+                    return True
+                if all((d.year, d.month) != (o.year, o.month) for o in other_candidates) and re.search(
+                    rf"\b{re.escape(mf)}\.?\s+{d.year}\b", txt
+                ):
+                    return True
+
+        # Quarter limit ("Q1 2024") accepted only when this side's deadline sits inside that quarter
+        # or its immediate 25-day post-quarter reporting window (e.g. Apr 15 for Q1), and the pair
+        # doesn't share the same quarter on both sides.
+        for q_m in re.finditer(r"\bq([1-4])(?:\s+(20\d{2}))?\b", side_text):
+            q_num = int(q_m.group(1))
+            q_year = int(q_m.group(2)) if q_m.group(2) else d.year
+            q_start, q_end = _quarter_bounds(q_year, q_num)
+            in_q = q_start <= d <= q_end
+            in_post = q_end < d <= q_end + timedelta(days=25)
+            if in_q or in_post:
+                other_q_m = re.search(r"\bq([1-4])(?:\s+(20\d{2}))?\b", shared_text.replace(side_text, "", 1))
+                same_q_other = bool(
+                    other_q_m
+                    and int(other_q_m.group(1)) == q_num
+                    and (int(other_q_m.group(2)) if other_q_m.group(2) else q_year) == q_year
+                )
+                other_same_span = any((q_start <= o <= q_end) if in_q else (q_end < o <= q_end + timedelta(days=25)) for o in other_candidates)
+                if not same_q_other and not other_same_span:
+                    return True
+
+        if all(d.month != o.month for o in other_candidates):
+            if any(re.search(rf"\b{re.escape(mf)}\b", side_text or shared_text) for mf in month_forms):
+                return True
+        if all(d.year != o.year for o in other_candidates):
+            if re.search(rf"\b{d.year}\b", side_text) or re.search(
+                rf"\b(?:before|by|until|through|in)\s+(?:the\s+)?{d.year}\b", shared_text
+            ):
+                return True
+        if d in (date(d.year, 1, 1), date(d.year, 12, 31)):
+            target_by = d.year if d.month == 1 else d.year + 1
+            if re.search(rf"\b(?:before|by|until|prior\s+to)\s+(?:the\s+)?{target_by}\b", side_text):
+                return True
+    return False
+
+
 def pairing_field_differences(ctx: PairingContext) -> list[str]:
     """Compare the two markets field by field and report hidden deadline/tie/proof asymmetries."""
     faults: list[str] = []
+    side_a_text = " ".join(p for p in (ctx.label_a, ctx.claim_a) if p).casefold()
+    side_b_text = " ".join(p for p in (ctx.label_b, ctx.claim_b) if p).casefold()
     clue_and_labels = " ".join(
         p for p in (ctx.evidence, ctx.label_a, ctx.label_b, ctx.claim_a, ctx.claim_b) if p
     ).casefold()
@@ -411,18 +546,22 @@ def pairing_field_differences(ctx: PairingContext) -> list[str]:
     d_a = _parse_iso_day(ctx.deadline_a)
     d_b = _parse_iso_day(ctx.deadline_b)
     if d_a is not None and d_b is not None and d_a != d_b:
-        # Both calendar cutoffs (day numbers, ISO dates, or distinct month+year) should appear in clue/labels.
-        def _cutoff_stated(d: date) -> bool:
-            month_name = d.strftime("%B").lower()
-            if f"{month_name} {d.day}" in clue_and_labels or d.isoformat() in clue_and_labels:
-                return True
-            if (d_a.year, d_a.month) != (d_b.year, d_b.month) and f"{month_name} {d.year}" in clue_and_labels:
-                return True
-            return False
-
-        a_shown = _cutoff_stated(d_a)
-        b_shown = _cutoff_stated(d_b)
-        if not (a_shown and b_shown):
+        dt_a = _parse_iso_dt(ctx.deadline_a)
+        dt_b = _parse_iso_dt(ctx.deadline_b)
+        same_day_skew = (
+            dt_a is not None
+            and dt_b is not None
+            and abs(dt_a - dt_b) < timedelta(hours=14)
+            and (
+                (dt_a - timedelta(hours=5)).date() == (dt_b - timedelta(hours=5)).date()
+                or (dt_a - timedelta(hours=8)).date() == (dt_b - timedelta(hours=8)).date()
+            )
+        )
+        ca = _deadline_date_candidates(d_a, dt_a)
+        cb = _deadline_date_candidates(d_b, dt_b)
+        a_shown = _cutoff_stated(d_a, dt_a, cb, side_text=side_a_text or clue_and_labels, shared_text=clue_and_labels)
+        b_shown = _cutoff_stated(d_b, dt_b, ca, side_text=side_b_text or clue_and_labels, shared_text=clue_and_labels)
+        if not (same_day_skew or (a_shown and b_shown)):
             faults.append("R01:pair_deadline_difference_hidden")
 
     if ctx.tie_rule_a and ctx.tie_rule_b:
