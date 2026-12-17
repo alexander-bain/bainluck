@@ -76,8 +76,21 @@ describe("Futures detail failed vs empty states (#15847)", () => {
     expect(raw410.message).not.toContain("futures_v1");
     expect(raw410.retryable).toBe(false);
 
+    const raw429Type = resolveFuturesLoadError(true, apiError(429, "TypeError: cannot read property id of null"));
+    expect(raw429Type.message).toBe("We are being rate limited right now. Wait a moment and try again.");
+    expect(raw429Type.retryable).toBe(true);
+
+    const token39 = "a".repeat(39);
+    const raw429Token = resolveFuturesLoadError(true, apiError(429, token39));
+    expect(raw429Token.message).toBe("We are being rate limited right now. Wait a moment and try again.");
+    expect(raw429Token.retryable).toBe(true);
+
+    const raw404Fixture = resolveFuturesLoadError(true, apiError(404, "FixtureError: index out of range"));
+    expect(raw404Fixture.message).toBe("This market does not exist, or it has been removed.");
+    expect(raw404Fixture.retryable).toBe(false);
+
     const long100 = resolveFuturesLoadError(true, apiError(undefined, "x".repeat(100)));
-    expect(long100.message).not.toContain("x".repeat(40));
+    expect(long100.message).not.toContain("x".repeat(24));
   });
 
   it("renders a single non-duplicate neutral not-found answer without retry on 404 or invalid id", () => {

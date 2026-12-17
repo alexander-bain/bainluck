@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -114,7 +115,7 @@ async def test_stable_identity_and_blind_title_only_cards(catalog):
     assert fun.fun_item_key(a) == "fun:kalshi:orchard"
     assert fun.fun_item_key(a, b) == fun.fun_item_key(b, a)
     specs = await fun.load_fun_specs(db)
-    for bid, n in zip(fun.FUN_BATCHES, (12, 1, 12), strict=True):
+    for bid, n in zip(fun.FUN_BATCHES, (12, 1, 12, 0), strict=True):
         payload = build_batch_payload(bid, spec_override=specs[bid])
         assert payload["total_items"] == n
         assert payload["examples"] == []
@@ -223,7 +224,8 @@ async def test_owner_only_resume_and_training_export(catalog):
             assert listed.status_code == 200
             visible = {b["batch_id"] for b in listed.json()["batches"]}
             for bid in fun.FUN_BATCHES:
-                assert (bid in visible) == (role == "o")
+                # No Keeps in this fixture. Empty sets stay out of the inbox.
+                assert (bid in visible) == (role == "o" and bid != fun.FUN_SECOND_LOOK)
                 detail = await client.get(ROOT + "/batch/" + bid)
                 summary = await client.get(ROOT + "/summary", params={"batch_id": bid})
                 base = {
@@ -268,3 +270,103 @@ async def test_owner_only_resume_and_training_export(catalog):
                         for r in exported.json()["rows"]
                         if r["set"] == bid
                     } == practice
+
+
+@pytest.mark.asyncio
+async def test_second_look_exact_keeps_owner_only_and_aggregate_after_completion(
+    catalog,
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        routes.discover_round, "answered_between", AsyncMock(return_value=False)
+    )
+    batch = fun.FUN_SECOND_LOOK
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers={"Authorization": "Bearer o"},
+    ) as client:
+        first = (await client.get(ROOT + "/batch/" + fun.FUN_SINGLES)).json()
+        keys = [row["item_key"] for row in first["items"]]
+        reserved = next(k for k in keys if fun.fun_reserved(fun.FUN_SINGLES, k))
+        practice = next(k for k in keys if not fun.fun_reserved(fun.FUN_SINGLES, k))
+        others = [k for k in keys if k not in (reserved, practice)]
+
+        def grade(key, choice, *, grader="user:1", slate=fun.FUN_SINGLES, expert=True):
+            catalog.add(
+                RankingGrade(
+                    slate_id=slate,
+                    surface="label_triage",
+                    grader=grader,
+                    item_key=key,
+                    position=1,
+                    expert=expert,
+                    grade=encode_label_grade("label_triage", choice),
+                )
+            )
+
+        grade(reserved, "keep")
+        grade(practice, "great")
+        grade(practice, "keep")
+        grade(others[0], "keep")
+        grade(others[1], "keep")
+        grade(others[1], "great")
+        grade(others[2], "dull")
+        grade(others[3], "keep", grader="user:502")
+        grade(others[4], "keep", slate=fun.FUN_ROUND_TWO)
+        grade(others[5], "keep", expert=False)
+        grade(others[6], "fix")
+        grade(others[7], "drop")
+        grade("fun:kalshi:not-in-first", "keep")
+        catalog.commit()
+
+        async def option():
+            response = await client.get(ROOT + "/batches", params={"cu_inbox": True})
+            return next(b for b in response.json()["batches"] if b["batch_id"] == batch)
+
+        assert (await option())["total_items"] == 3
+        url = ROOT + "/batch/" + batch
+        second = (await client.get(url, params={"grader": "user:502"})).json()
+        assert second["title"] == "Fun or not · second look"
+        assert second["choices"] == first["choices"]
+        items = second["items"]
+        expected = {reserved: "great", practice: "keep", others[0]: "dull"}
+        assert {row["item_key"] for row in items} == expected.keys()
+        assert fun.fun_reserved(batch, reserved)
+        assert not fun.fun_reserved(batch, practice)
+        for i, row in enumerate(items):
+            assert "stayed Keep" not in (await option())["used_for"]
+            assert row["prompt"] == first["items"][0]["prompt"]
+            card = row["card"]
+            assert card["footer_note"] == "You answered Keep in round 1."
+            assert not card.get("probability_text") and not card["preview_rows"]
+            assert not card.get("source") and "reserved" not in json.dumps(row)
+            result = await client.post(
+                ROOT + "/answers",
+                json={
+                    "batch_id": batch,
+                    "position": row["position"],
+                    "item_key": row["item_key"],
+                    "answer": expected[row["item_key"]],
+                },
+            )
+            assert result.status_code == 200
+            remaining = (await client.get(url)).json()["items"]
+            assert [r["item_key"] for r in remaining] == [
+                r["item_key"] for r in items[i + 1 :]
+            ]
+        done = await option()
+        assert done["total_items"] == done["completed_count"] == 3
+        assert done["used_for"] == "1 stayed Keep · 1 moved to Great · 1 moved to Dull"
+        # A correction replaces a prior decision. Great must not count as Keep.
+        grade(practice, "great", slate=batch)
+        catalog.commit()
+        assert (await option())[
+            "used_for"
+        ] == "0 stayed Keep · 2 moved to Great · 1 moved to Dull"
+        for params in ({}, {"batch_id": batch}):
+            exported = (
+                await client.get(ROOT + "/answers-export", params=params)
+            ).json()
+            actual = {r["item_key"] for r in exported["rows"] if r["set"] == batch}
+            assert actual == {k for k in expected if not fun.fun_reserved(batch, k)}

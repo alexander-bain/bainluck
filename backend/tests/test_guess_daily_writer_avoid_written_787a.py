@@ -113,12 +113,15 @@ async def test_listed_market_excluded_from_main_cards_and_empty_list_unchanged()
     details = _market_details_for_sample(now, base_mid=920000)
     extra_mid = 920099
     extra_card = _extra_easy_side_card(extra_mid)
-    details[extra_mid] = _detail_for(
-        extra_mid,
-        [("Yes", 0.58), ("No", 0.42)],
-        stamp=stamp,
-        name="Chicago baseball club finishes above .500",
-        resolution_date=future_res,
+    details[extra_mid] = dict(
+        _detail_for(
+            extra_mid,
+            [("Yes", 0.58), ("No", 0.42)],
+            stamp=stamp,
+            name="Chicago baseball club finishes above .500",
+            resolution_date=future_res,
+        ),
+        description="Two division rivals sit within three games in the standings.",
     )
     for d in details.values():
         d["resolution_date"] = future_res
@@ -206,12 +209,15 @@ async def test_two_stage_choose_refuses_main_card_in_avoid_list_but_allows_as_sp
     spare_mid = avoid_mid
     repl_mid = 921099
     repl_card = _extra_easy_side_card(repl_mid)
-    details[repl_mid] = _detail_for(
-        repl_mid,
-        [("Yes", 0.72), ("No", 0.28)],
-        stamp=stamp,
-        name="Will Chicago finish above .500 at the All-Star break?",
-        resolution_date=future_res,
+    details[repl_mid] = dict(
+        _detail_for(
+            repl_mid,
+            [("Yes", 0.72), ("No", 0.28)],
+            stamp=stamp,
+            name="Will Chicago finish above .500 at the All-Star break?",
+            resolution_date=future_res,
+        ),
+        description="Two division rivals sit within three games in the standings.",
     )
     for d in details.values():
         d["resolution_date"] = future_res
@@ -395,6 +401,7 @@ async def test_step_holding_five_cards_that_cannot_assemble_never_uses_avoid_lis
     # Make all 3 Easy side primaries in base_cards (<50%) fail the easy >50/<50 assembly invariant!
     # Look up Easy side IDs (930001, 930004, 930007): set them all to 0.35 (<50%).
     for side_mid in (930001, 930004, 930007):
+        orig_desc = details[side_mid].get("description")
         details[side_mid] = _detail_for(
             side_mid,
             [("Yes", 0.35), ("No", 0.65)],
@@ -402,17 +409,22 @@ async def test_step_holding_five_cards_that_cannot_assemble_never_uses_avoid_lis
             name=details[side_mid]["name"],
             resolution_date=future_res,
         )
+        if orig_desc:
+            details[side_mid]["description"] = orig_desc
 
     # Listed market (high prob >50%) is in avoid_main_market_ids; safe rescue market (high prob >50%) is NOT.
     listed_mid = 930088
     rescue_mid = 930099
     for mid, club in ((listed_mid, "Listed Club"), (rescue_mid, "Rescue Club")):
-        details[mid] = _detail_for(
-            mid,
-            [("Yes", 0.68), ("No", 0.32)],
-            stamp=stamp,
-            name=f"{club} reaches the playoffs",
-            resolution_date=future_res,
+        details[mid] = dict(
+            _detail_for(
+                mid,
+                [("Yes", 0.68), ("No", 0.32)],
+                stamp=stamp,
+                name=f"{club} reaches the playoffs",
+                resolution_date=future_res,
+            ),
+            description="Two division rivals sit within three games in the standings.",
         )
     # Rescue card uses an under-represented topic ("Stars") and >50% prob so _assemble_day_entry picks it for Easy!
     listed_card = dict(_extra_easy_side_card(listed_mid), topic="Stars", prompt="Listed Star wins an award this year", short="Listed Star award")

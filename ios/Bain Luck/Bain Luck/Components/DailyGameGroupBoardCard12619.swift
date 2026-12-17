@@ -295,6 +295,16 @@ struct DailyGameGroupBoardCard12619: View {
                 currentPlayerNickname: currentPlayerNickname,
                 senderNickname: senderNickname
             )
+            let builtRows = response.entries.isEmpty
+                ? []
+                : Self.tableRows15642(
+                    rows: rows,
+                    day: response.day,
+                    groupCode: response.groupCode,
+                    reportController: reportController,
+                    pureLuckRow: pureLuckRow,
+                    selfFallbackSteps: selfFallbackSteps
+                )
             if reportController.hasConfirmedReport(
                 board: .group,
                 groupCode: response.groupCode,
@@ -307,22 +317,13 @@ struct DailyGameGroupBoardCard12619: View {
                     .accessibilityIdentifier("dailyGame12619.groupBoard.reportConfirmed")
             }
             DailyGameBoardBlockedBar15642(controller: reportController, board: .group)
-            if rows.isEmpty {
+            if builtRows.isEmpty {
                 Text(response.entries.isEmpty ? "No scores on this group board yet." : DailyGameCopy12619.boardAllRowsHidden)
                     .font(.subheadline)
                     .foregroundStyle(DS.textSecondaryReadable)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 VStack(alignment: .leading, spacing: 10) {
-                    let builtRows = Self.tableRows15642(
-                        rows: rows,
-                        day: response.day,
-                        groupCode: response.groupCode,
-                        reportController: reportController,
-                        pureLuckRow: pureLuckRow,
-                        selfFallbackSteps: selfFallbackSteps
-                    )
-
                     DailyGameStepBoardTable15642(
                         columnTitle: DailyGameCopy12619.groupBoardHeading,
                         stepNames: stepNames,

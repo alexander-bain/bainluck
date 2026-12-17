@@ -293,19 +293,33 @@ describe("ShowdownLinkRound failed and empty states (#15847)", () => {
       if (calls === 2) {
         return { ok: false, status: 500, json: async () => ({ detail: "Unexpected token '<' on /api/guess/showdown/rounds/finalok12345" }) };
       }
+      if (calls === 3) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            round_code: "finalok12345",
+            share_path: "/guess/showdown/r/finalok12345",
+            created_at: "2024-11-15T10:00:00Z",
+            expires_at: "2024-11-22T10:00:00Z",
+            seat_count: 1,
+            seats_remaining: 5,
+            cards: [],
+            seats: [{ seat_number: 1, nickname: "Maya", submitted_at: "2024-11-15T10:00:00Z" }],
+          }),
+        };
+      }
+      if (calls === 4) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ...submittedPayload, cards: [] }),
+        };
+      }
       return {
         ok: true,
         status: 200,
-        json: async () => ({
-          round_code: "finalok12345",
-          share_path: "/guess/showdown/r/finalok12345",
-          created_at: "2024-11-15T10:00:00Z",
-          expires_at: "2024-11-22T10:00:00Z",
-          seat_count: 1,
-          seats_remaining: 5,
-          cards: [],
-          seats: [{ seat_number: 1, nickname: "Maya", submitted_at: "2024-11-15T10:00:00Z" }],
-        }),
+        json: async () => ({ ...submittedPayload, seats: [] }),
       };
     }) as jest.Mock;
 
@@ -326,11 +340,18 @@ describe("ShowdownLinkRound failed and empty states (#15847)", () => {
     expect(errText1).not.toContain("/api/guess");
     expect(errText1).not.toContain("Unexpected token");
 
-    // Refresh 2: empty open-round reply preserves submitted results instead of blanking out
-    await act(async () => { refreshBtn?.click(); });
-    await flushMicrotasks();
-    expect(host.querySelector('[data-testid="showdown-check-friend"]')).not.toBeNull();
-    expect(host.querySelector('[data-testid="showdown-link-error"]')).toBeNull();
+    // Refresh 2..4: empty cards / viewer_seat+cards:[] / viewer_seat+seats:[] preserve submitted results & winner
+    for (let i = 0; i < 3; i += 1) {
+      await act(async () => { refreshBtn?.click(); });
+      await flushMicrotasks();
+      expect(host.querySelector('[data-testid="showdown-check-friend"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="showdown-link-error"]')).toBeNull();
+      expect(host.querySelector('[data-testid="showdown-check-error"]')?.textContent).toContain(
+        "Could not refresh these Showdown results right now.",
+      );
+      expect(host.textContent).toContain("Maya");
+      expect(host.textContent).not.toContain("Pure Luck wins");
+    }
 
     await act(async () => root.unmount());
   });

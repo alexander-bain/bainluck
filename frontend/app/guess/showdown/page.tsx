@@ -67,6 +67,7 @@ import {
 
 import CardRatingBar from "../CardRatingBar";
 import type { ChartSeries } from "../GameCharts";
+import { showdownLuckResultPose } from "../PureLuckFace";
 import SignInGate from "../SignInGate";
 import {
   buildServerRoundState,
@@ -818,6 +819,12 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
             beforeSecond={null}
             said={null}
             cardsRemain={false}
+            pureLuckPose={(() => {
+              const rows = standingsByCards(seats);
+              const luckRow = rows.find((r) => r.isLuck);
+              const topHuman = rows.find((r) => !r.isLuck);
+              return luckRow && topHuman ? showdownLuckResultPose(topHuman, luckRow) : "idle";
+            })()}
           />
           <ShowdownChanceChart series={chanceSeries} />
         </>

@@ -419,7 +419,7 @@ final class SearchFamiliesAndSets14657Tests: XCTestCase {
         var capturedSearchView: SearchView?
         for (size, tag, h) in [
             (DynamicTypeSize.large, "default", CGFloat(844)),
-            (DynamicTypeSize.accessibility5, "largest", CGFloat(2250)),
+            (DynamicTypeSize.accessibility5, "largest", CGFloat(2900)),
         ] {
             let view = SearchView(
                 macPlace: place,
