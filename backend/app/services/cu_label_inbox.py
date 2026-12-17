@@ -78,9 +78,7 @@ async def save(
             .where(
                 User.id == uid,
                 User.deletion_retry_at.is_(None),
-                User.access_level.in_(
-                    ["labeler", "admin"] if helper_only else ["labeler", "owner", "admin"]
-                ),
+                User.access_level == "labeler" if helper_only else User.access_level.in_(["labeler", "owner", "admin"]),
             )
             .with_for_update(read=True)
         )
@@ -277,7 +275,7 @@ async def submit(
         raise HTTPException(422, "Check the answer or reload the assignment.") from None
     extra = {}
     task = book["active"]["items"][body.position - 1]["task"]
-    if account_access_level(request) in {"labeler", "admin"} and practice.catalog(request) is None:
+    if account_access_level(request) == "labeler" and practice.catalog(request) is None:
         plan, _ = await read_plan(db, saving=True)
         now = utc_now()
         day = now.astimezone(inbox.PT).date()
@@ -597,13 +595,10 @@ async def save_terms(db: AsyncSession, request: Request, owner: int) -> dict:
 
 async def record_paid(db: AsyncSession, owner: int, receipt: str) -> dict[str, str]:
     now = utc_now()
-    today = now.astimezone(inbox.PT).date()
-    plan, _ = await read_plan(db)
     async for uid, label in helper_accounts(db):
         if uid == owner:
             continue
         book, version = await load(db, uid)
-        await _hydrate_stored_grades(db, uid, book, plan, today)
         try:
             settle = ledger.settle if book.get("work") else inbox.settle
             changed = settle(book, uid, label, receipt, owner, now)
@@ -781,6 +776,7 @@ async def _pending_notes(db, uid, cards):
         await db.execute(
             select(RankingGrade.id, RankingGrade.note).where(
                 RankingGrade.grader == f"user:{uid}",
+                RankingGrade.expert.is_(False),
                 RankingGrade.id.in_([x["grade"] for x in cards]),
             )
         )
@@ -801,13 +797,10 @@ async def _pending_notes(db, uid, cards):
 
 async def confirm_catch(db: AsyncSession, owner: int, receipt: str) -> dict:
     now = utc_now()
-    today = now.astimezone(inbox.PT).date()
-    plan, _ = await read_plan(db)
     async for uid, _ in helper_accounts(db):
         if uid == owner:
             continue
         book, version = await load(db, uid)
-        await _hydrate_stored_grades(db, uid, book, plan, today)
         try:
             changed = ledger.confirm(book, uid, receipt, now)
         except ValueError:
@@ -821,9 +814,8 @@ async def confirm_catch(db: AsyncSession, owner: int, receipt: str) -> dict:
 
 async def ordinary_credit(db, request, body, item, grade) -> dict:
     """Called only after validating the offered item. Both writes commit together."""
-    role = account_access_level(request)
     if (
-        role not in {"labeler", "admin"}
+        account_access_level(request) != "labeler"
         or practice.catalog(request) is not None
     ):
         return {}
@@ -850,8 +842,6 @@ async def ordinary_credit(db, request, body, item, grade) -> dict:
         answer = body.answer.strip().lower()
         kind = ledger.BY_KIND.get(item.get("kind"))
         if not kind or kind not in plan["rates"]:
-            if role != "labeler":
-                return {}
             # The validated answer still belongs on the grade, even when
             # bookkeeping has no mapping for a newly offered kind.
             receipt = ledger.summary(book, uid, "You", today, False, current=plan)
@@ -883,7 +873,5 @@ async def ordinary_credit(db, request, body, item, grade) -> dict:
             catch=catch,
         ):
             await save(db, uid, book, version, now, helper_only=True)
-    if role != "labeler":
-        return {}
     info = ledger.summary(book, uid, "You", today, False, current=plan)
     return {"earning_detail": info["earning_detail"]}

@@ -901,29 +901,10 @@ async def test_owner_progress_lists_graded_admins_and_backfills_before_change_gr
             assert devon_row["earnings"] is not None
             assert devon_row["earnings"]["since_payment"]["cents"] > 0
             assert devon_row["earning_detail"]["counted"] == 1
-            assert len(devon_row["catches"]) == 1
-            assert devon_row["catches"][0]["note"] == "Check the closing year."
             assert devon_row["settlement_id"]
 
-            # Confirm catch and record payment both succeed for admin helper without changing roles.
-            catch_res = await c.post(
-                "catch",
-                headers=lead,
-                json={"receipt": devon_row["catches"][0]["receipt"]},
-            )
-            assert catch_res.status_code == 200
-            after_catch = (await c.get("progress", headers=lead)).json()["helpers"][1]
-            paid_res = await c.post(
-                "paid",
-                headers=lead,
-                json={"settlement_id": after_catch["settlement_id"]},
-            )
-            assert paid_res.status_code == 200
-            final_devon = (await c.get("progress", headers=lead)).json()["helpers"][1]
-            # Yesterday's ready balance was settled to zero; today's provisional catch bonus awaits midnight Pacific.
-            assert final_devon["earning_detail"]["ready"]["cents"] == 0
-            assert final_devon["earnings"]["unpaid"]["cents"] < after_catch["earnings"]["unpaid"]["cents"]
-            assert final_devon["settlement_id"] is None
+            # Read-only guarantee: computing Devon's row writes nothing into stored books.
+            assert stored.get(f"{service.ROOT}{admin_graded.id}") is None
 
             # Role stayed unchanged.
             db.refresh(admin_graded)
