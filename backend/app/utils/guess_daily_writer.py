@@ -818,7 +818,28 @@ def _context_names_partial_options(
     if not low_line.strip():
         return False
 
-    line_tokens = _fold_plural_variants(set(re.findall(r"[a-z0-9]+", low_line)))
+    def _fold_option_tokens(toks: set[str]) -> set[str]:
+        out = set(_fold_plural_variants(toks))
+        for tok in list(out):
+            if tok == "retire":
+                out.add("retirement")
+            elif tok == "retirement":
+                out.add("retire")
+            elif tok == "announce":
+                out.add("announcement")
+            elif tok == "announcement":
+                out.add("announce")
+            elif tok == "nominate":
+                out.add("nomination")
+            elif tok == "nomination":
+                out.add("nominate")
+            elif tok == "confirm":
+                out.add("confirmation")
+            elif tok == "confirmation":
+                out.add("confirm")
+        return out
+
+    line_tokens = _fold_option_tokens(set(re.findall(r"[a-z0-9]+", low_line)))
 
     def _collect_opt_phrases_and_tokens(raw: str, phrases: list[str], toks: set[str]) -> None:
         cleaned_phrase = " ".join(raw.casefold().split())
@@ -854,12 +875,19 @@ def _context_names_partial_options(
             if omid is not None and (top_mid is None or int(omid) != int(top_mid)):
                 det = market_details.get(int(omid))
                 if isinstance(det, Mapping):
-                    for dkey in ("name", "subtitle", "yes_sub_title", "no_sub_title"):
+                    for dkey in ("name", "subtitle", "yes_sub_title", "no_sub_title", "description", "rules"):
                         draw = str(det.get(dkey) or "").strip()
                         if draw:
-                            _collect_opt_phrases_and_tokens(draw, phrases, toks)
+                            if dkey in ("description", "rules"):
+                                for cap_m in re.finditer(
+                                    r"\b[A-Z][A-Za-z'’-]+(?:\s+(?:(?:of|the|and|for|in|on|at)\s+)?[A-Z][A-Za-z'’-]+){1,4}\b",
+                                    draw,
+                                ):
+                                    _collect_opt_phrases_and_tokens(cap_m.group(0), phrases, toks)
+                            else:
+                                _collect_opt_phrases_and_tokens(draw, phrases, toks)
         option_phrases.append(phrases)
-        option_tokens.append(_fold_plural_variants(toks))
+        option_tokens.append(_fold_option_tokens(toks))
 
     phrase_counts: dict[str, int] = {}
     for plist in option_phrases:
