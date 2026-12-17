@@ -462,7 +462,7 @@ def _check_s02_first(ctx: SheetV3Context) -> list[str]:
 
     order_race = re.search(
         r"\b([A-Z][A-Za-z'’-]+)\s+(?:reach(?:es)?|beats?|arrives?|lands?|hits?)\b.*?\b(?:before|ahead\s+of)\s+([A-Z][A-Za-z'’-]+)\b|"
-        r"\b([A-Z][A-Za-z'’-]+)\s+beats?\s+([A-Z][A-Za-z'’-]+)(?!['’]s\b)\b",
+        r"\b([A-Z][A-Za-z-]+)\s+beats?\s+([A-Z][A-Za-z-]+)\b(?!['’]s\b)",
         ctx.claim,
     )
     if order_race:

@@ -1191,7 +1191,7 @@ def _distinctive_words(text: str) -> set[str]:
 
 
 _COUNT_OR_THRESHOLD_OUTCOME_RE = re.compile(
-    r"^\s*(?:[<>≤≥]?\s*\d+(?:\.\d+)?\s*\+?|\d+(?:\.\d+)?\s*(?:\+|or\s+(?:more|higher|greater|less|fewer|lower)|to\s+\d+|-\s*\d+))\b",
+    r"^\s*(?:[<>≤≥]?\s*\d+(?:\.\d+)?\s*\+?|\d+(?:\.\d+)?\s*(?:\+|or\s+(?:more|higher|greater|less|fewer|lower)|to\s+\d+|-\s*\d+)|(?:rank|top|place|seed|spot)s?\s+\d+(?:\.\d+)?(?:\s*(?:to|-)\s*\d+)?)\b",
     re.IGNORECASE,
 )
 _SIBILANT_ES_RE = re.compile(r"(?:ch|sh|x|z|ss|o)es$")
