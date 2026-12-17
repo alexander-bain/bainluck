@@ -96,12 +96,10 @@ export function isFeedUnavailable(payload: unknown): boolean {
 }
 
 function hasItemsArray(payload: unknown): boolean {
-  return Boolean(
-    payload &&
-      typeof payload === "object" &&
-      !Array.isArray(payload) &&
-      Array.isArray((payload as { items?: unknown }).items),
-  );
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return false;
+  const items = (payload as { items?: unknown }).items;
+  if (!Array.isArray(items)) return false;
+  return items.every((item) => Boolean(item) && typeof item === "object" && !Array.isArray(item));
 }
 
 function itemCount(payload: unknown): number {

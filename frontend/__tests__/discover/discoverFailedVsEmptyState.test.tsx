@@ -321,4 +321,42 @@ describe("Discover — failed vs truly empty states", () => {
 
     await act(async () => root.unmount());
   });
+
+  test("a feed list containing a null item renders retryable error instead of crashing or showing caught-up (#16096 Checker follow-up)", async () => {
+    for (const optionOn of [true, false]) {
+      mockOptionOn = optionOn;
+      mockFetchFeed
+        .mockResolvedValueOnce({
+          items: [null],
+          total: 1,
+          limit: 20,
+          offset: 0,
+          has_more: false,
+          offset_mode: "offset",
+        })
+        .mockResolvedValueOnce({
+          items: [],
+          total: 0,
+          limit: 20,
+          offset: 0,
+          has_more: false,
+          offset_mode: "offset",
+        });
+
+      const { host, root } = await mountDiscover();
+
+      expect(findByTestId(host, "discover-empty-state")).toBeNull();
+      const errNode = findByTestId(host, "discover-feed-error");
+      expect(errNode).not.toBeNull();
+      expect(errNode?.role).toBe("alert");
+      const retryBtn = findAll(errNode, (el) => el.tagName === "BUTTON")[0];
+      expect(textOf(retryBtn).trim()).toBe("Try again");
+
+      await clickButton(retryBtn);
+      expect(findByTestId(host, "discover-feed-error")).toBeNull();
+      expect(findByTestId(host, "discover-empty-state")).not.toBeNull();
+
+      await act(async () => root.unmount());
+    }
+  });
 });

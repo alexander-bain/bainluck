@@ -133,7 +133,15 @@ interface Reply<T> {
 function readReply<T>(payload: unknown): Reply<T> | null {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
   const body = payload as Reply<T>;
-  return Array.isArray(body.items) ? body : null;
+  if (!Array.isArray(body.items)) return null;
+  if (
+    body.items.some(
+      (item) => !item || typeof item !== "object" || Array.isArray(item),
+    )
+  ) {
+    return null;
+  }
+  return body;
 }
 
 function isNonNegativeInteger(value: unknown): value is number {
