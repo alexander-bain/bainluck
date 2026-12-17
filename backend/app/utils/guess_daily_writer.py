@@ -1963,8 +1963,8 @@ _QUANTITY_PAIRED_UNIT_WORDS = (
 _SECOND_TIME_UNIT_RE = re.compile(
     r"\b(?:\d[\d,]*(?:\.\d+)?|a|one|single|half|per|each|every)\s+second"
     r"(?!\s+(?:tie|time|round|game|match|season|year|half|quarter|vote|chance|"
-    r"place|winner|award|title|term|run|film|song|album|book|show|person|team|"
-    r"player|act|draft|pick|attempt|try|stage|step|day|week|month|set|leg|shot|"
+    r"place|winner|award|title|term|run|film|song|album|show|person|team|"
+    r"player|act|draft|attempt|try|stage|step|day|week|month|set|leg|shot|"
     r"goal|point|strike|goalie|nominee|seat|candidate)\b)\b",
     re.IGNORECASE,
 )
