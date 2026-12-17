@@ -29,7 +29,7 @@ import importlib
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
-from sqlalchemy import and_, case, func, or_, select, text
+from sqlalchemy import and_, case, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import FuturesMarket, FuturesOutcome, GuessDailyEdition
