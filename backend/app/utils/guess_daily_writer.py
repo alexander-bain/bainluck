@@ -763,6 +763,33 @@ def _is_numeric_middle_bracket(text: str) -> bool:
     return False
 
 
+def _is_top_of_rank_list_bucket(
+    text: str,
+    *,
+    market_name: str,
+    outcome_names: Sequence[str],
+) -> bool:
+    """Return True when `text` is the #1-anchored top bucket (`Rank 1 to 2`, `#1-#5`, etc.)."""
+    cleaned = " ".join(str(text or "").split())
+    if not cleaned:
+        return False
+    if any(re.search(r"(?<!\d)0(?!\d)", n) for n in outcome_names):
+        return False
+    m = _NUMERIC_RANGE_RE.search(cleaned)
+    if not m:
+        return False
+    lo_raw = (m.group(1) or m.group(3) or "").replace(",", "")
+    if lo_raw != "1":
+        return False
+    return bool(
+        re.search(
+            r"\b(?:rank|ranks|ranking|rankings|spot|spots|place|places|seed|seeds|position|positions|top)\b",
+            cleaned,
+            re.I,
+        )
+    )
+
+
 def _is_ladder_slice_claim(detail: Mapping[str, Any], outcome_name: str) -> bool:
     """Return True when `(detail, outcome_name)` targets a single middle bracket of a count ladder (#15015)."""
     oname = str(outcome_name or "").strip()
@@ -781,6 +808,10 @@ def _is_ladder_slice_claim(detail: Mapping[str, Any], outcome_name: str) -> bool
         for row in (detail.get("outcomes") or ())
         if isinstance(row, Mapping) and row.get("name")
     ]
+    if _is_top_of_rank_list_bucket(
+        oname, market_name=market_name, outcome_names=outcome_names
+    ):
+        return False
     if not outcome_names:
         return True
     bracket_count = sum(1 for n in outcome_names if _is_numeric_middle_bracket(n))
@@ -1378,7 +1409,7 @@ def _distinctive_words(text: str) -> set[str]:
 
 
 _COUNT_OR_THRESHOLD_OUTCOME_RE = re.compile(
-    r"^\s*(?:[<>≤≥]?\s*\d+(?:\.\d+)?\s*\+?|\d+(?:\.\d+)?\s*(?:\+|or\s+(?:more|higher|greater|less|fewer|lower)|to\s+\d+|-\s*\d+))\b",
+    r"^\s*(?:[<>≤≥]?\s*\d+(?:\.\d+)?\s*\+?|\d+(?:\.\d+)?\s*(?:\+|or\s+(?:more|higher|greater|less|fewer|lower)|to\s+\d+|-\s*\d+)|(?:rank|top|place|seed|spot)s?\s+\d+(?:\.\d+)?(?:\s*(?:to|-)\s*\d+)?)\b",
     re.IGNORECASE,
 )
 _SIBILANT_ES_RE = re.compile(r"(?:ch|sh|x|z|ss|o)es$")

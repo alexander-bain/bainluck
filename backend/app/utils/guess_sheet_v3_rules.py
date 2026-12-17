@@ -462,7 +462,7 @@ def _check_s02_first(ctx: SheetV3Context) -> list[str]:
 
     order_race = re.search(
         r"\b([A-Z][A-Za-z'’-]+)\s+(?:reach(?:es)?|beats?|arrives?|lands?|hits?)\b.*?\b(?:before|ahead\s+of)\s+([A-Z][A-Za-z'’-]+)\b|"
-        r"\b([A-Z][A-Za-z'’-]+)\s+beats?\s+([A-Z][A-Za-z'’-]+)\b",
+        r"\b([A-Z][A-Za-z-]+)\s+beats?\s+([A-Z][A-Za-z-]+)\b(?!['’]s\b)",
         ctx.claim,
     )
     if order_race:
@@ -956,7 +956,7 @@ def _check_r08_conflict(ctx: SheetV3Context) -> list[str]:
             mid = (a + b) / 2.0
             other_ev_nums = [ev_nums[k] for k in range(len(ev_nums)) if k not in (i, j)]
             ev_uses_mid = any(abs(x - mid) < 1e-6 for x in other_ev_nums)
-            if ev_uses_mid or has_conflict_cue:
+            if has_conflict_cue or ev_uses_mid:
                 return ["R08:conflict_averaged"]
     return []
 
@@ -1127,11 +1127,44 @@ def _check_r18_final_value(ctx: SheetV3Context) -> list[str]:
         re.I,
     ):
         return ["R18:final_value_partial"]
+    cleaned_est = re.sub(
+        r"\b(?:not|never|neither|nor|excluding|excludes?|without|rather\s+than|instead\s+of)\s+"
+        r"(?:\w+\s+){0,3}(?:forecasts?|projections?|estimates?|estimated|projected)\b|"
+        r"\bno\s+(?:forecasts?|projections?|estimates?)\b",
+        " ",
+        ev,
+        flags=re.I,
+    )
+    cleaned_est = re.sub(
+        r"\b(?:forecasts?|projections?|estimates?)\s+(?:do\s+not|don't|will\s+not|won't|are\s+not|aren't)\s+"
+        r"(?:count|apply|qualify|suffice|settle)\b",
+        " ",
+        cleaned_est,
+        flags=re.I,
+    )
+    cleaned_est = re.sub(r"\bThe\s+(?:Forecast|Projection|Estimate)\b", " ", cleaned_est)
+    cleaned_est = re.sub(
+        r"\bProject\s+(?:[A-Z0-9][A-Za-z0-9'’-]*)\b|"
+        r"\b(?:digitally|holographically)\s+projected(?:\s+appearances?)?\b",
+        " ",
+        cleaned_est,
+        flags=re.I,
+    )
+    cleaned_est = re.sub(
+        r"\b(?:the|these|those|this|our|their|his|her|its|a|an|all|any|many|several|"
+        r"two|three|four|five|new|film|side|solo|public|housing|research|capital|"
+        r"upcoming|past|open|active|completed|related|other|more)\s+projects\b|"
+        r"\bprojects\s+(?:by|from|in|at|under|on|for|with|that|which|completed|released|launched|filmed)\b",
+        " ",
+        cleaned_est,
+        flags=re.I,
+    )
     if not has_final_close_override and re.search(
         r"\b(?:projects?|projected|forecast(?:s|ed|ing)?|estimat\w*|maker\s+predicts?|predict\w*\s+roughly|estimate\s+substituted|"
-        r"(?:uses?|relies?\s+on|based\s+on|settles?\s+(?:on|from|using))\s+(?:a|an|the)\s+"
-        r"(?:forecast|projection|estimate|projected\s+\w+|estimated\s+\w+))\b",
-        ev,
+        r"(?:uses?|relies?\s+on|based\s+on|settles?\s+(?:on|from|using))\s+(?:a|an|the)\s+(?:(?:\w+\s+)?(?:forecast|projection|estimate)|projected\s+\w+|estimated\s+\w+)|"
+        r"(?:forecast|projection|estimate)\s+(?:decides?|determines?|resolves?|settles?|counts?|applies?|qualifies?|is\s+used)|"
+        r"(?:preliminary|provisional|unrevised|incomplete)\s+(?:\w+\s+){0,2}(?:decides?|determines?|resolves?|settles?))\b",
+        cleaned_est,
         re.I,
     ):
         return ["R18:final_value_estimate"]
