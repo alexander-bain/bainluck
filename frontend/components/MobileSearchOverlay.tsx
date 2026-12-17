@@ -41,6 +41,7 @@ export default function MobileSearchOverlay({ isOpen, onClose }: Props) {
   const [didYouMean, setDidYouMean] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const debounceRef = useRef<NodeJS.Timeout | null>(null);
+  const lastQueryRef = useRef(query);
   // Stale-response / cancellation guard (L2-178 introduced abort; L2-198 closes
   // the residual clear/close/unmount races and shares the primitive with the
   // desktop SearchBar). Cancels the previous in-flight typeahead and refuses to
@@ -156,10 +157,15 @@ export default function MobileSearchOverlay({ isOpen, onClose }: Props) {
   }, [gate, track]);
 
   useEffect(() => {
+    if (lastQueryRef.current !== query) {
+      lastQueryRef.current = query;
+      gate.cancel();
+      setCompletions((prev) => (prev.length === 0 ? prev : []));
+    }
     if (debounceRef.current) clearTimeout(debounceRef.current);
     debounceRef.current = setTimeout(() => fetchSuggestions(query), 200);
     return () => { if (debounceRef.current) clearTimeout(debounceRef.current); };
-  }, [query, fetchSuggestions]);
+  }, [query, fetchSuggestions, gate]);
 
   const navigate = (url: string, searchText?: string) => {
     if (searchText) saveRecentSearch(searchText);

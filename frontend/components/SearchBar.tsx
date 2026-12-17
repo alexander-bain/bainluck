@@ -59,6 +59,7 @@ export default function SearchBar({
   // to publish any request that no longer owns the gate (cleared field, navigated
   // away, unmounted). Shared primitive: see lib/typeaheadRace.ts.
   const gate = useRef(new TypeaheadRequestGate()).current;
+  const lastQueryRef = useRef(query);
 
   // Load recent searches on mount; trending cached for 5 min
   useEffect(() => {
@@ -188,6 +189,11 @@ export default function SearchBar({
   }, [track, gate]);
 
   useEffect(() => {
+    if (lastQueryRef.current !== query) {
+      lastQueryRef.current = query;
+      gate.cancel();
+      setCompletions((prev) => (prev.length === 0 ? prev : []));
+    }
     if (debounceRef.current) clearTimeout(debounceRef.current);
     debounceRef.current = setTimeout(() => {
       fetchSuggestions(query);
@@ -195,7 +201,7 @@ export default function SearchBar({
     return () => {
       if (debounceRef.current) clearTimeout(debounceRef.current);
     };
-  }, [query, fetchSuggestions]);
+  }, [query, fetchSuggestions, gate]);
 
   useEffect(() => {
     function handleClick(e: MouseEvent) {
