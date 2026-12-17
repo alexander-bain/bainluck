@@ -68,6 +68,7 @@ const DEVICE_DEFAULT_PLAYER_SLOT = "bainluck_guess_device_player_v1";
 const BET_CHECK_SLOT = "bainluck_guess_bet_check_v1";
 const FINISHED_ANY_SLOT = "bainluck_guess_finished_any_v1";
 const PENDING_GROUP_PREFIX = "bainluck_guess_group_v1:";
+const LEFT_FAILED_GROUP_PREFIX = "bainluck_guess_left_group_v1:";
 const REPORTED_ENTRIES_PREFIX = "bainluck_guess_reported_v1:";
 const OWN_ENTRIES_PREFIX = "bainluck_guess_own_entries_v1:";
 const SAVED_SUBMISSIONS_PREFIX = "bainluck_guess_saved_sub_v1:";
@@ -77,6 +78,7 @@ const PREVIOUSLY_SIGNED_IN_MARKER = "bainluck_previouslySignedIn";
 const BACKEND_SESSION_MARKER = "bainluck_backendAuth";
 const slotFor = (packId: string) => `${SLOT}:${packId}`;
 const pendingGroupSlotFor = (day: string) => `${PENDING_GROUP_PREFIX}${day.trim()}`;
+const leftFailedGroupSlotFor = (day: string) => `${LEFT_FAILED_GROUP_PREFIX}${day.trim()}`;
 const reportedEntriesSlotFor = (day: string) => `${REPORTED_ENTRIES_PREFIX}${day.trim()}`;
 const ownEntriesSlotFor = (day: string) => `${OWN_ENTRIES_PREFIX}${day.trim()}`;
 
@@ -327,6 +329,47 @@ export function clearPendingGroup(day: string): void {
   try {
     window.localStorage.removeItem(pendingGroupSlotFor(cleanDay));
     notifyGuessStorageChanged();
+  } catch {
+    // Ignore storage removal errors.
+  }
+}
+
+export interface LeftFailedGroupRecord {
+  code: string;
+  suppressAutoSubmit: boolean;
+}
+
+export function saveLeftFailedGroup(day: string, code: string, suppressAutoSubmit: boolean): void {
+  const cleanDay = day.trim();
+  const cleanCode = code.trim();
+  if (!cleanDay || !cleanCode) return;
+  try {
+    const payload: LeftFailedGroupRecord = { code: cleanCode, suppressAutoSubmit };
+    window.localStorage.setItem(leftFailedGroupSlotFor(cleanDay), JSON.stringify(payload));
+  } catch {
+    // Storage is a convenience. A browser that refuses it still plays.
+  }
+}
+
+export function loadLeftFailedGroup(day: string): LeftFailedGroupRecord | null {
+  const cleanDay = day.trim();
+  if (!cleanDay) return null;
+  try {
+    const raw = window.localStorage.getItem(leftFailedGroupSlotFor(cleanDay));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<LeftFailedGroupRecord>;
+    if (typeof parsed?.code !== "string" || !parsed.code.trim()) return null;
+    return { code: parsed.code.trim(), suppressAutoSubmit: Boolean(parsed.suppressAutoSubmit) };
+  } catch {
+    return null;
+  }
+}
+
+export function clearLeftFailedGroup(day: string): void {
+  const cleanDay = day.trim();
+  if (!cleanDay) return;
+  try {
+    window.localStorage.removeItem(leftFailedGroupSlotFor(cleanDay));
   } catch {
     // Ignore storage removal errors.
   }
