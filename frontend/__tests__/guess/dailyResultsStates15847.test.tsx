@@ -609,4 +609,44 @@ describe("Daily results & group board failed/empty states (#15847 / #16043 follo
       await act(async () => root.unmount());
     }
   }, 15000);
+
+  it("public board rejects null rows inside entries and count > 0 with empty entries on page 1 (#16102 Checker follow-up)", async () => {
+    for (const badBody of [
+      { day: DAILY_PACK.id, page: 1, page_size: 20, total_count: 1, total_pages: 1, entries: [null], pure_luck: null },
+      { day: DAILY_PACK.id, page: 1, page_size: 20, total_count: 1, total_pages: 1, entries: [], pure_luck: null },
+    ]) {
+      localStorage.clear();
+      const entryA = {
+        ...emptyEntry(DAILY_PACK, "Maya", "here"),
+        guesses: DAILY_PACK.cards.map((c) => fullGuess(c)),
+      };
+      saveGame({
+        packId: DAILY_PACK.id,
+        phase: "results",
+        index: DAILY_PACK.cards.length - 1,
+        turn: 0,
+        here: [entryA],
+        link: [],
+      });
+
+      global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/api/guess/board")) {
+          return { ok: true, status: 200, json: async () => badBody };
+        }
+        return { ok: true, status: 200, json: async () => ({ entries: [] }) };
+      }) as jest.Mock;
+
+      const root = createRoot(host);
+      await act(async () => {
+        root.render(<ChanceGame pack={DAILY_PACK} />);
+      });
+      await flushMicrotasks();
+
+      const errBox = host.querySelector('[data-testid="public-board-error"]');
+      expect(errBox).not.toBeNull();
+      expect(host.querySelector('[data-testid="public-board-retry"]')).not.toBeNull();
+      await act(async () => root.unmount());
+    }
+  });
 });
