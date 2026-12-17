@@ -12,11 +12,11 @@ describe("LadderSection (Call 362)", () => {
     jest.useRealTimers();
   });
 
-  it("renders six rows (five active + one grouped not-started row), four step cells per row, Tested, not yet badges, and Figure provenance", () => {
+  it("renders six rows (five active + one grouped not-started row), four step cells per row, Under way badges, and Figure provenance", () => {
     const html = renderToStaticMarkup(React.createElement(LadderSection));
 
     expect(html).toContain('data-testid="evals-ladder-section"');
-    expect(html).toContain("Tested, not yet");
+    expect(html).toContain("Under way");
     for (const area of LADDER_AREAS) {
       expect(html).toContain(`data-testid="evals-ladder-row-${area.key}"`);
       expect(html).toContain(area.name);
@@ -32,15 +32,12 @@ describe("LadderSection (Call 362)", () => {
     expect(html).toContain('data-evals-figure=""');
     expect(html).toContain('data-value="22"');
     expect(html).toContain('data-value="60"');
-    expect(html).toContain('data-value="25"');
-    expect(html).toContain('data-value="47"');
-    expect(html).toContain('data-value="14"');
-    expect(html).toContain('data-value="21"');
-    expect(html).toContain('data-value="57"');
+    expect(html).toContain('data-value="0"');
     expect(html).toContain('data-value="72"');
     expect(html).toContain('data-value="70"');
     expect(html).toContain('data-value="200"');
     expect(html).not.toContain('data-value="100"');
+    expect(html).not.toContain('data-value="47"');
     expect(html).toContain("#13897");
     expect(html).toContain("#15675");
   });
@@ -125,8 +122,11 @@ describe("LadderSection (Call 362)", () => {
       }),
     );
     expect(unavailableHtml).toContain('data-testid="evals-ladder-cell-search-humanGrades"');
-    expect(unavailableHtml).toContain("not available");
-    expect(unavailableHtml).not.toContain('data-value="0"');
+    const searchHumanCell = unavailableHtml
+      .split('data-testid="evals-ladder-cell-search-humanGrades"')[1]
+      .split('data-testid="evals-ladder-cell-search-judgeAgreement"')[0];
+    expect(searchHumanCell).toContain("not available");
+    expect(searchHumanCell).not.toContain('data-value="0"');
   });
 
   it("marks per-card humanGrades badge 'met' at 200 and 'under way' at 199", () => {

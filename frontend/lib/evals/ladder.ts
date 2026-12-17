@@ -60,30 +60,12 @@ const CALL_362_DEC_14: FigureTruth = {
   },
 };
 
-const DAILY_PRACTICE_DEC_16: FigureTruth = {
-  kind: "last_run",
-  asOf: "2026-12-16",
-  source: {
-    label: "Daily practice check",
-    href: "https://github.com/alexander-bain/bainluck/issues/14083#issuecomment-7774459345",
-  },
-};
-
-const RODEO_PRACTICE_DEC_16: FigureTruth = {
-  kind: "last_run",
-  asOf: "2026-12-16",
-  source: {
-    label: "Rodeo practice check",
-    href: "https://github.com/alexander-bain/bainluck/issues/14083#issuecomment-7773471008",
-  },
-};
-
 const SEARCH_ROUND9_DEC_16: FigureTruth = {
   kind: "last_run",
   asOf: "2026-12-16",
   source: {
     label: "Search ninth round",
-    href: "https://github.com/alexander-bain/bainluck/issues/15675#issuecomment-7774134197",
+    href: "https://github.com/alexander-bain/bainluck/issues/15675#issuecomment-7773343076",
   },
 };
 
@@ -113,18 +95,9 @@ export const LADDER_AREAS: readonly LadderAreaRow[] = [
     name: "Daily cards",
     steps: {
       strongModel: {
-        status: "tested_not_yet",
-        summary: "Below the thirty-of-forty-seven baseline.",
-        count: {
-          kind: "ratio",
-          numerator: 25,
-          denominator: 47,
-          before: "Matched the owner's use-or-hold decision on",
-          after: "previously seen Daily practice cards (choosing use matched thirty).",
-        },
-        truth: DAILY_PRACTICE_DEC_16,
-        issueNumber: 14083,
-        waitsOn: "More person grades and a stronger Daily card rule",
+        status: "under_way",
+        summary: "A night of cards the model wrote is graded against a night written by hand.",
+        waitsOn: "A person's grades on two such nights",
       },
       humanGrades: {
         status: "under_way",
@@ -156,18 +129,9 @@ export const LADDER_AREAS: readonly LadderAreaRow[] = [
     name: "Rodeo cards",
     steps: {
       strongModel: {
-        status: "tested_not_yet",
-        summary: "Tied choosing Keep every time.",
-        count: {
-          kind: "ratio",
-          numerator: 14,
-          denominator: 21,
-          before: "Matched the owner on",
-          after: "Rodeo practice cards, tying choosing Keep every time.",
-        },
-        truth: RODEO_PRACTICE_DEC_16,
-        issueNumber: 14083,
-        waitsOn: "More person grades before opening the held-back set",
+        status: "under_way",
+        summary: "Two writers wrote cards for the same markets. A person grades them without knowing which wrote which.",
+        waitsOn: "About forty graded cards from each",
       },
       humanGrades: {
         status: "under_way",
@@ -192,13 +156,13 @@ export const LADDER_AREAS: readonly LadderAreaRow[] = [
     steps: {
       strongModel: {
         status: "tested_not_yet",
-        summary: "Ninth round top-six internal result.",
+        summary: "Ninth round missed everyday queries.",
         count: {
           kind: "ratio",
-          numerator: 57,
+          numerator: 0,
           denominator: 72,
-          before: "In the ninth round, the right result landed in the top six on",
-          after: "queries (none served).",
+          before: "In the graded ninth round, everyday combined queries put the right result first on",
+          after: "queries.",
         },
         truth: SEARCH_ROUND9_DEC_16,
         issueNumber: 15675,
