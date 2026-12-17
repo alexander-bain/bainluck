@@ -375,7 +375,7 @@ async def test_call399_rodeo_scan_puts_fun_flagged_ahead_of_unflagged(monkeypatc
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
 
-    from app.models.models import Base, FuturesMarket, FuturesOutcome, RankingGrade, Sport
+    from app.models.models import Base, FuturesMarket, FuturesOutcome, GuessRodeoCard, RankingGrade, Sport
     from app.utils import guess_rodeo_bank
 
     engine = create_engine("sqlite:///:memory:")
@@ -464,7 +464,7 @@ async def test_call399_daily_pool_puts_fun_ahead_and_caps_1_per_topic_3_total(mo
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
 
-    from app.models.models import Base, FuturesMarket, FuturesOutcome, RankingGrade, Sport
+    from app.models.models import Base, FuturesMarket, FuturesOutcome, GuessRodeoCard, RankingGrade, Sport
     from app.utils import guess_daily, guess_daily_writer
 
     engine = create_engine("sqlite:///:memory:")
@@ -566,3 +566,116 @@ async def test_call399_daily_pool_puts_fun_ahead_and_caps_1_per_topic_3_total(mo
         assert 203 not in cand_ids
         # At most 3 flagged total across all topics.
         assert len(selected_fun) == 3
+
+
+@pytest.mark.asyncio
+async def test_call399_why_not_card_reports_per_topic_and_total_caps(monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.models.models import Base, FuturesMarket, FuturesOutcome, GuessRodeoCard, RankingGrade
+    from app.utils import guess_why_not_card
+
+    now = datetime(2024, 6, 10, 12, 0, tzinfo=timezone.utc)
+    res_dt = datetime(2024, 6, 20, 12, 0, tzinfo=timezone.utc)
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(
+        engine,
+        tables=[
+            FuturesMarket.__table__,
+            FuturesOutcome.__table__,
+            GuessRodeoCard.__table__,
+            RankingGrade.__table__,
+        ],
+    )
+    SessionLocal = sessionmaker(bind=engine)
+    with SessionLocal() as s:
+        # Topic 1 (Sports): two flagged markets (301 higher vol, 302 lower vol)
+        # Topic 2 (Stars): 303
+        # Topic 3 (Odd stuff): 304
+        # Topic 4 (Tech, mocked topic): 305 (lowest vol -> 4th across topics)
+        rows = [
+            (301, "KX-CAP-SP-1", "Alpha team wins championship", "sports", 5000.0),
+            (302, "KX-CAP-SP-2", "Beta team wins championship", "sports", 1000.0),
+            (303, "KX-CAP-ST-1", "Gamma actor wins best actor", "sports", 4000.0),
+            (304, "KX-CAP-OD-1", "Delta city gets rain in June", "sports", 3000.0),
+            (305, "KX-CAP-TX-1", "Epsilon museum opens wing in July", "sports", 500.0),
+        ]
+        for mid, ext, name, cat, vol in rows:
+            s.add(
+                FuturesMarket(
+                    id=mid,
+                    source="kalshi",
+                    external_id=ext,
+                    name=name,
+                    status="open",
+                    volume_24h=vol,
+                    llm_sport_category=cat,
+                    category=cat,
+                    market_type="binary",
+                    resolution_date=res_dt,
+                )
+            )
+            s.add(
+                FuturesOutcome(
+                    market_id=mid,
+                    external_id=f"{ext}-yes",
+                    name="Yes",
+                    current_probability=0.45,
+                    last_updated=now,
+                )
+            )
+            s.add(
+                RankingGrade(
+                    id=mid,
+                    slate_id="label-fun-or-not-v1",
+                    surface="label_triage",
+                    grader="owner",
+                    expert=True,
+                    position=mid,
+                    item_key=f"fun:kalshi:{ext}",
+                    grade="great",
+                    graded_at=now,
+                )
+            )
+        s.commit()
+
+        class _AsyncSessionShim:
+            def get_bind(self):
+                return engine
+
+            async def execute(self, stmt):
+                return s.execute(stmt)
+
+        async def _no_past(*_a, **_kw):
+            return set()
+
+        monkeypatch.setattr(guess_why_not_card, "_past_daily_market_ids", _no_past)
+        monkeypatch.setattr(
+            guess_why_not_card,
+            "_classify_market_topic",
+            lambda name, cat, llm_cat: (
+                "Stars"
+                if "Gamma" in name
+                else "Odd stuff"
+                if "Delta" in name
+                else "Tech"
+                if "Epsilon" in name
+                else "Sports"
+            ),
+        )
+
+        # 1. Second flagged market in the same topic reports fun_flag_per_topic_cap, never passed.
+        res_topic = await guess_why_not_card.diagnose_market_why_not_card(
+            _AsyncSessionShim(), 302, now_utc=now
+        )
+        assert res_topic["daily"]["steps"]["volume_rank"]["status"] == "dropped"
+        assert res_topic["daily"]["steps"]["volume_rank"]["reason"] == "fun_flag_per_topic_cap"
+        assert res_topic["daily"]["steps"]["already_a_card"]["status"] == "not_reached"
+
+        # 2. Fourth flagged market across topics reports fun_flag_total_cap, never passed.
+        res_total = await guess_why_not_card.diagnose_market_why_not_card(
+            _AsyncSessionShim(), 305, now_utc=now
+        )
+        assert res_total["daily"]["steps"]["volume_rank"]["status"] == "dropped"
+        assert res_total["daily"]["steps"]["volume_rank"]["reason"] == "fun_flag_total_cap"
+        assert res_total["daily"]["steps"]["already_a_card"]["status"] == "not_reached"
