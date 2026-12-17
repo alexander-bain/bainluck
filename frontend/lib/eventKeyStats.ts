@@ -2138,8 +2138,9 @@ export function maxPostStartSeriesPoints(
   const countAtOrAfter = (
     points: { timestamp?: string }[] | null | undefined,
   ): number => {
+    if (!Array.isArray(points)) return 0;
     let n = 0;
-    for (const p of points ?? []) {
+    for (const p of points) {
       if (!p?.timestamp) continue;
       const t = new Date(p.timestamp).getTime();
       if (!isNaN(t) && t >= cutoff) n += 1;
@@ -2151,8 +2152,14 @@ export function maxPostStartSeriesPoints(
   most = Math.max(most, countAtOrAfter(historyData.history));
   most = Math.max(most, countAtOrAfter(historyData.score_history));
   most = Math.max(most, countAtOrAfter(historyData.espn_history));
-  for (const pts of Object.values(historyData.win_prob_history ?? {})) {
-    most = Math.max(most, countAtOrAfter(pts));
+  if (
+    historyData.win_prob_history &&
+    typeof historyData.win_prob_history === "object" &&
+    !Array.isArray(historyData.win_prob_history)
+  ) {
+    for (const pts of Object.values(historyData.win_prob_history)) {
+      most = Math.max(most, countAtOrAfter(pts));
+    }
   }
   return most;
 }

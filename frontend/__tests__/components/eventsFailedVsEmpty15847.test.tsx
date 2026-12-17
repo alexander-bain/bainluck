@@ -278,4 +278,44 @@ describe("Game page (/events/[id]) — failed vs truly empty states", () => {
     expect(findAll(errBox, (el) => el.tagName === "BUTTON" && (el.textContent ?? "").includes("Retry"))).toHaveLength(0);
     await act(async () => root.unmount());
   });
+
+  it("object in place of history array alongside valid espn_history shows retryable history error instead of blanking completed or scheduled game", async () => {
+    const completedEvent = {
+      ...EVENT,
+      status: "completed",
+      home_score: 102,
+      away_score: 98,
+      commence_time: "2025-11-15T00:00:00+00:00",
+    };
+    mockEvent.mockResolvedValue(completedEvent);
+    mockHistory
+      .mockResolvedValueOnce({ history: {}, espn_history: [], win_prob_history: [], bookmaker_history: {} })
+      .mockResolvedValueOnce({ history: [], espn_history: [], win_prob_history: [], bookmaker_history: {} });
+
+    const host = document.createElement("div");
+    const root: Root = createRoot(host);
+    await act(async () => {
+      root.render(
+        <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0, shouldRetryOnError: false }}>
+          <EventDetailPage params={{ id: "90421" }} />
+        </SWRConfig>,
+      );
+    });
+    await until(
+      () => findAll(host as unknown as FakeEl, (el) => el["data-testid"] === "event-history-error").length > 0,
+      "object-shaped history field error",
+    );
+
+    const h = host as unknown as FakeEl;
+    expect(findAll(h, (el) => el["data-testid"] === "event-history-error")).toHaveLength(1);
+    expect(h.textContent).toContain("Unable to load history");
+
+    const retry = findAll(h, (el) => el.tagName === "BUTTON" && (el.textContent ?? "").includes("Retry"))[0];
+    expect(retry).toBeDefined();
+    await clickButton(retry);
+    await until(() => findAll(h, (el) => el["data-testid"] === "odds-chart").length > 0, "history recovers from object history");
+    expect(findAll(h, (el) => el["data-testid"] === "event-history-error")).toHaveLength(0);
+
+    await act(async () => root.unmount());
+  });
 });
