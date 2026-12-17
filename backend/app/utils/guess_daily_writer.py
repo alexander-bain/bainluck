@@ -3684,6 +3684,7 @@ async def load_candidate_markets_for_writer(
     effective_day = target_day or (today_pt(ref_utc) + timedelta(days=1))
     day_end_utc = _target_day_cutoff_utc(effective_day)
     fresh_cutoff = ref_utc - MAX_OUTCOME_AGE
+    open_market_filter = FuturesMarket.status == "open"
     played_set: set[str] = (
         set(played_fps.keys())
         if isinstance(played_fps, Mapping)
@@ -3730,7 +3731,7 @@ async def load_candidate_markets_for_writer(
                 )
                 .label("_rn"),
             )
-            .where(FuturesMarket.status == "open")
+            .where(open_market_filter)
             .subquery()
         )
         in_pool_ids = list(
@@ -3766,7 +3767,7 @@ async def load_candidate_markets_for_writer(
                         maturity_expr.label("_maturity_rank"),
                     )
                     .where(
-                        FuturesMarket.status == "open",
+                        open_market_filter,
                         FuturesMarket.id.in_(sorted(only_market_ids)),
                     )
                 )
@@ -3806,7 +3807,7 @@ async def load_candidate_markets_for_writer(
                 )
                 .label("_rn"),
             )
-            .where(FuturesMarket.status == "open")
+            .where(open_market_filter)
             .subquery()
         )
         rows = list(
