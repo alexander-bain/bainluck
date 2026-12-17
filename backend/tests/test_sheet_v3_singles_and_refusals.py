@@ -679,3 +679,71 @@ def test_g3_parallel_waiver_applies_only_when_claims_lack_creative_signal():
     g_claims_g3, f_claims_g3 = pairing_group_faults(claims_g3_ctx)
     assert g_claims_g3 == "G3"
     assert "G3:creative_link_missing" in f_claims_g3
+
+
+def test_r08_ignores_market_rules_boilerplate_triplets_and_r16_ignores_non_contest_background():
+    assert (
+        sheet_v3_refusal_faults(
+            "Team Kiro reaches the spring quarterfinals",
+            "Event features 3 rounds this week.",
+            market_rules="Bracket opens at 64, cuts to 32, 48 games total across 64 slots.",
+            refusal_ids=("R08",),
+        )
+        == []
+    )
+    assert (
+        sheet_v3_refusal_faults(
+            "Team Kiro reaches the spring quarterfinals",
+            "Sources logged 38 and 42 in the same window.",
+            market_rules="Midpoint shown as 40 in official wire.",
+            refusal_ids=("R08",),
+        )
+        == ["R08:conflict_averaged"]
+    )
+    assert (
+        sheet_v3_refusal_faults(
+            "City turnout tops 40 thousand",
+            "Sources logged 38 and 42, with 40 as the combined tally.",
+            refusal_ids=("R08",),
+        )
+        == ["R08:conflict_averaged"]
+    )
+    assert (
+        sheet_v3_refusal_faults(
+            "City turnout tops 40 thousand",
+            "Sources logged 39 while panel reports 41 on the same roll.",
+            refusal_ids=("R08",),
+        )
+        == ["R08:conflict_averaged"]
+    )
+
+    assert sheet_v3_refusal_faults(
+        "Northbay Club wins the spring championship",
+        "Northbay Club finished as runner-up in the spring championship last year.",
+        refusal_ids=("R16",),
+    ) == []
+    assert sheet_v3_refusal_faults(
+        "Harbor Sox wins the pennant",
+        "Club finished runner-up in last autumn's World Series.",
+        refusal_ids=("R16",),
+    ) == []
+    assert sheet_v3_refusal_faults(
+        "Larkin wins the Miami Open",
+        "Larkin took 2nd place at the Miami Open last spring.",
+        refusal_ids=("R16",),
+    ) == []
+    for ev_placing in (
+        "Oni finishes third on a reality singing contest.",
+        "Oni was runner-up on the holiday Bake Off.",
+        "Oni took 2nd place in the national song contest.",
+        "Oni took 3rd place before judges eliminated two acts on the show.",
+        "Oni took 4th place on Starlight Spotlight last season.",
+        "Oni took 2nd place on Starlight Stage; her fan club cheered loudly.",
+        "After leaving her past club, Oni finishes third on the broadcast.",
+        "Harbor City won the league title; elsewhere, Oni took 2nd place on Starlight.",
+    ):
+        assert sheet_v3_refusal_faults(
+            "Oni wins the next round",
+            ev_placing,
+            refusal_ids=("R16",),
+        ) == ["R16:contestant_placing"]
