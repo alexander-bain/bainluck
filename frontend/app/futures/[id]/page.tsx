@@ -310,7 +310,10 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
     if (!("probability" in point)) return true;
     if (
       point.probability !== null &&
-      (typeof point.probability !== "number" || !Number.isFinite(point.probability))
+      (typeof point.probability !== "number" ||
+        !Number.isFinite(point.probability) ||
+        point.probability < 0 ||
+        point.probability > 1)
     ) {
       return true;
     }
@@ -318,7 +321,10 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   };
   const isMalformedHistoryOutcome = (entry: unknown): boolean => {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) return true;
-    const candidate = entry as { history?: unknown };
+    const candidate = entry as { outcome_id?: unknown; history?: unknown };
+    if (typeof candidate.outcome_id !== "number" || !Number.isFinite(candidate.outcome_id)) {
+      return true;
+    }
     if (!Array.isArray(candidate.history)) return true;
     return candidate.history.some(isMalformedHistoryPoint);
   };
