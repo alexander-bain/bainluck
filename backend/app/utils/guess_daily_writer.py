@@ -987,20 +987,41 @@ def _context_names_partial_options(
             ):
                 continue
             tail = cl[m_sym.end():].strip()
-            if re.search(r"\b(?:is|are|was|were|stays?)\s+(?:not\b|left\s+out|omitted|ignored|skipped|excluded|absent|unmentioned)", tail):
+            if re.search(
+                r"\b(?:is|are|was|were|stays?|remains?)\s+(?:not\b|no\b|nothing\b|an?\s+afterthought\b|left\s+out|omitted|ignored|skipped|excluded|absent|unmentioned)|"
+                r"\b(?:has|have|had|with)\s+(?:no|nothing)\b|"
+                r"^(?:no|not|nothing|none)\b",
+                tail,
+            ):
                 continue
-            check_span = cl if m_sym.group(0) in ("respectively", "both sides", "either side", "each option") else tail
-            non_stop_tail = [x for x in re.findall(r"[a-z0-9]+", check_span) if x not in _STOP_WORDS]
+            if re.search(r"\bno\b|\bnothing\b", tail):
+                continue
+            check_span = cl if m_sym.group(0) == "respectively" else tail
+            hatch_stop = _STOP_WORDS | {
+                "is", "are", "was", "were", "be", "been", "being", "am",
+                "has", "have", "had", "do", "does", "did",
+                "will", "would", "can", "could", "may", "might", "shall", "should",
+                "the", "a", "an", "of", "in", "on", "at", "by", "for", "with", "to", "as",
+            }
+            non_stop_tail = [x for x in re.findall(r"[a-z0-9]+", check_span) if x not in hatch_stop]
             has_fact_verb = bool(
                 re.search(
-                    r"\b(?:holds?|has|have|had|won|wins|earned?|earns|leads?|trailing|counts?|posted|scores?|scored|"
-                    r"needs?|requires?|closes?|ends?|dates?|takes?|gets?|sets?|makes?|stays?|runs?|plays?|faces?|covers?|"
-                    r"tracks?|ranks?|shows?|means?|uses?|depends?|hinges?|relies?|focuses?|targets?|marks?|adds?|brings?|"
-                    r"puts?|keeps?|gives?|is|are|was|were|will|can|may|does)\b",
+                    r"\b(?:holds?|held|won|wins|earned?|earns|leads?|trailing|counts?|posted|scores?|scored|"
+                    r"needs?|requires?|closes|closed|ends|ended|opens|opened|starts|started|dates?|takes?|took|"
+                    r"gets?|sets?|makes?|runs?|plays?|faces?|covers?|tracks?|ranks?|averaged?|peaked?|topped|"
+                    r"depends?|hinges?|relies?|focuses?|targets?|marks?|adds?|brings?|puts?|keeps?|gives?)\b",
                     check_span,
                 )
             )
-            if re.search(r"\d", check_span) or (len(non_stop_tail) >= 2 and has_fact_verb):
+            has_digit_or_date = bool(
+                re.search(r"\d", check_span)
+                or re.search(
+                    r"\b(?:january|february|march|april|may|june|july|august|september|october|november|december|"
+                    r"jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\b",
+                    check_span,
+                )
+            )
+            if has_digit_or_date or (len(non_stop_tail) >= 2 and has_fact_verb):
                 return False
 
     return 0 < matched_options < len(options)

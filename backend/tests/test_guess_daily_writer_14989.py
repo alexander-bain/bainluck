@@ -157,7 +157,7 @@ def test_leader_and_versus_context_naming_only_one_option_is_turned_away_14989()
             played_fps=set(),
         ), symmetric_line
 
-    # All 4 Reviewer 2 one-sided checks must refuse while concrete "the other side" & uppercase tags pass:
+    # All Reviewer 2 one-sided checks (including bare-verb/modal/no/each-option hatches) must refuse:
     for one_sided_line in (
         "Northbay Film holds nine nods, ignoring the other side.",
         "Northbay Film holds nine nods and the other side is omitted.",
@@ -165,6 +165,11 @@ def test_leader_and_versus_context_naming_only_one_option_is_turned_away_14989()
         "Northbay holds nine yards in the game.",
         "Northbay holds nine cs marks today.",
         "Northbay enters with one extra pad.",
+        "Northbay Film holds nine nods while the other side could still win.",
+        "Northbay Film holds nine nods while the latter has no answer.",
+        "Northbay Film holds nine nods while the latter is an afterthought.",
+        "Northbay Film holds nine nods and each option is open.",
+        "Northbay Film holds nine nods for both sides.",
     ):
         r_one: list[str] = []
         assert not validate_written_card(
