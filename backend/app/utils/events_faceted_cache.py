@@ -1,9 +1,9 @@
 """L1/L2 serve-stale cache and pure facet helpers for ``GET /api/events/faceted``.
 
 Speeds up both repeated and uncached reads on ``GET /api/events/faceted`` (#14074):
-- Shared compressed Redis L2 + in-process L1 (backed by ``app.utils.request_cache``
-  so per-test resets in ``tests/conftest.py`` isolate L1 cleanly) with
-  singleflight coalescing across concurrent cold misses and SWR refresh-behind.
+- Shared compressed Redis L2 + an isolated, bounded process-local L1 cache
+  (never evicting ``request_cache._last_good`` used by feed/calibration/golf)
+  with singleflight coalescing across concurrent cold misses and SWR refresh.
 - Separately caches normalized tag facet distributions by ``(days, valid_tags)``
   so pagination (``page=2, ...`` or changing ``per_page``) skips the lateral
   ``jsonb_array_elements_text`` scan completely.
@@ -26,8 +26,6 @@ from app.utils.db_session_identity import current_build_id
 from app.utils.request_cache import (
     bounded_redis_call,
     get_shared_async_redis,
-    recall_last_good_entry,
-    remember_last_good,
     schedule_background,
 )
 
@@ -42,6 +40,24 @@ FACETS_STALE_TTL_S = 120.0
 _REDIS_PREFIX = "bainluck:events_faceted:"
 _REDIS_DEADLINE_MS = 150
 _REDIS_EXTRA_TTL_S = 15
+_FACETED_L1_MAX = 32
+_FACETED_L1: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
+def _remember_faceted_l1(key: str, envelope: dict[str, Any], *, built_at: float) -> None:
+    if key not in _FACETED_L1 and len(_FACETED_L1) >= _FACETED_L1_MAX:
+        oldest = min(_FACETED_L1.items(), key=lambda kv: kv[1][0])[0]
+        _FACETED_L1.pop(oldest, None)
+    _FACETED_L1[key] = (float(built_at), envelope)
+
+
+def _recall_faceted_l1(key: str) -> Optional[dict[str, Any]]:
+    hit = _FACETED_L1.get(key)
+    return hit[1] if hit is not None else None
+
+
+def _reset_for_tests() -> None:
+    _FACETED_L1.clear()
 
 
 def _tags_digest(valid_tags: Sequence[str]) -> str:
@@ -128,7 +144,7 @@ async def read_cached_entry(
     expected_build = current_build_id()
     current_time = time.time() if now is None else float(now)
 
-    entry, _origin = recall_last_good_entry(key)
+    entry = _recall_faceted_l1(key)
     if isinstance(entry, dict) and entry.get("build_id") == expected_build:
         built_at = entry.get("built_at")
         if isinstance(built_at, (int, float)):
@@ -158,7 +174,7 @@ async def read_cached_entry(
     if age > stale_ttl_s:
         return None
 
-    remember_last_good(key, parsed, built_at=built_at)
+    _remember_faceted_l1(key, parsed, built_at=built_at)
     if age > fresh_ttl_s and on_stale is not None:
         on_stale()
     return parsed.get("data")
@@ -193,7 +209,7 @@ def publish_cached_entry(
     stamp = time.time() if built_at is None else float(built_at)
     build_id = current_build_id()
     envelope = {"built_at": stamp, "build_id": build_id, "data": data}
-    remember_last_good(key, envelope, built_at=stamp)
+    _remember_faceted_l1(key, envelope, built_at=stamp)
 
     if redis_client is None and not _redis_l2_enabled():
         return

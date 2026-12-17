@@ -9632,10 +9632,15 @@ async def _build_faceted_events_body(
             total_count = 0
 
     formatted = []
+    batch_complete = True
     if events:
         _loader = ugr_loader or _default_faceted_ugr_loader
         _unified_fac = await _loader(db, events)
         events = _unified_fac.events
+        batch_complete = bool(
+            getattr(_unified_fac, "complete", True)
+            and getattr(_unified_fac, "odds_complete", True)
+        )
 
         gei_percentiles = await _load_gei_percentiles(db)
 
@@ -9702,7 +9707,8 @@ async def _build_faceted_events_body(
         per_page=per_page,
         valid_tags=valid_tags,
     )
-    publish_cached_entry(resp_key, base_body, stale_ttl_s=RESPONSE_STALE_TTL_S)
+    if batch_complete:
+        publish_cached_entry(resp_key, base_body, stale_ttl_s=RESPONSE_STALE_TTL_S)
     return base_body
 
 

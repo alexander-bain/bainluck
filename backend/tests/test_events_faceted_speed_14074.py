@@ -110,8 +110,8 @@ async def test_l1_l2_roundtrip_preserves_built_at_and_build_id(monkeypatch):
     assert stale_calls == 0
     assert fake_redis.gets == 0
 
-    # Clear L1 so read promotes from Redis L2 built 25s earlier.
-    _rc._reset_last_good_for_tests()
+    # Clear isolated L1 so read promotes from Redis L2 built 25s earlier.
+    efc._reset_for_tests()
     got_l2 = await efc.read_cached_entry(
         key,
         fresh_ttl_s=15.0,
@@ -268,5 +268,106 @@ async def test_route_single_scan_cache_hit_and_pagination_facet_reuse():
     finally:
         app.dependency_overrides.clear()
         events_routes._STALE_REFRESH_INFLIGHT.clear()
+        efc._reset_for_tests()
+        _rc._reset_last_good_for_tests()
+        _rc._reset_inflight_for_tests()
+
+
+def test_faceted_cache_sweep_does_not_evict_request_cache_last_good():
+    _rc.remember_last_good("feed:main", {"ok": True}, built_at=100.0)
+    _rc.remember_last_good("calibration:main", {"ok": True}, built_at=100.0)
+    for page_idx in range(1, 65):
+        key = efc.faceted_response_key(days=14, page=page_idx, per_page=100, valid_tags=[])
+        efc.publish_cached_entry(key, {"page": page_idx}, stale_ttl_s=60.0, built_at=100.0 + page_idx)
+    assert _rc.recall_last_good("feed:main") == {"ok": True}
+    assert _rc.recall_last_good("calibration:main") == {"ok": True}
+    assert len(efc._FACETED_L1) == efc._FACETED_L1_MAX
+
+
+@pytest.mark.asyncio
+async def test_degraded_batch_skips_response_cache_write():
+    complete_flag = False
+    odds_complete_flag = True
+    ugr_calls = 0
+
+    class _FakeDb:
+        async def execute(self, stmt, params=None):
+            text_sql = str(stmt)
+            result = MagicMock()
+            if "jsonb_array_elements_text" in text_sql:
+                result.all.return_value = [("sport:basketball", 1)]
+                return result
+            if "_total_count" in text_sql:
+                fake_event = Event(
+                    id=202,
+                    external_id="ext-202",
+                    sport_id=1,
+                    home_team_name="Madeup Home",
+                    away_team_name="Madeup Away",
+                    commence_time=events_routes.datetime.now(events_routes.timezone.utc),
+                    status="scheduled",
+                    event_tags=["sport:basketball"],
+                    win_probability_sources={"betting": {"value": 0.55}},
+                )
+                fake_event.sport = Sport(id=1, key="basketball_nba", name="NBA", group="Basketball")
+                result.all.return_value = [(fake_event, 1)]
+                return result
+            result.scalar.return_value = 1
+            result.all.return_value = []
+            result.scalars.return_value.all.return_value = []
+            return result
+
+    app = FastAPI()
+    app.include_router(events_routes.router, prefix="/api/events")
+    fake_db = _FakeDb()
+
+    async def _override_db():
+        yield fake_db
+
+    app.dependency_overrides[get_db] = _override_db
+
+    async def _fake_ugr(db, events, **kwargs):
+        nonlocal ugr_calls
+        ugr_calls += 1
+        return SimpleNamespace(
+            events=list(events),
+            by_id={},
+            complete=complete_flag,
+            odds_complete=odds_complete_flag,
+        )
+
+    try:
+        with (
+            patch(
+                "app.utils.unified_game_read.load_unified_game_reads",
+                new=AsyncMock(side_effect=_fake_ugr),
+            ),
+            patch.object(events_routes, "_load_gei_percentiles", new=AsyncMock(return_value={})),
+            patch.object(events_routes, "_build_team_lookup", new=AsyncMock(return_value={})),
+        ):
+            transport = ASGITransport(app=app)
+            async with AsyncClient(transport=transport, base_url="http://test") as client:
+                # 1. Tolerated external failure (complete=False) serves 200 but does not cache.
+                r1 = await client.get("/api/events/faceted?days=7&per_page=20&sport=basketball")
+                assert r1.status_code == 200
+                assert ugr_calls == 1
+
+                # 2. Next request also rebuilds when odds_complete=False, still skipping cache write.
+                complete_flag = True
+                odds_complete_flag = False
+                r2 = await client.get("/api/events/faceted?days=7&per_page=20&sport=basketball")
+                assert r2.status_code == 200
+                assert ugr_calls == 2
+
+                # 3. Healthy batch (complete=True & odds_complete=True) populates cache; 4th hits cache.
+                odds_complete_flag = True
+                r3 = await client.get("/api/events/faceted?days=7&per_page=20&sport=basketball")
+                r4 = await client.get("/api/events/faceted?days=7&per_page=20&sport=basketball")
+                assert r3.status_code == 200 and r4.status_code == 200
+                assert ugr_calls == 3
+    finally:
+        app.dependency_overrides.clear()
+        events_routes._STALE_REFRESH_INFLIGHT.clear()
+        efc._reset_for_tests()
         _rc._reset_last_good_for_tests()
         _rc._reset_inflight_for_tests()
