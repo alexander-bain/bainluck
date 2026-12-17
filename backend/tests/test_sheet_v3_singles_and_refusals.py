@@ -74,6 +74,7 @@ _SINGLE_FORM_CASES: list[tuple[str, str, str, bool]] = [
     ("S02", "Orra reaches Beacon before Pym", "First landing wins, a flyover misses", True),
     ("S02", "Lio wins her first cup", "Only this spring checked", False),
     ("S02", "Orra beats Pym", "Orra arrives by June 2, 2025", False),
+    ("S02", "Norr enters the top three while Kestrel beats Marlow's pace", "Top three on June 2, 2025 yearbook", True),
     # S03 sweep
     ("S03", "Miv takes both winter flags", "East and west finals in one season", True),
     ("S03", "Rill fills the top three", "All three songs on one June 2025 chart", True),
@@ -616,7 +617,8 @@ def test_reviewer2_s09_level_reads_r01_open_close_first_case_and_r05_enforcement
         ("R18", "Koro tops 63 jars", "Payout relies on a projected forecast of jars.", False),
         ("R18", "Koro tops 63 jars", "May 2, 2025 noon count was 41 jars so far; settles on the official closing ledger.", True),
         ("R18", "Project Harbor clears 10 meters", "Completed film projects by local teams count; estimates do not count.", True),
-        ("R18", "Venn publishes The Forecast", "Counts published books only, excluding projections or rough guesses.", True),
+        ("R18", "Venn publishes The Forecast", "Counts published volumes only, excluding estimates or rough guesses.", True),
+        ("R18", "Northbay Billboard Charting", "Digitally projected displays count only if officially installed by opening night.", True),
         # R19: fresh paraphrased fails & near-miss pass
         ("R19", "Zera passes 386 entries", "Clerks count each household once at the gate.", False),
         ("R19", "Gate admissions top 386", "The organisers count each household once.", False),
