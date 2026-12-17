@@ -551,7 +551,7 @@ async def get_discoverable_containers(
     return {"collections": read.collections}
 
 
-@router.get("/collections/live")
+@router.get("/live-sets")
 async def get_live_kept_collections(response: Response) -> dict:
     """Return live owner-kept question-kind collections refilled nightly from Redis."""
     from app.tasks.container_proposer import CONTAINER_LIVE_COLLECTIONS_REDIS_KEY
