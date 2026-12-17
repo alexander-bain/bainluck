@@ -497,4 +497,114 @@ describe("Market page (/futures/[id]) — failed vs truly empty states", () => {
 
     await act(async () => root.unmount());
   });
+
+  it("populated chart rejects outcomes missing outcome_id and probabilities outside [0, 1] (1.3 and -0.3)", async () => {
+    const validHistory = {
+      market_id: 9911,
+      market_name: "Harbor Cup Winner",
+      hours: 168,
+      actual_hours: 168,
+      sparse: false,
+      total_data_points: 12,
+      outcomes: [
+        {
+          outcome_id: 1,
+          name: "Maya United",
+          history: Array.from({ length: 6 }, (_, i) => ({
+            timestamp: `2025-11-15T0${i}:00:00+00:00`,
+            probability: 0.54,
+          })),
+        },
+        {
+          outcome_id: 2,
+          name: "Devon Athletic",
+          history: Array.from({ length: 6 }, (_, i) => ({
+            timestamp: `2025-11-15T0${i}:00:00+00:00`,
+            probability: 0.31,
+          })),
+        },
+      ],
+    };
+    const missingOutcomeId = {
+      ...validHistory,
+      outcomes: [
+        { name: "Maya United", history: validHistory.outcomes[0].history },
+        { name: "Devon Athletic", history: validHistory.outcomes[1].history },
+      ],
+    };
+    const outOfRangeProb = {
+      ...validHistory,
+      outcomes: [
+        {
+          outcome_id: 1,
+          name: "Maya United",
+          history: Array.from({ length: 6 }, (_, i) => ({
+            timestamp: `2025-11-15T0${i}:00:00+00:00`,
+            probability: 1.3,
+          })),
+        },
+        {
+          outcome_id: 2,
+          name: "Devon Athletic",
+          history: Array.from({ length: 6 }, (_, i) => ({
+            timestamp: `2025-11-15T0${i}:00:00+00:00`,
+            probability: -0.3,
+          })),
+        },
+      ],
+    };
+    mockMarket.mockResolvedValue(MARKET);
+    mockHistory
+      .mockResolvedValueOnce(validHistory)
+      .mockResolvedValueOnce(missingOutcomeId)
+      .mockResolvedValueOnce(outOfRangeProb)
+      .mockResolvedValueOnce(validHistory);
+
+    const host = document.createElement("div");
+    const root: Root = createRoot(host);
+    await act(async () => {
+      root.render(
+        <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0, shouldRetryOnError: false }}>
+          <FuturesDetailPage params={{ id: "9911" }} />
+        </SWRConfig>,
+      );
+    });
+    await until(
+      () => findAll(host as unknown as FakeEl, (el) => el["data-testid"] === "futures-chart").length > 0,
+      "initial populated futures chart",
+    );
+    const h = host as unknown as FakeEl;
+
+    const rangeBtn = findAll(
+      h,
+      (el) => el.tagName === "BUTTON" && el["aria-pressed"] === "false" && /^(1D|1W|1M|All)$/.test((el.textContent ?? "").trim()),
+    )[0];
+    await clickButton(rangeBtn);
+    await until(() => mockHistory.mock.calls.length >= 2, "refresh missing outcome_id");
+    await until(
+      () => findAll(h, (el) => el.tagName === "BUTTON" && (el.textContent ?? "").includes("Try again")).length > 0,
+      "retry shown after missing outcome_id",
+    );
+    expect(findAll(h, (el) => el["data-testid"] === "futures-chart")[0].textContent).toBe("Maya United,Devon Athletic");
+
+    const retry1 = findAll(h, (el) => el.tagName === "BUTTON" && (el.textContent ?? "").includes("Try again"))[0];
+    await clickButton(retry1);
+    await until(() => mockHistory.mock.calls.length >= 3, "retry out-of-range probs");
+    await until(
+      () => findAll(h, (el) => el.tagName === "BUTTON" && (el.textContent ?? "").includes("Try again")).length > 0,
+      "retry shown after out-of-range probs",
+    );
+    expect(findAll(h, (el) => el["data-testid"] === "futures-chart")[0].textContent).toBe("Maya United,Devon Athletic");
+
+    const retry2 = findAll(h, (el) => el.tagName === "BUTTON" && (el.textContent ?? "").includes("Try again"))[0];
+    await clickButton(retry2);
+    await until(() => mockHistory.mock.calls.length >= 4, "valid recovery");
+    await until(
+      () => findAll(h, (el) => el.tagName === "BUTTON" && (el.textContent ?? "").includes("Try again")).length === 0,
+      "retry cleared",
+    );
+    expect(findAll(h, (el) => el["data-testid"] === "futures-chart")[0].textContent).toBe("Maya United,Devon Athletic");
+
+    await act(async () => root.unmount());
+  });
 });
