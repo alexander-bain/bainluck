@@ -10,6 +10,7 @@ struct DailyGamePublicBoardCard12619: View {
     @ObservedObject var reportController: DailyGameBoardReportController15010
     let isToday: Bool
     let groupEntryIds: Set<Int>
+    let playerScore: Int?
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -20,7 +21,8 @@ struct DailyGamePublicBoardCard12619: View {
         onRetry: @escaping () -> Void,
         reportController: DailyGameBoardReportController15010 = .shared,
         isToday: Bool = true,
-        groupEntryIds: Set<Int> = []
+        groupEntryIds: Set<Int> = [],
+        playerScore: Int? = nil
     ) {
         self.vm = vm
         self.currentPlayerEntryId = currentPlayerEntryId
@@ -29,6 +31,7 @@ struct DailyGamePublicBoardCard12619: View {
         self.reportController = reportController
         self.isToday = isToday
         self.groupEntryIds = groupEntryIds
+        self.playerScore = playerScore
     }
 
     var body: some View {
@@ -206,6 +209,13 @@ struct DailyGamePublicBoardCard12619: View {
                     .foregroundStyle(DS.textSecondaryReadable)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
+                let resolvedPlayerScore: Int? = {
+                    if let mePoints = board.me?.points { return mePoints }
+                    if let selfEntry = board.entries.first(where: { isCurrentPlayer(entry: $0, me: board.me) }) {
+                        return selfEntry.points
+                    }
+                    return playerScore
+                }()
                 let tableRows: [DailyGameStepBoardRowModel15642] = rows.map { row in
                     switch row {
                     case .human(let entry):
@@ -243,6 +253,9 @@ struct DailyGamePublicBoardCard12619: View {
                                 : nil
                         )
                     case .pureLuck(let pureLuck):
+                        let luckPose = resolvedPlayerScore.map {
+                            PureLuckPose716A.finalResultPose(playerScore: $0, pureLuckScore: pureLuck.points)
+                        } ?? .idle
                         return DailyGameStepBoardRowModel15642(
                             id: row.id,
                             displayName: pureLuck.nickname,
@@ -256,7 +269,8 @@ struct DailyGamePublicBoardCard12619: View {
                             stepLabels: pureLuck.stepLabels,
                             totalPoints: pureLuck.points,
                             accessibilityId: "dailyGame.publicBoardPureLuckRow",
-                            reportConfig: nil
+                            reportConfig: nil,
+                            pureLuckPose: luckPose
                         )
                     }
                 }

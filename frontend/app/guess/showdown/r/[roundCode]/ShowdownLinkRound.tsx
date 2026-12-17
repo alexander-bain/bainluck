@@ -132,6 +132,10 @@ export default function ShowdownLinkRound({
   const [nameNeedsChange, setNameNeedsChange] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const seatTokenRef = useRef<string | null>(null);
+  const openRoundRef = useRef<ShowdownUnsubmittedRoundView | null>(null);
+  openRoundRef.current = openRound;
+  const submittedRoundRef = useRef<ShowdownSubmittedRoundView | null>(null);
+  submittedRoundRef.current = submittedRound;
   const prevAuthKeyRef = useRef<string | null | undefined>(undefined);
   const currentAuthKeyRef = useRef<string | null>(authUserKey);
   currentAuthKeyRef.current = authUserKey;
@@ -168,9 +172,14 @@ export default function ShowdownLinkRound({
       const view = await fetchShowdownRound(code, storedToken, controller.signal);
       if (seq !== loadSeqRef.current || ownerKey !== currentAuthKeyRef.current) return;
       const isSubmittedView = "viewer_seat" in view && typeof view.viewer_seat === "number";
-      const hasValidCards = Array.isArray(view.cards) && view.cards.length > 0;
+      const expectedCardCount =
+        submittedRoundRef.current?.cards.length ?? openRoundRef.current?.cards.length ?? SHOWDOWN_CARDS;
+      const hasValidCards = Array.isArray(view.cards) && view.cards.length === expectedCardCount;
       const hasValidSeats = !isSubmittedView || (Array.isArray(view.seats) && view.seats.length > 0);
-      if (!hasValidCards || !hasValidSeats) {
+      const missingViewerSeat =
+        !isSubmittedView &&
+        ((quiet && submittedRoundRef.current !== null) || "luck_guesses" in view || "result" in view);
+      if (!hasValidCards || !hasValidSeats || missingViewerSeat) {
         if (quiet) {
           throw new Error("Could not refresh these Showdown results right now. Try again.");
         }

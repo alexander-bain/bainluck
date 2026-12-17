@@ -3,13 +3,14 @@ import Foundation
 import UserNotifications
 import SwiftUI
 
-// MARK: - Decision 364: A — Single-Screen Five-Row First-Run Checklist (#11934)
+// MARK: - Decision 364: A + 836: A — Single-Screen First-Run Checklist (#11934)
 
 nonisolated enum FirstRunStorageKeys364A {
     static let checklistStateKey = "bainluck_first_run_checklist_state_364a"
 }
 
 nonisolated enum FirstRunChecklistRowID364A: String, CaseIterable, Identifiable, Hashable, Codable, Sendable {
+    case playToday = "play_today"
     case lookUp = "look_up"
     case follow = "follow"
     case exploreSets = "explore_sets"
@@ -20,16 +21,18 @@ nonisolated enum FirstRunChecklistRowID364A: String, CaseIterable, Identifiable,
 
     var stepNumber: Int {
         switch self {
-        case .lookUp: return 1
-        case .follow: return 2
-        case .exploreSets: return 3
-        case .syncDevices: return 4
-        case .alerts: return 5
+        case .playToday: return 1
+        case .lookUp: return 2
+        case .follow: return 3
+        case .exploreSets: return 4
+        case .syncDevices: return 5
+        case .alerts: return 6
         }
     }
 
     var title: String {
         switch self {
+        case .playToday: return "Play today's game"
         case .lookUp: return "Look anything up"
         case .follow: return "Follow what you care about"
         case .exploreSets: return "See what the world expects"
@@ -40,6 +43,7 @@ nonisolated enum FirstRunChecklistRowID364A: String, CaseIterable, Identifiable,
 
     var shortLabel: String {
         switch self {
+        case .playToday: return "Play"
         case .lookUp: return "Look up"
         case .follow: return "Follow"
         case .exploreSets: return "Sets"
@@ -54,7 +58,7 @@ nonisolated enum FirstRunChecklistRowID364A: String, CaseIterable, Identifiable,
 }
 
 /// Interactive checklist progress state for both the opening sheet and the compact
-/// top-of-My-Stuff banner (`"\(completedCount) of 5 done"` until finished or dismissed).
+/// top-of-My-Stuff banner (`"\(completedCount) of 6 done"` until finished or dismissed).
 nonisolated struct FirstRunChecklistState364A: Equatable, Codable, Sendable {
     var completedRows: Set<FirstRunChecklistRowID364A>
     var selectedSetSlugs: Set<String>
@@ -155,6 +159,19 @@ final class FirstRunChecklistStore364A: ObservableObject {
     func syncAlertsState(isEnabled: Bool) {
         guard isEnabled else { return }
         markCompleted(.alerts)
+    }
+
+    func syncPlayedTodayState(isPlayedToday: Bool) {
+        guard isPlayedToday else { return }
+        markCompleted(.playToday)
+    }
+
+    func syncPlayedTodayFromTracker(date: Date = Date()) {
+        let dayPT = DailyGameBadge625A.pacificDayString(for: date)
+        let tracker = DailyGameReturnPing12619(defaults: defaults)
+        if tracker.isPlayedToday(dayPT: dayPT) || tracker.loadLocalCompletion(for: dayPT) != nil {
+            markCompleted(.playToday)
+        }
     }
 
     /// Ticks `.alerts` ONLY when iOS notifications are authorized; leaves the row open when refused (#14488 item 2).
@@ -438,6 +455,7 @@ nonisolated struct FirstRunChecklistContent364A: Sendable {
     let rowPreviews: [FirstRunChecklistRowID364A: FirstRunChecklistRowPreview364A]
     let subjectArtByCategory: [String: String]
 
+    var playTodayRowPreview: FirstRunChecklistRowPreview364A? { rowPreviews[.playToday] }
     var lookupRowPreview: FirstRunChecklistRowPreview364A? { rowPreviews[.lookUp] }
     var followRowPreview: FirstRunChecklistRowPreview364A? { rowPreviews[.follow] }
     var setsRowPreview: FirstRunChecklistRowPreview364A? { rowPreviews[.exploreSets] }
@@ -849,6 +867,14 @@ nonisolated enum FirstRunChecklistExtractor364A {
         let tonight = extractStartWithTonight(from: feedItems, rankedGames: rankedGames, previousSnapshot: previousSnapshot, subjectArt: subjectArt, now: now, calendar: calendar)
 
         var previews: [FirstRunChecklistRowID364A: FirstRunChecklistRowPreview364A] = [:]
+
+        previews[.playToday] = FirstRunChecklistRowPreview364A(
+            subtitle: "15 cards against Pure Luck",
+            percentText: nil,
+            imageUrl: nil,
+            sfSymbol: "dice.fill",
+            accentHex: "#005CC2"
+        )
 
         // Draw Row 1 & Row 2 examples strictly from major-leagues-first `rankedGames` without repetition.
         var usedGameEventIds: Set<Int> = []

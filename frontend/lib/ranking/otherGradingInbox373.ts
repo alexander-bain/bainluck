@@ -559,7 +559,6 @@ export async function loadWaitingAdminGradingRows(
     [
       { promise: probeMorningRoutine(secret, graderName) },
       { promise: probePair(secret, graderName) },
-      { promise: probeGroupings(secret, graderName) },
       { promise: probeScout(secret) },
       {
         promise: probeStaticBlindDeck({

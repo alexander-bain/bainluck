@@ -137,6 +137,7 @@ async def _daily_fun_cap_drop_reason(
         target_day=target_day,
         played_fps=played_fps,
         per_kind_limit=daily_per_kind_limit,
+        only_market_ids=set(fun_ids),
     )
     kept_fun = {int(c["id"]): str(c.get("t") or "") for c in cands if int(c["id"]) in fun_ids}
     if int(market_id) in kept_fun:

@@ -731,7 +731,7 @@ final class LargestTextWeekSweepAX5Tests: XCTestCase {
                 try assertCleanOCR(
                     in: [partialImg, partialBottomImg].compactMap { $0 },
                     label: "3_checklist_partial_\(Int(width))_\(schemeName)",
-                    requiredTokens: ["Bain Luck", "2 of 5 done", "Skip", "Sign in to sync", "across devices", "2 followed"],
+                    requiredTokens: ["Bain Luck", "2 of 6 done", "Skip", "Sign in to sync", "across devices", "2 followed"],
                     forbiddenSubstrings: checklistForbidden
                 )
                 try maybeSave(partialImg, name: "3_checklist_partial_\(Int(width))_\(schemeName)")
@@ -751,7 +751,7 @@ final class LargestTextWeekSweepAX5Tests: XCTestCase {
                 try assertCleanOCR(
                     in: [doneImg, doneBottomImg].compactMap { $0 },
                     label: "3_checklist_done_\(Int(width))_\(schemeName)",
-                    requiredTokens: ["Bain Luck", "5 of 5 done", "Go to Discover"],
+                    requiredTokens: ["Bain Luck", "6 of 6 done", "Go to Discover"],
                     forbiddenSubstrings: checklistForbidden
                 )
                 try maybeSave(doneImg, name: "3_checklist_done_\(Int(width))_\(schemeName)")

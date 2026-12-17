@@ -202,6 +202,7 @@
 				WatchMatchupGamePageHero297A.swift,
 				WatchSavedComplicationContent.swift,
 				WatchComplicationRelevance254A.swift,
+				WatchFutureDetailView15195.swift,
 			);
 			target = A7C0000000000000000000E1 /* BainLuckTests */;
 		};

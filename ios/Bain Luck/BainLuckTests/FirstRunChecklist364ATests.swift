@@ -361,21 +361,22 @@ final class FirstRunChecklist364ATests: XCTestCase {
     func testChecklistStateTransitionsAndRowOrdering() {
         var state = FirstRunChecklistState364A.untouched
         XCTAssertEqual(FirstRunChecklistRowID364A.allCases.map(\.title), [
+            "Play today's game",
             "Look anything up",
             "Follow what you care about",
             "See what the world expects",
             "Keep it on all your devices",
             "Get a heads-up",
         ])
-        XCTAssertFalse(state.isSyncLitUp, "Row 4 starts dim before any follow or set pick")
+        XCTAssertFalse(state.isSyncLitUp, "Sync row starts dim before any follow or set pick")
         XCTAssertTrue(state.showsInMyStuff)
-        XCTAssertEqual(state.progressText, "0 of 5 done")
+        XCTAssertEqual(state.progressText, "0 of 6 done")
 
         state.followedCount = 1
         state.completedRows.insert(.follow)
-        XCTAssertTrue(state.isSyncLitUp, "Row 4 must light up once reader follows or picks something")
+        XCTAssertTrue(state.isSyncLitUp, "Sync row must light up once reader follows or picks something")
         XCTAssertEqual(state.savedCount, 1)
-        XCTAssertEqual(state.progressText, "1 of 5 done")
+        XCTAssertEqual(state.progressText, "1 of 6 done")
 
         var setOnlyState = FirstRunChecklistState364A.untouched
         setOnlyState.selectedSetSlugs.insert("machinery-oscars-best-picture")
@@ -495,7 +496,7 @@ final class FirstRunChecklist364ATests: XCTestCase {
         XCTAssertTrue(store2.state.completedRows.contains(.lookUp))
         XCTAssertTrue(store2.state.completedRows.contains(.exploreSets))
         XCTAssertTrue(store2.state.isSyncLitUp)
-        XCTAssertEqual(store2.state.progressText, "2 of 5 done")
+        XCTAssertEqual(store2.state.progressText, "2 of 6 done")
         let prefs = FirstRunPreferences212A.load(defaults: def)
         XCTAssertTrue(prefs.boostedCategories.contains("entertainment"), "Set pick must persist into Discover boost preferences")
 
@@ -1070,7 +1071,7 @@ final class FirstRunChecklist364ATests: XCTestCase {
                 )
                 let joined03 = ocr03.joined(separator: " ")
                 XCTAssertTrue(joined03.contains("Start anywhere"))
-                XCTAssertTrue(joined03.contains("5 of 5 done"))
+                XCTAssertTrue(joined03.contains("6 of 6 done"))
 
                 // 04: Checklist at top of My Stuff ("2 of 5 done")
                 let suiteMS = "Checklist364A.MyStuff.\(UUID().uuidString)"
@@ -1326,7 +1327,7 @@ final class FirstRunChecklist364ATests: XCTestCase {
                 let joinedAX12 = ocrAX12.joined(separator: " ")
                 XCTAssertFalse(joinedAX12.contains("Bain Lu..."), "AX3 All-Done must not truncate Bain Luck wordmark: \(joinedAX12)")
                 XCTAssertTrue(joinedAX12.contains("Bain Luck"))
-                XCTAssertTrue(joinedAX12.contains("5 of 5 done"))
+                XCTAssertTrue(joinedAX12.contains("6 of 6 done"))
 
                 // Largest Accessibility Size (AX5 at 390pt)
                 let ocrAX16 = try await renderAndOCR(
@@ -1369,7 +1370,7 @@ final class FirstRunChecklist364ATests: XCTestCase {
                 XCTAssertFalse(joinedAX17.contains("Bain Lu..."), "AX5 All-Done must not truncate Bain Luck wordmark: \(joinedAX17)")
                 XCTAssertFalse(joinedAX17.contains("tonigh..."), "AX5 row subtitle must wrap cleanly rather than truncate: \(joinedAX17)")
                 XCTAssertTrue(joinedAX17.contains("Bain Luck"))
-                XCTAssertTrue(joinedAX17.contains("5 of 5 done"))
+                XCTAssertTrue(joinedAX17.contains("6 of 6 done"))
 
                 // iPad regular-width (820x1024)
                 _ = try await renderAndOCR(
@@ -1628,14 +1629,15 @@ final class FirstRunChecklist364ATests: XCTestCase {
         XCTAssertTrue(reloadedStore.state.selectedSetSlugs.contains(firstSet.slug))
         XCTAssertEqual(reloadedStore.state.completedRows, [.lookUp, .follow, .exploreSets])
 
-        // 5. Rows 4 & 5: Sync + Alerts completion -> 5 of 5 persisted + GameAlertsPreference13083 state readable
+        // Rows 1 & 4 & 5: Play Today + Sync + Alerts completion -> 6 of 6 persisted
         _ = GameAlertsPreference13083.shared.isEnabled
+        reloadedStore.markCompleted(.playToday)
         reloadedStore.markCompleted(.syncDevices)
         reloadedStore.markCompleted(.alerts)
         let finalReload = FirstRunChecklistStore364A(defaults: defaults)
-        XCTAssertEqual(finalReload.state.completedCount, 5)
-        XCTAssertEqual(finalReload.state.progressText, "5 of 5 done")
-        XCTAssertEqual("Getting started · \(finalReload.state.progressText)", "Getting started · 5 of 5 done")
+        XCTAssertEqual(finalReload.state.completedCount, 6)
+        XCTAssertEqual(finalReload.state.progressText, "6 of 6 done")
+        XCTAssertEqual("Getting started · \(finalReload.state.progressText)", "Getting started · 6 of 6 done")
     }
 
     // MARK: - Fable #13593 Verdict Unit Tests
@@ -2375,6 +2377,53 @@ final class FirstRunChecklist364ATests: XCTestCase {
             XCTAssertTrue(ocrDenied.contains("Open iPhone Settings"), "Refused state missing Open iPhone Settings action: \(ocrDenied)")
             XCTAssertTrue(ocrDenied.contains("Not now"), "Refused state missing Not now dismissal: \(ocrDenied)")
         }
+    }
+
+    @MainActor
+    func testFirstRunChecklistPlacesPlayTodaysGameFirstAndOpensDailyGame836A() async throws {
+        let items = try makeSampleFeedItems()
+        let content = FirstRunChecklistExtractor364A.buildContent(from: items, now: Self.fixtureNow, calendar: Self.easternCalendar)
+
+        let defaults = UserDefaults(suiteName: "bainluck.836a.\(UUID().uuidString)")!
+        let store = FirstRunChecklistStore364A(defaults: defaults)
+        XCTAssertEqual(FirstRunChecklistRowID364A.allCases.first, .playToday)
+        XCTAssertEqual(FirstRunChecklistRowID364A.playToday.stepNumber, 1)
+        XCTAssertEqual(FirstRunChecklistRowID364A.playToday.title, "Play today's game")
+
+        let renderExportRaw = ProcessInfo.processInfo.environment["EXPORT_836A_DIR"]
+            ?? ProcessInfo.processInfo.environment["TEST_RUNNER_EXPORT_836A_DIR"]
+        let exportDir = (renderExportRaw?.isEmpty == false) ? renderExportRaw! : "/tmp/render_836a"
+        try FileManager.default.createDirectory(atPath: exportDir, withIntermediateDirectories: true)
+
+        // Verify Call 400 walk table across 390 (.large & .accessibility5) and 320 (.large) with 0 clipping
+        for (width, dt, tag) in [(CGFloat(390), DynamicTypeSize.large, "836a-first-screen-390.png"), (CGFloat(390), DynamicTypeSize.accessibility5, "836a-first-screen-ax5-390.png"), (CGFloat(320), DynamicTypeSize.large, "836a-first-screen-320.png")] {
+            let ocr = try await renderAndOCR(
+                view: FirstRunChecklistView364A(content: content, state: .constant(.untouched)),
+                filename: tag,
+                exportDir: exportDir,
+                preloaded: [:],
+                width: width,
+                height: dt.isAccessibilitySize ? 2600 : (width < 360 ? 1100 : 844),
+                colorScheme: .light,
+                dynamicTypeSize: dt,
+                sizeClass: .compact
+            )
+            let joined = ocr.joined(separator: " ")
+            XCTAssertTrue(OCRTestText.contains(joined, phrase: "Play today's game"), "Missing Play today's game at \(tag): \(joined)")
+            if let playIdx = ocr.firstIndex(where: { OCRTestText.contains($0, phrase: "Play today") }),
+               let lookIdx = ocr.firstIndex(where: { OCRTestText.contains($0, phrase: "Look anything") }) {
+                XCTAssertLessThan(playIdx, lookIdx, "Play today's game must appear before Look anything up at \(tag)")
+            } else {
+                XCTFail("Expected both Play today's game and Look anything up lines in OCR for \(tag): \(ocr)")
+            }
+        }
+
+        // Auto-tick marks `.playToday` complete once played today is recorded.
+        store.syncPlayedTodayState(isPlayedToday: false)
+        XCTAssertFalse(store.state.completedRows.contains(.playToday))
+        store.syncPlayedTodayState(isPlayedToday: true)
+        XCTAssertTrue(store.state.completedRows.contains(.playToday))
+        XCTAssertEqual(store.state.progressText, "1 of 6 done")
     }
     #endif
 }

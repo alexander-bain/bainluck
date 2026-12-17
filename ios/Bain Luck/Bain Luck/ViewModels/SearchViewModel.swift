@@ -125,11 +125,11 @@ final class SearchViewModel: ObservableObject {
         debounceTask?.cancel()
         completionsGeneration &+= 1
         completions = []
+        suggestions = []
+        didYouMean = nil
 
         let trimmed = query.trimmingCharacters(in: .whitespaces)
         if trimmed.count < 2 {
-            suggestions = []
-            didYouMean = nil
             results = nil
             selectedResultType = nil
             return
@@ -143,7 +143,7 @@ final class SearchViewModel: ObservableObject {
             }
             guard !Task.isCancelled else { return }
             async let completionsTask: Void = fetchCompletions(trimmed, generation: generation)
-            await fetchTypeahead(trimmed)
+            await fetchTypeahead(trimmed, generation: generation)
             await completionsTask
         }
     }
@@ -269,13 +269,16 @@ final class SearchViewModel: ObservableObject {
     }
 
     @MainActor
-    private func fetchTypeahead(_ q: String) async {
+    private func fetchTypeahead(_ q: String, generation: Int) async {
         do {
             let response = try await typeaheadFetch(q)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, generation == completionsGeneration else { return }
             suggestions = response.suggestions
             didYouMean = response.didYouMean
         } catch {
+            guard !Task.isCancelled, generation == completionsGeneration else { return }
+            suggestions = []
+            didYouMean = nil
             logger.error("Typeahead failed: \(error)")
         }
     }

@@ -44,7 +44,7 @@ import {
 } from "@/lib/guess/rodeo";
 import { RODEO_BANK } from "@/lib/guess/rodeoBank";
 import { isServedRodeoCardId } from "@/lib/guess/api";
-import { useRodeoDeck } from "@/lib/guess/rodeoServed";
+import { useRodeoDeck, type ServedDeckSourceState } from "@/lib/guess/rodeoServed";
 import {
   clearRodeo,
   loadRodeo,
@@ -118,7 +118,19 @@ function WindowTrack({ answer, guess }: { answer: number; guess: number }) {
 }
 
 /** The game itself, on one deck for the whole visit. */
-function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: string; served: boolean }) {
+function RodeoGame({
+  bank,
+  readLabel,
+  served,
+  sourceState,
+  onRetry,
+}: {
+  bank: RodeoCard[];
+  readLabel: string;
+  served: boolean;
+  sourceState?: ServedDeckSourceState;
+  onRetry?: () => void;
+}) {
   const playableBank = useMemo(() => {
     const valid = sanitizeRodeoBank(bank);
     return valid.length > 0 ? valid : sanitizeRodeoBank(RODEO_BANK);
@@ -189,7 +201,8 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
     );
     setPlays(saved.plays);
     setBest(resumed.best);
-    const frame = saved.current && hasRodeoCardWords(saved.current.card) ? saved.current : undefined;
+    const rawFrame = saved.current && hasRodeoCardWords(saved.current.card) ? saved.current : undefined;
+    const frame = rawFrame && !(served && !rawFrame.served && saved.plays.length === 0) ? rawFrame : undefined;
     const index = frame ? playableBank.findIndex((c) => c.id === frame.card.id) : -1;
     if (frame) {
       setOrder(index < 0 ? resumed.order : [index, ...resumed.order.filter((i) => i !== index)]);
@@ -527,6 +540,36 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
             ? `The numbers on these cards were read at ${currentRead}.`
             : `A prototype. The numbers on these cards were read at ${currentRead} and do not update.`}
         </p>
+
+        {sourceState === "failed" && (
+          <div
+            data-testid="rodeo-served-deck-error"
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border-2 border-status-loss/40 bg-surface-card px-3 py-2 text-xs font-semibold text-text-primary"
+          >
+            <span>Live cards could not be loaded right now. Showing starter cards instead.</span>
+            {onRetry && (
+              <button
+                type="button"
+                onClick={onRetry}
+                data-testid="rodeo-served-deck-retry"
+                className="min-h-[44px] rounded-xl border border-surface-border bg-surface-elevated px-3 font-bold text-accent-brand"
+              >
+                Try again
+              </button>
+            )}
+          </div>
+        )}
+
+        {sourceState === "empty" && (
+          <div
+            data-testid="rodeo-served-deck-empty"
+            role="status"
+            className="rounded-2xl border-2 border-surface-border bg-surface-card px-3 py-2 text-xs text-text-secondary"
+          >
+            No live cards are waiting right now. Showing starter cards instead.
+          </div>
+        )}
     </>
   );
 }
@@ -565,7 +608,13 @@ function RodeoTable() {
           </div>
         </>
       ) : (
-        <RodeoGame bank={deck.cards} readLabel={deck.readLabel} served={deck.served} />
+        <RodeoGame
+          bank={deck.cards}
+          readLabel={deck.readLabel}
+          served={deck.served}
+          sourceState={deck.sourceState}
+          onRetry={deck.retry}
+        />
       )}
     </div>
   );
