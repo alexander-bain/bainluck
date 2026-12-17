@@ -78,6 +78,24 @@ const CU_RERUN_NOV_27: FigureTruth = {
   },
 };
 
+const FUN_SHORTLIST_DEC_16: FigureTruth = {
+  kind: "last_run",
+  asOf: "2026-12-16",
+  source: {
+    label: "Shortlist check",
+    href: "https://github.com/alexander-bain/bainluck/issues/14083#issuecomment-7783541643",
+  },
+};
+
+const FUN_ROUND2_DEC_17: FigureTruth = {
+  kind: "last_run",
+  asOf: "2026-12-17",
+  source: {
+    label: "Round two tally",
+    href: "https://github.com/alexander-bain/bainluck/issues/14083#issuecomment-7807209293",
+  },
+};
+
 export const LADDER_STEP_ORDER: readonly LadderStepKey[] = [
   "strongModel",
   "humanGrades",
@@ -142,6 +160,60 @@ export const LADDER_AREAS: readonly LadderAreaRow[] = [
         status: "not_started",
         summary: "Not tested yet.",
         waitsOn: "Two hundred person grades",
+      },
+      cheaperModel: {
+        status: "not_started",
+        summary: "No test run.",
+        waitsOn: "Earlier steps",
+      },
+    },
+  },
+  {
+    key: "fun-or-not",
+    name: "Fun or not",
+    steps: {
+      strongModel: {
+        status: "tested_not_yet",
+        summary: "Top shortlist picked some linked markets, while pairs stayed low.",
+        count: {
+          kind: "ratio",
+          numerator: 48,
+          denominator: 218,
+          before: "First five hundred lines found",
+          after: "linked picks.",
+        },
+        truth: FUN_SHORTLIST_DEC_16,
+        issueNumber: 14083,
+        waitsOn: "Round comparison on posted practice totals",
+      },
+      humanGrades: {
+        status: "under_way",
+        summary: "Round two practice totals posted without held-back items.",
+        count: {
+          kind: "pair",
+          before: "Round two complete:",
+          first: 164,
+          middle: "distinct practice items graded with",
+          second: 125,
+          after: "kept or marked Great.",
+        },
+        truth: FUN_ROUND2_DEC_17,
+        issueNumber: 14083,
+        waitsOn: "Next round and held-back tally",
+      },
+      judgeAgreement: {
+        status: "tested_not_yet",
+        summary: "Frozen vote trailed always-Keep on round two.",
+        count: {
+          kind: "ratio",
+          numerator: 130,
+          denominator: 164,
+          before: "Frozen vote matched on",
+          after: "items on Great or not, trailing always-Keep.",
+        },
+        truth: FUN_ROUND2_DEC_17,
+        issueNumber: 14083,
+        waitsOn: "Model judge trial reaching eight in ten",
       },
       cheaperModel: {
         status: "not_started",
@@ -225,9 +297,18 @@ export const LADDER_AREAS: readonly LadderAreaRow[] = [
     name: "Groupings",
     steps: {
       strongModel: {
-        status: "not_started",
-        summary: "Not measured.",
-        waitsOn: "Forty blind picks",
+        status: "tested_not_yet",
+        summary: "Top shortlist missed most linked pairs.",
+        count: {
+          kind: "ratio",
+          numerator: 2,
+          denominator: 56,
+          before: "First five hundred recovered",
+          after: "linked pairs.",
+        },
+        truth: FUN_SHORTLIST_DEC_16,
+        issueNumber: 14083,
+        waitsOn: "Rule and pair matching fixes",
       },
       humanGrades: {
         status: "under_way",

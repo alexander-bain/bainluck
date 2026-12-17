@@ -463,68 +463,93 @@ export default function LadderSection({
         <p className="text-body-sm text-text-secondary">{COPY.lead}</p>
       </div>
 
-      <div className="hidden md:grid md:grid-cols-4 gap-3 rounded-xl border border-surface-border bg-surface-card p-3">
-        {LADDER_STEP_ORDER.map((stepKey) => {
-          const step = COPY.steps[stepKey];
-          return (
-            <div key={stepKey} className="space-y-1">
-              <div className="text-micro font-semibold uppercase tracking-wide text-text-muted">
-                {step.orderLabel}
-              </div>
-              <div className="text-caption font-semibold text-text-primary">{step.title}</div>
-              <p className="text-micro text-text-secondary leading-snug">{step.metWhen}</p>
-            </div>
-          );
-        })}
-      </div>
-
-      <div className="space-y-3">
-        {LADDER_AREAS.map((area) => (
-          <article
-            key={area.key}
-            data-testid={`evals-ladder-row-${area.key}`}
-            className="rounded-xl border border-surface-border bg-surface-card p-4 space-y-3"
-          >
-            <h3 className="text-title-3 text-text-primary">{area.name}</h3>
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+      <div className="overflow-x-auto">
+        <table
+          data-testid="evals-ladder-table"
+          className="w-full block md:table rounded-xl border border-surface-border bg-surface-card md:border-collapse"
+        >
+          <thead className="sr-only md:not-sr-only md:table-header-group border-b border-surface-border bg-surface-elevated/50">
+            <tr>
+              <th
+                scope="col"
+                className="p-3 text-left text-micro font-semibold uppercase tracking-wide text-text-muted md:w-[170px]"
+              >
+                {COPY.areaColumnLabel}
+              </th>
               {LADDER_STEP_ORDER.map((stepKey) => {
                 const step = COPY.steps[stepKey];
-                if (area.key === "search" && stepKey === "humanGrades") {
-                  return (
-                    <SearchHumanGradesCell
-                      key={stepKey}
-                      stepOrderLabel={step.orderLabel}
-                      stepTitle={step.title}
-                      state={resolvedSearchState}
-                    />
-                  );
-                }
-                if (stepKey === "humanGrades" && area.key in LIVE_GRADE_AREA_KEYS) {
-                  return (
-                    <LiveHumanGradesCell
-                      key={stepKey}
-                      areaKey={area.key}
-                      stepOrderLabel={step.orderLabel}
-                      stepTitle={step.title}
-                      waitsOn={area.steps[stepKey].waitsOn}
-                      state={ladderGradesState}
-                    />
-                  );
-                }
                 return (
-                  <StepCellView
+                  <th
                     key={stepKey}
-                    areaKey={area.key}
-                    stepKey={stepKey}
-                    stepOrderLabel={step.orderLabel}
-                    stepTitle={step.title}
-                    cell={area.steps[stepKey]}
-                  />
+                    scope="col"
+                    className="p-3 text-left align-top md:border-l md:border-surface-border space-y-1"
+                  >
+                    <div className="text-micro font-semibold uppercase tracking-wide text-text-muted">
+                      {step.orderLabel}
+                    </div>
+                    <div className="text-caption font-semibold text-text-primary normal-case">
+                      {step.title}
+                    </div>
+                    <p className="text-micro font-normal text-text-secondary leading-snug normal-case">
+                      {step.metWhen}
+                    </p>
+                  </th>
                 );
               })}
-            </div>
-          </article>
-        ))}
+            </tr>
+          </thead>
+          <tbody className="block md:table-row-group divide-y divide-surface-border">
+            {LADDER_AREAS.map((area) => (
+              <tr
+                key={area.key}
+                data-testid={`evals-ladder-row-${area.key}`}
+                className="block md:table-row"
+              >
+                <th
+                  scope="row"
+                  className="block md:table-cell p-3 pb-1 md:p-3 text-left align-top font-normal"
+                >
+                  <h3 className="text-title-3 text-text-primary">{area.name}</h3>
+                </th>
+                {LADDER_STEP_ORDER.map((stepKey) => {
+                  const step = COPY.steps[stepKey];
+                  const cellNode =
+                    area.key === "search" && stepKey === "humanGrades" ? (
+                      <SearchHumanGradesCell
+                        stepOrderLabel={step.orderLabel}
+                        stepTitle={step.title}
+                        state={resolvedSearchState}
+                      />
+                    ) : stepKey === "humanGrades" && area.key in LIVE_GRADE_AREA_KEYS ? (
+                      <LiveHumanGradesCell
+                        areaKey={area.key}
+                        stepOrderLabel={step.orderLabel}
+                        stepTitle={step.title}
+                        waitsOn={area.steps[stepKey].waitsOn}
+                        state={ladderGradesState}
+                      />
+                    ) : (
+                      <StepCellView
+                        areaKey={area.key}
+                        stepKey={stepKey}
+                        stepOrderLabel={step.orderLabel}
+                        stepTitle={step.title}
+                        cell={area.steps[stepKey]}
+                      />
+                    );
+                  return (
+                    <td
+                      key={stepKey}
+                      className="block md:table-cell px-3 py-1.5 md:p-2.5 align-top md:border-l md:border-surface-border"
+                    >
+                      {cellNode}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
       </div>
     </section>
   );
