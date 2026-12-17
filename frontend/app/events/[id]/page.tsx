@@ -1056,8 +1056,13 @@ export default function EventPage({ params }: EventPageProps) {
   const quoteHistoryRangeRef = useRef(fullHistoryRequested);
   quoteHistoryRangeRef.current = fullHistoryRequested;
 
+  const hasValidPointTimestamp = (item: unknown): boolean => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+    const ts = (item as { timestamp?: unknown }).timestamp;
+    return typeof ts === "string" && ts.trim().length > 0 && !Number.isNaN(Date.parse(ts));
+  };
   const hasInvalidHistoryItem = (arr: unknown): boolean =>
-    Array.isArray(arr) && arr.some((item) => !item || typeof item !== "object" || Array.isArray(item));
+    Array.isArray(arr) && arr.some((item) => !hasValidPointTimestamp(item));
   const hasNonArrayWhenPresent = (arr: unknown): boolean =>
     arr !== undefined && arr !== null && !Array.isArray(arr);
   const hasInvalidHistorySeriesMap = (seriesMap: unknown): boolean =>
@@ -1065,7 +1070,7 @@ export default function EventPage({ params }: EventPageProps) {
     typeof seriesMap === "object" &&
     !Array.isArray(seriesMap) &&
     Object.values(seriesMap).some(
-      (points) => points !== null && (!Array.isArray(points) || hasInvalidHistoryItem(points)),
+      (points) => !Array.isArray(points) || hasInvalidHistoryItem(points),
     );
   const isMalformedHistoryPayload = (raw: unknown): boolean => {
     if (raw === null) return true;
