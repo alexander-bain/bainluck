@@ -187,6 +187,28 @@ def test_leader_and_versus_context_naming_only_one_option_is_turned_away_14989()
         "Northbay opens spring testing while each microstudio schedules fall reviews.",
         market_details=details,
     )
+    assert _context_names_partial_options(
+        dict(
+            versus_card,
+            options=[
+                {**versus_card["options"][0], "label": "Northbay passes test", "short": "Northbay passes"},
+                {**versus_card["options"][1], "label": "Studio hits target", "short": "Studio hits target"},
+            ],
+        ),
+        "Northbay opens spring testing while each studioland review wraps up.",
+        market_details=details,
+    )
+    assert _context_names_partial_options(
+        dict(
+            versus_card,
+            options=[
+                {**versus_card["options"][0], "label": "Northbay passes test", "short": "Northbay passes"},
+                {**versus_card["options"][1], "label": "Studio hits target", "short": "Studio hits target"},
+            ],
+        ),
+        "Northbay opens spring testing while each xstudio review wraps up.",
+        market_details=details,
+    )
 
     # All Reviewer 2 one-sided checks (including bare-verb/modal/may/pronoun/vague/no/each-option hatches) must refuse:
     for one_sided_line in (

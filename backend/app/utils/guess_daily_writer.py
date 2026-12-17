@@ -968,13 +968,14 @@ def _context_names_partial_options(
             t for t in option_label_only_tokens[idx]
             if len(t) >= 6 and token_counts.get(t, 0) == 1 and t not in common_short_words
         ]
+        _allowed_prefixes = ("pre", "non", "sub", "mid", "semi", "micro", "over", "under")
         hit = (
             any(re.search(rf"\b{re.escape(p)}\b", low_line) for p in unique_phrases + unique_bonus)
             or any(t in line_tokens for t in unique_tokens)
             or any(
-                len(lt) > len(ct) and (lt.endswith(ct) or lt.startswith(ct))
+                f"{pref}{ct}" in line_tokens
                 for ct in compound_label_tokens
-                for lt in line_tokens
+                for pref in _allowed_prefixes
             )
             or any(u in line_upper_tokens for u in unique_upper)
         )
