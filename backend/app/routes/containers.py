@@ -552,12 +552,12 @@ async def get_discoverable_containers(
 
 
 @router.get("/live-sets")
-async def get_live_kept_collections(response: Response) -> dict:
+async def get_live_kept_collections(response: Response) -> Any:
     """Return live owner-kept question-kind collections refilled nightly from Redis."""
-    from app.tasks.container_proposer import CONTAINER_LIVE_COLLECTIONS_REDIS_KEY
+    from fastapi.responses import JSONResponse
+    from app.utils.container_proposer import CONTAINER_LIVE_COLLECTIONS_REDIS_KEY
     from app.tasks.redis_state import get_redis_client
 
-    response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
     empty = {
         "kit_page_version": 1,
         "status": "empty",
@@ -568,6 +568,7 @@ async def get_live_kept_collections(response: Response) -> dict:
     try:
         rc = get_redis_client()
         raw = rc.get(CONTAINER_LIVE_COLLECTIONS_REDIS_KEY) if rc is not None else None
+        response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
         if not raw:
             return empty
         payload = json.loads(raw)
@@ -576,7 +577,17 @@ async def get_live_kept_collections(response: Response) -> dict:
         return payload
     except Exception:
         logger.warning("Failed to read live kept collections from Redis", exc_info=True)
-        return empty
+        return JSONResponse(
+            status_code=503,
+            content={
+                "kit_page_version": 1,
+                "status": "unavailable",
+                "refilled_at": None,
+                "count": 0,
+                "collections": [],
+            },
+            headers={"Cache-Control": "no-store"},
+        )
 
 
 @router.get("/sets")

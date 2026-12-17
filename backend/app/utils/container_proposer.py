@@ -31,6 +31,8 @@ from app.utils.kit_container_page_builder import (
 )
 from app.utils.market_interestingness import score_market_interestingness
 
+CONTAINER_LIVE_COLLECTIONS_REDIS_KEY = "containers:kit_live:v1"
+
 _CATEGORY_MIX_BONUS: dict[str, float] = {
     "entertainment": 18.0,
     "movies": 18.0,

@@ -20,6 +20,7 @@ from sqlalchemy.orm import selectinload
 
 from app.models.models import FuturesMarket
 from app.utils.container_proposer import (
+    CONTAINER_LIVE_COLLECTIONS_REDIS_KEY,
     build_live_kept_collections,
     normalize_market_record,
     propose_top_containers,
@@ -29,7 +30,6 @@ logger = logging.getLogger(__name__)
 
 CONTAINER_PREVIEWS_REDIS_KEY = "containers:kit_previews:v1"
 CONTAINER_PREVIEWS_DECK_KEY_PREFIX = "containers:kit_previews:v1:deck:"
-CONTAINER_LIVE_COLLECTIONS_REDIS_KEY = "containers:kit_live:v1"
 CONTAINER_PREVIEWS_TTL_SECONDS = 7 * 86400
 
 
@@ -152,69 +152,6 @@ def _compact_audit_entry(item: Mapping[str, Any]) -> dict[str, Any]:
     for extra in ("covered_member_count", "total_member_count", "slug", "headline"):
         if item.get(extra) is not None:
             out[extra] = item.get(extra)
-    return out
-
-
-async def load_kept_machinery_proposal_keys(
-    session: Any,
-    *,
-    failed_reads: list[str] | None = None,
-) -> set[str]:
-    """Load grouping slugs/ids whose latest verdict in ``ranking_judgments`` is ``keep``."""
-    from app.models.models import RankingJudgment
-    from app.utils.machinery_proposal_feedback import (
-        MACHINERY_PROPOSAL_PREFIX,
-        MACHINERY_PROPOSAL_SURFACE,
-        VALID_PROPOSAL_LABELS,
-        _is_non_db_or_mock_session,
-    )
-
-    if _is_non_db_or_mock_session(session):
-        return set()
-    try:
-        stmt = (
-            select(RankingJudgment.market_name, RankingJudgment.label)
-            .where(
-                RankingJudgment.surface == MACHINERY_PROPOSAL_SURFACE,
-                RankingJudgment.label.in_(VALID_PROPOSAL_LABELS),
-            )
-            .order_by(RankingJudgment.created_at.asc(), RankingJudgment.id.asc())
-        )
-        rows = (await session.execute(stmt)).all()
-    except Exception:
-        logger.warning(
-            "[container-proposer] kept machinery_proposal read failed; continuing with empty kept set",
-            exc_info=True,
-        )
-        if failed_reads is not None and "kept_proposals" not in failed_reads:
-            failed_reads.append("kept_proposals")
-        if hasattr(session, "rollback"):
-            try:
-                await session.rollback()
-            except Exception as rollback_exc:
-                logger.debug("[container-proposer] rollback after kept_proposals read failed: %s", rollback_exc)
-        return set()
-
-    latest_by_name: dict[str, str] = {}
-    for row in rows:
-        if isinstance(row, (tuple, list)):
-            raw_name = row[0] if len(row) > 0 else ""
-            raw_label = row[1] if len(row) > 1 else ""
-        else:
-            raw_name = getattr(row, "market_name", row)
-            raw_label = getattr(row, "label", "")
-        gid = str(raw_name or "").strip().lower()
-        lbl = str(raw_label or "").strip().lower()
-        if gid and lbl in VALID_PROPOSAL_LABELS:
-            latest_by_name[gid] = lbl
-
-    out: set[str] = set()
-    for gid, lbl in latest_by_name.items():
-        if lbl != "keep":
-            continue
-        out.add(gid)
-        if gid.startswith(MACHINERY_PROPOSAL_PREFIX):
-            out.add(gid[len(MACHINERY_PROPOSAL_PREFIX):])
     return out
 
 
@@ -459,6 +396,7 @@ async def run_nightly_container_proposer(
     snapshot_load_ms = 0.0
     coverage_load_ms = 0.0
     coverage_failed_reads: list[str] = []
+    live_failed_reads: list[str] = []
     resolved_covered: set[int] | frozenset[int] = covered_ids if covered_ids is not None else set()
     resolved_set_names: set[str] | tuple[str, ...] = tuple(covered_public_set_names) if covered_public_set_names is not None else ()
     resolved_answered: set[str] = (
@@ -492,7 +430,7 @@ async def run_nightly_container_proposer(
         if answered_keys is None:
             loaded_answered = await load_answered_machinery_proposal_keys(db_sess)
         if kept_keys is None:
-            loaded_kept = await load_kept_machinery_proposal_keys(db_sess)
+            loaded_kept = await load_kept_machinery_proposal_keys(db_sess, failed_reads=live_failed_reads)
         return loaded_markets, loaded_covered, loaded_names, loaded_answered, loaded_kept
 
     if markets is None or covered_ids is None or answered_keys is None or kept_keys is None:
@@ -574,11 +512,20 @@ async def run_nightly_container_proposer(
                 serialized,
                 ex=CONTAINER_PREVIEWS_TTL_SECONDS,
             )
-        redis_client.set(
-            CONTAINER_LIVE_COLLECTIONS_REDIS_KEY,
-            json.dumps(live_payload),
-            ex=CONTAINER_PREVIEWS_TTL_SECONDS,
-        )
+        kept_read_failed = "kept_proposals" in live_failed_reads
+        snapshot_absent = not markets
+        if not kept_read_failed and not snapshot_absent:
+            redis_client.set(
+                CONTAINER_LIVE_COLLECTIONS_REDIS_KEY,
+                json.dumps(live_payload),
+                ex=CONTAINER_PREVIEWS_TTL_SECONDS,
+            )
+        else:
+            logger.warning(
+                "[container-proposer] skipped live-collections Redis write (kept_read_failed=%s snapshot_absent=%s)",
+                kept_read_failed,
+                snapshot_absent,
+            )
 
     logger.info(
         "[container-proposer] uncovered_families=%d proposed=%d audited=%d live_refilled=%d covered_ids=%d coverage_partial=%s failed_reads=%s total_ms=%.2f",

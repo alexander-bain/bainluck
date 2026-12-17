@@ -180,3 +180,96 @@ async def test_kept_kinds_go_live_and_refill_nightly_via_redis_and_route(monkeyp
     assert route_payload["count"] == 1
     assert route_payload["collections"][0]["slug"] == "release-delays"
     assert 108 in route_payload["collections"][0]["covered_market_ids"]
+
+
+@pytest.mark.asyncio
+async def test_failed_kept_read_and_empty_snapshot_preserve_live_redis_payload() -> None:
+    """Blocking 1 guard: a failed kept-proposals read or absent market snapshot never wipes live sets."""
+    from app.tasks.container_proposer import (
+        CONTAINER_LIVE_COLLECTIONS_REDIS_KEY,
+        run_nightly_container_proposer,
+    )
+
+    now = datetime(2024, 6, 10, 8, 0, tzinfo=timezone.utc)
+
+    class _LocalFakeRedis:
+        def __init__(self) -> None:
+            self.store: dict[str, str] = {}
+
+        def get(self, key: str) -> str | None:
+            return self.store.get(key)
+
+        def set(self, key: str, val: str, ex: int | None = None) -> None:
+            self.store[key] = val
+
+    fake_redis = _LocalFakeRedis()
+    sentinel_payload = json.dumps({
+        "kit_page_version": 1,
+        "status": "live",
+        "refilled_at": now.isoformat(),
+        "count": 1,
+        "collections": [{"slug": "release-delays"}],
+    })
+    fake_redis.set(CONTAINER_LIVE_COLLECTIONS_REDIS_KEY, sentinel_payload)
+
+    class _FailingKeptSession:
+        async def execute(self, *_args: Any, **_kwargs: Any) -> Any:
+            raise RuntimeError("transient DB read failure")
+
+        async def rollback(self) -> None:
+            return None
+
+    markets = [
+        _make_market(201, "Will GTA 6 be delayed past 2026?", category="tech", prob=0.55, now=now),
+        _make_market(202, "Will Half-Life 3 be delayed past 2027?", category="tech", prob=0.45, now=now),
+        _make_market(203, "Will Starfield DLC be delayed past 2025?", category="tech", prob=0.35, now=now),
+    ]
+    await run_nightly_container_proposer(
+        session=_FailingKeptSession(),
+        markets=markets,
+        covered_ids=set(),
+        covered_public_set_names=(),
+        answered_keys=set(),
+        kept_keys=None,
+        now=now,
+        redis_client=fake_redis,
+    )
+    assert fake_redis.store[CONTAINER_LIVE_COLLECTIONS_REDIS_KEY] == sentinel_payload
+
+    res_empty_snap = await run_nightly_container_proposer(
+        markets=[],
+        covered_ids=set(),
+        covered_public_set_names=(),
+        answered_keys=set(),
+        kept_keys={"release-delays"},
+        now=now,
+        redis_client=fake_redis,
+    )
+    assert res_empty_snap["live_collections_count"] == 0
+    assert fake_redis.store[CONTAINER_LIVE_COLLECTIONS_REDIS_KEY] == sentinel_payload
+
+
+@pytest.mark.asyncio
+async def test_live_sets_route_returns_503_unavailable_without_public_cache_on_redis_error(
+    monkeypatch: Any,
+) -> None:
+    """Blocking 2 guard: Redis errors return 503 unavailable with Cache-Control: no-store."""
+    from fastapi import Response
+    from fastapi.responses import JSONResponse
+
+    from app.routes.containers import get_live_kept_collections
+    import app.tasks.redis_state as redis_state
+
+    class _BrokenRedis:
+        def get(self, _key: str) -> str:
+            raise ConnectionError("redis down")
+
+    monkeypatch.setattr(redis_state, "get_redis_client", lambda: _BrokenRedis())
+    resp = Response()
+    out = await get_live_kept_collections(resp)
+    assert isinstance(out, JSONResponse)
+    assert out.status_code == 503
+    assert out.headers.get("Cache-Control") == "no-store"
+    body = json.loads(out.body.decode("utf-8"))
+    assert body["status"] == "unavailable"
+    assert body["collections"] == []
