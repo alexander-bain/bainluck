@@ -279,42 +279,55 @@ def test_field_by_field_differences_and_r22_r23_gates():
         PairingContext(
             claim_a="Norr Harbor hosts the 2024 final",
             claim_b="Kestrel Field hosts the 2024 final",
-            evidence="Midnight UTC rollover differs by one calendar day.",
+            evidence="Midnight UTC rollover differs by 5 hours on the same US calendar day.",
             deadline_a="2024-08-31T23:59:00+00:00",
             deadline_b="2024-09-01T04:59:00+00:00",
         ),
         PairingContext(
-            claim_a="Norr Harbor opens at dawn",
-            claim_b="Kestrel Field opens by noon",
-            evidence="Exact ISO cutoff delta is under 24 hours.",
-            deadline_a="2024-08-31T20:00:00+00:00",
-            deadline_b="2024-09-01T18:00:00+00:00",
-        ),
-        PairingContext(
-            claim_a="Norr opening weekend of 2024",
-            claim_b="Kestrel closing weekend of 2024",
-            evidence="Opening weekend vs closing weekend window.",
-            deadline_a="2024-05-05",
-            deadline_b="2024-09-02",
-        ),
-        PairingContext(
-            claim_a="Norr receives a nomination at 2024 Harbor Awards",
-            claim_b="Kestrel wins at 2024 Harbor Awards",
-            evidence="Nominations close earlier than award night.",
-            deadline_a="2024-01-15",
-            deadline_b="2024-03-02",
+            claim_a="Norr closes before 2024",
+            claim_b="Kestrel closes by March 31, 2024",
+            evidence="Compare year-end and first-quarter cutoffs.",
+            deadline_a="2024-01-01T04:59:00+00:00",
+            deadline_b="2024-04-01T03:59:00+00:00",
         ),
     ):
         assert pairing_field_differences(clear_ctx) == [], clear_ctx
 
-    over_24h_ctx = PairingContext(
-        claim_a="Norr opens",
-        claim_b="Kestrel opens",
-        evidence="ISO timestamps 30 hours apart still differ.",
-        deadline_a="2024-08-31T10:00:00+00:00",
-        deadline_b="2024-09-01T16:00:00+00:00",
-    )
-    assert "R01:pair_deadline_difference_hidden" in pairing_field_differences(over_24h_ctx)
+    # All 4 Reviewer 2 hidden-deadline failure shapes refuse:
+    for hidden_ctx in (
+        # 24h apart at the same local hour on consecutive calendar days (one includes an extra day)
+        PairingContext(
+            claim_a="Norr opens",
+            claim_b="Kestrel opens",
+            evidence="Timestamps 24h apart on consecutive local days.",
+            deadline_a="2024-08-31T20:00:00+00:00",
+            deadline_b="2024-09-01T20:00:00+00:00",
+        ),
+        # Bare fractions (3/4, 1/2) must never count as dates
+        PairingContext(
+            claim_a="Tovi wins 3/4 rounds",
+            claim_b="Senn wins 1/2 rounds",
+            evidence="Compare tournament round ratios.",
+            deadline_a="2024-06-02",
+            deadline_b="2024-09-05",
+        ),
+        # Past years or wrong-deadline side limits must not mask real deadline differences
+        PairingContext(
+            claim_a="Tovi champion in 2020",
+            claim_b="Senn champion in 2021",
+            evidence="Former champions compete this fall.",
+            deadline_a="2024-06-02",
+            deadline_b="2024-09-05",
+        ),
+        PairingContext(
+            claim_a="Tovi opens in March 2024",
+            claim_b="Senn opens in October 2024",
+            evidence="Mismatched months contradict real closing dates.",
+            deadline_a="2024-07-06",
+            deadline_b="2024-06-02",
+        ),
+    ):
+        assert "R01:pair_deadline_difference_hidden" in pairing_field_differences(hidden_ctx), hidden_ctx
 
     from app.utils.guess_daily_writer import validate_written_card
     from datetime import datetime, timezone
@@ -345,6 +358,36 @@ def test_field_by_field_differences_and_r22_r23_gates():
         day_seed="2023-06-02",
         played_fps=set(),
     )
+
+    # Mid-year resolution_date with an unrelated Dec 31 in rules must NOT ground "before next year".
+    det_midyear = _detail_for(
+        992002,
+        [("Yes", 0.42), ("No", 0.58)],
+        stamp="2023-06-01T11:00:00+00:00",
+        name="Northbay Tunnel opens this summer",
+        resolution_date="2023-07-15T23:59:00+00:00",
+    )
+    det_midyear["rules"] = "Preliminary filings reference December 31, 2023 baselines only."
+    r_midyear: list[str] = []
+    assert not validate_written_card(
+        {
+            "kind": "side",
+            "topic": "Odd stuff",
+            "emoji": "🚇",
+            "extras": ["🛤️", "⏳"],
+            "prompt": "Northbay Tunnel opens before 2024",
+            "short": "Northbay Tunnel opens before 2024",
+            "context": "Filing schedule follows standard summer notice periods.",
+            "source": {"market_id": 992002, "outcome_name": "Yes"},
+        },
+        expected_step="easy",
+        market_details={992002: det_midyear},
+        reference_time=now_r01,
+        day_seed="2023-06-02",
+        played_fps=set(),
+        reasons_out=r_midyear,
+    )
+    assert r_midyear == ["deadline_mismatch_end_date"]
 
     still_hidden = PairingContext(
         claim_a="Tovi passes in 2024",

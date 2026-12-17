@@ -1249,10 +1249,7 @@ def _check_date_grounding_for_text(
     }
     supported_years_for_text = set(supported_years)
     for by in before_years:
-        if (by - 1) in supported_years and (
-            (end_d is not None and end_d == date(by - 1, 12, 31))
-            or (12, 31) in supported_month_days
-        ):
+        if end_d is not None and end_d == date(by - 1, 12, 31):
             supported_years_for_text.add(by)
     if end_d is None:
         if any(y not in supported_years_for_text for y in years) or any(m not in supported_months for m in months):

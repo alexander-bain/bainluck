@@ -418,64 +418,87 @@ def _has_real_parallel_structure(ctx: PairingContext) -> bool:
     return bool(re.search(r"\bvs\b|\bversus\b", claims, re.I) or _RIVAL_OR_SAME_CONTEST_RE.search(f"{claims} {ev}"))
 
 
-_REAL_TIME_LIMIT_RE = re.compile(
-    r"\b(?:"
-    r"(?:before|by|through|until|in|during|for)\s+(?:the\s+)?(?:"
-    r"\d{4}(?:[-\u2013]\d{2,4})?\s+(?:regular\s+)?season|\d{4}|"
-    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
-    r"aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
-    r"(?:\.?\s+\d{1,2}(?:st|nd|rd|th)?)?(?:,?\s*\d{4})?|"
-    r"q[1-4](?:\s+\d{4})?|"
-    r"opening\s+(?:day|week|weekend)|first\s+(?:half|quarter|week|month)|"
-    r"regular\s+season|playoffs?|postseason|spring|summer|fall|autumn|winter"
-    r")"
-    r"|(?:three-day\s+)?(?:opening|closing)\s+(?:day|week|weekend)(?:\s+of\s+\d{4})?"
-    r"|(?:nominations?|shortlisted?|wins?|win)\s+(?:[\w'’-]+\s+){0,4}?(?:at|for|in)\s+(?:the\s+)?\d{4}\s+[A-Za-z0-9'’-]+(?:\s+[A-Za-z0-9'’-]+){0,3}\s+(?:Awards?|Ceremony|Games?|Championships?|Tour|Finals?|Cup|Show)"
-    r"|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
-    r"aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
-    r"\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s*\d{4})?"
-    r"|\d{1,2}/\d{1,2}(?:/\d{2,4})?"
-    r"|\d{4}-\d{2}-\d{2}"
-    r")\b",
-    re.IGNORECASE,
-)
+def _deadline_date_candidates(d: date, dt: Optional[datetime]) -> list[date]:
+    """Return the UTC date plus US local date when a cutoff timestamp crosses midnight UTC."""
+    candidates = [d]
+    if dt is not None:
+        for offset_h in (5, 8):
+            local_d = (dt - timedelta(hours=offset_h)).date()
+            if local_d not in candidates:
+                candidates.append(local_d)
+    return candidates
 
 
-def _side_time_limits(text: str) -> set[str]:
-    return {" ".join(m.group(0).casefold().split()) for m in _REAL_TIME_LIMIT_RE.finditer(text or "")}
+def _quarter_bounds(year: int, q: int) -> tuple[date, date]:
+    start_month = (q - 1) * 3 + 1
+    end_month = start_month + 2
+    end_day = 31 if end_month in (3, 12) else 30
+    return date(year, start_month, 1), date(year, end_month, end_day)
 
 
-def _cutoff_stated(d: date, other: date, *, side_text: str, shared_text: str) -> bool:
-    month_full = d.strftime("%B").lower()
-    month_abbr = d.strftime("%b").lower()
-    month_forms = {month_full, month_abbr}
-    if month_abbr == "sep":
-        month_forms.add("sept")
+def _cutoff_stated(
+    d_utc: date,
+    dt: Optional[datetime],
+    other_candidates: Sequence[date],
+    *,
+    side_text: str,
+    shared_text: str,
+) -> bool:
+    candidates = _deadline_date_candidates(d_utc, dt)
+    for d in candidates:
+        month_full = d.strftime("%B").lower()
+        month_abbr = d.strftime("%b").lower()
+        month_forms = {month_full, month_abbr}
+        if month_abbr == "sep":
+            month_forms.add("sept")
 
-    target_texts = (side_text, shared_text)
-    for txt in target_texts:
-        if d.isoformat() in txt:
-            return True
-        if re.search(rf"(?<!\d)0?{d.month}/0?{d.day}(?:/(?:{d.year}|{d.year % 100:02d}))?(?!\d)", txt):
-            return True
-        for mf in month_forms:
-            if re.search(rf"\b{re.escape(mf)}\.?\s+{d.day}(?:st|nd|rd|th)?\b", txt):
+        for txt in (side_text, shared_text):
+            if d.isoformat() in txt:
                 return True
-            if re.search(rf"\b{d.day}(?:st|nd|rd|th)?\s+(?:of\s+)?{re.escape(mf)}\b", txt):
+            if re.search(rf"(?<!\d)0?{d.month}/0?{d.day}/(?:{d.year}|{d.year % 100:02d})(?!\d)", txt):
                 return True
-            if (d.year, d.month) != (other.year, other.month) and re.search(
-                rf"\b{re.escape(mf)}\.?\s+{d.year}\b", txt
+            for mf in month_forms:
+                if re.search(rf"\b{re.escape(mf)}\.?\s+{d.day}(?:st|nd|rd|th)?\b", txt):
+                    return True
+                if re.search(rf"\b{d.day}(?:st|nd|rd|th)?\s+(?:of\s+)?{re.escape(mf)}\b", txt):
+                    return True
+                if all((d.year, d.month) != (o.year, o.month) for o in other_candidates) and re.search(
+                    rf"\b{re.escape(mf)}\.?\s+{d.year}\b", txt
+                ):
+                    return True
+
+        # Quarter limit ("Q1 2024") accepted only when this side's deadline sits inside that quarter
+        # or its immediate 25-day post-quarter reporting window (e.g. Apr 15 for Q1), and the pair
+        # doesn't share the same quarter on both sides.
+        for q_m in re.finditer(r"\bq([1-4])(?:\s+(20\d{2}))?\b", side_text):
+            q_num = int(q_m.group(1))
+            q_year = int(q_m.group(2)) if q_m.group(2) else d.year
+            q_start, q_end = _quarter_bounds(q_year, q_num)
+            in_q = q_start <= d <= q_end
+            in_post = q_end < d <= q_end + timedelta(days=25)
+            if in_q or in_post:
+                other_q_m = re.search(r"\bq([1-4])(?:\s+(20\d{2}))?\b", shared_text.replace(side_text, "", 1))
+                same_q_other = bool(
+                    other_q_m
+                    and int(other_q_m.group(1)) == q_num
+                    and (int(other_q_m.group(2)) if other_q_m.group(2) else q_year) == q_year
+                )
+                other_same_span = any((q_start <= o <= q_end) if in_q else (q_end < o <= q_end + timedelta(days=25)) for o in other_candidates)
+                if not same_q_other and not other_same_span:
+                    return True
+
+        if all(d.month != o.month for o in other_candidates):
+            if any(re.search(rf"\b{re.escape(mf)}\b", side_text or shared_text) for mf in month_forms):
+                return True
+        if all(d.year != o.year for o in other_candidates):
+            if re.search(rf"\b{d.year}\b", side_text) or re.search(
+                rf"\b(?:before|by|until|through|in)\s+(?:the\s+)?{d.year}\b", shared_text
             ):
                 return True
-
-    if d.month != other.month:
-        if any(re.search(rf"\b{re.escape(mf)}\b", side_text or shared_text) for mf in month_forms):
-            return True
-    if d.year != other.year:
-        if re.search(rf"\b{d.year}\b", side_text) or re.search(
-            rf"\b(?:before|by|until|through|in)\s+(?:the\s+)?{d.year}\b", shared_text
-        ):
-            return True
+        if d in (date(d.year, 1, 1), date(d.year, 12, 31)):
+            target_by = d.year if d.month == 1 else d.year + 1
+            if re.search(rf"\b(?:before|by|until|prior\s+to)\s+(?:the\s+)?{target_by}\b", side_text):
+                return True
     return False
 
 
@@ -493,19 +516,20 @@ def pairing_field_differences(ctx: PairingContext) -> list[str]:
     if d_a is not None and d_b is not None and d_a != d_b:
         dt_a = _parse_iso_dt(ctx.deadline_a)
         dt_b = _parse_iso_dt(ctx.deadline_b)
-        # Only a true <=24h UTC/provider rollover (e.g. Dec 31 23:59Z vs Jan 1 04:59Z) is skew;
-        # a 38h postponement buffer across days is a real cutoff difference.
         same_day_skew = (
             dt_a is not None
             and dt_b is not None
-            and abs(dt_a - dt_b) <= timedelta(hours=24)
+            and abs(dt_a - dt_b) < timedelta(hours=14)
+            and (
+                (dt_a - timedelta(hours=5)).date() == (dt_b - timedelta(hours=5)).date()
+                or (dt_a - timedelta(hours=8)).date() == (dt_b - timedelta(hours=8)).date()
+            )
         )
-        a_shown = _cutoff_stated(d_a, d_b, side_text=side_a_text or clue_and_labels, shared_text=clue_and_labels)
-        b_shown = _cutoff_stated(d_b, d_a, side_text=side_b_text or clue_and_labels, shared_text=clue_and_labels)
-        limits_a = _side_time_limits(side_a_text)
-        limits_b = _side_time_limits(side_b_text)
-        both_sides_state_distinct_limits = bool(limits_a and limits_b and limits_a != limits_b)
-        if not (same_day_skew or (a_shown and b_shown) or both_sides_state_distinct_limits):
+        ca = _deadline_date_candidates(d_a, dt_a)
+        cb = _deadline_date_candidates(d_b, dt_b)
+        a_shown = _cutoff_stated(d_a, dt_a, cb, side_text=side_a_text or clue_and_labels, shared_text=clue_and_labels)
+        b_shown = _cutoff_stated(d_b, dt_b, ca, side_text=side_b_text or clue_and_labels, shared_text=clue_and_labels)
+        if not (same_day_skew or (a_shown and b_shown)):
             faults.append("R01:pair_deadline_difference_hidden")
 
     if ctx.tie_rule_a and ctx.tie_rule_b:
