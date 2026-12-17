@@ -80,6 +80,11 @@ def _detail_for(
         "name": name or f"Test Market {market_id}",
         "status": status,
         "representation": "verified_title",
+        "market_metadata": {
+            "payout_shape": "binary",
+            "count_basis": "total",
+            "date_basis": "publication",
+        },
         "outcomes": [
             {
                 "id": market_id * 100 + idx,
@@ -269,6 +274,10 @@ def _sample_written_cards(base_mid: int = 900000) -> list[dict]:
                 "roastLow": f"{{n}} said {{g}}% on {key_word}. Selling {key_word} short a bit early.",
             }
         )
+    for c in cards:
+        c.setdefault("payout_shape", "binary")
+        c.setdefault("count_basis", "total")
+        c.setdefault("date_basis", "publication")
     return cards
 
 
@@ -1777,6 +1786,9 @@ async def test_writer_loop_tries_pack_builder_after_each_call_and_retries_named_
                 "short": f"{label} top four",
                 "context": "Low chance milestone.",
                 "source": {"market_id": mid, "outcome_name": "Yes"},
+                "payout_shape": "binary",
+                "count_basis": "total",
+                "date_basis": "publication",
             }
         )
     for c in sample:

@@ -42,6 +42,9 @@ def _side_tmpl(cid: str, mid: int, prompt: str, outcome_name: str = "Yes", *, to
         "short": prompt[:40],
         "context": "Invented test context line one. Follow-up sentence stays neutral.",
         "source": {"market_id": mid, "outcome_name": outcome_name},
+        "payout_shape": "binary",
+        "count_basis": "total",
+        "date_basis": "publication",
     }
 
 
@@ -57,6 +60,9 @@ def _four_tmpl(cid: str, mid: int, prompt: str, outcome_name: str, slot: int, *,
         "context": "Invented test context line one. Follow-up sentence stays neutral.",
         "source": {"market_id": mid, "outcome_name": outcome_name},
         "answer_slot": slot,
+        "payout_shape": "binary",
+        "count_basis": "total",
+        "date_basis": "publication",
     }
 
 
@@ -76,6 +82,9 @@ def _leader_tmpl(cid: str, mid: int, prompt: str, outcome_names: list[str], *, t
             {"outcome_name": nm, "label": nm, "short": nm.split()[-1], "emoji": emojis[i % len(emojis)]}
             for i, nm in enumerate(outcome_names)
         ],
+        "payout_shape": "binary",
+        "count_basis": "total",
+        "date_basis": "publication",
     }
 
 
@@ -92,6 +101,9 @@ def _chance_tmpl(cid: str, mid: int, prompt: str, outcome_name: str, *, topic: s
         "roastHigh": "{n} said {g}%. Bold call.",
         "roastLow": "{n} said {g}%. Careful guess.",
         "source": {"market_id": mid, "outcome_name": outcome_name},
+        "payout_shape": "binary",
+        "count_basis": "total",
+        "date_basis": "publication",
     }
 
 
@@ -108,6 +120,9 @@ def _versus_tmpl(cid: str, mid_a: int, name_a: str, mid_b: int, name_b: str, *, 
             {"market_id": mid_a, "outcome_name": "Yes", "label": name_a, "short": name_a, "emoji": "🌟"},
             {"market_id": mid_b, "outcome_name": "Yes", "label": name_b, "short": name_b, "emoji": "🌙"},
         ],
+        "payout_shape": "binary",
+        "count_basis": "total",
+        "date_basis": "publication",
     }
 
 
@@ -124,6 +139,11 @@ def _market_detail(
         "status": "open",
         "resolution_date": "2024-12-31T23:59:59+00:00",
         "llm_sport_category": category,
+        "market_metadata": {
+            "payout_shape": "binary",
+            "count_basis": "total",
+            "date_basis": "publication",
+        },
         "outcomes": [
             {
                 "id": mid * 10 + i,

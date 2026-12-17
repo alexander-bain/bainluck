@@ -47,6 +47,9 @@ def _extra_easy_side_card(market_id: int) -> dict:
         "short": "Chicago above .500 at break",
         "context": "Two division rivals sit within three games in the standings.",
         "source": {"market_id": market_id, "outcome_name": "Yes"},
+        "payout_shape": "binary",
+        "count_basis": "total",
+        "date_basis": "publication",
     }
 
 

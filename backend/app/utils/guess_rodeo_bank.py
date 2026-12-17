@@ -1309,7 +1309,9 @@ def _handed_inputs_for_market(
     return handed
 
 
-def _parse_writer_proposal(text: str) -> tuple[str, str, list[Any], bool, str]:
+def _parse_writer_proposal_structured(
+    text: str,
+) -> tuple[str, str, list[Any], bool, str, dict[str, Optional[str]]]:
     cleaned = (text or "").strip()
     cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.I)
     cleaned = re.sub(r"\s*```$", "", cleaned)
@@ -1326,12 +1328,22 @@ def _parse_writer_proposal(text: str) -> tuple[str, str, list[Any], bool, str]:
     is_skip = raw_skip is True or (isinstance(raw_skip, str) and raw_skip.strip().lower() == "true")
     skip_reason = re.sub(r"\s+", " ", str(data.get("skip_reason") or "").strip())
     if is_skip:
-        return "", "", [], True, skip_reason or "writer_skipped_subject"
+        return "", "", [], True, skip_reason or "writer_skipped_subject", {}
     prompt = _strip_trailing_period(str(data.get("prompt") or ""))
     sub = re.sub(r"\s+", " ", str(data.get("sub") or "").strip())
     raw_sources = data.get("sub_sources")
     sub_sources = list(raw_sources) if isinstance(raw_sources, list) else []
-    return prompt, sub, sub_sources, False, ""
+    basis: dict[str, Optional[str]] = {}
+    for key in ("payout_shape", "count_basis", "date_basis", "claim_count_basis", "claim_date_basis"):
+        val = str(data.get(key) or "").strip()
+        if val:
+            basis[key] = val
+    return prompt, sub, sub_sources, False, "", basis
+
+
+def _parse_writer_proposal(text: str) -> tuple[str, str, list[Any], bool, str]:
+    prompt, sub, sub_sources, is_skip, skip_reason, _ = _parse_writer_proposal_structured(text)
+    return prompt, sub, sub_sources, is_skip, skip_reason
 
 
 def _parse_writer_json(text: str) -> tuple[str, str]:
@@ -1383,7 +1395,9 @@ def _build_writer_prompt(
         "- Return `{\"skip\": true, \"skip_reason\": \"<brief reason>\"}` and write NOTHING else if:\n"
         "  (a) a casual fan would NOT recognize the person/subject by name, OR\n"
         "  (b) the subject is who wins an election/nomination, a war or attack, a ceasefire, a death, or a disaster.\n"
-        "Step 2 — IF PLAYABLE, return compact JSON with keys `prompt`, `sub`, and `sub_sources`:\n"
+        "Step 2 — IF PLAYABLE, return compact JSON with keys `prompt`, `sub`, `sub_sources`, "
+        "`payout_shape` (`binary` | `sliding` | `joint` | `not_applicable`), `count_basis` (`total` | `unique` | `incomplete` | `not_applicable`), "
+        "and `date_basis` (`publication` | `production` | `upload` | `creation` | `not_applicable`):\n"
         f"- `prompt` MUST be one plain sentence without a trailing period, <= {RODEO_STATEMENT_MAX_CHARS} chars, "
         "present or near-future tense, using the common name people know "
         "(e.g. 'The Kansas City Chiefs win Super Bowl LXI', 'Apple releases a foldable phone'). "
@@ -2483,7 +2497,14 @@ async def refresh_guess_rodeo_cards_bank(
                     max_retries=0,
                 )
                 content = _extract_response_text(result.response) or "{}"
-                card_prompt, card_sub, sub_sources, is_skip, skip_reason = _parse_writer_proposal(content)
+                (
+                    card_prompt,
+                    card_sub,
+                    sub_sources,
+                    is_skip,
+                    skip_reason,
+                    structured_basis,
+                ) = _parse_writer_proposal_structured(content)
             except SoftTimeLimitExceeded:
                 soft_limit_hit = True
                 logger.warning(
@@ -2580,6 +2601,13 @@ async def refresh_guess_rodeo_cards_bank(
                     market_name=cand["market_name"],
                     outcome_name=cand["outcome_name"],
                     market_rules=getattr(cand["market"], "description", "") or "",
+                    payout_shape=structured_basis.get("payout_shape"),
+                    count_basis=structured_basis.get("count_basis"),
+                    date_basis=structured_basis.get("date_basis"),
+                    claim_count_basis=structured_basis.get("claim_count_basis"),
+                    claim_date_basis=structured_basis.get("claim_date_basis"),
+                    market_type=getattr(cand["market"], "market_type", None),
+                    metadata=getattr(cand["market"], "market_metadata", None),
                 )
             )
             from app.utils.guess_review_score_cards import (
@@ -2618,6 +2646,11 @@ async def refresh_guess_rodeo_cards_bank(
                 )
                 continue
 
+            card_tags = {
+                **cand["tags"],
+                **{k: v for k, v in structured_basis.items() if v},
+                "proposer_version": PROPOSER_VERSION,
+            }
             if faults:
                 llm_rejected += 1
                 # Persist rejected wording as inactive with its fault codes so future runs skip
@@ -2632,9 +2665,8 @@ async def refresh_guess_rodeo_cards_bank(
                     sub=card_sub[:200],
                     topic=topic,
                     tags={
-                        **cand["tags"],
+                        **card_tags,
                         "rejected_faults": faults,
-                        "proposer_version": PROPOSER_VERSION,
                     },
                     active=False,
                     now=now,
@@ -2658,7 +2690,7 @@ async def refresh_guess_rodeo_cards_bank(
                 prompt=card_prompt,
                 sub=card_sub,
                 topic=topic,
-                tags={**cand["tags"], "proposer_version": PROPOSER_VERSION},
+                tags=card_tags,
                 active=True,
                 now=now,
             )

@@ -54,6 +54,9 @@ def _side_card(context: str, *, market_id: int = 990101) -> dict:
         "short": "Harbor Arena hosts Northbay Cup",
         "context": context,
         "source": {"market_id": market_id, "outcome_name": "Yes"},
+        "payout_shape": "binary",
+        "count_basis": "total",
+        "date_basis": "publication",
     }
 
 
@@ -69,6 +72,9 @@ def _chance_card(*, context: str, roast_high: str, roast_low: str, market_id: in
         "source": {"market_id": market_id, "outcome_name": "Yes"},
         "roastHigh": roast_high,
         "roastLow": roast_low,
+        "payout_shape": "binary",
+        "count_basis": "total",
+        "date_basis": "publication",
     }
 
 
@@ -249,6 +255,9 @@ async def test_write_guess_daily_day_retries_ungrounded_context_once_then_cuts_f
                     "source": {"market_id": 900036, "outcome_name": "Yes"},
                     "roastHigh": "{n} said {g}% on Zephyr City's tram vote. Bold call.",
                     "roastLow": "{n} said {g}% against Zephyr City's council. Bold fade.",
+                    "payout_shape": "binary",
+                    "count_basis": "total",
+                    "date_basis": "publication",
                 }
             )
         return _json.dumps({"cards": out})
@@ -333,6 +342,9 @@ def test_invented_claims_using_market_names_and_present_tense_rejected_15268():
             "short": "Mara Quill joins Harbor Gulls",
             "context": context,
             "source": {"market_id": 990102, "outcome_name": "Yes"},
+            "payout_shape": "binary",
+            "count_basis": "total",
+            "date_basis": "publication",
         }
 
     corpus = _card_supplied_fact_corpus(_mara_card("Mara Quill might sign with the Harbor Gulls."), details)
@@ -405,6 +417,9 @@ def test_ungrounded_context_is_rejected_not_replaced_with_date_fallback_call332(
         "short": "Mara Quill joins Harbor Gulls",
         "context": "Mara Quill is a free agent.",
         "source": {"market_id": 990103, "outcome_name": "Yes"},
+        "payout_shape": "binary",
+        "count_basis": "total",
+        "date_basis": "publication",
     }
 
     assert ground_ancillary_copy(card, market_details={990103: detail_with_date}) is None
@@ -446,6 +461,9 @@ def test_grounding_abbreviations_inflections_and_connectors_bidirectional_call33
         "prompt": "Northwind takes No. 1 in the annual U.S. ranking",
         "short": "Northwind tops the annual U.S. chart",
         "source": {"market_id": 990104, "outcome_name": "Yes"},
+        "payout_shape": "binary",
+        "count_basis": "total",
+        "date_basis": "publication",
     }
 
     must_pass = (
@@ -517,6 +535,9 @@ def test_grounding_abbreviations_inflections_and_connectors_bidirectional_call33
         "prompt": "Northwind wins the Harbor Title",
         "short": "Northwind wins Harbor Title",
         "source": {"market_id": 990105, "outcome_name": "Yes"},
+        "payout_shape": "binary",
+        "count_basis": "total",
+        "date_basis": "publication",
     }
     qualifier_refusals = (
         "Northwind won the first title.",
@@ -670,6 +691,9 @@ async def test_writer_prompt_grounding_guidance_and_token_feedback_15950():
         "short": "Northbay ratifies charter",
         "context": "The market resolves after Northbay panels have voted and ruled before December 31, 2025.",
         "source": {"market_id": 990106, "outcome_name": "Yes"},
+        "payout_shape": "binary",
+        "count_basis": "total",
+        "date_basis": "publication",
     }
     reasons: list[str] = []
     assert (

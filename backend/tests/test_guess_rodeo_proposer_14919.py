@@ -87,6 +87,9 @@ def _make_session():
 
 def _profile(topic: str) -> dict:
     return {
+        "payout_shape": "binary",
+        "count_basis": "total",
+        "date_basis": "publication",
         "discover_llm": {
             "schema_version": 1,
             "topic": topic,
@@ -166,11 +169,14 @@ def _fake_client(responder, db, call_counter: list[str] | None = None):
         msg = kwargs["messages"][-1]["content"]
         if call_counter is not None:
             call_counter.append(msg)
+        payload = responder(msg)
+        if isinstance(payload, dict) and not payload.get("skip"):
+            payload = {"payout_shape": "binary", "count_basis": "total", "date_basis": "publication", **payload}
         return SimpleNamespace(
             content=[
                 SimpleNamespace(
                     type="text",
-                    text=json.dumps(responder(msg)),
+                    text=json.dumps(payload),
                 )
             ],
             usage=SimpleNamespace(input_tokens=120, output_tokens=45),

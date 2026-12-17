@@ -2747,6 +2747,7 @@ def validate_written_card(
     reserved_stories: Optional[Any] = None,
     approved_pairs: Optional[frozenset[tuple[int, int]] | set[tuple[int, int]]] = None,
     enforce_pairing_groups: bool = False,
+    require_structured_basis: bool = True,
 ) -> bool:
     """Return True iff `template` passes zero-repeat, truth-grounding, copy, lean, subject, and live market checks."""
 
@@ -2917,6 +2918,7 @@ def validate_written_card(
     sheet_v3_errs = daily_writer_sheet_v3_faults(
         template,
         market_details=market_details,
+        require_structured_basis=require_structured_basis,
     )
     if sheet_v3_errs:
         return _reject(sheet_v3_errs[0])
@@ -3340,7 +3342,7 @@ def _build_writer_messages(
         + "\n\n## Step JSON shape (code-enforced)\n\n"
         + 'Return compact strict JSON ONLY (no markdown fences, no commentary): {"cards":[...]}.\n'
         + f"1. Step focus: {step_guidance}\n"
-        + '2. REQUIRED keys on EVERY card: `"kind"` (NEVER `"type"`, omit `"step"`), `"topic"` (`"Sports" | "Stars" | "Odd stuff"`), `"prompt"` (<= 110 chars), `"short"` (<= 110 chars), `"context"` (1 crisp sentence <= 120 chars), `"emoji"` (1 emoji), plus step fields (`"extras"` + `"source"`, or `"options"` / `"market_id"`, plus `"roastHigh"`/`"roastLow"` for `"chance"`).\n'
+        + '2. REQUIRED keys on EVERY card: `"kind"` (NEVER `"type"`, omit `"step"`), `"topic"` (`"Sports" | "Stars" | "Odd stuff"`), `"prompt"` (<= 110 chars), `"short"` (<= 110 chars), `"context"` (1 crisp sentence <= 120 chars), `"emoji"` (1 emoji), plus step fields (`"extras"` + `"source"`, or `"options"` / `"market_id"`, plus `"roastHigh"`/`"roastLow"` for `"chance"`), and structured basis fields `"payout_shape"` (`"binary" | "sliding" | "joint" | "not_applicable"`), `"count_basis"` (`"total" | "unique" | "incomplete" | "not_applicable"`), and `"date_basis"` (`"publication" | "production" | "upload" | "creation" | "not_applicable"`).\n'
         + "3. Candidate keys: `id` (market_id), `t` (topic), `cat` (stored category), `q` (market title), `group` (parent event title when present), `desc` (first 300 chars of description), `rules` (first 300 chars of rules), `facts` (supplied fact lines when present), `end` (YYYY-MM-DD end date or null), `o` (`[[outcome_name, pct], ...]`). Balance across all 3 topics using `t`.\n"
         + "4. Code-door grounding checks: every `outcome_name` MUST copy an EXACT verbatim outcome string from that market's `o` list; use the named `outcome_name`'s own words in `prompt`/`short` (or option `label`/`short` for `versus`/`leader`), or key words from `q` for Yes/No; keep the market's exact edition/year/month/deadline as written in `q`/`desc`/`rules`/`end`. STRICT `context` GROUNDING: code rejects `context_ungrounded_fact` (and `roast_ungrounded_fact`) for ANY unsupported number, date, name, unit, ranking/qualifier, or factual claim in `context` (or factual roast claim) not present in this candidate's supplied `q`/`group`/`desc`/`rules`/`facts`/`o`/`end` — NEVER invent or pull external stats, history, or trivia from memory even if true; write 1 crisp sentence strictly summarizing what is stated in those supplied fields (never a bare `Decided by <Date>.` fallback). CALL 397 CONTEXT RULE: a measured-number card MUST state a prior or current reading, its unit, and its date in `context` when needed to understand it, and a band/range card MUST state why its endpoints matter; if that fact is missing from the candidate's supplied fields, DO NOT write that card or invent a reading.\n"
         + '5. Roast code checks for `"chance"`: BOTH `roastHigh` AND `roastLow` MUST be specific to this card (not reusable under a different card unchanged), include `{n}` or `{g}`, and NEVER end on "world says" or "world said".\n'
