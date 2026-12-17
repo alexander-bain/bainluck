@@ -318,3 +318,57 @@ def test_call409_v2_13_short_names_restated_units_and_ordinary_rewordings():
     assert bad_past is False
     assert "context_ungrounded_fact" in reasons_past
 
+
+def test_call409_v2_13_contractions_hypotheticals_examples_and_ordinary_idioms():
+    detail = _invented_market(
+        991007,
+        name="Northland Metro Weekly Top 10 List: 2027",
+        description="Northland Metro ranks entries from 1 to 10 across 100 listed venues in Canada.",
+        rules="Paid public riders count toward the weekly chart using official Canadian Pro Basketball logs.",
+    )
+    prompt = "Northland Metro makes the 2027 Canadian weekly top 10 before Apex Union does"
+    for valid_clue in (
+        # Contractions like "won't" and sentence-start "They're" / imperatives / gerunds must not trip result/entity checks.
+        "An exhibition match won't do. Only two entries compete in this race; they're ranked after week one.",
+        "Use Northland Metro's public table; even 11th place would leave the venue on the outside.",
+        "Look for a team notice: a second tie rules both out before the first day of qualifiers.",
+        "Two winners sharing the award would leave this pick short. A trial could beat the cutoff.",
+        "Counting the official record of the vote matters; billing at the top of the poster does not.",
+    ):
+        ok, reasons = _validate_context(
+            detail,
+            valid_clue,
+            market_id=991007,
+            prompt=prompt,
+        )
+        assert ok is True, (valid_clue, reasons)
+
+    # Alphanumeric entity tokens like Z9K stay intact, and hyphenated entity compounds like NBA-approved pass.
+    detail_model = _invented_market(
+        991008,
+        name="Does Crest Motors ship the Falcon Z9K in Pro Basketball arenas?",
+        description="Crest Motors tests the Falcon Z9K under NBA rules.",
+    )
+    ok_model, reasons_model = _validate_context(
+        detail_model,
+        "Ownership requires a formal NBA-approved rollout of the Falcon Z9K.",
+        market_id=991008,
+        prompt="Crest Motors ships Falcon Z9K for NBA arenas",
+    )
+    assert ok_model is True, reasons_model
+
+    # Genuine ungrounded past facts and external dates still refuse cleanly.
+    for invalid_clue in (
+        "Northland Metro won four trophies in 2024.",
+        "Rankings exclude venues added after August 14, 2026.",
+    ):
+        ok, reasons = _validate_context(
+            detail,
+            invalid_clue,
+            market_id=991007,
+            prompt=prompt,
+        )
+        assert ok is False, (invalid_clue, reasons)
+        assert "context_ungrounded_fact" in reasons, (invalid_clue, reasons)
+
+

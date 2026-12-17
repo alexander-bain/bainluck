@@ -1654,10 +1654,44 @@ _NON_ENTITY_TITLE_WORDS: frozenset[str] = frozenset(
         "year",
         "years",
         "trophy",
+        "trophies",
         "award",
+        "awards",
         "title",
+        "titles",
         "conference",
         "division",
+        "use",
+        "using",
+        "look",
+        "looking",
+        "sharing",
+        "share",
+        "ownership",
+        "getting",
+        "playing",
+        "counting",
+        "holding",
+        "making",
+        "taking",
+        "check",
+        "checking",
+        "read",
+        "reading",
+        "watch",
+        "watching",
+        "compare",
+        "avoid",
+        "expect",
+        "treat",
+        "assume",
+        "skip",
+        "exclude",
+        "excluding",
+        "include",
+        "including",
+        "even",
+        "only",
         "league",
         "eastern",
         "western",
@@ -1927,7 +1961,11 @@ _QUANTITY_PAIRED_UNIT_WORDS = (
     "degree|degrees|percent|dollar|dollars|mile|miles"
 )
 _SECOND_TIME_UNIT_RE = re.compile(
-    r"\b(?:\d[\d,]*(?:\.\d+)?|a|one|single|half|per|each|every)\s+second\b",
+    r"\b(?:\d[\d,]*(?:\.\d+)?|a|one|single|half|per|each|every)\s+second"
+    r"(?!\s+(?:tie|time|round|game|match|season|year|half|quarter|vote|chance|"
+    r"place|winner|award|title|term|run|film|song|album|book|show|person|team|"
+    r"player|act|draft|pick|attempt|try|stage|step|day|week|month|set|leg|shot|"
+    r"goal|point|strike|goalie|nominee|seat|candidate)\b)\b",
     re.IGNORECASE,
 )
 _ONE_WITH_UNIT_RE = re.compile(
@@ -2147,6 +2185,32 @@ _COMMON_NON_NAME_STARTERS: frozenset[str] = frozenset(
         "another",
         "both",
         "neither",
+        "use",
+        "using",
+        "look",
+        "looking",
+        "sharing",
+        "ownership",
+        "getting",
+        "playing",
+        "counting",
+        "holding",
+        "making",
+        "taking",
+        "check",
+        "read",
+        "watch",
+        "compare",
+        "avoid",
+        "expect",
+        "treat",
+        "assume",
+        "skip",
+        "exclude",
+        "excluding",
+        "include",
+        "including",
+        "even",
     }
 )
 _HYPHEN_RANKING_RE = re.compile(r"\b(all-time|back-to-back)\b", re.IGNORECASE)
@@ -2235,9 +2299,9 @@ def _augment_tokens_from_symbols_and_numbers(
         corpus_tokens.update({"inch", "inches"})
 
     for pat, aliases in (
-        (r"\bU\.S\.A\.?|\bUnited\s+States\b|\bUSA\b", ("usa", "us", "u.s.a", "u.s", "united", "states")),
-        (r"\bU\.S\.?|\bUS\b", ("us", "u.s", "united", "states")),
-        (r"\bU\.K\.?|\bUnited\s+Kingdom\b|\bUK\b", ("uk", "u.k", "united", "kingdom")),
+        (r"\bU\.S\.A\.?|\bUnited\s+States\b|\bUSA\b", ("usa", "us", "u.s.a", "u.s", "united", "states", "american", "america")),
+        (r"\bU\.S\.?|\bUS\b", ("us", "u.s", "united", "states", "american", "america")),
+        (r"\bU\.K\.?|\bUnited\s+Kingdom\b|\bUK\b", ("uk", "u.k", "united", "kingdom", "british", "britain")),
         (r"\bE\.U\.?|\bEuropean\s+Union\b|\bEU\b", ("eu", "e.u", "european", "union")),
         (r"\bU\.N\.?|\bUnited\s+Nations\b|\bUN\b", ("un", "u.n", "united", "nations")),
         (r"\bD\.C\.?|\bDistrict\s+of\s+Columbia\b|\bWashington,?\s+D\.?C\.?\b", ("dc", "d.c", "district", "columbia")),
@@ -2245,9 +2309,39 @@ def _augment_tokens_from_symbols_and_numbers(
         (r"\bLos\s+Angeles\b", ("la",)),
         (r"\bSan\s+Francisco\b", ("sf",)),
         (r"\bFederal\s+Reserve\b", ("fed",)),
+        (r"\bPro\s+Football\b", ("nfl",)),
+        (r"\bPro(?:fessional)?\s+(?:Men'?s\s+)?Basketball\b", ("nba",)),
     ):
-        if re.search(pat, src, re.I if "United" in pat or "District" in pat or "New" in pat or "Los" in pat or "San" in pat or "Federal" in pat else 0):
+        if re.search(pat, src, re.I if "United" in pat or "District" in pat or "New" in pat or "Los" in pat or "San" in pat or "Federal" in pat or "Pro" in pat else 0):
             corpus_tokens.update(aliases)
+
+    for demonym_group in (
+        ("canada", "canadian"),
+        ("america", "american", "usa", "us"),
+        ("britain", "british", "uk"),
+        ("france", "french"),
+        ("germany", "german"),
+        ("spain", "spanish"),
+        ("italy", "italian"),
+        ("japan", "japanese"),
+        ("china", "chinese"),
+        ("mexico", "mexican"),
+        ("brazil", "brazilian"),
+        ("russia", "russian"),
+        ("ukraine", "ukrainian"),
+        ("australia", "australian"),
+        ("india", "indian"),
+        ("korea", "korean"),
+        ("weekly", "week", "weeks"),
+        ("monthly", "month", "months"),
+        ("daily", "day", "days"),
+        ("yearly", "annual", "year", "years"),
+        ("hourly", "hour", "hours"),
+        ("majority", "half"),
+        ("major", "majors", "championship", "championships", "trophy", "trophies", "title", "titles"),
+    ):
+        if corpus_tokens & set(demonym_group):
+            corpus_tokens.update(demonym_group)
 
     # Derive acronyms from multi-word Title Case entities already present in supplied facts.
     for cap_m in re.finditer(
@@ -2494,11 +2588,20 @@ def _token_in_corpus(tok: str, corpus_tokens: set[str], entity_tokens: set[str])
 _SI_MIXED_CASE_UNITS: frozenset[str] = frozenset({"kwh", "mwh", "gwh", "twh", "ph", "ml", "dl", "cl"})
 
 
+def _is_two_competitor_comparison(template: Mapping[str, Any]) -> bool:
+    kind = str(template.get("kind") or "").strip()
+    if kind == "versus" and len(template.get("options") or ()) == 2:
+        return True
+    prompt = str(template.get("prompt") or "")
+    return bool(re.search(r"\bbefore\s+[A-Z]", prompt))
+
+
 def _clause_grounding_gaps(
     clause: str,
     *,
     corpus: tuple[Any, ...],
     is_roast: bool = False,
+    allow_pair_two: bool = False,
 ) -> list[str]:
     """Return ungrounded claims (numbers, dates, names, units, rankings, bio roles) in `clause`."""
     corpus_tokens = corpus[0]
@@ -2543,6 +2646,28 @@ def _clause_grounding_gaps(
         digit, suffix = m.group(1), m.group(2).lower()
         full_ord = f"{digit}{suffix}"
         ord_word = _ORDINAL_DIGIT_TO_WORD.get(full_ord, "")
+        try:
+            ord_int = int(digit)
+        except ValueError:
+            ord_int = None
+        is_hypothetical_boundary = bool(
+            ord_int is not None
+            and ord_int >= 2
+            and (
+                str(ord_int - 1) in supported_numbers
+                or str(ord_int + 1) in supported_numbers
+                or str(ord_int - 1) in corpus_tokens
+                or str(ord_int + 1) in corpus_tokens
+            )
+            and re.search(
+                r"\b(?:would\s+(?:leave|miss|fall|put|keep|rule)|won['’]t\s+(?:count|qualify|do)|"
+                r"does\s+not\s+count|doesn['’]t\s+count|on\s+the\s+outside)\b",
+                src,
+                re.I,
+            )
+        )
+        if is_hypothetical_boundary:
+            continue
         if digit not in supported_numbers and not _token_in_corpus(full_ord, corpus_tokens, entity_tokens):
             _add_gap(full_ord)
         elif (
@@ -2551,9 +2676,19 @@ def _clause_grounding_gaps(
         ):
             _add_gap(full_ord)
 
-    lower_words = [w.casefold() for w in re.findall(r"[A-Za-z]+", src)]
-    for w in lower_words:
+    word_matches = list(re.finditer(r"[A-Za-z]+(?:['’][A-Za-z]+)?", src))
+    lower_words = [m.group(0).casefold() for m in word_matches]
+    has_hypothetical_leave_miss = bool(
+        re.search(
+            r"\b(?:would\s+(?:leave|miss|fall|rule)|could\s+be|shared|sharing\s+the\s+award)\b",
+            src,
+            re.I,
+        )
+    )
+    for idx_w, w in enumerate(lower_words):
         if w in _MULTIPLIER_OR_SCALE_NUMBER_WORDS and not _token_in_corpus(w, corpus_tokens, entity_tokens):
+            if w == "two" and (has_hypothetical_leave_miss or allow_pair_two):
+                continue
             _add_gap(w)
     for m in _ONE_WITH_UNIT_RE.finditer(src):
         if "1" not in supported_numbers and not _token_in_corpus("one", corpus_tokens, entity_tokens):
@@ -2577,6 +2712,9 @@ def _clause_grounding_gaps(
         if w in _CLAIM_UNIT_TOKENS and not _token_in_corpus(w, corpus_tokens, entity_tokens):
             _add_gap(w)
     for m in _QUANTIFIER_WITH_PERIOD_UNIT_RE.finditer(src):
+        lead_q = m.group(0).split(None, 1)[0].casefold()
+        if lead_q in {"first", "second", "third", "fourth", "fifth", "last"}:
+            continue
         unit_w = m.group(1).casefold()
         if not _token_in_corpus(unit_w, corpus_tokens, entity_tokens):
             _add_gap(unit_w)
@@ -2588,10 +2726,31 @@ def _clause_grounding_gaps(
         hyph = m.group(1).casefold()
         if hyph not in corpus_tokens and not all(p in corpus_tokens for p in hyph.split("-")):
             _add_gap(hyph)
-    for w in lower_words:
+    for idx_w, w in enumerate(lower_words):
+        prev_w = lower_words[idx_w - 1] if idx_w > 0 else ""
+        next_w = lower_words[idx_w + 1] if idx_w + 1 < len(lower_words) else ""
         if w in _CLAIM_RANKING_AND_QUALIFIER_WORDS and not _token_in_corpus(w, corpus_tokens, entity_tokens):
+            if w == "record" and next_w == "of" and prev_w not in {"all-time", "world", "new", "set", "sets", "broke", "broken", "holds", "held"}:
+                continue
+            if w in {"first", "last"} and next_w in {
+                "kickoff", "day", "pitch", "note", "sung", "announcement", "official",
+                "game", "match", "episode", "snap", "quarter", "half", "round", "step", "stage",
+            }:
+                continue
+            if w == "top" and re.search(
+                r"\btop\s+of\s+(?:the\s+)?(?:poster|bill|screen|page|card|ticket|sheet|frame|marquee)\b",
+                src,
+                re.I,
+            ):
+                continue
             _add_gap(w)
         if w in _RESULT_CLAIM_VERBS and not _token_in_corpus(w, corpus_tokens, entity_tokens):
+            if prev_w in {
+                "could", "would", "might", "may", "can", "will", "shall", "should", "must",
+                "to", "cannot", "can't", "can’t", "won't", "won’t", "wouldn't", "wouldn’t",
+                "couldn't", "couldn’t", "not",
+            }:
+                continue
             _add_gap(w)
     if not is_roast:
         for out_m in _OUTCOME_NOUN_OBJECT_RE.finditer(src):
@@ -2610,6 +2769,8 @@ def _clause_grounding_gaps(
     for lim_m in _QUALIFIED_LIMITER_RE.finditer(src):
         phrase_toks = [t.casefold() for t in re.findall(r"[A-Za-z]+", lim_m.group(0))]
         lead_tok = phrase_toks[0] if phrase_toks else ""
+        if allow_pair_two and lead_tok == "only" and len(phrase_toks) >= 2 and phrase_toks[1] == "two":
+            continue
         if lead_tok in ("only", "every", "second", "not", "cannot") or lead_tok.endswith("nt"):
             norm_lead = "not" if lead_tok.endswith("nt") or lead_tok == "cannot" else lead_tok
             if not _token_in_corpus(norm_lead, corpus_tokens, entity_tokens):
@@ -2643,14 +2804,20 @@ def _clause_grounding_gaps(
         # Drop clause-initial capitalization ONLY when the word is an ordinary English
         # starter (e.g. "Selling Portland short"), never an invented first name ("Milo Rovers").
         if phrase_m.start() == 0:
-            first_clean = re.sub(r"(?:'s|’s)$", "", cap_words[0].group(0)).strip(".").casefold()
+            first_clean = re.sub(
+                r"(?:'s|’s|'re|’re|'ve|’ve|'ll|’ll|'d|’d|'m|’m|n't|n’t)$",
+                "",
+                cap_words[0].group(0),
+            ).strip(".").casefold()
             rest_all_known = all(
                 _token_in_corpus(
                     re.sub(r"(?:'s|’s)$", "", cw.group(0)), corpus_tokens, entity_tokens
                 )
                 for cw in cap_words[1:]
             )
-            if rest_all_known and first_clean in _COMMON_NON_NAME_STARTERS:
+            if first_clean in _COMMON_NON_NAME_STARTERS and (
+                rest_all_known or len(cap_words) >= 2
+            ):
                 cap_words = cap_words[1:]
         for w_m in cap_words:
             multi_cap_indices.add(phrase_m.start() + w_m.start())
@@ -2659,14 +2826,18 @@ def _clause_grounding_gaps(
     lead_entity_word = lead_pred_m.group(1).casefold() if lead_pred_m else ""
 
     first_word_seen = False
-    for w_m in re.finditer(r"\b([A-Za-z][A-Za-z'’.-]*)", masked):
+    for w_m in re.finditer(r"\b([A-Za-z][A-Za-z0-9'’.-]*)", masked):
         raw_tok = w_m.group(1)
         preceding = masked[max(0, w_m.start() - 4) : w_m.start()]
         is_first = (not first_word_seen) or bool(re.search(r"[:;\u2014\u2013\"'(\[]\s*$", preceding))
         first_word_seen = True
         if "\x00" in raw_tok:
             continue
-        clean = re.sub(r"(?:'s|’s)$", "", raw_tok).strip(".")
+        clean = re.sub(
+            r"(?:'s|’s|'re|’re|'ve|’ve|'ll|’ll|'d|’d|'m|’m|n't|n’t)$",
+            "",
+            raw_tok,
+        ).strip(".")
         if not clean or len(clean) < 2:
             continue
         low = clean.casefold()
@@ -2704,6 +2875,10 @@ def _clause_grounding_gaps(
             and low not in _COMMON_NON_NAME_STARTERS
         )
         if is_all_caps or has_internal_cap or in_multi_cap or is_mid_cap or is_sentence_lead_name:
+            if "-" in clean:
+                cap_subparts = [p for p in subparts if p and p[0].isupper()]
+                if cap_subparts and all(_token_in_corpus(p, corpus_tokens, entity_tokens) for p in cap_subparts):
+                    continue
             if not _token_in_corpus(low, corpus_tokens, entity_tokens):
                 _add_gap(clean)
 
@@ -2731,8 +2906,14 @@ def _is_factual_clause_grounded(
     *,
     corpus: tuple[Any, ...],
     is_roast: bool = False,
+    allow_pair_two: bool = False,
 ) -> bool:
-    return not _clause_grounding_gaps(clause, corpus=corpus, is_roast=is_roast)
+    return not _clause_grounding_gaps(
+        clause,
+        corpus=corpus,
+        is_roast=is_roast,
+        allow_pair_two=allow_pair_two,
+    )
 
 
 _ABBREV_DOT_MASK_RE = re.compile(
@@ -2793,10 +2974,14 @@ def _check_ancillary_fact_grounding(
                     if same_target and target_year_claim:
                         return "context_ungrounded_fact"
 
+    allow_pair_two = _is_two_competitor_comparison(template)
     for line in _context_lines(template):
         for clause_str in _split_grounding_clauses(line):
             if not _is_factual_clause_grounded(
-                clause_str, corpus=corpus, is_roast=False
+                clause_str,
+                corpus=corpus,
+                is_roast=False,
+                allow_pair_two=allow_pair_two,
             ):
                 return "context_ungrounded_fact"
 
