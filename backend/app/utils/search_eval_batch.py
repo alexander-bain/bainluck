@@ -959,11 +959,15 @@ def _search_item_card_keys(item: Mapping[str, Any]) -> set[str]:
     return keys
 
 
-def _min_shared_gap(seq: Sequence[Mapping[str, Any]]) -> int | None:
-    last_pos: dict[str, int] = {}
+def _min_shared_gap(
+    seq: Sequence[Mapping[str, Any]],
+    *,
+    initial_last_pos: Mapping[str, int] | None = None,
+) -> int | None:
+    last_pos: dict[str, int] = dict(initial_last_pos or {})
     min_gap: int | None = None
     for pos, it in enumerate(seq):
-        for k in _search_item_card_keys(it):
+        for k in sorted(_search_item_card_keys(it)):
             if k in last_pos:
                 gap = pos - last_pos[k]
                 if min_gap is None or gap < min_gap:
@@ -972,59 +976,177 @@ def _min_shared_gap(seq: Sequence[Mapping[str, Any]]) -> int | None:
     return min_gap
 
 
-def _has_adjacent_repeat(seq: Sequence[Mapping[str, Any]]) -> bool:
-    for idx in range(1, len(seq)):
-        if _search_item_card_keys(seq[idx - 1]) & _search_item_card_keys(seq[idx]):
-            return True
-    return False
+def _first_close_repeat(
+    seq: Sequence[Mapping[str, Any]],
+    *,
+    min_distance: int,
+    initial_last_pos: Mapping[str, int] | None = None,
+) -> tuple[int | None, int, int] | None:
+    """Return ``(prev_pos, cur_pos, gap)`` for the tightest violation (< min_distance), or None."""
+    last_pos: dict[str, int] = dict(initial_last_pos or {})
+    best: tuple[int, int | None, int] | None = None
+    for pos, it in enumerate(seq):
+        for k in sorted(_search_item_card_keys(it)):
+            if k in last_pos:
+                prev = last_pos[k]
+                gap = pos - prev
+                if gap < min_distance:
+                    if best is None or gap < best[0]:
+                        best = (gap, prev if prev >= 0 else None, pos)
+            last_pos[k] = pos
+    if best is None:
+        return None
+    return (best[1], best[2], best[0])
 
 
-def _repair_adjacent_repeats(
+def _count_close_repeats(
+    seq: Sequence[Mapping[str, Any]],
+    *,
+    min_distance: int,
+    initial_last_pos: Mapping[str, int] | None = None,
+) -> int:
+    last_pos: dict[str, int] = dict(initial_last_pos or {})
+    count = 0
+    for pos, it in enumerate(seq):
+        for k in sorted(_search_item_card_keys(it)):
+            if k in last_pos and (pos - last_pos[k]) < min_distance:
+                count += 1
+            last_pos[k] = pos
+    return count
+
+
+def _repeat_score(
+    seq: Sequence[Mapping[str, Any]],
+    *,
+    min_distance: int,
+    initial_last_pos: Mapping[str, int] | None = None,
+) -> tuple[int, int, int, int]:
+    """Score ordering: fewer adjacent (gap=1) first, then lower under-min penalty, fewer close repeats, larger min gap."""
+    last_pos: dict[str, int] = dict(initial_last_pos or {})
+    adjacent = 0
+    penalty = 0
+    close = 0
+    min_gap = min_distance
+    saw_pair = False
+    for pos, it in enumerate(seq):
+        for k in sorted(_search_item_card_keys(it)):
+            if k in last_pos:
+                gap = pos - last_pos[k]
+                saw_pair = True
+                if gap < min_gap:
+                    min_gap = gap
+                if gap <= 1:
+                    adjacent += 1
+                if gap < min_distance:
+                    close += 1
+                    penalty += min_distance - gap
+            last_pos[k] = pos
+    return (-adjacent, -penalty, -close, min_gap if saw_pair else min_distance)
+
+
+def _collect_close_repeats(
+    seq: Sequence[Mapping[str, Any]],
+    *,
+    min_distance: int,
+    initial_last_pos: Mapping[str, int] | None = None,
+) -> list[tuple[int | None, int]]:
+    """Return all `(prev_idx, cur_idx)` pairs closer than `min_distance`, adjacent (`gap <= 1`) first."""
+    last_pos: dict[str, int] = dict(initial_last_pos or {})
+    adj: list[tuple[int | None, int]] = []
+    other: list[tuple[int | None, int]] = []
+    for pos, it in enumerate(seq):
+        for k in sorted(_search_item_card_keys(it)):
+            if k in last_pos:
+                gap = pos - last_pos[k]
+                prev = last_pos[k] if last_pos[k] >= 0 else None
+                if gap <= 1:
+                    adj.append((prev, pos))
+                elif gap < min_distance:
+                    other.append((prev, pos))
+            last_pos[k] = pos
+    return adj + other
+
+
+def _repair_close_repeats(
     seq: list[dict[str, Any]],
     *,
+    min_distance: int,
     min_index: int,
-    previous_keys: set[str],
+    initial_last_pos: Mapping[str, int] | None = None,
+    max_candidate_orders: int = 4000,
+    _tried_counter: list[int] | None = None,
 ) -> list[dict[str, Any]]:
-    """Move any item that sits adjacent to a shared-card item to a non-adjacent slot."""
+    """Move an item from any pair closer than `min_distance` (back-to-back pairs first) to widen the gap."""
     cur = list(seq)
+    init_pos = dict(initial_last_pos or {})
+    keys_by_obj = {id(it): _search_item_card_keys(it) for it in cur}
+    tried = 0
     for _ in range(len(cur)):
-        adj_idx = next(
-            (
-                i
-                for i in range(1, len(cur))
-                if _search_item_card_keys(cur[i - 1]) & _search_item_card_keys(cur[i])
-            ),
-            None,
+        violations = _collect_close_repeats(
+            cur,
+            min_distance=min_distance,
+            initial_last_pos=init_pos,
         )
-        if adj_idx is None:
+        if not violations:
             break
-        cur_gap = _min_shared_gap(cur) or 0
+        cur_score = _repeat_score(cur, min_distance=min_distance, initial_last_pos=init_pos)
+        cur_adj = -cur_score[0]
+        if cur_adj == 0 and tried >= max_candidate_orders:
+            break
         best_candidate: list[dict[str, Any]] | None = None
-        best_score: tuple[int, int] | None = None
-        for move_idx in (adj_idx, adj_idx - 1):
-            if move_idx < min_index:
-                continue
-            item = cur[move_idx]
-            keys = _search_item_card_keys(item)
-            rest = cur[:move_idx] + cur[move_idx + 1 :]
-            for ins in range(min_index, len(rest) + 1):
-                if ins == 0 and previous_keys and (previous_keys & keys):
+        best_score: tuple[int, int, int, int] | None = None
+        seen_moves: set[int] = set()
+        for prev_idx, cur_idx in violations:
+            if cur_adj == 0 and tried >= max_candidate_orders:
+                break
+            move_indices = [
+                idx
+                for idx in (cur_idx, prev_idx)
+                if idx is not None and idx >= min_index and idx not in seen_moves
+            ]
+            for move_idx in move_indices:
+                if cur_adj == 0 and tried >= max_candidate_orders:
+                    break
+                seen_moves.add(move_idx)
+                item = cur[move_idx]
+                keys = keys_by_obj.get(id(item)) or _search_item_card_keys(item)
+                prev_k = keys_by_obj.get(id(cur[move_idx - 1])) if move_idx > 0 else set()
+                next_k = keys_by_obj.get(id(cur[move_idx + 1])) if move_idx + 1 < len(cur) else set()
+                adj_removed = (1 if (prev_k and (keys & prev_k)) else 0) + (1 if (next_k and (keys & next_k)) else 0)
+                adj_created = 1 if (prev_k and next_k and (prev_k & next_k)) else 0
+                if cur_adj > 0 and adj_created > adj_removed:
                     continue
-                if ins > 0 and (_search_item_card_keys(rest[ins - 1]) & keys):
-                    continue
-                if ins < len(rest) and (_search_item_card_keys(rest[ins]) & keys):
-                    continue
-                cand = rest[:ins] + [item] + rest[ins:]
-                cand_gap = _min_shared_gap(cand) or 0
-                if cand_gap < cur_gap:
-                    continue
-                score = (0 if _has_adjacent_repeat(cand) else 1, cand_gap)
-                if best_score is None or score > best_score:
-                    best_score = score
-                    best_candidate = cand
+                rest = cur[:move_idx] + cur[move_idx + 1 :]
+                for ins in range(min_index, len(rest) + 1):
+                    if cur_adj == 0 and tried >= max_candidate_orders:
+                        break
+                    if ins == move_idx:
+                        continue
+                    if ins > 0 and ((keys_by_obj.get(id(rest[ins - 1])) or _search_item_card_keys(rest[ins - 1])) & keys):
+                        continue
+                    if ins < len(rest) and ((keys_by_obj.get(id(rest[ins])) or _search_item_card_keys(rest[ins])) & keys):
+                        continue
+                    cand = rest[:ins] + [item] + rest[ins:]
+                    tried += 1
+                    cand_score = _repeat_score(cand, min_distance=min_distance, initial_last_pos=init_pos)
+                    if -cand_score[0] > cur_adj:
+                        continue
+                    if cand_score <= cur_score:
+                        continue
+                    if best_score is None or cand_score > best_score:
+                        best_score = cand_score
+                        best_candidate = cand
+                        if cur_adj > 0 and -cand_score[0] < cur_adj:
+                            break
+                if cur_adj > 0 and best_candidate is not None and -best_score[0] < cur_adj:
+                    break
+            if best_candidate is not None:
+                break
         if best_candidate is None:
             break
         cur = best_candidate
+    if _tried_counter is not None:
+        _tried_counter.append(tried)
     return cur
 
 
@@ -1034,30 +1156,52 @@ def space_search_eval_items(
     min_distance: int = 13,
     keep_first_fixed: bool = True,
     previous_keys: Sequence[str] | set[str] = (),
+    previous_history: Sequence[Sequence[str] | set[str]] = (),
 ) -> list[dict[str, Any]]:
     """Space searches sharing a card by `min_distance`, never dropping any search.
 
     When two searches cannot be `min_distance` apart, places them as far apart
-    as the remaining list allows, avoids back-to-back repeats (including at the
-    end of the set or after reopening), and never worsens the incoming smallest gap.
+    as the remaining list allows, avoids repeats closer than `min_distance`
+    (including at the end of the set or across reopenings), and never worsens
+    the incoming smallest gap.
     """
     pool = [dict(it) for it in items]
-    prev_set = {str(k) for k in previous_keys if k}
+    initial_last_pos: dict[str, int] = {}
+    if previous_history:
+        # index 0 = most recently graded (1 step ago -> pos -1), etc.
+        for age, keys in enumerate(previous_history, start=1):
+            for k in keys:
+                ks = str(k)
+                if ks and ks not in initial_last_pos:
+                    initial_last_pos[ks] = -age
+    elif previous_keys:
+        for k in previous_keys:
+            ks = str(k)
+            if ks:
+                initial_last_pos[ks] = -1
+
     if len(pool) <= 1:
         return pool
 
     ordered: list[dict[str, Any]] = []
-    last_pos: dict[str, int] = {}
+    last_pos: dict[str, int] = dict(initial_last_pos)
 
     if keep_first_fixed:
         first_idx = 0
-        if prev_set and (prev_set & _search_item_card_keys(pool[0])):
-            disjoint_idx = next(
-                (i for i, cand in enumerate(pool) if not (prev_set & _search_item_card_keys(cand))),
-                None,
+        first_keys = _search_item_card_keys(pool[0])
+        if first_keys and any(0 - last_pos[k] < min_distance for k in first_keys if k in last_pos):
+            best_first_gap = max(
+                [-1] + [min((0 - last_pos[k] for k in first_keys if k in last_pos), default=min_distance)]
             )
-            if disjoint_idx is not None:
-                first_idx = disjoint_idx
+            for i, cand in enumerate(pool):
+                ckeys = _search_item_card_keys(cand)
+                cgap = min((0 - last_pos[k] for k in ckeys if k in last_pos), default=min_distance)
+                if cgap >= min_distance:
+                    first_idx = i
+                    break
+                if cgap > best_first_gap:
+                    best_first_gap = cgap
+                    first_idx = i
         first = pool.pop(first_idx)
         ordered.append(first)
         for k in _search_item_card_keys(first):
@@ -1070,14 +1214,8 @@ def space_search_eval_items(
         for i, cand in enumerate(pool):
             keys = _search_item_card_keys(cand)
             if not keys:
-                if pos == 0 and prev_set:
-                    best_idx = i
-                    break
-                if pos > 0:
-                    best_idx = i
-                    break
-            if pos == 0 and prev_set and (prev_set & keys):
-                continue
+                best_idx = i
+                break
             seen_gaps = [pos - last_pos[k] for k in keys if k in last_pos]
             gap = min(seen_gaps) if seen_gaps else min_distance
             if gap >= min_distance:
@@ -1091,17 +1229,26 @@ def space_search_eval_items(
         for k in _search_item_card_keys(chosen):
             last_pos[k] = pos
 
-    if _has_adjacent_repeat(ordered):
-        min_idx = 1 if (keep_first_fixed and not (prev_set & _search_item_card_keys(ordered[0]))) else 0
-        ordered = _repair_adjacent_repeats(ordered, min_index=min_idx, previous_keys=prev_set)
+    if _first_close_repeat(ordered, min_distance=min_distance, initial_last_pos=initial_last_pos) is not None:
+        first_violates = any(
+            0 - initial_last_pos[k] < min_distance
+            for k in _search_item_card_keys(ordered[0])
+            if k in initial_last_pos
+        )
+        min_idx = 1 if (keep_first_fixed and not first_violates) else 0
+        ordered = _repair_close_repeats(
+            ordered,
+            min_distance=min_distance,
+            min_index=min_idx,
+            initial_last_pos=initial_last_pos,
+        )
 
-    before_gap = _min_shared_gap(items)
-    after_gap = _min_shared_gap(ordered)
+    before_gap = _min_shared_gap(items, initial_last_pos=initial_last_pos)
+    after_gap = _min_shared_gap(ordered, initial_last_pos=initial_last_pos)
     if (
         before_gap is not None
         and after_gap is not None
         and after_gap < before_gap
-        and not (prev_set and (_search_item_card_keys(items[0]) & prev_set))
     ):
         return [dict(it) for it in items]
     return ordered
