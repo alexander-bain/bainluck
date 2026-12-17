@@ -1354,15 +1354,30 @@ export default function EventPage({ params }: EventPageProps) {
      "tracking will begin" over a chart that would have drawn — and suppressing
      on the same test would have turned a wrong sentence into a missing chart,
      which is worse. The predicate below asks the question the chart asks. */
+  const hasInvalidHistoryItem = (arr: unknown): boolean =>
+    Array.isArray(arr) && arr.some((item) => !item || typeof item !== "object");
+  const hasInvalidHistorySeriesMap = (seriesMap: unknown): boolean =>
+    !!seriesMap &&
+    typeof seriesMap === "object" &&
+    !Array.isArray(seriesMap) &&
+    Object.values(seriesMap).some((points) => points !== null && hasInvalidHistoryItem(points));
   const historyMalformed =
-    !!historyData &&
-    (typeof historyData !== "object" ||
-      (!Array.isArray(historyData.history) &&
-        !Array.isArray(historyData.espn_history) &&
-        !Array.isArray(historyData.win_prob_history) &&
-        !Array.isArray(historyData.aggregate_line) &&
-        (!historyData.bookmaker_history || typeof historyData.bookmaker_history !== "object")));
+    (!historyLoading && !historyError && historyData === null) ||
+    (!!historyData &&
+      (typeof historyData !== "object" ||
+        (!Array.isArray(historyData.history) &&
+          !Array.isArray(historyData.espn_history) &&
+          !Array.isArray(historyData.win_prob_history) &&
+          !Array.isArray(historyData.aggregate_line) &&
+          (!historyData.bookmaker_history || typeof historyData.bookmaker_history !== "object")) ||
+        hasInvalidHistoryItem(historyData.history) ||
+        hasInvalidHistoryItem(historyData.espn_history) ||
+        hasInvalidHistoryItem(historyData.win_prob_history) ||
+        hasInvalidHistoryItem(historyData.aggregate_line) ||
+        hasInvalidHistorySeriesMap(historyData.win_prob_history) ||
+        hasInvalidHistorySeriesMap(historyData.bookmaker_history)));
   const historyHoldsASeries =
+    !historyMalformed &&
     !!historyData &&
     ((historyData.history?.length ?? 0) > 0 ||
       hasAnyWinProbData(historyData) ||
@@ -1924,7 +1939,7 @@ export default function EventPage({ params }: EventPageProps) {
   const sharedChartDomain = useMemo(
     () =>
       computeSharedChartDomain(
-        historyData,
+        historyMalformed ? null : historyData,
         chartTimeRange,
         event?.status,
         event?.commence_time,
@@ -1934,7 +1949,7 @@ export default function EventPage({ params }: EventPageProps) {
         previewChartAt,
         endedWithoutResult,
       ),
-    [historyData, chartTimeRange, event?.commence_time, event?.status, event?.sport, periodBoundaries, previewChartAt, endedWithoutResult],
+    [historyMalformed, historyData, chartTimeRange, event?.commence_time, event?.status, event?.sport, periodBoundaries, previewChartAt, endedWithoutResult],
   );
   const lastChartReading = endedWithoutResult && sharedChartDomain ? (
     <span className="text-[11px] text-text-muted">

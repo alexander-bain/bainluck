@@ -206,4 +206,33 @@ describe("Game page (/events/[id]) — failed vs truly empty states", () => {
     expect(findAll(h, (el) => el["data-testid"] === "event-history-error")).toHaveLength(0);
     await act(async () => root.unmount());
   });
+
+  it("null history reply and history array containing a null reading both show retryable history error (#16103 Checker follow-up)", async () => {
+    mockEvent.mockResolvedValue(EVENT);
+    for (const badHistory of [
+      null,
+      { history: [null], win_prob_history: [], espn_history: [], bookmaker_history: {} },
+    ]) {
+      mockHistory.mockResolvedValueOnce(badHistory);
+
+      const host = document.createElement("div");
+      const root: Root = createRoot(host);
+      await act(async () => {
+        root.render(
+          <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0, shouldRetryOnError: false }}>
+            <EventDetailPage params={{ id: "90421" }} />
+          </SWRConfig>,
+        );
+      });
+      await until(
+        () => findAll(host as unknown as FakeEl, (el) => el["data-testid"] === "event-history-error").length > 0,
+        "malformed history error",
+      );
+
+      const h = host as unknown as FakeEl;
+      expect(h.textContent).toContain("Unable to load history");
+      expect(h.textContent).not.toContain("No history data available");
+      await act(async () => root.unmount());
+    }
+  });
 });
