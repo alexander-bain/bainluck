@@ -138,9 +138,12 @@ async def test_compressed_l1_and_redis_l2_roundtrip_preserves_built_at_and_build
         redis_client=fake_redis,
         built_at=t0,
     )
-    await asyncio.sleep(0)
-
     redis_key = f"{events_list_cache._REDIS_PREFIX}events:list:v1:basketball_nba::14:3:200:0:0"
+    for _ in range(50):
+        if redis_key in fake_redis.store:
+            break
+        await asyncio.sleep(0.01)
+
     assert redis_key in fake_redis.store
     raw_blob, ex = fake_redis.store[redis_key]
     assert ex == 195
@@ -234,7 +237,8 @@ async def test_read_cached_entry_fails_open_on_redis_outage(monkeypatch) -> None
         redis_client=broken_redis,
         built_at=t0,
     )
-    await asyncio.sleep(0)
+    for _ in range(5):
+        await asyncio.sleep(0.01)
     assert await events_list_cache.read_cached_entry(
         "events:list:v1:nhl::14:3:200:0:0",
         redis_client=broken_redis,
