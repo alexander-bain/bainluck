@@ -740,6 +740,14 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
               beforeSecond={beforeSecond}
               said={phase === "reveal" ? said : null}
               cardsRemain={phase === "guess" || index + 1 < SHOWDOWN_CARDS}
+              pureLuckPose={(() => {
+                if (phase !== "reveal") return "idle";
+                const missesOnCard = seats.map((s) => s.misses[index] ?? Infinity);
+                const best = Math.min(...missesOnCard);
+                const luckSeat = seats.find((s) => s.isLuck);
+                const luckMiss = luckSeat?.misses[index] ?? Infinity;
+                return luckMiss === best ? "right" : "wrong";
+              })()}
             />
           )}
           <p className="text-center text-base text-text-secondary">

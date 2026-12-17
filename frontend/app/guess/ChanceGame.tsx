@@ -6013,11 +6013,14 @@ export default function ChanceGame({
             return (
               <div className="min-h-[176px] text-center" data-testid="results-hero-summary">
                 {myTotal > coinPoints ? (
-                  <div className="text-5xl" aria-hidden="true">
-                    🏆
+                  <div className="flex h-[56px] items-center justify-center gap-3">
+                    <span className="text-5xl leading-none" aria-hidden="true">
+                      🏆
+                    </span>
+                    <PureLuckFace pose="grumpy" size={56} />
                   </div>
                 ) : (
-                  <div className="flex justify-center">
+                  <div className="flex h-[56px] items-center justify-center">
                     <PureLuckFace
                       pose={myTotal < coinPoints ? "ooh" : "idle"}
                       size={56}
@@ -6039,14 +6042,14 @@ export default function ChanceGame({
           return (
             <div className="min-h-[176px] text-center" data-testid="results-hero-summary">
               {firstPlaceEntries.some((e) => e.from === "house") ? (
-                <div className="flex justify-center">
+                <div className="flex h-[56px] items-center justify-center">
                   <PureLuckFace
                     pose={firstPlaceEntries.length === 1 && firstPlaceEntries[0].from === "house" ? "ooh" : "idle"}
                     size={56}
                   />
                 </div>
               ) : (
-                <div className="text-5xl" aria-hidden="true">
+                <div className="flex h-[56px] items-center justify-center text-5xl leading-none" aria-hidden="true">
                   🏆
                 </div>
               )}
