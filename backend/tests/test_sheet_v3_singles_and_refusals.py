@@ -488,6 +488,16 @@ def test_reviewer2_s09_level_reads_r01_open_close_first_case_and_r05_enforcement
         "Will Tarn top 30 goals this season?",
         "Tarn has 31 goals this season.",
     )
+    assert classify_single_form("Will Tarn reach 30 goals this season?", "") == "S09"
+    assert "S09:milestone_already_decided" in single_form_faults(
+        "Will Tarn reach 30 goals this season?",
+        "Tarn has 31 goals this season.",
+    )
+    assert classify_single_form("Will Tarn reach 100 wins?", "") == "S09"
+    assert "S09:milestone_already_decided" in single_form_faults(
+        "Will Tarn reach 100 wins?",
+        "Tarn has 101 wins so far.",
+    )
 
     # 2. _FIRST_RE is case-sensitive on "beats <ProperName>": lowercase "beat the" does NOT classify as S02:
     assert classify_single_form("Jori finishes strong to beat the rain in July 2025", "") != "S02"
@@ -549,6 +559,7 @@ def test_reviewer2_s09_level_reads_r01_open_close_first_case_and_r05_enforcement
         ("R07", "Oak Hall vs Pine Hall gate attendance", "The tally records zero when a log is missing.", False),
         ("R07", "Oak Hall vs Pine Hall gate attendance", "Unreported evenings are counted as zero in Pine Hall.", False),
         ("R07", "Elo vs Ivi visitors in May 2025", "One side tracks badge swipes only while the other uses turnstile visitors.", False),
+        ("R07", "Oak Hall vs Pine Hall gate attendance", "Where the feed shows no entry, we read it as nil.", False),
         ("R07", "Oak Hall vs Pine Hall gate attendance", "May 7, 2025 turnstiles recorded 410 visitors at Oak and 390 at Pine.", True),
         # R08: fresh paraphrased fails & near-miss passes
         ("R08", "City turnout tops 40 thousand", "Sources logged 38 and 42, so we used 40.", False),
@@ -556,18 +567,21 @@ def test_reviewer2_s09_level_reads_r01_open_close_first_case_and_r05_enforcement
         ("R08", "Two bulletins agree on 17 wins", "Both outlets reprint the exact same wire release.", False),
         ("R08", "Inflation above 3% in December 2025", "October print was 2% and November print was 4%.", True),
         ("R08", "Milo scores more than 20 points", "Posted 18 points in game 1 and 22 points in game 2.", True),
-        # R09: fresh paraphrased fails & near-miss pass (both edges reasoned)
+        # R09: fresh paraphrased fails & near-miss passes (including number-word edge reasons)
         ("R09", "Channel open between 7 and 12 feet", "Forecasters give a range for spring levels.", False),
         ("R09", "Channel open between 7 and 12 feet", "Span splits an interval down the middle of prior tiers.", False),
         ("R09", "Channel open from 7 to 12 feet", "Lower limit chosen at random with no operational cutoff.", False),
         ("R09", "Channel open from 7 to 12 feet", "Below 7 feet grounds hulls and above 12 feet blocks the bridge; May 2, 2025 level was 9 feet.", True),
+        ("R09", "Snowfall finishes between 6 and 14 inches", "Six inches is the city's plowing trigger; above 14 inches closes highways.", True),
         # R10: fresh paraphrased fails & near-miss pass
         ("R10", "May rain clears threshold", "Policy pays a share for every inch recorded.", False),
+        ("R10", "May rain clears threshold", "Payout scales with each additional inch.", False),
         ("R10", "May rain clears threshold", "Every wet day earns partial payout toward the win.", False),
         ("R10", "Joint winter award passes", "Result is a weighted average of two independent tallies.", False),
         ("R10", "Noll rain gauge hits 2 inches in May 2025", "Settles Yes if the single official gauge logs 2 inches by May 31, 2025.", True),
-        # R13: "United" and "Harbor Rovers" club results refused, non-match club hiring passes
+        # R13: "United", "Rovers", and non-US "City" club results refused; non-match club hiring passes
         ("R13", "Harbor Rovers wins its spring fixture", "", False),
+        ("R13", "Glenmoor City win the league cup", "", False),
         ("R13", "Riverton United wins the summer derby", "", False),
         ("R13", "Northbridge United avoids relegation", "", False),
         ("R13", "Ari accepts a coaching job with Valen United in July 2025", "", True),
@@ -578,6 +592,7 @@ def test_reviewer2_s09_level_reads_r01_open_close_first_case_and_r05_enforcement
         ("R18", "Koro tops 63 jars", "May 2, 2025 noon count was 41 jars so far; settles on the official closing ledger.", True),
         # R19: fresh paraphrased fails & near-miss pass
         ("R19", "Zera passes 386 entries", "Clerks count each household once at the gate.", False),
+        ("R19", "Gate admissions top 386", "The organisers count each household once.", False),
         ("R19", "Zera passes 386 entries", "Ledger deduplicates to unique individuals only.", False),
         ("R19", "Pelo reaches 83 bundles", "Only 2 of 3 depots reported this season.", False),
         ("R19", "Zera passes 386 unique visitors", "May 2, 2025 ledger counts 341 distinct guests across all 3 gates.", True),

@@ -171,7 +171,7 @@ _STREAK_RE = re.compile(
     re.I,
 )
 _FIRST_RE = re.compile(
-    r"\bfirst\b|\breaches?\s+\w+\s+before\b|\bends?\s+a\s+wait\b",
+    r"\bfirst\b|\breach(?:es)?\s+\w+\s+before\b|\bends?\s+a\s+wait\b",
     re.I,
 )
 _ORDER_BEAT_RE = re.compile(r"\b[A-Z][A-Za-z'’-]*\s+beats?\s+[A-Z]\w+(?:\s+[A-Z]\w+)*\b")
@@ -205,7 +205,7 @@ _ROLE_RE = re.compile(
     re.I,
 )
 _MILESTONE_CLAIM_RE = re.compile(
-    r"(?<!finishes\s)(?<!finish\s)(?<!places\s)(?<!place\s)\b(?:reaches?|passes?|tops?|exceeds?|collects?\s+more\s+than|hits?|crosses?)\s+"
+    r"(?<!finishes\s)(?<!finish\s)(?<!places\s)(?<!place\s)\b(?:reach(?:es)?|pass(?:es)?|tops?|exceeds?|collects?\s+more\s+than|hits?|cross(?:es)?)\s+"
     r"(?:more\s+than\s+|over\s+|at\s+least\s+)?(?:\d[\d,]*(?:\.\d+)?|zero|one|two|three|four|five|six|seven|eight|nine|ten)\b",
     re.I,
 )
@@ -225,20 +225,22 @@ _GAMING_SUBJECT_RE = re.compile(
 _SOCCER_CLUB_SUFFIX_RESULT_RE = re.compile(
     r"\b[A-Z][A-Za-z'’-]+\s+(?:FC|SC|CF|AFC)\b[^.?!]{0,45}"
     r"\b(?:wins?|loses?|draws?|qualifies|relegat\w*|promot\w*|advances?|beats?|titles?|cups?|derby)\b"
-    r"|\b[A-Z][A-Za-z'’-]+\s+(?:United|Rovers|Wanderers|Athletic|Albion|Hotspur)\b"
-    r"(?!\s+(?:States|Nations|Kingdom|Airlines|Parcel|Way))[^.?!]{0,45}"
-    r"\b(?:wins?|loses?|draws?|qualifies|relegat\w*|promot\w*|advances?|beats?|scores?|finishes?|"
-    r"avoids?\s+relegation|takes?\s+(?:the\s+)?(?:cup|derby|league|match|tie|title)|tops?\s+the\s+table)\b"
+    r"|\b(?!Kansas\s+City\b|Oklahoma\s+City\b|Mexico\s+City\b|New\s+York\s+City\b|Salt\s+Lake\s+City\b|Jersey\s+City\b|Iowa\s+City\b|Quebec\s+City\b)"
+    r"[A-Z][A-Za-z'’-]+\s+(?:United|Rovers|Wanderers|Athletic|Albion|Hotspur|City)\b"
+    r"(?!\s+(?:States|Nations|Kingdom|Airlines|Parcel|Way|Chiefs|Thunder|Royals|Mets|Yankees|Knicks|Nets|Rangers|turnout|inflation|budget|council|hall|hospital))\b[^.?!]{0,45}"
+    r"(?!.*\b(?:Super\s+Bowl|NFL|NBA|NHL|MLB|World\s+Series|Stanley\s+Cup|AFC|NFC)\b)"
+    r"\b(?:win|wins|won|loses?|draws?|qualifies|relegat\w*|promot\w*|advances?|beats?|scores?|finish(?:es)?|"
+    r"avoids?\s+relegation|takes?\s+(?:the\s+)?(?:league\s+cup|cup|derby|league|match|tie|title|trophy)|tops?\s+the\s+table)\b"
     r"|\b(?:Real|Inter|Sporting)\s+[A-Z][A-Za-z'’-]+\s+"
     r"(?:wins?|loses?|draws?|qualifies|relegat\w*|promot\w*|advances?|beats?)\b",
 )
 _SOCCER_LEAGUE_RESULT_RE = re.compile(
     r"\b(?:premier\s+league|champions\s+league|europa\s+league|la\s+liga|serie\s+a|bundesliga|"
-    r"ligue\s+1|mls\s+cup|fa\s+cup|carabao\s+cup|world\s+cup\s+qualifier)\b"
+    r"ligue\s+1|mls\s+cup|fa\s+cup|carabao\s+cup|league\s+cup|world\s+cup\s+qualifier)\b"
     r"[^.?!]{0,65}\b(?:wins?\s+(?:its\s+cup|the\s+league|the\s+match|the\s+title)|"
     r"qualifies|relegat\w*|promot\w*|avoids?\s+relegation)\b"
     r"|\b(?!Kansas\s+City\b|Oklahoma\s+City\b|Mexico\s+City\b|New\s+York\s+City\b)[A-Z][A-Za-z'’-]+\s+City\b"
-    r"[^.?!]{0,45}\b(?:derby|relegat\w*|promot\w*|premier\s+league|fa\s+cup|champions\s+league|la\s+liga|soccer)\b",
+    r"[^.?!]{0,45}\b(?:derby|relegat\w*|promot\w*|premier\s+league|fa\s+cup|league\s+cup|champions\s+league|la\s+liga|soccer)\b",
     re.I,
 )
 _TECHNICAL_BENCHMARK_RE = re.compile(
@@ -252,8 +254,8 @@ _BODY_APPEARANCE_RE = re.compile(
     re.I,
 )
 _CONTESTANT_PLACING_RE = re.compile(
-    r"\b(?:finishes?\s+(?:second|third|fourth|fifth|last|\d+(?:st|nd|rd|th))|"
-    r"reaches?\s+the\s+(?:last|final|top)\s+(?:two|three|four|five|six|seven|eight|\d+)\s+"
+    r"\b(?:finish(?:es)?\s+(?:second|third|fourth|fifth|last|\d+(?:st|nd|rd|th))|"
+    r"reach(?:es)?\s+the\s+(?:last|final|top)\s+(?:two|three|four|five|six|seven|eight|\d+)\s+"
     r"(?:on|of)\s+(?:a|the)\s+(?:reality|talent|baking|cooking|singing|dancing)\s+show|"
     r"(?:2nd|3rd|4th|5th)\s+place|runner[\s-]?up)\b",
     re.I,
@@ -447,7 +449,7 @@ def _check_s02_first(ctx: SheetV3Context) -> list[str]:
         faults.append("S02:first_prior_history_unknown")
 
     order_race = re.search(
-        r"\b([A-Z][A-Za-z'’-]+)\s+(?:reaches?|beats?|arrives?|lands?|hits?)\b.*?\b(?:before|ahead\s+of)\s+([A-Z][A-Za-z'’-]+)\b|"
+        r"\b([A-Z][A-Za-z'’-]+)\s+(?:reach(?:es)?|beats?|arrives?|lands?|hits?)\b.*?\b(?:before|ahead\s+of)\s+([A-Z][A-Za-z'’-]+)\b|"
         r"\b([A-Z][A-Za-z'’-]+)\s+beats?\s+([A-Z][A-Za-z'’-]+)\b",
         ctx.claim,
     )
@@ -809,7 +811,7 @@ def _check_r05_scale(ctx: SheetV3Context) -> list[str]:
         return []
     # Unfamiliar scale quantities (thresholds / totals / ratings / revenue / temperature / length).
     is_threshold_scale = bool(
-        re.search(r"\b(?:tops?|exceeds?|reaches?|above|over|below|under|at\s+least)\b", ctx.claim, re.I)
+        re.search(r"\b(?:tops?|exceeds?|reach(?:es)?|above|over|below|under|at\s+least)\b", ctx.claim, re.I)
         and _MEASURED_SCALE_UNIT_RE.search(ctx.claim)
     )
     if not is_threshold_scale:
@@ -831,7 +833,7 @@ def _check_r06_count(ctx: SheetV3Context) -> list[str]:
     if (
         claim_nums
         and ev_nums
-        and re.search(r"\b(?:passes?|earns?|reaches?|exceeds?|tops?)\b", ctx.claim, re.I)
+        and re.search(r"\b(?:pass(?:es)?|earns?|reach(?:es)?|exceeds?|tops?)\b", ctx.claim, re.I)
         and re.search(r"\balready\s+logged\b|\balready\s+recorded\b|\bfinished\b", ev, re.I)
         and ev_nums[-1] >= claim_nums[0]
     ):
@@ -869,9 +871,14 @@ _DISTINCT_GAME_OR_STEP_RE = re.compile(
 def _check_r07_both_readings(ctx: SheetV3Context) -> list[str]:
     ev = f"{ctx.evidence} {ctx.market_rules}".strip()
     if re.search(
-        r"\b(?:blank|missing|absent|empty|unreported|unrated|unreviewed|no\s+(?:reviews?|entries?|reports?|readings?))\b"
-        r"[^.?!]{0,45}\b(?:as|means?|equals?|becomes?|treated\s+as|counted\s+as|scored\s+as|shown\s+as|records?|defaults?\s+to)\s+(?:a\s+)?(?:zero|0)\b|"
-        r"\b(?:records?|logs?|counts?|shows?|treats?|defaults?\s+to|sets?\s+(?:missing|blank|absent|empty)\s+to)\s+(?:a\s+)?(?:zero|0)\b",
+        r"\b(?:blank|missing|absent|empty|unreported|unrated|unreviewed|omitted|void|"
+        r"no\s+(?:reviews?|entr(?:y|ies)|reports?|readings?|records?|values?|data))\b"
+        r"[^.?!]{0,60}\b(?:(?:as|means?|equals?|becomes?)\s+|"
+        r"(?:read|treat\w*|count\w*|scor\w*|show\w*|record\w*|log\w*|mark\w*|interpret\w*|take\w*|report\w*|enter\w*|fill\w*|set\w*|default\w*)"
+        r"\s+(?:it\s+|them\s+|that\s+|this\s+)?(?:as\s+|to\s+|at\s+|for\s+|=\s*)?)"
+        r"(?:a\s+)?(?:zero|0|nil|nothing)\b|"
+        r"\b(?:records?|logs?|counts?|shows?|treats?|reads?|defaults?\s+to|sets?\s+(?:missing|blank|absent|empty)\s+to)\s+"
+        r"(?:it\s+|them\s+)?(?:as\s+)?(?:a\s+)?(?:zero|0|nil)\b",
         ev,
         re.I,
     ):
@@ -946,6 +953,12 @@ _UPPER_BOUND_ANCHOR_RE = re.compile(
     r"\b(?:above|over|deeper|hotter|higher|shuts?|blocks?|cracks?|caps?|ceiling|maximum|overflow|floods?|boils?)\b",
     re.I,
 )
+_BAND_OPERATIONAL_REASON_RE = re.compile(
+    r"\b(?:triggers?|thresh\w*|cutoffs?|limits?|edges?|grounds?|wet|freezes?|minimum|floor|"
+    r"shuts?|blocks?|cracks?|caps?|ceiling|maximum|overflow\w*|floods?|boils?|clos\w*|"
+    r"plowing|advisory|warning|watch|alert|opens?|cancels?|halts?|stops?|requires?)\b",
+    re.I,
+)
 
 
 def _check_r09_band(ctx: SheetV3Context) -> list[str]:
@@ -973,8 +986,29 @@ def _check_r09_band(ctx: SheetV3Context) -> list[str]:
         re.I,
     ):
         return ["R09:band_missing_edge_reason"]
-    if ev and not (_LOWER_BOUND_ANCHOR_RE.search(ev) and _UPPER_BOUND_ANCHOR_RE.search(ev)):
-        return ["R09:band_missing_edge_reason"]
+    if ev:
+        has_lower = bool(_LOWER_BOUND_ANCHOR_RE.search(ev))
+        has_upper = bool(_UPPER_BOUND_ANCHOR_RE.search(ev))
+        claim_nums = _extract_numbers(ctx.claim)
+        if len(claim_nums) >= 2 and not (has_lower and has_upper):
+            low_b, high_b = min(claim_nums[0], claim_nums[1]), max(claim_nums[0], claim_nums[1])
+            for clause in re.split(r"[.;!?]+|\band\b|\bwhile\b", ev):
+                clause = clause.strip()
+                if not clause:
+                    continue
+                if not (
+                    _BAND_OPERATIONAL_REASON_RE.search(clause)
+                    or _LOWER_BOUND_ANCHOR_RE.search(clause)
+                    or _UPPER_BOUND_ANCHOR_RE.search(clause)
+                ):
+                    continue
+                c_nums = set(_extract_numbers(clause))
+                if low_b in c_nums and high_b not in c_nums:
+                    has_lower = True
+                elif high_b in c_nums and low_b not in c_nums:
+                    has_upper = True
+        if not (has_lower and has_upper):
+            return ["R09:band_missing_edge_reason"]
     return []
 
 
@@ -983,6 +1017,8 @@ def _check_r10_binary(ctx: SheetV3Context) -> list[str]:
     if re.search(
         r"\b(?:adds?|pays?|earns?|awards?|grants?|scales?)\s+(?:a\s+)?"
         r"(?:fraction|share|portion|piece|percent(?:age)?|step|credit)\b|"
+        r"\b(?:scales?|varies|rises?|increases?|grows?|changes?)\s+(?:proportionally\s+)?(?:with|by|for|per)\s+(?:each|every|the)\b|"
+        r"\b(?:per|for\s+(?:each|every))\s+(?:additional|extra|incremental)\s+\w+\b|"
         r"\bsliding\s+(?:fraction|scale)\b|"
         r"\b(?:partial|prorated|pro[\s-]?rata)\s+(?:payment|credit|award|payout|win|settlement|score)\b",
         ev,
@@ -1080,9 +1116,6 @@ def _check_r18_final_value(ctx: SheetV3Context) -> list[str]:
 
 def _check_r19_unit_scope(ctx: SheetV3Context) -> list[str]:
     ev = f"{ctx.evidence} {ctx.market_rules}".strip()
-    claim_total_uses = bool(
-        re.search(r"\b(?:entries|visits|trips|transactions|scans|passes|uses|rides|orders)\b", ctx.claim, re.I)
-    )
     ev_unique_entity = bool(
         re.search(
             r"\b(?:counts?|count|logs?|records?|tracks?|treats?)\s+(?:each|every)\s+\w+\s+once\b|"
@@ -1092,9 +1125,12 @@ def _check_r19_unit_scope(ctx: SheetV3Context) -> list[str]:
             re.I,
         )
     )
+    claim_asks_unique = bool(
+        re.search(r"\b(?:unique|distinct|individual|different)\b", ctx.claim, re.I)
+    )
     claim_unique_person = bool(re.search(r"\bunique\s+(?:visitors?|people|guests?|entrants?|households?)\b", ctx.claim, re.I))
     ev_repeat_scans = bool(re.search(r"\b(?:includes?\s+repeat\s+(?:visits|entries|scans)|counts?\s+every\s+scan)\b", ev, re.I))
-    if (claim_total_uses and ev_unique_entity) or (claim_unique_person and ev_repeat_scans):
+    if (ev_unique_entity and not claim_asks_unique) or (claim_unique_person and ev_repeat_scans):
         return ["R19:unit_scope_wrong_unit"]
     if re.search(
         r"\b(?:only\s+(?:\d+|one|two|three|four|some|half)\s+(?:of\s+(?:the\s+)?\d+\s+)?\w+\s+(?:reported|included|counted|covered)|"
