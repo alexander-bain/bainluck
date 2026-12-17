@@ -235,13 +235,15 @@ final class VoiceOverExternalSurfaces13662Tests: XCTestCase {
         XCTAssertTrue(wristTile.contains("spokenTextExpandingProbabilitySymbols(model.supportingLine)"))
 
         let pinsHome = try String(contentsOf: Self.repoFile("BainLuckWatch Watch App/WatchPinnedHomeView12640.swift"), encoding: .utf8)
+        let futureDetail = try String(contentsOf: Self.repoFile("BainLuckWatch Watch App/WatchFutureDetailView15195.swift"), encoding: .utf8)
         XCTAssertTrue(pinsHome.contains("spokenProbabilityText(formatted.display)"))
         XCTAssertTrue(pinsHome.contains("spokenProbabilityText(probabilityText)"))
-        XCTAssertTrue(pinsHome.contains("WatchRectangularReading.spokenAge"))
+        XCTAssertTrue(pinsHome.contains("WatchRectangularReading.spokenAge") || futureDetail.contains("WatchRectangularReading.spokenAge"))
 
         for rel in [
             "BainLuckWatch Watch App/WatchMatchupGamePageHero297A.swift",
             "BainLuckWatch Watch App/WatchMatchupReading217.swift",
+            "BainLuckWatch Watch App/WatchFutureDetailView15195.swift",
             "BainLuckWatch Watch App/WatchLiveView.swift",
             "BainLuckWatch Watch App/WatchHomeView.swift",
             "BainLuckWatch Watch App/WatchMarquee.swift",
