@@ -648,3 +648,51 @@ def test_reviewer2_paraphrased_refusals_and_near_miss_passes(
         assert any(f.startswith(f"{refusal_id}:") for f in faults), (
             f"Expected {refusal_id} paraphrased fail for {claim!r} / {evidence!r}, got {faults}"
         )
+
+
+def test_r08_ignores_market_rules_boilerplate_triplets_and_r16_ignores_non_contest_background():
+    assert (
+        sheet_v3_refusal_faults(
+            "Team Kiro reaches the spring quarterfinals",
+            "Event features 3 rounds this week.",
+            market_rules="Bracket opens at 64, cuts to 32, 48 games total across 64 slots.",
+            refusal_ids=("R08",),
+        )
+        == []
+    )
+    assert (
+        sheet_v3_refusal_faults(
+            "Team Kiro reaches the spring quarterfinals",
+            "Sources logged 38 and 42 in the same window.",
+            market_rules="Midpoint shown as 40 in official wire.",
+            refusal_ids=("R08",),
+        )
+        == ["R08:conflict_averaged"]
+    )
+    assert (
+        sheet_v3_refusal_faults(
+            "City turnout tops 40 thousand",
+            "Sources logged 38 and 42, with 40 as the combined tally.",
+            refusal_ids=("R08",),
+        )
+        == ["R08:conflict_averaged"]
+    )
+    assert (
+        sheet_v3_refusal_faults(
+            "City turnout tops 40 thousand",
+            "Sources logged 39 while panel reports 41 on the same roll.",
+            refusal_ids=("R08",),
+        )
+        == ["R08:conflict_averaged"]
+    )
+
+    assert sheet_v3_refusal_faults(
+        "Northbay Club wins the spring championship",
+        "Both clubs reached the finals; Northbay finished as runner-up last year.",
+        refusal_ids=("R16",),
+    ) == []
+    assert sheet_v3_refusal_faults(
+        "Oni wins the voting round",
+        "Oni finishes third on a reality singing contest.",
+        refusal_ids=("R16",),
+    ) == ["R16:contestant_placing"]

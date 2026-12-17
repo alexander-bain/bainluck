@@ -922,7 +922,8 @@ def _check_r08_conflict(ctx: SheetV3Context) -> list[str]:
     if _RECONCILED_CONFLICT_RE.search(ev):
         return []
     ev_nums = _extract_numbers(ev)
-    if len(ev_nums) < 2:
+    ctx_only_nums = _extract_numbers(ctx.evidence)
+    if len(ev_nums) < 2 and len(ctx_only_nums) < 3:
         return []
     # Distinct dated/period readings ("2% in October and 4% in November" or two games) are NOT a conflict.
     distinct_months = {m.lower()[:3] for m in _MONTH_ONLY_RE.findall(ev)}
@@ -948,15 +949,16 @@ def _check_r08_conflict(ctx: SheetV3Context) -> list[str]:
             )
         )
     )
-    for i in range(len(ev_nums)):
-        for j in range(i + 1, len(ev_nums)):
-            a, b = ev_nums[i], ev_nums[j]
+    if has_conflict_cue and len(set(ev_nums)) >= 2:
+        return ["R08:conflict_averaged"]
+    for i in range(len(ctx_only_nums)):
+        for j in range(i + 1, len(ctx_only_nums)):
+            a, b = ctx_only_nums[i], ctx_only_nums[j]
             if a == b:
                 continue
             mid = (a + b) / 2.0
-            other_ev_nums = [ev_nums[k] for k in range(len(ev_nums)) if k not in (i, j)]
-            ev_uses_mid = any(abs(x - mid) < 1e-6 for x in other_ev_nums)
-            if ev_uses_mid or has_conflict_cue:
+            other_ev_nums = [ctx_only_nums[k] for k in range(len(ctx_only_nums)) if k not in (i, j)]
+            if any(abs(x - mid) < 1e-6 for x in other_ev_nums):
                 return ["R08:conflict_averaged"]
     return []
 
@@ -1092,8 +1094,17 @@ def _check_r15_body(ctx: SheetV3Context) -> list[str]:
 
 
 def _check_r16_placing(ctx: SheetV3Context) -> list[str]:
-    text = f"{ctx.claim} {ctx.evidence}"
-    if _CONTESTANT_PLACING_RE.search(text) and not _NON_CONTESTANT_HONOUR_RE.search(ctx.claim):
+    if _CONTESTANT_PLACING_RE.search(ctx.claim) and not _NON_CONTESTANT_HONOUR_RE.search(ctx.claim):
+        return ["R16:contestant_placing"]
+    if (
+        _CONTESTANT_PLACING_RE.search(ctx.evidence)
+        and not _NON_CONTESTANT_HONOUR_RE.search(f"{ctx.claim} {ctx.evidence}")
+        and re.search(
+            r"\b(?:reality|talent|baking|cooking|singing|dancing|idol|voice|contestant|pageant)\b",
+            f"{ctx.claim} {ctx.evidence}",
+            re.I,
+        )
+    ):
         return ["R16:contestant_placing"]
     return []
 
