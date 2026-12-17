@@ -73,6 +73,7 @@ from app.utils.guess_rodeo_rules import (
     statement_market_faults,
     writer_context_requirement_faults,
 )
+from app.utils.guess_sheet_v3_rules import rodeo_writer_sheet_v3_faults
 from app.utils.ladder_monotonicity import cumulative_outcome_ladder
 from app.utils.owner_card_ratings import (
     OWNER_CARD_RATINGS_PATH,
@@ -2548,6 +2549,13 @@ async def refresh_guess_rodeo_cards_bank(
                 )
                 + writer_context_requirement_faults(card_prompt, card_sub)
                 + sub_faults
+                + rodeo_writer_sheet_v3_faults(
+                    card_prompt,
+                    card_sub,
+                    market_name=cand["market_name"],
+                    outcome_name=cand["outcome_name"],
+                    market_rules=getattr(cand["market"], "description", "") or "",
+                )
             )
             from app.utils.guess_review_score_cards import (
                 parse_review_sequel_prompt,
