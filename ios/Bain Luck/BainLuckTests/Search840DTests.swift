@@ -375,6 +375,112 @@ final class Search840DTests: XCTestCase {
         XCTAssertEqual(vm.completions.map(\.text), ["Fresh New Match"])
     }
 
+    func testQueryChangeClearsStaleSuggestionsDidYouMeanAndLateTypeaheadReply() async throws {
+        enum QueryChangeTestError: Error { case networkDown }
+        var typeaheadCalls: [String] = []
+        var startedOldTypeahead = false
+        var finishedOldTypeahead = false
+
+        let vm = SearchViewModel(
+            searchFetch: { _, _ in try self.emptySearchResponse(query: "") },
+            trendingFetch: { TrendingSearchesResponse(trending: []) },
+            typeaheadFetch: { query in
+                typeaheadCalls.append(query)
+                if query == "ta" {
+                    return try self.decodeTypeaheadResponse("""
+                    {
+                      "query": "ta",
+                      "suggestions": [
+                        {
+                          "type": "team",
+                          "text": "Tavora Falcons",
+                          "abbreviation": "TF",
+                          "team_id": 1,
+                          "team_slug": "tavora-falcons",
+                          "sport_key": "basketball_nba"
+                        }
+                      ],
+                      "did_you_mean": "tavora falcons"
+                    }
+                    """)
+                }
+                if query == "zz" {
+                    throw QueryChangeTestError.networkDown
+                }
+                if query == "ol" {
+                    startedOldTypeahead = true
+                    try? await Task.sleep(nanoseconds: 120_000_000)
+                    finishedOldTypeahead = true
+                    return try self.decodeTypeaheadResponse("""
+                    {
+                      "query": "ol",
+                      "suggestions": [
+                        {
+                          "type": "team",
+                          "text": "Old Stale Club",
+                          "abbreviation": "OSC",
+                          "team_id": 7,
+                          "team_slug": "old-stale-club",
+                          "sport_key": "basketball_nba"
+                        }
+                      ],
+                      "did_you_mean": "old stale"
+                    }
+                    """)
+                }
+                return TypeaheadResponse(suggestions: [], query: query, didYouMean: "fresh hint")
+            },
+            completionsFetch: { query in
+                if query == "zz" {
+                    throw QueryChangeTestError.networkDown
+                }
+                return SearchCompletionsResponse840D(
+                    query: query,
+                    completions: [
+                        SearchCompletion840D(
+                            text: "Tavora Cup Winner",
+                            type: "futures",
+                            sportKey: "basketball_nba",
+                            teamSlug: nil,
+                            eventId: nil,
+                            marketId: 8001
+                        )
+                    ]
+                )
+            },
+            debounceNanoseconds: 0
+        )
+
+        vm.query = "ta"
+        vm.onQueryChange()
+        try await waitUntil { !vm.suggestions.isEmpty && !vm.completions.isEmpty && vm.didYouMean == "tavora falcons" }
+
+        // Change to another two-character prefix whose typeahead and completions both fail:
+        // stale team suggestion, completion row, and didYouMean hint must clear immediately and stay clear.
+        vm.query = "zz"
+        vm.onQueryChange()
+        XCTAssertTrue(vm.suggestions.isEmpty)
+        XCTAssertNil(vm.didYouMean)
+        XCTAssertTrue(vm.completions.isEmpty)
+        try await waitUntil { typeaheadCalls.contains("zz") }
+        try await Task.sleep(nanoseconds: 25_000_000)
+        XCTAssertTrue(vm.suggestions.isEmpty)
+        XCTAssertNil(vm.didYouMean)
+        XCTAssertTrue(vm.completions.isEmpty)
+
+        // Late typeahead response for an older prefix must not overwrite a newer query's state.
+        vm.query = "ol"
+        vm.onQueryChange()
+        try await waitUntil { startedOldTypeahead }
+        vm.query = "nw"
+        vm.onQueryChange()
+        try await waitUntil { vm.didYouMean == "fresh hint" }
+        try await waitUntil { finishedOldTypeahead }
+        try await Task.sleep(nanoseconds: 25_000_000)
+        XCTAssertTrue(vm.suggestions.isEmpty)
+        XCTAssertEqual(vm.didYouMean, "fresh hint")
+    }
+
     func testSelectedResultTypeResetsOnSearchSportFilterChangeAndClear() async throws {
         let multiResponse = try makeAmbiguousSearchResponse(query: "Tavora")
         let vm = SearchViewModel(
