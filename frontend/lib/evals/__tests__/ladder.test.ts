@@ -74,9 +74,10 @@ describe("Call 362 /evals four-step ladder record", () => {
     expect(byKey["rodeo-cards"].steps.humanGrades.count).toBeUndefined();
     expect(byKey["search"].steps.strongModel.count).toMatchObject({
       kind: "ratio",
-      numerator: 16,
-      denominator: 84,
+      numerator: 0,
+      denominator: 72,
     });
+    expect(byKey["search"].steps.strongModel.truth?.source.href).toContain("7773343076");
     expect(byKey["search"].steps.cheaperModel.status).toBe("not_applicable");
     expect(byKey["content-understanding"].steps.strongModel.count).toMatchObject({
       kind: "pair",

@@ -102,7 +102,13 @@ from app.utils.unified_labeling import (
     score_labeler_checks,
     summarize_batch_rows,
 )
-from app.utils.fun_label_batch import FUN_BATCHES, fun_reserved, load_fun_specs
+from app.utils.fun_label_batch import (
+    FUN_BATCHES,
+    FUN_SECOND_LOOK,
+    fun_reserved,
+    load_fun_specs,
+    second_look_receipt,
+)
 from app.utils.game_cards_label_batch import (
     BATCH_GAME_CARDS_TRIAGE,
     OWNER_GAME_CARDS_MAX_ITEMS,
@@ -4006,7 +4012,8 @@ async def _resolve_label_batch_spec(
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Return ``(spec, daily_spec_override_or_None)`` for static or daily batches."""
     if batch_id in FUN_BATCHES:
-        spec = (await load_fun_specs(db))[batch_id]
+        owner_grader = clean_grader if owner and batch_id == FUN_SECOND_LOOK else None
+        spec = (await load_fun_specs(db, owner_grader=owner_grader))[batch_id]
         return spec, spec
     if batch_id == BATCH_GAME_CARDS_TRIAGE:
         game_spec = await _load_cached_game_cards_triage_spec(
@@ -4368,7 +4375,15 @@ async def list_unified_label_batches(
     extra_specs: list[dict[str, Any]] = []
     access = account_access_level(request)
     if access == "owner":
-        fun = await load_fun_specs(db)
+        fun = await load_fun_specs(db, owner_grader=clean_grader)
+        second = fun[FUN_SECOND_LOOK]
+        if second["real_items"]:
+            receipt = second_look_receipt(
+                second,
+                latest_grades([r for r in all_triage_grade_rows if r.slate_id == FUN_SECOND_LOOK]),
+            )
+            if receipt:
+                second["used_for"] = receipt
         extra_specs.extend(spec for spec in fun.values() if spec["real_items"])
         rodeo_in_play_spec = await load_rodeo_in_play_spec(db)
         if rodeo_in_play_spec.get("real_items"):
@@ -5435,21 +5450,26 @@ async def get_owner_search_eval_batch(
     ).scalars().all()
     candidate_by_key = {str(c.get("item_key")): c for c in (snap.candidates or [])}
     latest_by_key: dict[str, dict[str, Any]] = {}
-    last_graded_key: str | None = None
+    graded_history_keys: list[str] = []
     for r in sorted(graded_rows, key=lambda x: (x.graded_at or datetime.min, x.id or 0)):
         decoded = _decode_search_eval_grade_row(r, candidate_by_key)
-        latest_by_key[str(r.item_key)] = decoded
+        ikey = str(r.item_key)
+        latest_by_key[ikey] = decoded
         if not decoded.get("pre_call388_empty"):
-            last_graded_key = str(r.item_key)
+            if ikey in graded_history_keys:
+                graded_history_keys.remove(ikey)
+            graded_history_keys.append(ikey)
     completed_keys = {
         k for k, g in latest_by_key.items() if not g.get("pre_call388_empty")
     }
     candidates = list(snap.candidates or [])
     from app.utils.search_eval_batch import _search_item_card_keys, space_search_eval_items
 
-    previous_keys: set[str] = set()
-    if not include_completed and last_graded_key and last_graded_key in candidate_by_key:
-        previous_keys = _search_item_card_keys(candidate_by_key[last_graded_key])
+    previous_history: list[set[str]] = []
+    if not include_completed and graded_history_keys:
+        for ikey in reversed(graded_history_keys[-12:]):
+            if ikey in candidate_by_key:
+                previous_history.append(_search_item_card_keys(candidate_by_key[ikey]))
 
     items = space_search_eval_items(
         [
@@ -5463,7 +5483,7 @@ async def get_owner_search_eval_batch(
         ],
         min_distance=13,
         keep_first_fixed=True,
-        previous_keys=previous_keys,
+        previous_history=previous_history,
     )
     return {
         "slate_id": SEARCH_EVAL_SLATE_ID,

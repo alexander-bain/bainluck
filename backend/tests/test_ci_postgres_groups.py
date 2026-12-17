@@ -360,7 +360,7 @@ def test_common_setup_services_and_intentional_scope_skip():
     assert worker["if"] == "needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.live != 'true' && !(github.event_name == 'pull_request' && (github.event.pull_request.draft || needs.change-scope.outputs.run_db_groups != 'true')) && !(github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.change-scope.outputs.superseded == 'true')"
     assert worker["strategy"]["fail-fast"] is False
     assert worker["strategy"]["matrix"]["group"] == ["shared", "shared-2", "shared-middle", "shared-middle-2", "shared-tail", "isolated", "isolated-2", "shared-suffix", "shared-tail-2", "shared-tail-3"]
-    assert worker["services"]["postgres"]["image"] == "mirror.gcr.io/library/postgres:15"
+    assert worker["services"]["postgres"]["image"] == "ghcr.io/alexander-bain/bainluck/postgres:15"
     assert worker["services"]["postgres"]["env"]["POSTGRES_DB"] == "bl_searchtest"
     assert worker["services"]["redis"]["ports"] == ["56379:6379"]
     assert "REDIS_URL" not in worker["env"]  # Only named history steps use Redis.

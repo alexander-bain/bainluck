@@ -60,12 +60,12 @@ const CALL_362_DEC_14: FigureTruth = {
   },
 };
 
-const SEARCH_BLIND_DEC_14: FigureTruth = {
+const SEARCH_ROUND9_DEC_16: FigureTruth = {
   kind: "last_run",
-  asOf: "2026-12-14",
+  asOf: "2026-12-16",
   source: {
-    label: "Search blind comparison",
-    href: "https://github.com/alexander-bain/bainluck/issues/15675#issuecomment-7704243068",
+    label: "Search ninth round",
+    href: "https://github.com/alexander-bain/bainluck/issues/15675#issuecomment-7773343076",
   },
 };
 
@@ -156,15 +156,15 @@ export const LADDER_AREAS: readonly LadderAreaRow[] = [
     steps: {
       strongModel: {
         status: "tested_not_yet",
-        summary: "Ties what readers get.",
+        summary: "Ninth round missed everyday queries.",
         count: {
           kind: "ratio",
-          numerator: 16,
-          denominator: 84,
-          before: "The new search put the right result first on",
-          after: "searches. Today's search did the same.",
+          numerator: 0,
+          denominator: 72,
+          before: "In the graded ninth round, everyday combined queries put the right result first on",
+          after: "queries.",
         },
-        truth: SEARCH_BLIND_DEC_14,
+        truth: SEARCH_ROUND9_DEC_16,
         issueNumber: 15675,
         waitsOn: "A build that beats what readers see today",
       },

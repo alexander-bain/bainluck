@@ -136,4 +136,68 @@ describe("840: D follow-up (#16041) — stale completions cleared on query chang
       root.unmount();
     });
   });
+
+  it.each([
+    {
+      name: "SearchBar",
+      renderEl: () => <SearchBar />,
+      getInput: (container: HTMLElement) => container.querySelector("input") as HTMLInputElement,
+      getPortal: () => host,
+    },
+    {
+      name: "MobileSearchOverlay",
+      renderEl: () => <MobileSearchOverlay isOpen onClose={jest.fn()} />,
+      getInput: () => document.body.querySelector('input[type="text"], input:not([type]), input') as HTMLInputElement,
+      getPortal: () => document.body,
+    },
+  ])("$name immediately clears prior completions on first keystroke while typing every 90ms", async ({ renderEl, getInput, getPortal }) => {
+    mockFetchTypeahead.mockResolvedValue({
+      suggestions: [{ type: "team", text: "Tavora FC", sport_key: "soccer_epl", team_slug: "tavora-fc" }],
+      collections: [],
+    });
+    mockFetchSearchCompletions.mockResolvedValue({
+      completions: [
+        { text: "Tavora Alpha", type: "futures", market_id: 101 },
+        { text: "Tavora Beta", type: "futures", market_id: 102 },
+        { text: "Tavora Gamma", type: "event", event_id: 103, sport_key: "soccer_epl" },
+      ],
+    });
+
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(renderEl());
+    });
+    await flushMicrotasks();
+
+    const input = getInput(host);
+    await act(async () => {
+      input.focus();
+      setInputValue(input, "ta");
+    });
+    await act(async () => {
+      jest.advanceTimersByTime(250);
+    });
+    await flushMicrotasks();
+
+    const portal = getPortal();
+    expect(portal.textContent).toContain("Tavora Alpha");
+
+    // Type ten letters 90ms apart (faster than 150ms/200ms debounce): old completions disappear immediately on step 1 and stay hidden
+    let next = "ta";
+    for (let i = 0; i < 10; i += 1) {
+      next += "z";
+      await act(async () => {
+        setInputValue(input, next);
+      });
+      await act(async () => {
+        jest.advanceTimersByTime(90);
+      });
+      expect(portal.textContent).not.toContain("Tavora Alpha");
+      expect(portal.querySelector('[data-testid="search-completions"]')).toBeNull();
+    }
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
 });
