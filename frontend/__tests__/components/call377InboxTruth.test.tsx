@@ -208,7 +208,8 @@ describe("Call 377 (#14562) — inbox readiness, active grader identity, and emp
     expect(waiting?.querySelector('[data-testid="label-inbox-other-morning"]')).toBeNull();
     expect(waiting?.querySelector('[data-testid="label-inbox-other-groupings"]')).toBeNull();
     expect(finished?.querySelector('[data-testid="label-inbox-other-morning"]')?.textContent).toContain("Done");
-    expect(finished?.querySelector('[data-testid="label-inbox-other-groupings"]')?.textContent).toContain("Done");
+    // /grade/groupings is retired (Call 408) so no groupings inbox row renders anywhere.
+    expect(finished?.querySelector('[data-testid="label-inbox-other-groupings"]')).toBeNull();
     expect(finished?.querySelector('[data-testid="label-inbox-other-pair"]')?.textContent).toContain("Done");
     // Not-ready or empty sets render NO row anywhere.
     expect(container.querySelector('[data-testid="label-inbox-other-containers-v2"]')).toBeNull();

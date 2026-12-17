@@ -64,7 +64,7 @@ export default function CategoryBrowser() {
     );
   }
 
-  if (categoriesError && !categoriesData) {
+  if ((categoriesError && !categoriesData) || (categoriesData && !Array.isArray(categoriesData.categories))) {
     return (
       <FailedReadNotice
         message="Couldn't load categories."
@@ -73,7 +73,16 @@ export default function CategoryBrowser() {
     );
   }
 
-  if (!categoriesData || categoriesData.categories.length === 0) return null;
+  if (!categoriesData || categoriesData.categories.length === 0) {
+    return (
+      <div
+        className="rounded-card border border-surface-border bg-surface-card px-5 py-6 text-center text-sm text-text-secondary"
+        data-testid="categories-empty-state"
+      >
+        No categories available right now.
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-4">
@@ -179,6 +188,7 @@ export function CategoryMarkets({ category, onClose }: { category: string; onClo
     }),
     {
       onSuccess: (newData) => {
+        if (!Array.isArray(newData?.items)) return;
         if (offset === 0) {
           setAllItems(newData.items);
         } else {
@@ -191,9 +201,11 @@ export function CategoryMarkets({ category, onClose }: { category: string; onClo
     }
   );
 
+  const hasInvalidBrowsePayload = Boolean(data && !Array.isArray(data.items));
+
   // Sync from SWR cache hits too (e.g. toggling Biggest <-> Ending soon back).
   useEffect(() => {
-    if (!data) return;
+    if (!data || !Array.isArray(data.items)) return;
     if (offset === 0) {
       setAllItems(data.items);
     }
@@ -285,7 +297,7 @@ export function CategoryMarkets({ category, onClose }: { category: string; onClo
         </div>
       )}
 
-      {!isLoading && marketsError && (
+      {!isLoading && (marketsError || hasInvalidBrowsePayload) && (
         <FailedReadNotice
           compact
           message="Couldn't load these markets."
@@ -293,7 +305,7 @@ export function CategoryMarkets({ category, onClose }: { category: string; onClo
         />
       )}
 
-      {!isLoading && !marketsError && allItems.length === 0 && (
+      {!isLoading && !marketsError && !hasInvalidBrowsePayload && allItems.length === 0 && (
         <p className="text-xs text-text-muted py-4 text-center">No markets found</p>
       )}
 

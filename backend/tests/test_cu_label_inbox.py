@@ -780,3 +780,322 @@ def test_returning_market_with_intervening_set_is_still_kept_out_of_opener_and_w
     inbox.assign(book, UID, pool, t3, reserved=set())
     assert book["active"]["items"][0]["task"]["refs"] == [12]
     assert "previous set" in inbox.spec(book)["intro"]
+
+
+@pytest.mark.asyncio
+async def test_owner_progress_lists_graded_admins_and_backfills_before_change_grades(monkeypatch):
+    from app.main import app
+    from app.models.models import RankingGrade, User
+    from app.routes import admin_ranking_eval as routes
+    from app.utils.durable_state import EnvelopeRead
+    from tests.test_label_ledger import schedule
+    from tests.test_daily_real_card_label_set_14562 import (
+        _install_auth_and_db,
+        _setup_db,
+    )
+
+    db, owner, helper_u, admin_graded = _setup_db()
+    owner.display_name = "Jordan"
+    helper_u.display_name = "Maya"
+    admin_graded.access_level = "admin"
+    admin_graded.display_name = "Devon"
+    admin_idle = User(
+        id=44,
+        firebase_uid="admin-idle-44",
+        email="sora@example.test",
+        display_name="Sora",
+        access_level="admin",
+    )
+    db.add(admin_idle)
+    db.commit()
+
+    prior = dict(app.dependency_overrides)
+    _install_auth_and_db(
+        monkeypatch,
+        db,
+        {
+            "maya": helper_u,
+            "devon": admin_graded,
+            "sora": admin_idle,
+            "jordan": owner,
+        },
+    )
+    stored = {}
+
+    async def read(_db, identity, **kwargs):
+        value = deepcopy(stored.get(identity))
+        return EnvelopeRead("ok" if value else "missing", "durable", envelope=value)
+
+    async def write(_db, env, expected_generation):
+        prev = stored.get(env.identity)
+        if expected_generation != (prev.generation if prev else None):
+            return {"status": "cas-miss"}
+        stored[env.identity] = deepcopy(env)
+        return {"status": "ok"}
+
+    async def no_game(_db):
+        return {}
+
+    monkeypatch.setattr(service, "read_snapshot", read)
+    monkeypatch.setattr(service, "publish_cas_snapshot_in_txn", write)
+    monkeypatch.setattr(routes, "load_game_cards_triage_spec", no_game)
+    monkeypatch.setattr(service, "utc_now", lambda: START + timedelta(days=1))
+
+    # Pre-existing grades created before this change (book["work"] is empty).
+    db.add(
+        RankingGrade(
+            slate_id="label-claim-v1",
+            surface="label_triage",
+            grader=f"user:{admin_graded.id}",
+            expert=True,
+            position=1,
+            item_key="triage-pre-1",
+            grade="interesting",
+            note="Check the closing year.",
+            served_card_json={"kind": "keep_fix_drop", "title": "Harbor Pier opening"},
+            graded_at=START,
+        )
+    )
+    db.add(
+        RankingGrade(
+            slate_id="label-claim-v1",
+            surface="label_triage",
+            grader=f"user:{owner.id}",
+            expert=True,
+            position=2,
+            item_key="owner-grade-1",
+            grade="shareable",
+            served_card_json={"kind": "keep_fix_drop", "title": "Owner card"},
+            graded_at=START,
+        )
+    )
+    db.commit()
+
+    lead = {"Authorization": "Bearer jordan"}
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://testserver" + ROOT + "/",
+        ) as c:
+            res = await c.get("progress", headers=lead)
+            assert res.status_code == 200
+            body = res.json()
+            assert body["plan_editor"]["values"] is None
+            labels = [h["label"] for h in body["helpers"]]
+            assert labels == [f"Maya · {helper_u.id}", f"Devon · {admin_graded.id}"]
+            assert all("Sora" not in lbl and "Jordan" not in lbl for lbl in labels)
+            assert body["helpers"][1]["earnings"] is None
+
+            # Save shared pay settings, then re-read progress: Devon's pre-change grade computes earnings and catch.
+            values = schedule("helper-panel")
+            plan_res = await c.post(
+                "plan",
+                headers=lead,
+                json={"revision": body["plan_editor"]["revision"], "values": values},
+            )
+            assert plan_res.status_code == 200
+
+            after = (await c.get("progress", headers=lead)).json()
+            devon_row = after["helpers"][1]
+            assert devon_row["label"] == f"Devon · {admin_graded.id}"
+            assert devon_row["earnings"] is not None
+            assert devon_row["earnings"]["since_payment"]["cents"] > 0
+            assert devon_row["earning_detail"]["counted"] == 1
+            assert devon_row["catches"] == []
+            assert devon_row["settlement_id"]
+
+            # Read-only guarantee: computing Devon's row writes nothing into stored books.
+            assert stored.get(f"{service.ROOT}{admin_graded.id}") is None
+
+            # Recording a payment saves ONLY the payment (zero earnings/work rows saved).
+            paid_res = await c.post(
+                "paid",
+                headers=lead,
+                json={"settlement_id": devon_row["settlement_id"]},
+            )
+            assert paid_res.status_code == 200 and paid_res.json() == {"status": "ok"}
+            devon_book = stored[f"{service.ROOT}{admin_graded.id}"].payload
+            assert len(devon_book.get("payments") or []) == 1
+            assert not devon_book.get("work")
+            assert not devon_book.get("schedules")
+
+            reloaded = (await c.get("progress", headers=lead)).json()
+            devon_after_pay = reloaded["helpers"][1]
+            assert devon_after_pay["earnings"]["unpaid"]["cents"] == 0
+            assert devon_after_pay["earning_detail"]["ready"]["cents"] == 0
+            assert (
+                devon_after_pay["earnings"]["all_time"]["cents"]
+                == devon_row["earnings"]["since_payment"]["cents"]
+            )
+            assert devon_after_pay["settlement_id"] is None
+
+            # Future grades by a non-owner admin record no ledger work or earning_detail in submit().
+            from tests.test_daily_real_card_label_set_14562 import (
+                _AsyncSessionAdapter,
+            )
+
+            devon_task = task(901, "group")
+            async_db = _AsyncSessionAdapter(db)
+            batch_id = await service.enqueue(
+                async_db, admin_graded.id, [devon_task], reserved=set()
+            )
+            await service.commit_answer(async_db)
+            devon_enrolled, _ = await service.load(async_db, admin_graded.id)
+            devon_item_key = devon_enrolled["active"]["items"][0]["key"]
+            assert devon_item_key
+            ans_res = await c.post(
+                "answers",
+                headers={"Authorization": "Bearer devon"},
+                json={
+                    "batch_id": batch_id,
+                    "position": 1,
+                    "item_key": devon_item_key,
+                    "answer": "keep",
+                    "elapsed_ms": 1200,
+                },
+            )
+            assert ans_res.status_code == 200
+            assert "earning_detail" not in ans_res.json()
+            devon_book_after = stored[f"{service.ROOT}{admin_graded.id}"].payload
+            assert not devon_book_after.get("work")
+
+            # Role stayed unchanged.
+            db.refresh(admin_graded)
+            assert admin_graded.access_level == "admin"
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(prior)
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_ledger_helper_payment_ignores_pre_start_finished_assignment_and_skipped_grades(monkeypatch):
+    from app.main import app
+    from app.models.models import RankingGrade
+    from app.routes import admin_ranking_eval as routes
+    from app.utils.durable_state import EnvelopeRead
+    from tests.test_label_ledger import schedule
+    from tests.test_daily_real_card_label_set_14562 import (
+        _AsyncSessionAdapter,
+        _install_auth_and_db,
+        _setup_db,
+    )
+
+    db, owner, helper_u, _ = _setup_db()
+    owner.display_name = "Jordan"
+    helper_u.display_name = "Maya"
+    db.commit()
+
+    prior = dict(app.dependency_overrides)
+    _install_auth_and_db(monkeypatch, db, {"maya": helper_u, "jordan": owner})
+    stored = {}
+
+    async def read(_db, identity, **kwargs):
+        value = deepcopy(stored.get(identity))
+        return EnvelopeRead("ok" if value else "missing", "durable", envelope=value)
+
+    async def write(_db, env, expected_generation):
+        prev = stored.get(env.identity)
+        if expected_generation != (prev.generation if prev else None):
+            return {"status": "cas-miss"}
+        stored[env.identity] = deepcopy(env)
+        return {"status": "ok"}
+
+    async def no_game(_db):
+        return {}
+
+    monkeypatch.setattr(service, "read_snapshot", read)
+    monkeypatch.setattr(service, "publish_cas_snapshot_in_txn", write)
+    monkeypatch.setattr(routes, "load_game_cards_triage_spec", no_game)
+    monkeypatch.setattr(service, "utc_now", lambda: START + timedelta(days=1))
+
+    lead = {"Authorization": "Bearer jordan"}
+    maya = {"Authorization": "Bearer maya"}
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://testserver" + ROOT + "/",
+        ) as c:
+            progress0 = (await c.get("progress", headers=lead)).json()
+            values = schedule("helper-panel")
+            # Plan starts on START's PT date (START + 1 day is today).
+            plan_res = await c.post(
+                "plan",
+                headers=lead,
+                json={"revision": progress0["plan_editor"]["revision"], "values": values},
+            )
+            assert plan_res.status_code == 200
+
+            # Enqueue 2 tasks for Maya (1 checked fact + 1 group skipped) and submit them.
+            async_db = _AsyncSessionAdapter(db)
+            batch_id = await service.enqueue(
+                async_db,
+                helper_u.id,
+                [task(701, "fact"), task(702, "group")],
+                reserved=set(),
+            )
+            await service.commit_answer(async_db)
+            enrolled, _ = await service.load(async_db, helper_u.id)
+            k1 = enrolled["active"]["items"][0]["key"]
+            k2 = enrolled["active"]["items"][1]["key"]
+            r1 = await c.post(
+                "answers",
+                headers=maya,
+                json={"batch_id": batch_id, "position": 1, "item_key": k1, "answer": "true", "elapsed_ms": 1200},
+            )
+            assert r1.status_code == 200
+            live_cents = r1.json()["earning_detail"]["since_payment"]["cents"]
+            assert live_cents > 0
+            r2 = await c.post(
+                "answers",
+                headers=maya,
+                json={"batch_id": batch_id, "position": 2, "item_key": k2, "answer": "skip", "elapsed_ms": 1200},
+            )
+            assert r2.status_code == 200
+
+            # Simulate finished assignment (active & signals cleared while live work remains in book['work']).
+            book_now, ver_now = await service.load(async_db, helper_u.id)
+            book_now["active"] = None
+            book_now["signals"] = {}
+            await service.save(async_db, helper_u.id, book_now, ver_now, START + timedelta(days=1), helper_only=True)
+            await service.commit_answer(async_db)
+
+            # Add pre-start-day grade directly (`graded_at < start_day`). Skipped answer `r2` is already in DB on PASS surface.
+            db.add(
+                RankingGrade(
+                    slate_id="pre-start-slate",
+                    surface="label_triage",
+                    grader=f"user:{helper_u.id}",
+                    expert=False,
+                    position=1,
+                    item_key="pre-start-item",
+                    grade="interesting",
+                    served_card_json={"kind": "keep_fix_drop", "title": "Old card"},
+                    graded_at=START - timedelta(days=5),
+                )
+            )
+            db.commit()
+
+            # Progress must equal exact live ledger amount (zero double-counts).
+            # Advance clock to closed_day + 1 (START + 2 days) so START+1 becomes settleable, mirroring real settlement.
+            monkeypatch.setattr(service, "utc_now", lambda: START + timedelta(days=2))
+            after = (await c.get("progress", headers=lead)).json()
+            maya_row = next(h for h in after["helpers"] if h["label"] == f"Maya · {helper_u.id}")
+            assert maya_row["earnings"]["since_payment"]["cents"] == live_cents
+            assert maya_row["earning_detail"]["counted"] == 1
+            assert maya_row["settlement_id"]
+
+            # Payment records exact live amount (not doubled).
+            paid_res = await c.post(
+                "paid",
+                headers=lead,
+                json={"settlement_id": maya_row["settlement_id"]},
+            )
+            assert paid_res.status_code == 200
+            maya_book = stored[f"{service.ROOT}{helper_u.id}"].payload
+            assert len(maya_book["payments"]) == 1
+            assert maya_book["payments"][0]["recorded_cents"] == live_cents
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(prior)
+        db.close()

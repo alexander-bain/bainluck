@@ -11,6 +11,13 @@
 
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+
+jest.mock("@/hooks", () => ({
+  usePageTracking: () => {},
+  useScrollDepth: () => {},
+  useEngagementTime: () => {},
+}));
+
 import { RoundupCard } from "@/components/discover/roundup/RoundupCard";
 import {
   GROUPING_GRADES,
@@ -85,5 +92,30 @@ describe("#12373 / #9937 grouping grading session helpers and RoundupCard reuse"
     for (const b of bars) {
       expect(b[1]).toContain("bg-[var(--series-1)]");
     }
+  });
+
+  it("Call 408: /grade/groupings shows one moved notice linking to /grade/label and all labeling pages drop /grade/groupings links", () => {
+    const fs = require("fs") as typeof import("fs");
+    const path = require("path") as typeof import("path");
+    const rootDir = path.resolve(__dirname, "../..");
+    const pageMod = require("@/app/grade/groupings/page");
+    const html = renderToStaticMarkup(React.createElement(pageMod.default));
+    expect(html).toContain("Grouping grading moved to the Keep or Kill page in the labeling inbox.");
+    expect(html).toContain('href="/grade/label"');
+
+    for (const rel of [
+      "app/grade/page.tsx",
+      "app/grade/game-nuggets/page.tsx",
+      "components/admin/GameNuggetsDeckView.tsx",
+      "app/grade/label/page.tsx",
+    ]) {
+      const src = fs.readFileSync(path.join(rootDir, rel), "utf8");
+      expect(src).not.toContain("/grade/groupings");
+    }
+    const routingSrc = fs.readFileSync(
+      path.join(rootDir, "lib/ranking/otherGradingInbox373.ts"),
+      "utf8",
+    );
+    expect(routingSrc).not.toContain("probeGroupings(secret, graderName)");
   });
 });
