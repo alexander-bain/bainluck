@@ -512,6 +512,16 @@ def test_reviewer2_nine_call397_edge_cases():
             "Closes at month end.",
             "Pacific 200 closed at 39,500 on May 20, 2025.",
         ),
+        (
+            "Will the Hang Seng finish above 25,000 on Dec 31, 2025?",
+            "Hang Seng settles on the year-end close.",
+            "Hang Seng closed at 22,400 on Nov 15, 2025.",
+        ),
+        (
+            "Will the Meridian 100 end the year above 25,000 on Dec 31, 2025?",
+            "Meridian 100 tracks large equities.",
+            "Meridian 100 stood at 23,800 on Nov 15, 2025.",
+        ),
     ):
         assert writer_context_requirement_faults(bare_claim, empty_ctx) == ["missing_measured_context"]
         assert writer_context_requirement_faults(bare_claim, good_ctx) == []

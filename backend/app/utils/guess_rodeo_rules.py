@@ -1132,7 +1132,8 @@ _BARE_FINANCIAL_LEVEL_RE = re.compile(
     re.I,
 )
 _BARE_LEVEL_CLAIM_SHAPE_RE = re.compile(
-    r"\b(?:close[ds]?|settle[ds]?|trad(?:e[ds]?|ing))\s+"
+    r"\b(?:close[ds]?|settle[ds]?|trad(?:e[ds]?|ing)|finish(?:es|ed)?|end(?:s|ed)?)"
+    r"(?:\s+(?:the\s+)?(?:day|week|month|quarter|year|season|session))?\s+"
     r"(?:at\s+or\s+)?(?:above|over|below|under|at\s+least|at\s+most|higher\s+than|lower\s+than)\s+"
     r"(?:\$|€|£)?\d[\d,]*(?:\.\d+)?\b",
     re.I,
