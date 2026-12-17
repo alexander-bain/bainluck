@@ -59,7 +59,7 @@ import { firstDeckOwner, firstDeckRequestPrincipal, readFirstDeck, writeFirstDec
 import FeedBootScript from "@/components/discover/FeedBootScript";
 import { deriveGroupDisplayTitle } from "@/lib/discover/groupTitle";
 import { futuresGroupKey } from "@/lib/discover/groupKey";
-import { decideFeedPage } from "@/lib/discover/feedAvailability";
+import { decideFeedPage, readFeedAvailability } from "@/lib/discover/feedAvailability";
 import { isStale } from "@/lib/discover/feedFreshness";
 import {
   applyLocalPersonalization,
@@ -635,6 +635,20 @@ export default function DiscoverPage() {
   // A transient no-data terminal, not an empty feed — surfaces this page's own
   // retry state and freezes auto-pagination until the reader retries.
   const [feedUnavailable, setFeedUnavailable] = useState(false);
+  const [unavailableReason, setUnavailableReason] = useState<FeedFailureReason>("unavailable");
+  const clearFeedUnavailable = useCallback(() => {
+    setFeedUnavailable(false);
+    setUnavailableReason("unavailable");
+  }, []);
+  const markFeedUnavailable = useCallback((reason: FeedFailureReason) => {
+    setUnavailableReason(reason);
+    setFeedUnavailable(true);
+  }, []);
+  const reasonFromThrown = useCallback(
+    (err: unknown): FeedFailureReason =>
+      (err as { status?: number } | undefined)?.status === 429 ? "rate_limited" : "error",
+    [],
+  );
   // #13643: background ticks and retired pagination never replace seated cards;
   // instead they surface the top "New cards available" pill and continue paging
   // from the newer edition strictly below held seats. Cards whose fresh body is
@@ -980,7 +994,7 @@ export default function DiscoverPage() {
     setVisibleCount(PAGE_SIZE);
     setInitialVisibleCount(PAGE_SIZE);
     setHasMore(next.hasMore);
-    setFeedUnavailable(false);
+    clearFeedUnavailable();
     setNewerCardsAvailable(false);
     retiredTailRef.current = null;
     setAgedHeldIds(new Set());
@@ -991,7 +1005,7 @@ export default function DiscoverPage() {
     clearFeedRestore();
     writeFirstDeck({ items: [...items], hasMore: next.hasMore }, firstDeckOwner(user?.uid, false));
     if (swrValue) mutateFeed(swrValue, { revalidate: false });
-  }, [adoptEdition, mutateFeed, user?.uid]);
+  }, [adoptEdition, clearFeedUnavailable, mutateFeed, user?.uid]);
 
   /**
    * #5105 — the held edition was retired: ask for page zero of the current list
@@ -1017,15 +1031,20 @@ export default function DiscoverPage() {
       if (transition.kind === "replace") {
         replaceEdition(transition.deck, transition.items, { ...payload, firstDeckPrincipal: requestPrincipal, openingRequest: request });
       } else if (!(transition.kind === "preserve" && transition.reason === "stale_request")) {
-        setFeedUnavailable(true);
+        markFeedUnavailable(
+          transition.kind === "preserve" &&
+            (transition.reason === "malformed_reply" || transition.reason === "invalid_page")
+            ? "error"
+            : "unavailable",
+        );
       }
-    } catch {
-      if (ownsEditionRequest(request)) setFeedUnavailable(true);
+    } catch (err) {
+      if (ownsEditionRequest(request)) markFeedUnavailable(reasonFromThrown(err));
     } finally {
       if (editionReplacingRef.current === request.generation) editionReplacingRef.current = null;
       releaseEditionPager();
     }
-  }, [decideEdition, editionReplacingRef, holdEditionPager, ownsEditionRequest, releaseEditionPager, replaceEdition, requestPrincipal, user]);
+  }, [decideEdition, editionReplacingRef, holdEditionPager, markFeedUnavailable, ownsEditionRequest, reasonFromThrown, releaseEditionPager, replaceEdition, requestPrincipal, user]);
 
   /**
    * #5105 — apply one reply on the ON path. `decideEditionTransition` decides;
@@ -1103,8 +1122,16 @@ export default function DiscoverPage() {
       const nothingAccepted = editionDeckRef.current === null &&
         (renderedCountRef.current === 0 || replacePreviewRef.current);
       const nextUnavailable = source === "page" || nothingAccepted ? true : transition.showUnavailable;
-      if (nextUnavailable) lastFailureKindRef.current = "page-zero";
-      setFeedUnavailable(nextUnavailable);
+      if (nextUnavailable) {
+        lastFailureKindRef.current = "page-zero";
+        const nextReason =
+          transition.reason === "malformed_reply" || transition.reason === "invalid_page"
+            ? "error"
+            : "unavailable";
+        markFeedUnavailable(nextReason);
+      } else {
+        clearFeedUnavailable();
+      }
       return;
     }
     if (transition.kind === "restart") {
@@ -1142,7 +1169,7 @@ export default function DiscoverPage() {
           };
         }
         setHasMore(tailHasMore);
-        setFeedUnavailable(false);
+        clearFeedUnavailable();
         return;
       }
       if (source === "background-page-zero" && hadAcceptedDeck) {
@@ -1256,6 +1283,11 @@ export default function DiscoverPage() {
       hasRenderedItems: renderedCountRef.current > 0,
     });
     setFeedUnavailable(decision.showUnavailable);
+    if (decision.showUnavailable) {
+      setUnavailableReason(readFeedAvailability(data).unavailable ? "unavailable" : "error");
+    } else {
+      setUnavailableReason("unavailable");
+    }
     // #4430: fold the payload into the edition the reader is holding instead of
     // assigning over the top. A background tick updates cards in place and
     // appends what is new; it never removes or reorders one under the reader.
@@ -1308,7 +1340,7 @@ export default function DiscoverPage() {
           tail.buffered = [];
           const flushed = appendCardsBelowHeld(buffered);
           if (flushed.length > 0) {
-            setFeedUnavailable(false);
+            clearFeedUnavailable();
             setHasMore(tail.hasMore);
             setLoadingMore(false);
             return;
@@ -1337,7 +1369,7 @@ export default function DiscoverPage() {
           });
           if (!decision.acceptItems) {
             lastFailureKindRef.current = "retired-tail";
-            setFeedUnavailable(true);
+            markFeedUnavailable(readFeedAvailability(resp).unavailable ? "unavailable" : "error");
             setLoadingMore(false);
             return;
           }
@@ -1356,11 +1388,11 @@ export default function DiscoverPage() {
           tail.nextOffset = nextOffset;
           tail.hasMore = nextHasMore;
           setHasMore(nextHasMore);
-          setFeedUnavailable(false);
-        } catch {
+          clearFeedUnavailable();
+        } catch (err) {
           if (editionDeckRef.current?.generation === tailGeneration) {
             lastFailureKindRef.current = "retired-tail";
-            setFeedUnavailable(true);
+            markFeedUnavailable(reasonFromThrown(err));
           }
         }
         setLoadingMore(false);
@@ -1378,10 +1410,10 @@ export default function DiscoverPage() {
           });
           await applyEditionReplyRef.current(request, resp, "page");
         }
-      } catch {
+      } catch (err) {
         if (request === null || ownsEditionRequest(request)) {
           lastFailureKindRef.current = "page-zero";
-          setFeedUnavailable(true);
+          markFeedUnavailable(reasonFromThrown(err));
         }
       }
       setLoadingMore(false);
@@ -1401,7 +1433,7 @@ export default function DiscoverPage() {
       if (decision.showUnavailable) {
         // Keep every loaded card, keep `hasMore` exactly where it was, and let
         // the reader retry. An unavailable page never ends the feed.
-        setFeedUnavailable(true);
+        markFeedUnavailable(readFeedAvailability(resp).unavailable ? "unavailable" : "error");
         setLoadingMore(false);
         return;
       }
@@ -1422,13 +1454,13 @@ export default function DiscoverPage() {
       if (!decision.hasMore) {
         setHasMore(false);
       }
-    } catch {
+    } catch (err) {
       // L2-243 Item 2 — a thrown/hung pagination fetch must not silently spin
       // forever. Surface the established unavailable/retry terminal (which also
       // freezes the auto-pager) instead of swallowing the error and leaving the
       // bottom spinner running. Already-rendered cards are preserved; the reader
       // gets an actionable retry via FeedUnavailableNotice.
-      setFeedUnavailable(true);
+      markFeedUnavailable(reasonFromThrown(err));
     }
     setLoadingMore(false);
     // `editionPagerHold` is read through its ref; it is listed so that releasing
@@ -1446,7 +1478,7 @@ export default function DiscoverPage() {
   const retryEditionPageZero = useCallback(async () => {
     const request = issueEditionPageZero(true);
     holdEditionPager();
-    setFeedUnavailable(false);
+    clearFeedUnavailable();
     try {
       const { limit, offset } = initialFeedRequest();
       const payload = await fetchFeed(
@@ -1454,27 +1486,27 @@ export default function DiscoverPage() {
         { sharedAnonEligible: sharedAnonEligibleRef.current, authenticated: !!user },
       );
       await applyEditionReplyRef.current(request, payload, "retry");
-    } catch {
-      if (ownsEditionRequest(request)) setFeedUnavailable(true);
+    } catch (err) {
+      if (ownsEditionRequest(request)) markFeedUnavailable(reasonFromThrown(err));
     } finally {
       releaseEditionPager();
     }
-  }, [holdEditionPager, issueEditionPageZero, ownsEditionRequest, releaseEditionPager, user]);
+  }, [clearFeedUnavailable, holdEditionPager, issueEditionPageZero, markFeedUnavailable, ownsEditionRequest, reasonFromThrown, releaseEditionPager, user]);
   const handleRetryUnavailable = useCallback(() => {
     if (editionEnabled && !editionLegacySessionRef.current) {
       if (
         lastFailureKindRef.current === "retired-tail" &&
         retiredTailRef.current?.generation === editionDeckRef.current?.generation
       ) {
-        setFeedUnavailable(false);
+        clearFeedUnavailable();
         return;
       }
       void retryEditionPageZero();
       return;
     }
-    setFeedUnavailable(false);
+    clearFeedUnavailable();
     mutateFeed();
-  }, [mutateFeed, editionEnabled, editionLegacySessionRef, editionDeckRef, retryEditionPageZero]);
+  }, [clearFeedUnavailable, mutateFeed, editionEnabled, editionLegacySessionRef, editionDeckRef, retryEditionPageZero]);
 
   /**
    * UX-P087 (#1909) — retry a FAILED load without reloading the document.
@@ -1516,7 +1548,7 @@ export default function DiscoverPage() {
   const handleRefreshFeed = useCallback(async () => {
     trackEvent("feed_refresh", { trigger: "manual", new_items_count: 0 });
     lastFailureKindRef.current = "page-zero";
-    setFeedUnavailable(false);
+    clearFeedUnavailable();
     if (typeof window !== "undefined") {
       window.scrollTo({ top: 0, behavior: "smooth" });
     }
@@ -1562,7 +1594,20 @@ export default function DiscoverPage() {
       });
       if (outcome.kind === "keep") {
         // A refresh another page zero overtook is inert, its failure included.
-        if (!openingRequest || ownsEditionRequest(openingRequest)) setFeedUnavailable(outcome.showUnavailable);
+        if (!openingRequest || ownsEditionRequest(openingRequest)) {
+          if (outcome.showUnavailable) {
+            const nextReason: FeedFailureReason =
+              "error" in outcome && outcome.error !== undefined
+                ? reasonFromThrown(outcome.error)
+                : decided.transition?.kind === "preserve" &&
+                    (decided.transition.reason === "malformed_reply" || decided.transition.reason === "invalid_page")
+                  ? "error"
+                  : "unavailable";
+            markFeedUnavailable(nextReason);
+          } else {
+            clearFeedUnavailable();
+          }
+        }
         return;
       }
       if (openingRequest && decided.transition?.kind === "replace") {
@@ -2417,6 +2462,13 @@ export default function DiscoverPage() {
             reason={feedFailureReason}
           />
         )}
+        {!isLoading && feedError && !!data && !editionAwaitingOwnReply && visibleItems.length === 0 && (
+          <FeedUnavailableNotice
+            onRetry={handleRetryFailedLoad}
+            variant="empty"
+            reason={feedFailureReason}
+          />
+        )}
 
         {/* L2-238: the backend typed this response `unavailable`. It knows
             nothing about the feed, so this page must not claim the feed ended.
@@ -2425,7 +2477,7 @@ export default function DiscoverPage() {
             last-good cards on screen it keeps them and hangs the same retry
             below them (rendered after the grid). */}
         {!isLoading && !feedError && feedUnavailable && processedItems.length === 0 && (
-          <FeedUnavailableNotice onRetry={handleRetryUnavailable} variant="empty" />
+          <FeedUnavailableNotice onRetry={handleRetryUnavailable} variant="empty" reason={unavailableReason} />
         )}
 
         {!isLoading && !authLoading && !feedError && !feedUnavailable && !editionAwaitingOwnReply && visibleItems.length === 0 && (
@@ -2513,7 +2565,7 @@ export default function DiscoverPage() {
             is never left watching an indefinite loader after a backend that has
             already said it has nothing. */}
         {!isLoading && feedUnavailable && processedItems.length > 0 && (
-          <FeedUnavailableNotice onRetry={handleRetryUnavailable} variant="inline" />
+          <FeedUnavailableNotice onRetry={handleRetryUnavailable} variant="inline" reason={unavailableReason} />
         )}
 
         {/* LAT-P172 — the sentinel must not be observed against the SKELETON.

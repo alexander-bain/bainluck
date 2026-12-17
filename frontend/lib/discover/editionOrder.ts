@@ -92,7 +92,7 @@ export function applyLocalPersonalization<G>(
  */
 export type ManualRefreshOutcome<P, T> =
   | { kind: "new-edition"; payload: P; page1: T[]; scores: Map<string, number>; hasMore: boolean }
-  | { kind: "keep"; showUnavailable: boolean };
+  | { kind: "keep"; showUnavailable: boolean; error?: unknown };
 
 export async function runManualRefresh<P extends { items?: T[] | null }, T extends { score?: number | null }>(deps: {
   fetchPage: () => Promise<P>;
@@ -102,8 +102,8 @@ export async function runManualRefresh<P extends { items?: T[] | null }, T exten
   let payload: P;
   try {
     payload = await deps.fetchPage();
-  } catch {
-    return { kind: "keep", showUnavailable: true };
+  } catch (error) {
+    return { kind: "keep", showUnavailable: true, error };
   }
   const decision = deps.decide(payload);
   const page1 = payload.items ?? [];
