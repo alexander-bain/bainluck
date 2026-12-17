@@ -1121,6 +1121,7 @@ _GAME_OR_SPORT_EVENT_RE = re.compile(
     r"threes?|receptions?|shots?|innings?|quarters?|halves|overtime|ejected|fouls?|"
     r"strokes?|birdies?|eagles?|bogeys?|(?:under|over|even)\s+par|make\s+the\s+cut|"
     r"miss(?:es)?\s+the\s+cut|shoot\s+(?:under|over|below|above)\s+\d+|"
+    r"(?:final|opening|first|second|third|fourth)\s+round|marathon|"
     r"red\s+cards?|yellow\s+cards?|players?\s+(?:score|scored|ejected|foul|rebound)|"
     r"cup\s+final|title\s+game|playoff\s+game|finish\s+\d+(?:\.\d+)?\s*(?:meters?|metres?|yards?)|"
     r"(?:under|over|in)\s+\d+(?:\.\d+)?\s+seconds?)\b",
@@ -1128,14 +1129,20 @@ _GAME_OR_SPORT_EVENT_RE = re.compile(
 )
 _BARE_FINANCIAL_LEVEL_RE = re.compile(
     r"\b(?:close[ds]?|finish(?:es)?|settle[ds]?|trad(?:e[ds]?|ing)|lands?|reaches?|passes?|tops?|exceeds?|above|over|below|under|at\s+least|at\s+most|cut|cuts|hike|hikes)\s+"
-    r"(?:at\s+or\s+)?(?:above|over|below|under|at\s+least|at\s+most|by)?\s*(?:\$|€|£)?\d[\d,]*(?:\.\d+)?\b",
+    r"(?:at\s+or\s+)?(?:above|over|below|under|at\s+least|at\s+most|by)?\s*(?:\$|€|£)?\d[\d,]*(?:\.\d+)?(?!:\d)\b",
     re.I,
 )
 _BARE_LEVEL_CLAIM_SHAPE_RE = re.compile(
-    r"\b(?:close[ds]?|settle[ds]?|trad(?:e[ds]?|ing)|finish(?:es|ed)?|end(?:s|ed)?)"
+    r"\b(?:close[ds]?|settle[ds]?|trad(?:e[ds]?|ing))\s+"
+    r"(?:at\s+or\s+)?(?:above|over|below|under|at\s+least|at\s+most|higher\s+than|lower\s+than)\s+"
+    r"(?:\$|€|£)?\d[\d,]*(?:\.\d+)?(?!:\d)\b",
+    re.I,
+)
+_BARE_FINISH_END_LEVEL_SHAPE_RE = re.compile(
+    r"\b(?:finish(?:es|ed)?|end(?:s|ed)?)"
     r"(?:\s+(?:the\s+)?(?:day|week|month|quarter|year|season|session))?\s+"
     r"(?:at\s+or\s+)?(?:above|over|below|under|at\s+least|at\s+most|higher\s+than|lower\s+than)\s+"
-    r"(?:\$|€|£)?\d[\d,]*(?:\.\d+)?\b",
+    r"(?:\$|€|£)?\d[\d,]*(?:\.\d+)?(?!:\d)\b",
     re.I,
 )
 _FINANCIAL_SUBJECT_CUE_RE = re.compile(
@@ -1320,10 +1327,14 @@ def _required_measurement_families(claim_texts: Sequence[str]) -> list[str]:
             or (is_financial and re.search(r"\b(?:rate|rates|cut|cuts|hike|hikes)\b", raw, re.I) and _POINTS_RATE_OR_INDEX_RE.search(scrubbed))
         ) and "rate" not in needed:
             needed.append("rate")
+        has_calendar_anchor = bool(
+            _CALENDAR_DATE_RE.search(raw) or _MONTH_YEAR_RE.search(raw) or _QUARTER_YEAR_RE.search(raw)
+        )
         if (
             (
                 (is_financial and (_BARE_FINANCIAL_LEVEL_RE.search(scrubbed) or _POINTS_RATE_OR_INDEX_RE.search(scrubbed)))
                 or (not is_game_card and _BARE_LEVEL_CLAIM_SHAPE_RE.search(scrubbed))
+                or (not is_game_card and (is_financial or has_calendar_anchor) and _BARE_FINISH_END_LEVEL_SHAPE_RE.search(raw))
             )
             and "money" not in needed
             and "rate" not in needed

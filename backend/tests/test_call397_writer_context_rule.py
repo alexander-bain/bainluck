@@ -492,9 +492,11 @@ def test_reviewer2_nine_call397_edge_cases():
         == []
     )
 
-    # 6. Golf card with "make the cut" and "shoot under 70" / strokes/par/birdies stays game-scoped:
+    # 6. Golf card ("make the cut", "shoot under 70", "final round") and marathon clock times stay game-scoped:
     for golf_claim, golf_ctx in (
         ("Will Tarn make the cut and shoot under 70 on Friday?", "Final round pairings lock Thursday."),
+        ("Will Vale finish under 70 in the final round?", "Weekend pairings set the cut line."),
+        ("Will the Gotham Marathon winner finish under 2:05?", "Official chip gun time settles the race."),
         ("Will Tarn record 5 or more birdies in round two?", "Course tee times start Friday morning."),
         ("Will Tarn shoot 68 strokes or fewer under par?", "Opening round begins Friday."),
     ):
