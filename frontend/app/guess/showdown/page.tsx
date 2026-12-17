@@ -14,7 +14,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useOptionalAuthContext } from "@/components/AuthProvider";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import { trackGuessShowdownFinish, trackGuessShowdownStart } from "@/lib/guess/analytics";
-import { isServedRodeoCardId } from "@/lib/guess/api";
+import { isServedRodeoCardId, readerSafeBoardError } from "@/lib/guess/api";
 import {
   cleanRodeoCardSub,
   hasRodeoCardWords,
@@ -24,7 +24,7 @@ import {
   type RodeoTopic,
 } from "@/lib/guess/rodeo";
 import { RODEO_BANK } from "@/lib/guess/rodeoBank";
-import { useRodeoDeck } from "@/lib/guess/rodeoServed";
+import { useRodeoDeck, type ServedDeckSourceState } from "@/lib/guess/rodeoServed";
 import { loadRodeo, loadShowdownSeen, saveShowdownSeen } from "@/lib/guess/rodeoStorage";
 import {
   createShowdownRound,
@@ -100,7 +100,19 @@ function toPublicRodeoCard(card: ShowdownPublicCard): RodeoCard {
 }
 
 /** The game itself, on one deck for the whole visit. */
-function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: string; served: boolean }) {
+function ShowdownGame({
+  bank,
+  readLabel,
+  served,
+  sourceState,
+  onRetryDeck,
+}: {
+  bank: RodeoCard[];
+  readLabel: string;
+  served: boolean;
+  sourceState?: ServedDeckSourceState;
+  onRetryDeck?: () => void;
+}) {
   const playableBank = useMemo(() => {
     const valid = sanitizeRodeoBank(bank);
     return valid.length > 0 ? valid : sanitizeRodeoBank(RODEO_BANK);
@@ -441,9 +453,7 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
     } catch (err) {
       if (requestAuthKey !== currentAuthKeyRef.current) return;
       setSubmitError(
-        err instanceof Error && err.message
-          ? err.message
-          : "Could not save your guesses right now. Try again.",
+        readerSafeBoardError(err, "Could not save your guesses right now. Try again."),
       );
     } finally {
       if (requestAuthKey === currentAuthKeyRef.current) {
@@ -843,6 +853,36 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
           ? `The numbers on these cards were read at ${phase === "setup" ? readLabel : roundSource.readLabel}.`
           : `A prototype. The numbers on these cards were read at ${phase === "setup" ? readLabel : roundSource.readLabel} and do not update.`}
       </p>
+
+      {phase === "setup" && sourceState === "failed" && (
+        <div
+          data-testid="showdown-served-deck-error"
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border-2 border-status-loss/40 bg-surface-card px-3 py-2 text-xs font-semibold text-text-primary"
+        >
+          <span>Live cards could not be loaded right now. Showing starter cards instead.</span>
+          {onRetryDeck && (
+            <button
+              type="button"
+              onClick={onRetryDeck}
+              data-testid="showdown-served-deck-retry"
+              className="min-h-[44px] rounded-xl border border-surface-border bg-surface-elevated px-3 font-bold text-accent-brand"
+            >
+              Try again
+            </button>
+          )}
+        </div>
+      )}
+
+      {phase === "setup" && sourceState === "empty" && (
+        <div
+          data-testid="showdown-served-deck-empty"
+          role="status"
+          className="rounded-2xl border-2 border-surface-border bg-surface-card px-3 py-2 text-xs text-text-secondary"
+        >
+          No live cards are waiting right now. Showing starter cards instead.
+        </div>
+      )}
     </>
   );
 }
@@ -871,6 +911,8 @@ function ShowdownTable() {
           bank={deck.cards}
           readLabel={deck.readLabel}
           served={deck.served}
+          sourceState={deck.sourceState}
+          onRetryDeck={deck.retry}
         />
       )}
     </div>

@@ -68,6 +68,7 @@ function readCard(raw: unknown): RodeoCard | null {
 export type ServedDeckClassification =
   | { state: "served"; deck: ServedDeck }
   | { state: "empty" }
+  | { state: "not_found" }
   | { state: "failed" };
 
 /**
@@ -124,6 +125,7 @@ export async function fetchServedDeckResult(signal?: AbortSignal): Promise<Serve
   if (typeof fetch !== "function") return { state: "failed" };
   try {
     const res = await fetch(`${API_URL}/api/guess/rodeo/cards?limit=${SERVED_ASK}`, { cache: "no-store", signal });
+    if (res.status === 404 || res.status === 410) return { state: "not_found" };
     if (!res.ok) return { state: "failed" };
     return classifyServedDeck(await res.json());
   } catch {
@@ -138,7 +140,7 @@ export async function fetchServedDeck(signal?: AbortSignal): Promise<ServedDeck 
   return res.state === "served" ? res.deck : null;
 }
 
-export type ServedDeckSourceState = "loading" | "served" | "failed" | "empty";
+export type ServedDeckSourceState = "loading" | "served" | "failed" | "not_found" | "empty";
 
 export interface RodeoDeck {
   /** False until the page knows which cards it deals. Nothing is dealt before then. */
