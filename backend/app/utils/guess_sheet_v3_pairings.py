@@ -312,6 +312,13 @@ def _has_verified_creative_link(ctx: PairingContext) -> bool:
     return False
 
 
+_G3_STRONG_CROSS_WORK_RE = re.compile(
+    r"\b(?:spinoff|spin-off|side\s+story|parody|mock\s+\w+|shared\s+universe|"
+    r"same\s+cast|cameo|adapted\s+from)\b",
+    re.IGNORECASE,
+)
+
+
 def classify_pairing_group(ctx: PairingContext) -> Optional[str]:
     """Classify a two-market pair into G1..G8 strictly from claims + rules, or None."""
     all_text = f"{ctx.combined_claims} {ctx.combined_evidence}".strip()
@@ -329,13 +336,28 @@ def classify_pairing_group(ctx: PairingContext) -> Optional[str]:
     if _WEATHER_COND_RE.search(all_text) and _VENUE_EVENT_RE.search(all_text):
         return "G1"
 
-    # G3: Creative work links (checked before G2/G8; unverified G3 returns G3 for explicit refusal)
-    if (
-        _G3_CREATIVE_SIGNAL_RE.search(all_text) or _G3_ROLE_CAST_RE.search(all_text)
-    ) and not _G8_DISTINCTION_SIGNAL_RE.search(claims_only):
-        # Note: if both claims only describe two actors/creators without a shared work,
-        # creative link must still exist; keep G3 classification so caller refuses missing link.
-        return "G3"
+    # G3: Creative work links (checked before G2/G8; two-detail G5 occurrences and parallel
+    # comparable G2 tests without a cross-work link signal belong to G5/G2 rather than G3).
+    has_g3_signal = bool(_G3_CREATIVE_SIGNAL_RE.search(all_text) or _G3_ROLE_CAST_RE.search(all_text))
+    has_strong_g3 = bool(
+        _G3_STRONG_CROSS_WORK_RE.search(all_text)
+        or _G3_ROLE_CAST_RE.search(all_text)
+        or _G3_MISSING_LINK_RE.search(all_text)
+    )
+    if _G5_OCCURRENCE_SIGNAL_RE.search(all_text) and not has_strong_g3:
+        return "G5"
+
+    if has_g3_signal and not _G8_DISTINCTION_SIGNAL_RE.search(claims_only):
+        is_parallel_g2 = False
+        if not has_strong_g3 and (ctx.claim_b.strip() or _TWO_SUBJECT_COMP_RE.search(claims_only)):
+            if _PARALLEL_TWO_SUBJECT_VS_RE.search(claims_only) or (
+                ctx.claim_b.strip() and _has_real_parallel_structure(ctx)
+            ):
+                is_parallel_g2 = True
+        if not is_parallel_g2:
+            # Note: if both claims only describe two actors/creators without a shared work,
+            # creative link must still exist; keep G3 classification so caller refuses missing link.
+            return "G3"
 
     # G6: One result viewed two ways (audience/channel/area/period split)
     if _G6_VIEW_SIGNAL_RE.search(all_text):
@@ -353,8 +375,12 @@ def classify_pairing_group(ctx: PairingContext) -> Optional[str]:
     if _G5_OCCURRENCE_SIGNAL_RE.search(all_text):
         return "G5"
 
-    # G4: Two sequential/conditional steps in one story (not `SubjectA vs SubjectB <shared verb>`)
-    if not _PARALLEL_TWO_SUBJECT_VS_RE.search(claims_only) and _G4_STORY_SIGNAL_RE.search(all_text) and (
+    # G4: Two sequential/conditional steps in one story (not `SubjectA vs SubjectB` parallel claims)
+    has_parallel_two_claims = bool(
+        _PARALLEL_TWO_SUBJECT_VS_RE.search(claims_only)
+        or (ctx.claim_b.strip() and _has_real_parallel_structure(ctx) and not re.search(r"\bso\b", all_text, re.I))
+    )
+    if not has_parallel_two_claims and _G4_STORY_SIGNAL_RE.search(all_text) and (
         re.search(r"\bso\b|\bboth\b|\bstep\b|\brejoin|\bbuy|\bshortlist|\bnod|\bexit|\bflight|\bopen|\bair", all_text, re.I)
     ):
         return "G4"

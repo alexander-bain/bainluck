@@ -615,6 +615,8 @@ def test_reviewer2_s09_level_reads_r01_open_close_first_case_and_r05_enforcement
         ("R18", "Toll fair tops 417 flags", "Settles using the preliminary midday count before closing.", False),
         ("R18", "Koro tops 63 jars", "Payout relies on a projected forecast of jars.", False),
         ("R18", "Koro tops 63 jars", "May 2, 2025 noon count was 41 jars so far; settles on the official closing ledger.", True),
+        ("R18", "Project Harbor clears 10 meters", "Completed film projects by local teams count; estimates do not count.", True),
+        ("R18", "Venn publishes The Forecast", "Counts published books only, excluding projections or rough guesses.", True),
         # R19: fresh paraphrased fails & near-miss pass
         ("R19", "Zera passes 386 entries", "Clerks count each household once at the gate.", False),
         ("R19", "Gate admissions top 386", "The organisers count each household once.", False),

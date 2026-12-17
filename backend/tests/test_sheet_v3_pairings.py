@@ -231,6 +231,26 @@ def test_g3_without_verified_link_and_unrelated_pair_are_refused():
         is None
     )
 
+    # Call 409 G3: parallel comparable G2 tests and two-part G5 event checks route to G2/G5, not G3.
+    g2_parallel, f2_parallel = pairing_group_faults(
+        PairingContext(
+            claim_a="Alden directs the winter drama",
+            claim_b="Bryn directs the spring comedy",
+            evidence="Both studio schedules close before opening night.",
+        )
+    )
+    assert g2_parallel == "G2"
+    assert f2_parallel == []
+
+    g5_occurrence, f5_occurrence = pairing_group_faults(
+        PairingContext(
+            claim_a="Opening aria is sung vs bell is heard",
+            evidence="Both signals occur during the same broadcast.",
+        )
+    )
+    assert g5_occurrence == "G5"
+    assert f5_occurrence == []
+
 
 def test_field_by_field_differences_and_r22_r23_gates():
     # R01: deadline asymmetry hidden -> refused; shown in both labels/clue -> passes
