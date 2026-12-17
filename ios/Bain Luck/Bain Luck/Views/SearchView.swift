@@ -124,7 +124,14 @@ struct SearchView: View {
         preloadedRecentSearches: [String] = [],
         trendingFetch: SearchViewModel.TrendingFetching? = nil,
         searchFetch: SearchViewModel.SearchFetching? = nil,
-        preloadedResults: SearchResponse? = nil
+        typeaheadFetch: SearchViewModel.TypeaheadFetching? = nil,
+        completionsFetch: SearchViewModel.CompletionsFetching? = nil,
+        debounceNanoseconds: UInt64 = 200_000_000,
+        preloadedResults: SearchResponse? = nil,
+        preloadedSelectedResultType: SearchTypeChoices840D.Kind? = nil,
+        preloadedQuery: String? = nil,
+        preloadedSuggestions: [TypeaheadSuggestion] = [],
+        preloadedCompletions: [SearchCompletion840D] = []
     ) {
         self.macPlace = macPlace
         self.previewSets = previewSets
@@ -155,21 +162,41 @@ struct SearchView: View {
         }()
 
         let makeVM = { () -> SearchViewModel in
-            if let searchFetch, let trendingFetch {
-                return SearchViewModel(searchFetch: searchFetch, trendingFetch: trendingFetch)
-            }
-            if let searchFetch {
-                return SearchViewModel(searchFetch: searchFetch)
-            }
-            if let trendingFetch {
-                return SearchViewModel(trendingFetch: trendingFetch)
-            }
-            return SearchViewModel()
+            SearchViewModel(
+                searchFetch: searchFetch ?? { query, sport in
+                    let forceFresh = NumberSearchShortcuts15578.isNumberSearchQuery(query)
+                    return try await APIClient.shared.fetchSearch(
+                        query: query,
+                        sport: sport,
+                        requiresNetwork: forceFresh
+                    )
+                },
+                trendingFetch: trendingFetch ?? {
+                    try await APIClient.shared.fetchTrendingSearches()
+                },
+                typeaheadFetch: typeaheadFetch ?? { query in
+                    try await APIClient.shared.fetchTypeahead(query: query)
+                },
+                completionsFetch: completionsFetch ?? { query in
+                    try await APIClient.shared.fetchSearchCompletions(query: query)
+                },
+                debounceNanoseconds: debounceNanoseconds
+            )
         }
         let vm = macPlace?.models(orMake: makeVM) ?? makeVM()
         if let preloadedResults {
             vm.query = preloadedResults.query
             vm.results = preloadedResults
+        }
+        if let preloadedSelectedResultType {
+            vm.selectedResultType = preloadedSelectedResultType
+        }
+        if !preloadedSuggestions.isEmpty || !preloadedCompletions.isEmpty {
+            vm.setTypeaheadAndCompletionsForTesting(
+                query: preloadedQuery ?? "",
+                suggestions: preloadedSuggestions,
+                completions: preloadedCompletions
+            )
         }
         if !preloadedTrendingSearches.isEmpty {
             vm.setTrendingSearchesForTesting(preloadedTrendingSearches)
@@ -230,7 +257,7 @@ struct SearchView: View {
                     Spacer()
                 } else if let results = viewModel.results {
                     searchResults(results)
-                } else if !viewModel.suggestions.isEmpty {
+                } else if !viewModel.suggestions.isEmpty || !viewModel.filteredCompletions.isEmpty || viewModel.didYouMean != nil {
                     suggestionList
                 } else if viewModel.query.trimmingCharacters(in: .whitespaces).count >= 2 {
                     Spacer()
@@ -418,19 +445,63 @@ struct SearchView: View {
             families: families,
             flatFutures: flatFutures
         )
-        // Written in draw order on purpose: this order IS the arrow order, and
-        // the guard test reads it from the text.
-        return MacKeyboardSelection10878<Route>.order([
-            featuredTournaments(matching: results.query).map { Route.tournamentHub(slug: $0.slug, name: $0.title) },
-            SearchCollectionRows.entries(in: results).map(\.route),
-            (results.teams ?? []).compactMap { $0.slug }.map { Route.teamDetail(slug: $0) },
-            results.results.map { Route.eventDetail(id: $0.id) },
-            families.flatMap { family -> [Route] in
+        let linkedConcepts = concepts.filter { $0.marketId != nil }
+        let linkedTeams = (results.teams ?? []).filter { $0.slug != nil }
+        let collectionEntries = SearchCollectionRows.entries(in: results)
+        let typeChoices = SearchTypeChoices840D.classify(
+            query: results.query,
+            linkedTeams: linkedTeams,
+            events: results.results,
+            flatFutures: flatFutures,
+            families: families,
+            novelConcepts: linkedConcepts,
+            collections: collectionEntries,
+            isNumberSearch: results.numberSearch != nil
+        )
+        let activeFilter: SearchTypeChoices840D.Kind? = {
+            guard typeChoices.mode == .labeledChoices,
+                  let picked = viewModel.selectedResultType,
+                  typeChoices.groups.contains(where: { $0.kind == picked }) else {
+                return nil
+            }
+            return picked
+        }()
+        let exactHitKind: SearchTypeChoices840D.Kind? =
+            typeChoices.mode == .exactHit ? typeChoices.uniqueExactHit?.kind : nil
+
+        let hubRoutes = featuredTournaments(matching: results.query)
+            .map { Route.tournamentHub(slug: $0.slug, name: $0.title) }
+        let collectionRoutes = (activeFilter == nil || activeFilter == .collection)
+            ? collectionEntries.map(\.route) : []
+        let teamRoutes = (activeFilter == nil || activeFilter == .team)
+            ? linkedTeams.compactMap { $0.slug }.map { Route.teamDetail(slug: $0) } : []
+        let eventRoutes = (activeFilter == nil || activeFilter == .event)
+            ? results.results.map { Route.eventDetail(id: $0.id) } : []
+        let futuresRoutes = (activeFilter == nil || activeFilter == .futures)
+            ? (families.flatMap { family -> [Route] in
                 Self.displayedFamilyMarkets14827(for: family).map { Route.futuresDetail(id: $0.id) }
-            },
-            concepts.compactMap { $0.marketId }.map { Route.futuresDetail(id: $0) },
-            flatFutures.map { Route.futuresDetail(id: $0.id) },
-        ])
+            } + flatFutures.map { Route.futuresDetail(id: $0.id) })
+            : []
+        let conceptRoutes = (activeFilter == nil || activeFilter == .eventConcept)
+            ? linkedConcepts.compactMap { $0.marketId }.map { Route.futuresDetail(id: $0) } : []
+
+        var buckets: [[Route]] = [hubRoutes]
+        if let exactHitKind {
+            switch exactHitKind {
+            case .collection: buckets.append(collectionRoutes)
+            case .eventConcept: buckets.append(conceptRoutes)
+            case .team: buckets.append(teamRoutes)
+            case .event: buckets.append(eventRoutes)
+            case .futures: buckets.append(futuresRoutes)
+            }
+        }
+        if exactHitKind != .collection { buckets.append(collectionRoutes) }
+        if exactHitKind != .eventConcept { buckets.append(conceptRoutes) }
+        if exactHitKind != .team { buckets.append(teamRoutes) }
+        if exactHitKind != .event { buckets.append(eventRoutes) }
+        if exactHitKind != .futures { buckets.append(futuresRoutes) }
+
+        return MacKeyboardSelection10878<Route>.order(buckets)
     }
 
     /// Escape drops a picked row first, then leaves the field. Neither touches
@@ -1081,8 +1152,83 @@ struct SearchView: View {
                 }
                 .buttonStyle(.plain)
             }
+
+            let catalogCompletions = viewModel.filteredCompletions
+            if !catalogCompletions.isEmpty {
+                Section {
+                    ForEach(catalogCompletions) { completion in
+                        Button {
+                            checklistStore.markCompleted(.lookUp)
+                            RecentSearches.save(completion.text)
+                            viewModel.recentSearches = RecentSearches.load()
+
+                            switch completion.type {
+                            case "team":
+                                if let slug = completion.teamSlug {
+                                    trackSearchTap(type: "team", position: 0)
+                                    path.append(Route.teamDetail(slug: slug))
+                                } else {
+                                    viewModel.query = completion.text
+                                    Task { await viewModel.search() }
+                                }
+                            case "event":
+                                if let eventId = completion.eventId {
+                                    trackSearchTap(type: "event", position: 0)
+                                    path.append(Route.eventDetail(id: eventId))
+                                } else {
+                                    viewModel.query = completion.text
+                                    Task { await viewModel.search() }
+                                }
+                            case "futures":
+                                if let marketId = completion.marketId {
+                                    trackSearchTap(type: "futures", position: 0)
+                                    path.append(Route.futuresDetail(id: marketId))
+                                } else {
+                                    viewModel.query = completion.text
+                                    Task { await viewModel.search() }
+                                }
+                            default:
+                                viewModel.query = completion.text
+                                Task { await viewModel.search() }
+                            }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: completionSymbol(for: completion.type))
+                                    .font(.caption)
+                                    .foregroundStyle(colorScheme == .dark ? Color.secondary : DS.textSecondaryReadable)
+                                    .frame(width: 24)
+                                Text(completion.text)
+                                    .font(.subheadline)
+                                    .foregroundStyle(colorScheme == .dark ? Color.primary : DS.textPrimary)
+                                    .lineLimit(2)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 8)
+                                Text(SearchCompletionsLogic840D.typeLabel(for: completion.type))
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(colorScheme == .dark ? Color.secondary : DS.textSecondaryReadable)
+                            }
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("search.completion.\(completion.id)")
+                    }
+                } header: {
+                    Text("Completions")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(colorScheme == .dark ? Color.secondary : DS.textSecondaryReadable)
+                }
+            }
         }
         .listStyle(.plain)
+    }
+
+    private func completionSymbol(for type: String) -> String {
+        switch type {
+        case "team": return "person.3.fill"
+        case "event": return "sportscourt"
+        default: return "chart.line.uptrend.xyaxis"
+        }
     }
 
     @ViewBuilder
@@ -1341,7 +1487,51 @@ struct SearchView: View {
     }
 
     private func searchResults(_ results: SearchResponse) -> some View {
-        List {
+        let hubs = featuredTournaments(matching: results.query)
+        let collectionEntries = SearchCollectionRows.entries(in: results)
+        let linkedTeams = (results.teams ?? []).filter { $0.slug != nil }
+        let families = results.futuresFamilies ?? []
+        let flatFutures = SearchGrouping.flatFutures(results.futures, families: families)
+        let concepts = SearchGrouping.novelConcepts(
+            results.eventConcepts ?? [],
+            families: families,
+            flatFutures: flatFutures
+        )
+        let linkedConcepts = concepts.filter { $0.marketId != nil }
+        let typeChoices = SearchTypeChoices840D.classify(
+            query: results.query,
+            linkedTeams: linkedTeams,
+            events: results.results,
+            flatFutures: flatFutures,
+            families: families,
+            novelConcepts: linkedConcepts,
+            collections: collectionEntries,
+            isNumberSearch: results.numberSearch != nil
+        )
+        let activeTypeFilter: SearchTypeChoices840D.Kind? = {
+            guard typeChoices.mode == .labeledChoices,
+                  let selected = viewModel.selectedResultType,
+                  typeChoices.groups.contains(where: { $0.kind == selected }) else {
+                return nil
+            }
+            return selected
+        }()
+        let exactHitKind: SearchTypeChoices840D.Kind? =
+            typeChoices.mode == .exactHit ? typeChoices.uniqueExactHit?.kind : nil
+        let visibleKinds: [SearchTypeChoices840D.Kind] = {
+            let base = SearchTypeChoices840D.kindOrder.filter { kind in
+                activeTypeFilter == nil || activeTypeFilter == kind
+            }
+            guard let exactHitKind, let idx = base.firstIndex(of: exactHitKind) else {
+                return base
+            }
+            var reordered = base
+            reordered.remove(at: idx)
+            reordered.insert(exactHitKind, at: 0)
+            return reordered
+        }()
+
+        return List {
             if let nsMeta = results.numberSearch {
                 numberSearchExplanationSection(nsMeta)
             }
@@ -1352,7 +1542,6 @@ struct SearchView: View {
             // nothing in an event's searchable text says "US Open", so the whole
             // tournament came back as ten loose futures rows and no way in. The
             // hub is the answer to that query and it goes first.
-            let hubs = featuredTournaments(matching: results.query)
             if !hubs.isEmpty {
                 Section {
                     ForEach(Array(hubs.enumerated()), id: \.element.id) { idx, hub in
@@ -1373,259 +1562,35 @@ struct SearchView: View {
                 }
             }
 
-            // Eligible collection cards are server-selected from this answer's
-            // event IDs. No client name matching, ranking or extra Browse read.
-            let collectionEntries = SearchCollectionRows.entries(in: results)
-            if !collectionEntries.isEmpty {
-                Section {
-                    ForEach(Array(collectionEntries.enumerated()), id: \.element.id) { idx, entry in
-                        searchNavRow(
-                            route: entry.route,
-                            analyticsType: "collection",
-                            position: idx
-                        ) {
-                            SearchCollectionRow(entry: entry)
-                        }
-                        .macKeyboardRow(entry.route, in: keyboardSelection)
-                        .macResultMenu(entry.route)
-                    }
-                } header: {
-                    Label("Collections", systemImage: "square.stack.3d.up.fill")
-                        .font(.subheadline)
-                        .fontWeight(.semibold)
-                        .textCase(nil)
-                }
+            searchDidYouMeanSection(results.didYouMean)
+
+            if typeChoices.mode == .labeledChoices {
+                searchTypeChoicesBanner(
+                    query: results.query,
+                    groups: typeChoices.groups,
+                    activeFilter: activeTypeFilter
+                )
             }
 
-            // Did you mean
-            if let dym = results.didYouMean {
-                Section {
-                    HStack(spacing: 4) {
-                        Text("Showing results for")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text(dym)
-                            .font(.caption)
-                            .fontWeight(.medium)
-                    }
-                }
-            }
-
-            // Teams
-            if let teams = results.teams, !teams.isEmpty {
-                Section {
-                    ForEach(Array(teams.enumerated()), id: \.element.id) { idx, team in
-                        if let slug = team.slug {
-                            searchNavRow(
-                                route: .teamDetail(slug: slug),
-                                analyticsType: "team",
-                                position: idx
-                            ) {
-                                searchTeamRow(team)
-                            }
-                            .macKeyboardRow(.teamDetail(slug: slug), in: keyboardSelection)
-                        }
-                    }
-                } header: {
-                    HStack(spacing: 6) {
-                        Label("Teams", systemImage: "person.3.fill")
-                            .font(.subheadline)
-                            .fontWeight(.semibold)
-                            .textCase(nil)
-                        Text("\(teams.count)")
-                            .font(.caption2)
-                            .fontWeight(.medium)
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(Color.secondary.opacity(0.12))
-                            .clipShape(Capsule())
-                    }
-                }
-            }
-
-            if !results.results.isEmpty {
-                Section {
-                    if sizeClass == .regular {
-                        // #3723. `searchEventRow` is an `HStack` with a
-                        // `Spacer()` and a title that was `lineLimit(1)` then,
-                        // so this grid really was close to uniform and it is
-                        // not the one the measurement caught. It was converted
-                        // anyway: it held the same idiom, and "close to
-                        // uniform" is the excuse that left the futures grid
-                        // broken for two sessions. #5760 took that title to two
-                        // lines, so the grid is now genuinely ragged and the
-                        // masonry deal is what keeps it packed.
-                        iPadCardGrid(results.results) { event in
-                            Button {
-                                let pos = results.results.firstIndex(where: { $0.id == event.id }) ?? 0
-                                trackSearchTap(type: "event", position: pos)
-                                path.append(Route.eventDetail(id: event.id))
-                            } label: {
-                                searchEventCard183A(event)
-                            }
-                            .macKeyboardRow(.eventDetail(id: event.id), in: keyboardSelection)
-                            .macResultMenu(.eventDetail(id: event.id))
-                        }
-                        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-                    } else {
-                        ForEach(Array(results.results.enumerated()), id: \.element.id) { idx, event in
-                            searchNavRow(
-                                route: .eventDetail(id: event.id),
-                                analyticsType: "event",
-                                position: idx,
-                                showChevron: false
-                            ) {
-                                searchEventCard183A(event)
-                            }
-                            .macKeyboardRow(.eventDetail(id: event.id), in: keyboardSelection)
-                            .macResultMenu(.eventDetail(id: event.id))
-                        }
-                    }
-                } header: {
-                    HStack(spacing: 6) {
-                        Label("Events", systemImage: "figure.run")
-                            .font(.subheadline)
-                            .fontWeight(.semibold)
-                            .textCase(nil)
-                        Text("\(results.results.count)")
-                            .font(.caption2)
-                            .fontWeight(.medium)
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(Color.secondary.opacity(0.12))
-                            .clipShape(Capsule())
-                    }
-                }
-            }
-
-            // #3124 / #14657: backend groups repeating markets into `futures_families`
-            // and excludes them from `flatFutures`. Draw each family as a card with up to
-            // four standard market rows (leader + percent), header `label` + `{N} markets`,
-            // and a `See all {N}` footer row only when more members remain.
-            let families = results.futuresFamilies ?? []
-            let flatFutures = SearchGrouping.flatFutures(results.futures, families: families)
-
-            ForEach(families) { family in
-                let allMembers: [(market: SearchFuturesMarket, isHeadline: Bool)] =
-                    [(family.headline, true)] + family.members.map { ($0, false) }
-                let cardMembers = Self.displayedFamilyEntries14827(for: family)
-                let carriedCount = allMembers.count
-                let hasMoreMembers = carriedCount > cardMembers.count
-
-                Section {
-                    ForEach(Array(cardMembers.enumerated()), id: \.element.market.id) { idx, item in
-                        searchNavRow(
-                            route: .futuresDetail(id: item.market.id),
-                            analyticsType: "futures",
-                            position: idx
-                        ) {
-                            searchFamilyRow(item.market, prominent: item.isHeadline)
-                        }
-                        .macKeyboardRow(.futuresDetail(id: item.market.id), in: keyboardSelection)
-                        .macResultMenu(.futuresDetail(id: item.market.id))
-                    }
-
-                    if hasMoreMembers {
-                        NavigationLink {
-                            searchFamilyDetailView14657(for: family)
-                        } label: {
-                            Text("See all \(carriedCount)")
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(DS.blueReadable)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .accessibilityIdentifier("search-family-see-all-\(family.familyKey)")
-                    }
-                } header: {
-                    searchFamilySectionHeader(label: family.label, totalCount: carriedCount)
-                }
-            }
-
-            // Concepts the page does not already draw as markets. Almost always
-            // empty — see `SearchGrouping.novelConcepts` for the measurement and
-            // why drawing them unfiltered would re-create the very duplication
-            // the families above remove.
-            let concepts = SearchGrouping.novelConcepts(
-                results.eventConcepts ?? [],
-                families: families,
-                flatFutures: flatFutures
-            )
-            if !concepts.isEmpty {
-                Section {
-                    ForEach(Array(concepts.enumerated()), id: \.element.id) { idx, concept in
-                        if let marketId = concept.marketId {
-                            searchNavRow(
-                                route: .futuresDetail(id: marketId),
-                                analyticsType: "event_concept",
-                                position: idx
-                            ) {
-                                searchConceptRow(concept)
-                            }
-                            .macKeyboardRow(.futuresDetail(id: marketId), in: keyboardSelection)
-                            .macResultMenu(.futuresDetail(id: marketId))
-                        }
-                    }
-                } header: {
-                    Label("Events", systemImage: "calendar")
-                        .font(.subheadline)
-                        .fontWeight(.semibold)
-                        .textCase(nil)
-                }
-            }
-
-            if !flatFutures.isEmpty {
-                Section {
-                    if sizeClass == .regular {
-                        // #3723 — the grid that was measured. This is where
-                        // "US Open Winner" was drawn 291 px wide in a 721 px
-                        // column, centred, with 20 px of dead space above and
-                        // below it.
-                        iPadCardGrid(flatFutures) { market in
-                            Button {
-                                let pos = flatFutures.firstIndex(where: { $0.id == market.id }) ?? 0
-                                trackSearchTap(type: "futures", position: pos)
-                                path.append(Route.futuresDetail(id: market.id))
-                            } label: {
-                                searchFuturesRow(market)
-                            }
-                            .macKeyboardRow(.futuresDetail(id: market.id), in: keyboardSelection)
-                            .macResultMenu(.futuresDetail(id: market.id))
-                        }
-                        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-                    } else {
-                        ForEach(Array(flatFutures.enumerated()), id: \.element.id) { idx, market in
-                            searchNavRow(
-                                route: .futuresDetail(id: market.id),
-                                analyticsType: "futures",
-                                position: idx
-                            ) {
-                                searchFuturesRow(market)
-                            }
-                            .macKeyboardRow(.futuresDetail(id: market.id), in: keyboardSelection)
-                            .macResultMenu(.futuresDetail(id: market.id))
-                        }
-                    }
-                } header: {
-                    HStack(spacing: 6) {
-                        // "More markets" once families have taken the headline
-                        // answers: calling this section "Futures" above a family
-                        // card would imply the family was something else.
-                        Label(families.isEmpty ? "Futures" : "More markets",
-                              systemImage: "chart.line.uptrend.xyaxis")
-                            .font(.subheadline)
-                            .fontWeight(.semibold)
-                            .textCase(nil)
-                        Text("\(flatFutures.count)")
-                            .font(.caption2)
-                            .fontWeight(.medium)
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(Color.secondary.opacity(0.12))
-                            .clipShape(Capsule())
-                    }
+            ForEach(visibleKinds, id: \.self) { kind in
+                switch kind {
+                case .collection:
+                    searchCollectionsSection(collectionEntries)
+                case .eventConcept:
+                    searchConceptsSection(linkedConcepts)
+                case .team:
+                    searchTeamsSection(linkedTeams)
+                case .event:
+                    searchEventsSection(
+                        results.results,
+                        useGamesLabel: typeChoices.mode == .labeledChoices
+                    )
+                case .futures:
+                    searchFuturesSection(
+                        families: families,
+                        flatFutures: flatFutures,
+                        useMarketsLabel: typeChoices.mode == .labeledChoices
+                    )
                 }
             }
 
@@ -1734,6 +1699,362 @@ struct SearchView: View {
         #endif
         .macReadingOffset(macPlace)
         .macKeyboardScroll(to: keyboardSelection.selected)
+    }
+
+    @ViewBuilder
+    private func searchTypeChoicesBanner(
+        query: String,
+        groups: [SearchTypeChoices840D.GroupSummary],
+        activeFilter: SearchTypeChoices840D.Kind?
+    ) -> some View {
+        let totalCount = groups.reduce(0) { $0 + $1.count }
+        Section {
+            VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Multiple result types for \"\(query)\"")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(colorScheme == .dark ? Color.primary : DS.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("Pick a type or scan each labeled group below.")
+                        .font(.caption)
+                        .foregroundStyle(colorScheme == .dark ? Color.secondary : DS.textSecondaryReadable)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                FlowLayout(spacing: 8) {
+                    typeChoiceChip(
+                        title: "All (\(totalCount))",
+                        isSelected: activeFilter == nil,
+                        identifier: "search840d.typeChoice.all"
+                    ) {
+                        viewModel.selectedResultType = nil
+                    }
+
+                    ForEach(groups) { group in
+                        typeChoiceChip(
+                            title: "\(group.label) (\(group.count))",
+                            isSelected: activeFilter == group.kind,
+                            identifier: "search840d.typeChoice.\(group.kind.rawValue)"
+                        ) {
+                            viewModel.selectedResultType = (activeFilter == group.kind) ? nil : group.kind
+                        }
+                    }
+                }
+            }
+            .padding(.vertical, 4)
+            .accessibilityIdentifier("search840d.typeChoicesBanner")
+        }
+        .listRowBackground(colorScheme == .dark ? Color.cardBackground : DS.cardBg)
+    }
+
+    private func typeChoiceChip(
+        title: String,
+        isSelected: Bool,
+        identifier: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .frame(minHeight: 44)
+                .background(
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(
+                            isSelected
+                                ? (colorScheme == .dark ? Color.primary : DS.textPrimary)
+                                : (colorScheme == .dark ? Color.cardBackground : DS.surface)
+                        )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(
+                            isSelected
+                                ? (colorScheme == .dark ? Color.primary : DS.textPrimary)
+                                : (colorScheme == .dark ? Color.white.opacity(0.16) : DS.border),
+                            lineWidth: 1
+                        )
+                )
+                .foregroundStyle(
+                    isSelected
+                        ? (colorScheme == .dark ? Color.black : DS.surface)
+                        : (colorScheme == .dark ? Color.primary : DS.textPrimary)
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityIdentifier(identifier)
+    }
+
+    @ViewBuilder
+    private func searchCollectionsSection(_ collectionEntries: [ContainerDiscoveryEntry]) -> some View {
+        // Eligible collection cards are server-selected from this answer's
+        // event IDs. No client name matching, ranking or extra Browse read.
+        if !collectionEntries.isEmpty {
+            Section {
+                ForEach(Array(collectionEntries.enumerated()), id: \.element.id) { idx, entry in
+                    searchNavRow(
+                        route: entry.route,
+                        analyticsType: "collection",
+                        position: idx
+                    ) {
+                        SearchCollectionRow(entry: entry)
+                    }
+                    .macKeyboardRow(entry.route, in: keyboardSelection)
+                    .macResultMenu(entry.route)
+                }
+            } header: {
+                Label("Collections", systemImage: "square.stack.3d.up.fill")
+                    .font(.subheadline)
+                    .fontWeight(.semibold)
+                    .textCase(nil)
+            }
+        }
+    }
+
+    // Did you mean
+    @ViewBuilder
+    private func searchDidYouMeanSection(_ dym: String?) -> some View {
+        if let dym {
+            Section {
+                HStack(spacing: 4) {
+                    Text("Showing results for")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(dym)
+                        .font(.caption)
+                        .fontWeight(.medium)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func searchTeamsSection(_ teams: [SearchTeam]) -> some View {
+        if !teams.isEmpty {
+            Section {
+                ForEach(Array(teams.enumerated()), id: \.element.id) { idx, team in
+                    if let slug = team.slug {
+                        searchNavRow(
+                            route: .teamDetail(slug: slug),
+                            analyticsType: "team",
+                            position: idx
+                        ) {
+                            searchTeamRow(team)
+                        }
+                        .macKeyboardRow(.teamDetail(slug: slug), in: keyboardSelection)
+                    }
+                }
+            } header: {
+                HStack(spacing: 6) {
+                    Label("Teams", systemImage: "person.3.fill")
+                        .font(.subheadline)
+                        .fontWeight(.semibold)
+                        .textCase(nil)
+                    Text("\(teams.count)")
+                        .font(.caption2)
+                        .fontWeight(.medium)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Color.secondary.opacity(0.12))
+                        .clipShape(Capsule())
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func searchEventsSection(_ events: [SearchEvent], useGamesLabel: Bool) -> some View {
+        if !events.isEmpty {
+            Section {
+                if sizeClass == .regular {
+                    // #3723. `searchEventRow` is an `HStack` with a
+                    // `Spacer()` and a title that was `lineLimit(1)` then,
+                    // so this grid really was close to uniform and it is
+                    // not the one the measurement caught. It was converted
+                    // anyway: it held the same idiom, and "close to
+                    // uniform" is the excuse that left the futures grid
+                    // broken for two sessions. #5760 took that title to two
+                    // lines, so the grid is now genuinely ragged and the
+                    // masonry deal is what keeps it packed.
+                    iPadCardGrid(events) { event in
+                        Button {
+                            let pos = events.firstIndex(where: { $0.id == event.id }) ?? 0
+                            trackSearchTap(type: "event", position: pos)
+                            path.append(Route.eventDetail(id: event.id))
+                        } label: {
+                            searchEventCard183A(event)
+                        }
+                        .macKeyboardRow(.eventDetail(id: event.id), in: keyboardSelection)
+                        .macResultMenu(.eventDetail(id: event.id))
+                    }
+                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                } else {
+                    ForEach(Array(events.enumerated()), id: \.element.id) { idx, event in
+                        searchNavRow(
+                            route: .eventDetail(id: event.id),
+                            analyticsType: "event",
+                            position: idx,
+                            showChevron: false
+                        ) {
+                            searchEventCard183A(event)
+                        }
+                        .macKeyboardRow(.eventDetail(id: event.id), in: keyboardSelection)
+                        .macResultMenu(.eventDetail(id: event.id))
+                    }
+                }
+            } header: {
+                HStack(spacing: 6) {
+                    Label(useGamesLabel ? "Games" : "Events", systemImage: "figure.run")
+                        .font(.subheadline)
+                        .fontWeight(.semibold)
+                        .textCase(nil)
+                    Text("\(events.count)")
+                        .font(.caption2)
+                        .fontWeight(.medium)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Color.secondary.opacity(0.12))
+                        .clipShape(Capsule())
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func searchFuturesSection(
+        families: [SearchFuturesFamily],
+        flatFutures: [SearchFuturesMarket],
+        useMarketsLabel: Bool
+    ) -> some View {
+        // #3124 / #14657: backend groups repeating markets into `futures_families`
+        // and excludes them from `flatFutures`. Draw each family as a card with up to
+        // four standard market rows (leader + percent), header `label` + `{N} markets`,
+        // and a `See all {N}` footer row only when more members remain.
+        ForEach(families) { family in
+            let allMembers: [(market: SearchFuturesMarket, isHeadline: Bool)] =
+                [(family.headline, true)] + family.members.map { ($0, false) }
+            let cardMembers = Self.displayedFamilyEntries14827(for: family)
+            let carriedCount = allMembers.count
+            let hasMoreMembers = carriedCount > cardMembers.count
+
+            Section {
+                ForEach(Array(cardMembers.enumerated()), id: \.element.market.id) { idx, item in
+                    searchNavRow(
+                        route: .futuresDetail(id: item.market.id),
+                        analyticsType: "futures",
+                        position: idx
+                    ) {
+                        searchFamilyRow(item.market, prominent: item.isHeadline)
+                    }
+                    .macKeyboardRow(.futuresDetail(id: item.market.id), in: keyboardSelection)
+                    .macResultMenu(.futuresDetail(id: item.market.id))
+                }
+
+                if hasMoreMembers {
+                    NavigationLink {
+                        searchFamilyDetailView14657(for: family)
+                    } label: {
+                        Text("See all \(carriedCount)")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(DS.blueReadable)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .accessibilityIdentifier("search-family-see-all-\(family.familyKey)")
+                }
+            } header: {
+                searchFamilySectionHeader(label: family.label, totalCount: carriedCount)
+            }
+        }
+
+        if !flatFutures.isEmpty {
+            Section {
+                if sizeClass == .regular {
+                    // #3723 — the grid that was measured. This is where
+                    // "US Open Winner" was drawn 291 px wide in a 721 px
+                    // column, centred, with 20 px of dead space above and
+                    // below it.
+                    iPadCardGrid(flatFutures) { market in
+                        Button {
+                            let pos = flatFutures.firstIndex(where: { $0.id == market.id }) ?? 0
+                            trackSearchTap(type: "futures", position: pos)
+                            path.append(Route.futuresDetail(id: market.id))
+                        } label: {
+                            searchFuturesRow(market)
+                        }
+                        .macKeyboardRow(.futuresDetail(id: market.id), in: keyboardSelection)
+                        .macResultMenu(.futuresDetail(id: market.id))
+                    }
+                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                } else {
+                    ForEach(Array(flatFutures.enumerated()), id: \.element.id) { idx, market in
+                        searchNavRow(
+                            route: .futuresDetail(id: market.id),
+                            analyticsType: "futures",
+                            position: idx
+                        ) {
+                            searchFuturesRow(market)
+                        }
+                        .macKeyboardRow(.futuresDetail(id: market.id), in: keyboardSelection)
+                        .macResultMenu(.futuresDetail(id: market.id))
+                    }
+                }
+            } header: {
+                HStack(spacing: 6) {
+                    // "More markets" once families have taken the headline
+                    // answers: calling this section "Futures" above a family
+                    // card would imply the family was something else.
+                    Label(families.isEmpty ? (useMarketsLabel ? "Markets" : "Futures") : "More markets",
+                          systemImage: "chart.line.uptrend.xyaxis")
+                        .font(.subheadline)
+                        .fontWeight(.semibold)
+                        .textCase(nil)
+                    Text("\(flatFutures.count)")
+                        .font(.caption2)
+                        .fontWeight(.medium)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Color.secondary.opacity(0.12))
+                        .clipShape(Capsule())
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func searchConceptsSection(_ concepts: [SearchEventConcept]) -> some View {
+        // Concepts the page does not already draw as markets. Almost always
+        // empty — see `SearchGrouping.novelConcepts` for the measurement and
+        // why drawing them unfiltered would re-create the very duplication
+        // the families above remove.
+        if !concepts.isEmpty {
+            Section {
+                ForEach(Array(concepts.enumerated()), id: \.element.id) { idx, concept in
+                    if let marketId = concept.marketId {
+                        searchNavRow(
+                            route: .futuresDetail(id: marketId),
+                            analyticsType: "event_concept",
+                            position: idx
+                        ) {
+                            searchConceptRow(concept)
+                        }
+                        .macKeyboardRow(.futuresDetail(id: marketId), in: keyboardSelection)
+                        .macResultMenu(.futuresDetail(id: marketId))
+                    }
+                }
+            } header: {
+                Label("Events", systemImage: "calendar")
+                    .font(.subheadline)
+                    .fontWeight(.semibold)
+                    .textCase(nil)
+            }
+        }
     }
 
     // MARK: - Tournament Row
