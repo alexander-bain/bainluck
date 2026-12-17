@@ -55,10 +55,11 @@ async function flushEffects(rounds = 8) {
   }
 }
 
-const TWELVE_SURFACES: Array<{ surface: GradeUsedForSurface; relPath: string }> = [
+const TWELVE_SURFACES: Array<{ surface: GradeUsedForSurface; relPath: string | null }> = [
   { surface: "morning", relPath: "app/grade/page.tsx" },
   { surface: "pair", relPath: "app/grade/pair/page.tsx" },
-  { surface: "groupings", relPath: "app/grade/groupings/page.tsx" },
+  // Retired in Call 408 (/grade/groupings now points to /grade/label); keep notice copy covered below.
+  { surface: "groupings", relPath: null },
   { surface: "containers", relPath: "app/grade/containers/page.tsx" },
   { surface: "containers_v2", relPath: "app/grade/containers-v2/page.tsx" },
   { surface: "forms", relPath: "app/grade/forms/page.tsx" },
@@ -96,8 +97,10 @@ describe("Call 379 item 3 (#14562): all 12 website-only grading pages explain wh
         expect(sentence.toLowerCase()).not.toContain("checksum");
         expect(sentence.toLowerCase()).not.toContain("judgments log");
 
-        const src = fs.readFileSync(path.resolve(__dirname, "../..", relPath), "utf8");
-        expect(src).toContain(`surface="${surface}"`);
+        if (relPath) {
+          const src = fs.readFileSync(path.resolve(__dirname, "../..", relPath), "utf8");
+          expect(src).toContain(`surface="${surface}"`);
+        }
 
         await act(async () => {
           root.render(<GradeUsedForNotice surface={surface} />);
