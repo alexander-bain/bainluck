@@ -498,6 +498,25 @@ def test_reviewer2_s09_level_reads_r01_open_close_first_case_and_r05_enforcement
         "Will Tarn reach 100 wins?",
         "Tarn has 101 wins so far.",
     )
+    assert "S09:milestone_already_decided" in single_form_faults(
+        "Will Tarn get to 50 wins so far?",
+        "Tarn has 52 wins so far.",
+    )
+    # Scaled "1 million" vs "840,000" and "1,000,000" both stay under line and pass:
+    assert (
+        single_form_faults(
+            "Will the Lemm site pass 1 million visits this year?",
+            "It logged 840,000 visits so far this year.",
+        )
+        == []
+    )
+    assert (
+        single_form_faults(
+            "Will the Lemm site pass 1,000,000 visits this year?",
+            "It logged 840,000 visits so far this year.",
+        )
+        == []
+    )
 
     # 2. _FIRST_RE is case-sensitive on "beats <ProperName>": lowercase "beat the" does NOT classify as S02:
     assert classify_single_form("Jori finishes strong to beat the rain in July 2025", "") != "S02"
@@ -567,15 +586,18 @@ def test_reviewer2_s09_level_reads_r01_open_close_first_case_and_r05_enforcement
         ("R08", "Two bulletins agree on 17 wins", "Both outlets reprint the exact same wire release.", False),
         ("R08", "Inflation above 3% in December 2025", "October print was 2% and November print was 4%.", True),
         ("R08", "Milo scores more than 20 points", "Posted 18 points in game 1 and 22 points in game 2.", True),
+        ("R08", "Film score stays below 30", "Rotten Tomatoes Tomatometer score below 30. Early festival score averaged 42 on January 10, 2025.", True),
         # R09: fresh paraphrased fails & near-miss passes (including number-word edge reasons)
         ("R09", "Channel open between 7 and 12 feet", "Forecasters give a range for spring levels.", False),
         ("R09", "Channel open between 7 and 12 feet", "Span splits an interval down the middle of prior tiers.", False),
         ("R09", "Channel open from 7 to 12 feet", "Lower limit chosen at random with no operational cutoff.", False),
         ("R09", "Channel open from 7 to 12 feet", "Below 7 feet grounds hulls and above 12 feet blocks the bridge; May 2, 2025 level was 9 feet.", True),
         ("R09", "Snowfall finishes between 6 and 14 inches", "Six inches is the city's plowing trigger; above 14 inches closes highways.", True),
+        ("R09", "Snowfall finishes between 4 and 6 inches", "Four inches is when the city starts salting roads, six inches is the city's plowing trigger.", True),
         # R10: fresh paraphrased fails & near-miss pass
         ("R10", "May rain clears threshold", "Policy pays a share for every inch recorded.", False),
         ("R10", "May rain clears threshold", "Payout scales with each additional inch.", False),
+        ("R10", "May rain clears threshold", "Settles on a sliding payout or pro-rata basis.", False),
         ("R10", "May rain clears threshold", "Every wet day earns partial payout toward the win.", False),
         ("R10", "Joint winter award passes", "Result is a weighted average of two independent tallies.", False),
         ("R10", "Noll rain gauge hits 2 inches in May 2025", "Settles Yes if the single official gauge logs 2 inches by May 31, 2025.", True),
@@ -593,11 +615,14 @@ def test_reviewer2_s09_level_reads_r01_open_close_first_case_and_r05_enforcement
         # R19: fresh paraphrased fails & near-miss pass
         ("R19", "Zera passes 386 entries", "Clerks count each household once at the gate.", False),
         ("R19", "Gate admissions top 386", "The organisers count each household once.", False),
+        ("R19", "Gate admissions top 386", "Each address counted once in the ledger.", False),
+        ("R19", "Gate admissions top 386", "Ledger logs each person a single time.", False),
         ("R19", "Zera passes 386 entries", "Ledger deduplicates to unique individuals only.", False),
         ("R19", "Pelo reaches 83 bundles", "Only 2 of 3 depots reported this season.", False),
         ("R19", "Zera passes 386 unique visitors", "May 2, 2025 ledger counts 341 distinct guests across all 3 gates.", True),
         # R20: fresh paraphrased fails & near-miss pass
         ("R20", "Venn posts six films in spring", "Entries are dated by when they were recorded.", False),
+        ("R20", "Venn posts six films in spring", "Uses a date taken from the recording.", False),
         ("R20", "Venn posts six films in spring", "Rule is graded by the shooting schedule rather than release date.", False),
         ("R20", "Liro publishes five columns in May 2025", "Syndicated copies are not deduplicated and count as new.", False),
         ("R20", "Venn films three scenes in spring", "Studio log tracks filming days for those scenes.", True),

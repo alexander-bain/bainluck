@@ -123,7 +123,17 @@ _QUARTER_RE = re.compile(r"\bQ[1-4]\s+(?:19|20)\d{2}\b", re.I)
 _ISO_DATE_RE = re.compile(r"\b(?:19|20)\d{2}-\d{2}-\d{2}\b")
 
 # General numeric and wording patterns shared across form and refusal validators.
-_NUMBER_TOKEN_RE = re.compile(r"\b\d+(?:,\d{3})*(?:\.\d+)?\b")
+_SCALE_MULTIPLIERS: dict[str, float] = {
+    "k": 1_000.0,
+    "thousand": 1_000.0,
+    "million": 1_000_000.0,
+    "billion": 1_000_000_000.0,
+    "trillion": 1_000_000_000_000.0,
+}
+_NUMBER_TOKEN_RE = re.compile(
+    r"\b(\d+(?:,\d{3})*(?:\.\d+)?)(?:\s*(thousand|million|billion|trillion|k)\b)?",
+    re.I,
+)
 _WORD_NUMBER_RE = re.compile(r"\b(" + "|".join(_WORD_NUMBERS) + r")\b", re.I)
 
 _SPORTS_COUNT_UNIT_RE = re.compile(
@@ -205,7 +215,7 @@ _ROLE_RE = re.compile(
     re.I,
 )
 _MILESTONE_CLAIM_RE = re.compile(
-    r"(?<!finishes\s)(?<!finish\s)(?<!places\s)(?<!place\s)\b(?:reach(?:es)?|pass(?:es)?|tops?|exceeds?|collects?\s+more\s+than|hits?|cross(?:es)?)\s+"
+    r"(?<!finishes\s)(?<!finish\s)(?<!places\s)(?<!place\s)\b(?:reach(?:es)?|pass(?:es)?|tops?|exceeds?|collects?\s+more\s+than|hits?|cross(?:es)?|gets?\s+to)\s+"
     r"(?:more\s+than\s+|over\s+|at\s+least\s+)?(?:\d[\d,]*(?:\.\d+)?|zero|one|two|three|four|five|six|seven|eight|nine|ten)\b",
     re.I,
 )
@@ -338,9 +348,11 @@ def _extract_numbers(text: str) -> list[float]:
     tokens: list[tuple[int, float]] = []
     for m in _NUMBER_TOKEN_RE.finditer(cleaned):
         try:
-            tokens.append((m.start(), float(m.group(0).replace(",", ""))))
+            base_val = float(m.group(1).replace(",", ""))
         except ValueError:
             continue
+        suffix = (m.group(2) or "").lower()
+        tokens.append((m.start(), base_val * _SCALE_MULTIPLIERS.get(suffix, 1.0)))
     for m in _WORD_NUMBER_RE.finditer(cleaned):
         val = _WORD_NUMBERS.get(m.group(1).lower())
         if val is not None:
@@ -918,10 +930,15 @@ def _check_r08_conflict(ctx: SheetV3Context) -> list[str]:
     distinct_periods = _DISTINCT_GAME_OR_STEP_RE.findall(ev)
     if len(distinct_months) >= 2 or len(distinct_cal) >= 2 or len(distinct_periods) >= 2:
         return []
-    claim_nums = _extract_numbers(ctx.claim)
     has_conflict_cue = bool(
         _SAME_SCOPE_CONFLICT_CUE_RE.search(ev)
-        or re.search(r"\b(?:so\s+we\s+used|used|averaged?|midpoint|mean|split)\b", ev, re.I)
+        or re.search(
+            r"\b(?:so\s+we\s+used|midpoint|split\s+(?:between|the\s+difference)|"
+            r"(?:average[ds]?|mean)\s+(?:of|from|between)|"
+            r"averaged\s+(?:the\s+)?(?:two|both|readings?|tallies|sources?))\b",
+            ev,
+            re.I,
+        )
         or (
             re.search(r"\b(?:while|whereas|versus)\b", ev, re.I)
             and re.search(
@@ -939,8 +956,7 @@ def _check_r08_conflict(ctx: SheetV3Context) -> list[str]:
             mid = (a + b) / 2.0
             other_ev_nums = [ev_nums[k] for k in range(len(ev_nums)) if k not in (i, j)]
             ev_uses_mid = any(abs(x - mid) < 1e-6 for x in other_ev_nums)
-            claim_in_conflict = any(abs(c - mid) < 1e-6 or min(a, b) <= c <= max(a, b) for c in claim_nums)
-            if ev_uses_mid or (has_conflict_cue and (not claim_nums or claim_in_conflict)):
+            if ev_uses_mid or has_conflict_cue:
                 return ["R08:conflict_averaged"]
     return []
 
@@ -992,17 +1008,19 @@ def _check_r09_band(ctx: SheetV3Context) -> list[str]:
         claim_nums = _extract_numbers(ctx.claim)
         if len(claim_nums) >= 2 and not (has_lower and has_upper):
             low_b, high_b = min(claim_nums[0], claim_nums[1]), max(claim_nums[0], claim_nums[1])
-            for clause in re.split(r"[.;!?]+|\band\b|\bwhile\b", ev):
+            for clause in re.split(r"[.;,!?\u2014\u2013]+|\band\b|\bwhile\b", ev):
                 clause = clause.strip()
                 if not clause:
                     continue
-                if not (
+                c_nums = set(_extract_numbers(clause))
+                has_clause_reason = bool(
                     _BAND_OPERATIONAL_REASON_RE.search(clause)
                     or _LOWER_BOUND_ANCHOR_RE.search(clause)
                     or _UPPER_BOUND_ANCHOR_RE.search(clause)
-                ):
+                    or len(clause.split()) >= 4
+                )
+                if not has_clause_reason:
                     continue
-                c_nums = set(_extract_numbers(clause))
                 if low_b in c_nums and high_b not in c_nums:
                     has_lower = True
                 elif high_b in c_nums and low_b not in c_nums:
@@ -1019,8 +1037,9 @@ def _check_r10_binary(ctx: SheetV3Context) -> list[str]:
         r"(?:fraction|share|portion|piece|percent(?:age)?|step|credit)\b|"
         r"\b(?:scales?|varies|rises?|increases?|grows?|changes?)\s+(?:proportionally\s+)?(?:with|by|for|per)\s+(?:each|every|the)\b|"
         r"\b(?:per|for\s+(?:each|every))\s+(?:additional|extra|incremental)\s+\w+\b|"
-        r"\bsliding\s+(?:fraction|scale)\b|"
-        r"\b(?:partial|prorated|pro[\s-]?rata)\s+(?:payment|credit|award|payout|win|settlement|score)\b",
+        r"\bsliding\s+(?:fraction|scale|payout|payment|settlement|credit|award|basis|result)\b|"
+        r"\b(?:pro[\s-]?rata|prorated)\b|"
+        r"\bpartial\s+(?:payment|credit|award|payout|win|settlement|score)\b",
         ev,
         re.I,
     ):
@@ -1118,7 +1137,8 @@ def _check_r19_unit_scope(ctx: SheetV3Context) -> list[str]:
     ev = f"{ctx.evidence} {ctx.market_rules}".strip()
     ev_unique_entity = bool(
         re.search(
-            r"\b(?:counts?|count|logs?|records?|tracks?|treats?)\s+(?:each|every)\s+\w+\s+once\b|"
+            r"\b(?:counts?|count|logs?|records?|tracks?|treats?)\s+(?:each|every)\s+\w+\s+(?:once|a\s+single\s+time|one\s+time|at\s+most\s+once)\b|"
+            r"\b(?:each|every)\s+\w+\s+(?:is\s+|are\s+)?(?:(?:counted|logged|recorded|tracked|treated)\s+)?(?:only\s+)?(?:once|a\s+single\s+time|one\s+time|at\s+most\s+once)\b|"
             r"\bdedup\w*\s+(?:per|by|to\s+unique)\s+\w+|"
             r"\bunique\s+\w+\s+only\b",
             ev,
@@ -1149,10 +1169,10 @@ def _check_r20_publication(ctx: SheetV3Context) -> list[str]:
         re.search(r"\b(?:filmed|recorded|shot|taped)\b|\bfilms?\s+(?:three|two|four|\d+|scenes)\b", ctx.claim, re.I)
     )
     if not claim_asks_filming and re.search(
-        r"\b(?:uses?|counts?|graded?|measured?|based|dated?|timed?)\s+(?:by|on|from)\s+"
+        r"\b(?:uses?|counts?|graded?|measured?|based|dated?|timed?|taken|drawn|pulled|derived)\s+(?:by|on|from)\s+"
         r"(?:when\s+(?:\w+\s+){0,2}(?:was|were)\s+|the\s+)?"
         r"(?:filmed|recorded|shot|taped|produced|edited|filming|recording|shooting|production|wrap)\b|"
-        r"\b(?:filming|recording|shooting|production)\s+(?:day|date|schedule)s?\b",
+        r"\b(?:filming|recording|shooting|production)\s+(?:day|date|schedule|timestamp)s?\b",
         ev,
         re.I,
     ):
